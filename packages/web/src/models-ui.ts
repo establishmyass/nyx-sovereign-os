@@ -19,9 +19,14 @@ export const MODELS_CSS = `
     }
     .profile-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       gap: 10px;
       margin-top: 10px;
+    }
+    @media (max-width: 1200px) {
+      .profile-strip {
+        grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      }
     }
     .profile-card {
       background: var(--surface-2);
@@ -35,7 +40,7 @@ export const MODELS_CSS = `
       transition: border-color 0.16s, background 0.16s;
     }
     .profile-card:hover { border-color: var(--accent-line); }
-    .profile-title { font-size: 13px; font-weight: 600; color: var(--text); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .profile-title { font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 6px; }
     .profile-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
     .filter-bar {
       display: flex;
@@ -230,8 +235,8 @@ export const MODELS_TAB_HTML = `
           <button type="button" class="chip-btn" data-pcat="cloud-relay">Cloud Relays</button>
           <button type="button" class="chip-btn" data-pcat="local-gpu">Local / PC GPU</button>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;min-width:260px;">
-          <input id="provider-search-input" placeholder="Search provider or model..." style="padding:6px 10px;" />
+        <div style="display:flex;gap:8px;align-items:center;flex:1 1 300px;max-width:340px;min-width:290px;">
+          <input id="provider-search-input" placeholder="Search provider / model…" style="padding:6px 10px;flex:1;min-width:0;" />
           <button type="button" id="custom-provider-toggle-btn" style="white-space:nowrap;">+ Custom Relay</button>
         </div>
       </div>

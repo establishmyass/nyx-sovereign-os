@@ -166,7 +166,7 @@ export class NyxWebService extends BaseNyxService {
           kind: 'exact',
           method: 'GET',
           path: `${base}/manifest.webmanifest`,
-          auth: 'required',
+          auth: 'anonymous',
           handler: (_req, res) => {
             writeText(res, 200, 'application/manifest+json; charset=utf-8', manifest)
           },
