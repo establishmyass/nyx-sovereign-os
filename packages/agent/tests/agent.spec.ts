@@ -11,6 +11,7 @@ import {
   compactMessagesForContext,
   executeBrowserCdpAction,
   isBlockedPrivateIp,
+  repairToolTranscript,
 } from '../src/index.ts'
 
 function encodeWsTextFrame(text: string): Buffer {
@@ -453,5 +454,53 @@ describe('@nyx-os/agent', () => {
     } finally {
       rmSync(tempWs, { recursive: true, force: true })
     }
+  })
+
+  it('repairs orphan and incomplete tool transcripts after aborts or compaction', () => {
+    const repaired = repairToolTranscript([
+      { role: 'tool', toolCallId: 'orphan-0', toolName: 'fs_read', content: 'stale' },
+      { role: 'user', content: 'check both' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'c1', name: 'sentinel_status', arguments: {} },
+          { id: 'c2', name: 'browser_cdp', arguments: { op: 'snapshot' } },
+        ],
+      },
+      { role: 'tool', toolCallId: 'c1', toolName: 'sentinel_status', content: '{"ok":true}' },
+      { role: 'tool', toolCallId: 'c1', toolName: 'sentinel_status', content: 'duplicate' },
+      { role: 'tool', toolCallId: 'orphan-1', toolName: 'bash_exec', content: 'wrong id' },
+      { role: 'user', content: 'continue please' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c3', name: 'data_query', arguments: {} }],
+      },
+    ])
+
+    expect(repaired.map(m => m.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'tool',
+      'user',
+      'assistant',
+      'tool',
+    ])
+    expect(repaired[2]).toMatchObject({ role: 'tool', toolCallId: 'c1', content: '{"ok":true}' })
+    expect(repaired[3]).toMatchObject({
+      role: 'tool',
+      toolCallId: 'c2',
+      toolName: 'browser_cdp',
+      content: '[Tool execution interrupted before completion]',
+    })
+    expect(repaired[4]).toMatchObject({ role: 'user', content: 'continue please' })
+    expect(repaired[6]).toMatchObject({
+      role: 'tool',
+      toolCallId: 'c3',
+      toolName: 'data_query',
+      content: '[Tool execution interrupted before completion]',
+    })
   })
 })

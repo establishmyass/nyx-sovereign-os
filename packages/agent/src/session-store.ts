@@ -137,6 +137,46 @@ export function compactMessagesForContext(
   return [folded, ...recent]
 }
 
+/**
+ * Repair tool-call/tool-result pairing after context compaction or mid-turn process restarts
+ * so OpenAI/DeepSeek/Anthropic/Gemini never reject sessions with orphan `tool` turns.
+ */
+export function repairToolTranscript(messages: readonly LlmMessage[]): LlmMessage[] {
+  const out: LlmMessage[] = []
+  let pendingIds: Map<string, string> | undefined
+
+  const flushPending = (): void => {
+    if (pendingIds === undefined) return
+    for (const [id, name] of pendingIds.entries()) {
+      out.push({
+        role: 'tool',
+        toolCallId: id,
+        toolName: name,
+        content: '[Tool execution interrupted before completion]',
+      })
+    }
+    pendingIds = undefined
+  }
+
+  for (const msg of messages) {
+    if (msg.role === 'tool') {
+      if (pendingIds !== undefined && msg.toolCallId !== undefined && pendingIds.has(msg.toolCallId)) {
+        pendingIds.delete(msg.toolCallId)
+        out.push(msg)
+        if (pendingIds.size === 0) pendingIds = undefined
+      }
+      continue
+    }
+    flushPending()
+    out.push(msg)
+    if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
+      pendingIds = new Map(msg.toolCalls.map(call => [call.id, call.name]))
+    }
+  }
+  flushPending()
+  return out
+}
+
 export class AgentSessionStore {
   private readonly db: DatabaseSync
   private closed = false

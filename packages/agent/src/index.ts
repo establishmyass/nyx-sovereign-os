@@ -43,6 +43,7 @@ import {
   AgentSessionStore,
   TOOL_OUTPUT_PRUNE_CHARS,
   compactMessagesForContext,
+  repairToolTranscript,
   type ScheduleKind,
   type ScheduledTaskRecord,
   type SessionRecord,
@@ -92,6 +93,7 @@ export {
   isBlockedPrivateIp,
   parseCronExpression,
   parseCsvRows,
+  repairToolTranscript,
   searchToolSchemas,
   selectToolsForTurn,
   signShareToken,
@@ -975,7 +977,7 @@ export class NyxAgentService extends BaseNyxService {
         }
         steps += 1
         const history = this.toLlmMessages(this.store.listMessages(session.id, 300))
-        const compacted = compactMessagesForContext(history)
+        const compacted = repairToolTranscript(compactMessagesForContext(history))
         const unlocked = this.sessionUnlockedTools.get(session.id) ?? new Set<string>()
         const turnSchemas = selectToolsForTurn(allSchemas, {
           role,
