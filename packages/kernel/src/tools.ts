@@ -1,0 +1,191 @@
+/**
+ * Tool registry with JSON-Schema projection, vault secret redaction,
+ * and pre/post-execute waterfall interception (Sentinel, CaMeL, audit).
+ * @module @nyx-os/kernel/tools
+ */
+
+import type { Disposer, NyxKernel } from './kernel.ts'
+import type { CredentialsVault } from './vault.ts'
+
+export type NyxToolParamType = 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array'
+
+export interface NyxToolParameter {
+  readonly type: NyxToolParamType
+  readonly description?: string
+  readonly required?: boolean
+  readonly enum?: readonly string[]
+  readonly properties?: Readonly<Record<string, NyxToolParameter>>
+  readonly items?: NyxToolParameter
+}
+
+export interface NyxToolCallContext {
+  readonly sessionId: string
+  readonly actor: string
+  readonly signal?: AbortSignal
+  readonly kernel: NyxKernel
+}
+
+export interface NyxToolSchema {
+  readonly name: string
+  readonly description: string
+  readonly inputSchema: Readonly<Record<string, unknown>>
+}
+
+export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
+  readonly name: string
+  readonly description: string
+  readonly parameters: Readonly<Record<string, NyxToolParameter>>
+  readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
+}
+
+export interface ToolPreExecuteRequest {
+  readonly toolName: string
+  readonly args: Record<string, unknown>
+  readonly ctx: NyxToolCallContext
+}
+
+export interface ToolPreExecuteDecision {
+  readonly allow: boolean
+  readonly reason?: string
+  readonly args: Record<string, unknown>
+}
+
+export interface ToolPostExecuteEvent {
+  readonly toolName: string
+  readonly args: Record<string, unknown>
+  readonly ctx: NyxToolCallContext
+  readonly output: string
+  readonly durationMs: number
+  readonly ok: boolean
+}
+
+/** Helper preserving strong parameter typing when declaring tools. */
+export function defineTool<TArgs = Record<string, unknown>, TResult = unknown>(
+  tool: NyxTool<TArgs, TResult>,
+): NyxTool<TArgs, TResult> {
+  return tool
+}
+
+function paramToJsonSchema(param: NyxToolParameter): Record<string, unknown> {
+  const schema: Record<string, unknown> = { type: param.type }
+  if (param.description !== undefined) schema.description = param.description
+  if (param.enum !== undefined) schema.enum = [...param.enum]
+  if (param.properties !== undefined) {
+    const props: Record<string, unknown> = {}
+    const req: string[] = []
+    for (const [k, v] of Object.entries(param.properties)) {
+      props[k] = paramToJsonSchema(v)
+      if (v.required === true) req.push(k)
+    }
+    schema.properties = props
+    if (req.length > 0) schema.required = req
+  }
+  if (param.items !== undefined) {
+    schema.items = paramToJsonSchema(param.items)
+  }
+  return schema
+}
+
+/** Convert a tool's parameter map into a standard JSON Schema object. */
+export function toolToJsonSchema(tool: NyxTool<never, unknown>): NyxToolSchema {
+  const properties: Record<string, unknown> = {}
+  const required: string[] = []
+  for (const [key, spec] of Object.entries(tool.parameters)) {
+    properties[key] = paramToJsonSchema(spec)
+    if (spec.required === true) required.push(key)
+  }
+  return {
+    name: tool.name,
+    description: tool.description,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties,
+      ...(required.length > 0 ? { required } : {}),
+    },
+  }
+}
+
+/** Runtime registry executing tools through kernel pre/post waterfall guards and secret redaction. */
+export class ToolRegistry {
+  private readonly tools = new Map<string, NyxTool<Record<string, unknown>, unknown>>()
+  private readonly kernel: NyxKernel
+
+  constructor(kernel: NyxKernel) {
+    this.kernel = kernel
+  }
+
+  register<TArgs, TResult>(tool: NyxTool<TArgs, TResult>): Disposer {
+    const erased = tool as NyxTool<Record<string, unknown>, unknown>
+    this.tools.set(tool.name, erased)
+    return () => {
+      if (this.tools.get(tool.name) === erased) {
+        this.tools.delete(tool.name)
+      }
+    }
+  }
+
+  unregister(name: string): boolean {
+    return this.tools.delete(name)
+  }
+
+  get(name: string): NyxTool<Record<string, unknown>, unknown> | undefined {
+    return this.tools.get(name)
+  }
+
+  list(): NyxTool<Record<string, unknown>, unknown>[] {
+    return [...this.tools.values()].sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  toJsonSchemas(): NyxToolSchema[] {
+    return this.list().map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>))
+  }
+
+  /** Invoke a registered tool through pre-execute guards, vault redaction, and post-execute hooks. */
+  async invoke(
+    name: string,
+    rawArgs: Record<string, unknown>,
+    ctx: Omit<NyxToolCallContext, 'kernel'>,
+  ): Promise<{ ok: boolean; output: string; raw?: unknown; blocked?: boolean }> {
+    const tool = this.tools.get(name)
+    if (tool === undefined) {
+      return { ok: false, output: `Tool "${name}" is not registered.` }
+    }
+    const callCtx: NyxToolCallContext = { ...ctx, kernel: this.kernel }
+    const preDecision = await this.kernel.runWaterfall<ToolPreExecuteRequest, ToolPreExecuteDecision>(
+      'tools:pre-execute',
+      { toolName: name, args: rawArgs, ctx: callCtx },
+      async req => ({ allow: true, args: req.args }),
+    )
+    if (!preDecision.allow) {
+      const reason = preDecision.reason ?? `Blocked by policy for tool "${name}".`
+      return { ok: false, blocked: true, output: reason }
+    }
+    const started = Date.now()
+    const vault = this.kernel.get<CredentialsVault>('vault')
+    let rawResult: unknown
+    let ok = true
+    let textOutput = ''
+    try {
+      rawResult = await tool.execute(preDecision.args, callCtx)
+      textOutput = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null)
+    } catch (error) {
+      ok = false
+      textOutput = error instanceof Error ? error.message : String(error)
+    }
+    if (vault !== undefined) {
+      textOutput = vault.redact(textOutput)
+    }
+    const durationMs = Date.now() - started
+    const postEvent = await this.kernel.runWaterfall<ToolPostExecuteEvent, ToolPostExecuteEvent>(
+      'tools:post-execute',
+      { toolName: name, args: preDecision.args, ctx: callCtx, output: textOutput, durationMs, ok },
+      async event => event,
+    )
+    return {
+      ok: postEvent.ok,
+      output: postEvent.output,
+      ...(ok ? { raw: rawResult } : {}),
+    }
+  }
+}

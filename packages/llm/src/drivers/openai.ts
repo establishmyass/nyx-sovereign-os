@@ -1,0 +1,160 @@
+/**
+ * Universal OpenAI-compatible `/chat/completions` SSE streaming driver.
+ * Powers OpenAI / ChatGPT Pro, xAI Grok / X Premium, DeepSeek, Kimi, ZAI, OpenRouter, and tunneled PC GPU.
+ * @module @nyx-os/llm/drivers/openai
+ */
+
+import { iterateSseData } from '../sse.ts'
+import {
+  LlmHttpError,
+  type LlmMessage,
+  type LlmStreamEvent,
+  type LlmStreamRequest,
+  type ResolvedEndpoint,
+} from '../types.ts'
+
+function formatOpenAiMessages(messages: readonly LlmMessage[], systemPrompt?: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = []
+  if (systemPrompt !== undefined && systemPrompt.length > 0) {
+    out.push({ role: 'system', content: systemPrompt })
+  }
+  for (const msg of messages) {
+    if (msg.role === 'tool') {
+      out.push({
+        role: 'tool',
+        tool_call_id: msg.toolCallId ?? 'unknown',
+        content: msg.content,
+      })
+      continue
+    }
+    if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
+      out.push({
+        role: 'assistant',
+        content: msg.content.length > 0 ? msg.content : null,
+        tool_calls: msg.toolCalls.map(call => ({
+          id: call.id,
+          type: 'function',
+          function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+        })),
+      })
+      continue
+    }
+    out.push({ role: msg.role, content: msg.content })
+  }
+  return out
+}
+
+export async function* streamOpenAiCompatible(
+  endpoint: ResolvedEndpoint,
+  req: LlmStreamRequest,
+): AsyncGenerator<LlmStreamEvent, void> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  const token = endpoint.oauthToken ?? endpoint.apiKey
+  if (token !== undefined && token.length > 0) {
+    headers.authorization = `Bearer ${token}`
+  }
+
+  const base = endpoint.baseUrl.replace(/\/+$/, '')
+  const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
+
+  const payload: Record<string, unknown> = {
+    model: endpoint.model,
+    stream: true,
+    stream_options: { include_usage: true },
+    messages: formatOpenAiMessages(req.messages, req.systemPrompt),
+    ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
+    ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+    ...(req.tools !== undefined && req.tools.length > 0 ? {
+      tools: req.tools.map(t => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.inputSchema,
+        },
+      })),
+    } : {}),
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    ...(req.signal === undefined ? {} : { signal: req.signal }),
+  })
+  if (!res.ok || res.body === null) {
+    const errText = await res.text().catch(() => '')
+    throw new LlmHttpError(endpoint.provider, endpoint.model, res.status, errText)
+  }
+
+  let inputTokens = 0
+  let outputTokens = 0
+  let cacheReadTokens = 0
+  let stopReason = 'stop'
+  const toolBufs = new Map<number, { id: string; name: string; args: string }>()
+
+  for await (const raw of iterateSseData(res.body, req.signal)) {
+    if (raw === '[DONE]') break
+    let chunk: Record<string, unknown>
+    try {
+      chunk = JSON.parse(raw) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    const choices = Array.isArray(chunk.choices) ? chunk.choices : []
+    const choice = choices[0] as {
+      finish_reason?: string | null
+      delta?: {
+        content?: string | null
+        reasoning_content?: string | null
+        tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]
+      }
+    } | undefined
+    if (typeof choice?.finish_reason === 'string') stopReason = choice.finish_reason
+    const delta = choice?.delta
+    if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+      yield { type: 'thinking-delta', delta: delta.reasoning_content }
+    }
+    if (typeof delta?.content === 'string' && delta.content.length > 0) {
+      yield { type: 'text-delta', delta: delta.content }
+    }
+    if (Array.isArray(delta?.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const idx = typeof tc.index === 'number' ? tc.index : 0
+        const current = toolBufs.get(idx) ?? { id: tc.id ?? `call_${idx}`, name: '', args: '' }
+        if (typeof tc.id === 'string' && tc.id.length > 0) current.id = tc.id
+        if (typeof tc.function?.name === 'string') current.name += tc.function.name
+        if (typeof tc.function?.arguments === 'string') current.args += tc.function.arguments
+        toolBufs.set(idx, current)
+      }
+    }
+    const usage = chunk.usage as {
+      prompt_tokens?: number
+      completion_tokens?: number
+      prompt_tokens_details?: { cached_tokens?: number }
+      prompt_cache_hit_tokens?: number
+    } | undefined
+    if (usage !== undefined && usage !== null) {
+      inputTokens = usage.prompt_tokens ?? inputTokens
+      outputTokens = usage.completion_tokens ?? outputTokens
+      cacheReadTokens = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? cacheReadTokens
+    }
+  }
+
+  for (const [, slot] of [...toolBufs.entries()].sort((a, b) => a[0] - b[0])) {
+    if (slot.name.length === 0) continue
+    let args: Record<string, unknown> = {}
+    try {
+      const parsed = slot.args.length > 0 ? JSON.parse(slot.args) as unknown : {}
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        args = parsed as Record<string, unknown>
+      }
+    } catch {
+      args = {}
+    }
+    yield { type: 'tool-call', call: { id: slot.id, name: slot.name, arguments: args } }
+  }
+
+  yield { type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens } }
+  yield { type: 'done', stopReason, routeUsed: `${endpoint.provider}/${endpoint.model}` }
+}

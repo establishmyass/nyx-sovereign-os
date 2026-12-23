@@ -1,0 +1,497 @@
+/**
+ * 11 sovereign core weapons for `@nyx-os/agent`:
+ * `bash_exec`, `process_manage`, `fs_read`, `fs_write`, `fs_edit`, `fs_list`,
+ * `fs_search`, `web_fetch` (SSRF-hardened), `web_search`, `ssh_exec`, `schedule_manage`.
+ * @module @nyx-os/agent/weapons/core-weapons
+ */
+
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { lookup } from 'node:dns/promises'
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { isIP } from 'node:net'
+import { dirname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
+import type { AgentSessionStore } from '../session-store.ts'
+
+const execFileAsync = promisify(execFile)
+
+interface ManagedProcess {
+  readonly id: string
+  readonly command: string
+  readonly child: ChildProcess
+  readonly startedAt: number
+  stdout: string
+  stderr: string
+  exitCode: number | null
+}
+
+function appendBounded(current: string, chunk: Buffer, limit: number = 32_768): string {
+  const combined = current + chunk.toString('utf8')
+  return combined.length <= limit ? combined : combined.slice(combined.length - limit)
+}
+
+/** Return true for loopback, private RFC1918, link-local (169.254.x.x), multicast, or IPv6 ULA/loopback. */
+export function isBlockedPrivateIp(ip: string): boolean {
+  const family = isIP(ip)
+  if (family === 4) {
+    const parts = ip.split('.').map(n => Number.parseInt(n, 10))
+    const a = parts[0] ?? 0
+    const b = parts[1] ?? 0
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    if (a >= 224) return true
+    return false
+  }
+  if (family === 6) {
+    const norm = ip.toLowerCase()
+    if (norm === '::1' || norm === '::') return true
+    if (norm.startsWith('fc') || norm.startsWith('fd')) return true
+    if (norm.startsWith('fe80:')) return true
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(norm)
+    if (mapped?.[1] !== undefined) return isBlockedPrivateIp(mapped[1])
+    return false
+  }
+  return false
+}
+
+export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`SSRF guard blocked protocol "${parsed.protocol}". Only http/https allowed.`)
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) {
+    throw new Error(`SSRF guard blocked internal hostname "${host}".`)
+  }
+  if (isIP(host) !== 0) {
+    if (isBlockedPrivateIp(host)) {
+      throw new Error(`SSRF guard blocked private/loopback IP "${host}".`)
+    }
+    return parsed
+  }
+  const resolved = await lookup(host, { all: true })
+  if (resolved.length === 0) {
+    throw new Error(`DNS resolution failed for "${host}".`)
+  }
+  for (const record of resolved) {
+    if (isBlockedPrivateIp(record.address)) {
+      throw new Error(`SSRF guard blocked host "${host}" resolving to private IP "${record.address}".`)
+    }
+  }
+  return parsed
+}
+
+function searchDirectory(rootDir: string, query: string, maxHits: number): { file: string; line: number; text: string }[] {
+  const hits: { file: string; line: number; text: string }[] = []
+  const needle = query.toLowerCase()
+  const stack: string[] = [rootDir]
+  while (stack.length > 0 && hits.length < maxHits) {
+    const dir = stack.pop()
+    if (dir === undefined) break
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (hits.length >= maxHits) break
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist') continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        stack.push(full)
+      } else if (entry.isFile()) {
+        try {
+          const st = statSync(full)
+          if (st.size > 512_000) continue
+          const lines = readFileSync(full, 'utf8').split(/\r?\n/)
+          for (let i = 0; i < lines.length && hits.length < maxHits; i += 1) {
+            const lineText = lines[i] ?? ''
+            if (lineText.toLowerCase().includes(needle)) {
+              hits.push({ file: full, line: i + 1, text: lineText.slice(0, 240) })
+            }
+          }
+        } catch {
+          // Skip binary or unreadable files.
+        }
+      }
+    }
+  }
+  return hits
+}
+
+export interface CoreWeaponsContext {
+  readonly workspaceRoot: string
+  readonly getSessionStore: () => AgentSessionStore
+  readonly resolveVaultSecret: (name: string) => string | undefined
+}
+
+export function createCoreWeapons(ctx: CoreWeaponsContext): {
+  readonly tools: NyxTool[]
+  readonly dispose: () => void
+} {
+  const processes = new Map<string, ManagedProcess>()
+  let procSeq = 0
+
+  const resolvePath = (raw: string): string => {
+    const p = raw.trim()
+    return p.startsWith('/') ? resolve(p) : resolve(ctx.workspaceRoot, p)
+  }
+
+  const tools: NyxTool[] = [
+    defineTool({
+      name: 'bash_exec',
+      description: 'Execute a bash command with bounded timeout and output capture.',
+      parameters: {
+        command: { type: 'string', required: true },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'integer' },
+      },
+      execute: async (args, callCtx) => {
+        const command = String(args.command ?? '')
+        const cwd = typeof args.cwd === 'string' && args.cwd.trim().length > 0
+          ? resolvePath(args.cwd)
+          : ctx.workspaceRoot
+        const timeoutMs = Math.max(1000, Math.min(300_000, Number(args.timeoutMs ?? 60_000)))
+        try {
+          const { stdout, stderr } = await execFileAsync('bash', ['-lc', command], {
+            cwd,
+            timeout: timeoutMs,
+            maxBuffer: 1_048_576,
+            signal: callCtx.signal,
+          })
+          return { ok: true, exitCode: 0, stdout: stdout.slice(0, 32_768), stderr: stderr.slice(0, 16_384) }
+        } catch (error) {
+          const err = error as { code?: number | string; stdout?: string; stderr?: string; message?: string }
+          return {
+            ok: false,
+            exitCode: typeof err.code === 'number' ? err.code : 1,
+            stdout: String(err.stdout ?? '').slice(0, 32_768),
+            stderr: String(err.stderr ?? err.message ?? error).slice(0, 16_384),
+          }
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'process_manage',
+      description: 'Start, list, inspect logs, or stop background shell processes.',
+      parameters: {
+        op: { type: 'string', required: true, enum: ['start', 'list', 'logs', 'kill'] },
+        id: { type: 'string' },
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+      },
+      execute: (args) => {
+        const op = String(args.op ?? 'list')
+        if (op === 'start') {
+          const command = String(args.command ?? '').trim()
+          if (command.length === 0) throw new Error('process_manage start requires command.')
+          const cwd = typeof args.cwd === 'string' && args.cwd.trim().length > 0
+            ? resolvePath(args.cwd)
+            : ctx.workspaceRoot
+          const id = `proc_${++procSeq}`
+          const child = spawn('bash', ['-lc', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+          const rec: ManagedProcess = { id, command, child, startedAt: Date.now(), stdout: '', stderr: '', exitCode: null }
+          child.stdout?.on('data', (chunk: Buffer) => { rec.stdout = appendBounded(rec.stdout, chunk) })
+          child.stderr?.on('data', (chunk: Buffer) => { rec.stderr = appendBounded(rec.stderr, chunk) })
+          child.on('exit', (code) => { rec.exitCode = code })
+          processes.set(id, rec)
+          return { ok: true, id, pid: child.pid ?? null, command }
+        }
+        if (op === 'list') {
+          return {
+            processes: [...processes.values()].map(p => ({
+              id: p.id,
+              pid: p.child.pid ?? null,
+              command: p.command,
+              startedAt: p.startedAt,
+              exitCode: p.exitCode,
+            })),
+          }
+        }
+        const id = String(args.id ?? '')
+        const proc = processes.get(id)
+        if (proc === undefined) return { ok: false, error: `Process "${id}" not found.` }
+        if (op === 'logs') {
+          return { ok: true, id, exitCode: proc.exitCode, stdout: proc.stdout, stderr: proc.stderr }
+        }
+        if (op === 'kill') {
+          proc.child.kill('SIGTERM')
+          return { ok: true, id, killed: true }
+        }
+        return { ok: false, error: `Unknown op "${op}".` }
+      },
+    }),
+
+    defineTool({
+      name: 'fs_read',
+      description: 'Read a UTF-8 file slice with optional 1-indexed startLine and endLine.',
+      parameters: {
+        path: { type: 'string', required: true },
+        startLine: { type: 'integer' },
+        endLine: { type: 'integer' },
+      },
+      execute: (args) => {
+        const target = resolvePath(String(args.path ?? ''))
+        const raw = readFileSync(target, 'utf8')
+        const lines = raw.split(/\r?\n/)
+        const start = typeof args.startLine === 'number' ? Math.max(1, Math.floor(args.startLine)) : 1
+        const end = typeof args.endLine === 'number' ? Math.min(lines.length, Math.floor(args.endLine)) : Math.min(lines.length, start + 399)
+        const slice = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join('\n')
+        return { path: target, totalLines: lines.length, startLine: start, endLine: end, content: slice.slice(0, 65_536) }
+      },
+    }),
+
+    defineTool({
+      name: 'fs_write',
+      description: 'Write UTF-8 content to a file, creating parent directories if needed.',
+      parameters: {
+        path: { type: 'string', required: true },
+        content: { type: 'string', required: true },
+      },
+      execute: (args) => {
+        const target = resolvePath(String(args.path ?? ''))
+        const content = String(args.content ?? '')
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(target, content, 'utf8')
+        return { ok: true, path: target, bytes: Buffer.byteLength(content, 'utf8') }
+      },
+    }),
+
+    defineTool({
+      name: 'fs_edit',
+      description: 'Replace an exact unique substring inside an existing UTF-8 file.',
+      parameters: {
+        path: { type: 'string', required: true },
+        oldText: { type: 'string', required: true },
+        newText: { type: 'string', required: true },
+        allowMultiple: { type: 'boolean' },
+      },
+      execute: (args) => {
+        const target = resolvePath(String(args.path ?? ''))
+        const oldText = String(args.oldText ?? '')
+        const newText = String(args.newText ?? '')
+        if (oldText.length === 0) throw new Error('fs_edit requires non-empty oldText.')
+        const raw = readFileSync(target, 'utf8')
+        const firstIdx = raw.indexOf(oldText)
+        if (firstIdx < 0) throw new Error(`oldText not found in ${target}.`)
+        const secondIdx = raw.indexOf(oldText, firstIdx + oldText.length)
+        if (secondIdx >= 0 && args.allowMultiple !== true) {
+          throw new Error(`oldText matched multiple locations in ${target}; set allowMultiple=true or widen context.`)
+        }
+        const updated = args.allowMultiple === true
+          ? raw.replaceAll(oldText, newText)
+          : raw.slice(0, firstIdx) + newText + raw.slice(firstIdx + oldText.length)
+        writeFileSync(target, updated, 'utf8')
+        return { ok: true, path: target, replaced: args.allowMultiple === true ? raw.split(oldText).length - 1 : 1 }
+      },
+    }),
+
+    defineTool({
+      name: 'fs_list',
+      description: 'List directory entries with type and size.',
+      parameters: { path: { type: 'string' } },
+      execute: (args) => {
+        const target = resolvePath(typeof args.path === 'string' && args.path.trim().length > 0 ? args.path : '.')
+        const entries = readdirSync(target, { withFileTypes: true }).map((entry) => {
+          let size = 0
+          if (entry.isFile()) {
+            try { size = statSync(join(target, entry.name)).size } catch { size = 0 }
+          }
+          return { name: entry.name, type: entry.isDirectory() ? 'dir' : (entry.isFile() ? 'file' : 'other'), size }
+        })
+        return { path: target, entries: entries.slice(0, 500) }
+      },
+    }),
+
+    defineTool({
+      name: 'fs_search',
+      description: 'Recursively search text across files under a directory (skips node_modules/.git/dist).',
+      parameters: {
+        query: { type: 'string', required: true },
+        path: { type: 'string' },
+        maxHits: { type: 'integer' },
+      },
+      execute: (args) => {
+        const target = resolvePath(typeof args.path === 'string' && args.path.trim().length > 0 ? args.path : '.')
+        const maxHits = Math.max(1, Math.min(200, Number(args.maxHits ?? 50)))
+        return { path: target, hits: searchDirectory(target, String(args.query ?? ''), maxHits) }
+      },
+    }),
+
+    defineTool({
+      name: 'web_fetch',
+      description: 'SSRF-hardened HTTP GET/fetch returning text content (blocks loopback, RFC1918, and cloud metadata IPs).',
+      parameters: {
+        url: { type: 'string', required: true },
+        maxBytes: { type: 'integer' },
+      },
+      execute: async (args, callCtx) => {
+        const safeUrl = await assertSafeExternalUrl(String(args.url ?? ''))
+        const maxBytes = Math.max(256, Math.min(262_144, Number(args.maxBytes ?? 32_768)))
+        const res = await fetch(safeUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: { 'user-agent': 'NyxOS/1.0 (+https://github.com/establishmyass/nyx-os)' },
+          signal: callCtx.signal ?? AbortSignal.timeout(15_000),
+        })
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get('location') ?? ''
+          return { ok: false, status: res.status, redirect: location, body: 'Redirect blocked by SSRF policy.' }
+        }
+        const text = (await res.text()).slice(0, maxBytes)
+        return { ok: res.ok, status: res.status, contentType: res.headers.get('content-type') ?? '', body: text }
+      },
+    }),
+
+    defineTool({
+      name: 'web_search',
+      description: 'Search the live web using Brave Search API, Tavily API, or DuckDuckGo HTML fallback.',
+      parameters: {
+        query: { type: 'string', required: true },
+        limit: { type: 'integer' },
+      },
+      execute: async (args) => {
+        const query = String(args.query ?? '').trim()
+        const limit = Math.max(1, Math.min(10, Number(args.limit ?? 5)))
+        if (query.length === 0) throw new Error('web_search requires a non-empty query.')
+        const braveKey = ctx.resolveVaultSecret('BRAVE_API_KEY')
+        if (braveKey) {
+          const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`
+          const res = await fetch(url, {
+            headers: { 'X-Subscription-Token': braveKey, accept: 'application/json' },
+            signal: AbortSignal.timeout(12_000),
+          })
+          if (res.ok) {
+            const data = await res.json() as { web?: { results?: { title?: string; url?: string; description?: string }[] } }
+            return {
+              provider: 'brave',
+              results: (data.web?.results ?? []).slice(0, limit).map(r => ({
+                title: r.title ?? '',
+                url: r.url ?? '',
+                snippet: r.description ?? '',
+              })),
+            }
+          }
+        }
+        const tavilyKey = ctx.resolveVaultSecret('TAVILY_API_KEY')
+        if (tavilyKey) {
+          const res = await fetch('https://api.tavily.com/search', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ api_key: tavilyKey, query, max_results: limit }),
+            signal: AbortSignal.timeout(12_000),
+          })
+          if (res.ok) {
+            const data = await res.json() as { results?: { title?: string; url?: string; content?: string }[] }
+            return {
+              provider: 'tavily',
+              results: (data.results ?? []).slice(0, limit).map(r => ({
+                title: r.title ?? '',
+                url: r.url ?? '',
+                snippet: r.content ?? '',
+              })),
+            }
+          }
+        }
+        const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
+        const res = await fetch(ddgUrl, {
+          headers: { 'user-agent': 'NyxOS/1.0' },
+          signal: AbortSignal.timeout(12_000),
+        })
+        const html = await res.text()
+        const results: { title: string; url: string; snippet: string }[] = []
+        const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
+        let m: RegExpExecArray | null
+        while ((m = re.exec(html)) !== null && results.length < limit) {
+          results.push({
+            title: (m[2] ?? '').replace(/<[^>]+>/g, '').trim(),
+            url: (m[1] ?? '').trim(),
+            snippet: '',
+          })
+        }
+        return { provider: 'duckduckgo-html', results }
+      },
+    }),
+
+    defineTool({
+      name: 'ssh_exec',
+      description: 'Execute a command on a remote host via OpenSSH in non-interactive BatchMode.',
+      parameters: {
+        host: { type: 'string', required: true },
+        command: { type: 'string', required: true },
+        user: { type: 'string' },
+        port: { type: 'integer' },
+        timeoutMs: { type: 'integer' },
+      },
+      execute: async (args, callCtx) => {
+        const host = String(args.host ?? '').trim()
+        const user = typeof args.user === 'string' && args.user.trim().length > 0 ? args.user.trim() : undefined
+        const target = user ? `${user}@${host}` : host
+        const port = typeof args.port === 'number' ? String(Math.floor(args.port)) : '22'
+        const timeoutMs = Math.max(2000, Math.min(180_000, Number(args.timeoutMs ?? 30_000)))
+        const command = String(args.command ?? '')
+        const { stdout, stderr } = await execFileAsync(
+          'ssh',
+          ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-p', port, target, command],
+          { timeout: timeoutMs, maxBuffer: 512_000, signal: callCtx.signal },
+        )
+        return { ok: true, target, stdout: stdout.slice(0, 32_768), stderr: stderr.slice(0, 16_384) }
+      },
+    }),
+
+    defineTool({
+      name: 'schedule_manage',
+      description: 'Create, list, or delete recurring autonomous agent tasks persisted in SQLite.',
+      parameters: {
+        op: { type: 'string', required: true, enum: ['create', 'list', 'delete'] },
+        id: { type: 'string' },
+        prompt: { type: 'string' },
+        intervalMinutes: { type: 'integer' },
+        sessionId: { type: 'string' },
+      },
+      execute: (args, callCtx) => {
+        const store = ctx.getSessionStore()
+        const op = String(args.op ?? 'list')
+        if (op === 'create') {
+          const prompt = String(args.prompt ?? '').trim()
+          if (prompt.length === 0) throw new Error('schedule_manage create requires prompt.')
+          const minutes = Math.max(1, Number(args.intervalMinutes ?? 60))
+          const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim().length > 0
+            ? args.sessionId.trim()
+            : callCtx.sessionId
+          return store.scheduleTask({ sessionId, prompt, intervalMs: minutes * 60_000 })
+        }
+        if (op === 'delete') {
+          return { deleted: store.deleteScheduledTask(String(args.id ?? '')) }
+        }
+        return { tasks: store.listScheduledTasks() }
+      },
+    }),
+  ]
+
+  return {
+    tools,
+    dispose: () => {
+      for (const proc of processes.values()) {
+        if (proc.exitCode === null) proc.child.kill('SIGTERM')
+      }
+      processes.clear()
+    },
+  }
+}
+
+export function vaultSecretHelper(vault: CredentialsVault | undefined, name: string): string | undefined {
+  return vault !== undefined ? vault.resolve(name) : process.env[name]
+}

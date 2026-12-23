@@ -1,0 +1,27 @@
+{
+  "name": "@nyx-os/web",
+  "version": "1.0.0",
+  "description": "Unified zero-CDN Nyx OS Cockpit PWA with live SSE Chat, Skydive Live, Model Role Matrix, and 11 sovereign tabs.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "dependencies": {
+    "@nyx-os/agent": "workspace:*",
+    "@nyx-os/channels": "workspace:*",
+    "@nyx-os/cortex": "workspace:*",
+    "@nyx-os/forge": "workspace:*",
+    "@nyx-os/kernel": "workspace:*",
+    "@nyx-os/memory": "workspace:*",
+    "@nyx-os/mesh": "workspace:*",
+    "@nyx-os/missions": "workspace:*",
+    "@nyx-os/pulse": "workspace:*",
+    "@nyx-os/router": "workspace:*",
+    "@nyx-os/sentinel": "workspace:*",
+    "@nyx-os/skydive": "workspace:*"
+  },
+  "devDependencies": {
+    "@nyx-os/llm": "workspace:*"
+  }
+}

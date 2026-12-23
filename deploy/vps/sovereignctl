@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
+ENV_FILE="$SCRIPT_DIR/.env"
+BACKUP_DIR="$SCRIPT_DIR/backups"
+
+compose() {
+  if [ -f "$ENV_FILE" ]; then
+    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+  else
+    docker compose -f "$COMPOSE_FILE" "$@"
+  fi
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  up)
+    compose up -d "$@"
+    ;;
+  down)
+    compose down "$@"
+    ;;
+  status)
+    compose ps "$@"
+    ;;
+  logs)
+    compose logs -f --tail=100 "$@"
+    ;;
+  token)
+    compose logs --tail=200 sovereign | grep -Eo 'http://[^ ]+\?token=[^ ]+' | tail -n 1 || echo "No launch token URL found in recent logs."
+    ;;
+  backup)
+    mkdir -p "$BACKUP_DIR"
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    out="$BACKUP_DIR/sovereign-backup-${stamp}.tar.gz"
+    docker run --rm \
+      -v sovereign_sovereign_data:/data/sovereign:ro \
+      -v "$BACKUP_DIR":/backups \
+      debian:trixie-slim \
+      tar -czf "/backups/sovereign-backup-${stamp}.tar.gz" -C /data sovereign
+    chmod 600 "$out"
+    echo "Backup created: $out"
+    ;;
+  restore)
+    archive="${1:-}"
+    if [ -z "$archive" ] || [ ! -f "$archive" ]; then
+      echo "Usage: ./sovereignctl restore <backup.tar.gz>" >&2
+      exit 2
+    fi
+    abs_dir="$(cd "$(dirname "$archive")" && pwd)"
+    base_name="$(basename "$archive")"
+    docker run --rm \
+      -v sovereign_sovereign_data:/data/sovereign \
+      -v "$abs_dir":/backups:ro \
+      debian:trixie-slim \
+      sh -c "rm -rf /data/sovereign/* && tar -xzf '/backups/${base_name}' -C /data"
+    echo "Restored backup from $archive. Restart with: ./sovereignctl up"
+    ;;
+  doctor)
+    echo "=== Sovereign VPS Doctor ==="
+    for bin in docker curl openssl; do
+      if command -v "$bin" >/dev/null 2>&1; then
+        echo "[ok] $bin found"
+      else
+        echo "[warn] $bin not found"
+      fi
+    done
+    if [ -f "$ENV_FILE" ]; then
+      perms="$(stat -c '%a' "$ENV_FILE" 2>/dev/null || stat -f '%Lp' "$ENV_FILE" 2>/dev/null || echo unknown)"
+      echo "[info] .env permissions: $perms (recommended: 600)"
+      if grep -q 'REPLACE_WITH_CADDY_BCRYPT_HASH' "$ENV_FILE"; then
+        echo "[warn] SOVEREIGN_ADMIN_PASSWORD_HASH still uses placeholder value"
+      else
+        echo "[ok] SOVEREIGN_ADMIN_PASSWORD_HASH customized"
+      fi
+    else
+      echo "[warn] $ENV_FILE missing (copy from .env.example)"
+    fi
+    ;;
+  help|-h|--help|*)
+    cat <<'EOF'
+sovereignctl — manage a self-hosted Sovereign VPS deployment
+
+Commands:
+  up [--profile tailnet]   Start the Compose stack
+  down                     Stop the Compose stack
+  status                   Show container status
+  logs [service]           Follow logs
+  token                    Print the latest Web UI launch-token URL
+  backup                   Archive the sovereign_data volume to ./backups/
+  restore <archive.tar.gz> Restore the sovereign_data volume from an archive
+  doctor                   Verify host tools, .env permissions, and auth hash
+EOF
+    ;;
+esac

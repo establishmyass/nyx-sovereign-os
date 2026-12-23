@@ -1,0 +1,150 @@
+/**
+ * Native Google Gemini `streamGenerateContent?alt=sse` driver (Gemini Ultra 5x + AI Studio).
+ * @module @nyx-os/llm/drivers/gemini
+ */
+
+import { randomUUID } from 'node:crypto'
+import { iterateSseData } from '../sse.ts'
+import {
+  LlmHttpError,
+  type LlmMessage,
+  type LlmStreamEvent,
+  type LlmStreamRequest,
+  type ResolvedEndpoint,
+} from '../types.ts'
+
+function formatGeminiContents(messages: readonly LlmMessage[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = []
+  for (const msg of messages) {
+    if (msg.role === 'system') continue
+    if (msg.role === 'tool') {
+      out.push({
+        role: 'user',
+        parts: [{
+          functionResponse: {
+            name: msg.toolName ?? 'tool',
+            response: { result: msg.content },
+          },
+        }],
+      })
+      continue
+    }
+    if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
+      const parts: Record<string, unknown>[] = []
+      if (msg.content.length > 0) parts.push({ text: msg.content })
+      for (const call of msg.toolCalls) {
+        parts.push({ functionCall: { name: call.name, args: call.arguments } })
+      }
+      out.push({ role: 'model', parts })
+      continue
+    }
+    out.push({
+      role: msg.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: msg.content }],
+    })
+  }
+  return out
+}
+
+export async function* streamGemini(
+  endpoint: ResolvedEndpoint,
+  req: LlmStreamRequest,
+): AsyncGenerator<LlmStreamEvent, void> {
+  const base = endpoint.baseUrl.replace(/\/+$/, '')
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  let url = `${base}/v1beta/models/${encodeURIComponent(endpoint.model)}:streamGenerateContent?alt=sse`
+
+  if (endpoint.oauthToken !== undefined && endpoint.oauthToken.length > 0) {
+    headers.authorization = `Bearer ${endpoint.oauthToken}`
+  } else if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
+    url += `&key=${encodeURIComponent(endpoint.apiKey)}`
+  } else {
+    throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing GEMINI_API_KEY or GOOGLE_OAUTH_ACCESS_TOKEN')
+  }
+
+  const sysParts = [
+    ...(req.systemPrompt !== undefined && req.systemPrompt.length > 0 ? [req.systemPrompt] : []),
+    ...req.messages.filter(m => m.role === 'system').map(m => m.content),
+  ]
+  const payload: Record<string, unknown> = {
+    contents: formatGeminiContents(req.messages),
+    ...(sysParts.length > 0 ? { systemInstruction: { parts: [{ text: sysParts.join('\n\n') }] } } : {}),
+    generationConfig: {
+      ...(req.maxTokens !== undefined ? { maxOutputTokens: req.maxTokens } : {}),
+      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+    },
+    ...(req.tools !== undefined && req.tools.length > 0 ? {
+      tools: [{
+        functionDeclarations: req.tools.map(t => ({
+          name: t.name,
+          description: t.description,
+          parameters: t.inputSchema,
+        })),
+      }],
+    } : {}),
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    ...(req.signal === undefined ? {} : { signal: req.signal }),
+  })
+  if (!res.ok || res.body === null) {
+    const errText = await res.text().catch(() => '')
+    throw new LlmHttpError(endpoint.provider, endpoint.model, res.status, errText)
+  }
+
+  let inputTokens = 0
+  let outputTokens = 0
+  let cacheReadTokens = 0
+  let stopReason = 'STOP'
+
+  for await (const raw of iterateSseData(res.body, req.signal)) {
+    if (raw === '[DONE]') break
+    let chunk: Record<string, unknown>
+    try {
+      chunk = JSON.parse(raw) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : []
+    const first = candidates[0] as {
+      finishReason?: string
+      content?: { parts?: { text?: string; thought?: boolean; functionCall?: { name?: string; args?: Record<string, unknown> } }[] }
+    } | undefined
+    if (typeof first?.finishReason === 'string') stopReason = first.finishReason
+    const parts = first?.content?.parts ?? []
+    for (const part of parts) {
+      if (typeof part.text === 'string' && part.text.length > 0) {
+        if (part.thought === true) {
+          yield { type: 'thinking-delta', delta: part.text }
+        } else {
+          yield { type: 'text-delta', delta: part.text }
+        }
+      } else if (part.functionCall?.name !== undefined) {
+        yield {
+          type: 'tool-call',
+          call: {
+            id: `gem_${randomUUID().slice(0, 8)}`,
+            name: part.functionCall.name,
+            arguments: part.functionCall.args ?? {},
+          },
+        }
+      }
+    }
+    const meta = chunk.usageMetadata as {
+      promptTokenCount?: number
+      candidatesTokenCount?: number
+      cachedContentTokenCount?: number
+    } | undefined
+    if (meta !== undefined) {
+      inputTokens = meta.promptTokenCount ?? inputTokens
+      outputTokens = meta.candidatesTokenCount ?? outputTokens
+      cacheReadTokens = meta.cachedContentTokenCount ?? cacheReadTokens
+    }
+  }
+
+  yield { type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens } }
+  yield { type: 'done', stopReason, routeUsed: `${endpoint.provider}/${endpoint.model}` }
+}

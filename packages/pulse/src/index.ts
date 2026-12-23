@@ -1,0 +1,236 @@
+/**
+ * @nyx-os/pulse — Proactive Pulse notifications, quiet-hours digest buffering,
+ * HMAC-SHA256 outbound webhooks, and VPS resource watchdog.
+ * @module @nyx-os/pulse
+ */
+
+import { createHmac } from 'node:crypto'
+import { BaseNyxService, defineTool, type Disposer, type NyxKernel } from '@nyx-os/kernel'
+import { sampleVpsHealth } from './health.ts'
+import { bypassesQuietHours, isWithinQuietHours } from './quiet-hours.ts'
+import type {
+  HealthThresholds,
+  ProactivePulseConfig,
+  PulseUrgency,
+  QuietHoursWindow,
+  VpsHealthSnapshot,
+} from './types.ts'
+
+export type * from './types.ts'
+export { sampleVpsHealth } from './health.ts'
+export { bypassesQuietHours, isWithinQuietHours, localHourInTimeZone } from './quiet-hours.ts'
+
+export interface PulseMessage {
+  readonly title: string
+  readonly body: string
+  readonly urgency: PulseUrgency
+  readonly source: string
+  readonly tags?: readonly string[]
+  readonly createdAt: number
+}
+
+export interface PulseDispatchResult {
+  readonly delivered: boolean
+  readonly deferredToDigest: boolean
+  readonly channels: readonly string[]
+}
+
+export type PulseChannelPushHook = (message: PulseMessage) => Promise<void> | void
+
+export interface NyxPulseOptions {
+  readonly webhookUrl?: string
+  readonly webhookSecret?: string
+  readonly webhookTimeoutMs?: number
+  readonly quietHours?: QuietHoursWindow
+  readonly healthCheckPath?: string
+  readonly watchdogIntervalMs?: number
+  readonly watchdogCooldownMs?: number
+  readonly thresholds?: HealthThresholds
+  readonly registerTools?: boolean
+}
+
+const URGENCIES = new Set<PulseUrgency>(['low', 'normal', 'high', 'critical'])
+
+export class NyxPulseService extends BaseNyxService {
+  private readonly cfg: ProactivePulseConfig
+  private readonly digestBuffer: PulseMessage[] = []
+  private readonly lastWatchdogAlerts = new Map<string, number>()
+  private readonly pushHooks = new Set<PulseChannelPushHook>()
+  private readonly disposers: Disposer[] = []
+  private timer: ReturnType<typeof setInterval> | undefined
+
+  constructor(options: NyxPulseOptions = {}) {
+    super('pulse')
+    this.cfg = {
+      ...(options.webhookUrl === undefined ? {} : { webhookUrl: options.webhookUrl }),
+      ...(options.webhookSecret === undefined ? {} : { webhookSecret: options.webhookSecret }),
+      webhookTimeoutMs: options.webhookTimeoutMs ?? 10_000,
+      quietHours: options.quietHours ?? { startHour: 23, endHour: 8, timeZone: process.env.TZ || 'UTC' },
+      healthCheckPath: options.healthCheckPath ?? '/',
+      watchdogIntervalMs: options.watchdogIntervalMs ?? 300_000,
+      watchdogCooldownMs: options.watchdogCooldownMs ?? 1_800_000,
+      thresholds: options.thresholds ?? { diskWarnPercent: 85, memWarnPercent: 90, loadPerCoreWarn: 2.0 },
+      registerTools: options.registerTools ?? true,
+    }
+  }
+
+  registerPushHook(hook: PulseChannelPushHook): Disposer {
+    this.pushHooks.add(hook)
+    return () => { this.pushHooks.delete(hook) }
+  }
+
+  override start(kernel: NyxKernel): void {
+    super.start(kernel)
+    if (this.cfg.registerTools) {
+      const tools = kernel.get<import('@nyx-os/kernel').ToolRegistry>('tools')
+      if (tools !== undefined) {
+        this.disposers.push(
+          tools.register(defineTool({
+            name: 'pulse_notify',
+            description: 'Send a proactive briefing or alert to the owner (respects quiet hours for low/normal urgency).',
+            parameters: {
+              title: { type: 'string', required: true },
+              body: { type: 'string', required: true },
+              urgency: { type: 'string', enum: ['low', 'normal', 'high', 'critical'] },
+              source: { type: 'string' },
+            },
+            execute: async args => this.notify({
+              title: String(args.title ?? ''),
+              body: String(args.body ?? ''),
+              urgency: URGENCIES.has(args.urgency as PulseUrgency) ? args.urgency as PulseUrgency : 'normal',
+              source: typeof args.source === 'string' && args.source.trim().length > 0 ? args.source : 'agent',
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'pulse_status',
+            description: 'Inspect VPS CPU, memory, disk health, and buffered quiet-hours digest count.',
+            parameters: {},
+            execute: () => ({
+              health: this.health(),
+              bufferedCount: this.pendingDigestCount(),
+              quietHours: this.cfg.quietHours,
+            }),
+          })),
+        )
+      }
+    }
+
+    if (this.cfg.watchdogIntervalMs > 0) {
+      this.timer = setInterval(() => {
+        void this.runWatchdogCheck()
+      }, this.cfg.watchdogIntervalMs)
+      this.timer.unref?.()
+    }
+  }
+
+  override stop(): void {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer)
+      this.timer = undefined
+    }
+    while (this.disposers.length > 0) {
+      this.disposers.pop()?.()
+    }
+    super.stop()
+  }
+
+  health(): VpsHealthSnapshot {
+    return sampleVpsHealth(this.cfg.healthCheckPath, this.cfg.thresholds)
+  }
+
+  pendingDigestCount(): number {
+    return this.digestBuffer.length
+  }
+
+  async notify(input: {
+    readonly title: string
+    readonly body: string
+    readonly urgency?: PulseUrgency
+    readonly source?: string
+    readonly tags?: readonly string[]
+    readonly now?: Date
+  }): Promise<PulseDispatchResult> {
+    const urgency: PulseUrgency = input.urgency ?? 'normal'
+    const nowDate = input.now ?? new Date()
+    const message: PulseMessage = {
+      title: input.title,
+      body: input.body,
+      urgency,
+      source: input.source ?? 'nyx',
+      ...(input.tags === undefined ? {} : { tags: input.tags }),
+      createdAt: nowDate.getTime(),
+    }
+
+    if (isWithinQuietHours(this.cfg.quietHours, nowDate) && !bypassesQuietHours(urgency)) {
+      this.digestBuffer.push(message)
+      return { delivered: false, deferredToDigest: true, channels: ['digest'] }
+    }
+    return this.deliverNow(message)
+  }
+
+  async flushDigest(): Promise<{ count: number; delivered: boolean }> {
+    if (this.digestBuffer.length === 0) return { count: 0, delivered: false }
+    const items = this.digestBuffer.splice(0)
+    const body = items.map(item => `• **[${item.source}] ${item.title}**: ${item.body}`).join('\n')
+    const res = await this.deliverNow({
+      title: `Quiet-Hours Digest (${items.length})`,
+      body,
+      urgency: 'normal',
+      source: 'pulse-digest',
+      createdAt: Date.now(),
+    })
+    return { count: items.length, delivered: res.delivered }
+  }
+
+  private async deliverNow(message: PulseMessage): Promise<PulseDispatchResult> {
+    const channels: string[] = []
+    this.kernelRef?.emit('pulse:notify', message)
+    for (const hook of this.pushHooks) {
+      try {
+        await hook(message)
+        channels.push('hook')
+      } catch {
+        // Channel failure does not abort remaining delivery paths.
+      }
+    }
+    if (this.cfg.webhookUrl !== undefined && this.cfg.webhookUrl.trim().length > 0) {
+      try {
+        const bodyStr = JSON.stringify(message)
+        const headers: Record<string, string> = { 'content-type': 'application/json' }
+        if (this.cfg.webhookSecret !== undefined && this.cfg.webhookSecret.length > 0) {
+          const sig = createHmac('sha256', this.cfg.webhookSecret).update(bodyStr).digest('hex')
+          headers['x-nyx-signature'] = `sha256=${sig}`
+          headers['x-sovereign-signature'] = `sha256=${sig}`
+        }
+        const ctrl = new AbortController()
+        const t = setTimeout(() => ctrl.abort(), this.cfg.webhookTimeoutMs)
+        try {
+          const res = await fetch(this.cfg.webhookUrl, { method: 'POST', headers, body: bodyStr, signal: ctrl.signal })
+          if (res.ok) channels.push('webhook')
+        } finally {
+          clearTimeout(t)
+        }
+      } catch {
+        // Webhook failure is soft-isolated.
+      }
+    }
+    return { delivered: true, deferredToDigest: false, channels }
+  }
+
+  private async runWatchdogCheck(): Promise<void> {
+    const snap = this.health()
+    if (snap.warnings.length === 0) return
+    const key = snap.warnings.join('|')
+    const now = Date.now()
+    const last = this.lastWatchdogAlerts.get(key) ?? 0
+    if (now - last < this.cfg.watchdogCooldownMs) return
+    this.lastWatchdogAlerts.set(key, now)
+    await this.notify({
+      title: 'VPS Health Warning',
+      body: snap.warnings.join('\n'),
+      urgency: 'high',
+      source: 'pulse-watchdog',
+      tags: ['vps', 'health'],
+    })
+  }
+}

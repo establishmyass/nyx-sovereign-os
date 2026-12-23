@@ -1,0 +1,53 @@
+/**
+ * @nyx-os/kernel — pure sovereign micro-kernel exports.
+ * @module @nyx-os/kernel
+ */
+
+export {
+  NyxError,
+  brandString,
+  type Branded,
+} from './errors.ts'
+export {
+  BaseNyxService,
+  NyxKernel,
+  type Disposer,
+  type KernelEventHandler,
+  type NyxService,
+  type WaterfallMiddleware,
+} from './kernel.ts'
+export {
+  CredentialsVault,
+  parseEnvFile,
+} from './vault.ts'
+export {
+  SystemPromptRegistry,
+  type AssembledPrompt,
+  type PromptSectionSpec,
+  type RenderedPromptPart,
+} from './prompt.ts'
+export {
+  ToolRegistry,
+  defineTool,
+  toolToJsonSchema,
+  type NyxTool,
+  type NyxToolCallContext,
+  type NyxToolParamType,
+  type NyxToolParameter,
+  type NyxToolSchema,
+  type ToolPostExecuteEvent,
+  type ToolPreExecuteDecision,
+  type ToolPreExecuteRequest,
+} from './tools.ts'
+export {
+  NyxHttpServer,
+  openSseStream,
+  readBoundedBody,
+  safeEqualString,
+  verifyHmacOrBearer,
+  writeJson,
+  writeText,
+  type HttpRouteSpec,
+  type RouteHandler,
+  type SseStreamHandle,
+} from './http.ts'

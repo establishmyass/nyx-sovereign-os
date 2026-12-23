@@ -1,0 +1,767 @@
+/**
+ * @nyx-os/web — Unified zero-CDN Nyx OS Cockpit PWA & SSE Chat API service
+ * mounted simultaneously at `/` and `/sovereign`.
+ * @module @nyx-os/web
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { NyxAgentService } from '@nyx-os/agent'
+import type { NyxChannelsService } from '@nyx-os/channels'
+import type { NyxCortexService } from '@nyx-os/cortex'
+import {
+  isHttpJsonSpec,
+  isShellTemplateSpec,
+  type ForgedToolKind,
+  type ForgedToolParameter,
+  type ForgedToolSpec,
+  type NyxForgeService,
+} from '@nyx-os/forge'
+import {
+  BaseNyxService,
+  openSseStream,
+  readBoundedBody,
+  writeJson,
+  writeText,
+  type Disposer,
+  type NyxHttpServer,
+  type NyxKernel,
+} from '@nyx-os/kernel'
+import type { MemoryCategory, NyxMemoryService, PersonaArchetype, PersonaMood } from '@nyx-os/memory'
+import type { MeshNodeKind, MeshPlatform, NyxMeshService } from '@nyx-os/mesh'
+import type { NyxMissionsService } from '@nyx-os/missions'
+import type { NyxPulseService, PulseUrgency } from '@nyx-os/pulse'
+import {
+  MODEL_ROLE_IDS,
+  type ModelRoleId,
+  type NyxRouterService,
+  type RoutingPriority,
+} from '@nyx-os/router'
+import type { ApprovalDecisionAction, NyxSentinelService } from '@nyx-os/sentinel'
+import type {
+  NyxSkydiveService,
+  SkydiveGuiActionKind,
+  SkydiveHudKind,
+  SkydiveMode,
+  SkydiveSurface,
+} from '@nyx-os/skydive'
+import { NYX_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
+
+export { NYX_ICON_SVG, SOVEREIGN_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
+
+const MEMORY_CATEGORIES = new Set<MemoryCategory>([
+  'identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge',
+])
+const PULSE_URGENCIES = new Set<PulseUrgency>(['low', 'normal', 'high', 'critical'])
+const APPROVAL_ACTIONS = new Set<ApprovalDecisionAction>(['approve', 'trust', 'deny'])
+const VALID_ROLES = new Set<string>(MODEL_ROLE_IDS)
+const VALID_PRIORITIES = new Set<RoutingPriority>([
+  'balanced', 'quality', 'latency', 'cost', 'pc-gpu-preferred', 'sovereign-local',
+])
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+}
+
+export interface NyxWebOptions {
+  readonly title?: string
+  readonly browserLivePath?: string
+  readonly maxBodyBytes?: number
+}
+
+export class NyxWebService extends BaseNyxService {
+  private readonly opts: NyxWebOptions
+  private readonly disposers: Disposer[] = []
+
+  constructor(options: NyxWebOptions = {}) {
+    super('web')
+    this.opts = options
+  }
+
+  override start(kernel: NyxKernel): void {
+    super.start(kernel)
+    const http = kernel.get<NyxHttpServer>('http')
+    if (http === undefined) return
+
+    const title = this.opts.title ?? 'Nyx OS · Sovereign Agent Cockpit'
+    const browserLivePath = this.opts.browserLivePath ?? '/browser-live/vnc.html'
+    const maxBodyBytes = this.opts.maxBodyBytes ?? 131_072
+
+    // Public liveness endpoint for Docker/Caddy/systemd healthchecks.
+    this.disposers.push(http.register({
+      kind: 'exact',
+      method: 'GET',
+      path: '/api/health',
+      auth: 'anonymous',
+      handler: (_req, res) => {
+        writeJson(res, 200, {
+          ok: true,
+          name: 'Nyx OS',
+          version: '1.0.0',
+          uptimeSec: Math.floor(process.uptime()),
+          services: kernel.listServices(),
+        })
+      },
+    }))
+
+    for (const base of ['', '/sovereign']) {
+      const html = renderCockpitHtml({ basePath: base, title, browserLivePath })
+      const manifest = buildManifestJson(base, title)
+      const rootPath = base === '' ? '/' : base
+
+      this.disposers.push(
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: rootPath,
+          auth: 'required',
+          handler: (_req, res) => {
+            writeText(res, 200, 'text/html; charset=utf-8', html)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/manifest.webmanifest`,
+          auth: 'required',
+          handler: (_req, res) => {
+            writeText(res, 200, 'application/manifest+json; charset=utf-8', manifest)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/icon.svg`,
+          auth: 'anonymous',
+          handler: (_req, res) => {
+            writeText(res, 200, 'image/svg+xml; charset=utf-8', NYX_ICON_SVG)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/overview`,
+          auth: 'required',
+          handler: async (_req, res) => {
+            writeJson(res, 200, await this.buildOverview())
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: `${base}/api/action`,
+          auth: 'required',
+          handler: async (req, res) => {
+            await this.handleAction(req, res, maxBodyBytes)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/sessions`,
+          auth: 'required',
+          handler: (_req, res) => {
+            const agent = this.kernelRef?.get<NyxAgentService>('agent')
+            writeJson(res, 200, { ok: true, sessions: agent?.listSessions(50) ?? [] })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'DELETE',
+          path: `${base}/api/sessions`,
+          auth: 'required',
+          handler: (_req, res, url) => {
+            const agent = this.kernelRef?.get<NyxAgentService>('agent')
+            const id = url.searchParams.get('id') ?? ''
+            writeJson(res, 200, { ok: true, deleted: agent?.deleteSession(id) ?? false })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/sessions/messages`,
+          auth: 'required',
+          handler: (_req, res, url) => {
+            const agent = this.kernelRef?.get<NyxAgentService>('agent')
+            const sessionId = url.searchParams.get('sessionId') ?? ''
+            writeJson(res, 200, { ok: true, messages: agent?.listMessages(sessionId, 200) ?? [] })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: `${base}/api/chat/stream`,
+          auth: 'required',
+          handler: async (req, res) => {
+            await this.handleChatStream(req, res, maxBodyBytes)
+          },
+        }),
+      )
+    }
+  }
+
+  override stop(): void {
+    while (this.disposers.length > 0) this.disposers.pop()?.()
+    super.stop()
+  }
+
+  private async buildOverview(): Promise<object> {
+    const memory = this.kernelRef?.get<NyxMemoryService>('memory')
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
+    const router = this.kernelRef?.get<NyxRouterService>('router')
+    const missions = this.kernelRef?.get<NyxMissionsService>('missions')
+    const forge = this.kernelRef?.get<NyxForgeService>('forge')
+    const channels = this.kernelRef?.get<NyxChannelsService>('channels')
+    const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
+    const cortex = this.kernelRef?.get<NyxCortexService>('cortex')
+    const skydive = this.kernelRef?.get<NyxSkydiveService>('skydive')
+    const agent = this.kernelRef?.get<NyxAgentService>('agent')
+
+    return {
+      generatedAt: Date.now(),
+      persona: memory === undefined ? null : memory.getPersona(),
+      memory: memory === undefined ? null : {
+        stats: memory.stats(),
+        recent: memory.listRecent(30),
+        commitments: memory.listCommitments('open'),
+        entities: memory.listEntities(30),
+      },
+      sentinel: sentinel === undefined ? null : {
+        audit: sentinel.verifyAuditChain(),
+        breaker: sentinel.breakerSnapshot(),
+        pending: sentinel.pendingApprovals(),
+        leases: sentinel.activeTrustLeases(),
+        taints: sentinel.taintStatus(),
+        recentAudit: sentinel.recentAudit(30),
+      },
+      pulse: pulse === undefined ? null : {
+        health: pulse.health(),
+        bufferedCount: pulse.pendingDigestCount(),
+      },
+      router: router === undefined ? null : {
+        daily: router.dailySummary(),
+        recentDays: router.recentDays(14),
+      },
+      routerFleet: router === undefined ? null : router.fleetStatus(),
+      routerBandit: router === undefined ? [] : router.listBanditArms(),
+      routerRoles: router === undefined ? [] : router.listRoleRoutes(),
+      missions: missions === undefined ? null : missions.listMissions(),
+      missionsReflections: missions === undefined ? [] : missions.listReflections(15),
+      forge: forge === undefined ? null : forge.listTools(),
+      forgeHealth: forge === undefined ? null : forge.healthAudit(),
+      channels: channels === undefined ? null : {
+        status: await channels.listChannels(),
+        inbox: channels.listInbox(25),
+      },
+      mesh: mesh === undefined ? null : {
+        nodes: mesh.listNodes(),
+        iotConfigured: await mesh.isHomeAssistantConfigured(),
+      },
+      cortex: cortex === undefined ? null : {
+        status: cortex.cognitiveStatus(),
+        anticipation: cortex.anticipateNeeds(),
+        dreams: cortex.listDreams(10),
+      },
+      skydive: skydive === undefined ? null : skydive.snapshot(),
+      sessions: agent === undefined ? [] : agent.listSessions(20),
+    }
+  }
+
+  private async handleChatStream(req: IncomingMessage, res: ServerResponse, maxBodyBytes: number): Promise<void> {
+    const raw = await readBoundedBody(req, maxBodyBytes)
+    if (raw === undefined) {
+      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
+      return
+    }
+    let body: Record<string, unknown>
+    try {
+      body = asRecord(JSON.parse(raw.toString('utf8')))
+    } catch {
+      writeJson(res, 400, { ok: false, error: 'invalid_json' })
+      return
+    }
+    const message = asString(body.message)
+    if (message === undefined) {
+      writeJson(res, 400, { ok: false, error: 'missing_message' })
+      return
+    }
+    const agent = this.kernelRef?.get<NyxAgentService>('agent')
+    if (agent === undefined) {
+      writeJson(res, 503, { ok: false, error: 'agent_service_unavailable' })
+      return
+    }
+    const sessionId = asString(body.sessionId)
+    const rawRole = asString(body.role)
+    const role: ModelRoleId | undefined = rawRole !== undefined && VALID_ROLES.has(rawRole)
+      ? rawRole as ModelRoleId
+      : undefined
+    const routeOverride = asString(body.routeOverride)
+
+    const ac = new AbortController()
+    req.on('close', () => { ac.abort() })
+    const sse = openSseStream(res)
+    try {
+      await agent.chat({
+        ...(sessionId === undefined ? {} : { sessionId }),
+        message,
+        ...(role === undefined ? {} : { role }),
+        ...(routeOverride === undefined ? {} : { routeOverride }),
+        actor: 'web-cockpit',
+        signal: ac.signal,
+        onEvent: (event) => {
+          sse.send(event.type, event)
+        },
+      })
+    } catch (error) {
+      sse.send('error', { error: error instanceof Error ? error.message : String(error) })
+    } finally {
+      sse.close()
+    }
+  }
+
+  private async handleAction(req: IncomingMessage, res: ServerResponse, maxBodyBytes: number): Promise<void> {
+    const raw = await readBoundedBody(req, maxBodyBytes)
+    if (raw === undefined) {
+      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
+      return
+    }
+    let body: Record<string, unknown>
+    try {
+      body = asRecord(JSON.parse(raw.toString('utf8')))
+    } catch {
+      writeJson(res, 400, { ok: false, error: 'invalid_json' })
+      return
+    }
+    const action = asString(body.action)
+    const payload = asRecord(body.payload)
+    if (action === undefined) {
+      writeJson(res, 400, { ok: false, error: 'missing_action' })
+      return
+    }
+    try {
+      const result = await this.dispatchAction(action, payload)
+      writeJson(res, 200, { ok: true, action, result })
+    } catch (error) {
+      writeJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  private async dispatchAction(action: string, payload: Record<string, unknown>): Promise<unknown> {
+    if (action === 'memory.add') {
+      const memory = this.kernel.require<NyxMemoryService>('memory')
+      const content = asString(payload.content)
+      if (content === undefined) throw new Error('Memory content is required.')
+      const rawCat = asString(payload.category)
+      const category: MemoryCategory = rawCat !== undefined && MEMORY_CATEGORIES.has(rawCat as MemoryCategory)
+        ? rawCat as MemoryCategory
+        : 'knowledge'
+      const key = asString(payload.key)
+      return memory.remember({
+        ...(key === undefined ? {} : { key }),
+        category,
+        content,
+        pinned: payload.pinned === true,
+        source: 'console',
+      })
+    }
+
+    if (action === 'memory.forget') {
+      const memory = this.kernel.require<NyxMemoryService>('memory')
+      const idOrKey = asString(payload.idOrKey)
+      if (idOrKey === undefined) throw new Error('idOrKey is required.')
+      return { deleted: memory.forget(idOrKey) }
+    }
+
+    if (action === 'commitment.add') {
+      const memory = this.kernel.require<NyxMemoryService>('memory')
+      const title = asString(payload.title)
+      if (title === undefined) throw new Error('Commitment title is required.')
+      const note = asString(payload.note)
+      return memory.addCommitment({ title, ...(note === undefined ? {} : { note }) })
+    }
+
+    if (action === 'commitment.done') {
+      const memory = this.kernel.require<NyxMemoryService>('memory')
+      const id = asString(payload.id)
+      if (id === undefined) throw new Error('Commitment id is required.')
+      return { updated: memory.completeCommitment(id) }
+    }
+
+    if (action === 'sentinel.decide') {
+      const sentinel = this.kernel.require<NyxSentinelService>('sentinel')
+      const code = asString(payload.code)
+      const decision = asString(payload.decision)
+      if (code === undefined || decision === undefined || !APPROVAL_ACTIONS.has(decision as ApprovalDecisionAction)) {
+        throw new Error('Valid approval code and decision (approve|trust|deny) are required.')
+      }
+      return { resolved: sentinel.decidePending(code, decision as ApprovalDecisionAction, 'web-console') }
+    }
+
+    if (action === 'sentinel.clearTaint') {
+      const sentinel = this.kernel.require<NyxSentinelService>('sentinel')
+      const sessionId = asString(payload.sessionId)
+      if (sessionId === undefined) throw new Error('sessionId is required.')
+      return { sessionId, cleared: sentinel.clearTaint(sessionId) }
+    }
+
+    if (action === 'pulse.notify') {
+      const pulse = this.kernel.require<NyxPulseService>('pulse')
+      const title = asString(payload.title)
+      const body = asString(payload.body)
+      if (title === undefined || body === undefined) throw new Error('Pulse title and body are required.')
+      const rawUrgency = asString(payload.urgency)
+      const urgency: PulseUrgency = rawUrgency !== undefined && PULSE_URGENCIES.has(rawUrgency as PulseUrgency)
+        ? rawUrgency as PulseUrgency
+        : 'normal'
+      return pulse.notify({ title, body, urgency, source: asString(payload.source) ?? 'console' })
+    }
+
+    if (action === 'pulse.flush') {
+      return this.kernel.require<NyxPulseService>('pulse').flushDigest()
+    }
+
+    if (action === 'mission.create') {
+      const missions = this.kernel.require<NyxMissionsService>('missions')
+      const title = asString(payload.title)
+      const objective = asString(payload.objective)
+      if (title === undefined || objective === undefined) throw new Error('Mission title and objective are required.')
+      const rawSteps = Array.isArray(payload.steps) ? payload.steps : []
+      const steps = rawSteps
+        .map(item => asRecord(item))
+        .map((step) => {
+          const stepTitle = asString(step.title)
+          const verification = asString(step.verification)
+          if (stepTitle === undefined) return undefined
+          return { title: stepTitle, ...(verification === undefined ? {} : { verification }) }
+        })
+        .filter((item): item is { title: string; verification?: string } => item !== undefined)
+      return missions.createMission({
+        title,
+        objective,
+        priority: typeof payload.priority === 'number' ? payload.priority : 3,
+        steps,
+      })
+    }
+
+    if (action === 'mission.complete') {
+      const missions = this.kernel.require<NyxMissionsService>('missions')
+      const missionId = asString(payload.missionId)
+      if (missionId === undefined) throw new Error('missionId is required.')
+      return missions.completeMission({
+        missionId,
+        summary: asString(payload.summary) ?? 'Completed via Nyx OS Cockpit',
+        force: payload.force === true,
+      })
+    }
+
+    if (action === 'mission.reflect') {
+      const missions = this.kernel.require<NyxMissionsService>('missions')
+      const triggerPattern = asString(payload.triggerPattern)
+      const failureSummary = asString(payload.failureSummary)
+      const rootCause = asString(payload.rootCause)
+      const preventiveRule = asString(payload.preventiveRule)
+      if (!triggerPattern || !failureSummary || !rootCause || !preventiveRule) {
+        throw new Error('mission.reflect requires triggerPattern, failureSummary, rootCause, and preventiveRule.')
+      }
+      const missionId = asString(payload.missionId)
+      return missions.recordReflection({
+        ...(missionId === undefined ? {} : { missionId }),
+        triggerPattern,
+        failureSummary,
+        rootCause,
+        preventiveRule,
+      })
+    }
+
+    if (action === 'forge.create') {
+      const forge = this.kernel.require<NyxForgeService>('forge')
+      const name = asString(payload.name)
+      const description = asString(payload.description)
+      const kind = asString(payload.kind)
+      if (name === undefined || description === undefined || (kind !== 'http-json' && kind !== 'shell-template')) {
+        throw new Error('Forge create requires name, description, and kind (http-json|shell-template).')
+      }
+      const parameters = asRecord(payload.parameters) as Readonly<Record<string, ForgedToolParameter>>
+      let spec: ForgedToolSpec
+      if (kind === 'http-json' && isHttpJsonSpec(kind, payload.spec)) spec = payload.spec
+      else if (kind === 'shell-template' && isShellTemplateSpec(kind, payload.spec)) spec = payload.spec
+      else throw new Error(`Invalid ${kind} tool spec payload.`)
+      return forge.forgeTool({ name, description, kind: kind as ForgedToolKind, parameters, spec })
+    }
+
+    if (action === 'forge.toggle') {
+      const forge = this.kernel.require<NyxForgeService>('forge')
+      const name = asString(payload.name)
+      if (name === undefined) throw new Error('Forged tool name is required.')
+      return forge.toggleTool(name, payload.enabled === true)
+    }
+
+    if (action === 'forge.delete') {
+      const forge = this.kernel.require<NyxForgeService>('forge')
+      const name = asString(payload.name)
+      if (name === undefined) throw new Error('Forged tool name is required.')
+      return { deleted: forge.deleteTool(name), name }
+    }
+
+    if (action === 'persona.update') {
+      const memory = this.kernel.require<NyxMemoryService>('memory')
+      const agentName = asString(payload.agentName)
+      const ownerTitle = asString(payload.ownerTitle)
+      const archetype = asString(payload.archetype)
+      const mood = asString(payload.mood)
+      const customCharter = typeof payload.customCharter === 'string' ? payload.customCharter : undefined
+      const intimacyLevel = typeof payload.intimacyLevel === 'number' ? payload.intimacyLevel : undefined
+      return memory.updatePersona({
+        ...(agentName === undefined ? {} : { agentName }),
+        ...(ownerTitle === undefined ? {} : { ownerTitle }),
+        ...(archetype === undefined ? {} : { archetype: archetype as PersonaArchetype }),
+        ...(mood === undefined ? {} : { mood: mood as PersonaMood }),
+        ...(intimacyLevel === undefined ? {} : { intimacyLevel }),
+        ...(customCharter === undefined ? {} : { customCharter }),
+      })
+    }
+
+    if (action === 'mesh.register') {
+      const mesh = this.kernel.require<NyxMeshService>('mesh')
+      const id = asString(payload.id)
+      const name = asString(payload.name)
+      const kind = asString(payload.kind)
+      const platform = asString(payload.platform)
+      const endpoint = asString(payload.endpoint)
+      if (!id || !name || !kind || !platform || !endpoint) {
+        throw new Error('mesh.register requires id, name, kind, platform, and endpoint.')
+      }
+      const secretRef = asString(payload.secretRef)
+      const capabilities = Array.isArray(payload.capabilities)
+        ? payload.capabilities.filter((item): item is string => typeof item === 'string')
+        : []
+      return mesh.registerNode({
+        id,
+        name,
+        kind: kind as MeshNodeKind,
+        platform: platform as MeshPlatform,
+        endpoint,
+        ...(secretRef === undefined ? {} : { secretRef }),
+        capabilities,
+      })
+    }
+
+    if (action === 'mesh.remove') {
+      const mesh = this.kernel.require<NyxMeshService>('mesh')
+      const id = asString(payload.id)
+      if (id === undefined) throw new Error('Mesh node id is required.')
+      return { id, removed: mesh.removeNode(id) }
+    }
+
+    if (action === 'mesh.iot') {
+      const mesh = this.kernel.require<NyxMeshService>('mesh')
+      const mode = asString(payload.mode)
+      if (mode !== 'list_states' && mode !== 'get_state' && mode !== 'call_service') {
+        throw new Error('mesh.iot mode must be list_states, get_state, or call_service.')
+      }
+      const domain = asString(payload.domain)
+      const service = asString(payload.service)
+      const entityId = asString(payload.entityId)
+      return mesh.controlIot({
+        mode,
+        ...(domain === undefined ? {} : { domain }),
+        ...(service === undefined ? {} : { service }),
+        ...(entityId === undefined ? {} : { entityId }),
+        data: asRecord(payload.data),
+      })
+    }
+
+    if (action === 'cortex.dream') {
+      const cortex = this.kernel.require<NyxCortexService>('cortex')
+      return cortex.runDreamCycle({ trigger: 'manual', notifyDigest: payload.notify === true })
+    }
+
+    if (action === 'router.setRole') {
+      const router = this.kernel.require<NyxRouterService>('router')
+      const rawRole = asString(payload.role)
+      if (rawRole === undefined || !VALID_ROLES.has(rawRole)) {
+        throw new Error(`Valid role (${MODEL_ROLE_IDS.join('|')}) is required.`)
+      }
+      const primaryRoute = asString(payload.primaryRoute)
+      const fallbackRoute = asString(payload.fallbackRoute)
+      const rawPriority = asString(payload.priority)
+      const priority = rawPriority !== undefined && VALID_PRIORITIES.has(rawPriority as RoutingPriority)
+        ? rawPriority as RoutingPriority
+        : undefined
+      return router.setRoleRoute(rawRole as ModelRoleId, {
+        ...(primaryRoute === undefined ? {} : { primaryRoute }),
+        ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
+        ...(priority === undefined ? {} : { priority }),
+      })
+    }
+
+    if (action === 'router.cooldown') {
+      const router = this.kernel.require<NyxRouterService>('router')
+      const providerOrRoute = asString(payload.providerOrRoute)
+      if (providerOrRoute === undefined) throw new Error('providerOrRoute is required.')
+      const durationMs = typeof payload.durationMs === 'number' ? payload.durationMs : undefined
+      const reason = asString(payload.reason)
+      return router.markRouteCooldown(providerOrRoute, durationMs, reason)
+    }
+
+    if (action === 'router.clearCooldown') {
+      const router = this.kernel.require<NyxRouterService>('router')
+      const providerOrRoute = asString(payload.providerOrRoute)
+      if (providerOrRoute === undefined) throw new Error('providerOrRoute is required.')
+      return { providerOrRoute, cleared: router.clearRouteCooldown(providerOrRoute) }
+    }
+
+    if (action === 'skydive.start') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const goal = asString(payload.goal)
+      if (goal === undefined) throw new Error('Skydive goal is required.')
+      const rawSurface = asString(payload.surface)
+      const surface: SkydiveSurface | undefined = rawSurface === 'pc-desktop' || rawSurface === 'vps-browser-vault'
+        ? rawSurface
+        : undefined
+      const rawMode = asString(payload.mode)
+      const mode: SkydiveMode | undefined = rawMode === 'guide' || rawMode === 'dry-run' || rawMode === 'paced' || rawMode === 'turbo'
+        ? rawMode
+        : undefined
+      const preActionGraceMs = typeof payload.preActionGraceMs === 'number' ? payload.preActionGraceMs : undefined
+      return skydive.startSession({
+        goal,
+        ...(surface === undefined ? {} : { surface }),
+        ...(mode === undefined ? {} : { mode }),
+        ...(preActionGraceMs === undefined ? {} : { preActionGraceMs }),
+      })
+    }
+
+    if (action === 'skydive.mode') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const rawMode = asString(payload.mode)
+      if (rawMode !== 'guide' && rawMode !== 'dry-run' && rawMode !== 'paced' && rawMode !== 'turbo') {
+        throw new Error('mode must be guide, dry-run, paced, or turbo.')
+      }
+      return skydive.setMode(rawMode)
+    }
+
+    if (action === 'skydive.pause') return this.kernel.require<NyxSkydiveService>('skydive').pause()
+    if (action === 'skydive.resume') return this.kernel.require<NyxSkydiveService>('skydive').resume()
+
+    if (action === 'skydive.frame') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const cursorX = typeof payload.cursorX === 'number' ? payload.cursorX : undefined
+      const cursorY = typeof payload.cursorY === 'number' ? payload.cursorY : undefined
+      return skydive.ingestFrame({
+        windowTitle: asString(payload.windowTitle) ?? 'Screen',
+        width: typeof payload.width === 'number' ? payload.width : 1920,
+        height: typeof payload.height === 'number' ? payload.height : 1080,
+        digest: asString(payload.digest) ?? String(Date.now()),
+        summary: typeof payload.summary === 'string' ? payload.summary : '',
+        ...(cursorX === undefined ? {} : { cursorX }),
+        ...(cursorY === undefined ? {} : { cursorY }),
+      })
+    }
+
+    if (action === 'skydive.utterance') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const transcript = asString(payload.transcript)
+      if (transcript === undefined) throw new Error('transcript is required.')
+      return skydive.ingestUtterance({ transcript, isFinal: payload.isFinal !== false })
+    }
+
+    if (action === 'skydive.humanInput') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const rawKind = asString(payload.kind)
+      const kind: 'mouse-move' | 'mouse-click' | 'keydown' = rawKind === 'mouse-click' || rawKind === 'keydown'
+        ? rawKind
+        : 'mouse-move'
+      return skydive.reportHumanInput({ kind, doubleEscape: payload.doubleEscape === true })
+    }
+
+    if (action === 'skydive.annotate') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const rawKind = asString(payload.kind)
+      const validKinds = new Set<SkydiveHudKind>(['pointer', 'highlight-box', 'arrow', 'step-badge', 'note'])
+      if (rawKind === undefined || !validKinds.has(rawKind as SkydiveHudKind)) {
+        throw new Error('Valid HUD kind is required.')
+      }
+      const width = typeof payload.width === 'number' ? payload.width : undefined
+      const height = typeof payload.height === 'number' ? payload.height : undefined
+      const toX = typeof payload.toX === 'number' ? payload.toX : undefined
+      const toY = typeof payload.toY === 'number' ? payload.toY : undefined
+      const color = asString(payload.color)
+      return skydive.annotateHud({
+        kind: rawKind as SkydiveHudKind,
+        label: asString(payload.label) ?? '',
+        x: typeof payload.x === 'number' ? payload.x : 0,
+        y: typeof payload.y === 'number' ? payload.y : 0,
+        ...(width === undefined ? {} : { width }),
+        ...(height === undefined ? {} : { height }),
+        ...(toX === undefined ? {} : { toX }),
+        ...(toY === undefined ? {} : { toY }),
+        ...(color === undefined ? {} : { color }),
+      })
+    }
+
+    if (action === 'skydive.clearHud') {
+      this.kernel.require<NyxSkydiveService>('skydive').clearAnnotations()
+      return { cleared: true }
+    }
+
+    if (action === 'skydive.propose') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const rawAct = asString(payload.action)
+      const validActs = new Set<SkydiveGuiActionKind>([
+        'click', 'double_click', 'right_click', 'drag', 'type', 'hotkey', 'scroll', 'wait',
+      ])
+      if (rawAct === undefined || !validActs.has(rawAct as SkydiveGuiActionKind)) {
+        throw new Error('Valid GUI action kind is required.')
+      }
+      const targetLabel = asString(payload.targetLabel)
+      if (targetLabel === undefined) throw new Error('targetLabel is required.')
+      const x = typeof payload.x === 'number' ? payload.x : undefined
+      const y = typeof payload.y === 'number' ? payload.y : undefined
+      const text = typeof payload.text === 'string' ? payload.text : undefined
+      const hotkey = asString(payload.hotkey)
+      const windowTitle = asString(payload.windowTitle)
+      return skydive.proposeAction({
+        action: rawAct as SkydiveGuiActionKind,
+        targetLabel,
+        ...(x === undefined ? {} : { x }),
+        ...(y === undefined ? {} : { y }),
+        ...(text === undefined ? {} : { text }),
+        ...(hotkey === undefined ? {} : { hotkey }),
+        ...(windowTitle === undefined ? {} : { windowTitle }),
+      })
+    }
+
+    if (action === 'skydive.confirm') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const actionId = asString(payload.actionId)
+      if (actionId === undefined) throw new Error('actionId is required.')
+      return { confirmed: skydive.confirmAction(actionId) ?? null }
+    }
+
+    if (action === 'skydive.veto') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const actionId = asString(payload.actionId)
+      if (actionId === undefined) throw new Error('actionId is required.')
+      return { vetoed: skydive.vetoAction(actionId, asString(payload.reason)) ?? null }
+    }
+
+    if (action === 'skydive.stop') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const rawTrigger = asString(payload.trigger)
+      const trigger: 'double-escape' | 'voice-stop' | 'console-button' | 'sentinel' =
+        rawTrigger === 'double-escape' || rawTrigger === 'voice-stop' || rawTrigger === 'sentinel'
+          ? rawTrigger
+          : 'console-button'
+      return skydive.emergencyStop(trigger)
+    }
+
+    throw new Error(`Unsupported console action "${action}".`)
+  }
+}

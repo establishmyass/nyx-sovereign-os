@@ -1,0 +1,60 @@
+{$SOVEREIGN_DOMAIN:localhost} {
+	encode gzip zstd
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Public liveness probe.
+	handle /api/health {
+		reverse_proxy sovereign:3080
+	}
+
+	# Signed external webhooks bypass basic auth; Nyx OS verifies signatures directly.
+	handle /webhooks/* {
+		reverse_proxy sovereign:3080
+	}
+
+	# Omnichannel inbound webhooks (HMAC-SHA256 / Bearer verified inside @nyx-os/channels).
+	handle /nyx/webhooks/inbound {
+		reverse_proxy sovereign:3080
+	}
+	handle /sovereign/webhooks/inbound {
+		reverse_proxy sovereign:3080
+	}
+
+	# Cross-platform device & PC GPU bridge heartbeats (verified inside @nyx-os/mesh).
+	handle /nyx/mesh/heartbeat {
+		reverse_proxy sovereign:3080
+	}
+	handle /sovereign/mesh/heartbeat {
+		reverse_proxy sovereign:3080
+	}
+
+	# Skydive desktop co-pilot bridges (verified inside @nyx-os/skydive).
+	handle /nyx/skydive/bridge {
+		reverse_proxy sovereign:3080
+	}
+	handle /sovereign/skydive/bridge {
+		reverse_proxy sovereign:3080
+	}
+
+	# Live Chromium Browser Vault takeover (noVNC + WebSocket).
+	handle_path /browser-live/* {
+		basic_auth {
+			{$SOVEREIGN_ADMIN_USER:admin} {$SOVEREIGN_ADMIN_PASSWORD_HASH}
+		}
+		reverse_proxy browser-vault:6080
+	}
+
+	# Primary Nyx OS Cockpit PWA, SSE Chat, and APIs.
+	handle {
+		basic_auth {
+			{$SOVEREIGN_ADMIN_USER:admin} {$SOVEREIGN_ADMIN_PASSWORD_HASH}
+		}
+		reverse_proxy sovereign:3080
+	}
+}

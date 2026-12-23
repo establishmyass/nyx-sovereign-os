@@ -1,0 +1,755 @@
+/**
+ * @nyx-os/router — 5-Crown subscription orchestrator, Declarative Model Role Matrix,
+ * PC-GPU bridge routing, `'llm:stream'` spend firewall, 429 cooldown failover,
+ * vLLM Semantic Router heuristics, and UCB1 bandit adaptation.
+ * @module @nyx-os/router
+ */
+
+import {
+  BaseNyxService,
+  NyxError,
+  defineTool,
+  type Disposer,
+  type NyxKernel,
+  type ToolRegistry,
+} from '@nyx-os/kernel'
+import {
+  isQuotaOrRateError,
+  splitRoute,
+  type LlmStreamEvent,
+  type LlmStreamRequest,
+} from '@nyx-os/llm'
+import type { NyxMeshService } from '@nyx-os/mesh'
+import type { NyxPulseService } from '@nyx-os/pulse'
+import { ModelUsageLedger, utcDayKey } from './ledger.ts'
+import {
+  SUBSCRIPTION_CROWN_CATALOG,
+  classifyWorkloadTier,
+  detectWorkloadSpecialty,
+  estimateTaskComplexity,
+  estimateUsageCostUsd,
+  isPcGpuRoute,
+  isSubscriptionCovered,
+  resolveModelPricing,
+} from './pricing.ts'
+import {
+  MODEL_ROLE_IDS,
+  type BanditArmStats,
+  type BanditSelection,
+  type CascadePlan,
+  type DailySpendSummary,
+  type FleetRecommendation,
+  type ModelPricingRule,
+  type ModelRoleId,
+  type ModelTierRoutes,
+  type RoleRouteEntry,
+  type RoleRoutePatch,
+  type RouteCooldownEntry,
+  type RoutingPriority,
+  type SubscriptionCrownStatus,
+  type SubscriptionPlanId,
+  type TierRecommendation,
+  type WorkloadSpecialty,
+} from './types.ts'
+
+export type * from './types.ts'
+export { MODEL_ROLE_IDS, DEFAULT_ROLE_ROUTES } from './types.ts'
+export { ModelUsageLedger, utcDayKey } from './ledger.ts'
+export {
+  DEFAULT_PRICING_RULES,
+  SUBSCRIPTION_CROWN_CATALOG,
+  classifyWorkloadTier,
+  detectWorkloadSpecialty,
+  estimateTaskComplexity,
+  estimateUsageCostUsd,
+  isPcGpuRoute,
+  isSubscriptionCovered,
+  resolveModelPricing,
+  type SubscriptionCrownSpec,
+} from './pricing.ts'
+
+const ROUTING_PRIORITIES = [
+  'balanced',
+  'quality',
+  'latency',
+  'cost',
+  'pc-gpu-preferred',
+  'sovereign-local',
+] as const
+const DEFAULT_COOLDOWN_MS = 15 * 60_000
+
+export interface NyxRouterOptions {
+  readonly dbPath?: string
+  readonly dailyBudgetUsd?: number
+  readonly warnPercent?: number
+  readonly hardStopOverBudget?: boolean
+  readonly customPricing?: readonly ModelPricingRule[]
+  readonly tiers?: ModelTierRoutes
+  readonly localRoute?: string
+  readonly subscriptions?: readonly SubscriptionPlanId[]
+  readonly cooldownDefaultMs?: number
+  readonly registerTools?: boolean
+}
+
+export class NyxRouterService extends BaseNyxService {
+  private readonly opts: {
+    readonly dbPath: string
+    readonly dailyBudgetUsd: number
+    readonly warnPercent: number
+    readonly hardStopOverBudget: boolean
+    readonly customPricing: readonly ModelPricingRule[]
+    readonly tiers: ModelTierRoutes
+    readonly localRoute: string
+    readonly subscriptions: readonly SubscriptionPlanId[]
+    readonly cooldownDefaultMs: number
+    readonly registerTools: boolean
+  }
+  private readonly warnedDays = new Set<string>()
+  private readonly cooldowns = new Map<string, RouteCooldownEntry>()
+  private readonly disposers: Disposer[] = []
+  private ledgerInstance: ModelUsageLedger | undefined
+
+  constructor(options: NyxRouterOptions = {}) {
+    super('router')
+    this.opts = {
+      dbPath: options.dbPath ?? ':memory:',
+      dailyBudgetUsd: options.dailyBudgetUsd ?? 10,
+      warnPercent: options.warnPercent ?? 80,
+      hardStopOverBudget: options.hardStopOverBudget ?? true,
+      customPricing: options.customPricing ?? [],
+      tiers: options.tiers ?? {
+        fast: 'deepseek/deepseek-flash',
+        standard: 'deepseek/deepseek-flash',
+        deep: 'deepseek/deepseek-v4-pro',
+      },
+      localRoute: options.localRoute ?? 'pc-gpu/local-model',
+      subscriptions: options.subscriptions ?? ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
+      cooldownDefaultMs: options.cooldownDefaultMs ?? DEFAULT_COOLDOWN_MS,
+      registerTools: options.registerTools ?? true,
+    }
+  }
+
+  private get ledger(): ModelUsageLedger {
+    if (this.ledgerInstance === undefined) {
+      throw new NyxError('NyxRouterService has not been started.', 'MODEL_ROUTER_UNINITIALIZED')
+    }
+    return this.ledgerInstance
+  }
+
+  override start(kernel: NyxKernel): void {
+    super.start(kernel)
+    this.ledgerInstance = new ModelUsageLedger(this.opts.dbPath)
+
+    this.disposers.push(
+      kernel.intercept<LlmStreamRequest, AsyncIterable<LlmStreamEvent>>('llm:stream', async (req, next) => {
+        return this.interceptStream(req, next)
+      }),
+    )
+
+    if (this.opts.registerTools) {
+      const tools = kernel.get<ToolRegistry>('tools')
+      if (tools !== undefined) {
+        this.disposers.push(
+          tools.register(defineTool({
+            name: 'router_status',
+            description: 'Read today’s token usage, estimated cash USD spend, subscription value saved, remaining budget, and per-model breakdown.',
+            parameters: {},
+            execute: () => this.dailySummary(),
+          })),
+          tools.register(defineTool({
+            name: 'router_recommend',
+            description: 'Score prompt complexity via vLLM Semantic Router signals and recommend primary + escalation routes.',
+            parameters: { task: { type: 'string', required: true } },
+            execute: args => this.recommendTier(String(args.task ?? '')),
+          })),
+          tools.register(defineTool({
+            name: 'router_plan_cascade',
+            description: 'Compute a multi-objective semantic cascade plan (balanced, quality, latency, cost, pc-gpu-preferred, or sovereign-local).',
+            parameters: {
+              task: { type: 'string', required: true },
+              priority: { type: 'string', enum: ROUTING_PRIORITIES },
+            },
+            execute: args => this.planCascade(
+              String(args.task ?? ''),
+              (typeof args.priority === 'string' ? args.priority : 'balanced') as RoutingPriority,
+            ),
+          })),
+          tools.register(defineTool({
+            name: 'router_record_feedback',
+            description: 'Record quality-per-dollar outcome reward (0..1) for a model route so the UCB1 bandit adapts over time.',
+            parameters: {
+              route: { type: 'string', required: true },
+              reward: { type: 'number', required: true },
+              latencyMs: { type: 'number' },
+            },
+            execute: args => this.recordFeedback(
+              String(args.route ?? ''),
+              Number(args.reward ?? 0),
+              typeof args.latencyMs === 'number' ? args.latencyMs : 0,
+            ),
+          })),
+          tools.register(defineTool({
+            name: 'router_fleet_status',
+            description: 'Inspect active 5-Crown subscriptions, cooldowns, live PC-to-VPS GPU bridges, role matrix, and elastic fallback.',
+            parameters: {},
+            execute: () => ({ ...this.fleetStatus(), roleMatrix: this.listRoleRoutes() }),
+          })),
+          tools.register(defineTool({
+            name: 'router_role_matrix',
+            description: 'Inspect or update the Declarative Model Role Matrix mapping cognitive roles to primary/fallback routes.',
+            parameters: {
+              op: { type: 'string', enum: ['list', 'set'], required: true },
+              role: { type: 'string', enum: MODEL_ROLE_IDS },
+              primaryRoute: { type: 'string' },
+              fallbackRoute: { type: 'string' },
+              priority: { type: 'string', enum: ROUTING_PRIORITIES },
+            },
+            execute: (args) => {
+              if (args.op === 'set') {
+                const role = String(args.role ?? '') as ModelRoleId
+                return this.setRoleRoute(role, {
+                  ...(typeof args.primaryRoute === 'string' ? { primaryRoute: args.primaryRoute } : {}),
+                  ...(typeof args.fallbackRoute === 'string' ? { fallbackRoute: args.fallbackRoute } : {}),
+                  ...(typeof args.priority === 'string' ? { priority: args.priority as RoutingPriority } : {}),
+                })
+              }
+              return { roles: this.listRoleRoutes() }
+            },
+          })),
+        )
+      }
+    }
+  }
+
+  override stop(): void {
+    while (this.disposers.length > 0) this.disposers.pop()?.()
+    this.ledgerInstance?.close()
+    this.ledgerInstance = undefined
+    super.stop()
+  }
+
+  private interceptStream(
+    req: LlmStreamRequest,
+    next: (override?: LlmStreamRequest) => Promise<AsyncIterable<LlmStreamEvent>>,
+  ): AsyncIterable<LlmStreamEvent> {
+    const day = utcDayKey()
+    const { provider, model } = splitRoute(req.route)
+    const coveredBySub = isSubscriptionCovered(provider, model, this.opts.subscriptions)
+    const isLocalPcGpu = isPcGpuRoute(provider, model)
+    const zeroCashMarginal = coveredBySub || isLocalPcGpu
+
+    const summaryBefore = this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
+    const overBudget = this.opts.dailyBudgetUsd > 0 && summaryBefore.totalCostUsd >= this.opts.dailyBudgetUsd
+    const isBackground = req.purpose === 'auxiliary'
+    const shouldBlock = !zeroCashMarginal && overBudget && (this.opts.hardStopOverBudget || isBackground)
+    if (shouldBlock) {
+      throw new NyxError(
+        `Daily AI cash budget exceeded ($${summaryBefore.totalCostUsd.toFixed(4)} / $${this.opts.dailyBudgetUsd.toFixed(2)}). `
+        + 'Raise dailyBudgetUsd or route through a subscription / PC GPU.',
+        'MODEL_BUDGET_EXCEEDED',
+      )
+    }
+
+    const ledger = this.ledger
+    const customPricing = this.opts.customPricing
+    const dailyBudgetUsd = this.opts.dailyBudgetUsd
+    const warnPercent = this.opts.warnPercent
+    const warnedDays = this.warnedDays
+    const cooldownMs = this.opts.cooldownDefaultMs
+    const kernelRef = this.kernelRef
+    const markCooldown = (reason: string): void => {
+      this.markRouteCooldown(provider, cooldownMs, reason)
+    }
+
+    async function* tracked(): AsyncGenerator<LlmStreamEvent> {
+      let inputTokens = 0
+      let outputTokens = 0
+      let cacheReadTokens = 0
+      try {
+        const inner = await next(req)
+        for await (const event of inner) {
+          if (event.type === 'usage') {
+            inputTokens += event.usage.inputTokens
+            outputTokens += event.usage.outputTokens
+            cacheReadTokens += event.usage.cacheReadTokens
+          }
+          yield event
+        }
+      } catch (error) {
+        if (isQuotaOrRateError(error)) {
+          markCooldown('rate-limit-429')
+        }
+        throw error
+      } finally {
+        const rule = resolveModelPricing(provider, model, customPricing)
+        const retailUsd = estimateUsageCostUsd(rule, inputTokens, outputTokens, cacheReadTokens)
+        const costUsd = zeroCashMarginal ? 0 : retailUsd
+        const savedUsd = coveredBySub ? retailUsd : 0
+        ledger.recordUsage({
+          day,
+          provider,
+          model,
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          costUsd,
+          savedUsd,
+        })
+        if (!zeroCashMarginal && dailyBudgetUsd > 0 && !warnedDays.has(day)) {
+          const updated = ledger.dailySummary(dailyBudgetUsd, day)
+          const threshold = (dailyBudgetUsd * warnPercent) / 100
+          if (updated.totalCostUsd >= threshold) {
+            warnedDays.add(day)
+            const pulse = kernelRef?.get<NyxPulseService>('pulse')
+            if (pulse !== undefined) {
+              void pulse.notify({
+                title: 'Daily AI spend warning',
+                body: `Cash spend reached $${updated.totalCostUsd.toFixed(4)} of $${dailyBudgetUsd.toFixed(2)} `
+                  + `(${Math.round((updated.totalCostUsd / dailyBudgetUsd) * 100)}%).`,
+                urgency: 'high',
+                source: 'router',
+                tags: ['budget', 'cost'],
+              })
+            }
+          }
+        }
+      }
+    }
+
+    return tracked()
+  }
+
+  dailySummary(day?: string): DailySpendSummary {
+    return this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
+  }
+
+  recentDays(limit: number = 14): { day: string; calls: number; costUsd: number }[] {
+    return this.ledger.recentDays(limit)
+  }
+
+  recommendTier(taskDescription: string): TierRecommendation {
+    return classifyWorkloadTier(taskDescription, this.opts.tiers)
+  }
+
+  listRoleRoutes(): RoleRouteEntry[] {
+    return this.ledger.listRoleRoutes()
+  }
+
+  setRoleRoute(role: ModelRoleId, patch: RoleRoutePatch): RoleRouteEntry {
+    if (!MODEL_ROLE_IDS.includes(role)) {
+      throw new NyxError(`Unknown model role "${role}".`, 'MODEL_ROUTER_VALIDATION')
+    }
+    return this.ledger.upsertRoleRoute(role, patch)
+  }
+
+  /**
+   * Resolve the live primary & fallback routes for a declarative cognitive role,
+   * respecting active 429 cooldowns and live PC GPU bridge discovery.
+   */
+  resolveRolePlan(role: ModelRoleId): {
+    role: ModelRoleId
+    primaryRoute: string
+    fallbackRoute: string
+    priority: RoutingPriority
+    pcGpuOnline: boolean
+    cooledDownFallback: boolean
+  } {
+    const entry = this.ledger.listRoleRoutes().find(r => r.role === role)
+    const primaryDefault = entry?.primaryRoute ?? this.opts.tiers.standard
+    const fallbackDefault = entry?.fallbackRoute ?? this.opts.tiers.deep
+    const priority = entry?.priority ?? 'balanced'
+    const pcGpu = this.resolveLivePcGpu()
+
+    if (priority === 'sovereign-local' || role === 'private-local') {
+      return {
+        role,
+        primaryRoute: pcGpu.route,
+        fallbackRoute: pcGpu.route,
+        priority: 'sovereign-local',
+        pcGpuOnline: pcGpu.online,
+        cooledDownFallback: false,
+      }
+    }
+
+    const { provider: primaryProvider } = splitRoute(primaryDefault)
+    const isPrimaryCooling = this.getCooldownFor(primaryProvider) !== undefined
+      || this.getCooldownFor(primaryDefault) !== undefined
+    if (isPrimaryCooling) {
+      return {
+        role,
+        primaryRoute: fallbackDefault,
+        fallbackRoute: this.opts.tiers.deep,
+        priority,
+        pcGpuOnline: pcGpu.online,
+        cooledDownFallback: true,
+      }
+    }
+
+    return {
+      role,
+      primaryRoute: primaryDefault,
+      fallbackRoute: fallbackDefault,
+      priority,
+      pcGpuOnline: pcGpu.online,
+      cooledDownFallback: false,
+    }
+  }
+
+  private resolveLivePcGpu(): { route: string; online: boolean } {
+    const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
+    if (mesh !== undefined) {
+      const best = mesh.listOnlinePcGpuNodes()[0]
+      if (best !== undefined) {
+        return { route: `pc-gpu/${best.models[0] ?? 'local-model'}`, online: true }
+      }
+    }
+    const envUrl = process.env.SOVEREIGN_PC_LLM_URL?.trim()
+    if (envUrl !== undefined && envUrl.length > 0) {
+      const model = process.env.SOVEREIGN_PC_LLM_MODEL?.trim() || 'local-model'
+      return { route: `pc-gpu/${model}`, online: true }
+    }
+    return { route: this.opts.localRoute, online: false }
+  }
+
+  private getCooldownFor(providerOrRoute: string, now: number = Date.now()): RouteCooldownEntry | undefined {
+    const key = providerOrRoute.trim().toLowerCase()
+    const direct = this.cooldowns.get(key)
+    if (direct !== undefined) {
+      if (direct.until <= now) this.cooldowns.delete(key)
+      else return direct
+    }
+    const providerPart = key.split('/')[0] ?? key
+    if (providerPart !== key) {
+      const prov = this.cooldowns.get(providerPart)
+      if (prov !== undefined) {
+        if (prov.until <= now) this.cooldowns.delete(providerPart)
+        else return prov
+      }
+    }
+    return undefined
+  }
+
+  markRouteCooldown(
+    providerOrRoute: string,
+    durationMs: number = this.opts.cooldownDefaultMs,
+    reason: string = 'rate-limit',
+  ): RouteCooldownEntry {
+    const key = providerOrRoute.trim().toLowerCase()
+    const entry: RouteCooldownEntry = {
+      providerOrRoute: key,
+      until: Date.now() + Math.max(1000, durationMs),
+      reason,
+    }
+    this.cooldowns.set(key, entry)
+    return entry
+  }
+
+  clearRouteCooldown(providerOrRoute: string): boolean {
+    return this.cooldowns.delete(providerOrRoute.trim().toLowerCase())
+  }
+
+  listActiveCooldowns(now: number = Date.now()): RouteCooldownEntry[] {
+    const active: RouteCooldownEntry[] = []
+    for (const [key, entry] of this.cooldowns.entries()) {
+      if (entry.until <= now) this.cooldowns.delete(key)
+      else active.push(entry)
+    }
+    return active
+  }
+
+  fleetStatus(now: number = Date.now()): {
+    subscriptions: SubscriptionCrownStatus[]
+    pcGpuNodes: { nodeId: string; llmEndpoint: string; models: readonly string[] }[]
+    cooldowns: RouteCooldownEntry[]
+    elasticFallback: string
+  } {
+    const activeSubs = new Set<SubscriptionPlanId>(this.opts.subscriptions)
+    const subscriptions: SubscriptionCrownStatus[] = SUBSCRIPTION_CROWN_CATALOG
+      .filter(spec => activeSubs.has(spec.plan))
+      .map((spec) => {
+        const cd = this.getCooldownFor(spec.provider, now)
+        return {
+          plan: spec.plan,
+          label: spec.label,
+          provider: spec.provider,
+          primaryRoute: spec.primaryRoute,
+          fastRoute: spec.fastRoute,
+          specialty: spec.specialty,
+          quotaMultiplier: spec.quotaMultiplier,
+          ...(cd === undefined ? {} : { cooldownUntil: cd.until, cooldownReason: cd.reason }),
+          healthy: cd === undefined,
+        }
+      })
+    const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
+    const meshNodes = mesh !== undefined
+      ? mesh.listOnlinePcGpuNodes(600_000, now).map(node => ({
+        nodeId: node.nodeId,
+        llmEndpoint: node.llmEndpoint,
+        models: node.models,
+      }))
+      : []
+    const envUrl = process.env.SOVEREIGN_PC_LLM_URL?.trim()
+    if (meshNodes.length === 0 && envUrl !== undefined && envUrl.length > 0) {
+      meshNodes.push({
+        nodeId: 'env-pc-gpu',
+        llmEndpoint: envUrl,
+        models: [process.env.SOVEREIGN_PC_LLM_MODEL?.trim() || 'local-model'],
+      })
+    }
+    return {
+      subscriptions,
+      pcGpuNodes: meshNodes,
+      cooldowns: this.listActiveCooldowns(now),
+      elasticFallback: this.opts.tiers.deep,
+    }
+  }
+
+  recommendFleetRoute(taskDescription: string, priority: RoutingPriority = 'balanced'): FleetRecommendation {
+    const specialty = detectWorkloadSpecialty(taskDescription)
+    const pcGpu = this.resolveLivePcGpu()
+    const fleet = this.fleetStatus()
+    const healthySubs = fleet.subscriptions.filter(sub => sub.healthy)
+
+    if (priority === 'sovereign-local') {
+      return {
+        specialty: 'private-pc-gpu',
+        selectedRoute: pcGpu.route,
+        fallbackRoute: pcGpu.route,
+        billingMode: 'pc-gpu',
+        pcGpuOnline: pcGpu.online,
+        rationale: pcGpu.online
+          ? 'Sovereign-local zero-egress lock: routed to online home PC GPU bridge.'
+          : 'Sovereign-local lock: PC GPU bridge is offline/asleep; wake your home PC to run zero-egress inference.',
+      }
+    }
+    if ((priority === 'pc-gpu-preferred' || specialty === 'private-pc-gpu') && pcGpu.online) {
+      return {
+        specialty: 'private-pc-gpu',
+        selectedRoute: pcGpu.route,
+        fallbackRoute: healthySubs[0]?.primaryRoute ?? this.opts.tiers.deep,
+        billingMode: 'pc-gpu',
+        pcGpuOnline: true,
+        rationale: 'Home PC GPU bridge is awake; routing locally at $0 with cloud failover ready.',
+      }
+    }
+    if (specialty === 'elastic-daemon') {
+      return {
+        specialty,
+        selectedRoute: this.opts.tiers.fast,
+        fallbackRoute: this.opts.tiers.deep,
+        billingMode: 'pay-per-token',
+        pcGpuOnline: pcGpu.online,
+        rationale: 'Background daemon/heartbeat task routed to low-cost elastic DeepSeek API to save subscription quota.',
+      }
+    }
+
+    const preferredSub = healthySubs.find(sub => sub.specialty === specialty)
+    if (preferredSub !== undefined) {
+      const selectedRoute = priority === 'latency' || priority === 'cost'
+        ? preferredSub.fastRoute
+        : preferredSub.primaryRoute
+      const secondary = healthySubs.find(sub => sub.plan !== preferredSub.plan)
+      return {
+        specialty,
+        selectedRoute,
+        fallbackRoute: secondary?.primaryRoute ?? this.opts.tiers.deep,
+        billingMode: 'subscription',
+        pcGpuOnline: pcGpu.online,
+        rationale: `Matched ${specialty} specialty to healthy ${preferredSub.label} subscription ($0 marginal cash).`,
+      }
+    }
+    if (healthySubs.length > 0) {
+      const backupSub = [...healthySubs].sort((a, b) => b.quotaMultiplier - a.quotaMultiplier)[0]
+      if (backupSub !== undefined) {
+        return {
+          specialty,
+          selectedRoute: priority === 'latency' || priority === 'cost' ? backupSub.fastRoute : backupSub.primaryRoute,
+          fallbackRoute: this.opts.tiers.deep,
+          billingMode: 'subscription',
+          pcGpuOnline: pcGpu.online,
+          rationale: `Preferred crown cooling down or unavailable; elastic failover to ${backupSub.label} (${backupSub.quotaMultiplier}x).`,
+        }
+      }
+    }
+    return {
+      specialty,
+      selectedRoute: priority === 'latency' || priority === 'cost' ? this.opts.tiers.fast : this.opts.tiers.standard,
+      fallbackRoute: this.opts.tiers.deep,
+      billingMode: 'pay-per-token',
+      pcGpuOnline: pcGpu.online,
+      rationale: pcGpu.online
+        ? 'All subscription crowns cooling down; falling back to elastic DeepSeek API.'
+        : 'No active subscription crown available (PC GPU asleep); routed to elastic DeepSeek API.',
+    }
+  }
+
+  planCascade(taskDescription: string, priority: RoutingPriority = 'balanced'): CascadePlan {
+    const assessment = estimateTaskComplexity(taskDescription)
+    const summary = this.ledger.dailySummary(this.opts.dailyBudgetUsd)
+    const remainingRatio = this.opts.dailyBudgetUsd > 0 && summary.remainingUsd !== null
+      ? summary.remainingUsd / this.opts.dailyBudgetUsd
+      : 1
+    const budgetConstrained = this.opts.dailyBudgetUsd > 0 && remainingRatio < 0.2
+    const pcGpu = this.resolveLivePcGpu()
+    const specialty: WorkloadSpecialty = detectWorkloadSpecialty(taskDescription)
+
+    if (priority === 'sovereign-local') {
+      return {
+        taskComplexity: assessment.score,
+        signals: assessment.signals,
+        primaryTier: 'fast',
+        primaryRoute: pcGpu.route,
+        escalationRoute: pcGpu.route,
+        budgetConstrained,
+        priority,
+        specialty: 'private-pc-gpu',
+        billingMode: 'pc-gpu',
+        pcGpuOnline: pcGpu.online,
+        rationale: pcGpu.online
+          ? 'Sovereign-local lock: zero external egress, routed to online home PC GPU bridge.'
+          : 'Sovereign-local lock: home PC GPU bridge is asleep/offline; wake your PC to run zero-egress inference.',
+      }
+    }
+
+    if (priority === 'pc-gpu-preferred') {
+      if (pcGpu.online) {
+        return {
+          taskComplexity: assessment.score,
+          signals: assessment.signals,
+          primaryTier: 'fast',
+          primaryRoute: pcGpu.route,
+          escalationRoute: this.opts.subscriptions.length > 0
+            ? this.recommendFleetRoute(taskDescription, 'quality').selectedRoute
+            : this.opts.tiers.deep,
+          budgetConstrained,
+          priority,
+          specialty: 'private-pc-gpu',
+          billingMode: 'pc-gpu',
+          pcGpuOnline: true,
+          rationale: 'Home PC GPU bridge online: starting locally at $0 with cloud escalation fallback.',
+        }
+      }
+      const fallback = this.recommendFleetRoute(taskDescription, 'balanced')
+      return {
+        taskComplexity: assessment.score,
+        signals: assessment.signals,
+        primaryTier: assessment.tier,
+        primaryRoute: fallback.selectedRoute,
+        escalationRoute: fallback.fallbackRoute,
+        budgetConstrained,
+        priority,
+        specialty: fallback.specialty,
+        billingMode: fallback.billingMode,
+        pcGpuOnline: false,
+        rationale: `Home PC GPU asleep/offline; seamlessly failed over to ${fallback.selectedRoute}.`,
+      }
+    }
+
+    if (this.opts.subscriptions.length > 0 && (priority === 'balanced' || priority === 'quality')) {
+      const fleetRec = this.recommendFleetRoute(taskDescription, priority)
+      return {
+        taskComplexity: assessment.score,
+        signals: assessment.signals,
+        primaryTier: assessment.tier,
+        primaryRoute: fleetRec.selectedRoute,
+        escalationRoute: fleetRec.fallbackRoute,
+        budgetConstrained,
+        priority,
+        specialty: fleetRec.specialty,
+        billingMode: fleetRec.billingMode,
+        pcGpuOnline: fleetRec.pcGpuOnline,
+        rationale: fleetRec.rationale,
+      }
+    }
+
+    if (priority === 'quality') {
+      return {
+        taskComplexity: assessment.score,
+        signals: assessment.signals,
+        primaryTier: assessment.tier === 'fast' ? 'standard' : 'deep',
+        primaryRoute: assessment.tier === 'fast' ? this.opts.tiers.standard : this.opts.tiers.deep,
+        escalationRoute: this.opts.tiers.deep,
+        budgetConstrained,
+        priority,
+        specialty,
+        billingMode: 'pay-per-token',
+        pcGpuOnline: pcGpu.online,
+        rationale: 'Quality priority escalates toward deep frontier reasoning tier.',
+      }
+    }
+
+    if (priority === 'latency' || priority === 'cost') {
+      return {
+        taskComplexity: assessment.score,
+        signals: assessment.signals,
+        primaryTier: assessment.tier === 'deep' && priority === 'cost' ? 'standard' : 'fast',
+        primaryRoute: assessment.tier === 'deep' && priority === 'cost' ? this.opts.tiers.standard : this.opts.tiers.fast,
+        escalationRoute: assessment.tier === 'deep' ? this.opts.tiers.deep : this.opts.tiers.standard,
+        budgetConstrained,
+        priority,
+        specialty,
+        billingMode: 'pay-per-token',
+        pcGpuOnline: pcGpu.online,
+        rationale: `${priority} priority starts on the cheapest/fastest route before escalating.`,
+      }
+    }
+
+    if (assessment.tier === 'deep') {
+      return {
+        taskComplexity: assessment.score,
+        signals: assessment.signals,
+        primaryTier: 'deep',
+        primaryRoute: this.opts.tiers.deep,
+        escalationRoute: this.opts.tiers.deep,
+        budgetConstrained,
+        priority,
+        specialty,
+        billingMode: 'pay-per-token',
+        pcGpuOnline: pcGpu.online,
+        rationale: 'High complexity routes straight to deep reasoning tier.',
+      }
+    }
+
+    if (budgetConstrained && assessment.tier === 'standard') {
+      return {
+        taskComplexity: assessment.score,
+        signals: assessment.signals,
+        primaryTier: 'fast',
+        primaryRoute: this.opts.tiers.fast,
+        escalationRoute: this.opts.tiers.standard,
+        budgetConstrained: true,
+        priority,
+        specialty,
+        billingMode: 'pay-per-token',
+        pcGpuOnline: pcGpu.online,
+        rationale: `Budget conservation (${Math.round(remainingRatio * 100)}% left): start fast and escalate only on failure.`,
+      }
+    }
+
+    return {
+      taskComplexity: assessment.score,
+      signals: assessment.signals,
+      primaryTier: assessment.tier,
+      primaryRoute: assessment.tier === 'fast' ? this.opts.tiers.fast : this.opts.tiers.standard,
+      escalationRoute: assessment.tier === 'fast' ? this.opts.tiers.standard : this.opts.tiers.deep,
+      budgetConstrained,
+      priority,
+      specialty,
+      billingMode: 'pay-per-token',
+      pcGpuOnline: pcGpu.online,
+      rationale: 'Balanced task routed across default elastic tiers.',
+    }
+  }
+
+  recordFeedback(route: string, reward: number, latencyMs: number = 0): BanditArmStats {
+    return this.ledger.recordBanditFeedback(route, reward, latencyMs)
+  }
+
+  listBanditArms(): BanditArmStats[] {
+    return this.ledger.listBanditArms()
+  }
+
+  selectBanditRoute(candidates: readonly string[], explorationC: number = 0.7): BanditSelection {
+    return this.ledger.selectBanditRoute(candidates, explorationC)
+  }
+}

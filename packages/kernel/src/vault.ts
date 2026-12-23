@@ -1,0 +1,186 @@
+/**
+ * AES-256-GCM encrypted credentials vault with `.env` fallback and secret redaction.
+ * @module @nyx-os/kernel/vault
+ */
+
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+interface VaultEnvelope {
+  readonly version: 1
+  readonly iv: string
+  readonly tag: string
+  readonly ciphertext: string
+}
+
+/** Parse simple KEY=VALUE lines from an optional `.env` file. */
+export function parseEnvFile(content: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line.length === 0 || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    let val = line.slice(eq + 1).trim()
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1)
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && val.length > 0) {
+      out[key] = val
+    }
+  }
+  return out
+}
+
+/**
+ * Encrypted local secret store backed by AES-256-GCM.
+ * Resolution priority: encrypted vault -> `.env` file -> `process.env`.
+ */
+export class CredentialsVault {
+  private readonly homeDir: string
+  private readonly vaultPath: string
+  private readonly keyPath: string
+  private readonly envValues: Record<string, string>
+  private readonly processEnv: NodeJS.ProcessEnv
+  private readonly masterKey: Buffer
+  private readonly secrets = new Map<string, string>()
+
+  constructor(options: {
+    readonly homeDir?: string
+    readonly envFilePath?: string
+    readonly masterKey?: string
+    readonly env?: NodeJS.ProcessEnv
+  } = {}) {
+    this.processEnv = options.env ?? process.env
+    this.homeDir = options.homeDir ?? this.processEnv.NYX_HOME ?? process.cwd()
+    this.vaultPath = join(this.homeDir, 'vault.enc.json')
+    this.keyPath = join(this.homeDir, '.master.key')
+    this.masterKey = this.loadOrCreateMasterKey(options.masterKey ?? this.processEnv.NYX_MASTER_KEY)
+    this.envValues = options.envFilePath !== undefined && existsSync(options.envFilePath)
+      ? parseEnvFile(readFileSync(options.envFilePath, 'utf8'))
+      : {}
+    this.loadVault()
+  }
+
+  private loadOrCreateMasterKey(explicit: string | undefined): Buffer {
+    if (explicit !== undefined && explicit.trim().length > 0) {
+      return scryptSync(explicit.trim(), 'nyx-os-vault-v1', 32)
+    }
+    if (existsSync(this.keyPath)) {
+      const hex = readFileSync(this.keyPath, 'utf8').trim()
+      if (/^[0-9a-f]{64}$/i.test(hex)) {
+        return Buffer.from(hex, 'hex')
+      }
+    }
+    const generated = randomBytes(32)
+    mkdirSync(dirname(this.keyPath), { recursive: true, mode: 0o700 })
+    writeFileSync(this.keyPath, generated.toString('hex'), { mode: 0o600 })
+    chmodSync(this.keyPath, 0o600)
+    return generated
+  }
+
+  private loadVault(): void {
+    if (!existsSync(this.vaultPath)) return
+    const raw = JSON.parse(readFileSync(this.vaultPath, 'utf8')) as VaultEnvelope
+    const iv = Buffer.from(raw.iv, 'base64')
+    const tag = Buffer.from(raw.tag, 'base64')
+    const decipher = createDecipheriv('aes-256-gcm', this.masterKey, iv)
+    decipher.setAuthTag(tag)
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(raw.ciphertext, 'base64')),
+      decipher.final(),
+    ]).toString('utf8')
+    const parsed = JSON.parse(decrypted) as Record<string, string>
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.length > 0) {
+        this.secrets.set(k, v)
+      }
+    }
+  }
+
+  private saveVault(): void {
+    mkdirSync(dirname(this.vaultPath), { recursive: true, mode: 0o700 })
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', this.masterKey, iv)
+    const plaintext = JSON.stringify(Object.fromEntries(this.secrets.entries()))
+    const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
+    const tag = cipher.getAuthTag()
+    const envelope: VaultEnvelope = {
+      version: 1,
+      iv: iv.toString('base64'),
+      tag: tag.toString('base64'),
+      ciphertext: ciphertext.toString('base64'),
+    }
+    writeFileSync(this.vaultPath, JSON.stringify(envelope, null, 2), { mode: 0o600 })
+    chmodSync(this.vaultPath, 0o600)
+  }
+
+  /** Resolve a credential value from encrypted vault, `.env` file, or `process.env`. */
+  resolve(name: string): string | undefined {
+    const key = name.trim()
+    if (key.length === 0) return undefined
+    const fromVault = this.secrets.get(key)
+    if (fromVault !== undefined && fromVault.length > 0) return fromVault
+    const fromEnvFile = this.envValues[key]
+    if (fromEnvFile !== undefined && fromEnvFile.length > 0) return fromEnvFile
+    const fromProcess = this.processEnv[key]
+    if (fromProcess !== undefined && fromProcess.length > 0) return fromProcess
+    return undefined
+  }
+
+  /** Persist a secret encrypted at rest inside `vault.enc.json`. */
+  setSecret(name: string, value: string): void {
+    const key = name.trim()
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`Invalid secret identifier "${name}".`)
+    }
+    if (value.length === 0) {
+      throw new Error(`Secret value for "${key}" must not be empty.`)
+    }
+    this.secrets.set(key, value)
+    this.saveVault()
+  }
+
+  /** Remove a secret from the encrypted vault (does not mutate process.env). */
+  deleteSecret(name: string): boolean {
+    const removed = this.secrets.delete(name.trim())
+    if (removed) this.saveVault()
+    return removed
+  }
+
+  /** Check whether a secret is resolvable from any backing source. */
+  has(name: string): boolean {
+    return this.resolve(name) !== undefined
+  }
+
+  /** List secret keys stored in the encrypted vault (names only, never values). */
+  listVaultKeys(): string[] {
+    return [...this.secrets.keys()].sort()
+  }
+
+  /** Scrub any resolvable secret values (`>= 8` chars) from text before logging or returning to a model. */
+  redact(text: string): string {
+    if (text.length < 8) return text
+    let sanitized = text
+    const candidates = new Set<string>()
+    for (const v of this.secrets.values()) {
+      if (v.length >= 8) candidates.add(v)
+    }
+    for (const v of Object.values(this.envValues)) {
+      if (v.length >= 8) candidates.add(v)
+    }
+    for (const [k, v] of Object.entries(this.processEnv)) {
+      if (v !== undefined && v.length >= 8 && /(KEY|TOKEN|SECRET|PASSWORD|PASS|AUTH|BEARER)/i.test(k)) {
+        candidates.add(v)
+      }
+    }
+    for (const secret of candidates) {
+      if (sanitized.includes(secret)) {
+        sanitized = sanitized.replaceAll(secret, '[REDACTED]')
+      }
+    }
+    return sanitized
+  }
+}

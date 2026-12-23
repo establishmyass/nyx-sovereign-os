@@ -1,0 +1,11 @@
+{
+  "name": "@nyx-os/memory",
+  "version": "1.0.0",
+  "description": "Hybrid FTS5 + local vector memory, HippoRAG 2 spreading, Zep/Graphiti bi-temporal KG, MemGate trust tiers, EverOS superseding, and Nyx live soul engine.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "dependencies": { "@nyx-os/kernel": "workspace:*" }
+}

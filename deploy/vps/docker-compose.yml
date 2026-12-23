@@ -1,0 +1,109 @@
+name: sovereign
+
+services:
+  sovereign:
+    build:
+      context: ../..
+      dockerfile: deploy/vps/Dockerfile
+    container_name: sovereign-agent
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NYX_HOME: /data/sovereign
+      TZ: ${TZ:-UTC}
+      NYX_CDP_URL: http://browser-vault:9222
+    volumes:
+      - sovereign_data:/data/sovereign
+    networks:
+      - sovereign_internal
+      - sovereign_edge
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  browser-vault:
+    build:
+      context: ./browser
+      dockerfile: Dockerfile
+    container_name: sovereign-browser-vault
+    restart: unless-stopped
+    environment:
+      VNC_PASSWORD: ${VNC_PASSWORD:-}
+      BROWSER_PROFILE_DIR: /data/browser-profile
+      BROWSER_RESOLUTION: ${BROWSER_RESOLUTION:-1440x900x24}
+    shm_size: "1gb"
+    volumes:
+      - browser_profile:/data/browser-profile
+    networks:
+      - sovereign_internal
+      - sovereign_edge
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: sovereign-caddy
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - sovereign_internal
+      - sovereign_edge
+    depends_on:
+      - sovereign
+      - browser-vault
+    security_opt:
+      - no-new-privileges:true
+
+  # Optional zero-open-port WireGuard overlay:
+  # docker compose --profile tailnet up -d
+  tailscale:
+    image: tailscale/tailscale:stable
+    profiles:
+      - tailnet
+    container_name: sovereign-tailscale
+    restart: unless-stopped
+    hostname: ${TAILSCALE_HOSTNAME:-nyx-vps}
+    environment:
+      TS_AUTHKEY: ${TAILSCALE_AUTHKEY:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+    networks:
+      - sovereign_internal
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  sovereign_internal:
+    internal: true
+  sovereign_edge:
+
+volumes:
+  sovereign_data:
+  browser_profile:
+  caddy_data:
+  caddy_config:
+  tailscale_state:

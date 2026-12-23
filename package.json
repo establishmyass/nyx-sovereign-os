@@ -1,0 +1,26 @@
+{
+  "name": "nyx-os-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@11.28.5",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "typecheck": "tsc -b tsconfig.build.json && tsc --noEmit -p tsconfig.tests.json",
+    "test": "vitest run",
+    "lint": "oxlint --config .oxlintrc.json packages scripts",
+    "verify:pure": "node scripts/verify-pure-nyx.mjs",
+    "nyx": "node packages/cli/dist/bin.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "oxlint": "1.81.0",
+    "tsx": "^4.23.13",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.11"
+  }
+}

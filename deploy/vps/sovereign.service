@@ -1,0 +1,27 @@
+[Unit]
+Description=Nyx OS v1.0 Sovereign Personal AI Agent OS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sovereign
+Group=sovereign
+WorkingDirectory=/opt/sovereign
+Environment=NODE_ENV=production
+Environment=NYX_HOME=/var/lib/sovereign
+EnvironmentFile=-/etc/sovereign/sovereign.env
+ExecStart=/usr/bin/env node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sovereign
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

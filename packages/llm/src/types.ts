@@ -1,0 +1,90 @@
+/**
+ * Unified LLM streaming types for @nyx-os/llm.
+ * @module @nyx-os/llm/types
+ */
+
+import type { NyxToolSchema } from '@nyx-os/kernel'
+
+export interface LlmToolCall {
+  readonly id: string
+  readonly name: string
+  readonly arguments: Record<string, unknown>
+}
+
+export interface LlmMessage {
+  readonly role: 'system' | 'user' | 'assistant' | 'tool'
+  readonly content: string
+  readonly toolCalls?: readonly LlmToolCall[]
+  readonly toolCallId?: string
+  readonly toolName?: string
+  readonly thinking?: string
+}
+
+export interface LlmUsage {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cacheReadTokens: number
+}
+
+export type LlmStreamEvent =
+  | { readonly type: 'text-delta'; readonly delta: string }
+  | { readonly type: 'thinking-delta'; readonly delta: string }
+  | { readonly type: 'tool-call'; readonly call: LlmToolCall }
+  | { readonly type: 'usage'; readonly usage: LlmUsage }
+  | { readonly type: 'done'; readonly stopReason: string; readonly routeUsed: string }
+
+export interface LlmStreamRequest {
+  readonly route: string
+  readonly fallbackRoute?: string
+  readonly messages: readonly LlmMessage[]
+  readonly systemPrompt?: string
+  readonly tools?: readonly NyxToolSchema[]
+  readonly maxTokens?: number
+  readonly temperature?: number
+  readonly purpose?: 'interactive' | 'auxiliary'
+  readonly sessionId?: string
+  readonly signal?: AbortSignal
+}
+
+export interface LlmTurnOutput {
+  readonly text: string
+  readonly thinking: string
+  readonly toolCalls: readonly LlmToolCall[]
+  readonly usage: LlmUsage
+  readonly stopReason: string
+  readonly routeUsed: string
+}
+
+export interface ResolvedEndpoint {
+  readonly provider: string
+  readonly model: string
+  readonly baseUrl: string
+  readonly apiKey?: string
+  readonly oauthToken?: string
+}
+
+export class LlmHttpError extends Error {
+  readonly status: number
+  readonly provider: string
+  readonly model: string
+
+  constructor(provider: string, model: string, status: number, body: string) {
+    super(`LLM request failed (${provider}/${model} HTTP ${status}): ${body.slice(0, 400)}`)
+    this.name = 'LlmHttpError'
+    this.status = status
+    this.provider = provider
+    this.model = model
+  }
+}
+
+export function splitRoute(route: string): { provider: string; model: string } {
+  const trimmed = route.trim()
+  const idx = trimmed.indexOf('/')
+  if (idx <= 0) {
+    return { provider: 'deepseek', model: trimmed || 'deepseek-flash' }
+  }
+  return {
+    provider: trimmed.slice(0, idx).toLowerCase(),
+    model: trimmed.slice(idx + 1),
+  }
+}

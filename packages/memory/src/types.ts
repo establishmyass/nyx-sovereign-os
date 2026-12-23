@@ -1,0 +1,197 @@
+/**
+ * Pure type definitions for `@nyx-os/memory`.
+ * @module @nyx-os/memory/types
+ */
+
+import type { Branded } from '@nyx-os/kernel'
+
+/** Branded identifier of one stored memory entry. */
+export type MemoryId = Branded<'MemoryId'>
+
+/** Branded identifier of one stored entity node in the personal knowledge graph. */
+export type EntityId = Branded<'EntityId'>
+
+/** Branded identifier of one tracked personal commitment. */
+export type CommitmentId = Branded<'CommitmentId'>
+
+/** Category describing the durability and role of a personal memory entry. */
+export type MemoryCategory =
+  | 'identity'
+  | 'preference'
+  | 'goal'
+  | 'relationship'
+  | 'project'
+  | 'routine'
+  | 'episodic'
+  | 'knowledge'
+
+/** MemGate trust tier (`arXiv:2606.06054`) distinguishing owner-verified facts from untrusted external claims. */
+export type MemoryTrustTier = 'owner-verified' | 'agent-inferred' | 'external-untrusted'
+
+/** Lifecycle status of a tracked personal commitment. */
+export type CommitmentStatus = 'open' | 'done'
+
+/** Durable personal memory entry stored in the local SQLite database. */
+export interface MemoryRecord {
+  readonly id: MemoryId
+  /** Optional stable key used for idempotent upsert and direct lookup. */
+  readonly key?: string
+  readonly category: MemoryCategory
+  readonly content: string
+  readonly tags: readonly string[]
+  /** Priority weight from 1 (low) to 10 (critical). */
+  readonly importance: number
+  /** Pinned memories appear in the bounded profile snapshot injected into agent runs. */
+  readonly pinned: boolean
+  /** Free-form origin label (for example `telegram`, `web`, or `agent`). */
+  readonly source: string
+  /** MemGate trust tier governing retrieval priority and filtering. */
+  readonly trustTier: MemoryTrustTier
+  /** Set when a newer memory supersedes this entry (EverOS / continual learning). */
+  readonly supersededBy?: MemoryId
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly accessCount: number
+}
+
+/** Input accepted when storing or updating a memory entry. */
+export interface MemoryUpsertInput {
+  readonly key?: string
+  readonly category: MemoryCategory
+  readonly content: string
+  readonly tags?: readonly string[]
+  readonly importance?: number
+  readonly pinned?: boolean
+  readonly source?: string
+  readonly trustTier?: MemoryTrustTier
+}
+
+/** Query parameters for hybrid full-text and semantic vector memory retrieval. */
+export interface MemorySearchQuery {
+  readonly query: string
+  readonly category?: MemoryCategory
+  readonly limit?: number
+  readonly pinnedOnly?: boolean
+  /** Include historical entries that have been superseded by newer memories. */
+  readonly includeSuperseded?: boolean
+  /** Exclude memories below this MemGate trust tier. */
+  readonly minTrustTier?: MemoryTrustTier
+}
+
+/** One ranked search match returned from hybrid BM25 + semantic vector + graph spreading + recency scoring. */
+export interface MemorySearchHit {
+  readonly record: MemoryRecord
+  /** Higher score indicates a stronger match combining BM25, semantic similarity, recency, graph boost, importance, and pin status. */
+  readonly score: number
+  /** Cosine similarity in `[-1, 1]` against the query's local embedding. */
+  readonly semanticScore?: number
+  /** Associative 1-hop active knowledge-graph spreading boost. */
+  readonly graphBoost?: number
+  /** Ebbinghaus spaced-repetition recency multiplier in `(0, 1]`. */
+  readonly recencyScore?: number
+}
+
+/** Options controlling sleep-time memory deduplication and stale episodic pruning. */
+export interface MemoryConsolidationOptions {
+  readonly similarityThreshold?: number
+  readonly staleDays?: number
+  readonly now?: number
+}
+
+/** Summary report returned after one memory consolidation cycle. */
+export interface MemoryConsolidationReport {
+  readonly scannedCount: number
+  readonly mergedDuplicates: number
+  readonly prunedStale: number
+  readonly boostedCoreCount: number
+}
+
+/** One entity node stored in the local personal knowledge graph. */
+export interface EntityRecord {
+  readonly id: EntityId
+  readonly name: string
+  readonly kind: string
+  readonly summary: string
+  readonly updatedAt: number
+}
+
+/** Directed bi-temporal relationship between two entity nodes (Zep/Graphiti style). */
+export interface EntityRelationRecord {
+  readonly fromEntityId: EntityId
+  readonly fromName: string
+  readonly relation: string
+  readonly toEntityId: EntityId
+  readonly toName: string
+  readonly note: string
+  readonly validFrom: number
+  readonly validUntil?: number
+  readonly updatedAt: number
+}
+
+/** Tracked personal commitment, promise, or follow-up check-in. */
+export interface CommitmentRecord {
+  readonly id: CommitmentId
+  readonly title: string
+  readonly dueAt?: number
+  readonly status: CommitmentStatus
+  readonly note: string
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** Input accepted when recording a personal commitment. */
+export interface CommitmentInput {
+  readonly title: string
+  readonly dueAt?: number
+  readonly note?: string
+}
+
+/** Bounded snapshot of pinned personal profile memories formatted for model context. */
+export interface MemoryProfileSnapshot {
+  readonly text: string
+  readonly bytes: number
+  readonly includedCount: number
+  readonly omittedCount: number
+}
+
+/** Built-in Sovereign personality archetypes tuned for companion chemistry and operator precision. */
+export type PersonaArchetype = 'hacker-girlfriend' | 'chief-of-staff' | 'warm-companion' | 'shadow-operator'
+
+/** Runtime emotional/energy mood influencing how the persona balances warmth and focus. */
+export type PersonaMood = 'balanced' | 'passionate' | 'playful' | 'tender' | 'focused'
+
+/** Durable soul/persona profile persisted in SQLite (`persona_profile`). */
+export interface PersonaProfile {
+  readonly agentName: string
+  readonly ownerTitle: string
+  readonly archetype: PersonaArchetype
+  readonly mood: PersonaMood
+  /** Intimacy & romantic boldness scale from 1 (reserved) to 5 (uninhibited private devotion). */
+  readonly intimacyLevel: number
+  readonly customCharter: string
+  readonly updatedAt: number
+}
+
+/** Partial update accepted when tuning the active persona profile. */
+export interface PersonaProfilePatch {
+  readonly agentName?: string
+  readonly ownerTitle?: string
+  readonly archetype?: PersonaArchetype
+  readonly mood?: PersonaMood
+  readonly intimacyLevel?: number
+  readonly customCharter?: string
+}
+
+/** Plugin configuration for {@link PersonalMemoryService}. */
+export interface PersonalMemoryConfig {
+  /** SQLite file path, or `:memory:` for an ephemeral in-process store. */
+  path: string
+  /** UTF-8 byte ceiling on the pinned profile snapshot injected into model context. */
+  maxPinnedBytes: number
+  /** UTF-8 byte ceiling on a single memory entry's content. */
+  maxContentBytes: number
+  /** Register personal memory, commitment, and persona tools when `ctx.tools` is present. */
+  registerTools: boolean
+  /** Contribute the bounded pinned profile and open commitments snapshot to `ctx.systemPrompt` when present. */
+  injectPinnedContext: boolean
+}

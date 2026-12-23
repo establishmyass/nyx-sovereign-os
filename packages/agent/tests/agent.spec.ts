@@ -1,0 +1,168 @@
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { afterEach, describe, expect, it } from 'vitest'
+import { NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
+import { NyxLlmService } from '@nyx-os/llm'
+import { NyxRouterService } from '@nyx-os/router'
+import { NyxSentinelService } from '@nyx-os/sentinel'
+import {
+  NyxAgentService,
+  assertSafeExternalUrl,
+  compactMessagesForContext,
+  executeBrowserCdpAction,
+  isBlockedPrivateIp,
+} from '../src/index.ts'
+
+function encodeWsTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text, 'utf8')
+  if (payload.length < 126) {
+    return Buffer.concat([Buffer.from([0x81, payload.length]), payload])
+  }
+  const header = Buffer.alloc(4)
+  header[0] = 0x81
+  header[1] = 126
+  header.writeUInt16BE(payload.length, 2)
+  return Buffer.concat([header, payload])
+}
+
+describe('@nyx-os/agent', () => {
+  let kernel: NyxKernel | undefined
+
+  afterEach(async () => {
+    if (kernel !== undefined) {
+      await kernel.shutdown()
+      kernel = undefined
+    }
+  })
+
+  it('runs multi-step ReAct with parallel tools, Sentinel guard, and subagent_delegate', async () => {
+    kernel = new NyxKernel()
+    const prompts = new SystemPromptRegistry()
+    const tools = new ToolRegistry(kernel)
+    kernel.provide('prompts', prompts)
+    kernel.provide('tools', tools)
+
+    const llm = await kernel.mount(new NyxLlmService())
+    await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:' }))
+    await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
+    const agent = await kernel.mount(new NyxAgentService({ dbPath: ':memory:', schedulerIntervalMs: 0 }))
+
+    expect(tools.list().some(t => t.name === 'bash_exec')).toBe(true)
+    expect(tools.list().some(t => t.name === 'browser_cdp')).toBe(true)
+    expect(tools.list().some(t => t.name === 'subagent_delegate')).toBe(true)
+
+    let calls = 0
+    llm.setDriver('anthropic', async function* (_ep, req) {
+      calls += 1
+      if (req.sessionId?.includes(':sub:')) {
+        yield { type: 'text-delta', delta: 'sub-done' }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-sonnet-5-5' }
+        return
+      }
+      if (calls === 1) {
+        yield {
+          type: 'tool-call',
+          call: { id: 'c1', name: 'bash_exec', arguments: { command: 'rm -rf /' } },
+        }
+        yield {
+          type: 'tool-call',
+          call: { id: 'c2', name: 'subagent_delegate', arguments: { role: 'coder', task: 'ping' } },
+        }
+        yield { type: 'done', stopReason: 'tool_use', routeUsed: 'anthropic/claude-opus-5-5' }
+        return
+      }
+      const toolMsgs = req.messages.filter(m => m.role === 'tool').map(m => m.content).join('|')
+      yield { type: 'text-delta', delta: toolMsgs.includes('sub-done') ? 'verified-both' : 'missing' }
+      yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-opus-5-5' }
+    })
+
+    const res = await agent.chat({ message: 'Run both', role: 'coordinator' })
+    expect(res.text).toBe('verified-both')
+    expect(res.steps).toBe(2)
+
+    const saved = agent.listMessages(res.sessionId)
+    expect(saved.some(m => m.role === 'tool' && m.content.includes('Sentinel blocked'))).toBe(true)
+  })
+
+  it('compacts long histories and blocks SSRF private/metadata targets', async () => {
+    const bigTool = 'x'.repeat(12_000)
+    const msgs = Array.from({ length: 24 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? 'tool' : 'user') as 'tool' | 'user',
+      content: idx === 0 ? bigTool : `msg-${idx}`,
+      ...(idx % 2 === 0 ? { toolName: 'fs_read', toolCallId: `id-${idx}` } : {}),
+    }))
+    const compacted = compactMessagesForContext(msgs, { keepRecent: 10, maxToolOutputChars: 8192 })
+    expect(compacted.length).toBe(11)
+    expect(compacted[0]?.content).toContain('Compacted earlier conversation')
+
+    expect(isBlockedPrivateIp('127.0.0.1')).toBe(true)
+    expect(isBlockedPrivateIp('169.254.169.254')).toBe(true)
+    expect(isBlockedPrivateIp('10.0.0.5')).toBe(true)
+    expect(isBlockedPrivateIp('8.8.8.8')).toBe(false)
+    await expect(assertSafeExternalUrl('http://127.0.0.1:8080/secret')).rejects.toThrow(/SSRF/)
+    await expect(assertSafeExternalUrl('http://169.254.169.254/latest/meta-data')).rejects.toThrow(/SSRF/)
+  })
+
+  it('speaks CDP over a zero-dep Node 24 WebSocket server', async () => {
+    let port = 0
+    const server = createServer((req, res) => {
+      if (req.url === '/json/list') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify([{ id: '1', type: 'page', title: 'Test', url: 'https://example.com', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/1` }]))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+
+    server.on('upgrade', (req, socket) => {
+      const key = String(req.headers['sec-websocket-key'] ?? '')
+      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+      socket.write([
+        'HTTP/1.1 101 Switching Protocols',
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Accept: ${accept}`,
+        '\r\n',
+      ].join('\r\n'))
+
+      let buf = Buffer.alloc(0)
+      socket.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk])
+        while (buf.length >= 2) {
+          const opcode = (buf[0] ?? 0) & 0x0f
+          const masked = ((buf[1] ?? 0) & 0x80) !== 0
+          let len = (buf[1] ?? 0) & 0x7f
+          let offset = 2
+          if (len === 126 && buf.length >= 4) { len = buf.readUInt16BE(2); offset = 4 }
+          else if (len === 126) return
+          const maskLen = masked ? 4 : 0
+          if (buf.length < offset + maskLen + len) return
+          const mask = buf.subarray(offset, offset + maskLen)
+          const raw = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len))
+          if (masked) {
+            for (let i = 0; i < raw.length; i += 1) raw[i] = (raw[i] ?? 0) ^ (mask[i % 4] ?? 0)
+          }
+          buf = buf.subarray(offset + maskLen + len)
+          if (opcode === 0x08 || opcode !== 0x01 || raw.length === 0) continue
+          const msg = JSON.parse(raw.toString('utf8')) as { id: number; method: string }
+          const reply = msg.method === 'Runtime.evaluate'
+            ? { id: msg.id, result: { result: { value: JSON.stringify({ title: 'MockPage', url: 'https://example.com', text: 'hello cdp' }) } } }
+            : { id: msg.id, result: {} }
+          socket.write(encodeWsTextFrame(JSON.stringify(reply)))
+        }
+      })
+    })
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address()
+    port = typeof addr === 'object' && addr !== null ? addr.port : 0
+    try {
+      const snap = await executeBrowserCdpAction({ op: 'snapshot' }, `http://127.0.0.1:${port}`)
+      expect(snap.ok).toBe(true)
+      expect((snap.snapshot as { title: string }).title).toBe('MockPage')
+    } finally {
+      server.close()
+    }
+  })
+})

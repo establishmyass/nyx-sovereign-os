@@ -1,0 +1,18 @@
+{
+  "name": "@nyx-os/llm",
+  "version": "1.0.0",
+  "description": "Zero-dependency native multi-provider LLM streaming gateway (Anthropic, Gemini, OpenAI/Codex, xAI, DeepSeek, PC GPU).",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@nyx-os/kernel": "workspace:*"
+  }
+}

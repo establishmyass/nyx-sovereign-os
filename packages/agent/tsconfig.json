@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
+  "include": ["src"],
+  "references": [
+    { "path": "../kernel" },
+    { "path": "../llm" },
+    { "path": "../memory" },
+    { "path": "../pulse" },
+    { "path": "../router" },
+    { "path": "../sentinel" }
+  ]
+}

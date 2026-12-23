@@ -1,0 +1,327 @@
+/**
+ * @nyx-os/forge — Self-evolving SQLite-backed dynamic tool creation with hot-mounting
+ * onto `kernel.tools`, Vault secret-ref resolution, redaction, and Library Drift quarantine.
+ * @module @nyx-os/forge
+ */
+
+import {
+  BaseNyxService,
+  defineTool,
+  type CredentialsVault,
+  type Disposer,
+  type NyxKernel,
+  type NyxToolParameter,
+  type ToolRegistry,
+} from '@nyx-os/kernel'
+import {
+  ForgeValidationError,
+  executeForgedTool,
+  validateForgedToolInput,
+} from './executor.ts'
+import { ForgeStore } from './store.ts'
+import type {
+  ForgeHealthAudit,
+  ForgedExecutionResult,
+  ForgedToolInput,
+  ForgedToolKind,
+  ForgedToolParameter,
+  ForgedToolRecord,
+  ForgedToolSpec,
+} from './types.ts'
+
+export type * from './types.ts'
+export {
+  FORGED_TOOL_NAME_PATTERN,
+  ForgeExecutionError,
+  ForgeValidationError,
+  executeForgedTool,
+  isHttpJsonSpec,
+  isShellTemplateSpec,
+  posixShellQuote,
+  validateForgedToolInput,
+} from './executor.ts'
+export { ForgeStore } from './store.ts'
+
+export interface NyxForgeOptions {
+  readonly dbPath?: string
+  readonly allowShellTemplates?: boolean
+  readonly timeoutMs?: number
+  readonly maxResponseBytes?: number
+  readonly registerTools?: boolean
+  readonly autoQuarantineDrift?: boolean
+}
+
+function toParameterSchemaMap(
+  parameters: Readonly<Record<string, ForgedToolParameter>>,
+): Record<string, NyxToolParameter> {
+  const map: Record<string, NyxToolParameter> = {}
+  for (const [key, spec] of Object.entries(parameters)) {
+    map[key] = {
+      type: spec.type,
+      ...(spec.required === true ? { required: true } : {}),
+      ...(spec.description === undefined ? {} : { description: spec.description }),
+    }
+  }
+  return map
+}
+
+function parseJsonObject<T>(label: string, raw: string | undefined, fallback?: T): T {
+  if (raw === undefined || raw.trim().length === 0) {
+    if (fallback !== undefined) return fallback
+    throw new ForgeValidationError(`Missing required JSON payload for ${label}.`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw new ForgeValidationError(
+      `Invalid JSON for ${label}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new ForgeValidationError(`${label} must be a JSON object.`)
+  }
+  return parsed as T
+}
+
+export class NyxForgeService extends BaseNyxService {
+  private readonly opts: NyxForgeOptions
+  private readonly disposers: Disposer[] = []
+  private readonly mountedDisposers = new Map<string, Disposer>()
+  private storeInstance: ForgeStore | undefined
+  private toolsRegistry: ToolRegistry | undefined
+
+  constructor(options: NyxForgeOptions = {}) {
+    super('forge')
+    this.opts = options
+  }
+
+  private get store(): ForgeStore {
+    if (this.storeInstance === undefined) {
+      throw new ForgeValidationError('NyxForgeService has not been started.')
+    }
+    return this.storeInstance
+  }
+
+  private resolveSecret(name: string): string | undefined {
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    return vault !== undefined ? vault.resolve(name) : process.env[name]
+  }
+
+  private unmountTool(name: string): void {
+    const dispose = this.mountedDisposers.get(name)
+    if (dispose !== undefined) {
+      dispose()
+      this.mountedDisposers.delete(name)
+    }
+  }
+
+  private unmountAll(): void {
+    for (const dispose of this.mountedDisposers.values()) dispose()
+    this.mountedDisposers.clear()
+  }
+
+  private recordAndMaybeQuarantine(name: string, ok: boolean, latencyMs: number, errorText?: string): void {
+    if (this.storeInstance === undefined) return
+    const updated = this.storeInstance.recordCallOutcome(name, {
+      ok,
+      latencyMs,
+      ...(errorText === undefined ? {} : { errorText }),
+    })
+    if (updated === undefined) return
+    if ((this.opts.autoQuarantineDrift ?? true) && updated.enabled && updated.totalCalls >= 3) {
+      const failRate = updated.failedCalls / updated.totalCalls
+      if (failRate >= 0.75) {
+        this.quarantineTool(
+          name,
+          `Library Drift auto-quarantine: ${updated.failedCalls}/${updated.totalCalls} calls failed (${Math.round(failRate * 100)}%). Last error: ${updated.lastError || 'non-ok status'}`,
+        )
+      }
+    }
+  }
+
+  private mountRecord(record: ForgedToolRecord): void {
+    this.unmountTool(record.name)
+    const registry = this.toolsRegistry
+    if (registry === undefined || !record.enabled) return
+
+    const parameters = toParameterSchemaMap(record.parameters)
+    const dispose = registry.register(defineTool({
+      name: record.name,
+      description: `${record.description} [forged:${record.kind}:v${record.version}]`,
+      parameters,
+      execute: async (args, callCtx): Promise<ForgedExecutionResult> => {
+        const start = performance.now()
+        try {
+          const result = await executeForgedTool(
+            record,
+            args,
+            {
+              allowShellTemplates: this.opts.allowShellTemplates ?? true,
+              timeoutMs: this.opts.timeoutMs ?? 15_000,
+              maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
+              resolveSecret: async name => this.resolveSecret(name),
+              signal: callCtx.signal,
+            },
+          )
+          const vault = this.kernelRef?.get<CredentialsVault>('vault')
+          const safeResult: ForgedExecutionResult = vault === undefined
+            ? result
+            : { ...result, output: vault.redact(result.output) }
+          const latencyMs = performance.now() - start
+          this.recordAndMaybeQuarantine(
+            record.name,
+            safeResult.ok,
+            latencyMs,
+            safeResult.ok ? undefined : `status=${safeResult.status} ${safeResult.output.slice(0, 140)}`,
+          )
+          return safeResult
+        } catch (error) {
+          const latencyMs = performance.now() - start
+          this.recordAndMaybeQuarantine(
+            record.name,
+            false,
+            latencyMs,
+            error instanceof Error ? error.message : String(error),
+          )
+          throw error
+        }
+      },
+    }))
+    this.mountedDisposers.set(record.name, dispose)
+  }
+
+  override start(kernel: NyxKernel): void {
+    super.start(kernel)
+    this.storeInstance = new ForgeStore(this.opts.dbPath ?? ':memory:')
+    const tools = kernel.get<ToolRegistry>('tools')
+    this.toolsRegistry = tools
+
+    if (tools !== undefined) {
+      for (const record of this.storeInstance.list()) {
+        if (record.enabled) this.mountRecord(record)
+      }
+
+      if (this.opts.registerTools !== false) {
+        this.disposers.push(
+          tools.register(defineTool({
+            name: 'forge_create_tool',
+            description: 'Create or update a persistent `custom_*` dynamic tool (`http-json` or `shell-template`) and hot-mount it immediately. Reference secrets via {{secret:ENV_VAR_NAME}}; plaintext secrets are rejected.',
+            parameters: {
+              name: { type: 'string', required: true },
+              description: { type: 'string', required: true },
+              kind: { type: 'string', required: true, enum: ['http-json', 'shell-template'] },
+              parametersJson: { type: 'string' },
+              specJson: { type: 'string', required: true },
+              enabled: { type: 'boolean' },
+            },
+            execute: (args) => {
+              const parameters = parseJsonObject<Record<string, ForgedToolParameter>>(
+                'parametersJson',
+                typeof args.parametersJson === 'string' ? args.parametersJson : undefined,
+                {},
+              )
+              const spec = parseJsonObject<ForgedToolSpec>(
+                'specJson',
+                typeof args.specJson === 'string' ? args.specJson : undefined,
+              )
+              return this.forgeTool({
+                name: String(args.name ?? ''),
+                description: String(args.description ?? ''),
+                kind: args.kind as ForgedToolKind,
+                parameters,
+                spec,
+                ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
+              })
+            },
+          })),
+          tools.register(defineTool({
+            name: 'forge_list_tools',
+            description: 'List all dynamically forged Nyx OS tools and their enabled status.',
+            parameters: {},
+            execute: () => ({ tools: this.listTools() }),
+          })),
+          tools.register(defineTool({
+            name: 'forge_toggle_tool',
+            description: 'Enable or disable a dynamically forged tool, hot-mounting or unmounting it live.',
+            parameters: {
+              name: { type: 'string', required: true },
+              enabled: { type: 'boolean', required: true },
+            },
+            execute: args => this.toggleTool(String(args.name ?? ''), args.enabled === true),
+          })),
+          tools.register(defineTool({
+            name: 'forge_delete_tool',
+            description: 'Unmount and permanently delete a dynamically forged tool.',
+            parameters: { name: { type: 'string', required: true } },
+            execute: args => ({ deleted: this.deleteTool(String(args.name ?? '')), name: String(args.name ?? '') }),
+          })),
+          tools.register(defineTool({
+            name: 'forge_health_audit',
+            description: 'Audit empirical reliability metrics across forged tools to spot Library Drift and quarantined endpoints.',
+            parameters: {},
+            execute: () => this.healthAudit(),
+          })),
+        )
+      }
+    }
+  }
+
+  override stop(): void {
+    while (this.disposers.length > 0) this.disposers.pop()?.()
+    this.unmountAll()
+    this.toolsRegistry = undefined
+    this.storeInstance?.close()
+    this.storeInstance = undefined
+    super.stop()
+  }
+
+  forgeTool(input: ForgedToolInput): ForgedToolRecord {
+    validateForgedToolInput(input, this.opts.allowShellTemplates ?? true)
+    const record = this.store.upsert(input)
+    if (record.enabled) this.mountRecord(record)
+    else this.unmountTool(record.name)
+    return record
+  }
+
+  listTools(): ForgedToolRecord[] {
+    return this.store.list()
+  }
+
+  toggleTool(name: string, enabled: boolean): ForgedToolRecord {
+    const record = this.store.setEnabled(name, enabled)
+    if (enabled) this.mountRecord(record)
+    else this.unmountTool(record.name)
+    return record
+  }
+
+  quarantineTool(name: string, reason: string): ForgedToolRecord {
+    this.unmountTool(name)
+    return this.store.quarantine(name, reason)
+  }
+
+  healthAudit(): ForgeHealthAudit {
+    const tools = this.store.list()
+    const mountedTools = tools.filter(t => t.enabled).length
+    const quarantinedTools = tools.filter(t => t.quarantinedReason.length > 0).map(t => t.name)
+    const driftingTools = tools
+      .filter(t => t.totalCalls >= 2 && t.failedCalls / t.totalCalls >= 0.5)
+      .map(t => t.name)
+    const called = tools.filter(t => t.totalCalls > 0)
+    const avgSuccessRate = called.length === 0
+      ? 1
+      : Number((called.reduce((acc, t) => acc + t.successCalls / t.totalCalls, 0) / called.length).toFixed(4))
+    return {
+      totalTools: tools.length,
+      mountedTools,
+      quarantinedTools,
+      driftingTools,
+      avgSuccessRate,
+    }
+  }
+
+  deleteTool(name: string): boolean {
+    this.unmountTool(name)
+    return this.store.delete(name)
+  }
+}

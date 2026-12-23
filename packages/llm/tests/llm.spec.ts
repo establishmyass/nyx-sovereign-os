@@ -1,0 +1,117 @@
+import { createServer, type Server } from 'node:http'
+import { afterEach, describe, expect, it } from 'vitest'
+import { NyxKernel } from '@nyx-os/kernel'
+import { NyxLlmService } from '../src/index.ts'
+
+function startMockServer(handler: (url: string, body: string, auth: string) => { status: number; body: string }): Promise<{ server: Server; baseUrl: string }> {
+  return new Promise((resolve) => {
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c as Uint8Array))
+      const out = handler(req.url ?? '/', Buffer.concat(chunks).toString('utf8'), String(req.headers.authorization ?? req.headers['x-api-key'] ?? ''))
+      res.writeHead(out.status, { 'content-type': out.status === 200 ? 'text/event-stream' : 'application/json' })
+      res.end(out.body)
+    })
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+      resolve({ server, baseUrl: `http://127.0.0.1:${port}` })
+    })
+  })
+}
+
+const servers: Server[] = []
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map(s => new Promise<void>(r => { s.close(() => r()) })))
+})
+
+describe('@nyx-os/llm', () => {
+  it('streams Anthropic text, thinking, and tool calls natively', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      body: [
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":12,"cache_read_input_tokens":4}}}',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm "}}',
+        'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hi Nyx"}}',
+        'data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu_1","name":"ping"}}',
+        'data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"x\\":7}"}}',
+        'data: {"type":"content_block_stop","index":2}',
+        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}',
+        '',
+      ].join('\n\n'),
+    }))
+    servers.push(mock.server)
+
+    const llm = new NyxLlmService()
+    llm.setDynamicEndpointResolver('anthropic', model => ({
+      provider: 'anthropic',
+      model,
+      baseUrl: mock.baseUrl,
+      oauthToken: 'oauth-tok',
+    }))
+    const out = await llm.complete({
+      route: 'anthropic/claude-opus-5-5',
+      messages: [{ role: 'user', content: 'hello' }],
+    })
+    expect(out.thinking).toBe('hmm ')
+    expect(out.text).toBe('Hi Nyx')
+    expect(out.toolCalls).toEqual([{ id: 'tu_1', name: 'ping', arguments: { x: 7 } }])
+    expect(out.usage).toEqual({ inputTokens: 12, outputTokens: 9, cacheReadTokens: 4 })
+  })
+
+  it('streams Gemini SSE responses and functionCall parts', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      body: [
+        'data: {"candidates":[{"content":{"parts":[{"text":"Ready!"},{"functionCall":{"name":"scan","args":{"host":"vps"}}}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":8}}',
+        '',
+      ].join('\n\n'),
+    }))
+    servers.push(mock.server)
+
+    const llm = new NyxLlmService()
+    llm.setDynamicEndpointResolver('google', model => ({
+      provider: 'google',
+      model,
+      baseUrl: mock.baseUrl,
+      apiKey: 'gem-key',
+    }))
+    const out = await llm.complete({
+      route: 'google/gemini-4-carbon',
+      messages: [{ role: 'user', content: 'scan' }],
+    })
+    expect(out.text).toBe('Ready!')
+    expect(out.toolCalls[0]?.name).toBe('scan')
+    expect(out.toolCalls[0]?.arguments).toEqual({ host: 'vps' })
+    expect(out.usage.outputTokens).toBe(8)
+  })
+
+  it('auto-fails over from primary 429 to fallback OpenAI/DeepSeek route before first token', async () => {
+    const failing = await startMockServer(() => ({ status: 429, body: '{"error":"rate limited"}' }))
+    const healthy = await startMockServer(() => ({
+      status: 200,
+      body: [
+        'data: {"choices":[{"delta":{"reasoning_content":"think","content":"Fallback OK"}}]}',
+        'data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":3,"completion_tokens":4}}',
+        'data: [DONE]',
+        '',
+      ].join('\n\n'),
+    }))
+    servers.push(failing.server, healthy.server)
+
+    const kernel = new NyxKernel()
+    const llm = new NyxLlmService()
+    await kernel.mount(llm)
+    llm.setDynamicEndpointResolver('xai', model => ({ provider: 'xai', model, baseUrl: failing.baseUrl, apiKey: 'k1' }))
+    llm.setDynamicEndpointResolver('deepseek', model => ({ provider: 'deepseek', model, baseUrl: healthy.baseUrl, apiKey: 'k2' }))
+
+    const out = await llm.complete({
+      route: 'xai/grok-4.7',
+      fallbackRoute: 'deepseek/deepseek-flash',
+      messages: [{ role: 'user', content: 'news' }],
+    })
+    expect(out.text).toBe('Fallback OK')
+    expect(out.thinking).toBe('think')
+    expect(out.routeUsed).toBe('deepseek/deepseek-flash')
+  })
+})

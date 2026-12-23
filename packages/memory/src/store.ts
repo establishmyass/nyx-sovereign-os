@@ -1,0 +1,1150 @@
+/**
+ * SQLite FTS5 + local semantic vector store for personal long-term memories,
+ * entity relationships, and companion commitments.
+ * @module @nyx-os/memory/store
+ */
+
+import { randomUUID } from 'node:crypto'
+import { chmodSync, mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import { brandString } from '@nyx-os/kernel'
+import { NyxError } from '@nyx-os/kernel'
+import { cosineSimilarity, deserializeEmbedding, embedText, serializeEmbedding } from './embeddings.ts'
+import { DEFAULT_PERSONA_PROFILE, PERSONA_ARCHETYPES, PERSONA_MOODS, clampIntimacyLevel } from './persona.ts'
+import { detectEmbeddedSecret, detectMemoryPoisoning, MemoryPoisoningError, MemorySecretError } from './secret-guard.ts'
+import type {
+  CommitmentId,
+  CommitmentInput,
+  CommitmentRecord,
+  CommitmentStatus,
+  EntityId,
+  EntityRecord,
+  EntityRelationRecord,
+  MemoryCategory,
+  MemoryConsolidationOptions,
+  MemoryConsolidationReport,
+  MemoryId,
+  MemoryProfileSnapshot,
+  MemoryRecord,
+  MemorySearchHit,
+  MemorySearchQuery,
+  MemoryTrustTier,
+  MemoryUpsertInput,
+  PersonaArchetype,
+  PersonaMood,
+  PersonaProfile,
+  PersonaProfilePatch,
+} from './types.ts'
+
+/** Valid MemGate trust tiers ordered from highest to lowest authority. */
+export const MEMORY_TRUST_TIERS = ['owner-verified', 'agent-inferred', 'external-untrusted'] as const
+
+const VALID_TRUST_TIERS = new Set<MemoryTrustTier>(MEMORY_TRUST_TIERS)
+const TRUST_RANK: Record<MemoryTrustTier, number> = {
+  'owner-verified': 3,
+  'agent-inferred': 2,
+  'external-untrusted': 1,
+}
+const TRUST_SCORE_DELTA: Record<MemoryTrustTier, number> = {
+  'owner-verified': 0.8,
+  'agent-inferred': 0,
+  'external-untrusted': -1.5,
+}
+const OWNER_VERIFIED_SOURCES = new Set(['owner', 'user', 'console', 'awakening'])
+const EXTERNAL_UNTRUSTED_SOURCES = new Set(['external', 'untrusted', 'web_fetch', 'webhook'])
+
+const VALID_CATEGORIES = new Set<MemoryCategory>([
+  'identity',
+  'preference',
+  'goal',
+  'relationship',
+  'project',
+  'routine',
+  'episodic',
+  'knowledge',
+])
+
+const MAX_RECALL_LIMIT = 50
+const DEFAULT_RECALL_LIMIT = 10
+const SEMANTIC_THRESHOLD = 0.18
+
+type SqlRow = Record<string, SQLOutputValue>
+
+/** Raised when a memory or commitment entry fails validation or exceeds configured size limits. */
+export class MemoryValidationError extends NyxError {
+  constructor(message: string) {
+    super(message, 'MEMORY_VALIDATION_ERROR')
+  }
+}
+
+function asString(value: SQLOutputValue | undefined, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback
+}
+
+function asNumber(value: SQLOutputValue | undefined, fallback = 0): number {
+  return typeof value === 'number' ? value : fallback
+}
+
+function asOptionalString(value: SQLOutputValue | undefined): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function asOptionalNumber(value: SQLOutputValue | undefined): number | undefined {
+  return typeof value === 'number' ? value : undefined
+}
+
+function asBlob(value: SQLOutputValue | undefined): Uint8Array | undefined {
+  return value instanceof Uint8Array ? value : undefined
+}
+
+function parseCategory(value: string): MemoryCategory {
+  if (VALID_CATEGORIES.has(value as MemoryCategory)) return value as MemoryCategory
+  return 'knowledge'
+}
+
+function parseTrustTier(value: string): MemoryTrustTier {
+  if (VALID_TRUST_TIERS.has(value as MemoryTrustTier)) return value as MemoryTrustTier
+  return 'agent-inferred'
+}
+
+function resolveTrustTier(explicit: MemoryTrustTier | undefined, source: string): MemoryTrustTier {
+  if (explicit !== undefined && VALID_TRUST_TIERS.has(explicit)) return explicit
+  const normalized = source.trim().toLowerCase()
+  if (OWNER_VERIFIED_SOURCES.has(normalized)) return 'owner-verified'
+  if (EXTERNAL_UNTRUSTED_SOURCES.has(normalized)) return 'external-untrusted'
+  return 'agent-inferred'
+}
+
+function parseTags(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is string => typeof item === 'string')
+  } catch (error) {
+    // Corrupted tag JSON degrades to an empty list rather than breaking recall.
+    void error
+    return []
+  }
+}
+
+function rowToMemory(row: SqlRow): MemoryRecord {
+  const key = asOptionalString(row.key)
+  const supersededBy = asOptionalString(row.superseded_by)
+  return {
+    id: brandString<MemoryId>(asString(row.id)),
+    ...(key === undefined ? {} : { key }),
+    category: parseCategory(asString(row.category)),
+    content: asString(row.content),
+    tags: parseTags(asString(row.tags, '[]')),
+    importance: asNumber(row.importance, 5),
+    pinned: asNumber(row.pinned, 0) === 1,
+    source: asString(row.source, 'agent'),
+    trustTier: parseTrustTier(asString(row.trust_tier, 'agent-inferred')),
+    ...(supersededBy === undefined ? {} : { supersededBy: brandString<MemoryId>(supersededBy) }),
+    createdAt: asNumber(row.created_at),
+    updatedAt: asNumber(row.updated_at),
+    accessCount: asNumber(row.access_count),
+  }
+}
+
+function rowToEntity(row: SqlRow): EntityRecord {
+  return {
+    id: brandString<EntityId>(asString(row.id)),
+    name: asString(row.name),
+    kind: asString(row.kind),
+    summary: asString(row.summary),
+    updatedAt: asNumber(row.updated_at),
+  }
+}
+
+function rowToCommitment(row: SqlRow): CommitmentRecord {
+  const dueAt = asOptionalNumber(row.due_at)
+  const rawStatus = asString(row.status, 'open')
+  const status: CommitmentStatus = rawStatus === 'done' ? 'done' : 'open'
+  return {
+    id: brandString<CommitmentId>(asString(row.id)),
+    title: asString(row.title),
+    ...(dueAt === undefined ? {} : { dueAt }),
+    status,
+    note: asString(row.note),
+    createdAt: asNumber(row.created_at),
+    updatedAt: asNumber(row.updated_at),
+  }
+}
+
+/**
+ * Convert free-form user or model search text into a safe FTS5 MATCH expression.
+ * Every token is double-quoted so punctuation like `@`, `+`, `:`, or quotes never
+ * triggers an FTS5 parser syntax error.
+ * @param rawQuery - raw search string.
+ * @returns sanitized FTS5 query string, or `undefined` when no searchable tokens exist.
+ */
+export function buildSafeFtsQuery(rawQuery: string): string | undefined {
+  const tokens = rawQuery.match(/[\p{L}\p{N}_]+/gu)
+  if (!tokens || tokens.length === 0) return undefined
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const token of tokens) {
+    const lower = token.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    unique.push(`"${token.replaceAll('"', '""')}"`)
+    if (unique.length >= 24) break
+  }
+  return unique.join(' OR ')
+}
+
+/**
+ * Clamp text to a maximum UTF-8 byte length without splitting a Unicode scalar value.
+ * @param text - input string.
+ * @param maxBytes - non-negative UTF-8 byte limit.
+ * @returns text guaranteed to encode within `maxBytes` UTF-8 bytes.
+ */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  const suffix = '...'
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+  const budget = maxBytes > suffixBytes ? maxBytes - suffixBytes : maxBytes
+  let out = ''
+  let used = 0
+  for (const ch of text) {
+    const next = Buffer.byteLength(ch, 'utf8')
+    if (used + next > budget) break
+    out += ch
+    used += next
+  }
+  return maxBytes > suffixBytes ? out + suffix : out
+}
+
+function normalizeImportance(value: number | undefined): number {
+  if (value === undefined) return 5
+  if (!Number.isFinite(value)) throw new MemoryValidationError('Memory importance must be a finite number.')
+  return Math.max(1, Math.min(10, Math.round(value)))
+}
+
+/**
+ * Compute Ebbinghaus spaced-repetition recency multiplier in `(0, 1]`.
+ * Pinned core memories never decay; recalled memories strengthen their stability window.
+ * @param updatedAt - epoch milliseconds when memory was last updated.
+ * @param accessCount - number of times the memory has been recalled.
+ * @param pinned - whether the memory is pinned to core identity.
+ * @param now - reference epoch milliseconds.
+ * @returns decay multiplier in `(0, 1]`.
+ */
+export function computeRecencyWeight(
+  updatedAt: number,
+  accessCount: number,
+  pinned: boolean,
+  now: number = Date.now(),
+): number {
+  if (pinned) return 1
+  const ageDays = Math.max(0, (now - updatedAt) / 86_400_000)
+  const stabilityDays = 14 * (1 + Math.log1p(Math.max(0, accessCount)))
+  return Number(Math.exp(-ageDays / stabilityDays).toFixed(4))
+}
+
+function assertCleanSecret(label: string, value: string | undefined): void {
+  if (value === undefined) return
+  const matched = detectEmbeddedSecret(value)
+  if (matched !== undefined) throw new MemorySecretError(`${matched} (${label})`)
+  const poisoned = detectMemoryPoisoning(value)
+  if (poisoned !== undefined) throw new MemoryPoisoningError(`${poisoned} (${label})`)
+}
+
+/** Local SQLite FTS5 + vector similarity store for personal memory and commitments. */
+export class PersonalMemoryStore {
+  private readonly db: DatabaseSync
+  private readonly maxContentBytes: number
+  private closed = false
+
+  /**
+   * @param dbPath - filesystem path for the SQLite file, or `:memory:`.
+   * @param maxContentBytes - maximum allowed UTF-8 byte length per memory entry.
+   */
+  constructor(dbPath: string, maxContentBytes: number) {
+    this.maxContentBytes = maxContentBytes
+    if (dbPath !== ':memory:') {
+      mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
+    }
+    this.db = new DatabaseSync(dbPath)
+    if (dbPath !== ':memory:') {
+      chmodSync(dbPath, 0o600)
+    }
+    this.db.exec('PRAGMA journal_mode = WAL')
+    this.db.exec('PRAGMA foreign_keys = ON')
+    this.initializeSchema()
+  }
+
+  private initializeSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        key TEXT UNIQUE,
+        category TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tags TEXT NOT NULL DEFAULT '[]',
+        importance INTEGER NOT NULL DEFAULT 5,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'agent',
+        trust_tier TEXT NOT NULL DEFAULT 'agent-inferred',
+        superseded_by TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        access_count INTEGER NOT NULL DEFAULT 0,
+        embedding BLOB
+      ) STRICT;
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        id UNINDEXED,
+        key,
+        category,
+        content,
+        tags
+      );
+
+      CREATE TABLE IF NOT EXISTS entities (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS entity_relations (
+        from_entity_id TEXT NOT NULL,
+        relation TEXT NOT NULL,
+        to_entity_id TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        valid_from INTEGER NOT NULL DEFAULT 0,
+        valid_until INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (from_entity_id, relation, to_entity_id),
+        FOREIGN KEY (from_entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+        FOREIGN KEY (to_entity_id) REFERENCES entities(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS commitments (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        due_at INTEGER,
+        status TEXT NOT NULL DEFAULT 'open',
+        note TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS persona_profile (
+        id TEXT PRIMARY KEY,
+        agent_name TEXT NOT NULL,
+        owner_title TEXT NOT NULL,
+        archetype TEXT NOT NULL,
+        mood TEXT NOT NULL,
+        intimacy_level INTEGER NOT NULL,
+        custom_charter TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+    `)
+    this.ensureEmbeddingColumn()
+    this.ensureTrustAndSupersedeColumns()
+    this.ensureTemporalRelationColumns()
+  }
+
+  private ensureEmbeddingColumn(): void {
+    const columns = this.db.prepare('PRAGMA table_info(memories)').all() as SqlRow[]
+    const hasEmbedding = columns.some(col => asString(col.name) === 'embedding')
+    if (!hasEmbedding) {
+      this.db.exec('ALTER TABLE memories ADD COLUMN embedding BLOB')
+    }
+  }
+
+  private ensureTrustAndSupersedeColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(memories)').all() as SqlRow[]
+    if (!columns.some(col => asString(col.name) === 'trust_tier')) {
+      this.db.exec('ALTER TABLE memories ADD COLUMN trust_tier TEXT NOT NULL DEFAULT \'agent-inferred\'')
+    }
+    if (!columns.some(col => asString(col.name) === 'superseded_by')) {
+      this.db.exec('ALTER TABLE memories ADD COLUMN superseded_by TEXT')
+    }
+  }
+
+  private ensureTemporalRelationColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(entity_relations)').all() as SqlRow[]
+    if (!columns.some(col => asString(col.name) === 'valid_from')) {
+      this.db.exec('ALTER TABLE entity_relations ADD COLUMN valid_from INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!columns.some(col => asString(col.name) === 'valid_until')) {
+      this.db.exec('ALTER TABLE entity_relations ADD COLUMN valid_until INTEGER')
+    }
+  }
+
+  private ensureOpen(): void {
+    if (this.closed) {
+      throw new NyxError('Personal memory store is closed.', 'MEMORY_STORE_CLOSED')
+    }
+  }
+
+  /**
+   * Insert a new memory entry, or update the existing record when `input.key` matches.
+   * Rejects plaintext secrets and oversized payloads before modifying the database.
+   * @param input - memory fields to store.
+   * @returns the persisted {@link MemoryRecord}.
+   */
+  remember(input: MemoryUpsertInput): MemoryRecord {
+    this.ensureOpen()
+    if (!VALID_CATEGORIES.has(input.category)) {
+      throw new MemoryValidationError(`Unsupported memory category "${input.category}".`)
+    }
+    const content = input.content.trim()
+    if (content.length === 0) {
+      throw new MemoryValidationError('Memory content cannot be empty.')
+    }
+    const bytes = Buffer.byteLength(content, 'utf8')
+    if (bytes > this.maxContentBytes) {
+      throw new MemoryValidationError(
+        `Memory content is ${bytes} UTF-8 bytes, exceeding the configured limit of ${this.maxContentBytes} bytes.`,
+      )
+    }
+    const key = input.key?.trim() || undefined
+    const tags = [...new Set((input.tags ?? []).map(tag => tag.trim()).filter(tag => tag.length > 0))]
+    assertCleanSecret('content', content)
+    assertCleanSecret('key', key)
+    for (const tag of tags) assertCleanSecret('tag', tag)
+
+    const importance = normalizeImportance(input.importance)
+    const pinned = input.pinned ? 1 : 0
+    const source = input.source?.trim() || 'agent'
+    const trustTier = resolveTrustTier(input.trustTier, source)
+    const now = Date.now()
+    const tagsJson = JSON.stringify(tags)
+    const tagsText = tags.join(' ')
+    const embeddingBlob = serializeEmbedding(embedText(`${key ?? ''} ${input.category} ${content} ${tagsText}`))
+
+    const existing = key === undefined
+      ? undefined
+      : this.db.prepare('SELECT * FROM memories WHERE key = ?').get(key) as SqlRow | undefined
+
+    const id = existing !== undefined ? asString(existing.id) : `mem_${randomUUID()}`
+    const createdAt = existing !== undefined ? asNumber(existing.created_at, now) : now
+
+    if (existing !== undefined) {
+      this.db.prepare(`
+        UPDATE memories
+        SET category = ?, content = ?, tags = ?, importance = ?, pinned = ?, source = ?,
+            trust_tier = ?, superseded_by = NULL, updated_at = ?, embedding = ?
+        WHERE id = ?
+      `).run(input.category, content, tagsJson, importance, pinned, source, trustTier, now, embeddingBlob, id)
+      this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
+    } else {
+      this.db.prepare(`
+        INSERT INTO memories (
+          id, key, category, content, tags, importance, pinned, source,
+          trust_tier, superseded_by, created_at, updated_at, access_count, embedding
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?)
+      `).run(id, key ?? null, input.category, content, tagsJson, importance, pinned, source, trustTier, createdAt, now, embeddingBlob)
+    }
+
+    this.db.prepare(
+      'INSERT INTO memories_fts (id, key, category, content, tags) VALUES (?, ?, ?, ?, ?)',
+    ).run(id, key ?? '', input.category, content, tagsText)
+
+    const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as SqlRow
+    return rowToMemory(row)
+  }
+
+  /**
+   * Supersede an outdated or contradicted memory with a replacement record while preserving the
+   * old row linked via `superseded_by` (EverOS / Memory-Centric Continual Learning).
+   * @param oldIdOrKey - existing memory id or key to retire.
+   * @param replacement - replacement memory entry to store.
+   * @returns newly persisted replacement {@link MemoryRecord}.
+   */
+  supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput): MemoryRecord {
+    this.ensureOpen()
+    const target = oldIdOrKey.trim()
+    const oldRow = this.db.prepare(
+      'SELECT * FROM memories WHERE id = ? OR key = ?',
+    ).get(target, target) as SqlRow | undefined
+    if (oldRow === undefined) {
+      throw new MemoryValidationError(`Cannot supersede unknown memory "${target}".`)
+    }
+    const oldId = asString(oldRow.id)
+    const oldKey = asOptionalString(oldRow.key)
+    const replacementKey = replacement.key?.trim() || undefined
+    if (oldKey !== undefined && replacementKey === oldKey) {
+      // Free the unique key so the new active row claims it while old history stays intact.
+      this.db.prepare('UPDATE memories SET key = NULL WHERE id = ?').run(oldId)
+    }
+    const created = this.remember(replacement)
+    const now = Date.now()
+    this.db.prepare(
+      'UPDATE memories SET superseded_by = ?, pinned = 0, updated_at = ? WHERE id = ?',
+    ).run(created.id, now, oldId)
+    this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(oldId)
+    return created
+  }
+
+  /**
+   * Retrieve ranked memories combining safe FTS5 BM25 matching with local multilingual
+   * semantic vector similarity, KG spreading activation, recency, and MemGate trust weighting.
+   * @param query - search criteria.
+   * @returns ranked matches.
+   */
+  recall(query: MemorySearchQuery): MemorySearchHit[] {
+    this.ensureOpen()
+    const limit = Math.max(1, Math.min(MAX_RECALL_LIMIT, Math.trunc(query.limit ?? DEFAULT_RECALL_LIMIT)))
+    const rawQuery = query.query.trim()
+    const ftsQuery = buildSafeFtsQuery(rawQuery)
+    const includeSuperseded = query.includeSuperseded === true
+    const minTrustRank = query.minTrustTier !== undefined ? TRUST_RANK[query.minTrustTier] : 0
+
+    const merged = new Map<string, { record: MemoryRecord; lexical: number; semantic: number; graphBoost: number }>()
+    const now = Date.now()
+    const neighborLower = rawQuery.length > 0 ? this.resolveOneHopNeighborNames(rawQuery) : []
+
+    if (rawQuery.length === 0) {
+      const clauses: string[] = []
+      const params: (string | number)[] = []
+      if (!includeSuperseded) clauses.push('superseded_by IS NULL')
+      if (query.category !== undefined) {
+        clauses.push('category = ?')
+        params.push(query.category)
+      }
+      if (query.pinnedOnly) {
+        clauses.push('pinned = 1')
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+      const rows = this.db.prepare(
+        `SELECT * FROM memories ${where} ORDER BY pinned DESC, importance DESC, updated_at DESC LIMIT ?`,
+      ).all(...params, limit * 2) as SqlRow[]
+      for (const row of rows) {
+        const record = rowToMemory(row)
+        if (TRUST_RANK[record.trustTier] < minTrustRank) continue
+        merged.set(record.id, { record, lexical: 0, semantic: 0, graphBoost: 0 })
+      }
+    } else {
+      if (ftsQuery !== undefined) {
+        const clauses: string[] = ['memories_fts MATCH ?']
+        const params: (string | number)[] = [ftsQuery]
+        if (!includeSuperseded) clauses.push('m.superseded_by IS NULL')
+        if (query.category !== undefined) {
+          clauses.push('m.category = ?')
+          params.push(query.category)
+        }
+        if (query.pinnedOnly) {
+          clauses.push('m.pinned = 1')
+        }
+        const rows = this.db.prepare(`
+          SELECT m.*, bm25(memories_fts) AS rank_score
+          FROM memories_fts
+          JOIN memories m ON m.id = memories_fts.id
+          WHERE ${clauses.join(' AND ')}
+          ORDER BY (m.pinned * 3.0 + m.importance * 0.4 - bm25(memories_fts)) DESC, m.updated_at DESC
+          LIMIT ?
+        `).all(...params, Math.max(limit * 3, 25)) as SqlRow[]
+        for (const row of rows) {
+          const record = rowToMemory(row)
+          if (TRUST_RANK[record.trustTier] < minTrustRank) continue
+          const bm25Raw = asNumber(row.rank_score, 0)
+          // SQLite bm25() yields smaller (more negative) numbers for stronger matches.
+          merged.set(record.id, { record, lexical: Math.max(0.1, -bm25Raw), semantic: 0, graphBoost: 0 })
+        }
+      }
+
+      const queryVec = embedText(rawQuery)
+      const clauses: string[] = []
+      const params: (string | number)[] = []
+      if (!includeSuperseded) clauses.push('superseded_by IS NULL')
+      if (query.category !== undefined) {
+        clauses.push('category = ?')
+        params.push(query.category)
+      }
+      if (query.pinnedOnly) {
+        clauses.push('pinned = 1')
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+      const scanRows = this.db.prepare(
+        `SELECT * FROM memories ${where} ORDER BY updated_at DESC LIMIT 500`,
+      ).all(...params) as SqlRow[]
+      for (const row of scanRows) {
+        const record = rowToMemory(row)
+        if (TRUST_RANK[record.trustTier] < minTrustRank) continue
+        const id = record.id
+        const tags = record.tags
+        const content = record.content
+        const haystack = `${content} ${tags.join(' ')}`.toLowerCase()
+        let matchedNeighbors = 0
+        for (const neighbor of neighborLower) {
+          if (haystack.includes(neighbor)) matchedNeighbors += 1
+        }
+        const graphBoost = Math.min(2.7, Number((matchedNeighbors * 1.35).toFixed(4)))
+
+        const blob = asBlob(row.embedding)
+        const storedVec = blob !== undefined
+          ? deserializeEmbedding(blob)
+          : embedText(`${record.key ?? ''} ${record.category} ${content} ${tags.join(' ')}`)
+        const sim = storedVec !== undefined ? cosineSimilarity(queryVec, storedVec) : 0
+
+        const existing = merged.get(id)
+        if (existing !== undefined) {
+          existing.semantic = sim
+          existing.graphBoost = graphBoost
+        } else if (sim >= SEMANTIC_THRESHOLD || graphBoost > 0) {
+          merged.set(id, { record, lexical: 0, semantic: sim, graphBoost })
+        }
+      }
+    }
+
+    const ranked = [...merged.values()]
+      .map((entry) => {
+        const recencyScore = computeRecencyWeight(entry.record.updatedAt, entry.record.accessCount, entry.record.pinned, now)
+        const trustDelta = TRUST_SCORE_DELTA[entry.record.trustTier]
+        const base = (entry.record.pinned ? 3.0 : 0) + entry.record.importance * 0.4 + trustDelta
+        const rawScore = base + entry.lexical + Math.max(0, entry.semantic) * 4.0 + recencyScore * 1.2 + entry.graphBoost
+        const score = Number(rawScore.toFixed(4))
+        return {
+          record: entry.record,
+          score,
+          recencyScore,
+          ...(entry.graphBoost > 0 ? { graphBoost: entry.graphBoost } : {}),
+          ...(rawQuery.length > 0 ? { semanticScore: Number(entry.semantic.toFixed(4)) } : {}),
+        }
+      })
+      .sort((a, b) => b.score - a.score || b.record.updatedAt - a.record.updatedAt)
+      .slice(0, limit)
+
+    const touch = this.db.prepare('UPDATE memories SET access_count = access_count + 1 WHERE id = ?')
+    return ranked.map((hit) => {
+      touch.run(hit.record.id)
+      return {
+        ...hit,
+        record: { ...hit.record, accessCount: hit.record.accessCount + 1 },
+      }
+    })
+  }
+
+  private resolveOneHopNeighborNames(rawQuery: string): string[] {
+    const queryLower = rawQuery.toLowerCase()
+    const entityRows = this.db.prepare('SELECT id, name FROM entities').all() as SqlRow[]
+    const matchedIds: string[] = []
+    for (const row of entityRows) {
+      const name = asString(row.name).trim()
+      if (name.length >= 2 && queryLower.includes(name.toLowerCase())) {
+        matchedIds.push(asString(row.id))
+      }
+    }
+    if (matchedIds.length === 0) return []
+    const neighbors = new Set<string>()
+    const relQuery = this.db.prepare(`
+      SELECT f.name AS from_name, t.name AS to_name, r.from_entity_id, r.to_entity_id
+      FROM entity_relations r
+      JOIN entities f ON f.id = r.from_entity_id
+      JOIN entities t ON t.id = r.to_entity_id
+      WHERE r.valid_until IS NULL AND (r.from_entity_id = ? OR r.to_entity_id = ?)
+    `)
+    for (const id of matchedIds) {
+      const rows = relQuery.all(id, id) as SqlRow[]
+      for (const row of rows) {
+        const targetName = asString(row.from_entity_id) === id ? asString(row.to_name) : asString(row.from_name)
+        const trimmed = targetName.trim().toLowerCase()
+        if (trimmed.length >= 2) neighbors.add(trimmed)
+      }
+    }
+    return [...neighbors]
+  }
+
+  /**
+   * Delete a memory by its branded id or unique key.
+   * @param idOrKey - memory id or key string.
+   * @returns `true` if a row was removed, `false` otherwise.
+   */
+  forget(idOrKey: string): boolean {
+    this.ensureOpen()
+    const row = this.db.prepare(
+      'SELECT id FROM memories WHERE id = ? OR key = ?',
+    ).get(idOrKey, idOrKey) as SqlRow | undefined
+    if (row === undefined) return false
+    const id = asString(row.id)
+    this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
+    this.db.prepare('DELETE FROM memories WHERE id = ?').run(id)
+    return true
+  }
+
+  /**
+   * Return all active pinned memories ordered by importance and recency.
+   * @returns pinned memory records.
+   */
+  listPinned(): MemoryRecord[] {
+    this.ensureOpen()
+    const rows = this.db.prepare(
+      'SELECT * FROM memories WHERE pinned = 1 AND superseded_by IS NULL ORDER BY importance DESC, updated_at DESC',
+    ).all() as SqlRow[]
+    return rows.map(rowToMemory)
+  }
+
+  /**
+   * List recent memories regardless of pinned state (used by the Control Center console).
+   * @param limit - max rows to return (1-100).
+   * @returns memory records ordered by most recently updated.
+   */
+  listRecent(limit: number = 50): MemoryRecord[] {
+    this.ensureOpen()
+    const clamped = Math.max(1, Math.min(100, Math.trunc(limit)))
+    const rows = this.db.prepare(
+      'SELECT * FROM memories ORDER BY updated_at DESC LIMIT ?',
+    ).all(clamped) as SqlRow[]
+    return rows.map(rowToMemory)
+  }
+
+  /**
+   * Record a personal commitment, promise, or scheduled follow-up check-in.
+   * @param input - commitment details.
+   * @returns stored commitment record.
+   */
+  addCommitment(input: CommitmentInput): CommitmentRecord {
+    this.ensureOpen()
+    const title = input.title.trim()
+    const note = input.note?.trim() ?? ''
+    if (title.length === 0) {
+      throw new MemoryValidationError('Commitment title cannot be empty.')
+    }
+    assertCleanSecret('commitment title', title)
+    assertCleanSecret('commitment note', note)
+    const now = Date.now()
+    const id = `cmt_${randomUUID()}`
+    this.db.prepare(`
+      INSERT INTO commitments (id, title, due_at, status, note, created_at, updated_at)
+      VALUES (?, ?, ?, 'open', ?, ?, ?)
+    `).run(id, title, input.dueAt ?? null, note, now, now)
+    const row = this.db.prepare('SELECT * FROM commitments WHERE id = ?').get(id) as SqlRow
+    return rowToCommitment(row)
+  }
+
+  /**
+   * Mark an existing personal commitment as completed.
+   * @param id - commitment identifier (`cmt_*`).
+   * @returns `true` if updated, `false` if not found.
+   */
+  completeCommitment(id: string): boolean {
+    this.ensureOpen()
+    const now = Date.now()
+    const res = this.db.prepare(
+      'UPDATE commitments SET status = \'done\', updated_at = ? WHERE id = ?',
+    ).run(now, id.trim())
+    return res.changes > 0
+  }
+
+  /**
+   * List personal commitments, optionally filtered by status.
+   * @param status - optional `'open'` or `'done'` filter.
+   * @returns ordered commitment records (earliest due date first for open items).
+   */
+  listCommitments(status?: CommitmentStatus): CommitmentRecord[] {
+    this.ensureOpen()
+    const rows = status === undefined
+      ? this.db.prepare(
+        'SELECT * FROM commitments ORDER BY CASE WHEN status = \'open\' THEN 0 ELSE 1 END, COALESCE(due_at, 9223372036854775807) ASC, updated_at DESC',
+      ).all() as SqlRow[]
+      : this.db.prepare(
+        'SELECT * FROM commitments WHERE status = ? ORDER BY COALESCE(due_at, 9223372036854775807) ASC, updated_at DESC',
+      ).all(status) as SqlRow[]
+    return rows.map(rowToCommitment)
+  }
+
+  /**
+   * Insert or update a named entity node in the personal knowledge graph.
+   * @param name - unique display name of the entity.
+   * @param kind - entity category such as `person`, `project`, or `server`.
+   * @param summary - concise factual summary.
+   * @returns the stored entity record.
+   */
+  upsertEntity(name: string, kind: string, summary: string): EntityRecord {
+    this.ensureOpen()
+    const trimmedName = name.trim()
+    const trimmedKind = kind.trim()
+    const trimmedSummary = summary.trim()
+    if (trimmedName.length === 0 || trimmedKind.length === 0) {
+      throw new MemoryValidationError('Entity name and kind must be non-empty.')
+    }
+    assertCleanSecret('entity name', trimmedName)
+    assertCleanSecret('entity summary', trimmedSummary)
+    const now = Date.now()
+    const existing = this.db.prepare('SELECT id FROM entities WHERE name = ?').get(trimmedName) as SqlRow | undefined
+    const id = existing !== undefined ? asString(existing.id) : `ent_${randomUUID()}`
+    if (existing !== undefined) {
+      this.db.prepare('UPDATE entities SET kind = ?, summary = ?, updated_at = ? WHERE id = ?')
+        .run(trimmedKind, trimmedSummary, now, id)
+    } else {
+      this.db.prepare('INSERT INTO entities (id, name, kind, summary, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, trimmedName, trimmedKind, trimmedSummary, now)
+    }
+    const row = this.db.prepare('SELECT * FROM entities WHERE id = ?').get(id) as SqlRow
+    return rowToEntity(row)
+  }
+
+  /**
+   * List entity nodes in the personal knowledge graph.
+   * @param limit - max entities returned (1-100).
+   * @returns entity records ordered by recency.
+   */
+  listEntities(limit: number = 50): EntityRecord[] {
+    this.ensureOpen()
+    const clamped = Math.max(1, Math.min(100, Math.trunc(limit)))
+    const rows = this.db.prepare(
+      'SELECT * FROM entities ORDER BY updated_at DESC LIMIT ?',
+    ).all(clamped) as SqlRow[]
+    return rows.map(rowToEntity)
+  }
+
+  /**
+   * Connect two named entities with a directed bi-temporal relation, creating either node if absent.
+   * Active edges preserve their original `validFrom`; re-activating an invalidated edge starts a fresh epoch.
+   * @param fromName - source entity name.
+   * @param relation - relation verb such as `owns`, `maintains`, or `prefers`.
+   * @param toName - target entity name.
+   * @param note - optional relation note.
+   * @param validFrom - optional epoch ms start timestamp.
+   * @returns the stored relation record.
+   */
+  linkEntities(
+    fromName: string,
+    relation: string,
+    toName: string,
+    note: string = '',
+    validFrom: number = Date.now(),
+  ): EntityRelationRecord {
+    this.ensureOpen()
+    const trimmedRel = relation.trim()
+    const trimmedNote = note.trim()
+    if (trimmedRel.length === 0) {
+      throw new MemoryValidationError('Entity relation label must be non-empty.')
+    }
+    assertCleanSecret('relation note', trimmedNote)
+    const fromRow = this.db.prepare('SELECT * FROM entities WHERE name = ?').get(fromName.trim()) as SqlRow | undefined
+    const toRow = this.db.prepare('SELECT * FROM entities WHERE name = ?').get(toName.trim()) as SqlRow | undefined
+    const from = fromRow !== undefined ? rowToEntity(fromRow) : this.upsertEntity(fromName, 'entity', '')
+    const to = toRow !== undefined ? rowToEntity(toRow) : this.upsertEntity(toName, 'entity', '')
+    const now = Date.now()
+    this.db.prepare(`
+      INSERT INTO entity_relations (from_entity_id, relation, to_entity_id, note, valid_from, valid_until, updated_at)
+      VALUES (?, ?, ?, ?, ?, NULL, ?)
+      ON CONFLICT(from_entity_id, relation, to_entity_id) DO UPDATE SET
+        note = excluded.note,
+        updated_at = excluded.updated_at,
+        valid_from = CASE WHEN entity_relations.valid_until IS NULL THEN entity_relations.valid_from ELSE excluded.valid_from END,
+        valid_until = NULL
+    `).run(from.id, trimmedRel, to.id, trimmedNote, validFrom, now)
+    const stored = this.db.prepare(`
+      SELECT valid_from, valid_until, updated_at
+      FROM entity_relations
+      WHERE from_entity_id = ? AND relation = ? AND to_entity_id = ?
+    `).get(from.id, trimmedRel, to.id) as SqlRow
+    const storedValidUntil = asOptionalNumber(stored.valid_until)
+    return {
+      fromEntityId: from.id,
+      fromName: from.name,
+      relation: trimmedRel,
+      toEntityId: to.id,
+      toName: to.name,
+      note: trimmedNote,
+      validFrom: asNumber(stored.valid_from, validFrom),
+      ...(storedValidUntil === undefined ? {} : { validUntil: storedValidUntil }),
+      updatedAt: asNumber(stored.updated_at, now),
+    }
+  }
+
+  /**
+   * Invalidate an active entity relation by recording `validUntil` without deleting historical truth.
+   * @param fromName - source entity name.
+   * @param relation - relation verb.
+   * @param toName - target entity name.
+   * @param endedAt - optional epoch ms end timestamp.
+   * @returns `true` if an active edge was marked superseded.
+   */
+  invalidateEntityRelation(
+    fromName: string,
+    relation: string,
+    toName: string,
+    endedAt: number = Date.now(),
+  ): boolean {
+    this.ensureOpen()
+    const fromRow = this.db.prepare('SELECT id FROM entities WHERE name = ?').get(fromName.trim()) as SqlRow | undefined
+    const toRow = this.db.prepare('SELECT id FROM entities WHERE name = ?').get(toName.trim()) as SqlRow | undefined
+    if (fromRow === undefined || toRow === undefined) return false
+    const res = this.db.prepare(`
+      UPDATE entity_relations
+      SET valid_until = ?, updated_at = ?
+      WHERE from_entity_id = ? AND relation = ? AND to_entity_id = ? AND valid_until IS NULL
+    `).run(endedAt, Date.now(), asString(fromRow.id), relation.trim(), asString(toRow.id))
+    return res.changes > 0
+  }
+
+  /**
+   * Read an entity and all directly connected incoming and outgoing relations.
+   * @param name - entity display name.
+   * @param includeHistorical - when true, include invalidated edges carrying `validUntil`.
+   * @returns matching entity and relations, or `undefined` if unknown.
+   */
+  getEntityGraph(
+    name: string,
+    includeHistorical: boolean = false,
+  ): { entity: EntityRecord; relations: EntityRelationRecord[] } | undefined {
+    this.ensureOpen()
+    const row = this.db.prepare('SELECT * FROM entities WHERE name = ?').get(name.trim()) as SqlRow | undefined
+    if (row === undefined) return undefined
+    const entity = rowToEntity(row)
+    const activeClause = includeHistorical ? '' : 'AND r.valid_until IS NULL'
+    const relRows = this.db.prepare(`
+      SELECT r.from_entity_id, f.name AS from_name, r.relation, r.to_entity_id, t.name AS to_name, r.note, r.valid_from, r.valid_until, r.updated_at
+      FROM entity_relations r
+      JOIN entities f ON f.id = r.from_entity_id
+      JOIN entities t ON t.id = r.to_entity_id
+      WHERE (r.from_entity_id = ? OR r.to_entity_id = ?) ${activeClause}
+      ORDER BY r.updated_at DESC
+    `).all(entity.id, entity.id) as SqlRow[]
+    const relations: EntityRelationRecord[] = relRows.map((rel) => {
+      const validUntil = asOptionalNumber(rel.valid_until)
+      return {
+        fromEntityId: brandString<EntityId>(asString(rel.from_entity_id)),
+        fromName: asString(rel.from_name),
+        relation: asString(rel.relation),
+        toEntityId: brandString<EntityId>(asString(rel.to_entity_id)),
+        toName: asString(rel.to_name),
+        note: asString(rel.note),
+        validFrom: asNumber(rel.valid_from, 0),
+        ...(validUntil === undefined ? {} : { validUntil }),
+        updatedAt: asNumber(rel.updated_at),
+      }
+    })
+    return { entity, relations }
+  }
+
+  /**
+   * Run sleep-time memory consolidation: prune stale low-importance unaccessed episodic noise
+   * and merge near-duplicate unpinned memories within the same category while boosting canonical importance.
+   * @param options - similarity threshold, stale age in days, and reference clock.
+   * @returns consolidation counters.
+   */
+  consolidateMemories(options: MemoryConsolidationOptions = {}): MemoryConsolidationReport {
+    this.ensureOpen()
+    const similarityThreshold = Math.max(0.5, Math.min(0.999, options.similarityThreshold ?? 0.88))
+    const staleDays = Math.max(1, options.staleDays ?? 45)
+    const now = options.now ?? Date.now()
+    const staleCutoff = now - staleDays * 86_400_000
+
+    const allRows = this.db.prepare(
+      'SELECT * FROM memories WHERE pinned = 0 AND superseded_by IS NULL ORDER BY importance DESC, access_count DESC, updated_at DESC',
+    ).all() as SqlRow[]
+    const scannedCount = allRows.length
+    let prunedStale = 0
+    const survivors: { row: SqlRow; record: MemoryRecord; vec: Float32Array }[] = []
+
+    for (const row of allRows) {
+      const record = rowToMemory(row)
+      if (record.category === 'episodic' && record.importance <= 3 && record.accessCount === 0 && record.updatedAt < staleCutoff) {
+        if (this.forget(record.id)) prunedStale += 1
+        continue
+      }
+      const blob = asBlob(row.embedding)
+      const vec = (blob !== undefined ? deserializeEmbedding(blob) : undefined)
+        ?? embedText(`${record.key ?? ''} ${record.category} ${record.content} ${record.tags.join(' ')}`)
+      survivors.push({ row, record, vec })
+    }
+
+    const removed = new Set<string>()
+    const boosted = new Set<string>()
+    let mergedDuplicates = 0
+
+    for (let i = 0; i < survivors.length; i++) {
+      const canonical = survivors[i]
+      if (canonical === undefined || removed.has(canonical.record.id)) continue
+      const mergedTags = new Set(canonical.record.tags)
+      let nextImportance = canonical.record.importance
+      let changed = false
+
+      for (let j = i + 1; j < survivors.length; j++) {
+        const candidate = survivors[j]
+        if (candidate === undefined || removed.has(candidate.record.id)) continue
+        if (candidate.record.category !== canonical.record.category) continue
+        const sim = cosineSimilarity(canonical.vec, candidate.vec)
+        if (sim < similarityThreshold) continue
+
+        for (const tag of candidate.record.tags) mergedTags.add(tag)
+        nextImportance = Math.min(10, nextImportance + 1)
+        removed.add(candidate.record.id)
+        if (this.forget(candidate.record.id)) {
+          mergedDuplicates += 1
+          changed = true
+        }
+      }
+
+      if (changed) {
+        const tagsList = [...mergedTags]
+        const tagsJson = JSON.stringify(tagsList)
+        const tagsText = tagsList.join(' ')
+        this.db.prepare('UPDATE memories SET tags = ?, importance = ?, updated_at = ? WHERE id = ?')
+          .run(tagsJson, nextImportance, now, canonical.record.id)
+        this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(canonical.record.id)
+        this.db.prepare('INSERT INTO memories_fts (id, key, category, content, tags) VALUES (?, ?, ?, ?, ?)')
+          .run(canonical.record.id, canonical.record.key ?? '', canonical.record.category, canonical.record.content, tagsText)
+        boosted.add(canonical.record.id)
+      }
+    }
+
+    return {
+      scannedCount,
+      mergedDuplicates,
+      prunedStale,
+      boostedCoreCount: boosted.size,
+    }
+  }
+
+  /**
+   * Format pinned memories into a UTF-8 byte-bounded profile snapshot safe for model context injection.
+   * @param maxPinnedBytes - maximum UTF-8 byte length of the returned `text`.
+   * @returns bounded snapshot metadata and rendered Markdown text.
+   */
+  profileSnapshot(maxPinnedBytes: number): MemoryProfileSnapshot {
+    this.ensureOpen()
+    const pinned = this.listPinned()
+    if (pinned.length === 0 || maxPinnedBytes <= 0) {
+      return { text: '', bytes: 0, includedCount: 0, omittedCount: pinned.length }
+    }
+    const lines: string[] = []
+    let includedCount = 0
+    for (const item of pinned) {
+      const prefix = item.key ? `[${item.category}:${item.key}] ` : `[${item.category}] `
+      const candidate = `- ${prefix}${item.content}`
+      const nextText = lines.length === 0 ? candidate : `${lines.join('\n')}\n${candidate}`
+      if (Buffer.byteLength(nextText, 'utf8') > maxPinnedBytes) {
+        if (lines.length === 0) {
+          const clipped = truncateUtf8(candidate, maxPinnedBytes)
+          return {
+            text: clipped,
+            bytes: Buffer.byteLength(clipped, 'utf8'),
+            includedCount: 1,
+            omittedCount: pinned.length - 1,
+          }
+        }
+        break
+      }
+      lines.push(candidate)
+      includedCount += 1
+    }
+    const text = lines.join('\n')
+    return {
+      text,
+      bytes: Buffer.byteLength(text, 'utf8'),
+      includedCount,
+      omittedCount: pinned.length - includedCount,
+    }
+  }
+
+  /**
+   * Return aggregate record counts for diagnostics.
+   * @returns total, pinned, entity, and open commitment counts.
+   */
+  stats(): { totalMemories: number; pinnedMemories: number; totalEntities: number; openCommitments: number } {
+    this.ensureOpen()
+    const totalRow = this.db.prepare('SELECT COUNT(*) AS count FROM memories').get() as SqlRow
+    const pinnedRow = this.db.prepare('SELECT COUNT(*) AS count FROM memories WHERE pinned = 1').get() as SqlRow
+    const entityRow = this.db.prepare('SELECT COUNT(*) AS count FROM entities').get() as SqlRow
+    const commitmentRow = this.db.prepare('SELECT COUNT(*) AS count FROM commitments WHERE status = \'open\'').get() as SqlRow
+    return {
+      totalMemories: asNumber(totalRow.count),
+      pinnedMemories: asNumber(pinnedRow.count),
+      totalEntities: asNumber(entityRow.count),
+      openCommitments: asNumber(commitmentRow.count),
+    }
+  }
+
+  /**
+   * Read the persisted persona profile, falling back to `defaults` or {@link DEFAULT_PERSONA_PROFILE}.
+   * @param defaults - optional config defaults applied before a row is persisted.
+   * @returns active persona profile.
+   */
+  getPersona(defaults?: PersonaProfilePatch): PersonaProfile {
+    this.ensureOpen()
+    const row = this.db.prepare('SELECT * FROM persona_profile WHERE id = ?').get('default') as SqlRow | undefined
+    if (row !== undefined) {
+      const rawArchetype = asString(row.archetype)
+      const rawMood = asString(row.mood)
+      const archetype: PersonaArchetype = PERSONA_ARCHETYPES.includes(rawArchetype as PersonaArchetype)
+        ? rawArchetype as PersonaArchetype
+        : DEFAULT_PERSONA_PROFILE.archetype
+      const mood: PersonaMood = PERSONA_MOODS.includes(rawMood as PersonaMood)
+        ? rawMood as PersonaMood
+        : DEFAULT_PERSONA_PROFILE.mood
+      return {
+        agentName: asString(row.agent_name, DEFAULT_PERSONA_PROFILE.agentName),
+        ownerTitle: asString(row.owner_title, DEFAULT_PERSONA_PROFILE.ownerTitle),
+        archetype,
+        mood,
+        intimacyLevel: clampIntimacyLevel(asNumber(row.intimacy_level, DEFAULT_PERSONA_PROFILE.intimacyLevel)),
+        customCharter: asString(row.custom_charter, ''),
+        updatedAt: asNumber(row.updated_at, 0),
+      }
+    }
+    return {
+      agentName: defaults?.agentName?.trim() || DEFAULT_PERSONA_PROFILE.agentName,
+      ownerTitle: defaults?.ownerTitle?.trim() || DEFAULT_PERSONA_PROFILE.ownerTitle,
+      archetype: defaults?.archetype ?? DEFAULT_PERSONA_PROFILE.archetype,
+      mood: defaults?.mood ?? DEFAULT_PERSONA_PROFILE.mood,
+      intimacyLevel: clampIntimacyLevel(defaults?.intimacyLevel ?? DEFAULT_PERSONA_PROFILE.intimacyLevel),
+      customCharter: defaults?.customCharter?.trim() ?? DEFAULT_PERSONA_PROFILE.customCharter,
+      updatedAt: 0,
+    }
+  }
+
+  /**
+   * Persist partial updates to the active persona profile. Rejects plaintext secrets.
+   * @param patch - persona fields to update.
+   * @returns saved persona profile.
+   */
+  updatePersona(patch: PersonaProfilePatch): PersonaProfile {
+    this.ensureOpen()
+    const current = this.getPersona()
+    const agentName = patch.agentName !== undefined ? patch.agentName.trim() : current.agentName
+    const ownerTitle = patch.ownerTitle !== undefined ? patch.ownerTitle.trim() : current.ownerTitle
+    const customCharter = patch.customCharter !== undefined ? patch.customCharter.trim() : current.customCharter
+    if (agentName.length === 0) throw new MemoryValidationError('Persona agentName cannot be empty.')
+    if (ownerTitle.length === 0) throw new MemoryValidationError('Persona ownerTitle cannot be empty.')
+    assertCleanSecret('persona.agentName', agentName)
+    assertCleanSecret('persona.ownerTitle', ownerTitle)
+    assertCleanSecret('persona.customCharter', customCharter)
+    const archetype: PersonaArchetype = patch.archetype !== undefined && PERSONA_ARCHETYPES.includes(patch.archetype)
+      ? patch.archetype
+      : current.archetype
+    const mood: PersonaMood = patch.mood !== undefined && PERSONA_MOODS.includes(patch.mood)
+      ? patch.mood
+      : current.mood
+    const intimacyLevel = patch.intimacyLevel !== undefined
+      ? clampIntimacyLevel(patch.intimacyLevel)
+      : current.intimacyLevel
+    const updatedAt = Date.now()
+
+    this.db.prepare(`
+      INSERT INTO persona_profile (id, agent_name, owner_title, archetype, mood, intimacy_level, custom_charter, updated_at)
+      VALUES ('default', ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        agent_name = excluded.agent_name,
+        owner_title = excluded.owner_title,
+        archetype = excluded.archetype,
+        mood = excluded.mood,
+        intimacy_level = excluded.intimacy_level,
+        custom_charter = excluded.custom_charter,
+        updated_at = excluded.updated_at
+    `).run(agentName, ownerTitle, archetype, mood, intimacyLevel, customCharter, updatedAt)
+
+    return { agentName, ownerTitle, archetype, mood, intimacyLevel, customCharter, updatedAt }
+  }
+
+  /** Close the underlying SQLite connection. Idempotent. */
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.db.close()
+  }
+}

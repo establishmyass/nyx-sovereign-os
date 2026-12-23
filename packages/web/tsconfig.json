@@ -1,0 +1,19 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
+  "include": ["src"],
+  "references": [
+    { "path": "../agent" },
+    { "path": "../channels" },
+    { "path": "../cortex" },
+    { "path": "../forge" },
+    { "path": "../kernel" },
+    { "path": "../memory" },
+    { "path": "../mesh" },
+    { "path": "../missions" },
+    { "path": "../pulse" },
+    { "path": "../router" },
+    { "path": "../sentinel" },
+    { "path": "../skydive" }
+  ]
+}

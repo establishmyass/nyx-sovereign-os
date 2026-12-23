@@ -1,0 +1,20 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/kernel" },
+    { "path": "./packages/llm" },
+    { "path": "./packages/memory" },
+    { "path": "./packages/sentinel" },
+    { "path": "./packages/pulse" },
+    { "path": "./packages/mesh" },
+    { "path": "./packages/router" },
+    { "path": "./packages/missions" },
+    { "path": "./packages/forge" },
+    { "path": "./packages/channels" },
+    { "path": "./packages/skydive" },
+    { "path": "./packages/cortex" },
+    { "path": "./packages/agent" },
+    { "path": "./packages/web" },
+    { "path": "./packages/cli" }
+  ]
+}

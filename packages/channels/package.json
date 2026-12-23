@@ -1,0 +1,15 @@
+{
+  "name": "@nyx-os/channels",
+  "version": "1.0.0",
+  "description": "Omnichannel bridge (native Telegram Bot API, Discord, Slack, Email, HMAC inbound webhooks, and signed GitHub webhook ingress).",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "dependencies": {
+    "@nyx-os/kernel": "workspace:*",
+    "@nyx-os/pulse": "workspace:*",
+    "@nyx-os/sentinel": "workspace:*"
+  }
+}

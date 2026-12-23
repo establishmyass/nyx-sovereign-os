@@ -1,0 +1,364 @@
+/**
+ * @nyx-os/memory — Hybrid FTS5 + local vector memory, HippoRAG 2 spreading,
+ * Zep/Graphiti bi-temporal KG, MemGate trust tiers, EverOS superseding, and Nyx live soul engine.
+ * @module @nyx-os/memory
+ */
+
+import {
+  BaseNyxService,
+  defineTool,
+  type Disposer,
+  type NyxKernel,
+  type SystemPromptRegistry,
+  type ToolRegistry,
+} from '@nyx-os/kernel'
+import {
+  PERSONA_ARCHETYPES,
+  PERSONA_MOODS,
+  buildAwakeningMemories,
+  renderPersonaCharter,
+} from './persona.ts'
+import { PersonalMemoryStore } from './store.ts'
+import type {
+  CommitmentInput,
+  CommitmentRecord,
+  CommitmentStatus,
+  EntityRecord,
+  EntityRelationRecord,
+  MemoryCategory,
+  MemoryConsolidationOptions,
+  MemoryConsolidationReport,
+  MemoryProfileSnapshot,
+  MemoryRecord,
+  MemorySearchHit,
+  MemorySearchQuery,
+  MemoryTrustTier,
+  MemoryUpsertInput,
+  PersonaArchetype,
+  PersonaMood,
+  PersonaProfile,
+  PersonaProfilePatch,
+} from './types.ts'
+
+export type * from './types.ts'
+export { EMBEDDING_DIM, cosineSimilarity, deserializeEmbedding, embedText, serializeEmbedding } from './embeddings.ts'
+export {
+  DEFAULT_PERSONA_PROFILE,
+  PERSONA_ARCHETYPES,
+  PERSONA_MOODS,
+  buildAwakeningMemories,
+  clampIntimacyLevel,
+  renderPersonaCharter,
+} from './persona.ts'
+export {
+  MemoryPoisoningError,
+  MemorySecretError,
+  detectEmbeddedSecret,
+  detectMemoryPoisoning,
+} from './secret-guard.ts'
+export { MemoryValidationError, PersonalMemoryStore, computeRecencyWeight } from './store.ts'
+
+export interface NyxMemoryOptions {
+  readonly path?: string
+  readonly maxPinnedBytes?: number
+  readonly maxContentBytes?: number
+  readonly seedAwakening?: boolean
+  readonly registerTools?: boolean
+  readonly injectPrompt?: boolean
+  readonly initialPersona?: PersonaProfilePatch
+}
+
+const CATEGORIES = ['identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge'] as const
+const TRUST_TIERS = ['owner-verified', 'agent-inferred', 'external-untrusted'] as const
+
+export class NyxMemoryService extends BaseNyxService {
+  private readonly opts: NyxMemoryOptions
+  private readonly disposers: Disposer[] = []
+  private storeInstance: PersonalMemoryStore | undefined
+
+  constructor(options: NyxMemoryOptions = {}) {
+    super('memory')
+    this.opts = options
+  }
+
+  private get store(): PersonalMemoryStore {
+    if (this.storeInstance === undefined) {
+      throw new Error('NyxMemoryService has not been started.')
+    }
+    return this.storeInstance
+  }
+
+  override start(kernel: NyxKernel): void {
+    super.start(kernel)
+    this.storeInstance = new PersonalMemoryStore(
+      this.opts.path ?? ':memory:',
+      this.opts.maxContentBytes ?? 8192,
+    )
+    if (this.opts.seedAwakening !== false && this.store.stats().totalMemories === 0) {
+      const profile = this.getPersona()
+      for (const item of buildAwakeningMemories(profile)) {
+        this.store.remember(item)
+      }
+    }
+
+    if (this.opts.injectPrompt !== false) {
+      const prompts = kernel.get<SystemPromptRegistry>('prompts')
+      if (prompts !== undefined) {
+        this.disposers.push(
+          prompts.registerSection({
+            name: 'nyx:identity',
+            order: -1000,
+            render: () => renderPersonaCharter(this.getPersona()),
+          }),
+          prompts.registerContext({
+            name: 'nyx:personal-memory',
+            order: 130,
+            render: () => this.renderPinnedContext(),
+          }),
+        )
+      }
+    }
+
+    if (this.opts.registerTools !== false) {
+      const tools = kernel.get<ToolRegistry>('tools')
+      if (tools !== undefined) {
+        this.disposers.push(
+          tools.register(defineTool({
+            name: 'memory_remember',
+            description: 'Persist a durable personal memory (rejects secrets and prompt-poisoning payloads).',
+            parameters: {
+              key: { type: 'string' },
+              category: { type: 'string', required: true, enum: CATEGORIES },
+              content: { type: 'string', required: true },
+              tags: { type: 'array', items: { type: 'string' } },
+              importance: { type: 'integer' },
+              pinned: { type: 'boolean' },
+              trustTier: { type: 'string', enum: TRUST_TIERS },
+            },
+            execute: args => this.remember({
+              ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
+              category: args.category as MemoryCategory,
+              content: String(args.content ?? ''),
+              ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
+              ...(typeof args.importance === 'number' ? { importance: args.importance } : {}),
+              pinned: args.pinned === true,
+              trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'owner-verified',
+              source: 'agent',
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'memory_supersede',
+            description: 'Non-destructively replace an outdated memory while preserving audit history via supersededBy.',
+            parameters: {
+              oldIdOrKey: { type: 'string', required: true },
+              category: { type: 'string', required: true, enum: CATEGORIES },
+              content: { type: 'string', required: true },
+              key: { type: 'string' },
+              pinned: { type: 'boolean' },
+              trustTier: { type: 'string', enum: TRUST_TIERS },
+            },
+            execute: args => this.supersedeMemory(String(args.oldIdOrKey), {
+              ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
+              category: args.category as MemoryCategory,
+              content: String(args.content ?? ''),
+              pinned: args.pinned === true,
+              trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'owner-verified',
+              source: 'agent',
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'memory_recall',
+            description: 'Hybrid FTS5 + local vector + HippoRAG 2 spreading recall across living personal memories.',
+            parameters: {
+              query: { type: 'string', required: true },
+              category: { type: 'string', enum: CATEGORIES },
+              limit: { type: 'integer' },
+              minTrustTier: { type: 'string', enum: TRUST_TIERS },
+              includeSuperseded: { type: 'boolean' },
+            },
+            execute: args => this.recall({
+              query: String(args.query ?? ''),
+              ...(typeof args.category === 'string' ? { category: args.category as MemoryCategory } : {}),
+              ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+              ...(typeof args.minTrustTier === 'string' ? { minTrustTier: args.minTrustTier as MemoryTrustTier } : {}),
+              ...(args.includeSuperseded === true ? { includeSuperseded: true } : {}),
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'memory_forget',
+            description: 'Delete a personal memory by id or key.',
+            parameters: { idOrKey: { type: 'string', required: true } },
+            execute: args => ({ deleted: this.forget(String(args.idOrKey)) }),
+          })),
+          tools.register(defineTool({
+            name: 'memory_profile',
+            description: 'Inspect pinned memories, open commitments, entity count, and memory stats.',
+            parameters: {},
+            execute: () => this.profileSnapshot(),
+          })),
+          tools.register(defineTool({
+            name: 'memory_commitment_add',
+            description: 'Track a personal commitment or follow-up check-in.',
+            parameters: { title: { type: 'string', required: true }, note: { type: 'string' }, dueAt: { type: 'integer' } },
+            execute: args => this.addCommitment({
+              title: String(args.title ?? ''),
+              ...(typeof args.note === 'string' ? { note: args.note } : {}),
+              ...(typeof args.dueAt === 'number' ? { dueAt: args.dueAt } : {}),
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'memory_commitment_done',
+            description: 'Mark an open commitment as completed.',
+            parameters: { id: { type: 'string', required: true } },
+            execute: args => ({ updated: this.completeCommitment(String(args.id)) }),
+          })),
+          tools.register(defineTool({
+            name: 'memory_commitment_list',
+            description: 'List open or completed commitments.',
+            parameters: { status: { type: 'string', enum: ['open', 'done'] } },
+            execute: args => this.listCommitments(args.status as CommitmentStatus | undefined),
+          })),
+          tools.register(defineTool({
+            name: 'persona_tune',
+            description: 'Live-tune Nyx persona name, owner pet name, archetype, mood, intimacy (1-5), or standing whispers.',
+            parameters: {
+              agentName: { type: 'string' },
+              ownerTitle: { type: 'string' },
+              archetype: { type: 'string', enum: PERSONA_ARCHETYPES },
+              mood: { type: 'string', enum: PERSONA_MOODS },
+              intimacyLevel: { type: 'integer' },
+              customCharter: { type: 'string' },
+            },
+            execute: args => this.updatePersona({
+              ...(typeof args.agentName === 'string' ? { agentName: args.agentName } : {}),
+              ...(typeof args.ownerTitle === 'string' ? { ownerTitle: args.ownerTitle } : {}),
+              ...(typeof args.archetype === 'string' ? { archetype: args.archetype as PersonaArchetype } : {}),
+              ...(typeof args.mood === 'string' ? { mood: args.mood as PersonaMood } : {}),
+              ...(typeof args.intimacyLevel === 'number' ? { intimacyLevel: args.intimacyLevel } : {}),
+              ...(typeof args.customCharter === 'string' ? { customCharter: args.customCharter } : {}),
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'memory_entity_link',
+            description: 'Link two knowledge-graph entities with a bi-temporal relation edge.',
+            parameters: {
+              fromName: { type: 'string', required: true },
+              relation: { type: 'string', required: true },
+              toName: { type: 'string', required: true },
+              note: { type: 'string' },
+            },
+            execute: args => this.linkEntities(
+              String(args.fromName),
+              String(args.relation),
+              String(args.toName),
+              typeof args.note === 'string' ? args.note : '',
+            ),
+          })),
+          tools.register(defineTool({
+            name: 'memory_entity_invalidate',
+            description: 'Close a temporal knowledge-graph relation edge non-destructively (valid_until).',
+            parameters: {
+              fromName: { type: 'string', required: true },
+              relation: { type: 'string', required: true },
+              toName: { type: 'string', required: true },
+            },
+            execute: args => ({
+              invalidated: this.invalidateEntityRelation(
+                String(args.fromName),
+                String(args.relation),
+                String(args.toName),
+              ),
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'memory_entity_graph',
+            description: 'Inspect active or historical knowledge-graph edges around an entity.',
+            parameters: {
+              entityName: { type: 'string', required: true },
+              includeHistorical: { type: 'boolean' },
+            },
+            execute: args => this.getEntityGraph(
+              String(args.entityName),
+              args.includeHistorical === true,
+            ) ?? null,
+          })),
+          tools.register(defineTool({
+            name: 'memory_consolidate',
+            description: 'Consolidate duplicate memories and prune low-importance stale episodic items.',
+            parameters: { staleDays: { type: 'integer' }, similarityThreshold: { type: 'number' } },
+            execute: args => this.consolidateMemories({
+              ...(typeof args.staleDays === 'number' ? { staleDays: args.staleDays } : {}),
+              ...(typeof args.similarityThreshold === 'number' ? { similarityThreshold: args.similarityThreshold } : {}),
+            }),
+          })),
+        )
+      }
+    }
+  }
+
+  override stop(): void {
+    while (this.disposers.length > 0) this.disposers.pop()?.()
+    this.storeInstance?.close()
+    this.storeInstance = undefined
+    super.stop()
+  }
+
+  remember(input: MemoryUpsertInput): MemoryRecord { return this.store.remember(input) }
+  supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput): MemoryRecord {
+    return this.store.supersedeMemory(oldIdOrKey, replacement)
+  }
+  recall(query: MemorySearchQuery): MemorySearchHit[] { return this.store.recall(query) }
+  forget(idOrKey: string): boolean { return this.store.forget(idOrKey) }
+  listPinned(): MemoryRecord[] { return this.store.listPinned() }
+  listRecent(limit: number = 50): MemoryRecord[] { return this.store.listRecent(limit) }
+  addCommitment(input: CommitmentInput): CommitmentRecord { return this.store.addCommitment(input) }
+  completeCommitment(id: string): boolean { return this.store.completeCommitment(id) }
+  listCommitments(status?: CommitmentStatus): CommitmentRecord[] { return this.store.listCommitments(status) }
+  upsertEntity(name: string, kind: string, summary: string): EntityRecord { return this.store.upsertEntity(name, kind, summary) }
+  listEntities(limit: number = 50): EntityRecord[] { return this.store.listEntities(limit) }
+  linkEntities(
+    fromName: string,
+    relation: string,
+    toName: string,
+    note: string = '',
+    validFrom?: number,
+  ): EntityRelationRecord {
+    return this.store.linkEntities(fromName, relation, toName, note, validFrom)
+  }
+  invalidateEntityRelation(fromName: string, relation: string, toName: string, endedAt?: number): boolean {
+    return this.store.invalidateEntityRelation(fromName, relation, toName, endedAt)
+  }
+  getEntityGraph(
+    entityName: string,
+    includeHistorical: boolean = false,
+  ): { entity: EntityRecord; relations: EntityRelationRecord[] } | undefined {
+    return this.store.getEntityGraph(entityName, includeHistorical)
+  }
+  consolidateMemories(options: MemoryConsolidationOptions = {}): MemoryConsolidationReport {
+    return this.store.consolidateMemories(options)
+  }
+  profileSnapshot(): MemoryProfileSnapshot {
+    return this.store.profileSnapshot(this.opts.maxPinnedBytes ?? 4096)
+  }
+  stats(): { totalMemories: number; pinnedMemories: number; totalEntities: number; openCommitments: number } {
+    return this.store.stats()
+  }
+  getPersona(): PersonaProfile { return this.store.getPersona(this.opts.initialPersona) }
+  updatePersona(patch: PersonaProfilePatch): PersonaProfile { return this.store.updatePersona(patch) }
+
+  renderPinnedContext(): string {
+    const pinned = this.store.listPinned()
+    if (pinned.length === 0) return ''
+    const maxBytes = this.opts.maxPinnedBytes ?? 4096
+    const lines: string[] = ['Pinned Personal Memories:']
+    let used = 0
+    for (const item of pinned) {
+      const line = `- [${item.category}${item.key ? `:${item.key}` : ''}] ${item.content}`
+      const bytes = Buffer.byteLength(line, 'utf8')
+      if (used + bytes > maxBytes) break
+      lines.push(line)
+      used += bytes
+    }
+    return lines.join('\n')
+  }
+}
