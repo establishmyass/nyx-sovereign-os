@@ -114,15 +114,16 @@ describe('@nyx-os/forge', () => {
       expect(sumOut.ok).toBe(true)
       expect(sumOut.output).toContain('42')
 
-      // stdio MCP server
+      // stdio MCP server (asserts warm daemon reuse via in-memory counter)
       const stdioScript = [
+        'let calls = 0;',
         'const rl = require("node:readline").createInterface({ input: process.stdin });',
         'rl.on("line", (line) => {',
         '  const m = JSON.parse(line);',
         '  if (!m.id) return;',
         '  if (m.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");',
         '  else if (m.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "ping", description: "pong", inputSchema: { type: "object", properties: {} } }] } }) + "\\n");',
-        '  else process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { pong: true } }) + "\\n");',
+        '  else { calls += 1; process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { pong: true, calls } }) + "\\n"); }',
         '});',
       ].join('')
       await forge.connectMcpServer({
@@ -130,9 +131,12 @@ describe('@nyx-os/forge', () => {
         transport: 'stdio',
         config: { command: process.execPath, args: ['-e', stdioScript] },
       })
-      const pingOut = await tools.invoke('mcp_local_stdio_ping', {}, { sessionId: 'm2', actor: 'agent' })
-      expect(pingOut.ok).toBe(true)
-      expect(pingOut.output).toContain('pong')
+      const pingOut1 = await tools.invoke('mcp_local_stdio_ping', {}, { sessionId: 'm2', actor: 'agent' })
+      expect(pingOut1.ok).toBe(true)
+      expect(pingOut1.output).toContain('"calls":1')
+      const pingOut2 = await tools.invoke('mcp_local_stdio_ping', {}, { sessionId: 'm2', actor: 'agent' })
+      expect(pingOut2.ok).toBe(true)
+      expect(pingOut2.output).toContain('"calls":2')
 
       // Connector auto-stages write op into drafts queue until approved
       const staged = await forge.executeConnector('gmail', 'send_email', {

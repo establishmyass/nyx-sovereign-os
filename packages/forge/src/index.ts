@@ -25,6 +25,7 @@ import {
   validateForgedToolInput,
 } from './executor.ts'
 import {
+  StdioMcpPool,
   callMcpServerTool,
   listMcpServerTools,
   sanitizeMcpSlug,
@@ -53,6 +54,7 @@ export {
 } from './connectors.ts'
 export {
   MCP_PROTOCOL_VERSION,
+  StdioMcpPool,
   callMcpServerTool,
   listMcpServerTools,
   sanitizeMcpSlug,
@@ -121,6 +123,7 @@ export class NyxForgeService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private readonly mountedDisposers = new Map<string, Disposer>()
   private readonly mcpDisposers = new Map<string, Disposer[]>()
+  private readonly stdioPool = new StdioMcpPool()
   private storeInstance: ForgeStore | undefined
   private toolsRegistry: ToolRegistry | undefined
 
@@ -178,6 +181,8 @@ export class NyxForgeService extends BaseNyxService {
             args,
             name => this.resolveSecret(name),
             this.opts.fetchFn ?? fetch,
+            this.stdioPool,
+            record.name,
           )
           const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? null)
           const vault = this.kernelRef?.get<CredentialsVault>('vault')
@@ -454,6 +459,7 @@ export class NyxForgeService extends BaseNyxService {
   override stop(): void {
     while (this.disposers.length > 0) this.disposers.pop()?.()
     this.unmountAll()
+    this.stdioPool.closeAll()
     this.toolsRegistry = undefined
     this.storeInstance?.close()
     this.storeInstance = undefined
@@ -466,11 +472,14 @@ export class NyxForgeService extends BaseNyxService {
     readonly config: McpServerConfig
   }): Promise<McpServerRecord> {
     const cleanName = sanitizeMcpSlug(input.name)
+    this.stdioPool.evict(cleanName)
     const discovered = await listMcpServerTools(
       input.transport,
       input.config,
       name => this.resolveSecret(name),
       this.opts.fetchFn ?? fetch,
+      this.stdioPool,
+      cleanName,
     )
     const saved = this.store.upsertMcpServer({
       name: cleanName,
@@ -487,12 +496,15 @@ export class NyxForgeService extends BaseNyxService {
   async syncMcpServer(name: string): Promise<McpServerRecord> {
     const existing = this.store.getMcpServer(sanitizeMcpSlug(name))
     if (existing === undefined) throw new ForgeValidationError(`MCP server "${name}" not found.`)
+    this.stdioPool.evict(existing.name)
     try {
       const discovered = await listMcpServerTools(
         existing.transport,
         existing.config,
         key => this.resolveSecret(key),
         this.opts.fetchFn ?? fetch,
+        this.stdioPool,
+        existing.name,
       )
       const saved = this.store.upsertMcpServer({
         name: existing.name,
@@ -523,6 +535,7 @@ export class NyxForgeService extends BaseNyxService {
   removeMcpServer(name: string): boolean {
     const slug = sanitizeMcpSlug(name)
     this.unmountMcpServer(slug)
+    this.stdioPool.evict(slug)
     return this.store.deleteMcpServer(slug)
   }
 

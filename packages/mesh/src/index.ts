@@ -18,10 +18,13 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import {
+  A2ATaskHub,
   buildSovereignAgentCard,
   discoverA2APeer,
   sendA2AMessage,
   type A2AAgentCard,
+  type A2AInboundHandler,
+  type A2ATaskRecord,
 } from './a2a.ts'
 import {
   MeshError,
@@ -62,6 +65,7 @@ export interface NyxMeshOptions {
 export class NyxMeshService extends BaseNyxService {
   private readonly opts: NyxMeshOptions
   private readonly disposers: Disposer[] = []
+  private readonly a2aHub = new A2ATaskHub()
   private storeInstance: MeshStore | undefined
 
   constructor(options: NyxMeshOptions = {}) {
@@ -69,9 +73,24 @@ export class NyxMeshService extends BaseNyxService {
     this.opts = options
   }
 
+  /** Bind inbound A2A JSON-RPC `SendMessage` handler (typically wired to `agent.chat`). */
+  setA2AInboundHandler(fn: A2AInboundHandler | undefined): void {
+    this.a2aHub.setHandler(fn)
+  }
+
+  /** List recent inbound A2A peer tasks. */
+  listA2ATasks(limit: number = 25): A2ATaskRecord[] {
+    return this.a2aHub.listTasks(limit)
+  }
+
+  /** Cancel an inbound A2A peer task by id. */
+  cancelA2ATask(taskId: string): A2ATaskRecord | undefined {
+    return this.a2aHub.cancelTask(taskId)
+  }
+
   private get store(): MeshStore {
     if (this.storeInstance === undefined) {
-      throw new Error('NyxMeshService has not been started.')
+      throw new MeshError('NyxMeshService has not been started.')
     }
     return this.storeInstance
   }
@@ -140,6 +159,40 @@ export class NyxMeshService extends BaseNyxService {
         auth: this.opts.a2aPublicCard === true ? 'anonymous' : 'required',
         handler: (_req, res) => {
           writeJson(res, 200, this.agentCard())
+        },
+      }))
+
+      this.disposers.push(http.register({
+        kind: 'exact',
+        method: 'POST',
+        path: '/a2a/jsonrpc',
+        auth: 'anonymous',
+        handler: async (req, res) => {
+          const raw = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
+          if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return }
+          const sig = typeof req.headers['x-nyx-signature'] === 'string'
+            ? req.headers['x-nyx-signature']
+            : (typeof req.headers['x-sovereign-signature'] === 'string' ? req.headers['x-sovereign-signature'] : undefined)
+          const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined
+          const meshOk = verifyHmacOrBearer(this.resolveMeshSecret(), raw, sig, auth)
+          const adminOk = verifyHmacOrBearer(http.authToken, raw, sig, auth)
+          if (!meshOk && !adminOk) {
+            writeJson(res, 401, { ok: false, error: 'unauthorized' })
+            return
+          }
+          let body: unknown
+          try {
+            body = JSON.parse(raw.toString('utf8'))
+          } catch {
+            writeJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
+            return
+          }
+          const vault = this.kernelRef?.get<CredentialsVault>('vault')
+          const rpcOut = await this.a2aHub.handleJsonRpc(
+            body,
+            vault === undefined ? undefined : (text: string) => vault.redact(text),
+          )
+          writeJson(res, 200, rpcOut)
         },
       }))
     }
@@ -252,6 +305,23 @@ export class NyxMeshService extends BaseNyxService {
                 timeoutMs: this.opts.timeoutMs ?? 20_000,
                 maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
               })
+            },
+          })),
+          tools.register(defineTool({
+            name: 'mesh_a2a_tasks',
+            description: 'List or cancel inbound A2A Protocol v1.0.0 peer tasks received on POST /a2a/jsonrpc.',
+            parameters: {
+              op: { type: 'string', required: true, enum: ['list', 'cancel'] },
+              taskId: { type: 'string' },
+              limit: { type: 'integer' },
+            },
+            execute: (args) => {
+              if (args.op === 'cancel') {
+                const taskId = typeof args.taskId === 'string' ? args.taskId : ''
+                return { task: this.cancelA2ATask(taskId) ?? null }
+              }
+              const limit = typeof args.limit === 'number' ? args.limit : 25
+              return { tasks: this.listA2ATasks(limit) }
             },
           })),
         )

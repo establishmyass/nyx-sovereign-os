@@ -116,6 +116,12 @@ export class NyxCortexService extends BaseNyxService {
             parameters: {},
             execute: () => this.cognitiveStatus(),
           })),
+          tools.register(defineTool({
+            name: 'cortex_self_heal',
+            description: 'Verify the Sentinel SHA-256 audit chain, consolidate personal memory, and auto-resync any failed or empty enabled MCP servers.',
+            parameters: {},
+            execute: async () => this.runSelfHeal(),
+          })),
         )
       }
     }
@@ -141,6 +147,51 @@ export class NyxCortexService extends BaseNyxService {
     this.storeInstance?.close()
     this.storeInstance = undefined
     super.stop()
+  }
+
+  /** Run cross-subsystem self-healing verification: audit chain, memory compaction, and degraded MCP resync. */
+  async runSelfHeal(): Promise<{
+    auditChainOk: boolean
+    auditEntries: number
+    consolidatedMerged: number
+    consolidatedPruned: number
+    mcpResynced: string[]
+    mcpFailed: string[]
+    timestamp: number
+  }> {
+    const now = Date.now()
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const audit = sentinel !== undefined ? sentinel.verifyAuditChain() : { ok: true, count: 0 }
+    const memory = this.kernelRef?.get<NyxMemoryService>('memory')
+    const cons = memory !== undefined
+      ? memory.consolidateMemories({ now })
+      : { mergedDuplicates: 0, prunedStale: 0 }
+    const forge = this.kernelRef?.get<NyxForgeService>('forge')
+    const mcpResynced: string[] = []
+    const mcpFailed: string[] = []
+    if (forge !== undefined) {
+      for (const srv of forge.listMcpServers()) {
+        if (!srv.enabled) continue
+        if (srv.lastError.length > 0 || srv.tools.length === 0) {
+          try {
+            const synced = await forge.syncMcpServer(srv.name)
+            if (synced.lastError.length === 0) mcpResynced.push(srv.name)
+            else mcpFailed.push(srv.name)
+          } catch {
+            mcpFailed.push(srv.name)
+          }
+        }
+      }
+    }
+    return {
+      auditChainOk: audit.ok,
+      auditEntries: audit.count,
+      consolidatedMerged: cons.mergedDuplicates,
+      consolidatedPruned: cons.prunedStale,
+      mcpResynced,
+      mcpFailed,
+      timestamp: now,
+    }
   }
 
   anticipateNeeds(now: number = Date.now()): AnticipationBrief {

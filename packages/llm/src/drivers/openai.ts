@@ -4,6 +4,7 @@
  * @module @nyx-os/llm/drivers/openai
  */
 
+import { fetchWithRetry } from '../retry.ts'
 import { iterateSseData } from '../sse.ts'
 import {
   LlmHttpError,
@@ -118,12 +119,16 @@ export async function* streamOpenAiCompatible(
     } : {}),
   }
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    ...(req.signal === undefined ? {} : { signal: req.signal }),
-  })
+  const res = await fetchWithRetry(
+    url,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      ...(req.signal === undefined ? {} : { signal: req.signal }),
+    },
+    { maxRetries: req.maxRetries, signal: req.signal, fetchFn: endpoint.fetchFn },
+  )
   if (!res.ok || res.body === null) {
     const errText = await res.text().catch(() => '')
     throw new LlmHttpError(endpoint.provider, endpoint.model, res.status, errText)

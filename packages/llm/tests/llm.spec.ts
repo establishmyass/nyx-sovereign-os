@@ -163,4 +163,54 @@ describe('@nyx-os/llm', () => {
     expect(tts.provider).toBe('mock-tts')
     expect(Buffer.from(tts.dataBase64, 'base64').toString('utf8')).toBe('Hello Nyx')
   })
+
+  it('attaches Anthropic ephemeral cache_control headers and retries transient 503 while honoring AbortSignal', async () => {
+    const { buildAnthropicPayload, fetchWithRetry } = await import('../src/index.ts')
+    const endpoint = { provider: 'anthropic', model: 'claude-opus-5-5', baseUrl: 'https://api.anthropic.com' }
+    const cached = buildAnthropicPayload(endpoint, {
+      route: 'anthropic/claude-opus-5-5',
+      systemPrompt: 'Core persona instructions',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [
+        { name: 't1', description: 'first', inputSchema: { type: 'object', properties: {} } },
+        { name: 't2', description: 'second', inputSchema: { type: 'object', properties: {} } },
+      ],
+    })
+    const sysBlocks = cached.system as { cache_control?: { type: string } }[]
+    const toolList = cached.tools as { cache_control?: { type: string } }[]
+    expect(sysBlocks[0]?.cache_control).toEqual({ type: 'ephemeral' })
+    expect(toolList[0]?.cache_control).toBeUndefined()
+    expect(toolList[1]?.cache_control).toEqual({ type: 'ephemeral' })
+
+    const uncached = buildAnthropicPayload(endpoint, {
+      route: 'anthropic/claude-opus-5-5',
+      systemPrompt: 'Plain system',
+      enablePromptCaching: false,
+      messages: [{ role: 'user', content: 'hi' }],
+    })
+    expect(uncached.system).toBe('Plain system')
+
+    let attempts = 0
+    const recovered = await fetchWithRetry('https://example.test/llm', { method: 'POST' }, {
+      baseDelayMs: 10,
+      maxRetries: 2,
+      fetchFn: async () => {
+        attempts += 1
+        if (attempts === 1) return new Response('transient', { status: 503 })
+        return new Response('ok', { status: 200 })
+      },
+    })
+    expect(recovered.status).toBe(200)
+    expect(attempts).toBe(2)
+
+    const ac = new AbortController()
+    ac.abort(new Error('HardStop'))
+    let abortedCalls = 0
+    await expect(fetchWithRetry('https://example.test/llm', { method: 'POST' }, {
+      baseDelayMs: 10,
+      signal: ac.signal,
+      fetchFn: async () => { abortedCalls += 1; return new Response('err', { status: 503 }) },
+    })).rejects.toThrow(/HardStop/)
+    expect(abortedCalls).toBe(0)
+  })
 })

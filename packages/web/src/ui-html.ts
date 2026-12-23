@@ -277,6 +277,7 @@ ${CHAT_CSS}
       <button type="button" data-tab="sentinel">Sentinel Security</button>
       <button type="button" data-tab="missions">Autonomous Missions</button>
       <button type="button" data-tab="forge">Sovereign Forge</button>
+      <button type="button" data-tab="studio">Studio &amp; Team · 战队与工坊</button>
       <button type="button" data-tab="channels">Router &amp; Omnichannel</button>
     </nav>
 
@@ -371,6 +372,18 @@ ${CHAT_TAB_HTML}
         <h2>SHA-256 Hash-Chained Audit Ledger</h2>
         <div class="list" id="audit-list"></div>
       </div>
+      <div class="card" style="margin-top:14px;">
+        <h2>Encrypted Credentials Vault (AES-256-GCM)</h2>
+        <div class="sub muted">Write-only secrets encrypted at rest in <span class="mono">vault.enc.json</span>. Plaintext values are never returned to the browser.</div>
+        <form class="row2" id="vault-form" style="margin-top:8px;">
+          <input name="key" placeholder="SECRET_KEY_NAME (e.g. ANTHROPIC_API_KEY)" required />
+          <div style="display:flex;gap:6px;">
+            <input name="value" type="password" placeholder="Secret value" required />
+            <button type="submit" class="primary" style="white-space:nowrap;">Save Secret</button>
+          </div>
+        </form>
+        <div class="list" id="vault-status-list" style="margin-top:10px;"></div>
+      </div>
     </section>
 
     <section id="tab-missions" class="panel">
@@ -421,6 +434,83 @@ ${CHAT_TAB_HTML}
         <div class="card">
           <h2>Forged Tools Registry</h2>
           <div class="list" id="forge-list"></div>
+        </div>
+      </div>
+      <div class="grid" style="margin-top:14px;">
+        <div class="card">
+          <h2>MCP Server Hub (Pooled stdio / Streamable HTTP)</h2>
+          <form class="stack" id="mcp-form">
+            <div class="row2">
+              <input name="name" placeholder="server_slug" required />
+              <select name="transport">
+                <option value="stdio">stdio (warm pooled daemon)</option>
+                <option value="http">http (Streamable HTTP)</option>
+              </select>
+            </div>
+            <textarea name="configJson" placeholder='{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"]}' required></textarea>
+            <button type="submit" class="primary">Connect &amp; Mount MCP</button>
+          </form>
+          <div class="list" id="mcp-list" style="margin-top:10px;"></div>
+        </div>
+        <div class="card">
+          <h2>Staged Business Action Drafts <span class="badge warn" id="draft-badge">0 pending</span></h2>
+          <div class="list" id="draft-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-studio" class="panel">
+      <div class="grid">
+        <div class="card">
+          <h2>Named Teammates · 具名战队</h2>
+          <form class="stack" id="teammate-form">
+            <div class="row2">
+              <input name="name" placeholder="Teammate name (e.g. Scout)" required />
+              <select name="role">
+                <option value="researcher">researcher</option>
+                <option value="coder">coder</option>
+                <option value="architect">architect</option>
+                <option value="coordinator">coordinator</option>
+                <option value="vision-gui">vision-gui</option>
+                <option value="companion">companion</option>
+              </select>
+            </div>
+            <textarea name="personaPrompt" placeholder="Specialist persona instructions"></textarea>
+            <div class="row2">
+              <input name="allowedTools" placeholder="Allowed tools csv (optional)" />
+              <input name="handoffTargets" placeholder="Handoff target ids csv (optional)" />
+            </div>
+            <button type="submit" class="primary">Create / Update Teammate</button>
+          </form>
+          <div class="list" id="teammate-list" style="margin-top:10px;"></div>
+        </div>
+        <div class="card">
+          <h2>Multi-Bot Group Chat</h2>
+          <form class="stack" id="group-chat-form">
+            <input name="teammateIds" placeholder="Comma-separated teammate IDs (e.g. scout,scribe)" required />
+            <input name="topic" placeholder="Discussion topic or problem to solve" required />
+            <div class="row2">
+              <select name="rounds">
+                <option value="1">1 Round</option>
+                <option value="2">2 Rounds</option>
+                <option value="3">3 Rounds</option>
+              </select>
+              <button type="submit" class="primary">Run Group Chat</button>
+            </div>
+          </form>
+          <div class="list" id="group-chat-output" style="margin-top:10px;"></div>
+        </div>
+      </div>
+      <div class="grid" style="margin-top:14px;">
+        <div class="card">
+          <h2>SKILL.md Playbooks &amp; Diff Guard <span class="badge warn" id="skill-diff-badge">0 diffs</span></h2>
+          <div class="list" id="skill-diff-list"></div>
+          <div class="list" id="skill-list" style="margin-top:8px;"></div>
+        </div>
+        <div class="card">
+          <h2>Artifact Studio &amp; Commerce Spend Ledger</h2>
+          <div class="list" id="artifact-list"></div>
+          <div class="list" id="commerce-list" style="margin-top:8px;"></div>
         </div>
       </div>
     </section>
@@ -572,6 +662,10 @@ ${CHAT_TAB_HTML}
         <h2>Paired Device Mesh</h2>
         <div class="list" id="mesh-list"></div>
       </div>
+      <div class="card" style="margin-top:14px;">
+        <h2>Inbound A2A v1.0.0 Peer Task Ledger</h2>
+        <div class="list" id="a2a-task-list"></div>
+      </div>
     </section>
 
     <section id="tab-cortex" class="panel">
@@ -582,6 +676,7 @@ ${CHAT_TAB_HTML}
           <div class="actions" style="margin-top:10px;">
             <button type="button" class="primary" data-action="cortex.dream" data-notify="false">Run Dream Consolidation</button>
             <button type="button" data-action="cortex.dream" data-notify="true">Dream &amp; Send Digest</button>
+            <button type="button" class="ok" data-action="cortex.selfHeal">Run Self-Heal Sweep</button>
           </div>
           <div class="list" id="cortex-dream-list"></div>
         </div>
@@ -838,7 +933,10 @@ ${CHAT_TAB_HTML}
               '<span class="badge ' + badge + '">' + esc(m.status) + ' · P' + esc(m.priority) + '</span></div>' +
               '<div class="sub">' + esc(m.objective) + ' (' + done + '/' + m.steps.length + ' verified)</div>' +
               '<div class="bar-bg"><div class="bar-fill" style="width:' + pct + '%"></div></div>' +
-              (m.status !== 'completed' ? '<div class="actions"><button type="button" class="ok" data-action="mission.complete" data-id="' + esc(m.id) + '">Complete Mission</button></div>' : '') +
+              (m.status !== 'completed' ? '<div class="actions">' +
+                '<button type="button" class="primary" data-action="mission.autopilot" data-id="' + esc(m.id) + '">▶ Step Autopilot</button>' +
+                '<button type="button" class="ok" data-action="mission.complete" data-id="' + esc(m.id) + '">Complete Mission</button>' +
+                '</div>' : '') +
               '</div>';
           }).join('');
       }
@@ -1022,6 +1120,139 @@ ${CHAT_TAB_HTML}
 ${CHAT_SCRIPT}
 ${SKYDIVE_SCRIPT}
 
+      function renderVault(vaultStatus) {
+        const el = document.getElementById('vault-status-list');
+        if (!el) return;
+        const list = Array.isArray(vaultStatus) ? vaultStatus : [];
+        el.innerHTML = list.length === 0
+          ? '<div class="muted">Vault unavailable.</div>'
+          : list.map(entry =>
+            '<div class="item"><div class="item-head"><span class="mono">' + esc(entry.key) + '</span>' +
+            '<span class="badge ' + (entry.configured ? 'ok' : 'warn') + '">' + esc(entry.source) + '</span></div>' +
+            (entry.source === 'vault' ? '<div class="actions"><button type="button" class="danger" data-action="vault.delete" data-key="' + esc(entry.key) + '">Delete Vault Key</button></div>' : '') +
+            '</div>'
+          ).join('');
+      }
+
+      function renderMcpAndDrafts(servers, drafts) {
+        const mcpEl = document.getElementById('mcp-list');
+        if (mcpEl) {
+          const list = Array.isArray(servers) ? servers : [];
+          mcpEl.innerHTML = list.length === 0
+            ? '<div class="muted">No MCP servers connected yet.</div>'
+            : list.map(s =>
+              '<div class="item"><div class="item-head"><strong class="mono">' + esc(s.name) + '</strong>' +
+              '<span class="badge ' + (s.lastError ? 'danger' : 'ok') + '">' + esc(s.transport) + ' · ' + (Array.isArray(s.tools) ? s.tools.length : 0) + ' tools</span></div>' +
+              (s.lastError ? '<div class="sub" style="color:#fecaca;">' + esc(s.lastError) + '</div>' : '') +
+              '<div class="actions">' +
+                '<button type="button" data-action="mcp.sync" data-name="' + esc(s.name) + '">Sync</button>' +
+                '<button type="button" class="danger" data-action="mcp.remove" data-name="' + esc(s.name) + '">Remove</button>' +
+              '</div></div>'
+            ).join('');
+        }
+        const draftEl = document.getElementById('draft-list');
+        const badgeEl = document.getElementById('draft-badge');
+        const dList = Array.isArray(drafts) ? drafts : [];
+        const pendingCount = dList.filter(d => d.status === 'pending').length;
+        if (badgeEl) badgeEl.textContent = pendingCount + ' pending';
+        if (draftEl) {
+          draftEl.innerHTML = dList.length === 0
+            ? '<div class="muted">No outbound drafts staged.</div>'
+            : dList.map(d =>
+              '<div class="item"><div class="item-head"><strong>' + esc(d.title) + '</strong>' +
+              '<span class="badge ' + (d.status === 'executed' ? 'ok' : (d.status === 'pending' ? 'warn' : 'danger')) + '">' + esc(d.status) + '</span></div>' +
+              '<div class="sub mono">' + esc(d.kind) + ' → ' + esc(d.target) + '</div>' +
+              '<div class="sub mono muted">' + esc(String(d.payloadJson || '').slice(0, 260)) + '</div>' +
+              (d.status === 'pending' ? '<div class="actions">' +
+                '<button type="button" class="ok" data-action="draft.decide" data-id="' + esc(d.id) + '" data-decision="approve">Approve &amp; Execute</button>' +
+                '<button type="button" class="danger" data-action="draft.decide" data-id="' + esc(d.id) + '" data-decision="reject">Reject</button>' +
+              '</div>' : '') + '</div>'
+            ).join('');
+        }
+      }
+
+      function renderA2ATasks(tasks) {
+        const el = document.getElementById('a2a-task-list');
+        if (!el) return;
+        const list = Array.isArray(tasks) ? tasks : [];
+        el.innerHTML = list.length === 0
+          ? '<div class="muted">No inbound A2A peer tasks received.</div>'
+          : list.map(t =>
+            '<div class="item"><div class="item-head"><span class="mono">' + esc(t.id) + '</span>' +
+            '<span class="badge ' + (t.state === 'completed' ? 'ok' : (t.state === 'working' ? 'warn' : 'danger')) + '">' + esc(t.state) + '</span></div>' +
+            '<div class="sub">' + esc(String(t.inputText || '').slice(0, 200)) + '</div>' +
+            (t.outputText ? '<div class="sub muted">' + esc(String(t.outputText).slice(0, 240)) + '</div>' : '') +
+            (t.state === 'working' ? '<div class="actions"><button type="button" class="danger" data-action="a2a.cancel" data-id="' + esc(t.id) + '">Cancel</button></div>' : '') +
+            '</div>'
+          ).join('');
+      }
+
+      function renderStudio(data) {
+        const tmEl = document.getElementById('teammate-list');
+        const tms = Array.isArray(data.teammates) ? data.teammates : [];
+        if (window.__nyxUpdateTeammateSelect) window.__nyxUpdateTeammateSelect(tms);
+        if (tmEl) {
+          tmEl.innerHTML = tms.length === 0
+            ? '<div class="muted">No named teammates configured yet.</div>'
+            : tms.map(t =>
+              '<div class="item"><div class="item-head"><strong class="mono">' + esc(t.id) + ' · ' + esc(t.name) + '</strong>' +
+              '<span class="badge ok">' + esc(t.role) + '</span></div>' +
+              '<div class="sub">' + esc(String(t.personaPrompt || '').slice(0, 200)) + '</div>' +
+              '<div class="sub mono muted">workspace: ' + esc(t.workspaceSubdir) + (t.handoffTargets && t.handoffTargets.length ? ' · handoff: [' + esc(t.handoffTargets.join(', ')) + ']' : '') + '</div>' +
+              '<div class="actions"><button type="button" class="danger" data-action="teammate.delete" data-id="' + esc(t.id) + '">Delete</button></div></div>'
+            ).join('');
+        }
+        const diffEl = document.getElementById('skill-diff-list');
+        const diffBadge = document.getElementById('skill-diff-badge');
+        const diffs = Array.isArray(data.skillDiffs) ? data.skillDiffs : [];
+        if (diffBadge) diffBadge.textContent = diffs.length + ' diffs';
+        if (diffEl) {
+          diffEl.innerHTML = diffs.map(df =>
+            '<div class="item"><div class="item-head"><strong class="mono">' + esc(df.slug) + '</strong>' +
+            '<span class="badge warn">proposed by ' + esc(df.proposedBy) + '</span></div>' +
+            '<pre class="mono muted" style="white-space:pre-wrap;max-height:120px;overflow:auto;">' + esc(String(df.proposedMarkdown || '').slice(0, 500)) + '</pre>' +
+            '<div class="actions">' +
+              '<button type="button" class="ok" data-action="skill.decideDiff" data-id="' + esc(df.id) + '" data-decision="approve">Approve Diff</button>' +
+              '<button type="button" class="danger" data-action="skill.decideDiff" data-id="' + esc(df.id) + '" data-decision="reject">Reject Diff</button>' +
+            '</div></div>'
+          ).join('');
+        }
+        const skEl = document.getElementById('skill-list');
+        const skills = Array.isArray(data.skills) ? data.skills : [];
+        if (skEl) {
+          skEl.innerHTML = skills.length === 0
+            ? '<div class="muted">No SKILL.md playbooks crystallized yet.</div>'
+            : skills.map(sk =>
+              '<div class="item"><div class="item-head"><strong>' + esc(sk.name) + '</strong>' +
+              '<span class="badge ok">' + esc(sk.slug) + '</span></div>' +
+              '<div class="sub">' + esc(sk.description) + '</div></div>'
+            ).join('');
+        }
+        const artEl = document.getElementById('artifact-list');
+        const arts = Array.isArray(data.artifacts) ? data.artifacts : [];
+        if (artEl) {
+          artEl.innerHTML = arts.length === 0
+            ? '<div class="muted">No artifacts published yet.</div>'
+            : arts.map(a =>
+              '<div class="item"><div class="item-head"><strong>' + esc(a.title) + '</strong>' +
+              '<span class="badge ok">' + esc(a.kind) + '</span></div>' +
+              (a.sharePath ? '<div class="actions"><a class="pill-link" href="' + esc(a.sharePath) + '" target="_blank" rel="noopener">Open Signed Share</a></div>' : '') +
+              '</div>'
+            ).join('');
+        }
+        const comEl = document.getElementById('commerce-list');
+        const orders = Array.isArray(data.commerceOrders) ? data.commerceOrders : [];
+        if (comEl) {
+          comEl.innerHTML = orders.length === 0
+            ? '<div class="muted">No commerce checkout checks recorded.</div>'
+            : orders.map(o =>
+              '<div class="item"><div class="item-head"><strong>' + esc(o.merchant) + ' · $' + esc(Number(o.amountUsd || 0).toFixed(2)) + ' ' + esc(o.currency) + '</strong>' +
+              '<span class="badge ' + (o.status === 'approval-required' ? 'warn' : 'danger') + '">' + esc(o.status) + '</span></div>' +
+              '<div class="sub">' + esc(o.itemSummary) + ' — ' + esc(o.reason) + '</div></div>'
+            ).join('');
+        }
+      }
+
       async function load() {
         try {
           const res = await fetch(base + '/api/overview');
@@ -1030,11 +1261,15 @@ ${SKYDIVE_SCRIPT}
           renderOverview(data);
           renderSoul(data.persona);
           renderMesh(data.mesh);
+          renderA2ATasks(data.a2aTasks);
           renderCortex(data);
           renderMemory(data.memory);
           renderSentinel(data.sentinel);
+          renderVault(data.vaultStatus);
           renderMissions(data.missions);
           renderForge(data.forge);
+          renderMcpAndDrafts(data.mcpServers, data.drafts);
+          renderStudio(data);
           renderChannelsAndRouter(data.router, data.channels, data.routerRoles);
           renderFleet(data.routerFleet);
           renderSkydive(data.skydive);
@@ -1059,11 +1294,20 @@ ${SKYDIVE_SCRIPT}
           else if (action === 'sentinel.decide') await postAction(action, { code: btn.dataset.code, decision: btn.dataset.decision });
           else if (action === 'sentinel.clearTaint') await postAction(action, { sessionId: btn.dataset.id });
           else if (action === 'cortex.dream') await postAction(action, { notify: btn.dataset.notify === 'true' });
+          else if (action === 'cortex.selfHeal') await postAction(action, {});
+          else if (action === 'mission.autopilot') await postAction(action, { missionId: btn.dataset.id });
           else if (action === 'mission.complete') {
             await postAction(action, { missionId: btn.dataset.id, summary: 'Completed via Nyx OS Cockpit', force: true });
           } else if (action === 'forge.toggle') {
             await postAction(action, { name: btn.dataset.name, enabled: btn.dataset.enabled === 'true' });
           } else if (action === 'forge.delete') await postAction(action, { name: btn.dataset.name });
+          else if (action === 'mcp.sync') await postAction(action, { name: btn.dataset.name });
+          else if (action === 'mcp.remove') await postAction(action, { name: btn.dataset.name });
+          else if (action === 'draft.decide') await postAction(action, { id: btn.dataset.id, decision: btn.dataset.decision });
+          else if (action === 'teammate.delete') await postAction(action, { id: btn.dataset.id });
+          else if (action === 'skill.decideDiff') await postAction(action, { diffId: btn.dataset.id, decision: btn.dataset.decision });
+          else if (action === 'vault.delete') await postAction(action, { key: btn.dataset.key });
+          else if (action === 'a2a.cancel') await postAction(action, { taskId: btn.dataset.id });
           else if (action === 'mesh.remove') await postAction(action, { id: btn.dataset.id });
           else if (action === 'router.clearCooldown') await postAction(action, { providerOrRoute: btn.dataset.id });
           else if (action === 'skydive.confirm') await postAction(action, { actionId: btn.dataset.id });
@@ -1216,6 +1460,81 @@ ${SKYDIVE_SCRIPT}
         } catch (err) { notify(err.message, true); }
       });
 
+      const vaultForm = document.getElementById('vault-form');
+      if (vaultForm) {
+        vaultForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.target);
+          try {
+            await postAction('vault.set', { key: fd.get('key'), value: fd.get('value') });
+            ev.target.reset();
+            notify('Secret encrypted & saved.');
+            await load();
+          } catch (err) { notify(err.message, true); }
+        });
+      }
+
+      const mcpForm = document.getElementById('mcp-form');
+      if (mcpForm) {
+        mcpForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.target);
+          try {
+            const config = JSON.parse(String(fd.get('configJson') || '{}'));
+            await postAction('mcp.connect', { name: fd.get('name'), transport: fd.get('transport'), config });
+            ev.target.reset();
+            notify('MCP server connected & mounted.');
+            await load();
+          } catch (err) { notify(err.message, true); }
+        });
+      }
+
+      const tmForm = document.getElementById('teammate-form');
+      if (tmForm) {
+        tmForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.target);
+          const allowedTools = String(fd.get('allowedTools') || '').split(',').map(s => s.trim()).filter(Boolean);
+          const handoffTargets = String(fd.get('handoffTargets') || '').split(',').map(s => s.trim()).filter(Boolean);
+          try {
+            await postAction('teammate.create', {
+              name: fd.get('name'),
+              role: fd.get('role'),
+              personaPrompt: String(fd.get('personaPrompt') || ''),
+              ...(allowedTools.length ? { allowedTools } : {}),
+              ...(handoffTargets.length ? { handoffTargets } : {}),
+            });
+            ev.target.reset();
+            notify('Teammate saved.');
+            await load();
+          } catch (err) { notify(err.message, true); }
+        });
+      }
+
+      const grpForm = document.getElementById('group-chat-form');
+      if (grpForm) {
+        grpForm.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.target);
+          const teammateIds = String(fd.get('teammateIds') || '').split(',').map(s => s.trim()).filter(Boolean);
+          try {
+            const out = await postAction('teammate.groupChat', {
+              teammateIds,
+              topic: fd.get('topic'),
+              rounds: Number(fd.get('rounds') || 1),
+            });
+            const el = document.getElementById('group-chat-output');
+            const tr = out.result && Array.isArray(out.result.transcript) ? out.result.transcript : [];
+            if (el) {
+              el.innerHTML = tr.map(m =>
+                '<div class="item"><strong>' + esc(m.name) + '</strong><div class="sub">' + esc(m.message) + '</div></div>'
+              ).join('') || '<div class="muted">No transcript emitted.</div>';
+            }
+            notify('Group chat finished.');
+          } catch (err) { notify(err.message, true); }
+        });
+      }
+
       load();
       loadSessions();
       setInterval(load, 15000);
@@ -1233,6 +1552,9 @@ ${SKYDIVE_SCRIPT}
           });
           evs.addEventListener('browser:takeover-requested', (e) => {
             try { const d = JSON.parse(e.data); notify('Browser login takeover needed: ' + d.reason); } catch {}
+          });
+          evs.addEventListener('commerce:checkout-staged', (e) => {
+            try { const d = JSON.parse(e.data); notify('Checkout approval needed: $' + d.amountUsd + ' at ' + d.merchant); load(); } catch {}
           });
         } catch {}
       }

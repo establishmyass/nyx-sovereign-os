@@ -22,12 +22,13 @@ const CORE_ALWAYS_ON = new Set<string>([
   'mission_create',
   'mission_step_update',
   'skill_read',
+  'session_recall',
   'subagent_delegate',
 ])
 
 const ROLE_PREFIXES: Record<ModelRoleId, readonly string[]> = {
-  coordinator: ['memory_', 'mission_', 'cortex_', 'channel_', 'draft_', 'teammate_', 'skill_', 'artifact_'],
-  architect: ['memory_', 'mission_', 'fs_', 'artifact_', 'skill_'],
+  coordinator: ['memory_', 'mission_', 'cortex_', 'channel_', 'draft_', 'teammate_', 'skill_', 'artifact_', 'council_', 'vault_', 'mesh_'],
+  architect: ['memory_', 'mission_', 'fs_', 'artifact_', 'skill_', 'council_', 'vault_', 'mesh_'],
   coder: ['fs_', 'bash_', 'process_', 'forge_', 'mcp_', 'ssh_'],
   researcher: ['web_', 'browser_', 'memory_', 'connector_', 'email_', 'artifact_'],
   'vision-gui': ['browser_', 'skydive_', 'fs_', 'artifact_'],

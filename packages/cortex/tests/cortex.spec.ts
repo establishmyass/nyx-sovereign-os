@@ -54,5 +54,11 @@ describe('@nyx-os/cortex', () => {
     const dream2 = await cortex.runDreamCycle({ trigger: 'scheduled' })
     expect(dream2.synthesis).toContain('[LLM Reflection]')
     expect(dream2.synthesis).toContain('Proactive insight: address 2 signal(s)')
+
+    const healRes = await tools.invoke('cortex_self_heal', {}, { sessionId: 'c1', actor: 'agent' })
+    expect(healRes.ok).toBe(true)
+    expect(healRes.output).toContain('"auditChainOk":true')
+    const healDirect = await cortex.runSelfHeal()
+    expect(healDirect.auditChainOk).toBe(true)
   })
 })

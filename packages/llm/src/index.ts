@@ -19,6 +19,8 @@ import {
   type ResolvedEndpoint,
 } from './types.ts'
 
+export { buildAnthropicPayload } from './drivers/anthropic.ts'
+export { RETRYABLE_HTTP_STATUSES, fetchWithRetry } from './retry.ts'
 export {
   LlmHttpError,
   splitRoute,

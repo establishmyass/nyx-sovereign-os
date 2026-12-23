@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 /**
- * Standalone Nyx OS v1.0 CLI binary (`nyx up|ask|doctor|version`).
+ * Standalone Nyx OS v3.0 CLI binary (`nyx up|ask|doctor|vault|backup|restore|version`).
  * @module @nyx-os/cli/bin
  */
 
-import { NYX_OS_VERSION, createNyxOs } from './index.ts'
+import { CredentialsVault } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { NYX_OS_VERSION, createNyxOs, exportSovereignBackup, importSovereignBackup } from './index.ts'
 
 function readFlag(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag)
@@ -26,11 +29,71 @@ async function main(): Promise<void> {
       `Nyx OS v${NYX_OS_VERSION} — Sovereign Personal AI Agent OS`,
       '',
       'Usage:',
-      '  nyx up [--host 127.0.0.1] [--port 3080]   Start Cockpit PWA, APIs, webhooks & Telegram bridge',
-      '  nyx ask [--role R] [--route M] "<prompt>" Run one autonomous ReAct turn and print the answer',
-      '  nyx doctor                                Check Node version, vault keys, PC GPU, and weapons',
-      '  nyx version                               Print Nyx OS version',
+      '  nyx up [--host 127.0.0.1] [--port 3080]       Start Cockpit PWA, APIs, A2A RPC & channels',
+      '  nyx ask [--role R] [--route M] "<prompt>"     Run one autonomous ReAct turn and print reply',
+      '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
+      '  nyx vault list | set <KEY> <VALUE> | delete <KEY>',
+      '  nyx backup [--out <file.nyxbak>] [--passphrase <pw>]',
+      '  nyx restore <file.nyxbak> [--passphrase <pw>]',
+      '  nyx version                                   Print Nyx OS version',
     ].join('\n'))
+    return
+  }
+
+  if (cmd === 'vault') {
+    const homeDir = readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+    const vault = new CredentialsVault({ homeDir })
+    const sub = argv[1] ?? 'list'
+    if (sub === 'list') {
+      const keys = vault.listVaultKeys()
+      console.log(keys.length === 0 ? '(vault empty)' : keys.join('\n'))
+      return
+    }
+    if (sub === 'set') {
+      const key = argv[2] ?? ''
+      const value = argv[3] ?? ''
+      if (!key || !value) {
+        console.error('Usage: nyx vault set <KEY> <VALUE>')
+        process.exit(1)
+      }
+      vault.setSecret(key, value)
+      console.log(`Saved encrypted secret "${key}" into ${homeDir}/vault.enc.json.`)
+      return
+    }
+    if (sub === 'delete') {
+      const key = argv[2] ?? ''
+      if (!key) {
+        console.error('Usage: nyx vault delete <KEY>')
+        process.exit(1)
+      }
+      const deleted = vault.deleteSecret(key)
+      console.log(deleted ? `Deleted "${key}" from vault.` : `Key "${key}" not found in vault.`)
+      return
+    }
+    console.error(`Unknown vault subcommand "${sub}". Use list|set|delete.`)
+    process.exit(1)
+  }
+
+  if (cmd === 'backup') {
+    const homeDir = readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const outPath = readFlag(argv, '--out') ?? join(process.cwd(), `nyx-backup-${stamp}.nyxbak`)
+    const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
+    const res = exportSovereignBackup({ homeDir, outPath, passphrase })
+    console.log(`Backup written: ${res.outPath} (${res.fileCount} files, ${res.bytes} bytes, sha256=${res.sha256.slice(0, 16)}...)`)
+    return
+  }
+
+  if (cmd === 'restore') {
+    const inPath = argv[1]
+    if (!inPath) {
+      console.error('Usage: nyx restore <file.nyxbak> [--passphrase <pw>] [--home <dir>]')
+      process.exit(1)
+    }
+    const homeDir = readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+    const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
+    const res = importSovereignBackup({ homeDir, inPath, passphrase })
+    console.log(`Restored ${res.restoredFiles} file(s) into ${res.homeDir}.`)
     return
   }
 
@@ -50,12 +113,15 @@ async function main(): Promise<void> {
         ['xAI (X Premium)', Boolean(os.vault.resolve('XAI_OAUTH_TOKEN') || os.vault.resolve('XAI_API_KEY')), 'XAI_*'],
         ['DeepSeek API', Boolean(os.vault.resolve('DEEPSEEK_API_KEY')), 'DEEPSEEK_API_KEY'],
         ['Telegram Bridge', Boolean(os.vault.resolve('TELEGRAM_BOT_TOKEN') && os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')), 'TELEGRAM_*'],
+        ['WhatsApp Cloud', Boolean(os.vault.resolve('WHATSAPP_VERIFY_TOKEN') && os.vault.resolve('WHATSAPP_ACCESS_TOKEN')), 'WHATSAPP_*'],
+        ['Slack Events', Boolean(os.vault.resolve('SLACK_SIGNING_SECRET') && os.vault.resolve('SLACK_BOT_TOKEN')), 'SLACK_*'],
         ['Mesh Secret', Boolean(os.vault.resolve('SOVEREIGN_MESH_SECRET')), 'SOVEREIGN_MESH_SECRET'],
       ]
       console.log(`=== Nyx OS v${NYX_OS_VERSION} Doctor ===`)
-      console.log(`Home:     ${os.homeDir}`)
-      console.log(`Services: ${os.kernel.listServices().length}`)
-      console.log(`Weapons:  ${os.tools.list().length}`)
+      console.log(`Home:       ${os.homeDir}`)
+      console.log(`Vault Keys: ${os.vault.listVaultKeys().length}`)
+      console.log(`Services:   ${os.kernel.listServices().length}`)
+      console.log(`Weapons:    ${os.tools.list().length}`)
       for (const [label, ok, detail] of checks) {
         console.log(`  ${ok ? '[ok]  ' : '[miss]'} ${label} (${detail})`)
       }

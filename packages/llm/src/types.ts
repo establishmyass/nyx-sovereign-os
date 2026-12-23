@@ -30,6 +30,7 @@ export interface LlmUsage {
   readonly inputTokens: number
   readonly outputTokens: number
   readonly cacheReadTokens: number
+  readonly cacheWriteTokens?: number
 }
 
 export type LlmStreamEvent =
@@ -49,6 +50,8 @@ export interface LlmStreamRequest {
   readonly temperature?: number
   readonly purpose?: 'interactive' | 'auxiliary'
   readonly sessionId?: string
+  readonly enablePromptCaching?: boolean
+  readonly maxRetries?: number
   readonly signal?: AbortSignal
 }
 
@@ -67,6 +70,7 @@ export interface ResolvedEndpoint {
   readonly baseUrl: string
   readonly apiKey?: string
   readonly oauthToken?: string
+  readonly fetchFn?: typeof fetch
 }
 
 export class LlmHttpError extends Error {

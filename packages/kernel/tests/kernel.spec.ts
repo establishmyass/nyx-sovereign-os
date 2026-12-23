@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -73,6 +73,29 @@ describe('@nyx-os/kernel', () => {
     }
   })
 
+  it('auto-discovers <homeDir>/.env and reports secret sources without leaking values', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nyx-vault-env-'))
+    try {
+      writeFileSync(join(dir, '.env'), 'FROM_ENV_FILE=env-secret-12345\n', 'utf8')
+      const vault = new CredentialsVault({
+        homeDir: dir,
+        masterKey: 'env-test-master-key',
+        env: { FROM_PROC_ENV: 'proc-secret-99999' },
+      })
+      vault.setSecret('FROM_VAULT', 'vault-secret-88888')
+      const status = vault.listSecretStatus(['FROM_VAULT', 'FROM_ENV_FILE', 'FROM_PROC_ENV', 'MISSING_KEY'])
+      expect(status).toEqual([
+        { key: 'FROM_VAULT', configured: true, source: 'vault' },
+        { key: 'FROM_ENV_FILE', configured: true, source: 'env-file' },
+        { key: 'FROM_PROC_ENV', configured: true, source: 'process-env' },
+        { key: 'MISSING_KEY', configured: false, source: 'missing' },
+      ])
+      expect(JSON.stringify(status)).not.toContain('secret-')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('renders literal {{secret:ENV_VAR}} safely in SystemPromptRegistry', () => {
     const prompts = new SystemPromptRegistry()
     prompts.registerSection({ name: 'id', order: 0, render: () => 'Use {{secret:ENV_VAR_NAME}} only.' })
@@ -82,8 +105,8 @@ describe('@nyx-os/kernel', () => {
     expect(assembled.runtimeContext).toBe('Title: {{weird}}')
   })
 
-  it('enforces auth token/cookie and verifies HMAC-SHA256 on HTTP server', async () => {
-    const http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'tok-abc' })
+  it('enforces auth token/cookie, security headers, brute-force 429 shield, and HMAC-SHA256 on HTTP server', async () => {
+    const http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'tok-abc', maxFailedAuthPerMinute: 2 })
     http.register({
       kind: 'exact',
       path: '/secret',
@@ -92,10 +115,13 @@ describe('@nyx-os/kernel', () => {
     })
     await http.listen()
     try {
+      const fail1 = await fetch(`${http.baseUrl}/secret`)
+      expect(fail1.status).toBe(401)
+      expect(fail1.headers.get('x-content-type-options')).toBe('nosniff')
       expect((await fetch(`${http.baseUrl}/secret`)).status).toBe(401)
-      const okRes = await fetch(`${http.baseUrl}/secret?token=tok-abc`)
-      expect(okRes.status).toBe(200)
-      expect(okRes.headers.get('set-cookie')).toContain('nyx_session=')
+      const throttled = await fetch(`${http.baseUrl}/secret`)
+      expect(throttled.status).toBe(429)
+      expect(throttled.headers.get('retry-after')).toBe('60')
 
       const body = Buffer.from('{"hi":1}')
       const sig = 'sha256=' + createHmac('sha256', 'hook-secret').update(body).digest('hex')
@@ -104,6 +130,21 @@ describe('@nyx-os/kernel', () => {
       expect(verifyHmacOrBearer('hook-secret', body, undefined, 'Bearer hook-secret')).toBe(true)
     } finally {
       await http.close()
+    }
+    const http2 = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'tok-abc' })
+    http2.register({
+      kind: 'exact',
+      path: '/secret',
+      auth: 'required',
+      handler: (_req, res) => { writeJson(res, 200, { ok: true }) },
+    })
+    await http2.listen()
+    try {
+      const okRes = await fetch(`${http2.baseUrl}/secret?token=tok-abc`)
+      expect(okRes.status).toBe(200)
+      expect(okRes.headers.get('set-cookie')).toContain('nyx_session=')
+    } finally {
+      await http2.close()
     }
   })
 })

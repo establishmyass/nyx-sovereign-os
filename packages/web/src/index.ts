@@ -6,6 +6,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  KNOWN_VAULT_SECRET_KEYS,
   captureRawBrowserFrame,
   dispatchBrowserRemoteInput,
   type NyxAgentService,
@@ -27,6 +28,7 @@ import {
   readBoundedBody,
   writeJson,
   writeText,
+  type CredentialsVault,
   type Disposer,
   type NyxHttpServer,
   type NyxKernel,
@@ -96,7 +98,7 @@ export class NyxWebService extends BaseNyxService {
     const http = kernel.get<NyxHttpServer>('http')
     if (http === undefined) return
 
-    const title = this.opts.title ?? 'Nyx OS v2.0 · Sovereign Agent Cockpit'
+    const title = this.opts.title ?? 'Nyx OS v3.0 · Sovereign Agent Cockpit'
     const browserLivePath = this.opts.browserLivePath ?? '/browser-live/vnc.html'
     const maxBodyBytes = this.opts.maxBodyBytes ?? 131_072
     const maxMediaBytes = Math.max(maxBodyBytes, 8_388_608)
@@ -112,7 +114,7 @@ export class NyxWebService extends BaseNyxService {
           writeJson(res, 200, {
             ok: true,
             name: 'Nyx OS',
-            version: '2.0.0',
+            version: '3.0.0',
             uptimeSec: Math.floor(process.uptime()),
             services: kernel.listServices(),
           })
@@ -137,7 +139,9 @@ export class NyxWebService extends BaseNyxService {
             writeJson(res, 403, { ok: false, error: out.reason })
             return
           }
-          writeText(res, 200, out.contentType, out.content)
+          writeText(res, 200, out.contentType, out.content, {
+            'content-security-policy': "sandbox allow-scripts; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+          })
         },
       }),
     )
@@ -232,6 +236,17 @@ export class NyxWebService extends BaseNyxService {
             const agent = this.kernelRef?.get<NyxAgentService>('agent')
             const sessionId = url.searchParams.get('sessionId') ?? ''
             writeJson(res, 200, { ok: true, messages: agent?.listMessages(sessionId, 200) ?? [] })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/sessions/search`,
+          auth: 'required',
+          handler: (_req, res, url) => {
+            const agent = this.kernelRef?.get<NyxAgentService>('agent')
+            const q = url.searchParams.get('q') ?? ''
+            writeJson(res, 200, { ok: true, hits: agent?.searchSessions(q, 20) ?? [] })
           },
         }),
         http.register({
@@ -347,10 +362,12 @@ export class NyxWebService extends BaseNyxService {
             const off1 = kernel.on('sentinel:approval-requested', d => sse.send('sentinel:approval-requested', d))
             const off2 = kernel.on('forge:draft-staged', d => sse.send('forge:draft-staged', d))
             const off3 = kernel.on('browser:takeover-requested', d => sse.send('browser:takeover-requested', d))
+            const off4 = kernel.on('commerce:checkout-staged', d => sse.send('commerce:checkout-staged', d))
             req.on('close', () => {
               off1()
               off2()
               off3()
+              off4()
               sse.close()
             })
           },
@@ -376,6 +393,7 @@ export class NyxWebService extends BaseNyxService {
     const cortex = this.kernelRef?.get<NyxCortexService>('cortex')
     const skydive = this.kernelRef?.get<NyxSkydiveService>('skydive')
     const agent = this.kernelRef?.get<NyxAgentService>('agent')
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
 
     return {
       generatedAt: Date.now(),
@@ -419,6 +437,7 @@ export class NyxWebService extends BaseNyxService {
         nodes: mesh.listNodes(),
         iotConfigured: await mesh.isHomeAssistantConfigured(),
       },
+      a2aTasks: mesh === undefined ? [] : mesh.listA2ATasks(20),
       cortex: cortex === undefined ? null : {
         status: cortex.cognitiveStatus(),
         anticipation: cortex.anticipateNeeds(),
@@ -429,7 +448,10 @@ export class NyxWebService extends BaseNyxService {
       teammates: agent === undefined ? [] : agent.listTeammates(),
       skills: agent === undefined ? [] : agent.listSkills(),
       skillDiffs: agent === undefined ? [] : agent.listPendingSkillDiffs(),
-      artifacts: agent === undefined ? [] : agent.listArtifacts(),
+      artifacts: agent === undefined ? [] : agent.listArtifactsWithShareLinks(24),
+      commerceOrders: agent === undefined ? [] : agent.listCommerceOrders(20),
+      vaultStatus: vault === undefined ? [] : vault.listSecretStatus(KNOWN_VAULT_SECRET_KEYS),
+      vaultKeys: vault === undefined ? [] : vault.listVaultKeys(),
     }
   }
 
@@ -868,6 +890,8 @@ export class NyxWebService extends BaseNyxService {
       const skydive = this.kernel.require<NyxSkydiveService>('skydive')
       const cursorX = typeof payload.cursorX === 'number' ? payload.cursorX : undefined
       const cursorY = typeof payload.cursorY === 'number' ? payload.cursorY : undefined
+      const imageBase64 = typeof payload.imageBase64 === 'string' && payload.imageBase64.length > 0 ? payload.imageBase64 : undefined
+      const mimeType = asString(payload.mimeType)
       return skydive.ingestFrame({
         windowTitle: asString(payload.windowTitle) ?? 'Screen',
         width: typeof payload.width === 'number' ? payload.width : 1920,
@@ -876,6 +900,8 @@ export class NyxWebService extends BaseNyxService {
         summary: typeof payload.summary === 'string' ? payload.summary : '',
         ...(cursorX === undefined ? {} : { cursorX }),
         ...(cursorY === undefined ? {} : { cursorY }),
+        ...(imageBase64 === undefined ? {} : { imageBase64 }),
+        ...(mimeType === undefined ? {} : { mimeType }),
       })
     }
 
@@ -1042,6 +1068,48 @@ export class NyxWebService extends BaseNyxService {
     if (action === 'mission.autopilot') {
       const missions = this.kernel.require<NyxMissionsService>('missions')
       return missions.runAutopilotStep(asString(payload.missionId))
+    }
+
+    if (action === 'mcp.sync') {
+      const forge = this.kernel.require<NyxForgeService>('forge')
+      const name = asString(payload.name)
+      if (name === undefined) throw new Error('MCP server name is required.')
+      return forge.syncMcpServer(name)
+    }
+
+    if (action === 'teammate.delete') {
+      const agent = this.kernel.require<NyxAgentService>('agent')
+      const id = asString(payload.id)
+      if (id === undefined) throw new Error('Teammate id is required.')
+      return { id, deleted: agent.deleteTeammate(id) }
+    }
+
+    if (action === 'cortex.selfHeal') {
+      const cortex = this.kernel.require<NyxCortexService>('cortex')
+      return cortex.runSelfHeal()
+    }
+
+    if (action === 'vault.set') {
+      const vault = this.kernel.require<CredentialsVault>('vault')
+      const key = asString(payload.key)
+      const value = typeof payload.value === 'string' ? payload.value : ''
+      if (key === undefined || value.length === 0) throw new Error('Secret key and non-empty value are required.')
+      vault.setSecret(key, value)
+      return { saved: true, key }
+    }
+
+    if (action === 'vault.delete') {
+      const vault = this.kernel.require<CredentialsVault>('vault')
+      const key = asString(payload.key)
+      if (key === undefined) throw new Error('Secret key is required.')
+      return { deleted: vault.deleteSecret(key), key }
+    }
+
+    if (action === 'a2a.cancel') {
+      const mesh = this.kernel.require<NyxMeshService>('mesh')
+      const taskId = asString(payload.taskId)
+      if (taskId === undefined) throw new Error('taskId is required.')
+      return { task: mesh.cancelA2ATask(taskId) ?? null }
     }
 
     throw new Error(`Unsupported console action "${action}".`)

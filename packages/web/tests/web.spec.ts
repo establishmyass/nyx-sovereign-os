@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { NyxAgentService } from '@nyx-os/agent'
 import { NyxHttpServer, NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
@@ -11,6 +14,7 @@ import { NyxWebService } from '../src/index.ts'
 describe('@nyx-os/web', () => {
   let kernel: NyxKernel | undefined
   let http: NyxHttpServer | undefined
+  let tempWs: string | undefined
 
   afterEach(async () => {
     if (kernel !== undefined) {
@@ -21,9 +25,14 @@ describe('@nyx-os/web', () => {
       await http.close()
       http = undefined
     }
+    if (tempWs !== undefined) {
+      rmSync(tempWs, { recursive: true, force: true })
+      tempWs = undefined
+    }
   })
 
   it('serves anonymous healthcheck, enforces token cookie auth, updates role matrix, and streams SSE chat', async () => {
+    tempWs = mkdtempSync(join(tmpdir(), 'nyx-web-ws-'))
     kernel = new NyxKernel()
     http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'web-secret-99' })
     const prompts = new SystemPromptRegistry()
@@ -43,13 +52,15 @@ describe('@nyx-os/web', () => {
     await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:' }))
     await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
     await kernel.mount(new NyxSkydiveService({}))
-    await kernel.mount(new NyxAgentService({ dbPath: ':memory:', schedulerIntervalMs: 0 }))
+    await kernel.mount(new NyxAgentService({ dbPath: ':memory:', workspaceRoot: tempWs, schedulerIntervalMs: 0 }))
     await kernel.mount(new NyxWebService({}))
     await http.listen()
 
     const health = await fetch(`${http.baseUrl}/api/health`)
     expect(health.status).toBe(200)
-    expect((await health.json() as { ok: boolean; name: string }).name).toBe('Nyx OS')
+    const healthJson = await health.json() as { ok: boolean; name: string; version: string }
+    expect(healthJson.name).toBe('Nyx OS')
+    expect(healthJson.version).toBe('3.0.0')
 
     const unauth = await fetch(`${http.baseUrl}/`)
     expect(unauth.status).toBe(401)
@@ -60,6 +71,9 @@ describe('@nyx-os/web', () => {
     expect(html).toContain('Nyx Chat')
     expect(html).toContain('Skydive Live')
     expect(html).toContain('Declarative Model Role Matrix')
+    expect(html).toContain('Studio &amp; Team')
+    expect(html).toContain('MCP Server Hub')
+    expect(html).toContain('Encrypted Credentials Vault')
     const cookie = authed.headers.get('set-cookie') ?? ''
     expect(cookie).toContain('nyx_session=')
 
@@ -83,7 +97,7 @@ describe('@nyx-os/web', () => {
     const sseRes = await fetch(`${http.baseUrl}/api/chat/stream`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer web-secret-99' },
-      body: JSON.stringify({ message: 'hi nyx', role: 'coordinator' }),
+      body: JSON.stringify({ message: 'hi nyx zenith_token_42', role: 'coordinator' }),
     })
     expect(sseRes.status).toBe(200)
     const sseText = await sseRes.text()
@@ -91,5 +105,50 @@ describe('@nyx-os/web', () => {
     expect(sseText).toContain('event: text-delta')
     expect(sseText).toContain('Hello from Nyx Web!')
     expect(sseText).toContain('event: done')
+
+    const searchRes = await fetch(`${http.baseUrl}/api/sessions/search?q=zenith_token_42`, {
+      headers: { authorization: 'Bearer web-secret-99' },
+    })
+    expect(searchRes.status).toBe(200)
+    const searchJson = await searchRes.json() as { ok: boolean; hits: { snippet: string }[] }
+    expect(searchJson.ok).toBe(true)
+    expect(searchJson.hits.length).toBeGreaterThanOrEqual(1)
+
+    const agent = kernel.require<NyxAgentService>('agent')
+    const art = agent.publishArtifact({ title: 'HTML Test', kind: 'html-dashboard', content: '<h1>Hello</h1>' })
+    const shareRes = await fetch(`${http.baseUrl}${art.sharePath}`)
+    expect(shareRes.status).toBe(200)
+    const csp = shareRes.headers.get('content-security-policy') ?? ''
+    expect(csp).toContain('sandbox allow-scripts')
+    expect(csp).not.toContain('allow-same-origin')
+  })
+
+  it('supports write-only vault.set without echoing plaintext secret values', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { CredentialsVault } = await import('@nyx-os/kernel')
+    const dir = mkdtempSync(join(tmpdir(), 'nyx-web-vault-'))
+    try {
+      kernel = new NyxKernel()
+      const vault = new CredentialsVault({ homeDir: dir, masterKey: 'web-vault-master' })
+      http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'web-vault-tok' })
+      kernel.provide('vault', vault)
+      kernel.provide('http', http)
+      await kernel.mount(new NyxWebService({}))
+      await http.listen()
+
+      const setRes = await fetch(`${http.baseUrl}/api/action`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer web-vault-tok' },
+        body: JSON.stringify({ action: 'vault.set', payload: { key: 'DEMO_WEB_KEY', value: 'ultra-secret-998877' } }),
+      })
+      expect(setRes.status).toBe(200)
+      const bodyText = await setRes.text()
+      expect(bodyText).not.toContain('ultra-secret-998877')
+      expect(vault.resolve('DEMO_WEB_KEY')).toBe('ultra-secret-998877')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

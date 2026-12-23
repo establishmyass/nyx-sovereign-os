@@ -49,6 +49,9 @@ export const CHAT_CSS = `
     .msg.tool.blocked { border-color: rgba(248, 113, 113, 0.65); color: #fecaca; }
     details.think { font-size: 12px; color: var(--muted); margin-bottom: 6px; padding: 6px 8px; background: rgba(2, 6, 23, 0.55); border-radius: 8px; }
     details.think summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+    .msg pre.code-blk { background: rgba(2, 6, 23, 0.85); border: 1px solid rgba(148,163,184,0.2); border-radius: 8px; padding: 8px 10px; overflow-x: auto; margin: 6px 0; white-space: pre; }
+    .msg code.inl { background: rgba(2, 6, 23, 0.72); border-radius: 5px; padding: 1px 5px; font-family: var(--mono); font-size: 12px; }
+    .msg a.share-lnk { color: #38bdf8; text-decoration: underline; }
 `
 
 export const CHAT_TAB_HTML = `
@@ -56,6 +59,8 @@ export const CHAT_TAB_HTML = `
       <div class="chat-layout">
         <div class="card">
           <h2>Sessions <button type="button" class="primary" id="chat-new-btn">+ New</button></h2>
+          <input id="chat-search-input" placeholder="Search all chats (FTS5)..." style="margin-bottom:8px;" />
+          <div id="chat-search-results" class="list" style="margin-bottom:8px;"></div>
           <div class="chat-sessions" id="chat-session-list">
             <div class="muted sub">No conversations yet.</div>
           </div>
@@ -79,17 +84,20 @@ export const CHAT_TAB_HTML = `
             <input id="chat-route-override" placeholder="Optional route override (e.g. pc-gpu/qwen3)" />
           </div>
           <div class="row2">
-            <input id="chat-teammate-id" placeholder="Optional Teammate ID (named bot persona)" />
+            <select id="chat-teammate-id">
+              <option value="">Default Persona (Nyx)</option>
+            </select>
             <input type="file" id="chat-attachment" accept="image/*,audio/*,application/pdf" />
           </div>
           <div class="chat-thread" id="chat-thread">
-            <div class="muted sub">Ask Nyx anything — multimodal attachments, parallel tools, Sentinel holds, live streaming, and mid-flight Hard Stop.</div>
+            <div class="muted sub">Ask Nyx anything — multimodal attachments, voice turn, parallel tools, Sentinel holds, FTS5 recall, live streaming, and mid-flight Hard Stop.</div>
           </div>
           <form class="stack" id="chat-form">
             <textarea id="chat-input" placeholder="Message Nyx... (Enter to send, Shift+Enter for newline)" rows="2"></textarea>
             <div class="actions" style="justify-content:space-between;">
               <span class="sub muted mono" id="chat-status">idle</span>
-              <div style="display:flex;gap:8px;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" id="chat-voice-btn">Voice Turn</button>
                 <button type="button" class="danger" id="chat-stop-btn">Hard Stop</button>
                 <button type="submit" class="primary" id="chat-send-btn">Send Stream</button>
               </div>
@@ -103,6 +111,29 @@ export const CHAT_TAB_HTML = `
 export const CHAT_SCRIPT = `
       let activeSessionId = null;
       let chatBusy = false;
+      let voiceRec = null;
+      let voiceChunks = [];
+      let voiceSearchTimer = null;
+
+      function formatMsgHtml(raw) {
+        let s = esc(String(raw || ''));
+        s = s.replace(/\`\`\`[a-zA-Z0-9_-]*\\n([\\s\\S]*?)\`\`\`/g, '<pre class="code-blk mono">$1</pre>');
+        s = s.replace(/\`([^\`\\n]+)\`/g, '<code class="inl">$1</code>');
+        s = s.replace(/\\*\\*([^\\*\\n]+)\\*\\*/g, '<strong>$1</strong>');
+        s = s.replace(/(\\/share\\/art_[a-zA-Z0-9_-]+\\?exp=\\d+&amp;sig=[a-f0-9]+)/g, '<a class="share-lnk" href="$1" target="_blank" rel="noopener">$1</a>');
+        return s;
+      }
+
+      window.__nyxUpdateTeammateSelect = function(list) {
+        const sel = document.getElementById('chat-teammate-id');
+        if (!sel) return;
+        const prev = sel.value;
+        const items = Array.isArray(list) ? list : [];
+        sel.innerHTML = '<option value="">Default Persona (Nyx)</option>' + items.map(t =>
+          '<option value="' + esc(t.id) + '">' + esc(t.name) + ' (' + esc(t.role) + ')</option>'
+        ).join('');
+        if (prev && items.some(t => t.id === prev)) sel.value = prev;
+      };
 
       async function loadSessions() {
         try {
@@ -134,16 +165,47 @@ export const CHAT_SCRIPT = `
           const msgs = Array.isArray(data.messages) ? data.messages : [];
           thread.innerHTML = msgs.map(m => {
             if (m.role === 'tool') {
-              return '<div class="msg tool"><strong>tool:' + esc(m.toolName || 'call') + '</strong>\n' + esc(String(m.content || '').slice(0, 1200)) + '</div>';
+              return '<div class="msg tool"><strong>tool:' + esc(m.toolName || 'call') + '</strong>\\n' + esc(String(m.content || '').slice(0, 1200)) + '</div>';
             }
             const thinkHtml = m.thinking ? '<details class="think"><summary>Thinking trace</summary>' + esc(m.thinking) + '</details>' : '';
-            return '<div class="msg ' + esc(m.role) + '">' + thinkHtml + esc(m.content || '') + '</div>';
+            return '<div class="msg ' + esc(m.role) + '">' + thinkHtml + formatMsgHtml(m.content || '') + '</div>';
           }).join('') || '<div class="muted sub">Empty session.</div>';
           thread.scrollTop = thread.scrollHeight;
           await loadSessions();
         } catch (err) {
           notify('Failed to open session: ' + err.message, true);
         }
+      }
+
+      const searchInputEl = document.getElementById('chat-search-input');
+      const searchResultsEl = document.getElementById('chat-search-results');
+      if (searchInputEl && searchResultsEl) {
+        searchInputEl.addEventListener('input', () => {
+          clearTimeout(voiceSearchTimer);
+          const q = searchInputEl.value.trim();
+          if (!q) { searchResultsEl.innerHTML = ''; return; }
+          voiceSearchTimer = setTimeout(async () => {
+            try {
+              const res = await fetch(base + '/api/sessions/search?q=' + encodeURIComponent(q));
+              if (!res.ok) return;
+              const data = await res.json();
+              const hits = Array.isArray(data.hits) ? data.hits : [];
+              searchResultsEl.innerHTML = hits.length === 0
+                ? '<div class="sub muted">No matches.</div>'
+                : hits.slice(0, 8).map(h =>
+                  '<div class="session-item" data-search-session="' + esc(h.sessionId) + '">' +
+                    '<span class="sub" style="font-size:11.5px;">' + esc(h.snippet || h.sessionId) + '</span>' +
+                  '</div>'
+                ).join('');
+            } catch {}
+          }, 250);
+        });
+        searchResultsEl.addEventListener('click', async (ev) => {
+          const row = ev.target.closest('[data-search-session]');
+          if (row) {
+            await openSession(row.dataset.searchSession);
+          }
+        });
       }
 
       document.getElementById('chat-new-btn').addEventListener('click', () => {
@@ -191,6 +253,78 @@ export const CHAT_SCRIPT = `
         document.getElementById('chat-status').textContent = 'stopped';
         chatBusy = false;
       });
+
+      const voiceBtn = document.getElementById('chat-voice-btn');
+      if (voiceBtn) {
+        voiceBtn.addEventListener('click', async () => {
+          if (voiceRec && voiceRec.state === 'recording') {
+            voiceRec.stop();
+            voiceBtn.textContent = 'Voice Turn';
+            voiceBtn.classList.remove('warn');
+            return;
+          }
+          if (!navigator.mediaDevices || !window.MediaRecorder) {
+            notify('Browser audio recording unavailable.', true);
+            return;
+          }
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            voiceChunks = [];
+            voiceRec = new MediaRecorder(stream);
+            voiceRec.ondataavailable = (e) => { if (e.data && e.data.size > 0) voiceChunks.push(e.data); };
+            voiceRec.onstop = async () => {
+              stream.getTracks().forEach(t => t.stop());
+              const blob = new Blob(voiceChunks, { type: voiceRec.mimeType || 'audio/webm' });
+              const b64 = await new Promise((resolve) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+                reader.readAsDataURL(blob);
+              });
+              document.getElementById('chat-status').textContent = 'transcribing...';
+              try {
+                const res = await fetch(base + '/api/voice/turn', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    audioBase64: b64,
+                    mimeType: blob.type || 'audio/webm',
+                    ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+                    role: document.getElementById('chat-role-select').value,
+                    synthesizeReply: true,
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+                activeSessionId = data.sessionId;
+                const thread = document.getElementById('chat-thread');
+                if (thread.querySelector('.muted.sub')) thread.innerHTML = '';
+                const uDiv = document.createElement('div');
+                uDiv.className = 'msg user';
+                uDiv.textContent = '[Voice] ' + data.transcript;
+                const aDiv = document.createElement('div');
+                aDiv.className = 'msg assistant';
+                aDiv.innerHTML = formatMsgHtml(data.text);
+                thread.appendChild(uDiv);
+                thread.appendChild(aDiv);
+                thread.scrollTop = thread.scrollHeight;
+                if (data.replyAudio && data.replyAudio.dataBase64) {
+                  new Audio('data:' + data.replyAudio.mimeType + ';base64,' + data.replyAudio.dataBase64).play().catch(() => {});
+                }
+                document.getElementById('chat-status').textContent = 'voice done';
+                await loadSessions();
+              } catch (err) {
+                notify('Voice turn failed: ' + err.message, true);
+                document.getElementById('chat-status').textContent = 'error';
+              }
+            };
+            voiceRec.start();
+            voiceBtn.textContent = 'Stop & Send';
+            voiceBtn.classList.add('warn');
+          } catch (err) {
+            notify('Mic access denied: ' + err.message, true);
+          }
+        });
+      }
 
       document.getElementById('chat-form').addEventListener('submit', async (ev) => {
         ev.preventDefault();
@@ -245,6 +379,7 @@ export const CHAT_SCRIPT = `
         const routeOverride = document.getElementById('chat-route-override').value.trim();
         const teammateId = (document.getElementById('chat-teammate-id')?.value || '').trim();
         statusEl.textContent = 'streaming...';
+        let rawAssistantText = '';
 
         try {
           const res = await fetch(base + '/api/chat/stream', {
@@ -289,7 +424,8 @@ export const CHAT_SCRIPT = `
                 thinkDetails.style.display = 'block';
                 thinkBody.textContent += payload.delta;
               } else if (curEvent === 'text-delta') {
-                textSpan.textContent += payload.delta;
+                rawAssistantText += payload.delta;
+                textSpan.textContent = rawAssistantText;
               } else if (curEvent === 'tool-start') {
                 const td = document.createElement('div');
                 td.className = 'msg tool';
@@ -303,6 +439,7 @@ export const CHAT_SCRIPT = `
                   payload.call.name + ' → ' + String(payload.output || '').slice(0, 600);
                 if (!td.parentNode) thread.insertBefore(td, asstDiv);
               } else if (curEvent === 'done') {
+                textSpan.innerHTML = formatMsgHtml(rawAssistantText);
                 routeBadge.textContent = payload.routeUsed;
                 statusEl.textContent = 'done (' + payload.steps + ' step)';
               } else if (curEvent === 'error') {

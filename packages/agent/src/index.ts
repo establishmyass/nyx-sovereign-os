@@ -1,8 +1,9 @@
 /**
- * @nyx-os/agent — Autonomous ReAct runtime v2.0 with multimodal attachments,
+ * @nyx-os/agent — Autonomous ReAct runtime v3.0 with multimodal attachments,
  * mid-flight Hard Stop (`abortSession`), timezone-aware Cron, Set-of-Mark browser + takeover,
  * persistent Named Teammates & Group Chat, `SKILL.md` crystallization, dynamic `tool_search`,
- * Artifact Studio signed sharing, and Commerce Checkout spend-envelope guard.
+ * Artifact Studio signed sharing, Commerce Checkout spend-envelope guard,
+ * cross-session FTS5 `session_recall`, Multi-Crown MoA `council_deliberate`, and `vault_status`.
  * @module @nyx-os/agent
  */
 
@@ -138,6 +139,34 @@ const VALID_ROLES = [
 ] as const
 
 const ARTIFACT_KINDS = ['html-dashboard', 'slide-deck-html', 'svg-diagram', 'markdown-report', 'csv-table'] as const
+
+export const KNOWN_VAULT_SECRET_KEYS = [
+  'ANTHROPIC_OAUTH_TOKEN',
+  'ANTHROPIC_API_KEY',
+  'OPENAI_OAUTH_TOKEN',
+  'OPENAI_API_KEY',
+  'GOOGLE_OAUTH_ACCESS_TOKEN',
+  'GEMINI_API_KEY',
+  'XAI_OAUTH_TOKEN',
+  'XAI_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'BRAVE_API_KEY',
+  'TAVILY_API_KEY',
+  'TELEGRAM_BOT_TOKEN',
+  'TELEGRAM_ALLOWED_USER_IDS',
+  'WHATSAPP_VERIFY_TOKEN',
+  'WHATSAPP_ACCESS_TOKEN',
+  'SLACK_BOT_TOKEN',
+  'SLACK_SIGNING_SECRET',
+  'DISCORD_WEBHOOK_URL',
+  'GITHUB_WEBHOOK_SECRET',
+  'NOTION_API_KEY',
+  'LINEAR_API_KEY',
+  'X_BEARER_TOKEN',
+  'SOVEREIGN_MESH_SECRET',
+  'HOME_ASSISTANT_TOKEN',
+  'NYX_SHARE_SECRET',
+] as const
 
 function extractAttachmentsFromRaw(raw: unknown): LlmAttachment[] {
   if (typeof raw !== 'object' || raw === null) return []
@@ -432,14 +461,72 @@ export class NyxAgentService extends BaseNyxService {
               amountUsd: { type: 'number', required: true },
               currency: { type: 'string' },
             },
-            execute: args => this.artifacts.evaluateCommerceCheckout({
-              merchant: String(args.merchant ?? ''),
-              itemSummary: String(args.itemSummary ?? ''),
-              amountUsd: Number(args.amountUsd ?? 0),
-              ...(typeof args.currency === 'string' ? { currency: args.currency } : {}),
-              maxTxUsd: Number(this.resolveSecret('NYX_MAX_TX_USD') ?? '50'),
-              dailyCapUsd: Number(this.resolveSecret('NYX_DAILY_COMMERCE_USD') ?? '100'),
+            execute: (args) => {
+              const check = this.artifacts.evaluateCommerceCheckout({
+                merchant: String(args.merchant ?? ''),
+                itemSummary: String(args.itemSummary ?? ''),
+                amountUsd: Number(args.amountUsd ?? 0),
+                ...(typeof args.currency === 'string' ? { currency: args.currency } : {}),
+                maxTxUsd: Number(this.resolveSecret('NYX_MAX_TX_USD') ?? '50'),
+                dailyCapUsd: Number(this.resolveSecret('NYX_DAILY_COMMERCE_USD') ?? '100'),
+              })
+              if (check.status === 'approval-required') {
+                kernel.emit('commerce:checkout-staged', check)
+              }
+              return check
+            },
+          })),
+          tools.register(defineTool({
+            name: 'session_recall',
+            description: 'Search historical conversations across all sessions (Telegram, WhatsApp, Slack, Cockpit, Subagents) using tokenized SQLite FTS5.',
+            parameters: {
+              query: { type: 'string', required: true },
+              limit: { type: 'integer' },
+            },
+            execute: args => ({
+              hits: this.searchSessions(
+                String(args.query ?? ''),
+                typeof args.limit === 'number' ? args.limit : 15,
+              ),
             }),
+          })),
+          tools.register(defineTool({
+            name: 'council_deliberate',
+            description: 'Convene a parallel Multi-Crown Mixture-of-Agents (MoA) tribunal across distinct model routes and synthesize an adversarial consensus verdict.',
+            parameters: {
+              question: { type: 'string', required: true },
+              routes: { type: 'array', items: { type: 'string' } },
+              synthesize: { type: 'boolean' },
+            },
+            execute: async (args, callCtx) => this.deliberateCouncil({
+              question: String(args.question ?? ''),
+              ...(Array.isArray(args.routes) ? { routes: args.routes.map(String) } : {}),
+              ...(typeof args.synthesize === 'boolean' ? { synthesize: args.synthesize } : {}),
+              ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'vault_status',
+            description: 'Inspect secret configuration status and source (vault | env-file | process-env | missing) without ever exposing plaintext values.',
+            parameters: {
+              keys: { type: 'array', items: { type: 'string' } },
+            },
+            execute: (args) => {
+              const targetKeys = Array.isArray(args.keys) && args.keys.length > 0
+                ? args.keys.map(String)
+                : KNOWN_VAULT_SECRET_KEYS
+              const vault = this.kernelRef?.get<CredentialsVault>('vault')
+              if (vault !== undefined) {
+                return { entries: vault.listSecretStatus(targetKeys) }
+              }
+              return {
+                entries: targetKeys.map(key => ({
+                  key,
+                  configured: Boolean(process.env[key]),
+                  source: process.env[key] ? 'process-env' : 'missing',
+                })),
+              }
+            },
           })),
         )
       }
@@ -495,6 +582,9 @@ export class NyxAgentService extends BaseNyxService {
 
   listSessions(limit?: number): SessionRecord[] { return this.store.listSessions(limit) }
   listMessages(sessionId: string, limit?: number): StoredMessageRecord[] { return this.store.listMessages(sessionId, limit) }
+  searchSessions(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
+    return this.store.searchMessages(query, limit)
+  }
   deleteSession(sessionId: string): boolean { return this.store.deleteSession(sessionId) }
   listScheduledTasks(): ScheduledTaskRecord[] { return this.store.listScheduledTasks() }
 
@@ -505,6 +595,7 @@ export class NyxAgentService extends BaseNyxService {
     return rec
   }
   listTeammates(): TeammateRecord[] { return this.teammates.list() }
+  deleteTeammate(id: string): boolean { return this.teammates.delete(id) }
 
   crystallizeSkill(input: {
     readonly name: string
@@ -526,8 +617,100 @@ export class NyxAgentService extends BaseNyxService {
     return this.artifacts.publish({ ...input, shareSecret: this.resolveShareSecret() })
   }
   listArtifacts(): ArtifactRecord[] { return this.artifacts.list() }
+  listArtifactsWithShareLinks(ttlHours: number = 24): (ArtifactRecord & { sharePath: string })[] {
+    const secret = this.resolveShareSecret()
+    const exp = Math.floor(Date.now() / 1000) + Math.round(ttlHours * 3600)
+    return this.artifacts.list().map(record => ({
+      ...record,
+      sharePath: `/share/${record.id}?exp=${exp}&sig=${signShareToken(record.id, exp, secret)}`,
+    }))
+  }
+  listCommerceOrders(limit: number = 25): CommerceOrderCheck[] {
+    return this.artifacts.listCommerceOrders(limit)
+  }
   verifyAndReadSharedArtifact(id: string, expSec: number, sig: string) {
     return this.artifacts.verifyAndRead(id, expSec, sig, this.resolveShareSecret())
+  }
+
+  /** Convene a parallel Multi-Crown Mixture-of-Agents tribunal and synthesize an adversarial consensus. */
+  async deliberateCouncil(input: {
+    readonly question: string
+    readonly routes?: readonly string[] | undefined
+    readonly synthesize?: boolean | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<{
+    question: string
+    panelists: { route: string; ok: boolean; opinion: string }[]
+    consensus: string
+  }> {
+    const question = input.question.trim()
+    if (question.length === 0) throw new Error('Council question cannot be empty.')
+    const llm = this.kernel.require<NyxLlmService>('llm')
+    const router = this.kernelRef?.get<NyxRouterService>('router')
+    let routes: string[] = input.routes !== undefined && input.routes.length > 0
+      ? [...new Set(input.routes.map(r => r.trim()).filter(Boolean))]
+      : []
+    if (routes.length === 0) {
+      if (router !== undefined) {
+        routes = [...new Set([
+          router.resolveRolePlan('architect').primaryRoute,
+          router.resolveRolePlan('researcher').primaryRoute,
+          router.resolveRolePlan('coder').primaryRoute,
+        ])]
+      }
+      if (routes.length < 3) {
+        for (const fb of ['anthropic/claude-opus-5-5', 'openai/gpt-6.3', 'google/gemini-4-carbon']) {
+          if (!routes.includes(fb)) routes.push(fb)
+        }
+      }
+      routes = routes.slice(0, 3)
+    }
+
+    const settled = await Promise.allSettled(routes.map(async (route) => {
+      const out = await llm.complete({
+        route,
+        systemPrompt: 'You are an independent expert panelist in a Mixture-of-Agents council. Provide a rigorous, concise analysis highlighting risks, trade-offs, and your clear recommendation.',
+        messages: [{ role: 'user', content: question }],
+        maxTokens: 1200,
+        purpose: 'interactive',
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      })
+      return { route, opinion: out.text.trim() }
+    }))
+
+    const panelists = settled.map((item, idx) => {
+      if (item.status === 'fulfilled') {
+        return { route: item.value.route, ok: true, opinion: item.value.opinion }
+      }
+      return {
+        route: routes[idx] ?? 'unknown',
+        ok: false,
+        opinion: item.reason instanceof Error ? item.reason.message : String(item.reason),
+      }
+    })
+
+    const successful = panelists.filter(p => p.ok)
+    let consensus = ''
+    if (input.synthesize !== false && successful.length > 0) {
+      const synthPlan = this.resolveRoute('coordinator')
+      const panelText = successful.map((p, i) => `### Panelist ${i + 1} (${p.route})\n${p.opinion}`).join('\n\n')
+      const synth = await llm.complete({
+        route: synthPlan.route,
+        ...(synthPlan.fallbackRoute === undefined ? {} : { fallbackRoute: synthPlan.fallbackRoute }),
+        systemPrompt: 'You are the presiding Chief Justice of the Nyx OS MoA Council. Compare all expert opinions, resolve contradictions, and emit a crisp final verdict and concrete action checklist.',
+        messages: [{ role: 'user', content: `Question:\n${question}\n\n${panelText}` }],
+        maxTokens: 1500,
+        purpose: 'interactive',
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      })
+      consensus = synth.text.trim()
+    } else if (successful.length === 0) {
+      consensus = 'Council failed: no panelist route returned a successful opinion.'
+    } else {
+      consensus = successful.map(p => `[${p.route}] ${p.opinion}`).join('\n\n')
+    }
+
+    return { question, panelists, consensus }
   }
 
   async handoffToTeammate(input: {

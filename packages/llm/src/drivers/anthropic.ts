@@ -3,6 +3,7 @@
  * @module @nyx-os/llm/drivers/anthropic
  */
 
+import { fetchWithRetry } from '../retry.ts'
 import { iterateSseData } from '../sse.ts'
 import {
   LlmHttpError,
@@ -95,6 +96,40 @@ export function formatAnthropicMessages(messages: readonly LlmMessage[]): Record
   return out
 }
 
+export function buildAnthropicPayload(
+  endpoint: ResolvedEndpoint,
+  req: LlmStreamRequest,
+): Record<string, unknown> {
+  const cacheEnabled = req.enablePromptCaching !== false
+  const sysParts = [
+    ...(req.systemPrompt !== undefined && req.systemPrompt.length > 0 ? [req.systemPrompt] : []),
+    ...req.messages.filter(m => m.role === 'system').map(m => m.content),
+  ]
+  const systemField = sysParts.length === 0
+    ? undefined
+    : cacheEnabled
+      ? [{ type: 'text', text: sysParts.join('\n\n'), cache_control: { type: 'ephemeral' } }]
+      : sysParts.join('\n\n')
+  const toolsField = req.tools !== undefined && req.tools.length > 0
+    ? req.tools.map((t, idx, arr) => ({
+      name: t.name,
+      description: t.description,
+      input_schema: t.inputSchema,
+      ...(cacheEnabled && idx === arr.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
+    }))
+    : undefined
+
+  return {
+    model: endpoint.model,
+    max_tokens: req.maxTokens ?? 4096,
+    stream: true,
+    messages: formatAnthropicMessages(req.messages),
+    ...(systemField === undefined ? {} : { system: systemField }),
+    ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+    ...(toolsField === undefined ? {} : { tools: toolsField }),
+  }
+}
+
 export async function* streamAnthropic(
   endpoint: ResolvedEndpoint,
   req: LlmStreamRequest,
@@ -111,33 +146,18 @@ export async function* streamAnthropic(
     throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing ANTHROPIC_OAUTH_TOKEN or ANTHROPIC_API_KEY')
   }
 
-  const sysParts = [
-    ...(req.systemPrompt !== undefined && req.systemPrompt.length > 0 ? [req.systemPrompt] : []),
-    ...req.messages.filter(m => m.role === 'system').map(m => m.content),
-  ]
-  const payload: Record<string, unknown> = {
-    model: endpoint.model,
-    max_tokens: req.maxTokens ?? 4096,
-    stream: true,
-    messages: formatAnthropicMessages(req.messages),
-    ...(sysParts.length > 0 ? { system: sysParts.join('\n\n') } : {}),
-    ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-    ...(req.tools !== undefined && req.tools.length > 0 ? {
-      tools: req.tools.map(t => ({
-        name: t.name,
-        description: t.description,
-        input_schema: t.inputSchema,
-      })),
-    } : {}),
-  }
-
+  const payload = buildAnthropicPayload(endpoint, req)
   const url = `${endpoint.baseUrl.replace(/\/+$/, '')}/v1/messages`
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    ...(req.signal === undefined ? {} : { signal: req.signal }),
-  })
+  const res = await fetchWithRetry(
+    url,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      ...(req.signal === undefined ? {} : { signal: req.signal }),
+    },
+    { maxRetries: req.maxRetries, signal: req.signal, fetchFn: endpoint.fetchFn },
+  )
   if (!res.ok || res.body === null) {
     const errText = await res.text().catch(() => '')
     throw new LlmHttpError(endpoint.provider, endpoint.model, res.status, errText)
@@ -146,6 +166,7 @@ export async function* streamAnthropic(
   let inputTokens = 0
   let outputTokens = 0
   let cacheReadTokens = 0
+  let cacheWriteTokens = 0
   let stopReason = 'end_turn'
   const activeTools = new Map<number, { id: string; name: string; jsonBuf: string }>()
 
@@ -159,9 +180,12 @@ export async function* streamAnthropic(
     }
     const type = typeof event.type === 'string' ? event.type : ''
     if (type === 'message_start') {
-      const msg = event.message as { usage?: { input_tokens?: number; cache_read_input_tokens?: number } } | undefined
+      const msg = event.message as {
+        usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
+      } | undefined
       inputTokens = msg?.usage?.input_tokens ?? inputTokens
       cacheReadTokens = msg?.usage?.cache_read_input_tokens ?? cacheReadTokens
+      cacheWriteTokens = msg?.usage?.cache_creation_input_tokens ?? cacheWriteTokens
     } else if (type === 'content_block_start') {
       const idx = typeof event.index === 'number' ? event.index : 0
       const block = event.content_block as { type?: string; id?: string; name?: string } | undefined
@@ -203,6 +227,14 @@ export async function* streamAnthropic(
     }
   }
 
-  yield { type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens } }
+  yield {
+    type: 'usage',
+    usage: {
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+    },
+  }
   yield { type: 'done', stopReason, routeUsed: `${endpoint.provider}/${endpoint.model}` }
 }

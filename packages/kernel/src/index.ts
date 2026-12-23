@@ -19,6 +19,8 @@ export {
 export {
   CredentialsVault,
   parseEnvFile,
+  type SecretSourceKind,
+  type SecretStatusEntry,
 } from './vault.ts'
 export {
   SystemPromptRegistry,

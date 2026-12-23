@@ -6,3 +6,6 @@ coverage/
 .nyx-data/
 deploy/vps/backups/
 .DS_Store
+.nyx-artifacts/
+.nyx-skills/
+*.nyxbak

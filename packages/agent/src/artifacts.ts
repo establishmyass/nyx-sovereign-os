@@ -217,6 +217,23 @@ export class ArtifactAndCommerceStore {
     }
   }
 
+  listCommerceOrders(limit: number = 25): CommerceOrderCheck[] {
+    const clamped = Math.max(1, Math.min(200, Math.floor(limit)))
+    const rows = this.db.prepare(
+      'SELECT * FROM commerce_ledger ORDER BY created_at DESC LIMIT ?',
+    ).all(clamped) as SqlRow[]
+    return rows.map(row => ({
+      id: asStr(row.id),
+      merchant: asStr(row.merchant),
+      itemSummary: asStr(row.item_summary),
+      amountUsd: asNum(row.amount_usd),
+      currency: asStr(row.currency) || 'USD',
+      status: asStr(row.status) as CommerceOrderCheck['status'],
+      reason: asStr(row.reason),
+      createdAt: asNum(row.created_at),
+    }))
+  }
+
   close(): void {
     if (this.closed) return
     this.closed = true

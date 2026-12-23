@@ -34,6 +34,14 @@ export function parseEnvFile(content: string): Record<string, string> {
   return out
 }
 
+export type SecretSourceKind = 'vault' | 'env-file' | 'process-env' | 'missing'
+
+export interface SecretStatusEntry {
+  readonly key: string
+  readonly configured: boolean
+  readonly source: SecretSourceKind
+}
+
 /**
  * Encrypted local secret store backed by AES-256-GCM.
  * Resolution priority: encrypted vault -> `.env` file -> `process.env`.
@@ -58,8 +66,9 @@ export class CredentialsVault {
     this.vaultPath = join(this.homeDir, 'vault.enc.json')
     this.keyPath = join(this.homeDir, '.master.key')
     this.masterKey = this.loadOrCreateMasterKey(options.masterKey ?? this.processEnv.NYX_MASTER_KEY)
-    this.envValues = options.envFilePath !== undefined && existsSync(options.envFilePath)
-      ? parseEnvFile(readFileSync(options.envFilePath, 'utf8'))
+    const envPath = options.envFilePath ?? join(this.homeDir, '.env')
+    this.envValues = existsSync(envPath)
+      ? parseEnvFile(readFileSync(envPath, 'utf8'))
       : {}
     this.loadVault()
   }
@@ -158,6 +167,29 @@ export class CredentialsVault {
   /** List secret keys stored in the encrypted vault (names only, never values). */
   listVaultKeys(): string[] {
     return [...this.secrets.keys()].sort()
+  }
+
+  /** Report whether each key is configured and which source satisfies it, without exposing plaintext values. */
+  listSecretStatus(keys: readonly string[]): SecretStatusEntry[] {
+    return keys.map((rawKey) => {
+      const key = rawKey.trim()
+      if (key.length === 0) {
+        return { key, configured: false, source: 'missing' as const }
+      }
+      const fromVault = this.secrets.get(key)
+      if (fromVault !== undefined && fromVault.length > 0) {
+        return { key, configured: true, source: 'vault' as const }
+      }
+      const fromEnvFile = this.envValues[key]
+      if (fromEnvFile !== undefined && fromEnvFile.length > 0) {
+        return { key, configured: true, source: 'env-file' as const }
+      }
+      const fromProcess = this.processEnv[key]
+      if (fromProcess !== undefined && fromProcess.length > 0) {
+        return { key, configured: true, source: 'process-env' as const }
+      }
+      return { key, configured: false, source: 'missing' as const }
+    })
   }
 
   /** Scrub any resolvable secret values (`>= 8` chars) from text before logging or returning to a model. */

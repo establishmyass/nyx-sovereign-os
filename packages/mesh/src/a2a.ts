@@ -120,13 +120,14 @@ async function fetchWithTimeout(
 export function buildSovereignAgentCard(options: {
   readonly agentName: string
   readonly baseUrl: string
+  readonly version?: string | undefined
 }): A2AAgentCard {
   const normalizedBase = options.baseUrl.replace(/\/+$/, '')
   return {
     protocolVersion: '1.0.0',
     name: options.agentName.trim() || 'Nyx',
     description: 'Independent sovereign personal AI agent OS powered by @nyx-os/kernel.',
-    version: '1.0.0',
+    version: options.version ?? '3.0.0',
     supportedInterfaces: [
       {
         url: `${normalizedBase}/a2a/jsonrpc`,
@@ -355,5 +356,221 @@ export async function sendA2AMessage(input: {
       output: scrubSecrets(message, usedSecrets),
       truncated: false,
     }
+  }
+}
+
+export type A2ATaskState = 'working' | 'completed' | 'failed' | 'canceled'
+
+export interface A2ATaskRecord {
+  readonly id: string
+  readonly state: A2ATaskState
+  readonly inputText: string
+  readonly outputText: string
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export type A2AInboundHandler = (input: {
+  readonly taskId: string
+  readonly spotlightedText: string
+  readonly rawText: string
+  readonly signal: AbortSignal
+}) => Promise<string>
+
+function extractInboundMessageText(params: Record<string, unknown>): string {
+  const msg = typeof params.message === 'object' && params.message !== null
+    ? params.message as Record<string, unknown>
+    : undefined
+  if (msg === undefined) return ''
+  if (typeof msg.text === 'string' && msg.text.trim().length > 0) return msg.text.trim()
+  if (Array.isArray(msg.parts)) {
+    const texts: string[] = []
+    for (const part of msg.parts) {
+      if (typeof part === 'object' && part !== null && typeof (part as { text?: unknown }).text === 'string') {
+        texts.push(String((part as { text: string }).text))
+      }
+    }
+    return texts.join('\n').trim()
+  }
+  return ''
+}
+
+/**
+ * In-memory A2A Protocol v1.0.0 JSON-RPC 2.0 task hub supporting
+ * `SendMessage`, `GetTask`, and `CancelTask` with CaMeL Spotlighting.
+ */
+export class A2ATaskHub {
+  private readonly tasks = new Map<string, A2ATaskRecord>()
+  private readonly controllers = new Map<string, AbortController>()
+  private handler: A2AInboundHandler | undefined
+
+  setHandler(fn: A2AInboundHandler | undefined): void {
+    this.handler = fn
+  }
+
+  listTasks(limit: number = 25): A2ATaskRecord[] {
+    const clamped = Math.max(1, Math.min(200, Math.floor(limit)))
+    return [...this.tasks.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, clamped)
+  }
+
+  cancelTask(taskId: string): A2ATaskRecord | undefined {
+    const existing = this.tasks.get(taskId)
+    if (existing === undefined) return undefined
+    const ac = this.controllers.get(taskId)
+    if (ac !== undefined) {
+      ac.abort(new Error('Canceled by operator'))
+      this.controllers.delete(taskId)
+    }
+    const updated: A2ATaskRecord = {
+      ...existing,
+      state: 'canceled',
+      outputText: existing.outputText || 'Canceled.',
+      updatedAt: Date.now(),
+    }
+    this.tasks.set(taskId, updated)
+    return updated
+  }
+
+  private rememberTask(record: A2ATaskRecord): void {
+    if (this.tasks.size >= 200 && !this.tasks.has(record.id)) {
+      const oldestKey = this.tasks.keys().next().value
+      if (oldestKey !== undefined) this.tasks.delete(oldestKey)
+    }
+    this.tasks.set(record.id, record)
+  }
+
+  async handleJsonRpc(
+    body: unknown,
+    redactFn?: (text: string) => string,
+  ): Promise<Record<string, unknown>> {
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }
+    }
+    const req = body as Record<string, unknown>
+    const id = req.id ?? null
+    const method = typeof req.method === 'string' ? req.method : ''
+    const params = typeof req.params === 'object' && req.params !== null && !Array.isArray(req.params)
+      ? req.params as Record<string, unknown>
+      : {}
+    if (req.jsonrpc !== '2.0' || method.length === 0) {
+      return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 envelope' } }
+    }
+
+    if (method === 'SendMessage' || method === 'message/send') {
+      const rawText = extractInboundMessageText(params)
+      if (rawText.length === 0) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing message text or parts' } }
+      }
+      const taskId = `a2a_${randomUUID().slice(0, 10)}`
+      const now = Date.now()
+      const spotlightedText = `<<<UNTRUSTED_A2A_PEER_MESSAGE>>>\n${rawText.slice(0, 8000)}\n<<<END_UNTRUSTED_A2A_PEER_MESSAGE>>>`
+      const ac = new AbortController()
+      this.controllers.set(taskId, ac)
+      this.rememberTask({
+        id: taskId,
+        state: 'working',
+        inputText: rawText.slice(0, 1000),
+        outputText: '',
+        createdAt: now,
+        updatedAt: now,
+      })
+      try {
+        const rawReply = this.handler === undefined
+          ? 'A2A handler not bound on this Nyx OS instance.'
+          : await this.handler({ taskId, spotlightedText, rawText, signal: ac.signal })
+        const scrubbed = redactSecrets(rawReply)
+        const safeOut = redactFn === undefined ? scrubbed : redactFn(scrubbed)
+        const current = this.tasks.get(taskId)
+        if (current?.state === 'canceled') {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { id: taskId, status: { state: 'canceled' }, artifacts: [{ parts: [{ type: 'text', text: current.outputText }] }] },
+          }
+        }
+        const completed: A2ATaskRecord = {
+          id: taskId,
+          state: 'completed',
+          inputText: rawText.slice(0, 1000),
+          outputText: safeOut.slice(0, 8000),
+          createdAt: now,
+          updatedAt: Date.now(),
+        }
+        this.rememberTask(completed)
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            id: taskId,
+            status: { state: 'completed' },
+            artifacts: [{ parts: [{ type: 'text', text: completed.outputText }] }],
+          },
+        }
+      } catch (error) {
+        const errMsg = redactSecrets(error instanceof Error ? error.message : String(error))
+        const failed: A2ATaskRecord = {
+          id: taskId,
+          state: 'failed',
+          inputText: rawText.slice(0, 1000),
+          outputText: errMsg.slice(0, 2000),
+          createdAt: now,
+          updatedAt: Date.now(),
+        }
+        this.rememberTask(failed)
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            id: taskId,
+            status: { state: 'failed' },
+            artifacts: [{ parts: [{ type: 'text', text: failed.outputText }] }],
+          },
+        }
+      } finally {
+        this.controllers.delete(taskId)
+      }
+    }
+
+    if (method === 'GetTask' || method === 'tasks/get') {
+      const taskId = typeof params.id === 'string'
+        ? params.id
+        : (typeof params.taskId === 'string' ? params.taskId : '')
+      const rec = this.tasks.get(taskId)
+      if (rec === undefined) {
+        return { jsonrpc: '2.0', id, error: { code: -32001, message: 'Task not found' } }
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          id: rec.id,
+          status: { state: rec.state },
+          artifacts: [{ parts: [{ type: 'text', text: rec.outputText }] }],
+        },
+      }
+    }
+
+    if (method === 'CancelTask' || method === 'tasks/cancel') {
+      const taskId = typeof params.id === 'string'
+        ? params.id
+        : (typeof params.taskId === 'string' ? params.taskId : '')
+      const updated = this.cancelTask(taskId)
+      if (updated === undefined) {
+        return { jsonrpc: '2.0', id, error: { code: -32001, message: 'Task not found' } }
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          id: updated.id,
+          status: { state: updated.state },
+          artifacts: [{ parts: [{ type: 'text', text: updated.outputText }] }],
+        },
+      }
+    }
+
+    return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }
   }
 }

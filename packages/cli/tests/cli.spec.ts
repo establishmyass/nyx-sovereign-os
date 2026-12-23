@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
 
 describe('@nyx-os/cli', () => {
   let os: NyxOsInstance | undefined
@@ -19,7 +19,7 @@ describe('@nyx-os/cli', () => {
     }
   })
 
-  it('boots full Nyx OS micro-kernel with 85 native weapons, live HTTP routes, and dynamic PC-GPU resolution', async () => {
+  it('boots full Nyx OS v3.0 micro-kernel with 90 native weapons, live HTTP/A2A routes, and dynamic PC-GPU resolution', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-test-'))
     os = await createNyxOs({
       homeDir: tempDir,
@@ -34,14 +34,14 @@ describe('@nyx-os/cli', () => {
     })
     await os.listen()
 
-    expect(os.tools.list().length).toBe(85)
+    expect(os.tools.list().length).toBe(90)
 
     const health = await fetch(`${os.http.baseUrl}/api/health`)
     expect(health.status).toBe(200)
     const healthJson = await health.json() as { ok: boolean; name: string; version: string }
     expect(healthJson.ok).toBe(true)
     expect(healthJson.name).toBe('Nyx OS')
-    expect(healthJson.version).toBe('2.0.0')
+    expect(healthJson.version).toBe('3.0.0')
 
     const wa = await fetch(`${os.http.baseUrl}/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wa-ok&hub.challenge=nyx2026`)
     expect(wa.status).toBe(200)
@@ -50,6 +50,7 @@ describe('@nyx-os/cli', () => {
     const art = os.agent.publishArtifact({ title: 'Demo', kind: 'markdown-report', content: '# Hi' })
     const goodShare = await fetch(`${os.http.baseUrl}${art.sharePath}`)
     expect(goodShare.status).toBe(200)
+    expect(goodShare.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
     const badShare = await fetch(`${os.http.baseUrl}/share/${art.record.id}?exp=${art.expiresAt}&sig=bad`)
     expect(badShare.status).toBe(403)
 
@@ -62,7 +63,24 @@ describe('@nyx-os/cli', () => {
 
     const card = await fetch(`${os.http.baseUrl}/.well-known/agent-card.json`)
     expect(card.status).toBe(200)
-    expect((await card.json() as { name: string }).name).toBe('Nyx OS')
+    const cardJson = await card.json() as { name: string; version: string }
+    expect(cardJson.name).toBe('Nyx OS')
+    expect(cardJson.version).toBe('3.0.0')
+
+    // End-to-end A2A JSON-RPC 2.0 SendMessage wired through createNyxOs
+    os.llm.setDriver('anthropic', async function* () {
+      yield { type: 'text-delta', delta: 'A2A peer verdict OK' }
+      yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-opus-5-5' }
+    })
+    const a2aRes = await fetch(`${os.http.baseUrl}/a2a/jsonrpc`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer mesh-cli-secret' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'SendMessage', params: { message: { text: 'status check' } } }),
+    })
+    expect(a2aRes.status).toBe(200)
+    const a2aJson = await a2aRes.json() as { result: { status: { state: string }; artifacts: { parts: { text: string }[] }[] } }
+    expect(a2aJson.result.status.state).toBe('completed')
+    expect(a2aJson.result.artifacts[0]?.parts[0]?.text).toContain('A2A peer verdict OK')
 
     const hb = await fetch(`${os.http.baseUrl}/nyx/mesh/heartbeat`, {
       method: 'POST',
@@ -80,5 +98,54 @@ describe('@nyx-os/cli', () => {
     const endpoint = await os.llm.resolveEndpoint('pc-gpu/qwen4-32b')
     expect(endpoint.baseUrl).toBe('http://100.64.0.9:11434/v1')
     expect(endpoint.model).toBe('qwen4-32b')
+  })
+
+  it('exports and restores encrypted transactional SQLite + Vault snapshots and rejects tampering', async () => {
+    const srcDir = mkdtempSync(join(tmpdir(), 'nyx-bak-src-'))
+    const dstDir = mkdtempSync(join(tmpdir(), 'nyx-bak-dst-'))
+    const bakPath = join(srcDir, 'snapshot.nyxbak')
+    try {
+      const booted = await createNyxOs({
+        homeDir: srcDir,
+        enableTelegramPolling: false,
+        watchdogIntervalMs: 0,
+        schedulerIntervalMs: 0,
+        dreamIntervalMs: 0,
+      })
+      booted.vault.setSecret('BACKUP_CHECK_SECRET', 'secret-survived-restore-99')
+      booted.memory.remember({ key: 'fav.editor', category: 'preference', content: 'Prefers minimal zero-dep TypeScript.' })
+      await booted.shutdown()
+
+      const exported = exportSovereignBackup({ homeDir: srcDir, outPath: bakPath, passphrase: 'strong-test-password' })
+      expect(exported.fileCount).toBeGreaterThanOrEqual(2)
+
+      const restored = importSovereignBackup({ homeDir: dstDir, inPath: bakPath, passphrase: 'strong-test-password' })
+      expect(restored.restoredFiles).toBe(exported.fileCount)
+
+      const booted2 = await createNyxOs({
+        homeDir: dstDir,
+        enableTelegramPolling: false,
+        watchdogIntervalMs: 0,
+        schedulerIntervalMs: 0,
+        dreamIntervalMs: 0,
+      })
+      try {
+        expect(booted2.vault.resolve('BACKUP_CHECK_SECRET')).toBe('secret-survived-restore-99')
+        expect(booted2.memory.recall({ query: 'minimal zero-dep TypeScript' }).length).toBeGreaterThanOrEqual(1)
+      } finally {
+        await booted2.shutdown()
+      }
+
+      // Tampering with ciphertext must fail GCM authentication
+      const envJson = JSON.parse(readFileSync(bakPath, 'utf8')) as { ciphertext: string }
+      const rawBuf = Buffer.from(envJson.ciphertext, 'base64')
+      rawBuf[0] = (rawBuf[0] ?? 0) ^ 0xff
+      envJson.ciphertext = rawBuf.toString('base64')
+      writeFileSync(bakPath, JSON.stringify(envJson), 'utf8')
+      expect(() => importSovereignBackup({ homeDir: dstDir, inPath: bakPath, passphrase: 'strong-test-password' })).toThrow()
+    } finally {
+      rmSync(srcDir, { recursive: true, force: true })
+      rmSync(dstDir, { recursive: true, force: true })
+    }
   })
 })

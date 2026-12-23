@@ -1,4 +1,4 @@
-# Multi-stage production image for Nyx OS v1.0 on a self-hosted VPS.
+# Multi-stage production image for Nyx OS v3.0 on a self-hosted VPS.
 # Runs strictly as non-root user `sovereign` (UID 10001) using the pure `@nyx-os/cli` binary.
 
 FROM node:24-trixie-slim AS builder

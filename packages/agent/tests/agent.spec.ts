@@ -310,6 +310,33 @@ describe('@nyx-os/agent', () => {
         amountUsd: 20,
       }, { sessionId: 'c2', actor: 'agent' })
       expect(blockedOrder.output).toContain('blocked-policy')
+      expect(agent.listCommerceOrders(10).length).toBeGreaterThanOrEqual(2)
+
+      // Tokenized multi-word session_recall
+      const recallOut = await tools.invoke('session_recall', { query: 'Launch summary' }, { sessionId: 'r1', actor: 'agent' })
+      expect(recallOut.ok).toBe(true)
+      expect(recallOut.output).toContain('"hits"')
+
+      // Parallel Multi-Crown MoA tribunal (council_deliberate)
+      const councilOut = await agent.deliberateCouncil({
+        question: 'Should we ship Redis or SQLite WAL?',
+        routes: ['anthropic/claude-opus-5-5', 'openai/gpt-6.3', 'google/gemini-4-carbon'],
+      })
+      expect(councilOut.panelists).toHaveLength(3)
+      expect(councilOut.panelists.every(p => p.ok)).toBe(true)
+      expect(councilOut.consensus.length).toBeGreaterThan(0)
+      const councilTool = await tools.invoke('council_deliberate', {
+        question: 'Best queue?',
+        routes: ['openai/gpt-6.3', 'google/gemini-4-carbon'],
+        synthesize: false,
+      }, { sessionId: 'c3', actor: 'agent' })
+      expect(councilTool.ok).toBe(true)
+      expect(councilTool.output).toContain('openai/gpt-6.3')
+
+      // vault_status (zero plaintext leakage)
+      const vaultOut = await tools.invoke('vault_status', { keys: ['ANTHROPIC_API_KEY', 'MISSING_DEMO_KEY'] }, { sessionId: 'v1', actor: 'agent' })
+      expect(vaultOut.ok).toBe(true)
+      expect(vaultOut.output).toContain('MISSING_DEMO_KEY')
 
       // Mid-flight Hard Stop
       llm.setDriver('anthropic', async function* (_ep, req) {

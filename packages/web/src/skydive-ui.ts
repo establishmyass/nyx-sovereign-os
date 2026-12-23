@@ -58,6 +58,8 @@ export const SKYDIVE_TAB_HTML = `
           border:1px solid rgba(56,189,248,0.28);border-radius:12px;overflow:hidden;">
           <video id="skydive-video" autoplay muted playsinline
             style="width:100%;height:100%;object-fit:contain;display:block;"></video>
+          <img id="skydive-remote-img" alt="Remote Skydive Frame"
+            style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none;" />
           <svg id="skydive-hud-svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"
             style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></svg>
         </div>
@@ -92,6 +94,24 @@ export const SKYDIVE_TAB_HTML = `
             <button type="submit">Propose Action</button>
           </form>
           <div class="list" id="skydive-action-list"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px;">
+        <h2>Browser Vault Remote Takeover · 2FA/登录接管 <button type="button" id="browser-frame-btn">Refresh Frame</button></h2>
+        <div class="sub muted">Click directly on the captured frame to send CDP mouse clicks, or type text/keys below.</div>
+        <div style="margin-top:8px;background:#020617;border:1px solid rgba(56,189,248,0.28);border-radius:12px;overflow:hidden;max-height:420px;text-align:center;">
+          <img id="browser-takeover-img" alt="Browser frame" style="max-width:100%;max-height:416px;cursor:crosshair;display:none;margin:0 auto;" />
+        </div>
+        <div class="row2" style="margin-top:8px;">
+          <div style="display:flex;gap:6px;">
+            <input id="browser-input-text" placeholder="Type text into focused element..." />
+            <button type="button" class="primary" id="browser-send-text-btn">Send Text</button>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <input id="browser-input-key" placeholder="Key (e.g. Enter, Tab, Escape)" />
+            <button type="button" id="browser-send-key-btn">Press Key</button>
+          </div>
         </div>
       </div>
     </section>
@@ -163,6 +183,18 @@ export const SKYDIVE_SCRIPT = `
           ' · Saved: ~' + sd.estimatedTokensSaved + ' tokens' +
           (sd.sideRemarkActive ? ' · [side-remark active]' : '');
         renderHudOverlay(sd.annotations);
+
+        const remoteImg = document.getElementById('skydive-remote-img');
+        if (remoteImg && !skydiveStream && sd.frameArena.length > 0) {
+          fetch(base + '/api/skydive/frame').then(r => r.ok ? r.json() : null).then(d => {
+            if (d && d.frame && d.frame.imageBase64) {
+              remoteImg.src = 'data:' + (d.frame.mimeType || 'image/jpeg') + ';base64,' + d.frame.imageBase64;
+              remoteImg.style.display = 'block';
+            }
+          }).catch(() => {});
+        } else if (remoteImg && sd.frameArena.length === 0) {
+          remoteImg.style.display = 'none';
+        }
 
         arenaEl.innerHTML = sd.frameArena.length === 0
           ? '<div class="muted">No frames in 5-slot visual arena yet.</div>'
@@ -274,6 +306,7 @@ export const SKYDIVE_SCRIPT = `
 
       document.getElementById('skydive-share-btn').addEventListener('click', async () => {
         const video = document.getElementById('skydive-video');
+        const remoteImg = document.getElementById('skydive-remote-img');
         if (skydiveStream) {
           skydiveStream.getTracks().forEach(t => t.stop());
           skydiveStream = null;
@@ -285,20 +318,35 @@ export const SKYDIVE_SCRIPT = `
         try {
           skydiveStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
           video.srcObject = skydiveStream;
+          if (remoteImg) remoteImg.style.display = 'none';
           const track = skydiveStream.getVideoTracks()[0];
           const label = track && track.label ? track.label : 'Screen Share';
+          const canvas = document.createElement('canvas');
           let frameTick = 0;
           skydiveFrameTimer = setInterval(() => {
             if (!skydiveStream) return;
             frameTick += 1;
             const w = video.videoWidth || 1920;
             const h = video.videoHeight || 1080;
+            let imageBase64 = undefined;
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+              const scale = Math.min(1, 960 / w);
+              canvas.width = Math.round(w * scale);
+              canvas.height = Math.round(h * scale);
+              const ctx = canvas.getContext('2d');
+              if (ctx) {
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                const dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+                imageBase64 = dataUrl.split(',')[1] || undefined;
+              }
+            }
             postAction('skydive.frame', {
               windowTitle: label,
               width: w,
               height: h,
               digest: label + ':' + w + 'x' + h + ':' + Math.floor(frameTick / 2),
               summary: 'Shared frame #' + frameTick,
+              ...(imageBase64 ? { imageBase64, mimeType: 'image/jpeg' } : {}),
             }).catch(() => {});
           }, 2000);
           notify('Screen share active.');
@@ -352,4 +400,66 @@ export const SKYDIVE_SCRIPT = `
           lastEscAt = now;
         }
       });
+
+      async function refreshBrowserTakeoverFrame() {
+        const img = document.getElementById('browser-takeover-img');
+        if (!img) return;
+        try {
+          const res = await fetch(base + '/api/browser/frame');
+          const d = await res.json();
+          if (!res.ok || !d.dataBase64) throw new Error(d.error || 'No frame');
+          img.src = 'data:' + (d.mimeType || 'image/png') + ';base64,' + d.dataBase64;
+          img.style.display = 'block';
+        } catch (err) {
+          notify('Browser frame unavailable: ' + err.message, true);
+        }
+      }
+      const bfBtn = document.getElementById('browser-frame-btn');
+      if (bfBtn) bfBtn.addEventListener('click', refreshBrowserTakeoverFrame);
+      const bImg = document.getElementById('browser-takeover-img');
+      if (bImg) {
+        bImg.addEventListener('click', async (ev) => {
+          const rect = bImg.getBoundingClientRect();
+          const scaleX = (bImg.naturalWidth || rect.width) / rect.width;
+          const scaleY = (bImg.naturalHeight || rect.height) / rect.height;
+          const x = Math.round((ev.clientX - rect.left) * scaleX);
+          const y = Math.round((ev.clientY - rect.top) * scaleY);
+          await fetch(base + '/api/browser/input', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ kind: 'click', x, y }),
+          }).catch(() => {});
+          setTimeout(refreshBrowserTakeoverFrame, 400);
+        });
+      }
+      const btBtn = document.getElementById('browser-send-text-btn');
+      if (btBtn) {
+        btBtn.addEventListener('click', async () => {
+          const txtEl = document.getElementById('browser-input-text');
+          const text = txtEl.value;
+          if (!text) return;
+          txtEl.value = '';
+          await fetch(base + '/api/browser/input', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ kind: 'text', text }),
+          }).catch(() => {});
+          setTimeout(refreshBrowserTakeoverFrame, 300);
+        });
+      }
+      const bkBtn = document.getElementById('browser-send-key-btn');
+      if (bkBtn) {
+        bkBtn.addEventListener('click', async () => {
+          const keyEl = document.getElementById('browser-input-key');
+          const key = keyEl.value.trim();
+          if (!key) return;
+          keyEl.value = '';
+          await fetch(base + '/api/browser/input', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ kind: 'key', key }),
+          }).catch(() => {});
+          setTimeout(refreshBrowserTakeoverFrame, 300);
+        });
+      }
 `

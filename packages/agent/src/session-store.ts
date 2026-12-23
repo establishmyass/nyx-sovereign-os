@@ -364,15 +364,24 @@ export class AgentSessionStore {
   }
 
   searchMessages(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
-    const trimmed = query.trim()
-    if (trimmed.length === 0) return []
-    const safe = trimmed.replaceAll('"', '""')
+    const tokens = query.match(/[\p{L}\p{N}_]+/gu)
+    if (!tokens || tokens.length === 0) return []
+    const unique: string[] = []
+    const seen = new Set<string>()
+    for (const token of tokens) {
+      const lower = token.toLowerCase()
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      unique.push(`"${token.replaceAll('"', '""')}"`)
+      if (unique.length >= 16) break
+    }
+    const ftsQuery = unique.join(' OR ')
     const rows = this.db.prepare(`
       SELECT session_id, message_id, snippet(messages_fts, 0, '[', ']', '...', 18) AS snip
       FROM messages_fts
       WHERE messages_fts MATCH ?
       LIMIT ?
-    `).all(`"${safe}"`, Math.max(1, Math.min(50, limit))) as SqlRow[]
+    `).all(ftsQuery, Math.max(1, Math.min(50, limit))) as SqlRow[]
     return rows.map(row => ({
       sessionId: asStr(row.session_id),
       messageId: asNum(row.message_id),

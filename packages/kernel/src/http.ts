@@ -67,20 +67,34 @@ export async function readBoundedBody(req: IncomingMessage, maxBytes: number): P
   return Buffer.concat(chunks)
 }
 
-/** Write a UTF-8 response with explicit byte length and `no-store` caching. */
-export function writeText(res: ServerResponse, status: number, contentType: string, body: string): void {
+/** Write a UTF-8 response with baseline security headers, explicit byte length, and `no-store` caching. */
+export function writeText(
+  res: ServerResponse,
+  status: number,
+  contentType: string,
+  body: string,
+  extraHeaders?: Readonly<Record<string, string>>,
+): void {
   const buf = Buffer.from(body, 'utf8')
   res.writeHead(status, {
     'content-type': contentType,
     'content-length': buf.byteLength,
     'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    ...extraHeaders,
   })
   res.end(buf)
 }
 
 /** Write a JSON response. */
-export function writeJson(res: ServerResponse, status: number, payload: object): void {
-  writeText(res, status, 'application/json; charset=utf-8', JSON.stringify(payload))
+export function writeJson(
+  res: ServerResponse,
+  status: number,
+  payload: object,
+  extraHeaders?: Readonly<Record<string, string>>,
+): void {
+  writeText(res, status, 'application/json; charset=utf-8', JSON.stringify(payload), extraHeaders)
 }
 
 /** Open a Server-Sent Events stream with keep-alive headers. */
@@ -125,6 +139,8 @@ export class NyxHttpServer {
   private readonly host: string
   private readonly requestedPort: number
   private readonly authTokenValue: string
+  private readonly maxFailedAuthPerMinute: number
+  private readonly failedAuth = new Map<string, { count: number; windowStart: number }>()
   private readonly routes: HttpRouteSpec[] = []
   private server: Server | undefined
   private actualPort: number | undefined
@@ -133,9 +149,11 @@ export class NyxHttpServer {
     readonly host?: string
     readonly port?: number
     readonly authToken?: string
+    readonly maxFailedAuthPerMinute?: number
   } = {}) {
     this.host = options.host ?? '127.0.0.1'
     this.requestedPort = options.port ?? 3080
+    this.maxFailedAuthPerMinute = Math.max(1, Math.floor(options.maxFailedAuthPerMinute ?? 25))
     const provided = options.authToken ?? process.env.NYX_AUTH_TOKEN ?? process.env.SOVEREIGN_AUTH_TOKEN
     this.authTokenValue = provided !== undefined && provided.trim().length > 0
       ? provided.trim()
@@ -238,9 +256,30 @@ export class NyxHttpServer {
       writeJson(res, 404, { ok: false, error: 'not_found', path: pathname })
       return
     }
-    if (matched.auth === 'required' && !this.isAuthorized(req, url, res)) {
-      writeJson(res, 401, { ok: false, error: 'unauthorized' })
-      return
+    const clientIp = req.socket.remoteAddress ?? 'unknown'
+    if (matched.auth === 'required') {
+      const now = Date.now()
+      const rec = this.failedAuth.get(clientIp)
+      if (rec !== undefined && now - rec.windowStart < 60_000 && rec.count >= this.maxFailedAuthPerMinute) {
+        writeJson(res, 429, { ok: false, error: 'too_many_failed_auth_attempts' }, { 'retry-after': '60' })
+        return
+      }
+      if (!this.isAuthorized(req, url, res)) {
+        if (rec === undefined || now - rec.windowStart >= 60_000) {
+          if (this.failedAuth.size >= 1024) {
+            const firstKey = this.failedAuth.keys().next().value
+            if (firstKey !== undefined) this.failedAuth.delete(firstKey)
+          }
+          this.failedAuth.set(clientIp, { count: 1, windowStart: now })
+        } else {
+          rec.count += 1
+        }
+        writeJson(res, 401, { ok: false, error: 'unauthorized' })
+        return
+      }
+      if (rec !== undefined) {
+        this.failedAuth.delete(clientIp)
+      }
     }
     try {
       await matched.handler(req, res, url)

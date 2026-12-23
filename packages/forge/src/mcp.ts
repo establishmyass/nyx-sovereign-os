@@ -120,11 +120,16 @@ async function rpcHttp(
   return parsed.result
 }
 
-async function withStdioSession<T>(
+interface PooledStdioClient {
+  alive: boolean
+  call(method: string, params: Record<string, unknown> | undefined, timeoutMs: number): Promise<unknown>
+  close(): void
+}
+
+async function spawnStdioClient(
   config: McpServerConfig,
   resolveSecret: (name: string) => string | undefined,
-  fn: (call: (method: string, params?: Record<string, unknown>) => Promise<unknown>) => Promise<T>,
-): Promise<T> {
+): Promise<PooledStdioClient> {
   const command = config.command?.trim() ?? ''
   if (command.length === 0) {
     throw new Error('MCP stdio transport requires config.command.')
@@ -144,6 +149,13 @@ async function withStdioSession<T>(
     reject: (e: Error) => void
   }>()
   let seq = 0
+  let alive = true
+
+  const failWaiters = (err: Error): void => {
+    alive = false
+    for (const w of waiters.values()) w.reject(err)
+    waiters.clear()
+  }
 
   rl.on('line', (line) => {
     const trimmed = line.trim()
@@ -166,41 +178,121 @@ async function withStdioSession<T>(
     }
   })
 
-  child.on('exit', () => {
-    for (const w of waiters.values()) {
-      w.reject(new Error('MCP stdio process exited before responding.'))
-    }
-    waiters.clear()
-  })
+  child.on('error', (err) => { failWaiters(err instanceof Error ? err : new Error(String(err))) })
+  child.on('exit', () => { failWaiters(new Error('MCP stdio process exited before responding.')) })
 
-  const call = (method: string, params?: Record<string, unknown>): Promise<unknown> => {
+  const call = (method: string, params: Record<string, unknown> | undefined, callTimeoutMs: number): Promise<unknown> => {
+    if (!alive || child.stdin.destroyed) {
+      return Promise.reject(new Error('MCP stdio process is not alive.'))
+    }
     const id = ++seq
     const line = `${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })}\n`
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         waiters.delete(id)
-        reject(new Error(`MCP stdio "${method}" timed out after ${timeoutMs}ms.`))
-      }, timeoutMs)
+        reject(new Error(`MCP stdio "${method}" timed out after ${callTimeoutMs}ms.`))
+      }, callTimeoutMs)
       timer.unref?.()
       waiters.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v) },
         reject: (e) => { clearTimeout(timer); reject(e) },
       })
-      child.stdin.write(line)
+      child.stdin.write(line, (err) => {
+        if (err !== undefined && err !== null) {
+          clearTimeout(timer)
+          waiters.delete(id)
+          reject(err)
+        }
+      })
     })
+  }
+
+  const close = (): void => {
+    alive = false
+    rl.close()
+    try { child.kill('SIGTERM') } catch { /* already exited */ }
   }
 
   try {
     await call('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'nyx-os', version: '2.0.0' },
-    })
+      clientInfo: { name: 'nyx-os', version: '3.0.0' },
+    }, timeoutMs)
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
-    return await fn(call)
+    return {
+      get alive() { return alive },
+      call,
+      close,
+    }
+  } catch (error) {
+    close()
+    throw error
+  }
+}
+
+/** Persistent pool keeping initialized `stdio` MCP daemons warm across calls. */
+export class StdioMcpPool {
+  private readonly clients = new Map<string, PooledStdioClient>()
+
+  async call(
+    serverKey: string,
+    config: McpServerConfig,
+    resolveSecret: (name: string) => string | undefined,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<unknown> {
+    const timeoutMs = Math.max(1000, Math.min(60_000, config.timeoutMs ?? 15_000))
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let client = this.clients.get(serverKey)
+      if (client === undefined || !client.alive) {
+        if (client !== undefined) {
+          client.close()
+          this.clients.delete(serverKey)
+        }
+        client = await spawnStdioClient(config, resolveSecret)
+        this.clients.set(serverKey, client)
+      }
+      try {
+        return await client.call(method, params, timeoutMs)
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        const deadPipe = !client.alive || /exited|not alive|EPIPE|destroyed/i.test(msg)
+        if (deadPipe && attempt === 0) {
+          this.evict(serverKey)
+          continue
+        }
+        throw error
+      }
+    }
+    throw new Error(`MCP stdio pool failed for "${serverKey}".`)
+  }
+
+  evict(serverKey: string): void {
+    const client = this.clients.get(serverKey)
+    if (client !== undefined) {
+      client.close()
+      this.clients.delete(serverKey)
+    }
+  }
+
+  closeAll(): void {
+    for (const client of this.clients.values()) client.close()
+    this.clients.clear()
+  }
+}
+
+async function withStdioSession<T>(
+  config: McpServerConfig,
+  resolveSecret: (name: string) => string | undefined,
+  fn: (call: (method: string, params?: Record<string, unknown>) => Promise<unknown>) => Promise<T>,
+): Promise<T> {
+  const timeoutMs = Math.max(1000, Math.min(60_000, config.timeoutMs ?? 15_000))
+  const client = await spawnStdioClient(config, resolveSecret)
+  try {
+    return await fn((method, params) => client.call(method, params, timeoutMs))
   } finally {
-    rl.close()
-    child.kill('SIGTERM')
+    client.close()
   }
 }
 
@@ -209,6 +301,8 @@ export async function listMcpServerTools(
   config: McpServerConfig,
   resolveSecret: (name: string) => string | undefined,
   fetchFn: typeof fetch = fetch,
+  stdioPool?: StdioMcpPool | undefined,
+  serverKey?: string | undefined,
 ): Promise<McpToolDescriptor[]> {
   if (transport === 'http') {
     const url = config.url?.trim() ?? ''
@@ -221,9 +315,13 @@ export async function listMcpServerTools(
     await rpcHttp(url, headers, 'initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'nyx-os', version: '2.0.0' },
+      clientInfo: { name: 'nyx-os', version: '3.0.0' },
     }, 1, timeoutMs, fetchFn)
     const listed = await rpcHttp(url, headers, 'tools/list', {}, 2, timeoutMs, fetchFn)
+    return normalizeTools(listed)
+  }
+  if (stdioPool !== undefined && serverKey !== undefined) {
+    const listed = await stdioPool.call(serverKey, config, resolveSecret, 'tools/list', {})
     return normalizeTools(listed)
   }
   return withStdioSession(config, resolveSecret, async (call) => {
@@ -239,6 +337,8 @@ export async function callMcpServerTool(
   args: Record<string, unknown>,
   resolveSecret: (name: string) => string | undefined,
   fetchFn: typeof fetch = fetch,
+  stdioPool?: StdioMcpPool | undefined,
+  serverKey?: string | undefined,
 ): Promise<unknown> {
   if (transport === 'http') {
     const url = config.url?.trim() ?? ''
@@ -249,6 +349,9 @@ export async function callMcpServerTool(
       headers[k] = resolveSecretRefs(v, resolveSecret)
     }
     return rpcHttp(url, headers, 'tools/call', { name: toolName, arguments: args }, 3, timeoutMs, fetchFn)
+  }
+  if (stdioPool !== undefined && serverKey !== undefined) {
+    return stdioPool.call(serverKey, config, resolveSecret, 'tools/call', { name: toolName, arguments: args })
   }
   return withStdioSession(config, resolveSecret, async call => call('tools/call', { name: toolName, arguments: args }))
 }
