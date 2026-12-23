@@ -91,12 +91,13 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   const kernel = new NyxKernel()
   const vault = new CredentialsVault({ homeDir, env })
+  const resolvedAuthToken = authToken ?? vault.resolve('NYX_AUTH_TOKEN') ?? vault.resolve('SOVEREIGN_AUTH_TOKEN')
   const prompts = new SystemPromptRegistry()
   const tools = new ToolRegistry(kernel)
   const http = new NyxHttpServer({
     host,
     port,
-    ...(authToken === undefined ? {} : { authToken }),
+    ...(resolvedAuthToken === undefined ? {} : { authToken: resolvedAuthToken }),
   })
 
   kernel.provide('vault', vault)
