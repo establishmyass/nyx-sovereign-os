@@ -213,7 +213,7 @@ export class NyxSentinelService extends BaseNyxService {
 
         const activeTaint = this.taintTracker.inspectSession(req.ctx.sessionId)
         const leaseActive = this.hasActiveLease(req.ctx.sessionId, req.toolName)
-        if (activeTaint !== undefined && isPrivilegedSinkTool(req.toolName) && activeTaint.suspicious) {
+        if (activeTaint !== undefined && isPrivilegedSinkTool(req.toolName, req.args) && activeTaint.suspicious) {
           const reason = `Anti-Zombie-Agent / CaMeL hold: session tainted by "${activeTaint.sourceTool}" (${activeTaint.matchedRule ?? 'suspicious'}).`
           return this.handleAskHold(req, 'camel-ask', reason, next)
         }
@@ -221,7 +221,7 @@ export class NyxSentinelService extends BaseNyxService {
         if (
           this.taintTracker.hasPrivateAccess(req.ctx.sessionId)
           && activeTaint !== undefined
-          && isExternalEgressSinkTool(req.toolName)
+          && isExternalEgressSinkTool(req.toolName, req.args)
           && !leaseActive
         ) {
           const reason = `Lethal Trifecta firewall: private read + untrusted ingress (${activeTaint.sourceTool}) + egress (${req.toolName}).`

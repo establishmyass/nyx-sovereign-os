@@ -111,4 +111,16 @@ describe('@nyx-os/sentinel', () => {
     const denied = await deniedPromise
     expect(denied.blocked).toBe(true)
   })
+
+  it('exempts read-only browser_cdp ops from Lethal Trifecta / CaMeL holds while keeping mutating ops gated', async () => {
+    const { isExternalEgressSinkTool, isPrivilegedSinkTool } = await import('../src/index.ts')
+    expect(isExternalEgressSinkTool('browser_cdp', { op: 'snapshot' })).toBe(false)
+    expect(isExternalEgressSinkTool('browser_cdp', { op: 'som_mark' })).toBe(false)
+    expect(isExternalEgressSinkTool('browser_cdp', { op: 'screenshot' })).toBe(false)
+    expect(isPrivilegedSinkTool('browser_cdp', { op: 'snapshot' })).toBe(false)
+    expect(isExternalEgressSinkTool('browser_cdp', { op: 'type' })).toBe(true)
+    expect(isExternalEgressSinkTool('browser_cdp', { op: 'evaluate' })).toBe(true)
+    expect(isPrivilegedSinkTool('browser_cdp', { op: 'click_mark' })).toBe(true)
+    expect(isExternalEgressSinkTool('browser_cdp')).toBe(true)
+  })
 })

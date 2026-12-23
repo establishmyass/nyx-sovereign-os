@@ -114,13 +114,32 @@ export function isUntrustedSourceTool(toolName: string): boolean {
   return UNTRUSTED_SOURCE_PATTERN.test(toolName)
 }
 
+const BROWSER_READ_ONLY_OPS = new Set([
+  'status',
+  'tabs',
+  'snapshot',
+  'som_mark',
+  'screenshot',
+  'scroll',
+  'wait_for',
+])
+
+function isReadOnlyBrowserOp(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
+  if (toolName !== 'browser_cdp' || args === undefined) return false
+  const op = typeof args.op === 'string' ? args.op.trim().toLowerCase() : ''
+  return BROWSER_READ_ONLY_OPS.has(op)
+}
+
 /**
  * Return whether `toolName` performs privileged local, remote-mesh, IoT, outbound, forge,
  * or persistent memory/persona/reflection writes (Anti-Zombie-Agent guard, `arXiv:2602.15654`).
+ * Read-only `browser_cdp` inspection ops (`snapshot`, `som_mark`, `screenshot`, etc.) are exempt.
  * @param toolName - invoked tool identifier.
+ * @param args - optional tool call arguments used for op-level precision.
  * @returns `true` if execution should be gated under active CaMeL taint.
  */
-export function isPrivilegedSinkTool(toolName: string): boolean {
+export function isPrivilegedSinkTool(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
+  if (isReadOnlyBrowserOp(toolName, args)) return false
   return PRIVILEGED_SINK_PATTERN.test(toolName)
 }
 
@@ -137,10 +156,13 @@ export function isPrivateDataSourceTool(toolName: string): boolean {
 /**
  * Return whether `toolName` can exfiltrate session context to shell, remote devices, peers, or channels
  * (leg 3 of the Lethal Trifecta compositional risk, `arXiv:2611.13960`).
+ * Read-only `browser_cdp` inspection ops (`snapshot`, `som_mark`, `screenshot`, etc.) are exempt.
  * @param toolName - invoked tool identifier.
+ * @param args - optional tool call arguments used for op-level precision.
  * @returns `true` when tool acts as an external egress sink.
  */
-export function isExternalEgressSinkTool(toolName: string): boolean {
+export function isExternalEgressSinkTool(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
+  if (isReadOnlyBrowserOp(toolName, args)) return false
   return EXTERNAL_EGRESS_SINK_PATTERN.test(toolName)
 }
 
