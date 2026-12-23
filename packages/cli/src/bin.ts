@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Standalone Nyx OS v3.0 CLI binary (`nyx up|ask|doctor|vault|backup|restore|version`).
+ * Standalone Nyx OS v4.0 CLI binary (`nyx up|ask|doctor|vault|backup|restore|version`).
  * @module @nyx-os/cli/bin
  */
 
@@ -171,9 +171,11 @@ async function main(): Promise<void> {
     const host = readFlag(argv, '--host')
     const portStr = readFlag(argv, '--port')
     const port = portStr !== undefined ? Number(portStr) : undefined
+    const autopilotMs = Number(process.env.NYX_MISSION_AUTOPILOT_MS ?? '60000')
     const os = await createNyxOs({
       ...(host === undefined ? {} : { host }),
       ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
+      ...(Number.isFinite(autopilotMs) && autopilotMs >= 0 ? { missionAutopilotIntervalMs: autopilotMs } : {}),
     })
     await os.listen()
     const displayHost = (host ?? process.env.NYX_HOST ?? '127.0.0.1') === '0.0.0.0'

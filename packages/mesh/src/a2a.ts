@@ -127,7 +127,7 @@ export function buildSovereignAgentCard(options: {
     protocolVersion: '1.0.0',
     name: options.agentName.trim() || 'Nyx',
     description: 'Independent sovereign personal AI agent OS powered by @nyx-os/kernel.',
-    version: options.version ?? '3.0.0',
+    version: options.version ?? '4.0.0',
     supportedInterfaces: [
       {
         url: `${normalizedBase}/a2a/jsonrpc`,

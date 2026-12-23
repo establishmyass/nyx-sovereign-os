@@ -39,4 +39,31 @@ describe('@nyx-os/pulse', () => {
     expect(pulse.pendingDigestCount()).toBe(0)
     expect(pulse.health().cpuCount).toBeGreaterThan(0)
   })
+
+  it('auto-flushes buffered quiet-hours digest on tickWatchdog outside quiet hours and tracks history', async () => {
+    kernel = new NyxKernel()
+    const delivered: string[] = []
+    const pulse = await kernel.mount(new NyxPulseService({
+      quietHours: { startHour: 22, endHour: 8, timeZone: 'UTC' },
+      watchdogIntervalMs: 0,
+    }))
+    pulse.registerPushHook((msg) => { delivered.push(msg.title) })
+
+    const deferred = await pulse.notify({
+      title: 'Overnight insight',
+      body: 'Dream digest ready',
+      urgency: 'normal',
+      now: new Date('2026-12-23T02:00:00Z'),
+    })
+    expect(deferred.deferredToDigest).toBe(true)
+    expect(pulse.pendingDigestCount()).toBe(1)
+
+    await pulse.tickWatchdog(new Date('2026-12-23T04:00:00Z'))
+    expect(pulse.pendingDigestCount()).toBe(1)
+
+    await pulse.tickWatchdog(new Date('2026-12-23T10:00:00Z'))
+    expect(pulse.pendingDigestCount()).toBe(0)
+    expect(delivered.some(t => t.startsWith('Quiet-Hours Digest (1)'))).toBe(true)
+    expect(pulse.recentPulses(5).some(m => m.source === 'pulse-digest')).toBe(true)
+  })
 })

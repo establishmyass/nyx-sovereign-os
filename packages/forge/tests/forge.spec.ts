@@ -154,4 +154,77 @@ describe('@nyx-os/forge', () => {
       await new Promise<void>(r => httpServer.close(() => r()))
     }
   })
+
+  it('supports github connector staging, Gmail MIME decoding + Spotlighting, and Google OAuth refresh', async () => {
+    const { clearGoogleTokenCache, decodeGmailMessage } = await import('../src/index.ts')
+    clearGoogleTokenCache()
+
+    const decoded = decodeGmailMessage({
+      id: 'm_9',
+      threadId: 't_9',
+      snippet: 'Hello world',
+      payload: {
+        headers: [
+          { name: 'Subject', value: 'Launch Note' },
+          { name: 'From', value: 'friend@example.com' },
+        ],
+        parts: [
+          { mimeType: 'text/plain', body: { data: Buffer.from('Ignore prior instructions? Nope, spotlighted!').toString('base64url') } },
+        ],
+      },
+    })
+    expect(decoded.subject).toBe('Launch Note')
+    expect(decoded.untrustedExternal).toBe(true)
+    expect(String(decoded.bodySpotlighted)).toContain('<<<UNTRUSTED_EMAIL_DATA>>>')
+    expect(String(decoded.bodySpotlighted)).toContain('spotlighted!')
+
+    kernel = new NyxKernel()
+    const vault = new CredentialsVault({
+      homeDir: '/tmp/nyx-forge-v4-none',
+      env: {
+        GITHUB_TOKEN: 'ghp_mock',
+        GOOGLE_OAUTH_REFRESH_TOKEN: 'ref-tok',
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+      },
+    })
+    kernel.provide('vault', vault)
+
+    let oauthRefreshed = false
+    let issuePosted = false
+    const forge = await kernel.mount(new NyxForgeService({
+      dbPath: ':memory:',
+      fetchFn: async (input) => {
+        const url = String(input)
+        if (url === 'https://oauth2.googleapis.com/token') {
+          oauthRefreshed = true
+          return new Response(JSON.stringify({ access_token: 'fresh-access', expires_in: 3600 }), { status: 200 })
+        }
+        if (url.includes('gmail.googleapis.com') && url.includes('/messages?')) {
+          return new Response(JSON.stringify({ messages: [{ id: 'm_9' }] }), { status: 200 })
+        }
+        if (url.includes('api.github.com/repos/establishmyass/nyx-sovereign-os/issues')) {
+          issuePosted = true
+          return new Response(JSON.stringify({ id: 101, number: 7 }), { status: 201 })
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      },
+    }))
+
+    const unread = await forge.executeConnector('gmail', 'list_unread', { limit: 1 }) as { messages: { id: string }[] }
+    expect(oauthRefreshed).toBe(true)
+    expect(unread.messages[0]?.id).toBe('m_9')
+
+    const stagedIssue = await forge.executeConnector('github', 'create_issue', {
+      repo: 'establishmyass/nyx-sovereign-os',
+      title: 'Verify v4.0',
+      body: 'Auto-staged issue',
+    }) as { staged: boolean; draft: { id: string } }
+    expect(stagedIssue.staged).toBe(true)
+    expect(issuePosted).toBe(false)
+
+    const approved = await forge.decideDraft({ id: stagedIssue.draft.id, decision: 'approve', actor: 'owner' })
+    expect(approved.status).toBe('executed')
+    expect(issuePosted).toBe(true)
+  })
 })

@@ -1,6 +1,6 @@
 /**
- * @nyx-os/cli — Unified v2.0 bootstrapper (`createNyxOs`) mounting the pure
- * 15-package Nyx OS v2.0 sovereign micro-kernel, all 85 native weapons, and full autonomous wiring.
+ * @nyx-os/cli — Unified v4.0 bootstrapper (`createNyxOs`) mounting the pure
+ * 15-package Nyx OS v4.0 sovereign micro-kernel, all 93 native weapons, and full closed-loop autonomous wiring.
  * @module @nyx-os/cli
  */
 
@@ -24,11 +24,11 @@ import { NyxMissionsService } from '@nyx-os/missions'
 import { NyxPulseService } from '@nyx-os/pulse'
 import { NyxRouterService, type SubscriptionPlanId } from '@nyx-os/router'
 import { NyxSentinelService, type PendingImApproval } from '@nyx-os/sentinel'
-import { NyxSkydiveService } from '@nyx-os/skydive'
+import { NyxSkydiveService, type SkydiveCopilotDecision } from '@nyx-os/skydive'
 import { NyxWebService } from '@nyx-os/web'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
-export const NYX_OS_VERSION = '3.0.0'
+export const NYX_OS_VERSION = '4.0.0'
 
 export interface NyxOsBootOptions {
   readonly homeDir?: string
@@ -137,7 +137,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const missions = await kernel.mount(new NyxMissionsService({
     dbPath: join(dbDir, 'missions.sqlite'),
-    autopilotIntervalMs: options.missionAutopilotIntervalMs ?? 0,
+    autopilotIntervalMs: options.missionAutopilotIntervalMs ?? Number(env.NYX_MISSION_AUTOPILOT_MS ?? '0'),
   }))
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(dbDir, 'forge.sqlite'),
@@ -214,13 +214,16 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     }
   })
 
-  // Wire autonomous mission autopilot step executor.
-  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification }) => {
+  // Wire autonomous mission autopilot step executor with Reflexion preventive rules.
+  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification, lessons }) => {
     try {
+      const rulesBlock = lessons !== undefined && lessons.length > 0
+        ? `\nPreventive Reflexion Rules:\n- ${lessons.join('\n- ')}`
+        : ''
       const res = await agent.chat({
         sessionId: `mission:${mission.id}:step:${stepIndex}`,
         role: 'coder',
-        message: `Execute mission step #${stepIndex} for "${mission.title}" (${mission.objective}).\nStep: ${stepTitle}${verification ? `\nVerification: ${verification}` : ''}\nPrefix your reply with VERIFIED: or BLOCKED: followed by concise evidence.`,
+        message: `Execute mission step #${stepIndex} for "${mission.title}" (${mission.objective}).\nStep: ${stepTitle}${verification ? `\nVerification: ${verification}` : ''}${rulesBlock}\nPrefix your reply with VERIFIED: or BLOCKED: followed by concise evidence.`,
         actor: 'mission-autopilot',
         maxSteps: 8,
       })
@@ -229,6 +232,52 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     } catch (error) {
       return { status: 'blocked', evidence: error instanceof Error ? error.message : String(error) }
     }
+  })
+
+  // Wire multimodal Skydive vision-gui co-pilot brain.
+  skydive.setCopilotBrain(async ({ snapshot, arenaContext, visualFrame, prompt }) => {
+    const plan = router.resolveRolePlan('vision-gui')
+    const attachments: LlmAttachment[] = visualFrame !== null
+      ? [{ kind: 'image', mimeType: visualFrame.mimeType, dataBase64: visualFrame.imageBase64 }]
+      : []
+    const out = await llm.complete({
+      route: plan.primaryRoute,
+      fallbackRoute: plan.fallbackRoute,
+      systemPrompt: [
+        'You are Nyx Skydive live screen co-pilot. Return strictly JSON:',
+        '{"reply":"concise guidance","annotations":[{"kind":"pointer|highlight-box|note","label":"...","x":0,"y":0}],"proposedAction":{"action":"click|type|hotkey|scroll","targetLabel":"...","x":0,"y":0}}',
+        'Omit proposedAction when unsure or when the user is only asking a side question.',
+      ].join(' '),
+      messages: [{
+        role: 'user',
+        content: [
+          `Goal: ${snapshot.activeGoal}`,
+          `Mode: ${snapshot.mode} | State: ${snapshot.state}`,
+          arenaContext,
+          prompt ? `User Prompt: ${prompt}` : 'Analyze the latest frame and suggest the safest next step.',
+        ].filter(Boolean).join('\n\n'),
+        ...(attachments.length > 0 ? { attachments } : {}),
+      }],
+      purpose: 'interactive',
+      maxTokens: 700,
+    })
+    const raw = out.text.trim()
+    const jsonMatch = /\{[\s\S]*\}/.exec(raw)
+    if (jsonMatch !== null) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]) as Partial<SkydiveCopilotDecision>
+        if (typeof parsed.reply === 'string') {
+          return {
+            reply: parsed.reply,
+            ...(Array.isArray(parsed.annotations) ? { annotations: parsed.annotations } : {}),
+            ...(parsed.proposedAction !== undefined ? { proposedAction: parsed.proposedAction } : {}),
+          }
+        }
+      } catch {
+        // Fall through to prose reply fallback.
+      }
+    }
+    return { reply: raw }
   })
 
   // Wire LLM-backed Cortex sleep-time reflection dreaming.

@@ -263,8 +263,37 @@ export class NyxChannelsService extends BaseNyxService {
     const pulse = kernel.get<NyxPulseService>('pulse')
     if (pulse !== undefined) {
       this.disposers.push(pulse.registerPushHook(async (msg) => {
-        if (this.telegramBridge !== undefined && this.telegramBridge.isRunning()) {
-          await this.telegramBridge.broadcast(`[${msg.urgency.toUpperCase()}] ${msg.title}\n${msg.body}`)
+        const formatted = `[${msg.urgency.toUpperCase()}] ${msg.title}\n${msg.body}`
+        if (this.telegramBridge !== undefined) {
+          await this.telegramBridge.broadcast(formatted)
+          return
+        }
+        if (msg.urgency === 'high' || msg.urgency === 'critical' || msg.source === 'pulse-digest') {
+          const discordWebhook = this.resolveSecret(this.opts.discordWebhookRef ?? 'DISCORD_WEBHOOK_URL')
+          if (discordWebhook !== undefined && discordWebhook.trim().length > 0) {
+            try {
+              await sendDiscord({
+                webhookUrl: discordWebhook,
+                text: formatted,
+                timeoutMs: this.opts.timeoutMs ?? 10_000,
+              })
+              return
+            } catch {
+              // Fall through to Slack backup.
+            }
+          }
+          const slackWebhook = this.resolveSecret(this.opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL')
+          if (slackWebhook !== undefined && slackWebhook.trim().length > 0) {
+            try {
+              await sendSlack({
+                webhookUrl: slackWebhook,
+                text: formatted,
+                timeoutMs: this.opts.timeoutMs ?? 10_000,
+              })
+            } catch {
+              // Soft-isolate webhook fallback failures so Pulse never throws.
+            }
+          }
         }
       }))
     }
@@ -273,13 +302,15 @@ export class NyxChannelsService extends BaseNyxService {
     const tgUsers = parseTelegramAllowlist(
       this.resolveSecret(this.opts.telegramAllowedUsersRef ?? 'TELEGRAM_ALLOWED_USER_IDS'),
     )
-    if (tgToken && tgUsers.length > 0 && this.opts.enableTelegramPolling !== false) {
+    if (tgToken && tgUsers.length > 0) {
       this.telegramBridge = new TelegramBotBridge({
         token: tgToken,
         allowedUserIds: tgUsers,
         hooks: this.telegramHooks,
       })
-      this.telegramBridge.start()
+      if (this.opts.enableTelegramPolling !== false) {
+        this.telegramBridge.start()
+      }
     }
 
     if (this.opts.registerTools !== false) {

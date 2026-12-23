@@ -265,6 +265,7 @@ export class NyxRouterService extends BaseNyxService {
       let inputTokens = 0
       let outputTokens = 0
       let cacheReadTokens = 0
+      let cacheWriteTokens = 0
       try {
         const inner = await next(req)
         for await (const event of inner) {
@@ -272,6 +273,7 @@ export class NyxRouterService extends BaseNyxService {
             inputTokens += event.usage.inputTokens
             outputTokens += event.usage.outputTokens
             cacheReadTokens += event.usage.cacheReadTokens
+            cacheWriteTokens += event.usage.cacheWriteTokens ?? 0
           }
           yield event
         }
@@ -282,7 +284,7 @@ export class NyxRouterService extends BaseNyxService {
         throw error
       } finally {
         const rule = resolveModelPricing(provider, model, customPricing)
-        const retailUsd = estimateUsageCostUsd(rule, inputTokens, outputTokens, cacheReadTokens)
+        const retailUsd = estimateUsageCostUsd(rule, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
         const costUsd = zeroCashMarginal ? 0 : retailUsd
         const savedUsd = coveredBySub ? retailUsd : 0
         ledger.recordUsage({
@@ -371,28 +373,47 @@ export class NyxRouterService extends BaseNyxService {
       }
     }
 
-    const { provider: primaryProvider } = splitRoute(primaryDefault)
-    const isPrimaryCooling = this.getCooldownFor(primaryProvider) !== undefined
-      || this.getCooldownFor(primaryDefault) !== undefined
+    const isPrimaryCooling = this.isRouteCooling(primaryDefault)
     if (isPrimaryCooling) {
+      const promotedPrimary = !this.isRouteCooling(fallbackDefault)
+        ? fallbackDefault
+        : this.pickHealthyBackupRoute(primaryDefault)
+      const secondaryFallback = this.pickHealthyBackupRoute(promotedPrimary)
       return {
         role,
-        primaryRoute: fallbackDefault,
-        fallbackRoute: this.opts.tiers.deep,
+        primaryRoute: promotedPrimary,
+        fallbackRoute: secondaryFallback,
         priority,
         pcGpuOnline: pcGpu.online,
         cooledDownFallback: true,
       }
     }
 
+    const effectiveFallback = !this.isRouteCooling(fallbackDefault)
+      ? fallbackDefault
+      : this.pickHealthyBackupRoute(primaryDefault)
     return {
       role,
       primaryRoute: primaryDefault,
-      fallbackRoute: fallbackDefault,
+      fallbackRoute: effectiveFallback,
       priority,
       pcGpuOnline: pcGpu.online,
       cooledDownFallback: false,
     }
+  }
+
+  private isRouteCooling(route: string): boolean {
+    const { provider } = splitRoute(route)
+    return this.getCooldownFor(provider) !== undefined || this.getCooldownFor(route) !== undefined
+  }
+
+  private pickHealthyBackupRoute(excludeRoute: string): string {
+    const healthySubs = this.fleetStatus().subscriptions
+      .filter(sub => sub.healthy && sub.primaryRoute !== excludeRoute && !this.isRouteCooling(sub.primaryRoute))
+      .sort((a, b) => b.quotaMultiplier - a.quotaMultiplier)
+    const bestSub = healthySubs[0]
+    if (bestSub !== undefined) return bestSub.primaryRoute
+    return !this.isRouteCooling(this.opts.tiers.deep) ? this.opts.tiers.deep : this.opts.tiers.fast
   }
 
   private resolveLivePcGpu(): { route: string; online: boolean } {

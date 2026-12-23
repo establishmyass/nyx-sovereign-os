@@ -29,7 +29,7 @@ interface ArchiveFileEntry {
 }
 
 interface ArchivePayload {
-  readonly version: '3.0.0'
+  readonly version: '3.0.0' | '4.0.0'
   readonly createdAt: number
   readonly files: readonly ArchiveFileEntry[]
 }
@@ -120,7 +120,7 @@ export function exportSovereignBackup(options: {
     }
 
     const payload: ArchivePayload = {
-      version: '3.0.0',
+      version: '4.0.0',
       createdAt: Date.now(),
       files: entries,
     }

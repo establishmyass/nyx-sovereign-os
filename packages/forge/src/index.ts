@@ -48,6 +48,8 @@ export type * from './types.ts'
 export type * from './drafts.ts'
 export {
   STAGED_WRITE_OPS,
+  clearGoogleTokenCache,
+  decodeGmailMessage,
   runProductivityConnector,
   type ConnectorExecContext,
   type ProductivityConnectorKind,
@@ -432,9 +434,9 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'connector_execute',
-            description: 'Call a productivity connector (`gmail`, `google_calendar`, `google_drive`, `notion`, `linear`, `x`). External writes automatically stage a pending draft unless approved.',
+            description: 'Call a productivity connector (`gmail`, `google_calendar`, `google_drive`, `notion`, `linear`, `github`, `x`). External writes automatically stage a pending draft unless approved.',
             parameters: {
-              connector: { type: 'string', required: true, enum: ['gmail', 'google_calendar', 'google_drive', 'notion', 'linear', 'x'] },
+              connector: { type: 'string', required: true, enum: ['gmail', 'google_calendar', 'google_drive', 'notion', 'linear', 'github', 'x'] },
               op: { type: 'string', required: true },
               paramsJson: { type: 'string' },
             },

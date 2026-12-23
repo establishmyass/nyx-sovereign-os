@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry } from '@nyx-os/kernel'
 import { LlmHttpError, NyxLlmService } from '@nyx-os/llm'
-import { DEFAULT_ROLE_ROUTES, NyxRouterService } from '../src/index.ts'
+import {
+  DEFAULT_ROLE_ROUTES,
+  NyxRouterService,
+  estimateUsageCostUsd,
+  isSubscriptionCovered,
+  resolveModelPricing,
+} from '../src/index.ts'
 
 describe('@nyx-os/router', () => {
   let kernel: NyxKernel | undefined
@@ -68,5 +74,33 @@ describe('@nyx-os/router', () => {
     expect(arm.pulls).toBe(1)
     expect(router.selectBanditRoute(['anthropic/claude-opus-5-5', 'google/gemini-4-carbon']).selectedRoute)
       .toBe('google/gemini-4-carbon')
+  })
+
+  it('skips both cooled-down primary and fallback crowns, covers openai alias, and prices cacheWriteTokens', async () => {
+    kernel = new NyxKernel()
+    const router = await kernel.mount(new NyxRouterService({
+      dbPath: ':memory:',
+      subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
+    }))
+
+    expect(isSubscriptionCovered('openai', 'gpt-6.3', ['chatgpt-pro'])).toBe(true)
+
+    const rule = resolveModelPricing('anthropic', 'claude-opus-5-5')
+    const baseCost = estimateUsageCostUsd(rule, 1_000_000, 0, 0, 0)
+    const writeCost = estimateUsageCostUsd(rule, 0, 0, 0, 1_000_000)
+    expect(writeCost).toBeCloseTo(baseCost * 1.25, 5)
+
+    router.setRoleRoute('architect', {
+      primaryRoute: 'anthropic/claude-opus-5-5',
+      fallbackRoute: 'google/gemini-4-carbon',
+    })
+    router.markRouteCooldown('anthropic', 60_000, '429')
+    router.markRouteCooldown('google', 60_000, '429')
+
+    const plan = router.resolveRolePlan('architect')
+    expect(plan.cooledDownFallback).toBe(true)
+    expect(plan.primaryRoute.startsWith('anthropic/')).toBe(false)
+    expect(plan.primaryRoute.startsWith('google/')).toBe(false)
+    expect(plan.fallbackRoute).not.toBe(plan.primaryRoute)
   })
 })

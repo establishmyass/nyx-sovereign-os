@@ -35,6 +35,7 @@ export type MissionStepExecutor = (ctx: {
   readonly stepIndex: number
   readonly stepTitle: string
   readonly verification?: string
+  readonly lessons?: readonly string[]
 }) => Promise<{ readonly status: 'verified' | 'blocked'; readonly evidence: string }>
 
 export interface NyxMissionsOptions {
@@ -50,6 +51,7 @@ export class NyxMissionsService extends BaseNyxService {
   private storeInstance: MissionStore | undefined
   private stepExecutor: MissionStepExecutor | undefined
   private autopilotTimer: ReturnType<typeof setInterval> | undefined
+  private autopilotInFlight = false
 
   constructor(options: NyxMissionsOptions = {}) {
     super('missions')
@@ -246,61 +248,74 @@ export class NyxMissionsService extends BaseNyxService {
     if (this.stepExecutor === undefined) {
       return { executed: false, outcome: 'no_step_executor_configured' }
     }
-    const candidates = missionId !== undefined
-      ? (() => {
-        const m = this.store.getMission(missionId)
-        return m !== undefined && m.status === 'active' ? [m] : []
-      })()
-      : this.store.listMissions('active').sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt)
-    const mission = candidates[0]
-    if (mission === undefined) {
-      return { executed: false, outcome: 'no_active_mission' }
+    if (this.autopilotInFlight) {
+      return { executed: false, outcome: 'autopilot_busy' }
     }
-    const nextStep = mission.steps.find(s => s.status !== 'verified')
-    if (nextStep === undefined) {
-      const done = await this.completeMission({
-        missionId: mission.id,
-        summary: `Autopilot verified all ${mission.steps.length} step(s).`,
-      })
-      return { executed: true, mission: done, outcome: 'completed' }
-    }
-    this.store.updateStep({
-      missionId: mission.id,
-      stepIndex: nextStep.stepIndex,
-      status: 'in_progress',
-      evidence: 'autopilot executing step',
-    })
-    const result = await this.stepExecutor({
-      mission,
-      stepIndex: nextStep.stepIndex,
-      stepTitle: nextStep.title,
-      ...(nextStep.verification === undefined ? {} : { verification: nextStep.verification }),
-    })
-    if (result.status === 'verified') {
-      const updated = this.store.updateStep({
+    this.autopilotInFlight = true
+    try {
+      const candidates = missionId !== undefined
+        ? (() => {
+          const m = this.store.getMission(missionId)
+          return m !== undefined && m.status === 'active' ? [m] : []
+        })()
+        : this.store.listMissions('active').sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt)
+      const mission = candidates[0]
+      if (mission === undefined) {
+        return { executed: false, outcome: 'no_active_mission' }
+      }
+      const nextStep = mission.steps.find(s => s.status !== 'verified')
+      if (nextStep === undefined) {
+        const done = await this.completeMission({
+          missionId: mission.id,
+          summary: `Autopilot verified all ${mission.steps.length} step(s).`,
+        })
+        return { executed: true, mission: done, outcome: 'completed' }
+      }
+      const lessons = this.store
+        .recallReflections(`${mission.title} ${nextStep.title}`, 3)
+        .filter(hit => hit.score >= 0.15)
+        .map(hit => hit.reflection.preventiveRule)
+      this.store.updateStep({
         missionId: mission.id,
         stepIndex: nextStep.stepIndex,
-        status: 'verified',
+        status: 'in_progress',
+        evidence: 'autopilot executing step',
+      })
+      const result = await this.stepExecutor({
+        mission,
+        stepIndex: nextStep.stepIndex,
+        stepTitle: nextStep.title,
+        ...(nextStep.verification === undefined ? {} : { verification: nextStep.verification }),
+        ...(lessons.length > 0 ? { lessons } : {}),
+      })
+      if (result.status === 'verified') {
+        const updated = this.store.updateStep({
+          missionId: mission.id,
+          stepIndex: nextStep.stepIndex,
+          status: 'verified',
+          evidence: result.evidence,
+        })
+        const allVerified = updated.steps.every(s => s.status === 'verified')
+        if (allVerified) {
+          const completed = await this.completeMission({
+            missionId: mission.id,
+            summary: `Autopilot verified all ${mission.steps.length} step(s). Final evidence: ${result.evidence.slice(0, 400)}`,
+          })
+          return { executed: true, mission: completed, stepIndex: nextStep.stepIndex, outcome: 'completed' }
+        }
+        return { executed: true, mission: updated, stepIndex: nextStep.stepIndex, outcome: 'verified' }
+      }
+      this.store.updateStep({
+        missionId: mission.id,
+        stepIndex: nextStep.stepIndex,
+        status: 'blocked',
         evidence: result.evidence,
       })
-      const allVerified = updated.steps.every(s => s.status === 'verified')
-      if (allVerified) {
-        const completed = await this.completeMission({
-          missionId: mission.id,
-          summary: `Autopilot verified all ${mission.steps.length} step(s). Final evidence: ${result.evidence.slice(0, 400)}`,
-        })
-        return { executed: true, mission: completed, stepIndex: nextStep.stepIndex, outcome: 'completed' }
-      }
-      return { executed: true, mission: updated, stepIndex: nextStep.stepIndex, outcome: 'verified' }
+      const blocked = await this.escalateBlocker({ missionId: mission.id, reason: result.evidence })
+      return { executed: true, mission: blocked, stepIndex: nextStep.stepIndex, outcome: 'blocked' }
+    } finally {
+      this.autopilotInFlight = false
     }
-    this.store.updateStep({
-      missionId: mission.id,
-      stepIndex: nextStep.stepIndex,
-      status: 'blocked',
-      evidence: result.evidence,
-    })
-    const blocked = await this.escalateBlocker({ missionId: mission.id, reason: result.evidence })
-    return { executed: true, mission: blocked, stepIndex: nextStep.stepIndex, outcome: 'blocked' }
   }
 
   createMission(input: CreateMissionInput): MissionRecord {

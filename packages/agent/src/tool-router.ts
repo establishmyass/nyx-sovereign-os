@@ -27,14 +27,14 @@ const CORE_ALWAYS_ON = new Set<string>([
 ])
 
 const ROLE_PREFIXES: Record<ModelRoleId, readonly string[]> = {
-  coordinator: ['memory_', 'mission_', 'cortex_', 'channel_', 'draft_', 'teammate_', 'skill_', 'artifact_', 'council_', 'vault_', 'mesh_'],
-  architect: ['memory_', 'mission_', 'fs_', 'artifact_', 'skill_', 'council_', 'vault_', 'mesh_'],
-  coder: ['fs_', 'bash_', 'process_', 'forge_', 'mcp_', 'ssh_'],
-  researcher: ['web_', 'browser_', 'memory_', 'connector_', 'email_', 'artifact_'],
+  coordinator: ['memory_', 'mission_', 'cortex_', 'channel_', 'draft_', 'teammate_', 'skill_', 'artifact_', 'council_', 'vault_', 'mesh_', 'data_'],
+  architect: ['memory_', 'mission_', 'fs_', 'git_', 'data_', 'artifact_', 'skill_', 'council_', 'vault_', 'mesh_'],
+  coder: ['fs_', 'git_', 'data_', 'bash_', 'process_', 'forge_', 'mcp_', 'ssh_'],
+  researcher: ['web_', 'browser_', 'data_', 'memory_', 'connector_', 'email_', 'artifact_'],
   'vision-gui': ['browser_', 'skydive_', 'fs_', 'artifact_'],
   companion: ['memory_', 'persona_', 'cortex_', 'channel_', 'schedule_'],
   'heartbeat-daemon': ['pulse_', 'cortex_', 'mission_', 'schedule_', 'email_', 'sentinel_'],
-  'private-local': ['fs_', 'bash_', 'memory_', 'process_', 'skill_'],
+  'private-local': ['fs_', 'git_', 'data_', 'bash_', 'memory_', 'process_', 'skill_'],
 }
 
 export function selectToolsForTurn(

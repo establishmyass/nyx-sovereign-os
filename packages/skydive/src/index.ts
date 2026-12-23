@@ -61,11 +61,41 @@ export interface SkydiveVisualFrame {
   readonly capturedAt: number
 }
 
+export interface SkydiveCopilotDecision {
+  readonly reply: string
+  readonly annotations?: readonly {
+    readonly kind: SkydiveHudKind
+    readonly label: string
+    readonly x: number
+    readonly y: number
+    readonly width?: number
+    readonly height?: number
+    readonly color?: string
+  }[]
+  readonly proposedAction?: {
+    readonly action: SkydiveGuiActionKind
+    readonly targetLabel: string
+    readonly x?: number
+    readonly y?: number
+    readonly text?: string
+    readonly hotkey?: string
+  }
+}
+
+export type SkydiveCopilotBrain = (ctx: {
+  readonly snapshot: SkydiveSessionSnapshot
+  readonly arenaContext: string
+  readonly visualFrame: SkydiveVisualFrame | null
+  readonly prompt?: string
+}) => Promise<SkydiveCopilotDecision>
+
 export class NyxSkydiveService extends BaseNyxService {
   private readonly opts: NyxSkydiveOptions
   private readonly engine: SkydiveEngine
   private readonly disposers: Disposer[] = []
   private latestVisualFrame: SkydiveVisualFrame | null = null
+  private copilotBrain: SkydiveCopilotBrain | undefined
+  private lastCopilotReply = ''
 
   constructor(options: NyxSkydiveOptions = {}) {
     super('skydive')
@@ -349,8 +379,64 @@ export class NyxSkydiveService extends BaseNyxService {
               }
             },
           })),
+          tools.register(defineTool({
+            name: 'skydive_vision_step',
+            description: 'Analyze the live Skydive screen frame and 5-slot state arena with the vision-gui co-pilot brain, automatically drawing HUD annotations and staging mode-guarded GUI actions.',
+            parameters: {
+              prompt: { type: 'string' },
+            },
+            execute: async args => this.runVisionStep(
+              typeof args.prompt === 'string' && args.prompt.trim().length > 0 ? args.prompt.trim() : undefined,
+            ),
+          })),
         )
       }
+    }
+  }
+
+  setCopilotBrain(fn: SkydiveCopilotBrain | undefined): void {
+    this.copilotBrain = fn
+  }
+
+  getLastCopilotReply(): string {
+    return this.lastCopilotReply
+  }
+
+  async runVisionStep(prompt?: string): Promise<{
+    ok: boolean
+    reply: string
+    appliedAnnotations: number
+    queuedActionId?: string
+    actionStatus?: string
+  }> {
+    if (this.copilotBrain === undefined) {
+      return { ok: false, reply: 'No Skydive vision co-pilot brain configured.', appliedAnnotations: 0 }
+    }
+    const decision = await this.copilotBrain({
+      snapshot: this.snapshot(),
+      arenaContext: this.engine.renderContext(),
+      visualFrame: this.latestVisualFrame,
+      ...(prompt === undefined ? {} : { prompt }),
+    })
+    let appliedAnnotations = 0
+    for (const ann of decision.annotations ?? []) {
+      this.annotateHud(ann)
+      appliedAnnotations += 1
+    }
+    let queuedActionId: string | undefined
+    let actionStatus: string | undefined
+    if (decision.proposedAction !== undefined && this.snapshot().state === 'active') {
+      const queued = this.proposeAction(decision.proposedAction)
+      queuedActionId = queued.id
+      actionStatus = queued.status
+    }
+    this.lastCopilotReply = decision.reply
+    return {
+      ok: true,
+      reply: decision.reply,
+      appliedAnnotations,
+      ...(queuedActionId === undefined ? {} : { queuedActionId }),
+      ...(actionStatus === undefined ? {} : { actionStatus }),
     }
   }
 

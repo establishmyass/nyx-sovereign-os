@@ -98,7 +98,7 @@ export class NyxWebService extends BaseNyxService {
     const http = kernel.get<NyxHttpServer>('http')
     if (http === undefined) return
 
-    const title = this.opts.title ?? 'Nyx OS v3.0 · Sovereign Agent Cockpit'
+    const title = this.opts.title ?? 'Nyx OS v4.0 · Sovereign Agent Cockpit'
     const browserLivePath = this.opts.browserLivePath ?? '/browser-live/vnc.html'
     const maxBodyBytes = this.opts.maxBodyBytes ?? 131_072
     const maxMediaBytes = Math.max(maxBodyBytes, 8_388_608)
@@ -114,7 +114,7 @@ export class NyxWebService extends BaseNyxService {
           writeJson(res, 200, {
             ok: true,
             name: 'Nyx OS',
-            version: '3.0.0',
+            version: '4.0.0',
             uptimeSec: Math.floor(process.uptime()),
             services: kernel.listServices(),
           })
@@ -363,11 +363,13 @@ export class NyxWebService extends BaseNyxService {
             const off2 = kernel.on('forge:draft-staged', d => sse.send('forge:draft-staged', d))
             const off3 = kernel.on('browser:takeover-requested', d => sse.send('browser:takeover-requested', d))
             const off4 = kernel.on('commerce:checkout-staged', d => sse.send('commerce:checkout-staged', d))
+            const off5 = kernel.on('pulse:notify', d => sse.send('pulse:notify', d))
             req.on('close', () => {
               off1()
               off2()
               off3()
               off4()
+              off5()
               sse.close()
             })
           },
@@ -415,6 +417,7 @@ export class NyxWebService extends BaseNyxService {
       pulse: pulse === undefined ? null : {
         health: pulse.health(),
         bufferedCount: pulse.pendingDigestCount(),
+        recent: pulse.recentPulses(15),
       },
       router: router === undefined ? null : {
         daily: router.dailySummary(),

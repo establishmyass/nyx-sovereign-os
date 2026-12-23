@@ -41,7 +41,7 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     plan: 'chatgpt-pro',
     label: 'ChatGPT Pro ($100)',
     provider: 'openai-codex',
-    matchProviders: ['openai-codex'],
+    matchProviders: ['openai-codex', 'openai'],
     primaryRoute: 'openai-codex/gpt-6.3-astra',
     fastRoute: 'openai-codex/gpt-6.2-sol',
     specialty: 'math-and-gui',
@@ -175,6 +175,7 @@ export function resolveModelPricing(
  * @param inputTokens - prompt tokens (excluding cached read tokens when provider separates them).
  * @param outputTokens - completion tokens.
  * @param cacheReadTokens - cached prompt tokens.
+ * @param cacheWriteTokens - ephemeral prompt cache creation tokens (billed at 1.25x input rate).
  * @returns estimated cost in USD rounded to 6 decimal places.
  */
 export function estimateUsageCostUsd(
@@ -182,12 +183,14 @@ export function estimateUsageCostUsd(
   inputTokens: number,
   outputTokens: number,
   cacheReadTokens: number,
+  cacheWriteTokens: number = 0,
 ): number {
   const uncachedInput = Math.max(0, inputTokens)
   const total =
     (uncachedInput / 1_000_000) * rule.inputPerMillion
     + (Math.max(0, outputTokens) / 1_000_000) * rule.outputPerMillion
     + (Math.max(0, cacheReadTokens) / 1_000_000) * rule.cacheReadPerMillion
+    + (Math.max(0, cacheWriteTokens) / 1_000_000) * (rule.inputPerMillion * 1.25)
   return Number(total.toFixed(6))
 }
 

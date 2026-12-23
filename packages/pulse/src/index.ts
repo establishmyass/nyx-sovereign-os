@@ -54,6 +54,7 @@ const URGENCIES = new Set<PulseUrgency>(['low', 'normal', 'high', 'critical'])
 export class NyxPulseService extends BaseNyxService {
   private readonly cfg: ProactivePulseConfig
   private readonly digestBuffer: PulseMessage[] = []
+  private readonly recentHistory: PulseMessage[] = []
   private readonly lastWatchdogAlerts = new Map<string, number>()
   private readonly pushHooks = new Set<PulseChannelPushHook>()
   private readonly disposers: Disposer[] = []
@@ -77,6 +78,11 @@ export class NyxPulseService extends BaseNyxService {
   registerPushHook(hook: PulseChannelPushHook): Disposer {
     this.pushHooks.add(hook)
     return () => { this.pushHooks.delete(hook) }
+  }
+
+  recentPulses(limit: number = 20): PulseMessage[] {
+    const cap = Math.max(1, Math.min(50, Math.floor(limit)))
+    return this.recentHistory.slice(-cap).reverse()
   }
 
   override start(kernel: NyxKernel): void {
@@ -103,12 +109,13 @@ export class NyxPulseService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'pulse_status',
-            description: 'Inspect VPS CPU, memory, disk health, and buffered quiet-hours digest count.',
+            description: 'Inspect VPS CPU, memory, disk health, buffered quiet-hours digest count, and recent notifications.',
             parameters: {},
             execute: () => ({
               health: this.health(),
               bufferedCount: this.pendingDigestCount(),
               quietHours: this.cfg.quietHours,
+              recent: this.recentPulses(10),
             }),
           })),
         )
@@ -117,7 +124,7 @@ export class NyxPulseService extends BaseNyxService {
 
     if (this.cfg.watchdogIntervalMs > 0) {
       this.timer = setInterval(() => {
-        void this.runWatchdogCheck()
+        void this.tickWatchdog()
       }, this.cfg.watchdogIntervalMs)
       this.timer.unref?.()
     }
@@ -183,6 +190,10 @@ export class NyxPulseService extends BaseNyxService {
   }
 
   private async deliverNow(message: PulseMessage): Promise<PulseDispatchResult> {
+    this.recentHistory.push(message)
+    if (this.recentHistory.length > 50) {
+      this.recentHistory.splice(0, this.recentHistory.length - 50)
+    }
     const channels: string[] = []
     this.kernelRef?.emit('pulse:notify', message)
     for (const hook of this.pushHooks) {
@@ -217,11 +228,14 @@ export class NyxPulseService extends BaseNyxService {
     return { delivered: true, deferredToDigest: false, channels }
   }
 
-  private async runWatchdogCheck(): Promise<void> {
+  async tickWatchdog(nowDate: Date = new Date()): Promise<void> {
+    if (this.digestBuffer.length > 0 && !isWithinQuietHours(this.cfg.quietHours, nowDate)) {
+      await this.flushDigest()
+    }
     const snap = this.health()
     if (snap.warnings.length === 0) return
     const key = snap.warnings.join('|')
-    const now = Date.now()
+    const now = nowDate.getTime()
     const last = this.lastWatchdogAlerts.get(key) ?? 0
     if (now - last < this.cfg.watchdogCooldownMs) return
     this.lastWatchdogAlerts.set(key, now)
@@ -231,6 +245,7 @@ export class NyxPulseService extends BaseNyxService {
       urgency: 'high',
       source: 'pulse-watchdog',
       tags: ['vps', 'health'],
+      now: nowDate,
     })
   }
 }

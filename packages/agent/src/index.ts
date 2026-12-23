@@ -1,9 +1,10 @@
 /**
- * @nyx-os/agent — Autonomous ReAct runtime v3.0 with multimodal attachments,
- * mid-flight Hard Stop (`abortSession`), timezone-aware Cron, Set-of-Mark browser + takeover,
+ * @nyx-os/agent — Autonomous ReAct runtime v4.0 with multimodal attachments,
+ * mid-flight Hard Stop (`abortSession`), timezone-aware Cron, visual SoM browser + takeover,
  * persistent Named Teammates & Group Chat, `SKILL.md` crystallization, dynamic `tool_search`,
  * Artifact Studio signed sharing, Commerce Checkout spend-envelope guard,
- * cross-session FTS5 `session_recall`, Multi-Crown MoA `council_deliberate`, and `vault_status`.
+ * cross-session FTS5 `session_recall`, Multi-Crown MoA `council_deliberate`, `vault_status`,
+ * secret-guarded `git_ops`, read-only SQLite/CSV/JSON `data_query`, and living companion auto-memory capture.
  * @module @nyx-os/agent
  */
 
@@ -19,6 +20,7 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import type { LlmAttachment, LlmMessage, LlmToolCall, NyxLlmService } from '@nyx-os/llm'
+import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
@@ -30,6 +32,12 @@ import {
   type ArtifactRecord,
   type CommerceOrderCheck,
 } from './artifacts.ts'
+import {
+  extractCompanionSignals,
+  type CompanionExtractionResult,
+  type ExtractedCommitmentSignal,
+  type ExtractedMemorySignal,
+} from './companion-extractor.ts'
 import { computeNextCronRunMs, parseCronExpression, type ParsedCron } from './cron.ts'
 import {
   AgentSessionStore,
@@ -50,7 +58,14 @@ import {
   dispatchBrowserRemoteInput,
   executeBrowserCdpAction,
 } from './weapons/browser-cdp.ts'
-import { assertSafeExternalUrl, createCoreWeapons, isBlockedPrivateIp } from './weapons/core-weapons.ts'
+import {
+  assertSafeExternalUrl,
+  createCoreWeapons,
+  extractReadableHtml,
+  isBlockedPrivateIp,
+} from './weapons/core-weapons.ts'
+import { assertReadOnlySql, createDataQueryTool, parseCsvRows } from './weapons/data-query.ts'
+import { createGitOpsTool } from './weapons/git-ops.ts'
 import { assertSafeFilePath, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './weapons/sandbox.ts'
 
 export {
@@ -60,16 +75,23 @@ export {
   SkillStore,
   TOOL_OUTPUT_PRUNE_CHARS,
   TeammateStore,
+  assertReadOnlySql,
   assertSafeExternalUrl,
   assertSafeFilePath,
   captureRawBrowserFrame,
   compactMessagesForContext,
   computeNextCronRunMs,
   createBrowserCdpTool,
+  createCoreWeapons,
+  createDataQueryTool,
+  createGitOpsTool,
   dispatchBrowserRemoteInput,
   executeBrowserCdpAction,
+  extractCompanionSignals,
+  extractReadableHtml,
   isBlockedPrivateIp,
   parseCronExpression,
+  parseCsvRows,
   searchToolSchemas,
   selectToolsForTurn,
   signShareToken,
@@ -78,6 +100,9 @@ export {
   type ArtifactKind,
   type ArtifactRecord,
   type CommerceOrderCheck,
+  type CompanionExtractionResult,
+  type ExtractedCommitmentSignal,
+  type ExtractedMemorySignal,
   type ParsedCron,
   type PathConfinementMode,
   type PendingSkillDiff,
@@ -125,6 +150,7 @@ export interface NyxAgentOptions {
   readonly confinementMode?: PathConfinementMode
   readonly toolLoadingMode?: 'all' | 'role-smart'
   readonly shareSecret?: string
+  readonly autoCaptureMemory?: boolean
 }
 
 const VALID_ROLES = [
@@ -146,12 +172,16 @@ export const KNOWN_VAULT_SECRET_KEYS = [
   'OPENAI_OAUTH_TOKEN',
   'OPENAI_API_KEY',
   'GOOGLE_OAUTH_ACCESS_TOKEN',
+  'GOOGLE_OAUTH_REFRESH_TOKEN',
+  'GOOGLE_CLIENT_ID',
+  'GOOGLE_CLIENT_SECRET',
   'GEMINI_API_KEY',
   'XAI_OAUTH_TOKEN',
   'XAI_API_KEY',
   'DEEPSEEK_API_KEY',
   'BRAVE_API_KEY',
   'TAVILY_API_KEY',
+  'GITHUB_TOKEN',
   'TELEGRAM_BOT_TOKEN',
   'TELEGRAM_ALLOWED_USER_IDS',
   'WHATSAPP_VERIFY_TOKEN',
@@ -271,6 +301,14 @@ export class NyxAgentService extends BaseNyxService {
           this.disposers.push(tools.register(tool))
         }
         this.disposers.push(
+          tools.register(createGitOpsTool({
+            workspaceRoot: baseRoot,
+            ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
+          })),
+          tools.register(createDataQueryTool({
+            workspaceRoot: baseRoot,
+            ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
+          })),
           tools.register(createBrowserCdpTool(this.cdpBaseUrl, {
             resolveVaultSecret: name => this.resolveSecret(name),
             onHumanTakeover: async ({ url, reason, sessionId }) => {
@@ -894,6 +932,34 @@ export class NyxAgentService extends BaseNyxService {
     ].filter(Boolean)
     const systemPrompt = promptParts.join('\n\n')
     const actor = req.actor ?? (teammate ? `teammate:${teammate.id}` : 'owner')
+    const isOwnerTurn = actor === 'owner'
+      || actor.startsWith('telegram:')
+      || actor.startsWith('whatsapp:')
+      || actor.startsWith('slack:')
+    if (this.opts.autoCaptureMemory !== false && isOwnerTurn) {
+      const memory = this.kernelRef?.get<NyxMemoryService>('memory')
+      if (memory !== undefined) {
+        try {
+          const signals = extractCompanionSignals(req.message)
+          for (const item of signals.memories) {
+            void memory.rememberAsync({
+              key: item.key,
+              category: item.category,
+              content: item.content,
+              importance: item.importance,
+              trustTier: 'owner-verified',
+              source: 'companion-autocapture',
+              tags: ['auto', 'companion'],
+            }).catch(() => undefined)
+          }
+          for (const commit of signals.commitments) {
+            memory.addCommitment({ title: commit.title, note: commit.note })
+          }
+        } catch {
+          // Never fail a live chat turn due to optional companion auto-capture.
+        }
+      }
+    }
 
     let steps = 0
     let finalText = ''

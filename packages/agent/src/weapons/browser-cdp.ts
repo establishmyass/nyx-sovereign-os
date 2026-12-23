@@ -204,6 +204,20 @@ export async function executeBrowserCdpAction(
       const url = String(args.url ?? '').trim()
       if (!/^https?:\/\//i.test(url)) throw new Error('browser_cdp navigate requires an http/https URL.')
       const res = await client.send('Page.navigate', { url })
+      const deadline = Date.now() + 3000
+      while (Date.now() < deadline) {
+        try {
+          const ready = await client.send('Runtime.evaluate', {
+            expression: 'document.readyState',
+            returnByValue: true,
+          })
+          const state = (ready.result as { value?: string } | undefined)?.value
+          if (state === 'complete' || state === 'interactive') break
+        } catch {
+          // Navigation may reset execution context transiently.
+        }
+        await new Promise(resolve => setTimeout(resolve, 150))
+      }
       return { ok: true, op, url, frameId: res.frameId ?? null }
     }
     if (op === 'snapshot') {
@@ -215,12 +229,37 @@ export async function executeBrowserCdpAction(
       return { ok: true, op, snapshot: JSON.parse(val) as unknown }
     }
     if (op === 'som_mark') {
+      const showOverlay = args.overlay !== false
       const expr = `(() => {
-        const els = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"]')].slice(0, 60);
-        const marks = els.map((el, i) => {
+        const prev = document.getElementById('__nyx_som_overlay__');
+        if (prev) prev.remove();
+        const rawEls = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"]')];
+        const visible = [];
+        for (const el of rawEls) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 2 || r.height <= 2) continue;
+          const style = getComputedStyle(el);
+          if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity || '1') === 0) continue;
+          if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) continue;
+          visible.push({ el, r });
+          if (visible.length >= 60) break;
+        }
+        let overlay = null;
+        if (${showOverlay ? 'true' : 'false'}) {
+          overlay = document.createElement('div');
+          overlay.id = '__nyx_som_overlay__';
+          overlay.style.cssText = 'pointer-events:none;position:fixed;inset:0;z-index:2147483647;font:700 11px/1 monospace;';
+          document.documentElement.appendChild(overlay);
+        }
+        const marks = visible.map(({ el, r }, i) => {
           const markId = String(i + 1);
           el.setAttribute('data-nyx-mark', markId);
-          const r = el.getBoundingClientRect();
+          if (overlay) {
+            const badge = document.createElement('span');
+            badge.textContent = '[' + markId + ']';
+            badge.style.cssText = 'position:fixed;left:' + Math.max(0, Math.round(r.left)) + 'px;top:' + Math.max(0, Math.round(r.top)) + 'px;background:#e11d48;color:#fff;padding:1px 3px;border-radius:3px;box-shadow:0 1px 2px rgba(0,0,0,.6);';
+            overlay.appendChild(badge);
+          }
           return {
             markId,
             tag: el.tagName.toLowerCase(),
@@ -233,7 +272,7 @@ export async function executeBrowserCdpAction(
         const loginWallDetected = Boolean(
           document.querySelector('input[type="password"], input[autocomplete="one-time-code"], iframe[src*="captcha"], iframe[src*="turnstile"]')
         );
-        return JSON.stringify({ title: document.title, url: location.href, loginWallDetected, marks });
+        return JSON.stringify({ title: document.title, url: location.href, loginWallDetected, overlayRendered: Boolean(overlay), marks });
       })()`
       const evaluated = await client.send('Runtime.evaluate', { expression: expr, returnByValue: true })
       const val = (evaluated.result as { value?: string } | undefined)?.value ?? '{}'
@@ -279,6 +318,36 @@ export async function executeBrowserCdpAction(
       await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key })
       return { ok: true, op, key }
     }
+    if (op === 'scroll') {
+      const deltaY = Number.isFinite(Number(args.deltaY)) ? Number(args.deltaY) : 600
+      const evaluated = await client.send('Runtime.evaluate', {
+        expression: `(() => { window.scrollBy(0, ${JSON.stringify(deltaY)}); return Math.round(window.scrollY); })()`,
+        returnByValue: true,
+      })
+      return { ok: true, op, deltaY, scrollY: (evaluated.result as { value?: number } | undefined)?.value ?? 0 }
+    }
+    if (op === 'wait_for') {
+      const timeoutMs = Math.min(15_000, Math.max(200, Number(args.timeoutMs ?? 5000)))
+      const selector = typeof args.selector === 'string' && args.selector.trim().length > 0 ? args.selector.trim() : undefined
+      const text = typeof args.text === 'string' && args.text.length > 0 ? args.text : undefined
+      if (selector === undefined && text === undefined) {
+        throw new Error('browser_cdp wait_for requires selector or text.')
+      }
+      const checkExpr = selector !== undefined
+        ? `Boolean(document.querySelector(${JSON.stringify(selector)}))`
+        : `Boolean(document.body && document.body.innerText.includes(${JSON.stringify(text)}))`
+      const deadline = Date.now() + timeoutMs
+      let matched = false
+      while (Date.now() < deadline) {
+        const res = await client.send('Runtime.evaluate', { expression: checkExpr, returnByValue: true })
+        if ((res.result as { value?: boolean } | undefined)?.value === true) {
+          matched = true
+          break
+        }
+        await new Promise(resolve => setTimeout(resolve, 200))
+      }
+      return { ok: matched, op, ...(selector ? { selector } : {}), ...(text ? { text } : {}) }
+    }
     if (op === 'evaluate') {
       const expression = String(args.expression ?? '')
       const evaluated = await client.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
@@ -307,12 +376,12 @@ export function createBrowserCdpTool(
 ): NyxTool {
   return defineTool({
     name: 'browser_cdp',
-    description: 'Control an authorized Chromium browser via zero-dep Node 24 WebSocket CDP with Set-of-Mark labeling, Vault secretRef autofill, live vision screenshot frames, and human login takeover.',
+    description: 'Control an authorized Chromium browser via zero-dep Node 24 WebSocket CDP with visual Set-of-Mark overlays, navigation readiness wait, scroll/wait_for, Vault secretRef autofill, screenshots, and human login takeover.',
     parameters: {
       op: {
         type: 'string',
         required: true,
-        enum: ['status', 'navigate', 'snapshot', 'som_mark', 'click_mark', 'click', 'type', 'press_key', 'tabs', 'evaluate', 'screenshot', 'request_human_takeover'],
+        enum: ['status', 'navigate', 'snapshot', 'som_mark', 'click_mark', 'click', 'type', 'press_key', 'scroll', 'wait_for', 'tabs', 'evaluate', 'screenshot', 'request_human_takeover'],
       },
       url: { type: 'string' },
       selector: { type: 'string' },
@@ -320,6 +389,9 @@ export function createBrowserCdpTool(
       text: { type: 'string' },
       secretRef: { type: 'string' },
       key: { type: 'string' },
+      deltaY: { type: 'number' },
+      timeoutMs: { type: 'integer' },
+      overlay: { type: 'boolean' },
       reason: { type: 'string' },
       expression: { type: 'string' },
       cdpUrl: { type: 'string' },

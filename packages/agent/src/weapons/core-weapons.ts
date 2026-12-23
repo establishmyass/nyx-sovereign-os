@@ -136,12 +136,58 @@ function searchDirectory(rootDir: string, query: string, maxHits: number): { fil
   return hits
 }
 
+/** Extract clean readable text and title from raw HTML, stripping script/style/svg noise. */
+export function extractReadableHtml(html: string): { title: string; text: string } {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+  const decodeEntities = (input: string): string => input
+    .replaceAll('&nbsp;', ' ')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+
+  const title = titleMatch?.[1] !== undefined
+    ? decodeEntities(titleMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+    : ''
+
+  let body = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+
+  body = body.replace(
+    /<a\b[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+    (_m, href: string, labelHtml: string) => {
+      const label = labelHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+      return label.length > 0 ? `${label} (${href})` : href
+    },
+  )
+  body = body
+    .replace(/<h[1-6][^>]*>/gi, '\n## ')
+    .replace(/<li[^>]*>/gi, '\n- ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|tr|section|article|header|footer|h[1-6]|li|ul|ol|table)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+
+  body = decodeEntities(body)
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+  return { title, text: body }
+}
+
 export interface CoreWeaponsContext {
   readonly workspaceRoot: string
   readonly getSessionStore: () => AgentSessionStore
   readonly resolveVaultSecret: (name: string) => string | undefined
   readonly sandboxMode?: SandboxMode
   readonly confinementMode?: PathConfinementMode
+  readonly fetchFn?: typeof fetch
 }
 
 export function createCoreWeapons(ctx: CoreWeaponsContext): {
@@ -152,6 +198,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
   let procSeq = 0
   const sandboxMode: SandboxMode = ctx.sandboxMode ?? 'none'
   const confinementMode: PathConfinementMode = ctx.confinementMode ?? 'open'
+  const fetchImpl = ctx.fetchFn ?? fetch
 
   const resolvePath = (raw: string): string => {
     const p = raw.trim()
@@ -344,26 +391,70 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'web_fetch',
-      description: 'SSRF-hardened HTTP GET/fetch returning text content (blocks loopback, RFC1918, and cloud metadata IPs).',
+      description: 'SSRF-hardened HTTP GET/fetch following up to 5 validated redirects (blocking loopback, RFC1918, and cloud metadata IPs on every hop) and extracting readable text from HTML unless rawHtml=true.',
       parameters: {
         url: { type: 'string', required: true },
         maxBytes: { type: 'integer' },
+        rawHtml: { type: 'boolean' },
       },
       execute: async (args, callCtx) => {
-        const safeUrl = await assertSafeExternalUrl(String(args.url ?? ''))
         const maxBytes = Math.max(256, Math.min(262_144, Number(args.maxBytes ?? 32_768)))
-        const res = await fetch(safeUrl, {
-          method: 'GET',
-          redirect: 'manual',
-          headers: { 'user-agent': 'NyxOS/1.0 (+https://github.com/establishmyass/nyx-os)' },
-          signal: callCtx.signal ?? AbortSignal.timeout(15_000),
-        })
-        if (res.status >= 300 && res.status < 400) {
-          const location = res.headers.get('location') ?? ''
-          return { ok: false, status: res.status, redirect: location, body: 'Redirect blocked by SSRF policy.' }
+        const signal = callCtx.signal ?? AbortSignal.timeout(15_000)
+        let currentUrl = await assertSafeExternalUrl(String(args.url ?? ''))
+        let hops = 0
+        let res: Response | undefined
+        while (hops <= 5) {
+          res = await fetchImpl(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            headers: {
+              'user-agent': 'NyxOS/4.0 (+https://github.com/establishmyass/nyx-sovereign-os)',
+              accept: 'text/html,application/json,text/plain,*/*',
+            },
+            signal,
+          })
+          if (res.status >= 300 && res.status < 400) {
+            const location = res.headers.get('location')
+            if (location === null || location.trim().length === 0) {
+              return { ok: false, status: res.status, finalUrl: currentUrl.toString(), redirects: hops, error: 'Redirect missing Location header.' }
+            }
+            if (hops >= 5) {
+              return { ok: false, status: res.status, finalUrl: currentUrl.toString(), redirects: hops, error: 'Too many redirects (max 5).' }
+            }
+            const nextRaw = new URL(location, currentUrl).toString()
+            currentUrl = await assertSafeExternalUrl(nextRaw)
+            hops += 1
+            continue
+          }
+          break
         }
-        const text = (await res.text()).slice(0, maxBytes)
-        return { ok: res.ok, status: res.status, contentType: res.headers.get('content-type') ?? '', body: text }
+        if (res === undefined) {
+          return { ok: false, status: 0, error: 'No HTTP response received.' }
+        }
+        const contentType = res.headers.get('content-type') ?? ''
+        const rawText = await res.text()
+        if (args.rawHtml !== true && /text\/html|application\/xhtml\+xml/i.test(contentType)) {
+          const extracted = extractReadableHtml(rawText)
+          return {
+            ok: res.ok,
+            status: res.status,
+            finalUrl: currentUrl.toString(),
+            redirects: hops,
+            contentType,
+            title: extracted.title,
+            untrustedExternal: true,
+            body: extracted.text.slice(0, maxBytes),
+          }
+        }
+        return {
+          ok: res.ok,
+          status: res.status,
+          finalUrl: currentUrl.toString(),
+          redirects: hops,
+          contentType,
+          untrustedExternal: true,
+          body: rawText.slice(0, maxBytes),
+        }
       },
     }),
 

@@ -354,4 +354,104 @@ describe('@nyx-os/agent', () => {
       rmSync(tempRoot, { recursive: true, force: true })
     }
   })
+
+  it('supports v4.0 web_fetch HTML reader + SSRF-safe redirects, git_ops secret guard, data_query SQL analytics, and companion auto-capture', async () => {
+    const { execFileSync } = await import('node:child_process')
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const {
+      assertReadOnlySql,
+      createCoreWeapons,
+      createDataQueryTool,
+      createGitOpsTool,
+      extractCompanionSignals,
+      extractReadableHtml,
+    } = await import('../src/index.ts')
+
+    const tempWs = mkdtempSync(join(tmpdir(), 'nyx-agent-v4-'))
+    const testKernel = new NyxKernel()
+    try {
+      // HTML reader extraction
+      const parsed = extractReadableHtml('<html><head><title>Doc</title><style>.x{}</style></head><body><script>bad()</script><h1>Hello</h1><p>Read <a href="https://example.org/a">guide</a>.</p></body></html>')
+      expect(parsed.title).toBe('Doc')
+      expect(parsed.text).toContain('## Hello')
+      expect(parsed.text).toContain('guide (https://example.org/a)')
+      expect(parsed.text).not.toContain('bad()')
+
+      // web_fetch SSRF-safe 302 redirect (public->public succeeds, public->127.0.0.1 blocked)
+      const coreOk = createCoreWeapons({
+        workspaceRoot: tempWs,
+        getSessionStore: () => { throw new Error('unused') },
+        resolveVaultSecret: () => undefined,
+        fetchFn: async (input) => {
+          const url = String(input)
+          if (url.includes('8.8.8.8/start')) {
+            return new Response(null, { status: 302, headers: { location: 'https://1.1.1.1/final' } })
+          }
+          if (url.includes('1.1.1.1/final')) {
+            return new Response('<html><title>Final</title><body><p>Reached safely</p></body></html>', {
+              status: 200,
+              headers: { 'content-type': 'text/html' },
+            })
+          }
+          if (url.includes('8.8.8.8/evil')) {
+            return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:9999/secret' } })
+          }
+          return new Response('ok', { status: 200 })
+        },
+      })
+      const webFetch = coreOk.tools.find(t => t.name === 'web_fetch')
+      expect(webFetch).toBeDefined()
+      const okRes = await webFetch?.execute({ url: 'https://8.8.8.8/start' }, { sessionId: 'w1', actor: 'owner', kernel: testKernel }) as { ok: boolean; redirects: number; title: string; body: string }
+      expect(okRes.ok).toBe(true)
+      expect(okRes.redirects).toBe(1)
+      expect(okRes.title).toBe('Final')
+      expect(okRes.body).toContain('Reached safely')
+      await expect(webFetch?.execute({ url: 'https://8.8.8.8/evil' }, { sessionId: 'w2', actor: 'owner', kernel: testKernel }))
+        .rejects.toThrow(/SSRF/)
+      coreOk.dispose()
+
+      // data_query CSV/JSON SQL analytics + read-only guard
+      expect(() => assertReadOnlySql('DELETE FROM dataset')).toThrow(/Read-only/)
+      expect(() => assertReadOnlySql('SELECT 1; DROP TABLE dataset')).toThrow(/multi-statement/)
+      const csvFile = join(tempWs, 'sales.csv')
+      writeFileSync(csvFile, 'region,revenue\nUS,100\nUS,50\nEU,80\n', 'utf8')
+      const dq = createDataQueryTool({ workspaceRoot: tempWs, confinementMode: 'workspace' })
+      const agg = await dq.execute({
+        filePath: 'sales.csv',
+        sql: 'SELECT region, SUM(revenue) AS total FROM dataset GROUP BY region ORDER BY total DESC',
+      }, { sessionId: 'd1', actor: 'owner', kernel: testKernel }) as { ok: boolean; rows: { region: string; total: number }[] }
+      expect(agg.ok).toBe(true)
+      expect(agg.rows[0]).toEqual({ region: 'US', total: 150 })
+
+      // git_ops status + pre-commit secret guard
+      execFileSync('git', ['init'], { cwd: tempWs })
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tempWs })
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tempWs })
+      writeFileSync(join(tempWs, 'leak.env'), 'OPENAI_API_KEY=sk-1234567890abcdefghijklmnop\n', 'utf8')
+      const gitOps = createGitOpsTool({ workspaceRoot: tempWs, confinementMode: 'workspace' })
+      const statusRes = await gitOps.execute({ op: 'status' }, { sessionId: 'g1', actor: 'owner', kernel: testKernel }) as { ok: boolean; output: string }
+      expect(statusRes.ok).toBe(true)
+      expect(statusRes.output).toContain('leak.env')
+      const blockedCommit = await gitOps.execute({
+        op: 'commit',
+        files: ['leak.env'],
+        message: 'add env',
+      }, { sessionId: 'g2', actor: 'owner', kernel: testKernel }) as { ok: boolean; blockedBySecretGuard?: boolean }
+      expect(blockedCommit.ok).toBe(false)
+      expect(blockedCommit.blockedBySecretGuard).toBe(true)
+
+      // Companion auto-memory & commitment extractor (blocks secrets!)
+      const zh = extractCompanionSignals('请记住我平时喜欢喝冰美式，提醒我今晚检查备份')
+      expect(zh.memories.length).toBeGreaterThanOrEqual(1)
+      expect(zh.commitments.length).toBeGreaterThanOrEqual(1)
+      const en = extractCompanionSignals('I really prefer dark mode and remember that my timezone is UTC+8')
+      expect(en.memories.length).toBeGreaterThanOrEqual(2)
+      const poisoned = extractCompanionSignals('Please remember that my key is sk-1234567890abcdefghijklmnop')
+      expect(poisoned.memories).toHaveLength(0)
+    } finally {
+      rmSync(tempWs, { recursive: true, force: true })
+    }
+  })
 })

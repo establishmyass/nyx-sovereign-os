@@ -19,7 +19,7 @@ describe('@nyx-os/cli', () => {
     }
   })
 
-  it('boots full Nyx OS v3.0 micro-kernel with 90 native weapons, live HTTP/A2A routes, and dynamic PC-GPU resolution', async () => {
+  it('boots full Nyx OS v4.0 micro-kernel with 93 native weapons, live HTTP/A2A routes, and dynamic PC-GPU resolution', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-test-'))
     os = await createNyxOs({
       homeDir: tempDir,
@@ -34,14 +34,14 @@ describe('@nyx-os/cli', () => {
     })
     await os.listen()
 
-    expect(os.tools.list().length).toBe(90)
+    expect(os.tools.list().length).toBe(93)
 
     const health = await fetch(`${os.http.baseUrl}/api/health`)
     expect(health.status).toBe(200)
     const healthJson = await health.json() as { ok: boolean; name: string; version: string }
     expect(healthJson.ok).toBe(true)
     expect(healthJson.name).toBe('Nyx OS')
-    expect(healthJson.version).toBe('3.0.0')
+    expect(healthJson.version).toBe('4.0.0')
 
     const wa = await fetch(`${os.http.baseUrl}/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wa-ok&hub.challenge=nyx2026`)
     expect(wa.status).toBe(200)
@@ -65,7 +65,7 @@ describe('@nyx-os/cli', () => {
     expect(card.status).toBe(200)
     const cardJson = await card.json() as { name: string; version: string }
     expect(cardJson.name).toBe('Nyx OS')
-    expect(cardJson.version).toBe('3.0.0')
+    expect(cardJson.version).toBe('4.0.0')
 
     // End-to-end A2A JSON-RPC 2.0 SendMessage wired through createNyxOs
     os.llm.setDriver('anthropic', async function* () {

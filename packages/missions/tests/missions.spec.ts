@@ -86,4 +86,38 @@ describe('@nyx-os/missions', () => {
     expect(missions.getMission(m.id)?.status).toBe('completed')
     expect(executed).toEqual([0, 1])
   })
+
+  it('guards runAutopilotStep with re-entrancy mutex and injects Reflexion lessons', async () => {
+    kernel = new NyxKernel()
+    const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
+
+    missions.recordReflection({
+      triggerPattern: 'Deploy database migration',
+      failureSummary: 'Locked table',
+      rootCause: 'No backup',
+      preventiveRule: 'Always snapshot SQLite before running schema migration.',
+    })
+    let seenLessons: readonly string[] = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    missions.setStepExecutor(async ({ lessons }) => {
+      seenLessons = lessons ?? []
+      await gate
+      return { status: 'verified', evidence: 'ok' }
+    })
+
+    const m = missions.createMission({
+      title: 'Deploy database migration',
+      objective: 'Upgrade schema',
+      steps: [{ title: 'Run migration' }],
+    })
+    const first = missions.runAutopilotStep(m.id)
+    const concurrent = await missions.runAutopilotStep(m.id)
+    expect(concurrent.executed).toBe(false)
+    expect(concurrent.outcome).toBe('autopilot_busy')
+    release()
+    const done = await first
+    expect(done.outcome).toBe('completed')
+    expect(seenLessons.some(l => l.includes('Always snapshot SQLite'))).toBe(true)
+  })
 })
