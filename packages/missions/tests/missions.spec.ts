@@ -21,7 +21,10 @@ describe('@nyx-os/missions', () => {
     kernel.provide('tools', tools)
 
     const notices: string[] = []
-    const pulse = await kernel.mount(new NyxPulseService({ watchdogIntervalMs: 0 }))
+    const pulse = await kernel.mount(new NyxPulseService({
+      watchdogIntervalMs: 0,
+      quietHours: { startHour: 0, endHour: 0, timeZone: 'UTC' },
+    }))
     pulse.registerPushHook((msg) => { notices.push(msg.title) })
     const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
     expect(tools.list().length).toBe(10) // 2 pulse + 8 missions

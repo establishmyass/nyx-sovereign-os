@@ -376,7 +376,15 @@ ${CHAT_TAB_HTML}
         <h2>Encrypted Credentials Vault (AES-256-GCM)</h2>
         <div class="sub muted">Write-only secrets encrypted at rest in <span class="mono">vault.enc.json</span>. Plaintext values are never returned to the browser.</div>
         <form class="row2" id="vault-form" style="margin-top:8px;">
-          <input name="key" placeholder="SECRET_KEY_NAME (e.g. ANTHROPIC_API_KEY)" required />
+          <input name="key" list="vault-known-keys" placeholder="SECRET_KEY_NAME (e.g. DEEPSEEK_API_KEY)" required />
+          <datalist id="vault-known-keys">
+            <option value="DEEPSEEK_API_KEY"></option>
+            <option value="ANTHROPIC_API_KEY"></option>
+            <option value="OPENAI_API_KEY"></option>
+            <option value="GEMINI_API_KEY"></option>
+            <option value="XAI_API_KEY"></option>
+            <option value="OPENROUTER_API_KEY"></option>
+          </datalist>
           <div style="display:flex;gap:6px;">
             <input name="value" type="password" placeholder="Secret value" required />
             <button type="submit" class="primary" style="white-space:nowrap;">Save Secret</button>
@@ -720,6 +728,33 @@ ${CHAT_TAB_HTML}
   <script>
     (() => {
       const base = document.querySelector('.shell').getAttribute('data-base') || '';
+      const urlToken = new URLSearchParams(location.search).get('token');
+      if (urlToken) {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const u = typeof input === 'string' ? input : (input instanceof Request ? input.url : String(input));
+          if (u.startsWith('/') || u.startsWith(location.origin)) {
+            const headers = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
+            if (!headers.has('authorization')) headers.set('authorization', 'Bearer ' + urlToken);
+            return origFetch(input, Object.assign({}, init || {}, { headers }));
+          }
+          return origFetch(input, init);
+        };
+        const OrigES = window.EventSource;
+        if (OrigES) {
+          window.EventSource = class extends OrigES {
+            constructor(url, conf) {
+              const s = String(url);
+              if (s.startsWith('/') || s.startsWith(location.origin)) {
+                const sep = s.includes('?') ? '&' : '?';
+                super(s.includes('token=') ? s : (s + sep + 'token=' + encodeURIComponent(urlToken)), conf);
+              } else {
+                super(url, conf);
+              }
+            }
+          };
+        }
+      }
       const toastEl = document.getElementById('toast');
       let toastTimer = null;
 
