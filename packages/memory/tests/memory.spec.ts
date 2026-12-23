@@ -63,4 +63,31 @@ describe('@nyx-os/memory', () => {
     expect(tuned.agentName).toBe('Nyx Prime')
     expect(tuned.mood).toBe('playful')
   })
+
+  it('recalls zero-lexical-overlap synonyms via setDenseEmbedder and RRF fusion', async () => {
+    kernel = new NyxKernel()
+    const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:', seedAwakening: false }))
+    memory.setDenseEmbedder((text) => {
+      if (text.includes('忌口') || text.includes('花生') || text.includes('海鲜') || text.includes('过敏')) {
+        return new Float32Array([0.95, 0.05, 0.0, 0.0])
+      }
+      return new Float32Array([0.0, 0.0, 1.0, 0.0])
+    })
+
+    const saved = await memory.rememberAsync({
+      category: 'preference',
+      content: '对花生和海鲜严重过敏',
+      importance: 9,
+      trustTier: 'owner-verified',
+    })
+    await memory.rememberAsync({
+      category: 'knowledge',
+      content: 'VPS deployed on Ubuntu 24.04',
+      importance: 5,
+    })
+
+    const hits = await memory.recallAsync({ query: '主人饮食忌口', limit: 3 })
+    expect(hits[0]?.record.id).toBe(saved.id)
+    expect((hits[0]?.semanticScore ?? 0) > 0.9).toBe(true)
+  })
 })

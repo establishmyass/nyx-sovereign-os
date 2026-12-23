@@ -114,4 +114,53 @@ describe('@nyx-os/llm', () => {
     expect(out.thinking).toBe('think')
     expect(out.routeUsed).toBe('deepseek/deepseek-flash')
   })
+
+  it('formats multimodal image/audio/document attachments across Anthropic, Gemini, and OpenAI and supports STT/TTS hooks', async () => {
+    const { formatAnthropicMessages } = await import('../src/drivers/anthropic.ts')
+    const { formatGeminiContents } = await import('../src/drivers/gemini.ts')
+    const { formatOpenAiMessages } = await import('../src/drivers/openai.ts')
+
+    const msgs = [
+      {
+        role: 'user' as const,
+        content: 'Inspect this screenshot',
+        attachments: [
+          { kind: 'image' as const, mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=' },
+          { kind: 'document' as const, mimeType: 'application/pdf', dataBase64: 'JVBERi0x', filename: 'spec.pdf' },
+        ],
+      },
+      {
+        role: 'tool' as const,
+        toolCallId: 'tc_1',
+        toolName: 'browser_cdp',
+        content: '{"ok":true}',
+        attachments: [{ kind: 'image' as const, mimeType: 'image/png', dataBase64: 'AAABBB' }],
+      },
+    ]
+
+    const anth = formatAnthropicMessages(msgs)
+    expect(Array.isArray(anth[0]?.content)).toBe(true)
+    const anthUserBlocks = anth[0]?.content as { type: string }[]
+    expect(anthUserBlocks.some(b => b.type === 'image')).toBe(true)
+    expect(anthUserBlocks.some(b => b.type === 'document')).toBe(true)
+
+    const gem = formatGeminiContents(msgs)
+    const gemParts = gem[0]?.parts as { inlineData?: { mimeType: string } }[]
+    expect(gemParts.some(p => p.inlineData?.mimeType === 'image/png')).toBe(true)
+
+    const oai = formatOpenAiMessages(msgs)
+    expect(oai.length).toBe(3) // user + tool + follow-up visual frame user message
+    const oaiVisual = oai[2]?.content as { type: string }[]
+    expect(oaiVisual.some(p => p.type === 'image_url')).toBe(true)
+
+    const llm = new NyxLlmService()
+    llm.setAudioTranscriber(async input => ({ text: `decoded:${input.mimeType}`, provider: 'mock-stt' }))
+    llm.setSpeechSynthesizer(async input => ({ mimeType: 'audio/mpeg', dataBase64: Buffer.from(input.text).toString('base64'), provider: 'mock-tts' }))
+
+    const stt = await llm.transcribeAudio({ dataBase64: 'AAAA', mimeType: 'audio/ogg' })
+    expect(stt).toEqual({ text: 'decoded:audio/ogg', provider: 'mock-stt' })
+    const tts = await llm.synthesizeSpeech({ text: 'Hello Nyx' })
+    expect(tts.provider).toBe('mock-tts')
+    expect(Buffer.from(tts.dataBase64, 'base64').toString('utf8')).toBe('Hello Nyx')
+  })
 })

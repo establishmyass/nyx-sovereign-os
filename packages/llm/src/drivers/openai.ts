@@ -7,13 +7,34 @@
 import { iterateSseData } from '../sse.ts'
 import {
   LlmHttpError,
+  type LlmAttachment,
   type LlmMessage,
   type LlmStreamEvent,
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
 
-function formatOpenAiMessages(messages: readonly LlmMessage[], systemPrompt?: string): Record<string, unknown>[] {
+function attachmentToOpenAiPart(att: LlmAttachment): Record<string, unknown> {
+  if (att.kind === 'image') {
+    return {
+      type: 'image_url',
+      image_url: { url: `data:${att.mimeType};base64,${att.dataBase64}` },
+    }
+  }
+  if (att.kind === 'audio') {
+    if (att.transcript) {
+      return { type: 'text', text: `[Voice transcript]: ${att.transcript}` }
+    }
+    const format = att.mimeType.includes('wav') ? 'wav' : 'mp3'
+    return { type: 'input_audio', input_audio: { data: att.dataBase64, format } }
+  }
+  return {
+    type: 'text',
+    text: att.text ?? `[Document: ${att.filename ?? att.mimeType}]`,
+  }
+}
+
+export function formatOpenAiMessages(messages: readonly LlmMessage[], systemPrompt?: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
   if (systemPrompt !== undefined && systemPrompt.length > 0) {
     out.push({ role: 'system', content: systemPrompt })
@@ -25,6 +46,16 @@ function formatOpenAiMessages(messages: readonly LlmMessage[], systemPrompt?: st
         tool_call_id: msg.toolCallId ?? 'unknown',
         content: msg.content,
       })
+      const images = (msg.attachments ?? []).filter(att => att.kind === 'image')
+      if (images.length > 0) {
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: `[Visual frame from tool ${msg.toolName ?? 'tool'}]` },
+            ...images.map(attachmentToOpenAiPart),
+          ],
+        })
+      }
       continue
     }
     if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
@@ -37,6 +68,17 @@ function formatOpenAiMessages(messages: readonly LlmMessage[], systemPrompt?: st
           function: { name: call.name, arguments: JSON.stringify(call.arguments) },
         })),
       })
+      continue
+    }
+    if (msg.role === 'user' && msg.attachments !== undefined && msg.attachments.length > 0) {
+      const parts: Record<string, unknown>[] = []
+      if (msg.content.length > 0) {
+        parts.push({ type: 'text', text: msg.content })
+      }
+      for (const att of msg.attachments) {
+        parts.push(attachmentToOpenAiPart(att))
+      }
+      out.push({ role: 'user', content: parts })
       continue
     }
     out.push({ role: msg.role, content: msg.content })

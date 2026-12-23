@@ -8,8 +8,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import type { LlmMessage, LlmToolCall } from '@nyx-os/llm'
+import type { LlmAttachment, LlmMessage, LlmToolCall } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
+import { computeNextCronRunMs } from './cron.ts'
 
 type SqlRow = Record<string, SQLOutputValue>
 
@@ -27,6 +28,7 @@ export interface StoredMessageRecord {
   readonly sessionId: string
   readonly role: LlmMessage['role']
   readonly content: string
+  readonly attachments?: readonly LlmAttachment[]
   readonly thinking: string
   readonly toolCalls: readonly LlmToolCall[]
   readonly toolCallId?: string
@@ -35,10 +37,15 @@ export interface StoredMessageRecord {
   readonly createdAt: number
 }
 
+export type ScheduleKind = 'interval' | 'cron' | 'once'
+
 export interface ScheduledTaskRecord {
   readonly id: string
   readonly sessionId: string
   readonly prompt: string
+  readonly scheduleKind: ScheduleKind
+  readonly cronExpr?: string
+  readonly timezone: string
   readonly intervalMs: number
   readonly nextRunAt: number
   readonly enabled: boolean
@@ -65,11 +72,21 @@ function parseToolCalls(raw: string): LlmToolCall[] {
   }
 }
 
+function parseAttachments(raw: string): LlmAttachment[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed as LlmAttachment[] : []
+  } catch {
+    return []
+  }
+}
+
 export const TOOL_OUTPUT_PRUNE_CHARS = 8_192
 
 /**
  * Compact conversation history without losing recent reasoning fidelity:
- * - Prunes tool outputs exceeding `maxToolOutputChars` on older messages.
+ * - Prunes tool outputs exceeding `maxToolOutputChars` and heavy base64 attachments on older messages.
  * - Folds messages older than `keepRecent` into a single concise context digest.
  */
 export function compactMessagesForContext(
@@ -84,15 +101,20 @@ export function compactMessagesForContext(
 
   const pruned = messages.map((msg, idx) => {
     const isOlder = idx < messages.length - 6
-    if (isOlder && msg.role === 'tool' && msg.content.length > maxToolOutputChars) {
-      const head = msg.content.slice(0, 1024)
-      const tail = msg.content.slice(-512)
-      return {
-        ...msg,
-        content: `${head}\n...[compacted ${msg.content.length - 1536} chars of older tool output]...\n${tail}`,
+    let nextMsg = msg
+    if (isOlder && msg.attachments !== undefined && msg.attachments.length > 0) {
+      const { attachments: _dropped, ...rest } = msg
+      nextMsg = rest
+    }
+    if (isOlder && nextMsg.role === 'tool' && nextMsg.content.length > maxToolOutputChars) {
+      const head = nextMsg.content.slice(0, 1024)
+      const tail = nextMsg.content.slice(-512)
+      nextMsg = {
+        ...nextMsg,
+        content: `${head}\n...[compacted ${nextMsg.content.length - 1536} chars of older tool output]...\n${tail}`,
       }
     }
-    return msg
+    return nextMsg
   })
 
   if (pruned.length <= keepRecent) return pruned
@@ -140,6 +162,7 @@ export class AgentSessionStore {
         session_id TEXT NOT NULL,
         role TEXT NOT NULL,
         content TEXT NOT NULL,
+        attachments_json TEXT NOT NULL DEFAULT '[]',
         thinking TEXT NOT NULL DEFAULT '',
         tool_calls_json TEXT NOT NULL DEFAULT '[]',
         tool_call_id TEXT,
@@ -159,6 +182,9 @@ export class AgentSessionStore {
         id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
         prompt TEXT NOT NULL,
+        schedule_kind TEXT NOT NULL DEFAULT 'interval',
+        cron_expr TEXT,
+        timezone TEXT NOT NULL DEFAULT 'UTC',
         interval_ms INTEGER NOT NULL,
         next_run_at INTEGER NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1,
@@ -167,6 +193,25 @@ export class AgentSessionStore {
         created_at INTEGER NOT NULL
       );
     `)
+    this.ensureMigrations()
+  }
+
+  private ensureMigrations(): void {
+    const msgCols = this.db.prepare('PRAGMA table_info(messages)').all() as { name?: string }[]
+    if (!msgCols.some(c => c.name === 'attachments_json')) {
+      this.db.exec("ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+    }
+    const taskCols = this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as { name?: string }[]
+    const taskNames = new Set(taskCols.map(c => c.name ?? ''))
+    if (!taskNames.has('schedule_kind')) {
+      this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN schedule_kind TEXT NOT NULL DEFAULT 'interval'")
+    }
+    if (!taskNames.has('cron_expr')) {
+      this.db.exec('ALTER TABLE scheduled_tasks ADD COLUMN cron_expr TEXT')
+    }
+    if (!taskNames.has('timezone')) {
+      this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
+    }
   }
 
   ensureSession(input: {
@@ -254,12 +299,13 @@ export class AgentSessionStore {
   appendMessage(sessionId: string, msg: LlmMessage & { readonly routeUsed?: string }): StoredMessageRecord {
     const now = Date.now()
     const info = this.db.prepare(`
-      INSERT INTO messages (session_id, role, content, thinking, tool_calls_json, tool_call_id, tool_name, route_used, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sessionId,
       msg.role,
       msg.content,
+      JSON.stringify(msg.attachments ?? []),
       msg.thinking ?? '',
       JSON.stringify(msg.toolCalls ?? []),
       msg.toolCallId ?? null,
@@ -281,6 +327,7 @@ export class AgentSessionStore {
       sessionId,
       role: msg.role,
       content: msg.content,
+      ...(msg.attachments !== undefined && msg.attachments.length > 0 ? { attachments: msg.attachments } : {}),
       thinking: msg.thinking ?? '',
       toolCalls: msg.toolCalls ?? [],
       ...(msg.toolCallId === undefined ? {} : { toolCallId: msg.toolCallId }),
@@ -299,11 +346,13 @@ export class AgentSessionStore {
       const toolCallId = typeof row.tool_call_id === 'string' ? row.tool_call_id : undefined
       const toolName = typeof row.tool_name === 'string' ? row.tool_name : undefined
       const routeUsed = typeof row.route_used === 'string' ? row.route_used : undefined
+      const attachments = parseAttachments(asStr(row.attachments_json))
       return {
         id: asNum(row.id),
         sessionId: asStr(row.session_id),
         role: asStr(row.role) as LlmMessage['role'],
         content: asStr(row.content),
+        ...(attachments.length > 0 ? { attachments } : {}),
         thinking: asStr(row.thinking),
         toolCalls: parseToolCalls(asStr(row.tool_calls_json)),
         ...(toolCallId === undefined ? {} : { toolCallId }),
@@ -331,19 +380,40 @@ export class AgentSessionStore {
     }))
   }
 
-  scheduleTask(input: { readonly sessionId: string; readonly prompt: string; readonly intervalMs: number }): ScheduledTaskRecord {
-    const now = Date.now()
+  scheduleTask(input: {
+    readonly sessionId: string
+    readonly prompt: string
+    readonly intervalMs?: number
+    readonly scheduleKind?: ScheduleKind
+    readonly cronExpr?: string
+    readonly timezone?: string
+    readonly delayMs?: number
+    readonly now?: number
+  }): ScheduledTaskRecord {
+    const now = input.now ?? Date.now()
     const id = `tsk_${randomUUID().slice(0, 8)}`
-    const intervalMs = Math.max(60_000, Math.floor(input.intervalMs))
-    const nextRunAt = now + intervalMs
+    const scheduleKind: ScheduleKind = input.scheduleKind
+      ?? (input.cronExpr ? 'cron' : 'interval')
+    const timezone = input.timezone?.trim() || 'UTC'
+    const intervalMs = Math.max(60_000, Math.floor(input.intervalMs ?? 3_600_000))
+    let nextRunAt = now + intervalMs
+    if (scheduleKind === 'cron') {
+      if (!input.cronExpr) throw new Error('cronExpr is required when scheduleKind is "cron".')
+      nextRunAt = computeNextCronRunMs(input.cronExpr, timezone, now)
+    } else if (scheduleKind === 'once') {
+      nextRunAt = now + Math.max(1_000, Math.floor(input.delayMs ?? intervalMs))
+    }
     this.db.prepare(`
-      INSERT INTO scheduled_tasks (id, session_id, prompt, interval_ms, next_run_at, enabled, last_status, created_at)
-      VALUES (?, ?, ?, ?, ?, 1, 'pending', ?)
-    `).run(id, input.sessionId, input.prompt, intervalMs, nextRunAt, now)
+      INSERT INTO scheduled_tasks (id, session_id, prompt, schedule_kind, cron_expr, timezone, interval_ms, next_run_at, enabled, last_status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)
+    `).run(id, input.sessionId, input.prompt, scheduleKind, input.cronExpr ?? null, timezone, intervalMs, nextRunAt, now)
     return {
       id,
       sessionId: input.sessionId,
       prompt: input.prompt,
+      scheduleKind,
+      ...(input.cronExpr === undefined ? {} : { cronExpr: input.cronExpr }),
+      timezone,
       intervalMs,
       nextRunAt,
       enabled: true,
@@ -354,17 +424,25 @@ export class AgentSessionStore {
 
   listScheduledTasks(): ScheduledTaskRecord[] {
     const rows = this.db.prepare('SELECT * FROM scheduled_tasks ORDER BY next_run_at ASC').all() as SqlRow[]
-    return rows.map(row => ({
-      id: asStr(row.id),
-      sessionId: asStr(row.session_id),
-      prompt: asStr(row.prompt),
-      intervalMs: asNum(row.interval_ms),
-      nextRunAt: asNum(row.next_run_at),
-      enabled: asNum(row.enabled) === 1,
-      ...(typeof row.last_run_at === 'number' ? { lastRunAt: row.last_run_at } : {}),
-      lastStatus: asStr(row.last_status),
-      createdAt: asNum(row.created_at),
-    }))
+    return rows.map((row) => {
+      const cronExpr = typeof row.cron_expr === 'string' && row.cron_expr.length > 0 ? row.cron_expr : undefined
+      const rawKind = asStr(row.schedule_kind)
+      const scheduleKind: ScheduleKind = rawKind === 'cron' || rawKind === 'once' ? rawKind : 'interval'
+      return {
+        id: asStr(row.id),
+        sessionId: asStr(row.session_id),
+        prompt: asStr(row.prompt),
+        scheduleKind,
+        ...(cronExpr === undefined ? {} : { cronExpr }),
+        timezone: asStr(row.timezone) || 'UTC',
+        intervalMs: asNum(row.interval_ms),
+        nextRunAt: asNum(row.next_run_at),
+        enabled: asNum(row.enabled) === 1,
+        ...(typeof row.last_run_at === 'number' ? { lastRunAt: row.last_run_at } : {}),
+        lastStatus: asStr(row.last_status),
+        createdAt: asNum(row.created_at),
+      }
+    })
   }
 
   listDueTasks(now: number = Date.now()): ScheduledTaskRecord[] {
@@ -372,9 +450,25 @@ export class AgentSessionStore {
   }
 
   markTaskRun(id: string, status: string, now: number = Date.now()): void {
-    const row = this.db.prepare('SELECT interval_ms FROM scheduled_tasks WHERE id = ?').get(id) as SqlRow | undefined
+    const row = this.db.prepare(
+      'SELECT interval_ms, schedule_kind, cron_expr, timezone FROM scheduled_tasks WHERE id = ?',
+    ).get(id) as SqlRow | undefined
     if (row === undefined) return
-    const nextRunAt = now + Math.max(60_000, asNum(row.interval_ms))
+    const kind = asStr(row.schedule_kind)
+    if (kind === 'once') {
+      this.db.prepare(
+        'UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, enabled = 0 WHERE id = ?',
+      ).run(now, status.slice(0, 200), id)
+      return
+    }
+    let nextRunAt = now + Math.max(60_000, asNum(row.interval_ms))
+    if (kind === 'cron') {
+      const expr = asStr(row.cron_expr)
+      const tz = asStr(row.timezone) || 'UTC'
+      if (expr.length > 0) {
+        nextRunAt = computeNextCronRunMs(expr, tz, now)
+      }
+    }
     this.db.prepare(`
       UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, next_run_at = ? WHERE id = ?
     `).run(now, status.slice(0, 200), nextRunAt, id)

@@ -1,17 +1,25 @@
 #!/usr/bin/env node
 /**
- * Sovereign Local PC GPU Bridge & Skydive Heartbeat Daemon.
- * Runs on your local Windows/macOS/Linux PC (NOT on the GPU-less VPS).
+ * Nyx OS v2.0 Cross-Platform Local PC GPU Bridge & Skydive Co-Pilot Daemon.
+ * Runs on your local Windows / macOS / Linux PC (NOT on the GPU-less VPS).
  * 1) Probes your local OpenAI-compatible GPU server (Ollama / LM Studio / vLLM / llama.cpp).
  * 2) Optionally keeps an encrypted SSH reverse tunnel (`ssh -R`) alive to the VPS.
- * 3) Sends HMAC-SHA256 signed presence heartbeats to `/sovereign/mesh/heartbeat` every 30s
- *    so `model-router` routes `pc-gpu-preferred` / `sovereign-local` traffic to your PC
- *    when awake and falls back to cloud subscriptions/DeepSeek automatically when asleep.
+ * 3) Sends HMAC-SHA256 signed presence heartbeats to `/nyx/mesh/heartbeat`.
+ * 4) With `--enable-skydive`: captures real cross-platform screenshots with SHA-256 frame
+ *    deduplication, streams frames to `/nyx/skydive/bridge`, executes confirmed OS mouse/key
+ *    actions (`cliclick`/`osascript`, `xdotool`, PowerShell), and serves a local HTML5 HUD +
+ *    push-to-talk WebAudio overlay on `--hud-port` (default 21435).
  */
 
-import { spawn } from 'node:child_process'
-import { createHmac } from 'node:crypto'
+import { execFile, spawn } from 'node:child_process'
+import { createHash, createHmac } from 'node:crypto'
+import { readFileSync, unlinkSync } from 'node:fs'
+import { createServer } from 'node:http'
 import os from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 function readFlag(flag) {
   const idx = process.argv.indexOf(flag)
@@ -26,6 +34,9 @@ const localLlmUrl = (readFlag('--llm-url') ?? process.env.PC_LLM_URL ?? 'http://
 const sshReverseTarget = readFlag('--ssh-reverse') ?? process.env.PC_SSH_REVERSE
 const tunnelPort = Number(readFlag('--tunnel-port') ?? process.env.PC_TUNNEL_PORT ?? '21434')
 const intervalMs = Math.max(5000, Number(readFlag('--interval-ms') ?? process.env.PC_HEARTBEAT_MS ?? '30000'))
+const enableSkydive = process.argv.includes('--enable-skydive') || process.env.PC_ENABLE_SKYDIVE === 'true'
+const skydiveIntervalMs = Math.max(1500, Number(readFlag('--skydive-interval-ms') ?? process.env.PC_SKYDIVE_MS ?? '4000'))
+const hudPort = Number(readFlag('--hud-port') ?? process.env.PC_HUD_PORT ?? '21435')
 const advertisedLlmUrl = (
   readFlag('--advertise-url')
   ?? process.env.PC_ADVERTISED_LLM_URL
@@ -33,7 +44,7 @@ const advertisedLlmUrl = (
 ).replace(/\/+$/, '')
 
 if (!vpsUrl || !secret) {
-  console.error('Usage: SOVEREIGN_VPS_URL=https://agent.example.com SOVEREIGN_MESH_SECRET=... node sovereign-pc-bridge.mjs')
+  console.error('Usage: SOVEREIGN_VPS_URL=https://agent.example.com SOVEREIGN_MESH_SECRET=... node sovereign-pc-bridge.mjs [--enable-skydive]')
   process.exit(1)
 }
 
@@ -43,8 +54,15 @@ function detectPlatform() {
   return 'linux'
 }
 
+function signPayload(payloadStr) {
+  return `sha256=${createHmac('sha256', secret).update(Buffer.from(payloadStr, 'utf8')).digest('hex')}`
+}
+
 let tunnelChild
 let shuttingDown = false
+let lastFrameDigest = ''
+let latestHudAnnotations = []
+let latestState = 'idle'
 
 function startReverseTunnel() {
   if (!sshReverseTarget || shuttingDown) return
@@ -91,6 +109,128 @@ async function probeLocalModels() {
   }
 }
 
+async function captureScreenPng() {
+  const tmpFile = join(os.tmpdir(), `nyx-skydive-${Date.now()}.png`)
+  try {
+    if (process.platform === 'darwin') {
+      await execFileAsync('screencapture', ['-x', '-t', 'png', tmpFile], { timeout: 5000 })
+      return readFileSync(tmpFile)
+    }
+    if (process.platform === 'win32') {
+      const ps = [
+        'Add-Type -AssemblyName System.Windows.Forms,System.Drawing;',
+        '$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;',
+        '$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;',
+        '$g=[System.Drawing.Graphics]::FromImage($bmp);',
+        '$g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);',
+        `$bmp.Save('${tmpFile.replaceAll("'", "''")}',[System.Drawing.Imaging.ImageFormat]::Png);`,
+      ].join('')
+      await execFileAsync('powershell', ['-NoProfile', '-Command', ps], { timeout: 8000 })
+      return readFileSync(tmpFile)
+    }
+    try {
+      await execFileAsync('grim', [tmpFile], { timeout: 5000 })
+      return readFileSync(tmpFile)
+    } catch {
+      await execFileAsync('import', ['-window', 'root', tmpFile], { timeout: 5000 })
+      return readFileSync(tmpFile)
+    }
+  } catch {
+    return null
+  } finally {
+    try { unlinkSync(tmpFile) } catch {}
+  }
+}
+
+async function executeConfirmedOsAction(act) {
+  const x = Math.round(Number(act.x ?? 0))
+  const y = Math.round(Number(act.y ?? 0))
+  try {
+    if (process.platform === 'darwin') {
+      if (act.action === 'click') await execFileAsync('cliclick', [`c:${x},${y}`])
+      else if (act.action === 'type' && act.text) await execFileAsync('cliclick', [`t:${act.text}`])
+      else if (act.action === 'hotkey' && act.hotkey) await execFileAsync('osascript', ['-e', `tell application "System Events" to keystroke "${act.hotkey}"`])
+    } else if (process.platform === 'win32') {
+      if (act.action === 'type' && act.text) {
+        const safe = String(act.text).replaceAll("'", "''")
+        await execFileAsync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms;[System.Windows.Forms.SendKeys]::SendWait('${safe}')`])
+      }
+    } else {
+      if (act.action === 'click') await execFileAsync('xdotool', ['mousemove', String(x), String(y), 'click', '1'])
+      else if (act.action === 'type' && act.text) await execFileAsync('xdotool', ['type', '--', String(act.text)])
+      else if (act.action === 'hotkey' && act.hotkey) await execFileAsync('xdotool', ['key', String(act.hotkey)])
+    }
+    return 'executed'
+  } catch (err) {
+    return `error:${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+async function skydiveTick() {
+  const img = await captureScreenPng()
+  if (img !== null) {
+    const digest = createHash('sha256').update(img).digest('hex').slice(0, 16)
+    const body = {
+      op: 'frame',
+      windowTitle: os.hostname(),
+      digest,
+      summary: digest === lastFrameDigest ? 'unchanged' : `frame:${img.byteLength}B`,
+      ...(digest === lastFrameDigest ? {} : { imageBase64: img.toString('base64'), mimeType: 'image/png' }),
+    }
+    lastFrameDigest = digest
+    const payload = JSON.stringify(body)
+    const res = await fetch(`${vpsUrl}/nyx/skydive/bridge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-nyx-signature': signPayload(payload) },
+      body: payload,
+    }).catch(() => undefined)
+    if (res?.ok) {
+      const data = await res.json()
+      const ready = Array.isArray(data?.readyActions) ? data.readyActions : []
+      for (const act of ready) {
+        const outcome = await executeConfirmedOsAction(act)
+        const ackStr = JSON.stringify({ op: 'ack', actionId: act.id, outcome })
+        await fetch(`${vpsUrl}/nyx/skydive/bridge`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-nyx-signature': signPayload(ackStr) },
+          body: ackStr,
+        }).catch(() => undefined)
+      }
+    }
+  }
+  const pullStr = JSON.stringify({ op: 'pull' })
+  const pullRes = await fetch(`${vpsUrl}/nyx/skydive/bridge`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-nyx-signature': signPayload(pullStr) },
+    body: pullStr,
+  }).catch(() => undefined)
+  if (pullRes?.ok) {
+    const snap = await pullRes.json()
+    latestHudAnnotations = Array.isArray(snap?.annotations) ? snap.annotations : []
+    latestState = typeof snap?.state === 'string' ? snap.state : 'idle'
+  }
+}
+
+function startLocalHudServer() {
+  const srv = createServer((req, res) => {
+    if (req.url === '/state') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ state: latestState, annotations: latestHudAnnotations }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html><html><head><title>Nyx Skydive HUD</title><style>
+      body{margin:0;background:transparent;font-family:system-ui;color:#38bdf8;overflow:hidden}
+      .pill{position:fixed;top:12px;right:12px;background:rgba(2,6,23,.82);padding:6px 12px;border-radius:99px;border:1px solid rgba(56,189,248,.4);font-size:12px}
+      .ann{position:fixed;border:2px solid #38bdf8;border-radius:6px;padding:2px 6px;background:rgba(2,6,23,.65);font-size:11px;pointer-events:none}
+    </style></head><body><div class="pill" id="p">Nyx Skydive · connecting</div><div id="layer"></div>
+    <script>setInterval(async()=>{try{const d=await (await fetch('/state')).json();document.getElementById('p').textContent='Nyx Skydive · '+d.state;document.getElementById('layer').innerHTML=(d.annotations||[]).map(a=>'<div class="ann" style="left:'+a.x+'px;top:'+a.y+'px;border-color:'+(a.color||'#38bdf8')+'">'+a.label+'</div>').join('');}catch{}},800)</script></body></html>`)
+  })
+  srv.listen(hudPort, '127.0.0.1', () => {
+    console.log(`[pc-bridge] Local Skydive HUD overlay running at http://127.0.0.1:${hudPort}`)
+  })
+}
+
 async function sendHeartbeat() {
   const probe = await probeLocalModels()
   const payload = JSON.stringify({
@@ -102,18 +242,18 @@ async function sendHeartbeat() {
       gpuAvailable: probe.gpuAvailable,
       llmEndpoint: advertisedLlmUrl,
       llmModels: probe.llmModels,
-      skydiveReady: true,
+      skydiveReady: enableSkydive,
       tunnelMode: sshReverseTarget ? 'ssh-reverse' : 'tailscale-or-direct',
     },
   })
-  const sig = createHmac('sha256', secret).update(Buffer.from(payload, 'utf8')).digest('hex')
+  const sig = signPayload(payload)
   try {
     const res = await fetch(`${vpsUrl}/nyx/mesh/heartbeat`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-nyx-signature': `sha256=${sig}`,
-        'x-sovereign-signature': `sha256=${sig}`,
+        'x-nyx-signature': sig,
+        'x-sovereign-signature': sig,
       },
       body: payload,
     })
@@ -142,3 +282,7 @@ process.on('SIGTERM', () => {
 startReverseTunnel()
 await sendHeartbeat()
 setInterval(() => { void sendHeartbeat() }, intervalMs)
+if (enableSkydive) {
+  startLocalHudServer()
+  setInterval(() => { void skydiveTick() }, skydiveIntervalMs)
+}

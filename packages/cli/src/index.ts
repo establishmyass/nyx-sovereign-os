@@ -1,6 +1,6 @@
 /**
- * @nyx-os/cli — Unified bootstrapper (`createNyxOs`) mounting the 100% pure
- * 15-package Nyx OS v1.0 sovereign micro-kernel and all 65 native weapons.
+ * @nyx-os/cli — Unified v2.0 bootstrapper (`createNyxOs`) mounting the pure
+ * 15-package Nyx OS v2.0 sovereign micro-kernel, all 85 native weapons, and full autonomous wiring.
  * @module @nyx-os/cli
  */
 
@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { NyxAgentService } from '@nyx-os/agent'
 import { NyxChannelsService } from '@nyx-os/channels'
 import { NyxCortexService } from '@nyx-os/cortex'
-import { NyxForgeService } from '@nyx-os/forge'
+import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import {
   CredentialsVault,
   NyxHttpServer,
@@ -17,7 +17,7 @@ import {
   SystemPromptRegistry,
   ToolRegistry,
 } from '@nyx-os/kernel'
-import { NyxLlmService } from '@nyx-os/llm'
+import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
 import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxMissionsService } from '@nyx-os/missions'
@@ -27,7 +27,7 @@ import { NyxSentinelService, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxSkydiveService } from '@nyx-os/skydive'
 import { NyxWebService } from '@nyx-os/web'
 
-export const NYX_OS_VERSION = '1.0.0'
+export const NYX_OS_VERSION = '2.0.0'
 
 export interface NyxOsBootOptions {
   readonly homeDir?: string
@@ -37,9 +37,11 @@ export interface NyxOsBootOptions {
   readonly authToken?: string
   readonly env?: NodeJS.ProcessEnv
   readonly enableTelegramPolling?: boolean
+  readonly sentinelBlockOnAsk?: boolean
   readonly watchdogIntervalMs?: number
   readonly schedulerIntervalMs?: number
   readonly dreamIntervalMs?: number
+  readonly missionAutopilotIntervalMs?: number
 }
 
 export interface NyxOsInstance {
@@ -114,6 +116,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const sentinel = await kernel.mount(new NyxSentinelService({
     auditDbPath: join(dbDir, 'sentinel-audit.sqlite'),
+    blockOnAsk: options.sentinelBlockOnAsk ?? true,
   }))
   const webhookUrl = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_URL')
   const webhookSecret = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_SECRET')
@@ -133,6 +136,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const missions = await kernel.mount(new NyxMissionsService({
     dbPath: join(dbDir, 'missions.sqlite'),
+    autopilotIntervalMs: options.missionAutopilotIntervalMs ?? 0,
   }))
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(dbDir, 'forge.sqlite'),
@@ -158,7 +162,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const agent = await kernel.mount(new NyxAgentService({
     dbPath: join(dbDir, 'agent.sqlite'),
     workspaceRoot: options.workspaceRoot ?? process.cwd(),
+    skillsDir: join(homeDir, 'skills'),
+    artifactsDir: join(homeDir, 'artifacts'),
     ...(cdpUrl === undefined ? {} : { cdpUrl }),
+    ...(authToken === undefined ? {} : { shareSecret: vault.resolve('NYX_SHARE_SECRET') ?? authToken }),
     schedulerIntervalMs: options.schedulerIntervalMs ?? 30_000,
   }))
   const web = await kernel.mount(new NyxWebService({}))
@@ -175,9 +182,78 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     }
   })
 
-  // Wire Telegram conversational commands and inline Sentinel approval cards.
+  // Wire optional dense embeddings (PC GPU / OpenAI `/embeddings`, falling back cleanly offline).
+  memory.setDenseEmbedder(async (text) => {
+    const node = mesh.listOnlinePcGpuNodes()[0]
+    const openaiKey = vault.resolve('OPENAI_API_KEY') ?? vault.resolve('OPENAI_OAUTH_TOKEN')
+    const baseUrl = node !== undefined
+      ? node.llmEndpoint
+      : (openaiKey !== undefined ? (vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1') : undefined)
+    if (baseUrl === undefined) return undefined
+    const model = node !== undefined
+      ? (vault.resolve('SOVEREIGN_PC_EMBED_MODEL') ?? 'nomic-embed-text')
+      : 'text-embedding-3-small'
+    const auth = node !== undefined ? (vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc') : openaiKey
+    try {
+      const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/embeddings`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(auth ? { authorization: `Bearer ${auth}` } : {}),
+        },
+        body: JSON.stringify({ model, input: text.slice(0, 4000) }),
+        signal: AbortSignal.timeout(4000),
+      })
+      if (!res.ok) return undefined
+      const data = await res.json() as { data?: { embedding?: number[] }[] }
+      const arr = data.data?.[0]?.embedding
+      return Array.isArray(arr) && arr.length > 0 ? new Float32Array(arr) : undefined
+    } catch {
+      return undefined
+    }
+  })
+
+  // Wire autonomous mission autopilot step executor.
+  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification }) => {
+    try {
+      const res = await agent.chat({
+        sessionId: `mission:${mission.id}:step:${stepIndex}`,
+        role: 'coder',
+        message: `Execute mission step #${stepIndex} for "${mission.title}" (${mission.objective}).\nStep: ${stepTitle}${verification ? `\nVerification: ${verification}` : ''}\nPrefix your reply with VERIFIED: or BLOCKED: followed by concise evidence.`,
+        actor: 'mission-autopilot',
+        maxSteps: 8,
+      })
+      const blocked = /^\s*BLOCKED:/i.test(res.text)
+      return { status: blocked ? 'blocked' : 'verified', evidence: res.text.slice(0, 1200) }
+    } catch (error) {
+      return { status: 'blocked', evidence: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  // Wire LLM-backed Cortex sleep-time reflection dreaming.
+  cortex.setDreamSynthesizer(async ({ deterministicSummary, signals, pinnedMemoriesContext }) => {
+    const plan = router.resolveRolePlan('heartbeat-daemon')
+    const out = await llm.complete({
+      route: plan.primaryRoute,
+      fallbackRoute: plan.fallbackRoute,
+      systemPrompt: 'You are Nyx OS sleeping consciousness. Produce 2-4 crisp bullet insights and proactive next actions for the owner.',
+      messages: [{
+        role: 'user',
+        content: `Summary:\n${deterministicSummary}\n\nSignals:\n${JSON.stringify(signals.slice(0, 8))}\n\nPinned memories:\n${pinnedMemoriesContext.slice(0, 1200)}`,
+      }],
+      purpose: 'auxiliary',
+    })
+    return out.text.trim()
+  })
+
+  // Wire Telegram multimodal voice/photo + streaming editMessageText + /stop + Sentinel & Draft inline buttons.
   channels.setTelegramHooks({
     onApprovalDecision: (code, action, actor) => sentinel.decidePending(code, action, actor),
+    onDraftDecision: async (draftId, decision, actor) => {
+      const updated = await forge.decideDraft({ id: draftId, decision, actor })
+      return updated.status === 'executed' || updated.status === 'approved' || updated.status === 'rejected'
+    },
+    onStopSession: chatId => agent.abortSession(`tg:${chatId}`),
     onCommand: async ({ chatId, command }) => {
       if (command === 'status') {
         const h = pulse.health()
@@ -196,20 +272,82 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         agent.deleteSession(`tg:${chatId}`)
         return 'Started a fresh Telegram session with Nyx.'
       }
-      return 'Commands: /status, /fleet, /new, /approve <code>, /trust <code>, /deny <code>'
+      return 'Commands: /status, /fleet, /new, /stop, /approve <code>, /trust <code>, /deny <code>'
     },
-    onMessage: async ({ chatId, text }) => {
+    onMessage: async ({ chatId, text, media, onProgressDelta }) => {
+      const attachments: LlmAttachment[] = []
+      let effectiveText = text
+      for (const item of media) {
+        if (item.kind === 'audio') {
+          const transcript = await llm.transcribeAudio({ dataBase64: item.dataBase64, mimeType: item.mimeType })
+            .then(r => r.text)
+            .catch(() => undefined)
+          if (transcript) {
+            effectiveText = `${effectiveText}\n[Voice]: ${transcript}`.trim()
+            attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64, transcript })
+          } else {
+            attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64 })
+          }
+        } else if (item.kind === 'image') {
+          attachments.push({ kind: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 })
+        } else {
+          attachments.push({
+            kind: 'document',
+            mimeType: item.mimeType,
+            dataBase64: item.dataBase64,
+            ...(item.filename === undefined ? {} : { filename: item.filename }),
+          })
+        }
+      }
+      let streamed = ''
       const res = await agent.chat({
         sessionId: `tg:${chatId}`,
-        message: text,
+        message: effectiveText,
+        ...(attachments.length > 0 ? { attachments } : {}),
         actor: `telegram:${chatId}`,
+        onEvent: (ev) => {
+          if (ev.type === 'text-delta' && onProgressDelta !== undefined) {
+            streamed += ev.delta
+            void onProgressDelta(streamed)
+          }
+        },
       })
       return res.text
     },
   })
 
+  // Wire WhatsApp, Slack Events, and reactive webhook auto-wake into the autonomous agent.
+  channels.setWhatsAppHook(async (msg) => {
+    const res = await agent.chat({
+      sessionId: `wa:${msg.from}`,
+      message: msg.text,
+      actor: `whatsapp:${msg.from}`,
+    })
+    return res.text
+  })
+  channels.setSlackHook(async (ev) => {
+    const res = await agent.chat({
+      sessionId: `slack:${ev.channel}:${ev.threadTs}`,
+      message: ev.text,
+      actor: `slack:${ev.user}`,
+    })
+    return res.text
+  })
+  channels.setReactiveEventHook(async (ev) => {
+    await agent.chat({
+      sessionId: `event:${ev.source}:${Date.now()}`,
+      role: 'heartbeat-daemon',
+      message: `[Reactive Webhook ${ev.source} · ${ev.urgency}] ${ev.title}\n${ev.body}`,
+      actor: `webhook:${ev.source}`,
+      maxSteps: 6,
+    })
+  })
+
   const offApproval = kernel.on<PendingImApproval>('sentinel:approval-requested', (approval) => {
     void channels.telegram?.sendApprovalRequest(approval)
+  })
+  const offDraft = kernel.on<ActionDraftRecord>('forge:draft-staged', (draft) => {
+    void channels.telegram?.sendDraftApprovalRequest(draft)
   })
 
   return {
@@ -235,6 +373,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     listen: () => http.listen(),
     shutdown: async () => {
       offApproval()
+      offDraft()
       await http.close()
       await kernel.shutdown()
     },

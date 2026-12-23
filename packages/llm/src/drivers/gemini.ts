@@ -7,26 +7,40 @@ import { randomUUID } from 'node:crypto'
 import { iterateSseData } from '../sse.ts'
 import {
   LlmHttpError,
+  type LlmAttachment,
   type LlmMessage,
   type LlmStreamEvent,
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
 
-function formatGeminiContents(messages: readonly LlmMessage[]): Record<string, unknown>[] {
+function attachmentToGeminiPart(att: LlmAttachment): Record<string, unknown> {
+  if (att.kind === 'image' || att.kind === 'audio') {
+    return { inlineData: { mimeType: att.mimeType, data: att.dataBase64 } }
+  }
+  if (att.dataBase64 !== undefined && att.dataBase64.length > 0) {
+    return { inlineData: { mimeType: att.mimeType, data: att.dataBase64 } }
+  }
+  return { text: att.text ?? `[Document: ${att.filename ?? att.mimeType}]` }
+}
+
+export function formatGeminiContents(messages: readonly LlmMessage[]): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
   for (const msg of messages) {
     if (msg.role === 'system') continue
     if (msg.role === 'tool') {
-      out.push({
-        role: 'user',
-        parts: [{
-          functionResponse: {
-            name: msg.toolName ?? 'tool',
-            response: { result: msg.content },
-          },
-        }],
-      })
+      const parts: Record<string, unknown>[] = [{
+        functionResponse: {
+          name: msg.toolName ?? 'tool',
+          response: { result: msg.content },
+        },
+      }]
+      if (msg.attachments !== undefined && msg.attachments.length > 0) {
+        for (const att of msg.attachments) {
+          parts.push(attachmentToGeminiPart(att))
+        }
+      }
+      out.push({ role: 'user', parts })
       continue
     }
     if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
@@ -38,9 +52,18 @@ function formatGeminiContents(messages: readonly LlmMessage[]): Record<string, u
       out.push({ role: 'model', parts })
       continue
     }
+    const parts: Record<string, unknown>[] = []
+    if (msg.content.length > 0 || msg.attachments === undefined || msg.attachments.length === 0) {
+      parts.push({ text: msg.content })
+    }
+    if (msg.attachments !== undefined) {
+      for (const att of msg.attachments) {
+        parts.push(attachmentToGeminiPart(att))
+      }
+    }
     out.push({
       role: msg.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: msg.content }],
+      parts,
     })
   }
   return out

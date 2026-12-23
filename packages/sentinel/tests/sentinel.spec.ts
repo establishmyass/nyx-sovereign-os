@@ -68,4 +68,47 @@ describe('@nyx-os/sentinel', () => {
     expect(await pending.promise).toBe('trust')
     expect(sentinel.activeTrustLeases().length).toBe(1)
   })
+
+  it('suspends tool invocation when blockOnAsk is enabled until owner approves or denies', async () => {
+    kernel = new NyxKernel()
+    const tools = new ToolRegistry(kernel)
+    kernel.provide('tools', tools)
+
+    const sentinel = await kernel.mount(new NyxSentinelService({
+      auditDbPath: ':memory:',
+      blockOnAsk: true,
+      approvalTimeoutMs: 5000,
+      rules: [{ toolPattern: 'ssh_exec', action: 'ask', reason: 'Remote SSH requires owner tap' }],
+    }))
+    tools.register(defineTool({
+      name: 'ssh_exec',
+      description: 'remote ssh',
+      parameters: { host: { type: 'string', required: true } },
+      execute: args => `ok:${String(args.host)}`,
+    }))
+
+    const requested: string[] = []
+    let autoApprove = true
+    kernel.on<{ code: string }>('sentinel:approval-requested', (approval) => {
+      requested.push(approval.code)
+      if (autoApprove) {
+        queueMicrotask(() => sentinel.decidePending(approval.code, 'approve', 'telegram:owner'))
+      }
+    })
+
+    const approved = await tools.invoke('ssh_exec', { host: 'vps-1' }, { sessionId: 'b1', actor: 'agent' })
+    expect(approved.ok).toBe(true)
+    expect(approved.output).toBe('ok:vps-1')
+    expect(requested.length).toBe(1)
+
+    autoApprove = false
+    const deniedPromise = tools.invoke('ssh_exec', { host: 'vps-2' }, { sessionId: 'b2', actor: 'agent' })
+    // Wait a tick for the pending hold to register
+    await new Promise(r => setTimeout(r, 10))
+    const pendingList = sentinel.pendingApprovals()
+    expect(pendingList.length).toBe(1)
+    sentinel.decidePending(pendingList[0]?.code ?? '', 'deny', 'telegram:owner')
+    const denied = await deniedPromise
+    expect(denied.blocked).toBe(true)
+  })
 })

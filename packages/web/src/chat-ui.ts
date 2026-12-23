@@ -78,14 +78,21 @@ export const CHAT_TAB_HTML = `
             </select>
             <input id="chat-route-override" placeholder="Optional route override (e.g. pc-gpu/qwen3)" />
           </div>
+          <div class="row2">
+            <input id="chat-teammate-id" placeholder="Optional Teammate ID (named bot persona)" />
+            <input type="file" id="chat-attachment" accept="image/*,audio/*,application/pdf" />
+          </div>
           <div class="chat-thread" id="chat-thread">
-            <div class="muted sub">Ask Nyx anything — full ReAct loop, parallel tools, Sentinel guardrails, and live streaming.</div>
+            <div class="muted sub">Ask Nyx anything — multimodal attachments, parallel tools, Sentinel holds, live streaming, and mid-flight Hard Stop.</div>
           </div>
           <form class="stack" id="chat-form">
             <textarea id="chat-input" placeholder="Message Nyx... (Enter to send, Shift+Enter for newline)" rows="2"></textarea>
             <div class="actions" style="justify-content:space-between;">
               <span class="sub muted mono" id="chat-status">idle</span>
-              <button type="submit" class="primary" id="chat-send-btn">Send Stream</button>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="danger" id="chat-stop-btn">Hard Stop</button>
+                <button type="submit" class="primary" id="chat-send-btn">Send Stream</button>
+              </div>
             </div>
           </form>
         </div>
@@ -174,6 +181,17 @@ export const CHAT_SCRIPT = `
         }
       });
 
+      document.getElementById('chat-stop-btn').addEventListener('click', async () => {
+        if (!activeSessionId) { notify('No active session to stop.'); return; }
+        await fetch(base + '/api/chat/stop', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: activeSessionId }),
+        });
+        document.getElementById('chat-status').textContent = 'stopped';
+        chatBusy = false;
+      });
+
       document.getElementById('chat-form').addEventListener('submit', async (ev) => {
         ev.preventDefault();
         if (chatBusy) return;
@@ -187,9 +205,24 @@ export const CHAT_SCRIPT = `
         const thread = document.getElementById('chat-thread');
         if (thread.querySelector('.muted.sub')) thread.innerHTML = '';
 
+        const fileEl = document.getElementById('chat-attachment');
+        const attachments = [];
+        if (fileEl && fileEl.files && fileEl.files[0]) {
+          const f = fileEl.files[0];
+          const b64 = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+            reader.readAsDataURL(f);
+          });
+          const mime = f.type || 'application/octet-stream';
+          const kind = mime.startsWith('image/') ? 'image' : (mime.startsWith('audio/') ? 'audio' : 'document');
+          attachments.push({ kind, mimeType: mime, dataBase64: b64, filename: f.name });
+          fileEl.value = '';
+        }
+
         const userDiv = document.createElement('div');
         userDiv.className = 'msg user';
-        userDiv.textContent = message;
+        userDiv.textContent = attachments.length ? message + ' [' + attachments[0].kind + ' attached]' : message;
         thread.appendChild(userDiv);
 
         const asstDiv = document.createElement('div');
@@ -210,6 +243,7 @@ export const CHAT_SCRIPT = `
 
         const role = document.getElementById('chat-role-select').value;
         const routeOverride = document.getElementById('chat-route-override').value.trim();
+        const teammateId = (document.getElementById('chat-teammate-id')?.value || '').trim();
         statusEl.textContent = 'streaming...';
 
         try {
@@ -221,6 +255,8 @@ export const CHAT_SCRIPT = `
               message,
               role,
               ...(routeOverride ? { routeOverride } : {}),
+              ...(teammateId ? { teammateId } : {}),
+              ...(attachments.length ? { attachments } : {}),
             }),
           });
           if (!res.ok || !res.body) {

@@ -30,20 +30,35 @@ export { MissionError, MissionStore } from './store.ts'
 
 const ACTIVE_MISSIONS_CONTEXT_ORDER = 140
 
+export type MissionStepExecutor = (ctx: {
+  readonly mission: MissionRecord
+  readonly stepIndex: number
+  readonly stepTitle: string
+  readonly verification?: string
+}) => Promise<{ readonly status: 'verified' | 'blocked'; readonly evidence: string }>
+
 export interface NyxMissionsOptions {
   readonly dbPath?: string
   readonly registerTools?: boolean
   readonly injectContext?: boolean
+  readonly autopilotIntervalMs?: number
 }
 
 export class NyxMissionsService extends BaseNyxService {
   private readonly opts: NyxMissionsOptions
   private readonly disposers: Disposer[] = []
   private storeInstance: MissionStore | undefined
+  private stepExecutor: MissionStepExecutor | undefined
+  private autopilotTimer: ReturnType<typeof setInterval> | undefined
 
   constructor(options: NyxMissionsOptions = {}) {
     super('missions')
     this.opts = options
+  }
+
+  /** Attach an autonomous step execution callback (wired to `NyxAgentService.chat` in CLI). */
+  setStepExecutor(fn: MissionStepExecutor | undefined): void {
+    this.stepExecutor = fn
   }
 
   private get store(): MissionStore {
@@ -188,16 +203,104 @@ export class NyxMissionsService extends BaseNyxService {
               lessons: this.recallReflections(String(args.query ?? ''), typeof args.limit === 'number' ? args.limit : 5),
             }),
           })),
+          tools.register(defineTool({
+            name: 'mission_autopilot_step',
+            description: 'Execute the next unverified step of an active autonomous mission using the wired step executor and auto-complete or escalate blockers.',
+            parameters: {
+              missionId: { type: 'string' },
+            },
+            execute: async args => this.runAutopilotStep(
+              typeof args.missionId === 'string' && args.missionId.trim().length > 0 ? args.missionId.trim() : undefined,
+            ),
+          })),
         )
       }
+    }
+
+    const intervalMs = this.opts.autopilotIntervalMs ?? 0
+    if (intervalMs > 0) {
+      this.autopilotTimer = setInterval(() => {
+        void this.runAutopilotStep()
+      }, intervalMs)
+      this.autopilotTimer.unref?.()
     }
   }
 
   override stop(): void {
+    if (this.autopilotTimer !== undefined) {
+      clearInterval(this.autopilotTimer)
+      this.autopilotTimer = undefined
+    }
     while (this.disposers.length > 0) this.disposers.pop()?.()
     this.storeInstance?.close()
     this.storeInstance = undefined
     super.stop()
+  }
+
+  async runAutopilotStep(missionId?: string): Promise<{
+    executed: boolean
+    mission?: MissionRecord
+    stepIndex?: number
+    outcome?: string
+  }> {
+    if (this.stepExecutor === undefined) {
+      return { executed: false, outcome: 'no_step_executor_configured' }
+    }
+    const candidates = missionId !== undefined
+      ? (() => {
+        const m = this.store.getMission(missionId)
+        return m !== undefined && m.status === 'active' ? [m] : []
+      })()
+      : this.store.listMissions('active').sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt)
+    const mission = candidates[0]
+    if (mission === undefined) {
+      return { executed: false, outcome: 'no_active_mission' }
+    }
+    const nextStep = mission.steps.find(s => s.status !== 'verified')
+    if (nextStep === undefined) {
+      const done = await this.completeMission({
+        missionId: mission.id,
+        summary: `Autopilot verified all ${mission.steps.length} step(s).`,
+      })
+      return { executed: true, mission: done, outcome: 'completed' }
+    }
+    this.store.updateStep({
+      missionId: mission.id,
+      stepIndex: nextStep.stepIndex,
+      status: 'in_progress',
+      evidence: 'autopilot executing step',
+    })
+    const result = await this.stepExecutor({
+      mission,
+      stepIndex: nextStep.stepIndex,
+      stepTitle: nextStep.title,
+      ...(nextStep.verification === undefined ? {} : { verification: nextStep.verification }),
+    })
+    if (result.status === 'verified') {
+      const updated = this.store.updateStep({
+        missionId: mission.id,
+        stepIndex: nextStep.stepIndex,
+        status: 'verified',
+        evidence: result.evidence,
+      })
+      const allVerified = updated.steps.every(s => s.status === 'verified')
+      if (allVerified) {
+        const completed = await this.completeMission({
+          missionId: mission.id,
+          summary: `Autopilot verified all ${mission.steps.length} step(s). Final evidence: ${result.evidence.slice(0, 400)}`,
+        })
+        return { executed: true, mission: completed, stepIndex: nextStep.stepIndex, outcome: 'completed' }
+      }
+      return { executed: true, mission: updated, stepIndex: nextStep.stepIndex, outcome: 'verified' }
+    }
+    this.store.updateStep({
+      missionId: mission.id,
+      stepIndex: nextStep.stepIndex,
+      status: 'blocked',
+      evidence: result.evidence,
+    })
+    const blocked = await this.escalateBlocker({ missionId: mission.id, reason: result.evidence })
+    return { executed: true, mission: blocked, stepIndex: nextStep.stepIndex, outcome: 'blocked' }
   }
 
   createMission(input: CreateMissionInput): MissionRecord {

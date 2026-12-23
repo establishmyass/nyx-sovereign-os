@@ -1219,6 +1219,23 @@ ${SKYDIVE_SCRIPT}
       load();
       loadSessions();
       setInterval(load, 15000);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register(base + '/sw.js').catch(() => {});
+      }
+      if (typeof EventSource !== 'undefined') {
+        try {
+          const evs = new EventSource(base + '/api/events/stream');
+          evs.addEventListener('sentinel:approval-requested', (e) => {
+            try { const d = JSON.parse(e.data); notify('Approval required [' + d.code + ']: ' + d.toolName); load(); } catch {}
+          });
+          evs.addEventListener('forge:draft-staged', (e) => {
+            try { const d = JSON.parse(e.data); notify('Draft staged [' + d.id + ']: ' + d.title); load(); } catch {}
+          });
+          evs.addEventListener('browser:takeover-requested', (e) => {
+            try { const d = JSON.parse(e.data); notify('Browser login takeover needed: ' + d.reason); } catch {}
+          });
+        } catch {}
+      }
     })();
   </script>
 </body>

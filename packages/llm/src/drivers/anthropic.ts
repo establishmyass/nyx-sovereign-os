@@ -6,23 +6,64 @@
 import { iterateSseData } from '../sse.ts'
 import {
   LlmHttpError,
+  type LlmAttachment,
   type LlmMessage,
   type LlmStreamEvent,
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
 
-function formatAnthropicMessages(messages: readonly LlmMessage[]): Record<string, unknown>[] {
+function attachmentToAnthropicBlock(att: LlmAttachment): Record<string, unknown> {
+  if (att.kind === 'image') {
+    return {
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: att.mimeType,
+        data: att.dataBase64,
+      },
+    }
+  }
+  if (att.kind === 'document') {
+    if (att.mimeType === 'application/pdf' && att.dataBase64 !== undefined && att.dataBase64.length > 0) {
+      return {
+        type: 'document',
+        source: {
+          type: 'base64',
+          media_type: 'application/pdf',
+          data: att.dataBase64,
+        },
+      }
+    }
+    return {
+      type: 'text',
+      text: att.text ?? `[Document: ${att.filename ?? att.mimeType}]`,
+    }
+  }
+  return {
+    type: 'text',
+    text: att.transcript ? `[Voice transcript]: ${att.transcript}` : `[Audio: ${att.mimeType}]`,
+  }
+}
+
+export function formatAnthropicMessages(messages: readonly LlmMessage[]): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
   for (const msg of messages) {
     if (msg.role === 'system') continue
     if (msg.role === 'tool') {
+      const hasAtts = msg.attachments !== undefined && msg.attachments.length > 0
+      const toolContent: unknown = hasAtts
+        ? [
+          { type: 'text', text: msg.content },
+          ...(msg.attachments ?? []).map(attachmentToAnthropicBlock),
+        ]
+        : msg.content
       out.push({
         role: 'user',
         content: [{
           type: 'tool_result',
           tool_use_id: msg.toolCallId ?? 'unknown',
-          content: msg.content,
+          content: toolContent,
         }],
       })
       continue
@@ -36,6 +77,17 @@ function formatAnthropicMessages(messages: readonly LlmMessage[]): Record<string
         blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.arguments })
       }
       out.push({ role: 'assistant', content: blocks })
+      continue
+    }
+    if (msg.role === 'user' && msg.attachments !== undefined && msg.attachments.length > 0) {
+      const blocks: Record<string, unknown>[] = []
+      if (msg.content.length > 0) {
+        blocks.push({ type: 'text', text: msg.content })
+      }
+      for (const att of msg.attachments) {
+        blocks.push(attachmentToAnthropicBlock(att))
+      }
+      out.push({ role: 'user', content: blocks })
       continue
     }
     out.push({ role: msg.role, content: msg.content })

@@ -10,7 +10,15 @@ import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { brandString } from '@nyx-os/kernel'
 import { NyxError } from '@nyx-os/kernel'
-import { cosineSimilarity, deserializeEmbedding, embedText, serializeEmbedding } from './embeddings.ts'
+import {
+  cosineSimilarity,
+  deserializeAnyEmbedding,
+  deserializeEmbedding,
+  embedText,
+  serializeAnyEmbedding,
+  serializeEmbedding,
+  type DenseEmbedder,
+} from './embeddings.ts'
 import { DEFAULT_PERSONA_PROFILE, PERSONA_ARCHETYPES, PERSONA_MOODS, clampIntimacyLevel } from './persona.ts'
 import { detectEmbeddedSecret, detectMemoryPoisoning, MemoryPoisoningError, MemorySecretError } from './secret-guard.ts'
 import type {
@@ -257,6 +265,7 @@ function assertCleanSecret(label: string, value: string | undefined): void {
 export class PersonalMemoryStore {
   private readonly db: DatabaseSync
   private readonly maxContentBytes: number
+  private denseEmbedder: DenseEmbedder | undefined
   private closed = false
 
   /**
@@ -277,6 +286,22 @@ export class PersonalMemoryStore {
     this.initializeSchema()
   }
 
+  setDenseEmbedder(embedder: DenseEmbedder | undefined): void {
+    this.denseEmbedder = embedder
+  }
+
+  private async backfillDenseEmbedding(id: string, text: string): Promise<void> {
+    if (this.denseEmbedder === undefined || this.closed) return
+    try {
+      const vec = await this.denseEmbedder(text)
+      if (vec === undefined || vec.length === 0 || this.closed) return
+      const blob = serializeAnyEmbedding(vec)
+      this.db.prepare('UPDATE memories SET dense_embedding = ? WHERE id = ?').run(blob, id)
+    } catch {
+      // Offline dense embedder gracefully falls back to local FNV-1a + FTS5.
+    }
+  }
+
   private initializeSchema(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS memories (
@@ -293,7 +318,8 @@ export class PersonalMemoryStore {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         access_count INTEGER NOT NULL DEFAULT 0,
-        embedding BLOB
+        embedding BLOB,
+        dense_embedding BLOB
       ) STRICT;
 
       CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
@@ -353,9 +379,11 @@ export class PersonalMemoryStore {
 
   private ensureEmbeddingColumn(): void {
     const columns = this.db.prepare('PRAGMA table_info(memories)').all() as SqlRow[]
-    const hasEmbedding = columns.some(col => asString(col.name) === 'embedding')
-    if (!hasEmbedding) {
+    if (!columns.some(col => asString(col.name) === 'embedding')) {
       this.db.exec('ALTER TABLE memories ADD COLUMN embedding BLOB')
+    }
+    if (!columns.some(col => asString(col.name) === 'dense_embedding')) {
+      this.db.exec('ALTER TABLE memories ADD COLUMN dense_embedding BLOB')
     }
   }
 
@@ -392,6 +420,25 @@ export class PersonalMemoryStore {
    * @returns the persisted {@link MemoryRecord}.
    */
   remember(input: MemoryUpsertInput): MemoryRecord {
+    const record = this.rememberInternal(input)
+    if (this.denseEmbedder !== undefined) {
+      const embedInput = `${record.key ?? ''} ${record.category} ${record.content} ${record.tags.join(' ')}`
+      void this.backfillDenseEmbedding(record.id, embedInput)
+    }
+    return record
+  }
+
+  /** Persist a memory and await dense embedding generation before returning. */
+  async rememberAsync(input: MemoryUpsertInput): Promise<MemoryRecord> {
+    const record = this.rememberInternal(input)
+    if (this.denseEmbedder !== undefined) {
+      const embedInput = `${record.key ?? ''} ${record.category} ${record.content} ${record.tags.join(' ')}`
+      await this.backfillDenseEmbedding(record.id, embedInput)
+    }
+    return record
+  }
+
+  private rememberInternal(input: MemoryUpsertInput): MemoryRecord {
     this.ensureOpen()
     if (!VALID_CATEGORIES.has(input.category)) {
       throw new MemoryValidationError(`Unsupported memory category "${input.category}".`)
@@ -432,7 +479,7 @@ export class PersonalMemoryStore {
       this.db.prepare(`
         UPDATE memories
         SET category = ?, content = ?, tags = ?, importance = ?, pinned = ?, source = ?,
-            trust_tier = ?, superseded_by = NULL, updated_at = ?, embedding = ?
+            trust_tier = ?, superseded_by = NULL, updated_at = ?, embedding = ?, dense_embedding = NULL
         WHERE id = ?
       `).run(input.category, content, tagsJson, importance, pinned, source, trustTier, now, embeddingBlob, id)
       this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
@@ -440,9 +487,9 @@ export class PersonalMemoryStore {
       this.db.prepare(`
         INSERT INTO memories (
           id, key, category, content, tags, importance, pinned, source,
-          trust_tier, superseded_by, created_at, updated_at, access_count, embedding
+          trust_tier, superseded_by, created_at, updated_at, access_count, embedding, dense_embedding
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?, NULL)
       `).run(id, key ?? null, input.category, content, tagsJson, importance, pinned, source, trustTier, createdAt, now, embeddingBlob)
     }
 
@@ -488,11 +535,30 @@ export class PersonalMemoryStore {
 
   /**
    * Retrieve ranked memories combining safe FTS5 BM25 matching with local multilingual
-   * semantic vector similarity, KG spreading activation, recency, and MemGate trust weighting.
-   * @param query - search criteria.
-   * @returns ranked matches.
+   * semantic vector similarity, dense vector similarity, KG spreading activation, and RRF fusion.
    */
   recall(query: MemorySearchQuery): MemorySearchHit[] {
+    return this.recallWithDenseQuery(query, undefined)
+  }
+
+  /** Async recall that embeds the query via `denseEmbedder` before Reciprocal Rank Fusion. */
+  async recallAsync(query: MemorySearchQuery): Promise<MemorySearchHit[]> {
+    const rawQuery = query.query.trim()
+    let denseQueryVec: Float32Array | undefined
+    if (rawQuery.length > 0 && this.denseEmbedder !== undefined) {
+      try {
+        denseQueryVec = await this.denseEmbedder(rawQuery)
+      } catch {
+        denseQueryVec = undefined
+      }
+    }
+    return this.recallWithDenseQuery(query, denseQueryVec)
+  }
+
+  private recallWithDenseQuery(
+    query: MemorySearchQuery,
+    denseQueryVec: Float32Array | undefined,
+  ): MemorySearchHit[] {
     this.ensureOpen()
     const limit = Math.max(1, Math.min(MAX_RECALL_LIMIT, Math.trunc(query.limit ?? DEFAULT_RECALL_LIMIT)))
     const rawQuery = query.query.trim()
@@ -500,7 +566,13 @@ export class PersonalMemoryStore {
     const includeSuperseded = query.includeSuperseded === true
     const minTrustRank = query.minTrustTier !== undefined ? TRUST_RANK[query.minTrustTier] : 0
 
-    const merged = new Map<string, { record: MemoryRecord; lexical: number; semantic: number; graphBoost: number }>()
+    const merged = new Map<string, {
+      record: MemoryRecord
+      lexical: number
+      semantic: number
+      denseSim: number
+      graphBoost: number
+    }>()
     const now = Date.now()
     const neighborLower = rawQuery.length > 0 ? this.resolveOneHopNeighborNames(rawQuery) : []
 
@@ -522,7 +594,7 @@ export class PersonalMemoryStore {
       for (const row of rows) {
         const record = rowToMemory(row)
         if (TRUST_RANK[record.trustTier] < minTrustRank) continue
-        merged.set(record.id, { record, lexical: 0, semantic: 0, graphBoost: 0 })
+        merged.set(record.id, { record, lexical: 0, semantic: 0, denseSim: 0, graphBoost: 0 })
       }
     } else {
       if (ftsQuery !== undefined) {
@@ -548,8 +620,7 @@ export class PersonalMemoryStore {
           const record = rowToMemory(row)
           if (TRUST_RANK[record.trustTier] < minTrustRank) continue
           const bm25Raw = asNumber(row.rank_score, 0)
-          // SQLite bm25() yields smaller (more negative) numbers for stronger matches.
-          merged.set(record.id, { record, lexical: Math.max(0.1, -bm25Raw), semantic: 0, graphBoost: 0 })
+          merged.set(record.id, { record, lexical: Math.max(0.1, -bm25Raw), semantic: 0, denseSim: 0, graphBoost: 0 })
         }
       }
 
@@ -587,14 +658,41 @@ export class PersonalMemoryStore {
           : embedText(`${record.key ?? ''} ${record.category} ${content} ${tags.join(' ')}`)
         const sim = storedVec !== undefined ? cosineSimilarity(queryVec, storedVec) : 0
 
+        let denseSim = 0
+        if (denseQueryVec !== undefined) {
+          const denseBlob = asBlob(row.dense_embedding)
+          const denseVec = denseBlob !== undefined ? deserializeAnyEmbedding(denseBlob) : undefined
+          if (denseVec !== undefined && denseVec.length === denseQueryVec.length) {
+            denseSim = cosineSimilarity(denseQueryVec, denseVec)
+          }
+        }
+
         const existing = merged.get(id)
         if (existing !== undefined) {
           existing.semantic = sim
+          existing.denseSim = denseSim
           existing.graphBoost = graphBoost
-        } else if (sim >= SEMANTIC_THRESHOLD || graphBoost > 0) {
-          merged.set(id, { record, lexical: 0, semantic: sim, graphBoost })
+        } else if (sim >= SEMANTIC_THRESHOLD || denseSim >= 0.35 || graphBoost > 0) {
+          merged.set(id, { record, lexical: 0, semantic: sim, denseSim, graphBoost })
         }
       }
+    }
+
+    // Reciprocal Rank Fusion (RRF) across lexical, hash-vector, dense-vector, and KG signals.
+    const rrfScores = new Map<string, number>()
+    const addRrfList = (ids: string[], weight: number): void => {
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i]
+        if (id === undefined) continue
+        rrfScores.set(id, (rrfScores.get(id) ?? 0) + weight / (20 + i + 1))
+      }
+    }
+    if (rawQuery.length > 0) {
+      const entries = [...merged.values()]
+      addRrfList(entries.filter(e => e.lexical > 0).sort((a, b) => b.lexical - a.lexical).map(e => e.record.id), 30)
+      addRrfList(entries.filter(e => e.semantic > 0).sort((a, b) => b.semantic - a.semantic).map(e => e.record.id), 25)
+      addRrfList(entries.filter(e => e.denseSim > 0).sort((a, b) => b.denseSim - a.denseSim).map(e => e.record.id), 45)
+      addRrfList(entries.filter(e => e.graphBoost > 0).sort((a, b) => b.graphBoost - a.graphBoost).map(e => e.record.id), 20)
     }
 
     const ranked = [...merged.values()]
@@ -602,14 +700,16 @@ export class PersonalMemoryStore {
         const recencyScore = computeRecencyWeight(entry.record.updatedAt, entry.record.accessCount, entry.record.pinned, now)
         const trustDelta = TRUST_SCORE_DELTA[entry.record.trustTier]
         const base = (entry.record.pinned ? 3.0 : 0) + entry.record.importance * 0.4 + trustDelta
-        const rawScore = base + entry.lexical + Math.max(0, entry.semantic) * 4.0 + recencyScore * 1.2 + entry.graphBoost
+        const bestSemantic = Math.max(0, entry.semantic, entry.denseSim)
+        const rrfBonus = rrfScores.get(entry.record.id) ?? 0
+        const rawScore = base + entry.lexical + bestSemantic * 4.0 + rrfBonus + recencyScore * 1.2 + entry.graphBoost
         const score = Number(rawScore.toFixed(4))
         return {
           record: entry.record,
           score,
           recencyScore,
           ...(entry.graphBoost > 0 ? { graphBoost: entry.graphBoost } : {}),
-          ...(rawQuery.length > 0 ? { semanticScore: Number(entry.semantic.toFixed(4)) } : {}),
+          ...(rawQuery.length > 0 ? { semanticScore: Number(Math.max(entry.semantic, entry.denseSim).toFixed(4)) } : {}),
         }
       })
       .sort((a, b) => b.score - a.score || b.record.updatedAt - a.record.updatedAt)

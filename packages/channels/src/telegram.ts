@@ -6,6 +6,13 @@
 
 import type { ApprovalDecisionAction, PendingImApproval } from '@nyx-os/sentinel'
 
+export interface TelegramMediaItem {
+  readonly kind: 'image' | 'audio' | 'document'
+  readonly mimeType: string
+  readonly dataBase64: string
+  readonly filename?: string
+}
+
 export interface TelegramUpdate {
   readonly update_id: number
   readonly message?: {
@@ -13,6 +20,11 @@ export interface TelegramUpdate {
     readonly chat: { readonly id: number }
     readonly from?: { readonly id: number; readonly username?: string }
     readonly text?: string
+    readonly caption?: string
+    readonly voice?: { readonly file_id: string; readonly mime_type?: string }
+    readonly audio?: { readonly file_id: string; readonly mime_type?: string; readonly file_name?: string }
+    readonly photo?: readonly { readonly file_id: string; readonly width: number; readonly height: number }[]
+    readonly document?: { readonly file_id: string; readonly mime_type?: string; readonly file_name?: string }
   }
   readonly callback_query?: {
     readonly id: string
@@ -27,6 +39,8 @@ export interface TelegramBridgeHooks {
     readonly chatId: string
     readonly userId: string
     readonly text: string
+    readonly media: readonly TelegramMediaItem[]
+    readonly onProgressDelta?: (fullTextSoFar: string) => Promise<void>
   }) => Promise<string>
   readonly onCommand?: (ctx: {
     readonly chatId: string
@@ -35,6 +49,8 @@ export interface TelegramBridgeHooks {
     readonly arg: string
   }) => Promise<string>
   readonly onApprovalDecision?: (code: string, action: ApprovalDecisionAction, actor: string) => boolean
+  readonly onDraftDecision?: (draftId: string, decision: 'approve' | 'reject', actor: string) => Promise<boolean> | boolean
+  readonly onStopSession?: (chatId: string) => boolean
 }
 
 export interface TelegramBridgeOptions {
@@ -141,17 +157,54 @@ export class TelegramBotBridge {
     }
   }
 
-  /** Send a text message to a specific Telegram chat. */
+  /** Download a Telegram file attachment into base64 for multimodal LLM/STT processing. */
+  async downloadFileBase64(fileId: string): Promise<string | undefined> {
+    const info = await this.callApi('getFile', { file_id: fileId }).catch(() => ({ ok: false as const, result: undefined }))
+    const filePath = (info.result as { file_path?: string } | undefined)?.file_path
+    if (!info.ok || !filePath) return undefined
+    const fileRes = await this.fetchImpl(`${this.apiBase}/file/bot${this.token}/${filePath}`).catch(() => undefined)
+    if (!fileRes || !fileRes.ok) return undefined
+    const buf = Buffer.from(await fileRes.arrayBuffer())
+    return buf.toString('base64')
+  }
+
+  /** Emit typing/upload chat indicator. */
+  async sendChatAction(chatId: string, action: 'typing' | 'record_voice' | 'upload_document' = 'typing'): Promise<boolean> {
+    const out = await this.callApi('sendChatAction', { chat_id: chatId, action }).catch(() => ({ ok: false }))
+    return out.ok
+  }
+
+  /** Send a text message to a specific Telegram chat and return its message_id when available. */
   async sendMessage(
     chatId: string,
     text: string,
     replyMarkup?: Record<string, unknown>,
   ): Promise<boolean> {
+    const id = await this.sendMessageReturningId(chatId, text, replyMarkup)
+    return id !== undefined
+  }
+
+  async sendMessageReturningId(
+    chatId: string,
+    text: string,
+    replyMarkup?: Record<string, unknown>,
+  ): Promise<number | undefined> {
     const out = await this.callApi('sendMessage', {
       chat_id: chatId,
       text: text.slice(0, 4096),
       ...(replyMarkup === undefined ? {} : { reply_markup: replyMarkup }),
     })
+    if (!out.ok) return undefined
+    const msgId = (out.result as { message_id?: number } | undefined)?.message_id
+    return typeof msgId === 'number' ? msgId : -1
+  }
+
+  async editMessageText(chatId: string, messageId: number, text: string): Promise<boolean> {
+    const out = await this.callApi('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text: text.slice(0, 4096),
+    }).catch(() => ({ ok: false }))
     return out.ok
   }
 
@@ -183,6 +236,29 @@ export class TelegramBotBridge {
     return this.broadcast(text, markup)
   }
 
+  /** Broadcast a Business Draft-and-Approve card with inline Approve & Send / Reject buttons. */
+  async sendDraftApprovalRequest(draft: {
+    readonly id: string
+    readonly kind: string
+    readonly title: string
+    readonly target: string
+    readonly payloadJson: string
+  }): Promise<number> {
+    const text = [
+      `Draft approval required [${draft.id}]`,
+      `Action: ${draft.kind} — ${draft.title}`,
+      `Target: ${draft.target}`,
+      `Preview: ${draft.payloadJson.slice(0, 800)}`,
+    ].join('\n')
+    const markup = {
+      inline_keyboard: [[
+        { text: 'Approve & Send', callback_data: `draft:approve:${draft.id}` },
+        { text: 'Reject', callback_data: `draft:reject:${draft.id}` },
+      ]],
+    }
+    return this.broadcast(text, markup)
+  }
+
   /** Process one Telegram update (exposed directly for deterministic testing). */
   async handleUpdate(update: TelegramUpdate): Promise<void> {
     if (update.update_id >= this.offset) {
@@ -197,10 +273,10 @@ export class TelegramBotBridge {
         return
       }
       const data = cb.data ?? ''
-      const match = /^sentinel:(approve|trust|deny):([A-Z0-9]+)$/.exec(data)
-      if (match !== null) {
-        const action = match[1] as ApprovalDecisionAction
-        const code = match[2] as string
+      const sentinelMatch = /^sentinel:(approve|trust|deny):([A-Z0-9]+)$/.exec(data)
+      if (sentinelMatch !== null) {
+        const action = sentinelMatch[1] as ApprovalDecisionAction
+        const code = sentinelMatch[2] as string
         const actor = cb.from.username ? `telegram:${cb.from.username}` : `telegram:${userId}`
         const resolved = this.hooks.onApprovalDecision?.(code, action, actor) ?? false
         await this.callApi('answerCallbackQuery', {
@@ -215,43 +291,134 @@ export class TelegramBotBridge {
               : `Sentinel [${code}] was already resolved or expired.`,
           ).catch(() => {})
         }
+        return
+      }
+      const draftMatch = /^draft:(approve|reject):([A-Za-z0-9_-]+)$/.exec(data)
+      if (draftMatch !== null) {
+        const decision = draftMatch[1] as 'approve' | 'reject'
+        const draftId = draftMatch[2] as string
+        const actor = cb.from.username ? `telegram:${cb.from.username}` : `telegram:${userId}`
+        const ok = await this.hooks.onDraftDecision?.(draftId, decision, actor) ?? false
+        await this.callApi('answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text: ok ? `Draft ${draftId}: ${decision}` : `Draft ${draftId}: failed`,
+        }).catch(() => {})
+        if (cb.message !== undefined) {
+          await this.sendMessage(
+            String(cb.message.chat.id),
+            ok
+              ? `Draft [${draftId}] ${decision === 'approve' ? 'approved & executed' : 'rejected'} by ${actor}.`
+              : `Draft [${draftId}] could not be updated.`,
+          ).catch(() => {})
+        }
       }
       return
     }
 
     const msg = update.message
-    if (msg === undefined || typeof msg.text !== 'string') return
+    if (msg === undefined) return
     const userId = msg.from !== undefined ? String(msg.from.id) : String(msg.chat.id)
     if (!this.isAllowed(userId)) return
 
     const chatId = String(msg.chat.id)
     this.knownChatIds.add(chatId)
-    const text = msg.text.trim()
-    if (text.length === 0) return
+    const rawText = (msg.text ?? msg.caption ?? '').trim()
 
-    const cmdMatch = /^\/([a-z_]+)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/is.exec(text)
-    if (cmdMatch !== null) {
-      const command = (cmdMatch[1] ?? '').toLowerCase()
-      const arg = (cmdMatch[2] ?? '').trim()
-      if ((command === 'approve' || command === 'trust' || command === 'deny') && arg.length > 0) {
-        const actor = msg.from?.username ? `telegram:${msg.from.username}` : `telegram:${userId}`
-        const resolved = this.hooks.onApprovalDecision?.(arg.toUpperCase(), command, actor) ?? false
-        await this.sendMessage(
-          chatId,
-          resolved ? `Sentinel [${arg.toUpperCase()}] -> ${command}` : `No pending approval for [${arg.toUpperCase()}].`,
-        )
-        return
-      }
-      if (this.hooks.onCommand !== undefined) {
-        const reply = await this.hooks.onCommand({ chatId, userId, command, arg })
-        if (reply.length > 0) await this.sendMessage(chatId, reply)
-        return
+    if (rawText.length > 0) {
+      const cmdMatch = /^\/([a-z_]+)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/is.exec(rawText)
+      if (cmdMatch !== null) {
+        const command = (cmdMatch[1] ?? '').toLowerCase()
+        const arg = (cmdMatch[2] ?? '').trim()
+        if (command === 'stop') {
+          const stopped = this.hooks.onStopSession?.(chatId) ?? false
+          await this.sendMessage(chatId, stopped ? 'Stopped active run.' : 'No active run to stop.')
+          return
+        }
+        if ((command === 'approve' || command === 'trust' || command === 'deny') && arg.length > 0) {
+          const actor = msg.from?.username ? `telegram:${msg.from.username}` : `telegram:${userId}`
+          const resolved = this.hooks.onApprovalDecision?.(arg.toUpperCase(), command, actor) ?? false
+          await this.sendMessage(
+            chatId,
+            resolved ? `Sentinel [${arg.toUpperCase()}] -> ${command}` : `No pending approval for [${arg.toUpperCase()}].`,
+          )
+          return
+        }
+        if (this.hooks.onCommand !== undefined) {
+          const reply = await this.hooks.onCommand({ chatId, userId, command, arg })
+          if (reply.length > 0) await this.sendMessage(chatId, reply)
+          return
+        }
       }
     }
 
+    const media: TelegramMediaItem[] = []
+    if (msg.voice !== undefined) {
+      const b64 = await this.downloadFileBase64(msg.voice.file_id)
+      if (b64 !== undefined) {
+        media.push({ kind: 'audio', mimeType: msg.voice.mime_type ?? 'audio/ogg', dataBase64: b64 })
+      }
+    }
+    if (msg.audio !== undefined) {
+      const b64 = await this.downloadFileBase64(msg.audio.file_id)
+      if (b64 !== undefined) {
+        media.push({
+          kind: 'audio',
+          mimeType: msg.audio.mime_type ?? 'audio/mpeg',
+          dataBase64: b64,
+          ...(msg.audio.file_name === undefined ? {} : { filename: msg.audio.file_name }),
+        })
+      }
+    }
+    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+      const largest = msg.photo[msg.photo.length - 1]
+      if (largest !== undefined) {
+        const b64 = await this.downloadFileBase64(largest.file_id)
+        if (b64 !== undefined) {
+          media.push({ kind: 'image', mimeType: 'image/jpeg', dataBase64: b64 })
+        }
+      }
+    }
+    if (msg.document !== undefined) {
+      const b64 = await this.downloadFileBase64(msg.document.file_id)
+      if (b64 !== undefined) {
+        media.push({
+          kind: 'document',
+          mimeType: msg.document.mime_type ?? 'application/octet-stream',
+          dataBase64: b64,
+          ...(msg.document.file_name === undefined ? {} : { filename: msg.document.file_name }),
+        })
+      }
+    }
+
+    if (rawText.length === 0 && media.length === 0) return
+
     if (this.hooks.onMessage !== undefined) {
-      const reply = await this.hooks.onMessage({ chatId, userId, text })
-      if (reply.length > 0) await this.sendMessage(chatId, reply)
+      let placeholderId: number | undefined
+      let lastEditAt = 0
+      const onProgressDelta = async (fullTextSoFar: string): Promise<void> => {
+        const now = Date.now()
+        if (now - lastEditAt < 900 || fullTextSoFar.trim().length === 0) return
+        lastEditAt = now
+        if (placeholderId === undefined) {
+          placeholderId = await this.sendMessageReturningId(chatId, fullTextSoFar)
+        } else if (placeholderId > 0) {
+          await this.editMessageText(chatId, placeholderId, fullTextSoFar)
+        }
+      }
+      const reply = await this.hooks.onMessage({
+        chatId,
+        userId,
+        text: rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]'),
+        media,
+        onProgressDelta,
+      })
+      if (reply.length > 0) {
+        if (placeholderId !== undefined && placeholderId > 0) {
+          await this.editMessageText(chatId, placeholderId, reply)
+        } else {
+          await this.sendMessage(chatId, reply)
+        }
+      }
     }
   }
 

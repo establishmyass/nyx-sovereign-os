@@ -11,9 +11,15 @@ export interface LlmToolCall {
   readonly arguments: Record<string, unknown>
 }
 
+export type LlmAttachment =
+  | { readonly kind: 'image'; readonly mimeType: string; readonly dataBase64: string; readonly label?: string }
+  | { readonly kind: 'audio'; readonly mimeType: string; readonly dataBase64: string; readonly transcript?: string }
+  | { readonly kind: 'document'; readonly mimeType: string; readonly dataBase64?: string; readonly text?: string; readonly filename?: string }
+
 export interface LlmMessage {
   readonly role: 'system' | 'user' | 'assistant' | 'tool'
   readonly content: string
+  readonly attachments?: readonly LlmAttachment[]
   readonly toolCalls?: readonly LlmToolCall[]
   readonly toolCallId?: string
   readonly toolName?: string

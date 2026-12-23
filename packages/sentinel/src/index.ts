@@ -77,6 +77,7 @@ export interface NyxSentinelOptions {
   readonly approvalTimeoutMs?: number
   readonly trustLeaseDurationMs?: number
   readonly registerTools?: boolean
+  readonly blockOnAsk?: boolean
 }
 
 export class NyxSentinelService extends BaseNyxService {
@@ -101,6 +102,65 @@ export class NyxSentinelService extends BaseNyxService {
       throw new Error('NyxSentinelService has not been started.')
     }
     return this.auditLedger
+  }
+
+  private async handleAskHold(
+    req: ToolPreExecuteRequest,
+    decisionTag: string,
+    reason: string,
+    next: (r: ToolPreExecuteRequest) => Promise<ToolPreExecuteDecision>,
+  ): Promise<ToolPreExecuteDecision> {
+    this.recordAudit({
+      sessionId: req.ctx.sessionId,
+      toolName: req.toolName,
+      decision: decisionTag,
+      actor: req.ctx.actor,
+      reason,
+    })
+    if (this.opts.blockOnAsk !== true) {
+      return { allow: false, reason, args: req.args }
+    }
+    const { approval, promise } = this.createPendingApproval({
+      sessionId: req.ctx.sessionId,
+      toolName: req.toolName,
+      reason,
+    })
+    const timeoutMs = this.opts.approvalTimeoutMs ?? 300_000
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    const resolved = await new Promise<ApprovalDecisionAction | 'timeout' | 'aborted'>((resolve) => {
+      timer = setTimeout(() => {
+        this.pending.delete(approval.code)
+        resolve('timeout')
+      }, timeoutMs)
+      timer.unref?.()
+      if (req.ctx.signal !== undefined) {
+        if (req.ctx.signal.aborted) {
+          this.pending.delete(approval.code)
+          resolve('aborted')
+          return
+        }
+        onAbort = () => {
+          this.pending.delete(approval.code)
+          resolve('aborted')
+        }
+        req.ctx.signal.addEventListener('abort', onAbort, { once: true })
+      }
+      void promise.then(resolve)
+    }).finally(() => {
+      if (timer !== undefined) clearTimeout(timer)
+      if (onAbort !== undefined && req.ctx.signal !== undefined) {
+        req.ctx.signal.removeEventListener('abort', onAbort)
+      }
+    })
+    if (resolved === 'approve' || resolved === 'trust') {
+      return next(req)
+    }
+    return {
+      allow: false,
+      reason: `Sentinel request [${approval.code}] ${resolved === 'timeout' ? 'timed out' : (resolved === 'aborted' ? 'aborted' : 'denied')}: ${reason}`,
+      args: req.args,
+    }
   }
 
   override start(kernel: NyxKernel): void {
@@ -155,14 +215,7 @@ export class NyxSentinelService extends BaseNyxService {
         const leaseActive = this.hasActiveLease(req.ctx.sessionId, req.toolName)
         if (activeTaint !== undefined && isPrivilegedSinkTool(req.toolName) && activeTaint.suspicious) {
           const reason = `Anti-Zombie-Agent / CaMeL hold: session tainted by "${activeTaint.sourceTool}" (${activeTaint.matchedRule ?? 'suspicious'}).`
-          this.recordAudit({
-            sessionId: req.ctx.sessionId,
-            toolName: req.toolName,
-            decision: 'camel-ask',
-            actor: req.ctx.actor,
-            reason,
-          })
-          return { allow: false, reason, args: req.args }
+          return this.handleAskHold(req, 'camel-ask', reason, next)
         }
 
         if (
@@ -172,25 +225,12 @@ export class NyxSentinelService extends BaseNyxService {
           && !leaseActive
         ) {
           const reason = `Lethal Trifecta firewall: private read + untrusted ingress (${activeTaint.sourceTool}) + egress (${req.toolName}).`
-          this.recordAudit({
-            sessionId: req.ctx.sessionId,
-            toolName: req.toolName,
-            decision: 'camel-trifecta-ask',
-            actor: req.ctx.actor,
-            reason,
-          })
-          return { allow: false, reason, args: req.args }
+          return this.handleAskHold(req, 'camel-trifecta-ask', reason, next)
         }
 
         if (ruleMatch?.action === 'ask' && !leaseActive) {
-          this.recordAudit({
-            sessionId: req.ctx.sessionId,
-            toolName: req.toolName,
-            decision: 'ask',
-            actor: req.ctx.actor,
-            reason: ruleMatch.reason,
-          })
-          return { allow: false, reason: `Sentinel approval required: ${ruleMatch.reason}`, args: req.args }
+          const reason = `Sentinel approval required: ${ruleMatch.reason}`
+          return this.handleAskHold(req, 'ask', reason, next)
         }
 
         this.recordAudit({

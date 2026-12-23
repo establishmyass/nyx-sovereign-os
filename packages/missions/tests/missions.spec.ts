@@ -24,7 +24,7 @@ describe('@nyx-os/missions', () => {
     const pulse = await kernel.mount(new NyxPulseService({ watchdogIntervalMs: 0 }))
     pulse.registerPushHook((msg) => { notices.push(msg.title) })
     const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
-    expect(tools.list().length).toBe(9) // 2 pulse + 7 missions
+    expect(tools.list().length).toBe(10) // 2 pulse + 8 missions
 
     const m = missions.createMission({
       title: 'Deploy TLS edge',
@@ -53,5 +53,37 @@ describe('@nyx-os/missions', () => {
     missions.updateStep({ missionId: m.id, stepIndex: 1, status: 'verified', evidence: '200 OK' })
     await missions.completeMission({ missionId: m.id, summary: 'All green!' })
     expect(notices.some(t => t.includes('Mission completed'))).toBe(true)
+  })
+
+  it('advances and auto-completes active missions via setStepExecutor and mission_autopilot_step', async () => {
+    kernel = new NyxKernel()
+    const tools = new ToolRegistry(kernel)
+    kernel.provide('tools', tools)
+    const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
+
+    const executed: number[] = []
+    missions.setStepExecutor(async ({ stepIndex, stepTitle }) => {
+      executed.push(stepIndex)
+      return { status: 'verified', evidence: `verified:${stepTitle}` }
+    })
+
+    const m = missions.createMission({
+      title: 'Autonomous release',
+      objective: 'Ship v2',
+      priority: 5,
+      steps: [
+        { title: 'Run checks' },
+        { title: 'Publish release' },
+      ],
+    })
+
+    const r1 = await tools.invoke('mission_autopilot_step', { missionId: m.id }, { sessionId: 'ap', actor: 'daemon' })
+    expect(r1.ok).toBe(true)
+    expect(missions.getMission(m.id)?.status).toBe('active')
+
+    const r2 = await missions.runAutopilotStep(m.id)
+    expect(r2.outcome).toBe('completed')
+    expect(missions.getMission(m.id)?.status).toBe('completed')
+    expect(executed).toEqual([0, 1])
   })
 })

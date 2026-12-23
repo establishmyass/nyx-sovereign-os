@@ -49,5 +49,10 @@ describe('@nyx-os/cortex', () => {
     expect(cortex.listDreams(5)).toHaveLength(1)
     expect(cortex.cognitiveStatus().totalDreams).toBe(1)
     expect(prompts.assemble().runtimeContext).toContain('Cortex predictive care signals')
+
+    cortex.setDreamSynthesizer(async ({ signals }) => `Proactive insight: address ${signals.length} signal(s) first thing tomorrow.`)
+    const dream2 = await cortex.runDreamCycle({ trigger: 'scheduled' })
+    expect(dream2.synthesis).toContain('[LLM Reflection]')
+    expect(dream2.synthesis).toContain('Proactive insight: address 2 signal(s)')
   })
 })

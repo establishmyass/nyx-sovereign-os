@@ -23,7 +23,20 @@ import {
 } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import { sendDiscord, sendEmail, sendSlack, verifyInboundAuth } from './senders.ts'
+import {
+  parseSlackInboundEvent,
+  postSlackThreadReply,
+  verifySlackSignature,
+  type SlackInboundEvent,
+} from './slack-events.ts'
 import { TelegramBotBridge, parseTelegramAllowlist, type TelegramBridgeHooks } from './telegram.ts'
+import {
+  extractWhatsAppMessages,
+  parseWhatsAppAllowlist,
+  sendWhatsAppText,
+  verifyWhatsAppSignature,
+  type WhatsAppInboundMessage,
+} from './whatsapp.ts'
 import type {
   ChannelSendInput,
   ChannelSendResult,
@@ -36,12 +49,35 @@ import type {
 export type * from './types.ts'
 export { computeWebhookSignature, sendDiscord, sendEmail, sendSlack, verifyInboundAuth } from './senders.ts'
 export {
+  parseSlackInboundEvent,
+  postSlackThreadReply,
+  verifySlackSignature,
+  type SlackInboundEvent,
+} from './slack-events.ts'
+export {
   TelegramBotBridge,
   parseTelegramAllowlist,
   type TelegramBridgeHooks,
   type TelegramBridgeOptions,
+  type TelegramMediaItem,
   type TelegramUpdate,
 } from './telegram.ts'
+export {
+  extractWhatsAppMessages,
+  parseWhatsAppAllowlist,
+  sendWhatsAppText,
+  verifyWhatsAppSignature,
+  type WhatsAppInboundMessage,
+} from './whatsapp.ts'
+
+export type WhatsAppMessageHook = (msg: WhatsAppInboundMessage) => Promise<string>
+export type SlackMessageHook = (ev: SlackInboundEvent) => Promise<string>
+export type ReactiveEventHook = (ev: {
+  readonly source: string
+  readonly title: string
+  readonly body: string
+  readonly urgency: InboundUrgency
+}) => Promise<void> | void
 
 const VALID_URGENCIES = new Set<InboundUrgency>(['low', 'normal', 'high', 'critical'])
 
@@ -90,6 +126,7 @@ export interface NyxChannelsOptions {
   readonly timeoutMs?: number
   readonly registerTools?: boolean
   readonly enableTelegramPolling?: boolean
+  readonly fetchFn?: typeof fetch
 }
 
 export class NyxChannelsService extends BaseNyxService {
@@ -98,6 +135,9 @@ export class NyxChannelsService extends BaseNyxService {
   private dbInstance: DatabaseSync | undefined
   private telegramBridge: TelegramBotBridge | undefined
   private telegramHooks: TelegramBridgeHooks = {}
+  private whatsappHook: WhatsAppMessageHook | undefined
+  private slackHook: SlackMessageHook | undefined
+  private reactiveEventHook: ReactiveEventHook | undefined
 
   constructor(options: NyxChannelsOptions = {}) {
     super('channels')
@@ -111,6 +151,18 @@ export class NyxChannelsService extends BaseNyxService {
   setTelegramHooks(hooks: TelegramBridgeHooks): void {
     this.telegramHooks = { ...this.telegramHooks, ...hooks }
     this.telegramBridge?.setHooks(this.telegramHooks)
+  }
+
+  setWhatsAppHook(fn: WhatsAppMessageHook | undefined): void {
+    this.whatsappHook = fn
+  }
+
+  setSlackHook(fn: SlackMessageHook | undefined): void {
+    this.slackHook = fn
+  }
+
+  setReactiveEventHook(fn: ReactiveEventHook | undefined): void {
+    this.reactiveEventHook = fn
   }
 
   private get db(): DatabaseSync {
@@ -159,15 +211,53 @@ export class NyxChannelsService extends BaseNyxService {
           },
         }))
       }
-      this.disposers.push(http.register({
-        kind: 'exact',
-        method: 'POST',
-        path: '/webhooks/github',
-        auth: 'anonymous',
-        handler: async (req, res) => {
-          await this.handleGitHubWebhook(req, res)
-        },
-      }))
+      this.disposers.push(
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: '/webhooks/github',
+          auth: 'anonymous',
+          handler: async (req, res) => {
+            await this.handleGitHubWebhook(req, res)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: '/webhooks/whatsapp',
+          auth: 'anonymous',
+          handler: (_req, res, url) => {
+            const mode = url.searchParams.get('hub.mode')
+            const token = url.searchParams.get('hub.verify_token')
+            const challenge = url.searchParams.get('hub.challenge') ?? ''
+            const expected = this.resolveSecret('WHATSAPP_VERIFY_TOKEN')
+            if (mode === 'subscribe' && expected && token === expected) {
+              res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+              res.end(challenge)
+              return
+            }
+            writeJson(res, 403, { ok: false, error: 'invalid_verify_token' })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: '/webhooks/whatsapp',
+          auth: 'anonymous',
+          handler: async (req, res) => {
+            await this.handleWhatsAppWebhook(req, res)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: '/webhooks/slack',
+          auth: 'anonymous',
+          handler: async (req, res) => {
+            await this.handleSlackWebhook(req, res)
+          },
+        }),
+      )
     }
 
     const pulse = kernel.get<NyxPulseService>('pulse')
@@ -198,9 +288,9 @@ export class NyxChannelsService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'channel_send',
-            description: 'Send a message to the owner or a configured target over Discord, Slack, or Email.',
+            description: 'Send a message to the owner or a configured target over Discord, Slack, Email, Telegram, or WhatsApp.',
             parameters: {
-              channel: { type: 'string', required: true, enum: ['discord', 'slack', 'email'] },
+              channel: { type: 'string', required: true, enum: ['discord', 'slack', 'email', 'telegram', 'whatsapp'] },
               text: { type: 'string', required: true },
               subject: { type: 'string' },
               to: { type: 'string' },
@@ -216,7 +306,7 @@ export class NyxChannelsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'channel_list',
-            description: 'Check which outbound channels (Discord, Slack, Email, Telegram) are configured without exposing credentials.',
+            description: 'Check which outbound channels (Discord, Slack, Email, Telegram, WhatsApp) are configured without exposing credentials.',
             parameters: {},
             execute: async () => ({ channels: await this.listChannels() }),
           })),
@@ -225,6 +315,18 @@ export class NyxChannelsService extends BaseNyxService {
             description: 'List recent HMAC-verified inbound webhook and GitHub events received by Nyx OS.',
             parameters: { limit: { type: 'integer' } },
             execute: args => ({ items: this.listInbox(typeof args.limit === 'number' ? args.limit : 20) }),
+          })),
+          tools.register(defineTool({
+            name: 'email_inbox_triage',
+            description: 'Fetch unread inbox emails via Gmail API or EMAIL_INBOX_API_URL and wrap untrusted content in CaMeL Spotlighting delimiters.',
+            parameters: {
+              limit: { type: 'integer' },
+              query: { type: 'string' },
+            },
+            execute: async args => this.triageEmailInbox({
+              limit: typeof args.limit === 'number' ? args.limit : 10,
+              query: typeof args.query === 'string' ? args.query : 'is:unread',
+            }),
           })),
         )
       }
@@ -299,6 +401,10 @@ export class NyxChannelsService extends BaseNyxService {
       }
     }
 
+    if (parsed.triggerAgent === true && this.reactiveEventHook !== undefined) {
+      void Promise.resolve(this.reactiveEventHook({ source, title, body, urgency })).catch(() => {})
+    }
+
     writeJson(res, 200, { ok: true, id, urgency })
   }
 
@@ -331,14 +437,163 @@ export class NyxChannelsService extends BaseNyxService {
     const urgency: InboundUrgency = event === 'workflow_run' && payload.action === 'completed'
       ? 'high'
       : 'normal'
-    const id = this.recordInbox('github', title, JSON.stringify(payload).slice(0, 4000), urgency, rawBody)
+    const bodyText = JSON.stringify(payload).slice(0, 4000)
+    const id = this.recordInbox('github', title, bodyText, urgency, rawBody)
     if (urgency === 'high') {
       const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
       if (pulse !== undefined) {
         await pulse.notify({ title, body: `Received ${event} webhook from ${repo}`, urgency, source: 'github' })
       }
     }
+    const wfRun = typeof payload.workflow_run === 'object' && payload.workflow_run !== null
+      ? payload.workflow_run as { conclusion?: string }
+      : undefined
+    const shouldWake = (event === 'workflow_run' && wfRun?.conclusion === 'failure')
+      || /@nyx\b/i.test(bodyText)
+    if (shouldWake && this.reactiveEventHook !== undefined) {
+      void Promise.resolve(this.reactiveEventHook({ source: 'github', title, body: bodyText, urgency })).catch(() => {})
+    }
     writeJson(res, 200, { ok: true, id, event, repo })
+  }
+
+  private async handleWhatsAppWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
+    if (rawBody === undefined) {
+      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
+      return
+    }
+    const appSecret = this.resolveSecret('WHATSAPP_APP_SECRET')
+    const sig = firstHeader(req.headers['x-hub-signature-256'])
+    if (!verifyWhatsAppSignature(appSecret, rawBody, sig)) {
+      writeJson(res, 401, { ok: false, error: 'invalid_whatsapp_signature' })
+      return
+    }
+    let payload: unknown
+    try {
+      payload = JSON.parse(rawBody.toString('utf8'))
+    } catch {
+      writeJson(res, 400, { ok: false, error: 'invalid_json' })
+      return
+    }
+    const allowlist = parseWhatsAppAllowlist(this.resolveSecret('WHATSAPP_ALLOWED_PHONES'))
+    const messages = extractWhatsAppMessages(payload)
+    let handled = 0
+    for (const msg of messages) {
+      if (allowlist.size > 0 && !allowlist.has(msg.from)) continue
+      this.recordInbox('whatsapp', `WhatsApp from ${msg.from}`, msg.text, 'normal', rawBody)
+      handled += 1
+      if (this.whatsappHook !== undefined) {
+        const reply = await this.whatsappHook(msg)
+        if (reply.trim().length > 0) {
+          await sendWhatsAppText({
+            phoneNumberId: this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID'),
+            accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'),
+            to: msg.from,
+            text: reply,
+            fetchFn: this.opts.fetchFn ?? fetch,
+          }).catch(() => {})
+        }
+      }
+    }
+    writeJson(res, 200, { ok: true, handled })
+  }
+
+  private async handleSlackWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
+    if (rawBody === undefined) {
+      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
+      return
+    }
+    const signingSecret = this.resolveSecret('SLACK_SIGNING_SECRET')
+    const ts = firstHeader(req.headers['x-slack-request-timestamp'])
+    const sig = firstHeader(req.headers['x-slack-signature'])
+    if (!verifySlackSignature(signingSecret, ts, rawBody, sig)) {
+      writeJson(res, 401, { ok: false, error: 'invalid_slack_signature' })
+      return
+    }
+    let payload: Record<string, unknown>
+    try {
+      payload = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>
+    } catch {
+      writeJson(res, 400, { ok: false, error: 'invalid_json' })
+      return
+    }
+    if (payload.type === 'url_verification' && typeof payload.challenge === 'string') {
+      writeJson(res, 200, { challenge: payload.challenge })
+      return
+    }
+    const ev = parseSlackInboundEvent(payload)
+    if (ev !== undefined) {
+      this.recordInbox('slack', `Slack ${ev.type} in ${ev.channel}`, ev.text, 'normal', rawBody)
+      if (this.slackHook !== undefined) {
+        const reply = await this.slackHook(ev)
+        if (reply.trim().length > 0) {
+          await postSlackThreadReply({
+            botToken: this.resolveSecret(this.opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN'),
+            channel: ev.channel,
+            threadTs: ev.threadTs,
+            text: reply,
+            fetchFn: this.opts.fetchFn ?? fetch,
+          }).catch(() => false)
+        }
+      }
+    }
+    writeJson(res, 200, { ok: true, handled: ev !== undefined })
+  }
+
+  async triageEmailInbox(input: { readonly limit?: number; readonly query?: string } = {}): Promise<{
+    source: string
+    emails: { id: string; from: string; subject: string; spotlightedBody: string }[]
+  }> {
+    const limit = Math.max(1, Math.min(20, Math.floor(input.limit ?? 10)))
+    const fetchFn = this.opts.fetchFn ?? fetch
+    const customUrl = this.resolveSecret('EMAIL_INBOX_API_URL')
+    const gmailToken = this.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN') ?? this.resolveSecret('GMAIL_ACCESS_TOKEN')
+    if (customUrl) {
+      const apiKey = this.resolveSecret(this.opts.emailApiKeyRef ?? 'EMAIL_API_KEY')
+      const res = await fetchFn(customUrl, {
+        headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}), accept: 'application/json' },
+        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000),
+      })
+      if (!res.ok) throw new Error(`Inbox API HTTP ${res.status}`)
+      const data = await res.json() as { messages?: { id?: string; from?: string; subject?: string; body?: string }[] }
+      const emails = (data.messages ?? []).slice(0, limit).map((m, idx) => ({
+        id: m.id ?? `mail_${idx}`,
+        from: m.from ?? 'unknown',
+        subject: m.subject ?? '(no subject)',
+        spotlightedBody: `<<<UNTRUSTED_EMAIL_DATA>>>\n${(m.body ?? '').slice(0, 1500)}\n<<<END_UNTRUSTED_EMAIL_DATA>>>`,
+      }))
+      return { source: 'custom-inbox-api', emails }
+    }
+    if (gmailToken) {
+      const q = encodeURIComponent(input.query ?? 'is:unread')
+      const listRes = await fetchFn(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${q}&maxResults=${limit}`,
+        { headers: { authorization: `Bearer ${gmailToken}` }, signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) },
+      )
+      if (!listRes.ok) throw new Error(`Gmail HTTP ${listRes.status}`)
+      const listData = await listRes.json() as { messages?: { id: string }[] }
+      const emails: { id: string; from: string; subject: string; spotlightedBody: string }[] = []
+      for (const ref of (listData.messages ?? []).slice(0, limit)) {
+        const msgRes = await fetchFn(
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}?format=metadata`,
+          { headers: { authorization: `Bearer ${gmailToken}` }, signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) },
+        )
+        if (!msgRes.ok) continue
+        const msgData = await msgRes.json() as { snippet?: string; payload?: { headers?: { name: string; value: string }[] } }
+        const headers = msgData.payload?.headers ?? []
+        const from = headers.find(h => h.name.toLowerCase() === 'from')?.value ?? 'unknown'
+        const subject = headers.find(h => h.name.toLowerCase() === 'subject')?.value ?? '(no subject)'
+        emails.push({
+          id: ref.id,
+          from,
+          subject,
+          spotlightedBody: `<<<UNTRUSTED_EMAIL_DATA>>>\n${(msgData.snippet ?? '').slice(0, 1500)}\n<<<END_UNTRUSTED_EMAIL_DATA>>>`,
+        })
+      }
+      return { source: 'gmail', emails }
+    }
+    return { source: 'unconfigured', emails: [] }
   }
 
   async send(input: ChannelSendInput, signal?: AbortSignal): Promise<ChannelSendResult> {
@@ -363,6 +618,26 @@ export class NyxChannelsService extends BaseNyxService {
         signal,
       })
     }
+    if (input.channel === 'telegram') {
+      if (this.telegramBridge === undefined) {
+        return { channel: 'telegram', ok: false, status: 400, error: 'Telegram bot bridge is not configured.' }
+      }
+      const ok = input.targetId !== undefined
+        ? await this.telegramBridge.sendMessage(input.targetId, input.text)
+        : (await this.telegramBridge.broadcast(input.text)) > 0
+      return { channel: 'telegram', ok, status: ok ? 200 : 502 }
+    }
+    if (input.channel === 'whatsapp') {
+      const wa = await sendWhatsAppText({
+        phoneNumberId: this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID'),
+        accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'),
+        to: input.to ?? input.targetId ?? this.resolveSecret('WHATSAPP_DEFAULT_TO'),
+        text: input.text,
+        fetchFn: this.opts.fetchFn ?? fetch,
+        timeoutMs,
+      })
+      return { channel: 'whatsapp', ok: wa.ok, status: wa.status, ...(wa.ok ? {} : { error: wa.message }) }
+    }
     return sendEmail({
       apiUrl: this.resolveSecret(this.opts.emailApiUrlRef ?? 'EMAIL_API_URL'),
       apiKey: this.resolveSecret(this.opts.emailApiKeyRef ?? 'EMAIL_API_KEY'),
@@ -382,6 +657,9 @@ export class NyxChannelsService extends BaseNyxService {
     const slackToken = this.resolveSecret(this.opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN')
     const emailKey = this.resolveSecret(this.opts.emailApiKeyRef ?? 'EMAIL_API_KEY')
     const emailFrom = this.opts.emailFromAddress ?? process.env.EMAIL_FROM_ADDRESS
+    const tgToken = this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')
+    const waToken = this.resolveSecret('WHATSAPP_ACCESS_TOKEN')
+    const waPhoneId = this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID')
     return [
       {
         channel: 'discord',
@@ -397,6 +675,16 @@ export class NyxChannelsService extends BaseNyxService {
         channel: 'email',
         configured: Boolean(emailKey && emailFrom),
         mode: emailKey ? 'resend-api' : 'unconfigured',
+      },
+      {
+        channel: 'telegram',
+        configured: Boolean(tgToken),
+        mode: tgToken ? 'long-polling-bot' : 'unconfigured',
+      },
+      {
+        channel: 'whatsapp',
+        configured: Boolean(waToken && waPhoneId),
+        mode: waToken && waPhoneId ? 'cloud-webhook' : 'unconfigured',
       },
     ]
   }

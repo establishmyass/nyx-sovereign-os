@@ -3,10 +3,13 @@
  * @module @nyx-os/forge/store
  */
 
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './drafts.ts'
 import { ForgeValidationError } from './executor.ts'
+import type { McpServerConfig, McpServerRecord, McpToolDescriptor, McpTransportKind } from './mcp.ts'
 import type { ForgedToolInput, ForgedToolKind, ForgedToolParameter, ForgedToolRecord, ForgedToolSpec } from './types.ts'
 
 interface RawForgedRow {
@@ -97,6 +100,30 @@ export class ForgeStore {
         quarantined_reason TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS mcp_servers (
+        name TEXT PRIMARY KEY,
+        transport TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        tools_json TEXT NOT NULL DEFAULT '[]',
+        last_sync_at INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS action_drafts (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        target TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        edited_payload_json TEXT NOT NULL DEFAULT '',
+        result_output TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        decided_by TEXT NOT NULL DEFAULT ''
       );
     `)
     this.ensureTelemetryColumns()
@@ -256,6 +283,132 @@ export class ForgeStore {
   delete(name: string): boolean {
     const info = this.db.prepare('DELETE FROM forged_tools WHERE name = ?').run(name)
     return Number(info.changes) > 0
+  }
+
+  upsertMcpServer(input: {
+    readonly name: string
+    readonly transport: McpTransportKind
+    readonly config: McpServerConfig
+    readonly enabled?: boolean
+    readonly tools?: readonly McpToolDescriptor[]
+    readonly lastError?: string
+  }): McpServerRecord {
+    const now = Date.now()
+    const enabled = input.enabled ?? true
+    const tools = input.tools ?? []
+    const lastError = (input.lastError ?? '').slice(0, 400)
+    this.db.prepare(`
+      INSERT INTO mcp_servers (name, transport, config_json, enabled, tools_json, last_sync_at, last_error)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET
+        transport = excluded.transport,
+        config_json = excluded.config_json,
+        enabled = excluded.enabled,
+        tools_json = excluded.tools_json,
+        last_sync_at = excluded.last_sync_at,
+        last_error = excluded.last_error
+    `).run(input.name, input.transport, JSON.stringify(input.config), enabled ? 1 : 0, JSON.stringify(tools), now, lastError)
+    const saved = this.getMcpServer(input.name)
+    if (saved === undefined) throw new ForgeValidationError(`Failed to save MCP server "${input.name}".`)
+    return saved
+  }
+
+  getMcpServer(name: string): McpServerRecord | undefined {
+    const raw = this.db.prepare('SELECT * FROM mcp_servers WHERE name = ?').get(name) as Record<string, unknown> | undefined
+    if (raw === undefined) return undefined
+    const transport: McpTransportKind = raw.transport === 'http' ? 'http' : 'stdio'
+    return {
+      name: typeof raw.name === 'string' ? raw.name : '',
+      transport,
+      config: JSON.parse(typeof raw.config_json === 'string' ? raw.config_json : '{}') as McpServerConfig,
+      enabled: raw.enabled === 1,
+      tools: JSON.parse(typeof raw.tools_json === 'string' ? raw.tools_json : '[]') as McpToolDescriptor[],
+      lastSyncAt: typeof raw.last_sync_at === 'number' ? raw.last_sync_at : 0,
+      lastError: typeof raw.last_error === 'string' ? raw.last_error : '',
+    }
+  }
+
+  listMcpServers(): McpServerRecord[] {
+    const rows = this.db.prepare('SELECT name FROM mcp_servers ORDER BY name ASC').all() as { name?: string }[]
+    const out: McpServerRecord[] = []
+    for (const r of rows) {
+      if (typeof r.name === 'string') {
+        const rec = this.getMcpServer(r.name)
+        if (rec !== undefined) out.push(rec)
+      }
+    }
+    return out
+  }
+
+  deleteMcpServer(name: string): boolean {
+    const info = this.db.prepare('DELETE FROM mcp_servers WHERE name = ?').run(name)
+    return Number(info.changes) > 0
+  }
+
+  createDraft(input: StageDraftInput): ActionDraftRecord {
+    const id = `drf_${randomUUID().slice(0, 8)}`
+    const now = Date.now()
+    const payloadJson = JSON.stringify(input.payload)
+    this.db.prepare(`
+      INSERT INTO action_drafts (id, kind, title, target, payload_json, status, edited_payload_json, result_output, created_at, decided_at, decided_by)
+      VALUES (?, ?, ?, ?, ?, 'pending', '', '', ?, NULL, '')
+    `).run(id, input.kind, input.title.slice(0, 200), input.target.slice(0, 200), payloadJson, now)
+    const saved = this.getDraft(id)
+    if (saved === undefined) throw new ForgeValidationError('Failed to stage draft.')
+    return saved
+  }
+
+  getDraft(id: string): ActionDraftRecord | undefined {
+    const raw = this.db.prepare('SELECT * FROM action_drafts WHERE id = ?').get(id) as Record<string, unknown> | undefined
+    if (raw === undefined) return undefined
+    const status = (typeof raw.status === 'string' ? raw.status : 'pending') as ActionDraftStatus
+    const decidedAt = typeof raw.decided_at === 'number' ? raw.decided_at : undefined
+    return {
+      id: typeof raw.id === 'string' ? raw.id : '',
+      kind: typeof raw.kind === 'string' ? raw.kind : '',
+      title: typeof raw.title === 'string' ? raw.title : '',
+      target: typeof raw.target === 'string' ? raw.target : '',
+      payloadJson: typeof raw.payload_json === 'string' ? raw.payload_json : '{}',
+      status,
+      editedPayloadJson: typeof raw.edited_payload_json === 'string' ? raw.edited_payload_json : '',
+      resultOutput: typeof raw.result_output === 'string' ? raw.result_output : '',
+      createdAt: typeof raw.created_at === 'number' ? raw.created_at : 0,
+      ...(decidedAt === undefined ? {} : { decidedAt }),
+      decidedBy: typeof raw.decided_by === 'string' ? raw.decided_by : '',
+    }
+  }
+
+  listDrafts(status?: ActionDraftStatus): ActionDraftRecord[] {
+    const rows = status === undefined
+      ? this.db.prepare('SELECT id FROM action_drafts ORDER BY created_at DESC LIMIT 100').all() as { id?: string }[]
+      : this.db.prepare('SELECT id FROM action_drafts WHERE status = ? ORDER BY created_at DESC LIMIT 100').all(status) as { id?: string }[]
+    const out: ActionDraftRecord[] = []
+    for (const r of rows) {
+      if (typeof r.id === 'string') {
+        const rec = this.getDraft(r.id)
+        if (rec !== undefined) out.push(rec)
+      }
+    }
+    return out
+  }
+
+  updateDraftDecision(
+    id: string,
+    patch: {
+      readonly status: ActionDraftStatus
+      readonly editedPayloadJson?: string
+      readonly resultOutput?: string
+      readonly decidedBy: string
+    },
+  ): ActionDraftRecord | undefined {
+    const now = Date.now()
+    this.db.prepare(`
+      UPDATE action_drafts
+      SET status = ?, edited_payload_json = COALESCE(?, edited_payload_json),
+          result_output = COALESCE(?, result_output), decided_at = ?, decided_by = ?
+      WHERE id = ?
+    `).run(patch.status, patch.editedPayloadJson ?? null, patch.resultOutput ?? null, now, patch.decidedBy, id)
+    return this.getDraft(id)
   }
 
   /** Close the underlying SQLite connection. */

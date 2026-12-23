@@ -54,10 +54,18 @@ export interface NyxSkydiveOptions {
   readonly injectContext?: boolean
 }
 
+export interface SkydiveVisualFrame {
+  readonly mimeType: string
+  readonly imageBase64: string
+  readonly windowTitle: string
+  readonly capturedAt: number
+}
+
 export class NyxSkydiveService extends BaseNyxService {
   private readonly opts: NyxSkydiveOptions
   private readonly engine: SkydiveEngine
   private readonly disposers: Disposer[] = []
+  private latestVisualFrame: SkydiveVisualFrame | null = null
 
   constructor(options: NyxSkydiveOptions = {}) {
     super('skydive')
@@ -111,7 +119,7 @@ export class NyxSkydiveService extends BaseNyxService {
           path: routePath,
           auth: 'anonymous',
           handler: async (req, res) => {
-            const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
+            const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 4_194_304)
             if (rawBody === undefined) {
               writeJson(res, 413, { ok: false, error: 'payload_too_large' })
               return
@@ -150,6 +158,8 @@ export class NyxSkydiveService extends BaseNyxService {
                 summary: typeof payload.summary === 'string' ? payload.summary : '',
                 cursorX: typeof payload.cursorX === 'number' ? payload.cursorX : 0,
                 cursorY: typeof payload.cursorY === 'number' ? payload.cursorY : 0,
+                ...(typeof payload.imageBase64 === 'string' ? { imageBase64: payload.imageBase64 } : {}),
+                ...(typeof payload.mimeType === 'string' ? { mimeType: payload.mimeType } : {}),
               })
               writeJson(res, 200, { ok: true, result, readyActions: this.pullReadyActions() })
               return
@@ -387,10 +397,24 @@ export class NyxSkydiveService extends BaseNyxService {
     readonly summary: string
     readonly cursorX?: number
     readonly cursorY?: number
+    readonly imageBase64?: string
+    readonly mimeType?: string
     readonly now?: number
   }): { stored: boolean; folded: boolean } {
+    if (input.imageBase64 !== undefined && input.imageBase64.length > 0) {
+      this.latestVisualFrame = {
+        mimeType: input.mimeType ?? 'image/png',
+        imageBase64: input.imageBase64,
+        windowTitle: input.windowTitle,
+        capturedAt: input.now ?? Date.now(),
+      }
+    }
     const res = this.engine.ingestFrame(input)
     return { stored: res.stored, folded: res.folded }
+  }
+
+  getLatestVisualFrame(): SkydiveVisualFrame | null {
+    return this.latestVisualFrame
   }
 
   annotateHud(input: {

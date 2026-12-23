@@ -165,4 +165,166 @@ describe('@nyx-os/agent', () => {
       server.close()
     }
   })
+
+  it('supports cron/once schedules, Hard Stop, teammates/group chat, SKILL.md diff guard, tool_search, signed artifacts, commerce guard, and sandbox confinement', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { assertSafeFilePath, computeNextCronRunMs } = await import('../src/index.ts')
+
+    const tempRoot = mkdtempSync(join(tmpdir(), 'nyx-agent-v2-'))
+    try {
+      // Sandbox confinement
+      expect(() => assertSafeFilePath('/etc/shadow', tempRoot, 'open')).toThrow(/Sandbox/)
+      expect(() => assertSafeFilePath('/tmp/outside.txt', tempRoot, 'workspace')).toThrow(/confinement/)
+      expect(() => assertSafeFilePath(join(tempRoot, '.master.key'), tempRoot, 'workspace')).toThrow(/Sandbox/)
+
+      // Timezone cron math
+      const base = Date.UTC(2026, 0, 1, 10, 0, 0)
+      const next = computeNextCronRunMs('30 10 * * *', 'UTC', base)
+      expect(new Date(next).toISOString()).toBe('2026-01-01T10:30:00.000Z')
+
+      kernel = new NyxKernel()
+      const prompts = new SystemPromptRegistry()
+      const tools = new ToolRegistry(kernel)
+      kernel.provide('prompts', prompts)
+      kernel.provide('tools', tools)
+
+      const llm = await kernel.mount(new NyxLlmService())
+      await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
+      const agent = await kernel.mount(new NyxAgentService({
+        dbPath: ':memory:',
+        workspaceRoot: tempRoot,
+        schedulerIntervalMs: 0,
+        shareSecret: 'test-share-secret',
+      }))
+
+      // 23 total agent weapons (11 core + browser_cdp + subagent_delegate + 10 v2.0 weapons)
+      expect(tools.list().some(t => t.name === 'teammate_group_chat')).toBe(true)
+      expect(tools.list().some(t => t.name === 'skill_crystallize')).toBe(true)
+      expect(tools.list().some(t => t.name === 'tool_search')).toBe(true)
+      expect(tools.list().some(t => t.name === 'artifact_publish')).toBe(true)
+      expect(tools.list().some(t => t.name === 'commerce_checkout_guard')).toBe(true)
+
+      llm.setDriver('anthropic', async function* (_ep, req) {
+        if (req.messages.some(m => m.content.includes('slow'))) {
+          await new Promise(r => setTimeout(r, 200))
+        }
+        yield { type: 'text-delta', delta: `ok:${req.sessionId}` }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-opus-5-5' }
+      })
+      llm.setDriver('google', async function* (_ep, req) {
+        yield { type: 'text-delta', delta: `gem:${req.sessionId}` }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: 'google/gemini-4-carbon' }
+      })
+      llm.setDriver('openai', async function* (_ep, req) {
+        yield { type: 'text-delta', delta: `oai:${req.sessionId}` }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: 'openai/gpt-6.3' }
+      })
+      llm.setDriver('deepseek', async function* (_ep, req) {
+        yield { type: 'text-delta', delta: `ds:${req.sessionId}` }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: 'deepseek/deepseek-flash' }
+      })
+
+      // Teammates + handoff + allowlist + hop ceiling + group chat
+      const researcher = agent.upsertTeammate({
+        name: 'Scout',
+        role: 'researcher',
+        personaPrompt: 'Find facts',
+        handoffTargets: ['scribe'],
+      })
+      const writer = agent.upsertTeammate({
+        name: 'Scribe',
+        role: 'coder',
+        personaPrompt: 'Draft output',
+      })
+      const handoffOk = await agent.handoffToTeammate({
+        fromTeammateId: researcher.id,
+        toTeammateId: writer.id,
+        task: 'Write summary',
+        hop: 1,
+      })
+      expect(handoffOk.ok).toBe(true)
+      await expect(agent.handoffToTeammate({
+        toTeammateId: writer.id,
+        task: 'Loop',
+        hop: 5,
+      })).rejects.toThrow(/hop ceiling/)
+
+      const group = await agent.runTeammateGroupChat({
+        teammateIds: [researcher.id, writer.id],
+        topic: 'Launch plan',
+        rounds: 1,
+      })
+      expect(group.transcript).toHaveLength(2)
+
+      // SKILL.md crystallization + non-owner diff guard
+      const saved = agent.crystallizeSkill({
+        name: 'Weekly Brief',
+        description: 'Summarize priorities',
+        triggers: ['weekly brief'],
+        stepsMarkdown: '1. Gather notes\n2. Draft summary',
+        actor: 'owner',
+      })
+      expect(saved.status).toBe('saved')
+      const staged = agent.crystallizeSkill({
+        name: 'Weekly Brief',
+        description: 'Modified',
+        triggers: ['weekly brief'],
+        stepsMarkdown: '1. Updated step',
+        actor: 'agent',
+      })
+      expect(staged.status).toBe('diff-pending')
+      if (staged.status === 'diff-pending') {
+        const approved = agent.decideSkillDiff(staged.diff.id, 'approve')
+        expect(approved?.status).toBe('approved')
+      }
+
+      // Dynamic tool_search
+      const ts = await tools.invoke('tool_search', { query: 'artifact publish', limit: 3 }, { sessionId: 's_ts', actor: 'agent' })
+      expect(ts.ok).toBe(true)
+      expect(ts.output).toContain('artifact_publish')
+
+      // Signed Artifact Studio deliverable
+      const art = agent.publishArtifact({
+        title: 'KPI Board',
+        kind: 'html-dashboard',
+        content: '<h1>KPI</h1>',
+        ttlHours: 2,
+      })
+      const validRead = agent.verifyAndReadSharedArtifact(art.record.id, art.expiresAt, art.signature)
+      expect(validRead.ok).toBe(true)
+      const tampered = agent.verifyAndReadSharedArtifact(art.record.id, art.expiresAt, 'deadbeef')
+      expect(tampered.ok).toBe(false)
+
+      // Commerce Checkout Guard
+      const okOrder = await tools.invoke('commerce_checkout_guard', {
+        merchant: 'Bookshop',
+        itemSummary: 'Technical manual',
+        amountUsd: 35,
+      }, { sessionId: 'c1', actor: 'agent' })
+      expect(okOrder.output).toContain('approval-required')
+      const blockedOrder = await tools.invoke('commerce_checkout_guard', {
+        merchant: 'Crypto Exchange',
+        itemSummary: 'gift card',
+        amountUsd: 20,
+      }, { sessionId: 'c2', actor: 'agent' })
+      expect(blockedOrder.output).toContain('blocked-policy')
+
+      // Mid-flight Hard Stop
+      llm.setDriver('anthropic', async function* (_ep, req) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 5000)
+          req.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Aborted')) }, { once: true })
+        })
+        yield { type: 'text-delta', delta: 'never' }
+      })
+      const runPromise = agent.chat({ sessionId: 'stop-me', message: 'wait forever', role: 'coordinator' })
+      await new Promise(r => setTimeout(r, 20))
+      expect(agent.abortSession('stop-me')).toBe(true)
+      await expect(runPromise).rejects.toThrow(/Abort/)
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true })
+    }
+  })
 })

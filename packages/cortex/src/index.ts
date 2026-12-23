@@ -36,6 +36,12 @@ const CORTEX_CONTEXT_ORDER = 149
 const UPCOMING_COMMITMENT_WINDOW_MS = 12 * 3_600_000
 const STALE_MESH_NODE_MS = 6 * 3_600_000
 
+export type DreamSynthesizer = (ctx: {
+  readonly deterministicSummary: string
+  readonly signals: readonly AnticipationSignal[]
+  readonly pinnedMemoriesContext: string
+}) => Promise<string>
+
 export interface NyxCortexOptions {
   readonly dbPath?: string
   readonly dreamIntervalMs?: number
@@ -48,11 +54,17 @@ export class NyxCortexService extends BaseNyxService {
   private readonly opts: NyxCortexOptions
   private readonly disposers: Disposer[] = []
   private storeInstance: CortexStore | undefined
+  private dreamSynthesizer: DreamSynthesizer | undefined
   private timer: ReturnType<typeof setInterval> | undefined
 
   constructor(options: NyxCortexOptions = {}) {
     super('cortex')
     this.opts = options
+  }
+
+  /** Attach an LLM-backed sleep-time reflection synthesizer for proactive dream digests. */
+  setDreamSynthesizer(fn: DreamSynthesizer | undefined): void {
+    this.dreamSynthesizer = fn
   }
 
   private get store(): CortexStore {
@@ -269,7 +281,22 @@ export class NyxCortexService extends BaseNyxService {
     } else {
       bullets.push('All subsystems serene and aligned; zero urgent issues detected.')
     }
-    const synthesis = bullets.join(' ')
+    let synthesis = bullets.join(' ')
+    if (this.dreamSynthesizer !== undefined) {
+      try {
+        const pinnedMemoriesContext = memory !== undefined ? memory.renderPinnedContext() : ''
+        const reflected = (await this.dreamSynthesizer({
+          deterministicSummary: synthesis,
+          signals: brief.signals,
+          pinnedMemoriesContext,
+        })).trim()
+        if (reflected.length > 0) {
+          synthesis = `${synthesis}\n\n[LLM Reflection]\n${reflected}`
+        }
+      } catch {
+        // Fallback to deterministic synthesis when LLM synthesizer is offline.
+      }
+    }
 
     const entry = this.store.appendDream({
       trigger,

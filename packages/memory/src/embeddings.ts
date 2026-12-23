@@ -120,3 +120,19 @@ export function deserializeEmbedding(blob: Uint8Array): Float32Array | undefined
   const copied = blob.slice()
   return new Float32Array(copied.buffer, copied.byteOffset, EMBEDDING_DIM)
 }
+
+/** Optional external/local dense embedding generator (e.g. OpenAI, Gemini, or PC GPU `/embeddings`). */
+export type DenseEmbedder = (text: string) => Promise<Float32Array | undefined> | Float32Array | undefined
+
+/** Serialize any variable-dimension float vector into a standalone byte buffer for SQLite BLOB storage. */
+export function serializeAnyEmbedding(vector: Float32Array): Uint8Array {
+  const copy = new Float32Array(vector)
+  return new Uint8Array(copy.buffer, copy.byteOffset, copy.byteLength)
+}
+
+/** Deserialize any 4-byte-aligned SQLite BLOB buffer back into a {@link Float32Array}. */
+export function deserializeAnyEmbedding(blob: Uint8Array): Float32Array | undefined {
+  if (blob.byteLength < 4 || blob.byteLength % 4 !== 0) return undefined
+  const copied = blob.slice()
+  return new Float32Array(copied.buffer, copied.byteOffset, copied.byteLength / 4)
+}

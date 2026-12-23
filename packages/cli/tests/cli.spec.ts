@@ -19,14 +19,14 @@ describe('@nyx-os/cli', () => {
     }
   })
 
-  it('boots full Nyx OS micro-kernel with 65 native weapons, live HTTP routes, and dynamic PC-GPU resolution', async () => {
+  it('boots full Nyx OS micro-kernel with 85 native weapons, live HTTP routes, and dynamic PC-GPU resolution', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-test-'))
     os = await createNyxOs({
       homeDir: tempDir,
       host: '127.0.0.1',
       port: 0,
       authToken: 'cli-test-tok',
-      env: { ...process.env, SOVEREIGN_MESH_SECRET: 'mesh-cli-secret' },
+      env: { ...process.env, SOVEREIGN_MESH_SECRET: 'mesh-cli-secret', WHATSAPP_VERIFY_TOKEN: 'wa-ok' },
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
@@ -34,13 +34,31 @@ describe('@nyx-os/cli', () => {
     })
     await os.listen()
 
-    expect(os.tools.list().length).toBe(65)
+    expect(os.tools.list().length).toBe(85)
 
     const health = await fetch(`${os.http.baseUrl}/api/health`)
     expect(health.status).toBe(200)
-    const healthJson = await health.json() as { ok: boolean; name: string }
+    const healthJson = await health.json() as { ok: boolean; name: string; version: string }
     expect(healthJson.ok).toBe(true)
     expect(healthJson.name).toBe('Nyx OS')
+    expect(healthJson.version).toBe('2.0.0')
+
+    const wa = await fetch(`${os.http.baseUrl}/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wa-ok&hub.challenge=nyx2026`)
+    expect(wa.status).toBe(200)
+    expect(await wa.text()).toBe('nyx2026')
+
+    const art = os.agent.publishArtifact({ title: 'Demo', kind: 'markdown-report', content: '# Hi' })
+    const goodShare = await fetch(`${os.http.baseUrl}${art.sharePath}`)
+    expect(goodShare.status).toBe(200)
+    const badShare = await fetch(`${os.http.baseUrl}/share/${art.record.id}?exp=${art.expiresAt}&sig=bad`)
+    expect(badShare.status).toBe(403)
+
+    const stopRes = await fetch(`${os.http.baseUrl}/api/chat/stop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer cli-test-tok' },
+      body: JSON.stringify({ sessionId: 'none' }),
+    })
+    expect(stopRes.status).toBe(200)
 
     const card = await fetch(`${os.http.baseUrl}/.well-known/agent-card.json`)
     expect(card.status).toBe(200)

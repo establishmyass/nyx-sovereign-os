@@ -19,6 +19,12 @@ import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
 import type { AgentSessionStore } from '../session-store.ts'
+import {
+  assertSafeFilePath,
+  wrapSandboxedCommand,
+  type PathConfinementMode,
+  type SandboxMode,
+} from './sandbox.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -134,6 +140,8 @@ export interface CoreWeaponsContext {
   readonly workspaceRoot: string
   readonly getSessionStore: () => AgentSessionStore
   readonly resolveVaultSecret: (name: string) => string | undefined
+  readonly sandboxMode?: SandboxMode
+  readonly confinementMode?: PathConfinementMode
 }
 
 export function createCoreWeapons(ctx: CoreWeaponsContext): {
@@ -142,16 +150,19 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 } {
   const processes = new Map<string, ManagedProcess>()
   let procSeq = 0
+  const sandboxMode: SandboxMode = ctx.sandboxMode ?? 'none'
+  const confinementMode: PathConfinementMode = ctx.confinementMode ?? 'open'
 
   const resolvePath = (raw: string): string => {
     const p = raw.trim()
-    return p.startsWith('/') ? resolve(p) : resolve(ctx.workspaceRoot, p)
+    const target = p.startsWith('/') ? resolve(p) : resolve(ctx.workspaceRoot, p)
+    return assertSafeFilePath(target, ctx.workspaceRoot, confinementMode)
   }
 
   const tools: NyxTool[] = [
     defineTool({
       name: 'bash_exec',
-      description: 'Execute a bash command with bounded timeout and output capture.',
+      description: 'Execute a bash command with bounded timeout, optional sandbox isolation (`none`/`ulimit`/`bwrap`/`docker`), and output capture.',
       parameters: {
         command: { type: 'string', required: true },
         cwd: { type: 'string' },
@@ -163,8 +174,9 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
           ? resolvePath(args.cwd)
           : ctx.workspaceRoot
         const timeoutMs = Math.max(1000, Math.min(300_000, Number(args.timeoutMs ?? 60_000)))
+        const wrapped = wrapSandboxedCommand(sandboxMode, command, cwd)
         try {
-          const { stdout, stderr } = await execFileAsync('bash', ['-lc', command], {
+          const { stdout, stderr } = await execFileAsync(wrapped.file, wrapped.args, {
             cwd,
             timeout: timeoutMs,
             maxBuffer: 1_048_576,
@@ -453,12 +465,16 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'schedule_manage',
-      description: 'Create, list, or delete recurring autonomous agent tasks persisted in SQLite.',
+      description: 'Create, list, or delete recurring interval, timezone-aware cron, or one-shot autonomous agent tasks persisted in SQLite.',
       parameters: {
         op: { type: 'string', required: true, enum: ['create', 'list', 'delete'] },
         id: { type: 'string' },
         prompt: { type: 'string' },
+        scheduleKind: { type: 'string', enum: ['interval', 'cron', 'once'] },
+        cronExpr: { type: 'string' },
+        timezone: { type: 'string' },
         intervalMinutes: { type: 'integer' },
+        delayMinutes: { type: 'integer' },
         sessionId: { type: 'string' },
       },
       execute: (args, callCtx) => {
@@ -471,7 +487,21 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
           const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim().length > 0
             ? args.sessionId.trim()
             : callCtx.sessionId
-          return store.scheduleTask({ sessionId, prompt, intervalMs: minutes * 60_000 })
+          const scheduleKind = args.scheduleKind === 'cron' || args.scheduleKind === 'once' || args.scheduleKind === 'interval'
+            ? args.scheduleKind
+            : undefined
+          const cronExpr = typeof args.cronExpr === 'string' && args.cronExpr.trim().length > 0 ? args.cronExpr.trim() : undefined
+          const timezone = typeof args.timezone === 'string' && args.timezone.trim().length > 0 ? args.timezone.trim() : undefined
+          const delayMs = typeof args.delayMinutes === 'number' ? Math.max(1, args.delayMinutes) * 60_000 : undefined
+          return store.scheduleTask({
+            sessionId,
+            prompt,
+            intervalMs: minutes * 60_000,
+            ...(scheduleKind === undefined ? {} : { scheduleKind }),
+            ...(cronExpr === undefined ? {} : { cronExpr }),
+            ...(timezone === undefined ? {} : { timezone }),
+            ...(delayMs === undefined ? {} : { delayMs }),
+          })
         }
         if (op === 'delete') {
           return { deleted: store.deleteScheduledTask(String(args.id ?? '')) }

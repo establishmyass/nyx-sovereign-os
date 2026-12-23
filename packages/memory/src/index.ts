@@ -41,7 +41,16 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
-export { EMBEDDING_DIM, cosineSimilarity, deserializeEmbedding, embedText, serializeEmbedding } from './embeddings.ts'
+export {
+  EMBEDDING_DIM,
+  cosineSimilarity,
+  deserializeAnyEmbedding,
+  deserializeEmbedding,
+  embedText,
+  serializeAnyEmbedding,
+  serializeEmbedding,
+  type DenseEmbedder,
+} from './embeddings.ts'
 export {
   DEFAULT_PERSONA_PROFILE,
   PERSONA_ARCHETYPES,
@@ -303,11 +312,16 @@ export class NyxMemoryService extends BaseNyxService {
     super.stop()
   }
 
+  setDenseEmbedder(embedder: import('./embeddings.ts').DenseEmbedder | undefined): void {
+    this.store.setDenseEmbedder(embedder)
+  }
   remember(input: MemoryUpsertInput): MemoryRecord { return this.store.remember(input) }
+  rememberAsync(input: MemoryUpsertInput): Promise<MemoryRecord> { return this.store.rememberAsync(input) }
   supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput): MemoryRecord {
     return this.store.supersedeMemory(oldIdOrKey, replacement)
   }
   recall(query: MemorySearchQuery): MemorySearchHit[] { return this.store.recall(query) }
+  recallAsync(query: MemorySearchQuery): Promise<MemorySearchHit[]> { return this.store.recallAsync(query) }
   forget(idOrKey: string): boolean { return this.store.forget(idOrKey) }
   listPinned(): MemoryRecord[] { return this.store.listPinned() }
   listRecent(limit: number = 50): MemoryRecord[] { return this.store.listRecent(limit) }

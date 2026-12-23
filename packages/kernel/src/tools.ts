@@ -35,6 +35,7 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly name: string
   readonly description: string
   readonly parameters: Readonly<Record<string, NyxToolParameter>>
+  readonly rawInputSchema?: Readonly<Record<string, unknown>>
   readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
 }
 
@@ -88,6 +89,13 @@ function paramToJsonSchema(param: NyxToolParameter): Record<string, unknown> {
 
 /** Convert a tool's parameter map into a standard JSON Schema object. */
 export function toolToJsonSchema(tool: NyxTool<never, unknown>): NyxToolSchema {
+  if (tool.rawInputSchema !== undefined) {
+    return {
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.rawInputSchema,
+    }
+  }
   const properties: Record<string, unknown> = {}
   const required: string[] = []
   for (const [key, spec] of Object.entries(tool.parameters)) {

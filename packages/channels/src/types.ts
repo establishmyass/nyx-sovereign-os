@@ -4,7 +4,7 @@
  */
 
 /** Supported outbound delivery channels. */
-export type OutboundChannelKind = 'discord' | 'slack' | 'email'
+export type OutboundChannelKind = 'discord' | 'slack' | 'email' | 'telegram' | 'whatsapp'
 
 /** Urgency label carried by inbound webhook events. */
 export type InboundUrgency = 'low' | 'normal' | 'high' | 'critical'

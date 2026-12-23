@@ -5,7 +5,11 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { NyxAgentService } from '@nyx-os/agent'
+import {
+  captureRawBrowserFrame,
+  dispatchBrowserRemoteInput,
+  type NyxAgentService,
+} from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { NyxCortexService } from '@nyx-os/cortex'
 import {
@@ -14,6 +18,7 @@ import {
   type ForgedToolKind,
   type ForgedToolParameter,
   type ForgedToolSpec,
+  type McpServerConfig,
   type NyxForgeService,
 } from '@nyx-os/forge'
 import {
@@ -26,6 +31,7 @@ import {
   type NyxHttpServer,
   type NyxKernel,
 } from '@nyx-os/kernel'
+import type { LlmAttachment, NyxLlmService } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService, PersonaArchetype, PersonaMood } from '@nyx-os/memory'
 import type { MeshNodeKind, MeshPlatform, NyxMeshService } from '@nyx-os/mesh'
 import type { NyxMissionsService } from '@nyx-os/missions'
@@ -58,6 +64,8 @@ const VALID_PRIORITIES = new Set<RoutingPriority>([
   'balanced', 'quality', 'latency', 'cost', 'pc-gpu-preferred', 'sovereign-local',
 ])
 
+const SW_JS = `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('push',e=>{const d=e.data?e.data.text():'Nyx OS Notification';e.waitUntil(self.registration.showNotification('Nyx OS',{body:d}));});`
+
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
 }
@@ -88,26 +96,51 @@ export class NyxWebService extends BaseNyxService {
     const http = kernel.get<NyxHttpServer>('http')
     if (http === undefined) return
 
-    const title = this.opts.title ?? 'Nyx OS · Sovereign Agent Cockpit'
+    const title = this.opts.title ?? 'Nyx OS v2.0 · Sovereign Agent Cockpit'
     const browserLivePath = this.opts.browserLivePath ?? '/browser-live/vnc.html'
     const maxBodyBytes = this.opts.maxBodyBytes ?? 131_072
+    const maxMediaBytes = Math.max(maxBodyBytes, 8_388_608)
 
     // Public liveness endpoint for Docker/Caddy/systemd healthchecks.
-    this.disposers.push(http.register({
-      kind: 'exact',
-      method: 'GET',
-      path: '/api/health',
-      auth: 'anonymous',
-      handler: (_req, res) => {
-        writeJson(res, 200, {
-          ok: true,
-          name: 'Nyx OS',
-          version: '1.0.0',
-          uptimeSec: Math.floor(process.uptime()),
-          services: kernel.listServices(),
-        })
-      },
-    }))
+    this.disposers.push(
+      http.register({
+        kind: 'exact',
+        method: 'GET',
+        path: '/api/health',
+        auth: 'anonymous',
+        handler: (_req, res) => {
+          writeJson(res, 200, {
+            ok: true,
+            name: 'Nyx OS',
+            version: '2.0.0',
+            uptimeSec: Math.floor(process.uptime()),
+            services: kernel.listServices(),
+          })
+        },
+      }),
+      http.register({
+        kind: 'prefix',
+        method: 'GET',
+        path: '/share/',
+        auth: 'anonymous',
+        handler: (_req, res, url) => {
+          const agent = this.kernelRef?.get<NyxAgentService>('agent')
+          if (agent === undefined) {
+            writeJson(res, 503, { ok: false, error: 'agent_unavailable' })
+            return
+          }
+          const id = decodeURIComponent(url.pathname.slice('/share/'.length)).split('/')[0] ?? ''
+          const exp = Number(url.searchParams.get('exp') ?? '0')
+          const sig = url.searchParams.get('sig') ?? ''
+          const out = agent.verifyAndReadSharedArtifact(id, exp, sig)
+          if (!out.ok) {
+            writeJson(res, 403, { ok: false, error: out.reason })
+            return
+          }
+          writeText(res, 200, out.contentType, out.content)
+        },
+      }),
+    )
 
     for (const base of ['', '/sovereign']) {
       const html = renderCockpitHtml({ basePath: base, title, browserLivePath })
@@ -131,6 +164,15 @@ export class NyxWebService extends BaseNyxService {
           auth: 'required',
           handler: (_req, res) => {
             writeText(res, 200, 'application/manifest+json; charset=utf-8', manifest)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/sw.js`,
+          auth: 'anonymous',
+          handler: (_req, res) => {
+            writeText(res, 200, 'application/javascript; charset=utf-8', SW_JS)
           },
         }),
         http.register({
@@ -198,7 +240,119 @@ export class NyxWebService extends BaseNyxService {
           path: `${base}/api/chat/stream`,
           auth: 'required',
           handler: async (req, res) => {
-            await this.handleChatStream(req, res, maxBodyBytes)
+            await this.handleChatStream(req, res, maxMediaBytes)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: `${base}/api/chat/stop`,
+          auth: 'required',
+          handler: async (req, res) => {
+            const raw = await readBoundedBody(req, maxBodyBytes)
+            if (raw === undefined) {
+              writeJson(res, 413, { ok: false, error: 'payload_too_large' })
+              return
+            }
+            let body: Record<string, unknown> = {}
+            try { body = asRecord(JSON.parse(raw.toString('utf8'))) } catch { body = {} }
+            const sessionId = asString(body.sessionId) ?? ''
+            const agent = this.kernelRef?.get<NyxAgentService>('agent')
+            writeJson(res, 200, { ok: true, stopped: sessionId ? (agent?.abortSession(sessionId) ?? false) : false })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: `${base}/api/voice/turn`,
+          auth: 'required',
+          handler: async (req, res) => {
+            await this.handleVoiceTurn(req, res, maxMediaBytes)
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/browser/frame`,
+          auth: 'required',
+          handler: async (_req, res) => {
+            const agent = this.kernelRef?.get<NyxAgentService>('agent')
+            if (agent === undefined) {
+              writeJson(res, 503, { ok: false, error: 'agent_unavailable' })
+              return
+            }
+            try {
+              const frame = await captureRawBrowserFrame(agent.cdpBaseUrl)
+              writeJson(res, 200, frame)
+            } catch (error) {
+              writeJson(res, 502, { ok: false, error: error instanceof Error ? error.message : String(error) })
+            }
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: `${base}/api/browser/input`,
+          auth: 'required',
+          handler: async (req, res) => {
+            const raw = await readBoundedBody(req, maxBodyBytes)
+            if (raw === undefined) {
+              writeJson(res, 413, { ok: false, error: 'payload_too_large' })
+              return
+            }
+            const agent = this.kernelRef?.get<NyxAgentService>('agent')
+            if (agent === undefined) {
+              writeJson(res, 503, { ok: false, error: 'agent_unavailable' })
+              return
+            }
+            try {
+              const p = asRecord(JSON.parse(raw.toString('utf8')))
+              const kind = p.kind === 'text' || p.kind === 'key' ? p.kind : 'click'
+              const out = await dispatchBrowserRemoteInput(agent.cdpBaseUrl, {
+                kind,
+                ...(typeof p.x === 'number' ? { x: p.x } : {}),
+                ...(typeof p.y === 'number' ? { y: p.y } : {}),
+                ...(typeof p.text === 'string' ? { text: p.text } : {}),
+                ...(typeof p.key === 'string' ? { key: p.key } : {}),
+              })
+              writeJson(res, 200, out)
+            } catch (error) {
+              writeJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+            }
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/skydive/frame`,
+          auth: 'required',
+          handler: (_req, res) => {
+            const skydive = this.kernelRef?.get<NyxSkydiveService>('skydive')
+            writeJson(res, 200, {
+              ok: true,
+              frame: skydive?.getLatestVisualFrame() ?? null,
+              annotations: skydive?.snapshot().annotations ?? [],
+              state: skydive?.snapshot().state ?? 'idle',
+            })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/events/stream`,
+          auth: 'required',
+          handler: (req, res) => {
+            const sse = openSseStream(res)
+            sse.comment('nyx-events-connected')
+            const off1 = kernel.on('sentinel:approval-requested', d => sse.send('sentinel:approval-requested', d))
+            const off2 = kernel.on('forge:draft-staged', d => sse.send('forge:draft-staged', d))
+            const off3 = kernel.on('browser:takeover-requested', d => sse.send('browser:takeover-requested', d))
+            req.on('close', () => {
+              off1()
+              off2()
+              off3()
+              sse.close()
+            })
           },
         }),
       )
@@ -255,6 +409,8 @@ export class NyxWebService extends BaseNyxService {
       missionsReflections: missions === undefined ? [] : missions.listReflections(15),
       forge: forge === undefined ? null : forge.listTools(),
       forgeHealth: forge === undefined ? null : forge.healthAudit(),
+      mcpServers: forge === undefined ? [] : forge.listMcpServers(),
+      drafts: forge === undefined ? [] : forge.listDrafts(),
       channels: channels === undefined ? null : {
         status: await channels.listChannels(),
         inbox: channels.listInbox(25),
@@ -270,6 +426,10 @@ export class NyxWebService extends BaseNyxService {
       },
       skydive: skydive === undefined ? null : skydive.snapshot(),
       sessions: agent === undefined ? [] : agent.listSessions(20),
+      teammates: agent === undefined ? [] : agent.listTeammates(),
+      skills: agent === undefined ? [] : agent.listSkills(),
+      skillDiffs: agent === undefined ? [] : agent.listPendingSkillDiffs(),
+      artifacts: agent === undefined ? [] : agent.listArtifacts(),
     }
   }
 
@@ -301,7 +461,9 @@ export class NyxWebService extends BaseNyxService {
     const role: ModelRoleId | undefined = rawRole !== undefined && VALID_ROLES.has(rawRole)
       ? rawRole as ModelRoleId
       : undefined
+    const teammateId = asString(body.teammateId)
     const routeOverride = asString(body.routeOverride)
+    const attachments = Array.isArray(body.attachments) ? body.attachments as LlmAttachment[] : undefined
 
     const ac = new AbortController()
     req.on('close', () => { ac.abort() })
@@ -311,7 +473,9 @@ export class NyxWebService extends BaseNyxService {
         ...(sessionId === undefined ? {} : { sessionId }),
         message,
         ...(role === undefined ? {} : { role }),
+        ...(teammateId === undefined ? {} : { teammateId }),
         ...(routeOverride === undefined ? {} : { routeOverride }),
+        ...(attachments === undefined || attachments.length === 0 ? {} : { attachments }),
         actor: 'web-cockpit',
         signal: ac.signal,
         onEvent: (event) => {
@@ -322,6 +486,56 @@ export class NyxWebService extends BaseNyxService {
       sse.send('error', { error: error instanceof Error ? error.message : String(error) })
     } finally {
       sse.close()
+    }
+  }
+
+  private async handleVoiceTurn(req: IncomingMessage, res: ServerResponse, maxBodyBytes: number): Promise<void> {
+    const raw = await readBoundedBody(req, maxBodyBytes)
+    if (raw === undefined) {
+      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
+      return
+    }
+    const llm = this.kernelRef?.get<NyxLlmService>('llm')
+    const agent = this.kernelRef?.get<NyxAgentService>('agent')
+    if (llm === undefined || agent === undefined) {
+      writeJson(res, 503, { ok: false, error: 'voice_services_unavailable' })
+      return
+    }
+    try {
+      const body = asRecord(JSON.parse(raw.toString('utf8')))
+      const audioBase64 = asString(body.audioBase64)
+      if (audioBase64 === undefined) {
+        writeJson(res, 400, { ok: false, error: 'missing_audioBase64' })
+        return
+      }
+      const mimeType = asString(body.mimeType) ?? 'audio/webm'
+      const stt = await llm.transcribeAudio({ dataBase64: audioBase64, mimeType })
+      const sessionId = asString(body.sessionId)
+      const rawRole = asString(body.role)
+      const role: ModelRoleId | undefined = rawRole !== undefined && VALID_ROLES.has(rawRole)
+        ? rawRole as ModelRoleId
+        : undefined
+      const turn = await agent.chat({
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(role === undefined ? {} : { role }),
+        message: stt.text,
+        actor: 'web-voice',
+      })
+      let replyAudio: { mimeType: string; dataBase64: string; provider: string } | undefined
+      if (body.synthesizeReply === true && turn.text.trim().length > 0) {
+        replyAudio = await llm.synthesizeSpeech({ text: turn.text }).catch(() => undefined)
+      }
+      writeJson(res, 200, {
+        ok: true,
+        transcript: stt.text,
+        sttProvider: stt.provider,
+        sessionId: turn.sessionId,
+        text: turn.text,
+        routeUsed: turn.routeUsed,
+        ...(replyAudio === undefined ? {} : { replyAudio }),
+      })
+    } catch (error) {
+      writeJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -760,6 +974,74 @@ export class NyxWebService extends BaseNyxService {
           ? rawTrigger
           : 'console-button'
       return skydive.emergencyStop(trigger)
+    }
+
+    if (action === 'draft.decide') {
+      const forge = this.kernel.require<NyxForgeService>('forge')
+      const id = asString(payload.id)
+      const decision = payload.decision === 'approve' ? 'approve' : 'reject'
+      if (id === undefined) throw new Error('draft id is required.')
+      const editedPayloadJson = asString(payload.editedPayloadJson)
+      return forge.decideDraft({
+        id,
+        decision,
+        ...(editedPayloadJson === undefined ? {} : { editedPayloadJson }),
+        actor: 'web-cockpit',
+      })
+    }
+
+    if (action === 'mcp.connect') {
+      const forge = this.kernel.require<NyxForgeService>('forge')
+      const name = asString(payload.name)
+      const transport = payload.transport === 'http' ? 'http' : 'stdio'
+      if (name === undefined) throw new Error('MCP server name is required.')
+      return forge.connectMcpServer({ name, transport, config: asRecord(payload.config) as McpServerConfig })
+    }
+
+    if (action === 'mcp.remove') {
+      const forge = this.kernel.require<NyxForgeService>('forge')
+      const name = asString(payload.name)
+      if (name === undefined) throw new Error('MCP server name is required.')
+      return { removed: forge.removeMcpServer(name) }
+    }
+
+    if (action === 'teammate.create') {
+      const agent = this.kernel.require<NyxAgentService>('agent')
+      const name = asString(payload.name)
+      const rawRole = asString(payload.role) ?? 'coordinator'
+      if (name === undefined) throw new Error('Teammate name is required.')
+      return agent.upsertTeammate({
+        name,
+        role: (VALID_ROLES.has(rawRole) ? rawRole : 'coordinator') as ModelRoleId,
+        personaPrompt: typeof payload.personaPrompt === 'string' ? payload.personaPrompt : '',
+        ...(Array.isArray(payload.allowedTools) ? { allowedTools: payload.allowedTools.map(String) } : {}),
+        ...(Array.isArray(payload.handoffTargets) ? { handoffTargets: payload.handoffTargets.map(String) } : {}),
+        ...(typeof payload.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: payload.dailyBudgetUsd } : {}),
+      })
+    }
+
+    if (action === 'teammate.groupChat') {
+      const agent = this.kernel.require<NyxAgentService>('agent')
+      const topic = asString(payload.topic)
+      const teammateIds = Array.isArray(payload.teammateIds) ? payload.teammateIds.map(String) : []
+      if (topic === undefined || teammateIds.length === 0) throw new Error('topic and teammateIds are required.')
+      return agent.runTeammateGroupChat({
+        teammateIds,
+        topic,
+        rounds: typeof payload.rounds === 'number' ? payload.rounds : 1,
+      })
+    }
+
+    if (action === 'skill.decideDiff') {
+      const agent = this.kernel.require<NyxAgentService>('agent')
+      const diffId = asString(payload.diffId)
+      if (diffId === undefined) throw new Error('diffId is required.')
+      return agent.decideSkillDiff(diffId, payload.decision === 'approve' ? 'approve' : 'reject') ?? null
+    }
+
+    if (action === 'mission.autopilot') {
+      const missions = this.kernel.require<NyxMissionsService>('missions')
+      return missions.runAutopilotStep(asString(payload.missionId))
     }
 
     throw new Error(`Unsupported console action "${action}".`)

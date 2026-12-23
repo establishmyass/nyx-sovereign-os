@@ -20,7 +20,7 @@ describe('@nyx-os/forge', () => {
     kernel.provide('tools', tools)
 
     const forge = await kernel.mount(new NyxForgeService({ dbPath: ':memory:' }))
-    expect(tools.list().length).toBe(5)
+    expect(tools.list().length).toBe(13) // 5 forge + 4 mcp + 3 drafts + 1 connector
 
     expect(() => forge.forgeTool({
       name: 'custom_bad_secret',
@@ -52,5 +52,102 @@ describe('@nyx-os/forge', () => {
     forge.toggleTool('custom_echo_secret', false)
     expect(tools.get('custom_echo_secret')).toBeUndefined()
     expect(forge.deleteTool('custom_echo_secret')).toBe(true)
+  })
+
+  it('connects stdio and streamable HTTP MCP servers and stages/executes connector drafts', async () => {
+    const { createServer } = await import('node:http')
+    const httpServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c as Uint8Array))
+      const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: number; method: string; params?: { name?: string; arguments?: Record<string, unknown> } }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (msg.method === 'initialize') {
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18' } }))
+      } else if (msg.method === 'tools/list') {
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            tools: [{
+              name: 'sum_nums',
+              description: 'Add two numbers',
+              inputSchema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'number' } }, required: ['a', 'b'] },
+            }],
+          },
+        }))
+      } else {
+        const a = Number(msg.params?.arguments?.a ?? 0)
+        const b = Number(msg.params?.arguments?.b ?? 0)
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: String(a + b) }] } }))
+      }
+    })
+    await new Promise<void>(r => httpServer.listen(0, '127.0.0.1', () => r()))
+    const port = (httpServer.address() as { port: number }).port
+
+    try {
+      kernel = new NyxKernel()
+      const vault = new CredentialsVault({ homeDir: '/tmp/nyx-forge-mcp-none', env: { GOOGLE_OAUTH_ACCESS_TOKEN: 'mock-oauth' } })
+      const tools = new ToolRegistry(kernel)
+      kernel.provide('vault', vault)
+      kernel.provide('tools', tools)
+
+      let gmailSent = false
+      const forge = await kernel.mount(new NyxForgeService({
+        dbPath: ':memory:',
+        fetchFn: async (input, init) => {
+          const url = String(input)
+          if (url.includes('gmail.googleapis.com') && url.endsWith('/messages/send')) {
+            gmailSent = true
+            return new Response(JSON.stringify({ id: 'msg_42', labelIds: ['SENT'] }), { status: 200 })
+          }
+          return fetch(input, init)
+        },
+      }))
+
+      // HTTP MCP server
+      await forge.connectMcpServer({
+        name: 'math_http',
+        transport: 'http',
+        config: { url: `http://127.0.0.1:${port}/mcp` },
+      })
+      const sumOut = await tools.invoke('mcp_math_http_sum_nums', { a: 19, b: 23 }, { sessionId: 'm1', actor: 'agent' })
+      expect(sumOut.ok).toBe(true)
+      expect(sumOut.output).toContain('42')
+
+      // stdio MCP server
+      const stdioScript = [
+        'const rl = require("node:readline").createInterface({ input: process.stdin });',
+        'rl.on("line", (line) => {',
+        '  const m = JSON.parse(line);',
+        '  if (!m.id) return;',
+        '  if (m.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");',
+        '  else if (m.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "ping", description: "pong", inputSchema: { type: "object", properties: {} } }] } }) + "\\n");',
+        '  else process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { pong: true } }) + "\\n");',
+        '});',
+      ].join('')
+      await forge.connectMcpServer({
+        name: 'local_stdio',
+        transport: 'stdio',
+        config: { command: process.execPath, args: ['-e', stdioScript] },
+      })
+      const pingOut = await tools.invoke('mcp_local_stdio_ping', {}, { sessionId: 'm2', actor: 'agent' })
+      expect(pingOut.ok).toBe(true)
+      expect(pingOut.output).toContain('pong')
+
+      // Connector auto-stages write op into drafts queue until approved
+      const staged = await forge.executeConnector('gmail', 'send_email', {
+        to: 'boss@example.com',
+        subject: 'Daily digest',
+        body: 'All systems nominal.',
+      }) as { staged: boolean; draft: { id: string } }
+      expect(staged.staged).toBe(true)
+      expect(gmailSent).toBe(false)
+
+      const executed = await forge.decideDraft({ id: staged.draft.id, decision: 'approve', actor: 'telegram:owner' })
+      expect(executed.status).toBe('executed')
+      expect(gmailSent).toBe(true)
+    } finally {
+      await new Promise<void>(r => httpServer.close(() => r()))
+    }
   })
 })

@@ -101,9 +101,76 @@ export class MinimalCdpClient {
   }
 }
 
+export async function captureRawBrowserFrame(
+  cdpBaseUrl: string,
+): Promise<{ ok: boolean; mimeType: string; dataBase64: string; url: string; title: string }> {
+  const base = cdpBaseUrl.replace(/\/+$/, '')
+  const listRes = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(8_000) })
+  if (!listRes.ok) throw new Error(`CDP endpoint ${base} returned HTTP ${listRes.status}`)
+  const targets = await listRes.json() as CdpTarget[]
+  const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) ?? targets.find(t => t.webSocketDebuggerUrl)
+  if (page?.webSocketDebuggerUrl === undefined) throw new Error('No debuggable CDP page target available.')
+  const client = new MinimalCdpClient(page.webSocketDebuggerUrl)
+  await client.connect()
+  try {
+    await client.send('Page.enable')
+    const shot = await client.send('Page.captureScreenshot', { format: 'png' })
+    const b64 = typeof shot.data === 'string' ? shot.data : ''
+    return {
+      ok: b64.length > 0,
+      mimeType: 'image/png',
+      dataBase64: b64,
+      url: page.url ?? '',
+      title: page.title ?? '',
+    }
+  } finally {
+    client.close()
+  }
+}
+
+export async function dispatchBrowserRemoteInput(
+  cdpBaseUrl: string,
+  input: { readonly kind: 'click' | 'text' | 'key'; readonly x?: number; readonly y?: number; readonly text?: string; readonly key?: string },
+): Promise<{ ok: boolean }> {
+  const base = cdpBaseUrl.replace(/\/+$/, '')
+  const listRes = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(8_000) })
+  if (!listRes.ok) throw new Error(`CDP endpoint ${base} returned HTTP ${listRes.status}`)
+  const targets = await listRes.json() as CdpTarget[]
+  const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) ?? targets.find(t => t.webSocketDebuggerUrl)
+  if (page?.webSocketDebuggerUrl === undefined) throw new Error('No debuggable CDP page target available.')
+  const client = new MinimalCdpClient(page.webSocketDebuggerUrl)
+  await client.connect()
+  try {
+    if (input.kind === 'click' && typeof input.x === 'number' && typeof input.y === 'number') {
+      await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: input.x, y: input.y, button: 'left', clickCount: 1 })
+      await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: input.x, y: input.y, button: 'left', clickCount: 1 })
+      return { ok: true }
+    }
+    if (input.kind === 'text' && typeof input.text === 'string') {
+      await client.send('Input.insertText', { text: input.text })
+      return { ok: true }
+    }
+    if (input.kind === 'key' && typeof input.key === 'string') {
+      await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: input.key })
+      await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: input.key })
+      return { ok: true }
+    }
+    return { ok: false }
+  } finally {
+    client.close()
+  }
+}
+
+export interface BrowserCdpHooks {
+  readonly resolveVaultSecret?: (name: string) => string | undefined
+  readonly onHumanTakeover?: (info: { readonly url: string; readonly reason: string; readonly sessionId: string }) => Promise<{ approved: boolean; note?: string }>
+}
+
 export async function executeBrowserCdpAction(
   args: Record<string, unknown>,
   cdpBaseUrl: string,
+  hooks: BrowserCdpHooks = {},
+  sessionId: string = 'browser',
 ): Promise<Record<string, unknown>> {
   const op = String(args.op ?? 'status')
   const base = cdpBaseUrl.replace(/\/+$/, '')
@@ -113,8 +180,17 @@ export async function executeBrowserCdpAction(
   }
   const targets = await listRes.json() as CdpTarget[]
   const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) ?? targets.find(t => t.webSocketDebuggerUrl)
-  if (op === 'status') {
-    return { ok: true, cdpBaseUrl: base, targets: targets.map(t => ({ id: t.id, title: t.title, url: t.url, type: t.type })) }
+  if (op === 'status' || op === 'tabs') {
+    return { ok: true, op, cdpBaseUrl: base, targets: targets.map(t => ({ id: t.id, title: t.title, url: t.url, type: t.type })) }
+  }
+  if (op === 'request_human_takeover') {
+    const reason = String(args.reason ?? 'Login, 2FA, or manual confirmation required.')
+    const url = page?.url ?? ''
+    if (hooks.onHumanTakeover !== undefined) {
+      const outcome = await hooks.onHumanTakeover({ url, reason, sessionId })
+      return { ok: outcome.approved, op, url, reason, ...(outcome.note ? { note: outcome.note } : {}) }
+    }
+    return { ok: true, op, status: 'awaiting-takeover', url, reason }
   }
   if (page?.webSocketDebuggerUrl === undefined) {
     throw new Error('No debuggable CDP page target available.')
@@ -138,6 +214,37 @@ export async function executeBrowserCdpAction(
       const val = (evaluated.result as { value?: string } | undefined)?.value ?? '{}'
       return { ok: true, op, snapshot: JSON.parse(val) as unknown }
     }
+    if (op === 'som_mark') {
+      const expr = `(() => {
+        const els = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"]')].slice(0, 60);
+        const marks = els.map((el, i) => {
+          const markId = String(i + 1);
+          el.setAttribute('data-nyx-mark', markId);
+          const r = el.getBoundingClientRect();
+          return {
+            markId,
+            tag: el.tagName.toLowerCase(),
+            type: el.getAttribute('type') || '',
+            label: (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().slice(0, 80),
+            x: Math.round(r.left + r.width / 2),
+            y: Math.round(r.top + r.height / 2),
+          };
+        });
+        const loginWallDetected = Boolean(
+          document.querySelector('input[type="password"], input[autocomplete="one-time-code"], iframe[src*="captcha"], iframe[src*="turnstile"]')
+        );
+        return JSON.stringify({ title: document.title, url: location.href, loginWallDetected, marks });
+      })()`
+      const evaluated = await client.send('Runtime.evaluate', { expression: expr, returnByValue: true })
+      const val = (evaluated.result as { value?: string } | undefined)?.value ?? '{}'
+      return { ok: true, op, ...(JSON.parse(val) as Record<string, unknown>) }
+    }
+    if (op === 'click_mark') {
+      const markId = String(args.markId ?? '')
+      const expr = `(() => { const el = document.querySelector('[data-nyx-mark=' + ${JSON.stringify(markId)} + ']'); if (!el) return false; el.click(); return true; })()`
+      const evaluated = await client.send('Runtime.evaluate', { expression: expr, returnByValue: true })
+      return { ok: (evaluated.result as { value?: boolean } | undefined)?.value === true, op, markId }
+    }
     if (op === 'click') {
       const selector = String(args.selector ?? '')
       const expr = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`
@@ -145,11 +252,32 @@ export async function executeBrowserCdpAction(
       return { ok: (evaluated.result as { value?: boolean } | undefined)?.value === true, op, selector }
     }
     if (op === 'type') {
-      const selector = String(args.selector ?? '')
-      const text = String(args.text ?? '')
-      const expr = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.focus(); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`
+      const markId = typeof args.markId === 'string' && args.markId.length > 0 ? args.markId : undefined
+      const selector = markId !== undefined ? `[data-nyx-mark="${markId}"]` : String(args.selector ?? '')
+      const secretRef = typeof args.secretRef === 'string' && args.secretRef.trim().length > 0 ? args.secretRef.trim() : undefined
+      const resolvedText = secretRef !== undefined
+        ? (hooks.resolveVaultSecret?.(secretRef) ?? '')
+        : String(args.text ?? '')
+      if (secretRef !== undefined) {
+        if (resolvedText.length === 0) throw new Error(`Vault secretRef "${secretRef}" not found.`)
+        const focusExpr = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.focus(); return true; })()`
+        const focused = await client.send('Runtime.evaluate', { expression: focusExpr, returnByValue: true })
+        if ((focused.result as { value?: boolean } | undefined)?.value !== true) {
+          return { ok: false, op, selector, secretRefUsed: true }
+        }
+        // Inject via CDP Input.insertText so secret values never appear in JS source or tool outputs.
+        await client.send('Input.insertText', { text: resolvedText })
+        return { ok: true, op, selector, secretRefUsed: true, redacted: true }
+      }
+      const expr = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.focus(); el.value = ${JSON.stringify(resolvedText)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`
       const evaluated = await client.send('Runtime.evaluate', { expression: expr, returnByValue: true })
       return { ok: (evaluated.result as { value?: boolean } | undefined)?.value === true, op, selector }
+    }
+    if (op === 'press_key') {
+      const key = String(args.key ?? 'Enter')
+      await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key })
+      await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key })
+      return { ok: true, op, key }
     }
     if (op === 'evaluate') {
       const expression = String(args.expression ?? '')
@@ -159,7 +287,13 @@ export async function executeBrowserCdpAction(
     if (op === 'screenshot') {
       const shot = await client.send('Page.captureScreenshot', { format: 'png' })
       const b64 = typeof shot.data === 'string' ? shot.data : ''
-      return { ok: true, op, format: 'png', bytes: Math.floor((b64.length * 3) / 4), previewBase64Prefix: b64.slice(0, 128) }
+      return {
+        ok: true,
+        op,
+        format: 'png',
+        bytes: Math.floor((b64.length * 3) / 4),
+        __nyxAttachments: [{ kind: 'image', mimeType: 'image/png', dataBase64: b64, label: 'browser_cdp screenshot' }],
+      }
     }
     throw new Error(`Unsupported browser_cdp op "${op}".`)
   } finally {
@@ -167,21 +301,34 @@ export async function executeBrowserCdpAction(
   }
 }
 
-export function createBrowserCdpTool(defaultCdpUrl: string = process.env.NYX_CDP_URL || 'http://127.0.0.1:9222'): NyxTool {
+export function createBrowserCdpTool(
+  defaultCdpUrl: string = process.env.NYX_CDP_URL || 'http://127.0.0.1:9222',
+  hooks: BrowserCdpHooks = {},
+): NyxTool {
   return defineTool({
     name: 'browser_cdp',
-    description: 'Control an authorized Chromium browser via zero-dep Node 24 WebSocket CDP (status, navigate, snapshot, click, type, evaluate, screenshot).',
+    description: 'Control an authorized Chromium browser via zero-dep Node 24 WebSocket CDP with Set-of-Mark labeling, Vault secretRef autofill, live vision screenshot frames, and human login takeover.',
     parameters: {
-      op: { type: 'string', required: true, enum: ['status', 'navigate', 'snapshot', 'click', 'type', 'evaluate', 'screenshot'] },
+      op: {
+        type: 'string',
+        required: true,
+        enum: ['status', 'navigate', 'snapshot', 'som_mark', 'click_mark', 'click', 'type', 'press_key', 'tabs', 'evaluate', 'screenshot', 'request_human_takeover'],
+      },
       url: { type: 'string' },
       selector: { type: 'string' },
+      markId: { type: 'string' },
       text: { type: 'string' },
+      secretRef: { type: 'string' },
+      key: { type: 'string' },
+      reason: { type: 'string' },
       expression: { type: 'string' },
       cdpUrl: { type: 'string' },
     },
-    execute: async args => executeBrowserCdpAction(
+    execute: async (args, callCtx) => executeBrowserCdpAction(
       args,
       typeof args.cdpUrl === 'string' && args.cdpUrl.trim().length > 0 ? args.cdpUrl.trim() : defaultCdpUrl,
+      hooks,
+      callCtx.sessionId,
     ),
   })
 }

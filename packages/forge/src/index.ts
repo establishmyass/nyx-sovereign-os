@@ -14,10 +14,24 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import {
+  STAGED_WRITE_OPS,
+  runProductivityConnector,
+  type ProductivityConnectorKind,
+} from './connectors.ts'
+import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './drafts.ts'
+import {
   ForgeValidationError,
   executeForgedTool,
   validateForgedToolInput,
 } from './executor.ts'
+import {
+  callMcpServerTool,
+  listMcpServerTools,
+  sanitizeMcpSlug,
+  type McpServerConfig,
+  type McpServerRecord,
+  type McpTransportKind,
+} from './mcp.ts'
 import { ForgeStore } from './store.ts'
 import type {
   ForgeHealthAudit,
@@ -30,6 +44,23 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
+export type * from './drafts.ts'
+export {
+  STAGED_WRITE_OPS,
+  runProductivityConnector,
+  type ConnectorExecContext,
+  type ProductivityConnectorKind,
+} from './connectors.ts'
+export {
+  MCP_PROTOCOL_VERSION,
+  callMcpServerTool,
+  listMcpServerTools,
+  sanitizeMcpSlug,
+  type McpServerConfig,
+  type McpServerRecord,
+  type McpToolDescriptor,
+  type McpTransportKind,
+} from './mcp.ts'
 export {
   FORGED_TOOL_NAME_PATTERN,
   ForgeExecutionError,
@@ -49,6 +80,7 @@ export interface NyxForgeOptions {
   readonly maxResponseBytes?: number
   readonly registerTools?: boolean
   readonly autoQuarantineDrift?: boolean
+  readonly fetchFn?: typeof fetch
 }
 
 function toParameterSchemaMap(
@@ -88,6 +120,7 @@ export class NyxForgeService extends BaseNyxService {
   private readonly opts: NyxForgeOptions
   private readonly disposers: Disposer[] = []
   private readonly mountedDisposers = new Map<string, Disposer>()
+  private readonly mcpDisposers = new Map<string, Disposer[]>()
   private storeInstance: ForgeStore | undefined
   private toolsRegistry: ToolRegistry | undefined
 
@@ -116,9 +149,50 @@ export class NyxForgeService extends BaseNyxService {
     }
   }
 
+  private unmountMcpServer(serverName: string): void {
+    const list = this.mcpDisposers.get(serverName)
+    if (list !== undefined) {
+      while (list.length > 0) list.pop()?.()
+      this.mcpDisposers.delete(serverName)
+    }
+  }
+
+  private mountMcpRecord(record: McpServerRecord): void {
+    this.unmountMcpServer(record.name)
+    const registry = this.toolsRegistry
+    if (registry === undefined || !record.enabled) return
+    const srvSlug = sanitizeMcpSlug(record.name)
+    const created: Disposer[] = []
+    for (const tool of record.tools) {
+      const mountedName = `mcp_${srvSlug}_${sanitizeMcpSlug(tool.name)}`
+      const dispose = registry.register(defineTool({
+        name: mountedName,
+        description: `[MCP:${record.name}] ${tool.description}`,
+        parameters: {},
+        rawInputSchema: tool.inputSchema,
+        execute: async (args) => {
+          const raw = await callMcpServerTool(
+            record.transport,
+            record.config,
+            tool.name,
+            args,
+            name => this.resolveSecret(name),
+            this.opts.fetchFn ?? fetch,
+          )
+          const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? null)
+          const vault = this.kernelRef?.get<CredentialsVault>('vault')
+          return vault === undefined ? text : vault.redact(text)
+        },
+      }))
+      created.push(dispose)
+    }
+    this.mcpDisposers.set(record.name, created)
+  }
+
   private unmountAll(): void {
     for (const dispose of this.mountedDisposers.values()) dispose()
     this.mountedDisposers.clear()
+    for (const name of this.mcpDisposers.keys()) this.unmountMcpServer(name)
   }
 
   private recordAndMaybeQuarantine(name: string, ok: boolean, latencyMs: number, errorText?: string): void {
@@ -201,6 +275,9 @@ export class NyxForgeService extends BaseNyxService {
       for (const record of this.storeInstance.list()) {
         if (record.enabled) this.mountRecord(record)
       }
+      for (const srv of this.storeInstance.listMcpServers()) {
+        if (srv.enabled) this.mountMcpRecord(srv)
+      }
 
       if (this.opts.registerTools !== false) {
         this.disposers.push(
@@ -262,6 +339,113 @@ export class NyxForgeService extends BaseNyxService {
             parameters: {},
             execute: () => this.healthAudit(),
           })),
+          tools.register(defineTool({
+            name: 'mcp_connect_server',
+            description: 'Connect a zero-dep MCP server (`stdio` or Streamable `http`), discover its tools, persist it, and hot-mount them onto Nyx OS as `mcp_<server>_<tool>`.',
+            parameters: {
+              name: { type: 'string', required: true },
+              transport: { type: 'string', required: true, enum: ['stdio', 'http'] },
+              configJson: { type: 'string', required: true },
+            },
+            execute: async (args) => {
+              const config = parseJsonObject<McpServerConfig>(
+                'configJson',
+                typeof args.configJson === 'string' ? args.configJson : undefined,
+              )
+              return this.connectMcpServer({
+                name: String(args.name ?? ''),
+                transport: args.transport === 'http' ? 'http' : 'stdio',
+                config,
+              })
+            },
+          })),
+          tools.register(defineTool({
+            name: 'mcp_list_servers',
+            description: 'List all connected MCP servers and their discovered tool counts.',
+            parameters: {},
+            execute: () => ({ servers: this.listMcpServers() }),
+          })),
+          tools.register(defineTool({
+            name: 'mcp_sync_tools',
+            description: 'Re-sync tools/list from a connected MCP server and re-mount them live.',
+            parameters: { name: { type: 'string', required: true } },
+            execute: async args => this.syncMcpServer(String(args.name ?? '')),
+          })),
+          tools.register(defineTool({
+            name: 'mcp_remove_server',
+            description: 'Unmount and remove a connected MCP server.',
+            parameters: { name: { type: 'string', required: true } },
+            execute: args => ({ removed: this.removeMcpServer(String(args.name ?? '')) }),
+          })),
+          tools.register(defineTool({
+            name: 'draft_stage',
+            description: 'Stage an outbound action draft (email, calendar invite, tweet, message) awaiting owner approval or edits before sending.',
+            parameters: {
+              kind: { type: 'string', required: true },
+              title: { type: 'string', required: true },
+              target: { type: 'string', required: true },
+              payloadJson: { type: 'string', required: true },
+            },
+            execute: (args) => {
+              const payload = parseJsonObject<Record<string, unknown>>(
+                'payloadJson',
+                typeof args.payloadJson === 'string' ? args.payloadJson : undefined,
+              )
+              return this.stageDraft({
+                kind: String(args.kind ?? ''),
+                title: String(args.title ?? ''),
+                target: String(args.target ?? ''),
+                payload,
+              })
+            },
+          })),
+          tools.register(defineTool({
+            name: 'draft_list',
+            description: 'List staged outbound business drafts (pending, approved, rejected, executed, failed).',
+            parameters: {
+              status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'executed', 'failed'] },
+            },
+            execute: args => ({
+              drafts: this.listDrafts(typeof args.status === 'string' ? args.status as ActionDraftStatus : undefined),
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'draft_decide',
+            description: 'Approve (optionally editing payload) or reject a staged outbound business draft. Approving executes the underlying connector action.',
+            parameters: {
+              id: { type: 'string', required: true },
+              decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
+              editedPayloadJson: { type: 'string' },
+              actor: { type: 'string' },
+            },
+            execute: async args => this.decideDraft({
+              id: String(args.id ?? ''),
+              decision: args.decision === 'approve' ? 'approve' : 'reject',
+              ...(typeof args.editedPayloadJson === 'string' ? { editedPayloadJson: args.editedPayloadJson } : {}),
+              actor: typeof args.actor === 'string' ? args.actor : 'owner',
+            }),
+          })),
+          tools.register(defineTool({
+            name: 'connector_execute',
+            description: 'Call a productivity connector (`gmail`, `google_calendar`, `google_drive`, `notion`, `linear`, `x`). External writes automatically stage a pending draft unless approved.',
+            parameters: {
+              connector: { type: 'string', required: true, enum: ['gmail', 'google_calendar', 'google_drive', 'notion', 'linear', 'x'] },
+              op: { type: 'string', required: true },
+              paramsJson: { type: 'string' },
+            },
+            execute: async (args) => {
+              const params = parseJsonObject<Record<string, unknown>>(
+                'paramsJson',
+                typeof args.paramsJson === 'string' ? args.paramsJson : undefined,
+                {},
+              )
+              return this.executeConnector(
+                args.connector as ProductivityConnectorKind,
+                String(args.op ?? ''),
+                params,
+              )
+            },
+          })),
         )
       }
     }
@@ -274,6 +458,169 @@ export class NyxForgeService extends BaseNyxService {
     this.storeInstance?.close()
     this.storeInstance = undefined
     super.stop()
+  }
+
+  async connectMcpServer(input: {
+    readonly name: string
+    readonly transport: McpTransportKind
+    readonly config: McpServerConfig
+  }): Promise<McpServerRecord> {
+    const cleanName = sanitizeMcpSlug(input.name)
+    const discovered = await listMcpServerTools(
+      input.transport,
+      input.config,
+      name => this.resolveSecret(name),
+      this.opts.fetchFn ?? fetch,
+    )
+    const saved = this.store.upsertMcpServer({
+      name: cleanName,
+      transport: input.transport,
+      config: input.config,
+      enabled: true,
+      tools: discovered,
+      lastError: '',
+    })
+    this.mountMcpRecord(saved)
+    return saved
+  }
+
+  async syncMcpServer(name: string): Promise<McpServerRecord> {
+    const existing = this.store.getMcpServer(sanitizeMcpSlug(name))
+    if (existing === undefined) throw new ForgeValidationError(`MCP server "${name}" not found.`)
+    try {
+      const discovered = await listMcpServerTools(
+        existing.transport,
+        existing.config,
+        key => this.resolveSecret(key),
+        this.opts.fetchFn ?? fetch,
+      )
+      const saved = this.store.upsertMcpServer({
+        name: existing.name,
+        transport: existing.transport,
+        config: existing.config,
+        enabled: existing.enabled,
+        tools: discovered,
+        lastError: '',
+      })
+      this.mountMcpRecord(saved)
+      return saved
+    } catch (error) {
+      return this.store.upsertMcpServer({
+        name: existing.name,
+        transport: existing.transport,
+        config: existing.config,
+        enabled: existing.enabled,
+        tools: existing.tools,
+        lastError: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  listMcpServers(): McpServerRecord[] {
+    return this.store.listMcpServers()
+  }
+
+  removeMcpServer(name: string): boolean {
+    const slug = sanitizeMcpSlug(name)
+    this.unmountMcpServer(slug)
+    return this.store.deleteMcpServer(slug)
+  }
+
+  stageDraft(input: StageDraftInput): ActionDraftRecord {
+    const draft = this.store.createDraft(input)
+    this.kernelRef?.emit('forge:draft-staged', draft)
+    return draft
+  }
+
+  listDrafts(status?: ActionDraftStatus): ActionDraftRecord[] {
+    return this.store.listDrafts(status)
+  }
+
+  async decideDraft(input: {
+    readonly id: string
+    readonly decision: 'approve' | 'reject'
+    readonly editedPayloadJson?: string
+    readonly actor?: string
+  }): Promise<ActionDraftRecord> {
+    const existing = this.store.getDraft(input.id)
+    if (existing === undefined) throw new ForgeValidationError(`Draft "${input.id}" not found.`)
+    const actor = input.actor ?? 'owner'
+    if (input.decision === 'reject') {
+      const rejected = this.store.updateDraftDecision(input.id, {
+        status: 'rejected',
+        resultOutput: 'Rejected by owner.',
+        decidedBy: actor,
+      })
+      if (rejected === undefined) throw new ForgeValidationError(`Draft "${input.id}" update failed.`)
+      return rejected
+    }
+    const effectiveJson = input.editedPayloadJson !== undefined && input.editedPayloadJson.trim().length > 0
+      ? input.editedPayloadJson
+      : existing.payloadJson
+    const parts = existing.kind.split(':')
+    if (parts.length === 2 && parts[0] && parts[1]) {
+      try {
+        const params = JSON.parse(effectiveJson) as Record<string, unknown>
+        const out = await runProductivityConnector(
+          parts[0] as ProductivityConnectorKind,
+          parts[1],
+          params,
+          {
+            resolveSecret: name => this.resolveSecret(name),
+            fetchFn: this.opts.fetchFn ?? fetch,
+            timeoutMs: this.opts.timeoutMs ?? 15_000,
+          },
+        )
+        const executed = this.store.updateDraftDecision(input.id, {
+          status: 'executed',
+          editedPayloadJson: effectiveJson,
+          resultOutput: JSON.stringify(out).slice(0, 4000),
+          decidedBy: actor,
+        })
+        if (executed === undefined) throw new ForgeValidationError('Draft update failed.')
+        return executed
+      } catch (error) {
+        const failed = this.store.updateDraftDecision(input.id, {
+          status: 'failed',
+          editedPayloadJson: effectiveJson,
+          resultOutput: error instanceof Error ? error.message : String(error),
+          decidedBy: actor,
+        })
+        if (failed === undefined) throw new ForgeValidationError('Draft update failed.')
+        return failed
+      }
+    }
+    const approved = this.store.updateDraftDecision(input.id, {
+      status: 'approved',
+      editedPayloadJson: effectiveJson,
+      resultOutput: 'Approved (manual/external execution).',
+      decidedBy: actor,
+    })
+    if (approved === undefined) throw new ForgeValidationError('Draft update failed.')
+    return approved
+  }
+
+  async executeConnector(
+    connector: ProductivityConnectorKind,
+    op: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    const key = `${connector}:${op}`
+    if (STAGED_WRITE_OPS.has(key)) {
+      const target = String(params.to ?? params.summary ?? params.text ?? connector)
+      const draft = this.stageDraft({
+        kind: key,
+        title: `${connector} ${op}`,
+        target,
+        payload: params,
+      })
+      return { staged: true, draft, message: `Write op "${key}" staged for owner approval as draft ${draft.id}.` }
+    }
+    return runProductivityConnector(connector, op, params, {
+      resolveSecret: name => this.resolveSecret(name),
+      fetchFn: this.opts.fetchFn ?? fetch,
+      timeoutMs: this.opts.timeoutMs ?? 15_000,
+    })
   }
 
   forgeTool(input: ForgedToolInput): ForgedToolRecord {
