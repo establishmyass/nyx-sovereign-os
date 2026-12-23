@@ -51,15 +51,15 @@ export function selectToolsForTurn(
     const allow = new Set([...options.allowedTools, 'tool_search'])
     pool = pool.filter(s => allow.has(s.name))
   }
-  const smartActive = options.mode === 'role-smart' || (options.allowedTools === undefined && pool.length > 100)
-  if (!smartActive) return pool
+  const smartActive = options.mode === 'role-smart' || (options.allowedTools === undefined && pool.length > 96)
+  if (!smartActive) return pool.slice(0, 128)
 
   const prefixes = ROLE_PREFIXES[options.role] ?? []
   return pool.filter((schema) => {
     if (CORE_ALWAYS_ON.has(schema.name)) return true
     if (options.sessionUnlocked.has(schema.name)) return true
     return prefixes.some(prefix => schema.name.startsWith(prefix))
-  })
+  }).slice(0, 128)
 }
 
 export function searchToolSchemas(

@@ -25,8 +25,31 @@ function attachmentToGeminiPart(att: LlmAttachment): Record<string, unknown> {
   return { text: att.text ?? `[Document: ${att.filename ?? att.mimeType}]` }
 }
 
+/** Recursively strip JSON Schema keywords rejected by Gemini v1beta functionDeclarations. */
+export function sanitizeGeminiSchema(schema: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {
+  const cleanNode = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(cleanNode)
+    if (typeof node !== 'object' || node === null) return node
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'additionalProperties' || k === '$schema' || k === '$defs' || k === 'default') continue
+      out[k] = cleanNode(v)
+    }
+    return out
+  }
+  const cleaned = cleanNode(schema) as Record<string, unknown>
+  if (cleaned.type === 'object') {
+    const props = cleaned.properties
+    if (typeof props !== 'object' || props === null || Object.keys(props).length === 0) {
+      return undefined
+    }
+  }
+  return cleaned
+}
+
 export function formatGeminiContents(messages: readonly LlmMessage[]): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
+  let lastWasTool = false
   for (const msg of messages) {
     if (msg.role === 'system') continue
     if (msg.role === 'tool') {
@@ -41,9 +64,18 @@ export function formatGeminiContents(messages: readonly LlmMessage[]): Record<st
           parts.push(attachmentToGeminiPart(att))
         }
       }
+      if (lastWasTool && out.length > 0) {
+        const prev = out[out.length - 1] as { parts?: Record<string, unknown>[] }
+        if (Array.isArray(prev.parts)) {
+          prev.parts.push(...parts)
+          continue
+        }
+      }
       out.push({ role: 'user', parts })
+      lastWasTool = true
       continue
     }
+    lastWasTool = false
     if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
       const parts: Record<string, unknown>[] = []
       if (msg.content.length > 0) parts.push({ text: msg.content })
@@ -76,12 +108,12 @@ export async function* streamGemini(
 ): AsyncGenerator<LlmStreamEvent, void> {
   const base = endpoint.baseUrl.replace(/\/+$/, '')
   const headers: Record<string, string> = { 'content-type': 'application/json' }
-  let url = `${base}/v1beta/models/${encodeURIComponent(endpoint.model)}:streamGenerateContent?alt=sse`
+  const url = `${base}/v1beta/models/${encodeURIComponent(endpoint.model)}:streamGenerateContent?alt=sse`
 
   if (endpoint.oauthToken !== undefined && endpoint.oauthToken.length > 0) {
     headers.authorization = `Bearer ${endpoint.oauthToken}`
   } else if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
-    url += `&key=${encodeURIComponent(endpoint.apiKey)}`
+    headers['x-goog-api-key'] = endpoint.apiKey
   } else {
     throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing GEMINI_API_KEY or GOOGLE_OAUTH_ACCESS_TOKEN')
   }
@@ -99,11 +131,14 @@ export async function* streamGemini(
     },
     ...(req.tools !== undefined && req.tools.length > 0 ? {
       tools: [{
-        functionDeclarations: req.tools.map(t => ({
-          name: t.name,
-          description: t.description,
-          parameters: t.inputSchema,
-        })),
+        functionDeclarations: req.tools.map((t) => {
+          const cleanParams = sanitizeGeminiSchema(t.inputSchema)
+          return {
+            name: t.name,
+            description: t.description,
+            ...(cleanParams === undefined ? {} : { parameters: cleanParams }),
+          }
+        }),
       }],
     } : {}),
   }

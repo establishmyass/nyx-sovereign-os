@@ -933,6 +933,7 @@ export class NyxAgentService extends BaseNyxService {
     const systemPrompt = promptParts.join('\n\n')
     const actor = req.actor ?? (teammate ? `teammate:${teammate.id}` : 'owner')
     const isOwnerTurn = actor === 'owner'
+      || actor === 'web-cockpit'
       || actor.startsWith('telegram:')
       || actor.startsWith('whatsapp:')
       || actor.startsWith('slack:')

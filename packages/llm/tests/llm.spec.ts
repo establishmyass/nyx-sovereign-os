@@ -213,4 +213,97 @@ describe('@nyx-os/llm', () => {
     })).rejects.toThrow(/HardStop/)
     expect(abortedCalls).toBe(0)
   })
+
+  it('sanitizes Gemini schemas, merges parallel tool turns, defers OpenAI visual frames, and adapts 400 model aliases', async () => {
+    const { sanitizeGeminiSchema } = await import('../src/index.ts')
+    const { formatAnthropicMessages } = await import('../src/drivers/anthropic.ts')
+    const { formatGeminiContents } = await import('../src/drivers/gemini.ts')
+    const { formatOpenAiMessages } = await import('../src/drivers/openai.ts')
+
+    expect(sanitizeGeminiSchema({ type: 'object', additionalProperties: false, properties: {} })).toBeUndefined()
+    const clean = sanitizeGeminiSchema({
+      type: 'object',
+      additionalProperties: false,
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      properties: {
+        nested: { type: 'object', additionalProperties: false, default: {}, properties: { a: { type: 'string' } } },
+      },
+    })
+    expect(clean?.additionalProperties).toBeUndefined()
+    expect((clean?.properties as { nested: Record<string, unknown> })?.nested.additionalProperties).toBeUndefined()
+
+    const parallelMsgs = [
+      {
+        role: 'assistant' as const,
+        content: '',
+        toolCalls: [
+          { id: 'c1', name: 't1', arguments: {} },
+          { id: 'c2', name: 't2', arguments: {} },
+        ],
+      },
+      {
+        role: 'tool' as const,
+        toolCallId: 'c1',
+        toolName: 't1',
+        content: 'r1',
+        attachments: [{ kind: 'image' as const, mimeType: 'image/png', dataBase64: 'AAA' }],
+      },
+      { role: 'tool' as const, toolCallId: 'c2', toolName: 't2', content: 'r2' },
+    ]
+    const anth = formatAnthropicMessages(parallelMsgs)
+    expect(anth).toHaveLength(2)
+    expect((anth[1]?.content as unknown[])).toHaveLength(2)
+
+    const gem = formatGeminiContents(parallelMsgs)
+    expect(gem).toHaveLength(2)
+    expect((gem[1]?.parts as unknown[])).toHaveLength(3) // fnResp1 + image + fnResp2
+
+    const oai = formatOpenAiMessages(parallelMsgs)
+    expect(oai).toHaveLength(4) // assistant, tool1, tool2, user(visual)
+    expect(oai[1]?.role).toBe('tool')
+    expect(oai[2]?.role).toBe('tool')
+    expect(oai[3]?.role).toBe('user')
+
+    // Transparent live model alias adaptation (deepseek-flash 400 -> deepseek-chat 200)
+    const seenModels: string[] = []
+    const mock = await startMockServer((_url, body) => {
+      const parsed = JSON.parse(body) as { model?: string }
+      seenModels.push(parsed.model ?? '')
+      if (parsed.model === 'deepseek-flash') {
+        return { status: 400, body: '{"error":{"message":"Model Not Exist"}}' }
+      }
+      return {
+        status: 200,
+        body: [
+          'data: {"choices":[{"delta":{"content":"Aliased OK"}}]}',
+          'data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":2,"completion_tokens":3}}',
+          'data: [DONE]',
+          '',
+        ].join('\n\n'),
+      }
+    })
+    servers.push(mock.server)
+
+    const llm = new NyxLlmService()
+    llm.setDynamicEndpointResolver('deepseek', model => ({
+      provider: 'deepseek',
+      model,
+      baseUrl: `${mock.baseUrl}/v1`,
+      apiKey: 'mock-ds-key',
+    }))
+    const first = await llm.complete({
+      route: 'deepseek/deepseek-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+    })
+    expect(first.text).toBe('Aliased OK')
+    expect(first.routeUsed).toBe('deepseek/deepseek-chat')
+    expect(seenModels).toEqual(['deepseek-flash', 'deepseek-chat'])
+
+    const second = await llm.complete({
+      route: 'deepseek/deepseek-flash',
+      messages: [{ role: 'user', content: 'hi again' }],
+    })
+    expect(second.routeUsed).toBe('deepseek/deepseek-chat')
+    expect(seenModels).toEqual(['deepseek-flash', 'deepseek-chat', 'deepseek-chat'])
+  })
 })

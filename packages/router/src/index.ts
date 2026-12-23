@@ -373,12 +373,13 @@ export class NyxRouterService extends BaseNyxService {
       }
     }
 
-    const isPrimaryCooling = this.isRouteCooling(primaryDefault)
-    if (isPrimaryCooling) {
-      const promotedPrimary = !this.isRouteCooling(fallbackDefault)
+    const configured = this.listConfiguredProviders()
+    const isPrimaryUsable = this.isRouteUsable(primaryDefault, configured)
+    if (!isPrimaryUsable) {
+      const promotedPrimary = this.isRouteUsable(fallbackDefault, configured)
         ? fallbackDefault
-        : this.pickHealthyBackupRoute(primaryDefault)
-      const secondaryFallback = this.pickHealthyBackupRoute(promotedPrimary)
+        : this.pickHealthyBackupRoute(primaryDefault, configured)
+      const secondaryFallback = this.pickHealthyBackupRoute(promotedPrimary, configured)
       return {
         role,
         primaryRoute: promotedPrimary,
@@ -389,9 +390,9 @@ export class NyxRouterService extends BaseNyxService {
       }
     }
 
-    const effectiveFallback = !this.isRouteCooling(fallbackDefault)
+    const effectiveFallback = this.isRouteUsable(fallbackDefault, configured)
       ? fallbackDefault
-      : this.pickHealthyBackupRoute(primaryDefault)
+      : this.pickHealthyBackupRoute(primaryDefault, configured)
     return {
       role,
       primaryRoute: primaryDefault,
@@ -402,17 +403,63 @@ export class NyxRouterService extends BaseNyxService {
     }
   }
 
+  private listConfiguredProviders(): Set<string> {
+    const out = new Set<string>()
+    const llm = this.kernelRef?.get<import('@nyx-os/llm').NyxLlmService>('llm')
+    if (llm !== undefined) {
+      for (const provider of ['anthropic', 'openai-codex', 'openai', 'google', 'xai', 'deepseek', 'openrouter', 'kimi', 'zai']) {
+        if (llm.isProviderConfigured(provider)) {
+          out.add(provider)
+          if (provider === 'openai') out.add('openai-codex')
+          if (provider === 'openai-codex') out.add('openai')
+        }
+      }
+    }
+    if (this.resolveLivePcGpu().online) {
+      out.add('pc-gpu')
+    }
+    return out
+  }
+
+  private isRouteUsable(route: string, configured: ReadonlySet<string>): boolean {
+    if (this.isRouteCooling(route)) return false
+    if (configured.size === 0) return true
+    return configured.has(splitRoute(route).provider)
+  }
+
   private isRouteCooling(route: string): boolean {
     const { provider } = splitRoute(route)
     return this.getCooldownFor(provider) !== undefined || this.getCooldownFor(route) !== undefined
   }
 
-  private pickHealthyBackupRoute(excludeRoute: string): string {
+  private pickHealthyBackupRoute(excludeRoute: string, configured: ReadonlySet<string>): string {
     const healthySubs = this.fleetStatus().subscriptions
-      .filter(sub => sub.healthy && sub.primaryRoute !== excludeRoute && !this.isRouteCooling(sub.primaryRoute))
+      .filter(sub => sub.healthy && sub.primaryRoute !== excludeRoute && this.isRouteUsable(sub.primaryRoute, configured))
       .sort((a, b) => b.quotaMultiplier - a.quotaMultiplier)
     const bestSub = healthySubs[0]
     if (bestSub !== undefined) return bestSub.primaryRoute
+
+    if (configured.size > 0) {
+      const configuredCandidates = [
+        this.opts.tiers.fast,
+        this.opts.tiers.deep,
+        'openai/gpt-4.1',
+        'anthropic/claude-sonnet-5-5',
+        'google/gemini-4-carbon',
+        'xai/grok-4.7',
+        'openrouter/auto',
+        'kimi/kimi-for-coding',
+        'zai/glm-5.4',
+        this.resolveLivePcGpu().route,
+      ]
+      const usable = configuredCandidates.find(
+        route => route !== excludeRoute && this.isRouteUsable(route, configured),
+      )
+      if (usable !== undefined) return usable
+      const sameConfigured = configuredCandidates.find(route => this.isRouteUsable(route, configured))
+      if (sameConfigured !== undefined) return sameConfigured
+    }
+
     return !this.isRouteCooling(this.opts.tiers.deep) ? this.opts.tiers.deep : this.opts.tiers.fast
   }
 

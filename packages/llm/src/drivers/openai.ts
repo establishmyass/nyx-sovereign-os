@@ -37,6 +37,13 @@ function attachmentToOpenAiPart(att: LlmAttachment): Record<string, unknown> {
 
 export function formatOpenAiMessages(messages: readonly LlmMessage[], systemPrompt?: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
+  const pendingVisualMessages: Record<string, unknown>[] = []
+  const flushVisuals = (): void => {
+    while (pendingVisualMessages.length > 0) {
+      const vis = pendingVisualMessages.shift()
+      if (vis !== undefined) out.push(vis)
+    }
+  }
   if (systemPrompt !== undefined && systemPrompt.length > 0) {
     out.push({ role: 'system', content: systemPrompt })
   }
@@ -49,7 +56,7 @@ export function formatOpenAiMessages(messages: readonly LlmMessage[], systemProm
       })
       const images = (msg.attachments ?? []).filter(att => att.kind === 'image')
       if (images.length > 0) {
-        out.push({
+        pendingVisualMessages.push({
           role: 'user',
           content: [
             { type: 'text', text: `[Visual frame from tool ${msg.toolName ?? 'tool'}]` },
@@ -59,6 +66,7 @@ export function formatOpenAiMessages(messages: readonly LlmMessage[], systemProm
       }
       continue
     }
+    flushVisuals()
     if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
       out.push({
         role: 'assistant',
@@ -84,6 +92,7 @@ export function formatOpenAiMessages(messages: readonly LlmMessage[], systemProm
     }
     out.push({ role: msg.role, content: msg.content })
   }
+  flushVisuals()
   return out
 }
 
@@ -95,6 +104,8 @@ export async function* streamOpenAiCompatible(
   const token = endpoint.oauthToken ?? endpoint.apiKey
   if (token !== undefined && token.length > 0) {
     headers.authorization = `Bearer ${token}`
+  } else if (endpoint.provider !== 'pc-gpu' && /^https:\/\//i.test(endpoint.baseUrl)) {
+    throw new LlmHttpError(endpoint.provider, endpoint.model, 401, `Missing API key for provider "${endpoint.provider}".`)
   }
 
   const base = endpoint.baseUrl.replace(/\/+$/, '')

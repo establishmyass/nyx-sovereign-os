@@ -20,6 +20,7 @@ import {
 } from './types.ts'
 
 export { buildAnthropicPayload } from './drivers/anthropic.ts'
+export { sanitizeGeminiSchema } from './drivers/gemini.ts'
 export { RETRYABLE_HTTP_STATUSES, fetchWithRetry } from './retry.ts'
 export {
   LlmHttpError,
@@ -33,6 +34,31 @@ export {
   type LlmUsage,
   type ResolvedEndpoint,
 } from './types.ts'
+
+/** Map catalog model identifiers to live production API model IDs when a provider returns 400/404 model-not-found. */
+export function resolveLiveProductionModel(
+  provider: string,
+  requestedModel: string,
+  overrideModel?: string,
+): string | undefined {
+  if (overrideModel !== undefined && overrideModel.trim().length > 0 && overrideModel.trim() !== requestedModel) {
+    return overrideModel.trim()
+  }
+  const p = provider.trim().toLowerCase()
+  let candidate: string | undefined
+  if (p === 'deepseek' || p === 'deepseek-official') {
+    candidate = 'deepseek-chat'
+  } else if (p === 'anthropic') {
+    candidate = /haiku/i.test(requestedModel) ? 'claude-3-5-haiku-latest' : 'claude-sonnet-4-20250514'
+  } else if (p === 'openai' || p === 'openai-codex') {
+    candidate = /mini|luna|terra|fast/i.test(requestedModel) ? 'gpt-4.1-mini' : 'gpt-4.1'
+  } else if (p === 'google' || p === 'google-ai-ultra') {
+    candidate = /flash/i.test(requestedModel) ? 'gemini-2.5-flash' : 'gemini-2.5-pro'
+  } else if (p === 'xai') {
+    candidate = /mini|fast|4\.6/i.test(requestedModel) ? 'grok-3-mini' : 'grok-3'
+  }
+  return candidate !== undefined && candidate !== requestedModel ? candidate : undefined
+}
 
 export type DynamicEndpointResolver = (model: string) => Promise<ResolvedEndpoint | undefined> | ResolvedEndpoint | undefined
 export type StreamDriver = (endpoint: ResolvedEndpoint, req: LlmStreamRequest) => AsyncGenerator<LlmStreamEvent, void>
@@ -52,6 +78,7 @@ export type SpeechSynthesizer = (input: {
 export class NyxLlmService extends BaseNyxService {
   private readonly endpointOverrides = new Map<string, DynamicEndpointResolver>()
   private readonly customDrivers = new Map<string, StreamDriver>()
+  private readonly verifiedModelAliases = new Map<string, string>()
   private audioTranscriber: AudioTranscriber | undefined
   private speechSynthesizer: SpeechSynthesizer | undefined
 
@@ -67,6 +94,45 @@ export class NyxLlmService extends BaseNyxService {
   /** Register a custom streaming driver for testing or private protocols. */
   setDriver(provider: string, driver: StreamDriver): void {
     this.customDrivers.set(provider.trim().toLowerCase(), driver)
+  }
+
+  hasCustomDriver(provider: string): boolean {
+    return this.customDrivers.has(provider.trim().toLowerCase())
+  }
+
+  /** Return true when the given provider has a custom driver or configured Vault/env credential. */
+  isProviderConfigured(provider: string): boolean {
+    const p = provider.trim().toLowerCase()
+    if (this.customDrivers.has(p)) return true
+    switch (p) {
+      case 'anthropic':
+        return Boolean(this.resolveSecret('ANTHROPIC_OAUTH_TOKEN') || this.resolveSecret('ANTHROPIC_API_KEY'))
+      case 'google':
+      case 'google-ai-ultra':
+        return Boolean(
+          this.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN')
+          || this.resolveSecret('GEMINI_API_KEY')
+          || this.resolveSecret('GOOGLE_API_KEY'),
+        )
+      case 'openai':
+      case 'openai-codex':
+        return Boolean(this.resolveSecret('OPENAI_OAUTH_TOKEN') || this.resolveSecret('OPENAI_API_KEY'))
+      case 'xai':
+        return Boolean(this.resolveSecret('XAI_OAUTH_TOKEN') || this.resolveSecret('XAI_API_KEY'))
+      case 'deepseek':
+      case 'deepseek-official':
+        return Boolean(this.resolveSecret('DEEPSEEK_API_KEY'))
+      case 'openrouter':
+        return Boolean(this.resolveSecret('OPENROUTER_API_KEY'))
+      case 'kimi':
+        return Boolean(this.resolveSecret('KIMI_API_KEY'))
+      case 'zai':
+        return Boolean(this.resolveSecret('ZAI_API_KEY'))
+      case 'pc-gpu':
+        return Boolean(this.resolveSecret('SOVEREIGN_PC_LLM_URL'))
+      default:
+        return Boolean(this.resolveSecret(`${p.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`))
+    }
   }
 
   /** Register a custom STT transcriber override (for testing or local Whisper daemon). */
@@ -85,7 +151,8 @@ export class NyxLlmService extends BaseNyxService {
   }
 
   async resolveEndpoint(route: string): Promise<ResolvedEndpoint> {
-    const { provider, model } = splitRoute(route)
+    const { provider, model: rawModel } = splitRoute(route)
+    const model = this.verifiedModelAliases.get(`${provider}/${rawModel}`) ?? rawModel
     const dynamic = this.endpointOverrides.get(provider)
     if (dynamic !== undefined) {
       const resolved = await dynamic(model)
@@ -193,13 +260,10 @@ export class NyxLlmService extends BaseNyxService {
     }
   }
 
-  private async* openDriverStream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
-    const endpoint = await this.resolveEndpoint(req.route)
-    const custom = this.customDrivers.get(endpoint.provider)
-    if (custom !== undefined) {
-      yield* custom(endpoint, req)
-      return
-    }
+  private async* callNativeDriver(
+    endpoint: ResolvedEndpoint,
+    req: LlmStreamRequest,
+  ): AsyncGenerator<LlmStreamEvent, void> {
     if (endpoint.provider === 'anthropic') {
       yield* streamAnthropic(endpoint, req)
       return
@@ -209,6 +273,44 @@ export class NyxLlmService extends BaseNyxService {
       return
     }
     yield* streamOpenAiCompatible(endpoint, req)
+  }
+
+  private async* openDriverStream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
+    const endpoint = await this.resolveEndpoint(req.route)
+    const custom = this.customDrivers.get(endpoint.provider)
+    if (custom !== undefined) {
+      yield* custom(endpoint, req)
+      return
+    }
+    const { model: requestedModel } = splitRoute(req.route)
+    const aliased = this.verifiedModelAliases.get(`${endpoint.provider}/${requestedModel}`)
+    const activeEndpoint: ResolvedEndpoint = aliased !== undefined ? { ...endpoint, model: aliased } : endpoint
+    let yieldedAny = false
+    try {
+      for await (const ev of this.callNativeDriver(activeEndpoint, req)) {
+        yieldedAny = true
+        yield ev
+      }
+    } catch (error) {
+      if (
+        !yieldedAny
+        && !req.signal?.aborted
+        && error instanceof LlmHttpError
+        && (error.status === 400 || error.status === 404)
+        && /model|not_found|does not exist|not exist/i.test(error.message)
+      ) {
+        const providerEnvKey = `${endpoint.provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_MODEL`
+        const overrideVar = this.resolveSecret(providerEnvKey)
+          ?? (endpoint.provider === 'google' ? this.resolveSecret('GEMINI_MODEL') : undefined)
+        const fallbackModel = resolveLiveProductionModel(endpoint.provider, activeEndpoint.model, overrideVar)
+        if (fallbackModel !== undefined) {
+          this.verifiedModelAliases.set(`${endpoint.provider}/${requestedModel}`, fallbackModel)
+          yield* this.callNativeDriver({ ...activeEndpoint, model: fallbackModel }, req)
+          return
+        }
+      }
+      throw error
+    }
   }
 
   /**

@@ -103,4 +103,24 @@ describe('@nyx-os/router', () => {
     expect(plan.primaryRoute.startsWith('google/')).toBe(false)
     expect(plan.fallbackRoute).not.toBe(plan.primaryRoute)
   })
+
+  it('automatically routes roles to DEEPSEEK_API_KEY when it is the only configured provider', async () => {
+    const { CredentialsVault } = await import('@nyx-os/kernel')
+    kernel = new NyxKernel()
+    const vault = new CredentialsVault({
+      homeDir: '/tmp/nyx-router-cred-only-none',
+      env: { DEEPSEEK_API_KEY: 'sk-ds-only' },
+    })
+    kernel.provide('vault', vault)
+    await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({
+      dbPath: ':memory:',
+      subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
+    }))
+
+    const coord = router.resolveRolePlan('coordinator')
+    expect(coord.cooledDownFallback).toBe(true)
+    expect(coord.primaryRoute.startsWith('deepseek/')).toBe(true)
+    expect(coord.fallbackRoute.startsWith('deepseek/')).toBe(true)
+  })
 })

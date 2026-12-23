@@ -49,6 +49,7 @@ function attachmentToAnthropicBlock(att: LlmAttachment): Record<string, unknown>
 
 export function formatAnthropicMessages(messages: readonly LlmMessage[]): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
+  let lastWasTool = false
   for (const msg of messages) {
     if (msg.role === 'system') continue
     if (msg.role === 'tool') {
@@ -59,16 +60,26 @@ export function formatAnthropicMessages(messages: readonly LlmMessage[]): Record
           ...(msg.attachments ?? []).map(attachmentToAnthropicBlock),
         ]
         : msg.content
+      const block = {
+        type: 'tool_result',
+        tool_use_id: msg.toolCallId ?? 'unknown',
+        content: toolContent,
+      }
+      if (lastWasTool && out.length > 0) {
+        const prev = out[out.length - 1] as { content?: Record<string, unknown>[] }
+        if (Array.isArray(prev.content)) {
+          prev.content.push(block)
+          continue
+        }
+      }
       out.push({
         role: 'user',
-        content: [{
-          type: 'tool_result',
-          tool_use_id: msg.toolCallId ?? 'unknown',
-          content: toolContent,
-        }],
+        content: [block],
       })
+      lastWasTool = true
       continue
     }
+    lastWasTool = false
     if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
       const blocks: Record<string, unknown>[] = []
       if (msg.content.length > 0) {
