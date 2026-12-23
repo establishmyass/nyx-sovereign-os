@@ -30,7 +30,7 @@ describe('@nyx-os/router', () => {
       dailyBudgetUsd: 0.001,
       subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
     }))
-    expect(tools.list().length).toBe(6)
+    expect(tools.list().length).toBe(7)
     expect(router.listRoleRoutes()).toHaveLength(DEFAULT_ROLE_ROUTES.length)
 
     llm.setDriver('anthropic', async function* () {
@@ -50,40 +50,43 @@ describe('@nyx-os/router', () => {
 
     llm.setDriver('openai-codex', async function* () {
       yield* []
-      throw new LlmHttpError('openai-codex', 'gpt-6.3-astra', 429, 'rate limit')
+      throw new LlmHttpError('openai-codex', 'gpt-6.2-astra', 429, 'rate limit')
     })
     llm.setDriver('google', async function* () {
       yield { type: 'text-delta', delta: 'from-gemini' }
-      yield { type: 'done', stopReason: 'stop', routeUsed: 'google/gemini-4-carbon' }
+      yield { type: 'done', stopReason: 'stop', routeUsed: 'google/gemini-4-neon' }
     })
     const failover = await llm.complete({
-      route: 'openai-codex/gpt-6.3-astra',
-      fallbackRoute: 'google/gemini-4-carbon',
+      route: 'openai-codex/gpt-6.2-astra',
+      fallbackRoute: 'google/gemini-4-neon',
       systemPrompt: 'sys',
       messages: [{ role: 'user', content: 'test' }],
     })
     expect(failover.text).toBe('from-gemini')
     expect(router.listActiveCooldowns().some(c => c.providerOrRoute === 'openai-codex')).toBe(true)
 
-    const updated = router.setRoleRoute('coder', { primaryRoute: 'google/gemini-4-carbon' })
-    expect(updated.primaryRoute).toBe('google/gemini-4-carbon')
+    const updated = router.setRoleRoute('coder', { primaryRoute: 'google/gemini-4-neon' })
+    expect(updated.primaryRoute).toBe('google/gemini-4-neon')
     expect(router.resolveRolePlan('vision-gui').cooledDownFallback).toBe(true)
-    expect(router.resolveRolePlan('vision-gui').primaryRoute).toBe('google/gemini-4-carbon')
+    expect(router.resolveRolePlan('vision-gui').primaryRoute).toBe('google/gemini-4-neon')
 
     const arm = router.recordFeedback('anthropic/claude-opus-5-5', 0.95, 120)
     expect(arm.pulls).toBe(1)
-    expect(router.selectBanditRoute(['anthropic/claude-opus-5-5', 'google/gemini-4-carbon']).selectedRoute)
-      .toBe('google/gemini-4-carbon')
+    expect(router.selectBanditRoute(['anthropic/claude-opus-5-5', 'google/gemini-4-neon']).selectedRoute)
+      .toBe('google/gemini-4-neon')
   })
 
-  it('skips both cooled-down primary and fallback crowns, covers openai alias, and prices cacheWriteTokens', async () => {
+  it('skips both cooled-down primary and fallback crowns, covers openai alias, prices cacheWriteTokens & Magpie $0, and manages profiles', async () => {
     kernel = new NyxKernel()
+    const llm = await kernel.mount(new NyxLlmService())
     const router = await kernel.mount(new NyxRouterService({
       dbPath: ':memory:',
-      subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
+      subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium', 'magpie-pool'],
     }))
 
-    expect(isSubscriptionCovered('openai', 'gpt-6.3', ['chatgpt-pro'])).toBe(true)
+    expect(isSubscriptionCovered('openai', 'gpt-6.2-astra', ['chatgpt-pro'])).toBe(true)
+    expect(resolveModelPricing('magpie', 'claude/claude-opus-5-5').inputPerMillion).toBe(0)
+    expect(resolveModelPricing('deepseek', 'deepseek-v4-pro').inputPerMillion).toBe(0.66)
 
     const rule = resolveModelPricing('anthropic', 'claude-opus-5-5')
     const baseCost = estimateUsageCostUsd(rule, 1_000_000, 0, 0, 0)
@@ -92,7 +95,7 @@ describe('@nyx-os/router', () => {
 
     router.setRoleRoute('architect', {
       primaryRoute: 'anthropic/claude-opus-5-5',
-      fallbackRoute: 'google/gemini-4-carbon',
+      fallbackRoute: 'google/gemini-4-neon',
     })
     router.markRouteCooldown('anthropic', 60_000, '429')
     router.markRouteCooldown('google', 60_000, '429')
@@ -102,6 +105,26 @@ describe('@nyx-os/router', () => {
     expect(plan.primaryRoute.startsWith('anthropic/')).toBe(false)
     expect(plan.primaryRoute.startsWith('google/')).toBe(false)
     expect(plan.fallbackRoute).not.toBe(plan.primaryRoute)
+
+    // Built-in + custom routing profiles
+    const applied = router.applyRoutingProfile('magpie-pool')
+    expect(applied.roles.find(r => r.role === 'coordinator')?.primaryRoute).toBe('magpie/group/smart')
+    const savedProfile = router.saveCurrentRoutingProfile({ name: 'My Snapshot', description: 'test' })
+    expect(router.listRoutingProfiles().some(p => p.id === savedProfile.id)).toBe(true)
+    expect(router.deleteRoutingProfile(savedProfile.id)).toBe(true)
+
+    // Custom provider persisted and synced into NyxLlmService
+    router.upsertCustomProvider({
+      id: 'private-relay',
+      name: 'Private Relay',
+      protocol: 'openai',
+      baseUrl: 'https://relay.example.test/v1',
+      models: ['custom-v1'],
+      flatRatePlan: true,
+    })
+    expect(llm.listCustomProviders().some(p => p.id === 'private-relay')).toBe(true)
+    expect(router.removeCustomProvider('private-relay')).toBe(true)
+    expect(llm.listCustomProviders().some(p => p.id === 'private-relay')).toBe(false)
   })
 
   it('automatically routes roles to DEEPSEEK_API_KEY when it is the only configured provider', async () => {

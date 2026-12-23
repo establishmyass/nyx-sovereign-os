@@ -14,14 +14,18 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import {
+  PROVIDER_PRESETS,
   isQuotaOrRateError,
   splitRoute,
+  type CustomProviderRecord,
   type LlmStreamEvent,
   type LlmStreamRequest,
+  type NyxLlmService,
+  type ProviderProtocol,
 } from '@nyx-os/llm'
 import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxPulseService } from '@nyx-os/pulse'
-import { ModelUsageLedger, utcDayKey } from './ledger.ts'
+import { ModelUsageLedger, utcDayKey, type RoleRouteMap } from './ledger.ts'
 import {
   SUBSCRIPTION_CROWN_CATALOG,
   classifyWorkloadTier,
@@ -46,6 +50,7 @@ import {
   type RoleRoutePatch,
   type RouteCooldownEntry,
   type RoutingPriority,
+  type RoutingProfileRecord,
   type SubscriptionCrownStatus,
   type SubscriptionPlanId,
   type TierRecommendation,
@@ -54,7 +59,7 @@ import {
 
 export type * from './types.ts'
 export { MODEL_ROLE_IDS, DEFAULT_ROLE_ROUTES } from './types.ts'
-export { ModelUsageLedger, utcDayKey } from './ledger.ts'
+export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, utcDayKey } from './ledger.ts'
 export {
   DEFAULT_PRICING_RULES,
   SUBSCRIPTION_CROWN_CATALOG,
@@ -139,6 +144,12 @@ export class NyxRouterService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.ledgerInstance = new ModelUsageLedger(this.opts.dbPath)
+    const llm = kernel.get<NyxLlmService>('llm')
+    if (llm !== undefined) {
+      for (const provider of this.ledgerInstance.listCustomProviders()) {
+        llm.upsertCustomProvider(provider)
+      }
+    }
 
     this.disposers.push(
       kernel.intercept<LlmStreamRequest, AsyncIterable<LlmStreamEvent>>('llm:stream', async (req, next) => {
@@ -214,6 +225,66 @@ export class NyxRouterService extends BaseNyxService {
                 })
               }
               return { roles: this.listRoleRoutes() }
+            },
+          })),
+          tools.register(defineTool({
+            name: 'router_catalog',
+            description: 'Inspect the 29 Magpie-aligned presets, sync live /models lists, switch/save routing profiles ("方案"), or manage custom OpenAI/Anthropic/Gemini providers.',
+            parameters: {
+              op: {
+                type: 'string',
+                enum: ['presets', 'sync_live', 'list_profiles', 'apply_profile', 'save_profile', 'add_custom_provider', 'remove_custom_provider'],
+                required: true,
+              },
+              providerId: { type: 'string' },
+              profileId: { type: 'string' },
+              name: { type: 'string' },
+              description: { type: 'string' },
+              protocol: { type: 'string', enum: ['openai', 'anthropic', 'gemini'] },
+              baseUrl: { type: 'string' },
+              apiKeyEnv: { type: 'string' },
+              models: { type: 'array' },
+              flatRatePlan: { type: 'boolean' },
+            },
+            execute: async (args) => {
+              const op = String(args.op ?? 'presets')
+              const llmSvc = this.kernelRef?.get<NyxLlmService>('llm')
+              if (op === 'presets') {
+                return { providers: llmSvc?.listProviderStatuses() ?? PROVIDER_PRESETS }
+              }
+              if (op === 'sync_live') {
+                if (llmSvc === undefined) throw new NyxError('LLM service unavailable.', 'MODEL_ROUTER_UNAVAILABLE')
+                return llmSvc.discoverProviderModels(String(args.providerId ?? 'deepseek'), { force: true })
+              }
+              if (op === 'list_profiles') {
+                return { profiles: this.listRoutingProfiles() }
+              }
+              if (op === 'apply_profile') {
+                return this.applyRoutingProfile(String(args.profileId ?? ''))
+              }
+              if (op === 'save_profile') {
+                return this.saveCurrentRoutingProfile({
+                  ...(typeof args.profileId === 'string' ? { id: args.profileId } : {}),
+                  name: String(args.name ?? ''),
+                  ...(typeof args.description === 'string' ? { description: args.description } : {}),
+                })
+              }
+              if (op === 'add_custom_provider') {
+                return this.upsertCustomProvider({
+                  id: String(args.providerId ?? ''),
+                  name: String(args.name ?? args.providerId ?? ''),
+                  protocol: (args.protocol === 'anthropic' || args.protocol === 'gemini' ? args.protocol : 'openai') as ProviderProtocol,
+                  baseUrl: String(args.baseUrl ?? ''),
+                  ...(typeof args.apiKeyEnv === 'string' ? { apiKeyEnv: args.apiKeyEnv } : {}),
+                  models: Array.isArray(args.models) ? args.models.map(String) : [],
+                  flatRatePlan: args.flatRatePlan === true,
+                })
+              }
+              if (op === 'remove_custom_provider') {
+                const id = String(args.providerId ?? '')
+                return { id, removed: this.removeCustomProvider(id) }
+              }
+              throw new NyxError(`Unknown router_catalog op "${op}".`, 'MODEL_ROUTER_VALIDATION')
             },
           })),
         )
@@ -405,13 +476,22 @@ export class NyxRouterService extends BaseNyxService {
 
   private listConfiguredProviders(): Set<string> {
     const out = new Set<string>()
-    const llm = this.kernelRef?.get<import('@nyx-os/llm').NyxLlmService>('llm')
+    const llm = this.kernelRef?.get<NyxLlmService>('llm')
     if (llm !== undefined) {
-      for (const provider of ['anthropic', 'openai-codex', 'openai', 'google', 'xai', 'deepseek', 'openrouter', 'kimi', 'zai']) {
+      const candidateIds = new Set<string>(PROVIDER_PRESETS.map(p => p.id))
+      for (const preset of PROVIDER_PRESETS) {
+        if (preset.aliases !== undefined) {
+          for (const alias of preset.aliases) candidateIds.add(alias)
+        }
+      }
+      for (const custom of llm.listCustomProviders()) candidateIds.add(custom.id)
+      for (const provider of candidateIds) {
         if (llm.isProviderConfigured(provider)) {
           out.add(provider)
           if (provider === 'openai') out.add('openai-codex')
           if (provider === 'openai-codex') out.add('openai')
+          if (provider === 'google') out.add('google-ai-ultra')
+          if (provider === 'google-ai-ultra') out.add('google')
         }
       }
     }
@@ -443,13 +523,16 @@ export class NyxRouterService extends BaseNyxService {
       const configuredCandidates = [
         this.opts.tiers.fast,
         this.opts.tiers.deep,
-        'openai/gpt-4.1',
+        'magpie/group/smart',
+        'openai/gpt-6.2-sol',
         'anthropic/claude-sonnet-5-5',
-        'google/gemini-4-carbon',
+        'google/gemini-4-neon',
         'xai/grok-4.7',
-        'openrouter/auto',
-        'kimi/kimi-for-coding',
+        'openrouter/openrouter/auto',
+        'moonshot/kimi-k3.1-pro',
         'zai/glm-5.4',
+        'minimax/MiniMax-M3.1-Flash',
+        'qwen/qwen4-max',
         this.resolveLivePcGpu().route,
       ]
       const usable = configuredCandidates.find(
@@ -819,5 +902,50 @@ export class NyxRouterService extends BaseNyxService {
 
   selectBanditRoute(candidates: readonly string[], explorationC: number = 0.7): BanditSelection {
     return this.ledger.selectBanditRoute(candidates, explorationC)
+  }
+
+  listRoutingProfiles(): RoutingProfileRecord[] {
+    return this.ledger.listRoutingProfiles()
+  }
+
+  applyRoutingProfile(id: string): { profile: RoutingProfileRecord; roles: RoleRouteEntry[] } {
+    return this.ledger.applyRoutingProfile(id)
+  }
+
+  saveCurrentRoutingProfile(input: { readonly id?: string; readonly name: string; readonly description?: string }): RoutingProfileRecord {
+    const rolesMap = {} as RoleRouteMap
+    for (const entry of this.listRoleRoutes()) {
+      rolesMap[entry.role] = {
+        primaryRoute: entry.primaryRoute,
+        fallbackRoute: entry.fallbackRoute,
+        priority: entry.priority,
+      }
+    }
+    return this.ledger.saveRoutingProfile({
+      ...(input.id === undefined ? {} : { id: input.id }),
+      name: input.name,
+      ...(input.description === undefined ? {} : { description: input.description }),
+      roles: rolesMap,
+    })
+  }
+
+  deleteRoutingProfile(id: string): boolean {
+    return this.ledger.deleteRoutingProfile(id)
+  }
+
+  listCustomProviders(): CustomProviderRecord[] {
+    return this.ledger.listCustomProviders()
+  }
+
+  upsertCustomProvider(input: Omit<CustomProviderRecord, 'updatedAt'>): CustomProviderRecord {
+    const saved = this.ledger.upsertCustomProvider(input)
+    this.kernelRef?.get<NyxLlmService>('llm')?.upsertCustomProvider(saved)
+    return saved
+  }
+
+  removeCustomProvider(id: string): boolean {
+    const removed = this.ledger.removeCustomProvider(id)
+    if (removed) this.kernelRef?.get<NyxLlmService>('llm')?.removeCustomProvider(id)
+    return removed
   }
 }

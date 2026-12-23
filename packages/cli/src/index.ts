@@ -69,7 +69,18 @@ export interface NyxOsInstance {
   shutdown(): Promise<void>
 }
 
-const VALID_SUBS = new Set<SubscriptionPlanId>(['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'])
+const VALID_SUBS = new Set<SubscriptionPlanId>([
+  'claude-max',
+  'chatgpt-pro',
+  'gemini-ultra',
+  'x-premium',
+  'magpie-pool',
+  'github-copilot',
+  'kimi-code',
+  'glm-coding-plan',
+  'volcengine-coding-plan',
+  'qwen-token-plan',
+])
 
 function parseSubscriptions(raw: string | undefined): SubscriptionPlanId[] {
   if (raw === undefined || raw.trim().length === 0) {

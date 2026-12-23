@@ -148,6 +148,7 @@ export async function* streamAnthropic(
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'anthropic-version': '2023-06-01',
+    ...endpoint.extraHeaders,
   }
   if (endpoint.oauthToken !== undefined && endpoint.oauthToken.length > 0) {
     headers.authorization = `Bearer ${endpoint.oauthToken}`

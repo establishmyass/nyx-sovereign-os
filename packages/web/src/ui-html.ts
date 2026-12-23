@@ -1,21 +1,18 @@
 /**
- * Self-contained, zero-CDN dark Glassmorphism Nyx OS Cockpit PWA renderer
- * combining Live SSE Chat (`Nyx Chat`), Skydive Live, Model Role Matrix,
- * and all 10 sovereign subsystem tabs.
+ * Self-contained, zero-CDN Sovereign Couture Cockpit PWA renderer
+ * featuring Obsidian & Champagne Gold (dark) / Porcelain & Burnished Brass (light) themes,
+ * left sidebar navigation with Nyx Living Presence card, Magpie-aligned Models & Providers Hub,
+ * searchable Model Picker (`⌘M`), Command Palette (`⌘K`), sandboxed Artifact inline preview,
+ * upgraded `Nyx Chat`, `Skydive Live`, and all sovereign subsystem views.
  * @module @nyx-os/web/ui-html
  */
 
+import { NYX_CREST_SVG, PROVIDER_ICONS_SCRIPT } from './brand-icons.ts'
 import { CHAT_CSS, CHAT_SCRIPT, CHAT_TAB_HTML } from './chat-ui.ts'
+import { MODELS_CSS, MODELS_SCRIPT, MODELS_TAB_HTML, MODEL_PICKER_MODAL_HTML } from './models-ui.ts'
 import { SKYDIVE_SCRIPT, SKYDIVE_TAB_HTML } from './skydive-ui.ts'
 
-export const NYX_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
-  <rect width="36" height="36" rx="8" fill="#0F172A"/>
-  <path d="M18 5L28.125 9.281V17.719C28.125 24.3 23.794 29.138 18 30.938C12.206 29.138 7.875 24.3 7.875 17.719V9.281L18 5Z" fill="#1E293B" stroke="#38BDF8" stroke-width="1.5"/>
-  <path d="M18 10.688L20.025 15.975L25.313 18L20.025 20.025L18 25.313L15.975 20.025L10.688 18L15.975 15.975L18 10.688Z" fill="#38BDF8"/>
-  <circle cx="18" cy="18" r="1.75" fill="#0F172A"/>
-</svg>
-`
-
+export const NYX_ICON_SVG = NYX_CREST_SVG
 export const SOVEREIGN_ICON_SVG = NYX_ICON_SVG
 
 function escapeHtmlAttr(value: string): string {
@@ -35,8 +32,8 @@ export function buildManifestJson(basePath: string, title: string): string {
     description: '100% pure sovereign personal AI agent OS micro-kernel',
     start_url: normalizedBase || '/',
     display: 'standalone',
-    background_color: '#070b14',
-    theme_color: '#0f172a',
+    background_color: '#0d0e11',
+    theme_color: '#111318',
     icons: [
       {
         src: `${normalizedBase}/icon.svg`,
@@ -59,668 +56,957 @@ export function renderCockpitHtml(options: {
   const safeVnc = escapeHtmlAttr(options.browserLivePath)
 
   return `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" content="#0d0e11" />
   <title>${safeTitle}</title>
   <link rel="manifest" href="${safeBase}/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="${safeBase}/icon.svg" />
   <style>
-    :root {
-      --bg: #070b14;
-      --bg-grad: radial-gradient(circle at 15% 15%, rgba(56, 189, 248, 0.14), transparent 36%),
-                 radial-gradient(circle at 85% 10%, rgba(129, 140, 248, 0.12), transparent 38%),
-                 radial-gradient(circle at 50% 90%, rgba(16, 185, 129, 0.08), transparent 45%);
-      --card: rgba(15, 23, 42, 0.72);
-      --card-border: rgba(148, 163, 184, 0.18);
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-soft: rgba(56, 189, 248, 0.16);
+    :root, :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0d0e11;
+      --stage-bg: #101217;
+      --sidebar-bg: #111318;
+      --surface: #15181f;
+      --surface-2: #1b1f28;
+      --surface-3: #222732;
+      --surface-elev: #191d26;
+      --code-bg: #0c0e13;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #f2f3f5;
+      --text-soft: #cfd3dc;
+      --muted: #8c93a3;
+      --accent: #e5a93c;
+      --accent-ink: #f6d58e;
+      --accent-soft: rgba(229, 169, 60, 0.14);
+      --accent-line: rgba(229, 169, 60, 0.36);
+      --signal: #38bdf8;
       --ok: #34d399;
-      --warn: #fbbf24;
+      --warn: #f0b429;
       --danger: #f87171;
-      --radius: 16px;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --user-bubble: #1d2330;
+      --user-bubble-border: rgba(229, 169, 60, 0.32);
+      --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.62), 0 2px 10px rgba(0, 0, 0, 0.32);
+      --radius: 14px;
+      --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
     }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f6f5f2;
+      --stage-bg: #f2f0ec;
+      --sidebar-bg: #fbfaf8;
+      --surface: #ffffff;
+      --surface-2: #f4f2ee;
+      --surface-3: #e9e6e0;
+      --surface-elev: #ffffff;
+      --code-bg: #f4f2ee;
+      --border: rgba(17, 19, 24, 0.09);
+      --border-strong: rgba(17, 19, 24, 0.16);
+      --text: #14161b;
+      --text-soft: #3a3f4a;
+      --muted: #676e7c;
+      --accent: #b7791f;
+      --accent-ink: #8b5a12;
+      --accent-soft: rgba(183, 121, 31, 0.11);
+      --accent-line: rgba(183, 121, 31, 0.35);
+      --signal: #0284c7;
+      --ok: #059669;
+      --warn: #b45309;
+      --danger: #dc2626;
+      --user-bubble: #fffaf0;
+      --user-bubble-border: rgba(183, 121, 31, 0.32);
+      --shadow-lg: 0 22px 54px rgba(17, 19, 24, 0.16), 0 2px 10px rgba(17, 19, 24, 0.06);
+    }
+
+    @keyframes nyxBreathe {
+      0%, 100% { transform: translateY(0); box-shadow: 0 0 0 1px var(--accent-line), 0 8px 24px rgba(229, 169, 60, 0.12); }
+      50% { transform: translateY(-2px); box-shadow: 0 0 0 1px var(--accent), 0 14px 34px rgba(229, 169, 60, 0.22); }
+    }
+
     * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
       margin: 0;
       font-family: var(--sans);
-      background-color: var(--bg);
-      background-image: var(--bg-grad);
+      background: var(--bg);
       color: var(--text);
-      min-height: 100vh;
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
+      font-size: 13.5px;
     }
-    .shell { max-width: 1220px; margin: 0 auto; padding: 20px 16px 84px; }
-    header {
+
+    /* App Shell: Fixed Left Sidebar + Scrollable Main Stage */
+    .shell {
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+      height: 100vh;
+      overflow: hidden;
+    }
+    @media (max-width: 960px) {
+      .shell { grid-template-columns: 1fr; height: auto; overflow: visible; }
+      aside.sidebar { border-right: 0 !important; border-bottom: 1px solid var(--border); height: auto !important; }
+    }
+
+    aside.sidebar {
+      background: var(--sidebar-bg);
+      border-right: 1px solid var(--border);
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: column;
+      height: 100vh;
+      padding: 14px 12px;
+      gap: 14px;
+      overflow-y: auto;
+    }
+    .presence-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    }
+    .presence-top { display: flex; align-items: center; gap: 10px; }
+    .presence-crest {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 0 1px var(--accent-line);
+    }
+    .presence-crest svg, .presence-crest img { width: 42px; height: 42px; border-radius: 12px; display: block; }
+    .presence-name { font-size: 14.5px; font-weight: 660; letter-spacing: -0.015em; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    .presence-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; }
+    .presence-arch { font-size: 11px; color: var(--muted); }
+    .presence-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-soft);
+      padding-top: 7px;
+      border-top: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    .intimacy-pips { color: var(--accent); letter-spacing: 1px; font-size: 10.5px; }
+
+    nav.tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      flex: 1;
+    }
+    .nav-group { display: flex; flex-direction: column; gap: 2px; }
+    .nav-group-label {
+      font-size: 10px;
+      font-weight: 650;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      padding: 0 10px 4px;
+    }
+    nav.tabs button {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-soft);
+      border-radius: 9px;
+      padding: 7px 10px;
+      font-size: 12.8px;
+      font-weight: 480;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
+    }
+    nav.tabs button:hover {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    nav.tabs button.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-line);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .nav-btn-left { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav-ico { width: 15px; text-align: center; opacity: 0.85; font-size: 12.5px; color: var(--accent-ink); }
+    nav.tabs button:not(.active) .nav-ico { color: var(--muted); }
+
+    .sidebar-foot {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .sidebar-stat-row {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      padding: 0 2px;
+    }
+
+    /* Main Stage */
+    .stage-wrap {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      min-width: 0;
+      background: var(--stage-bg);
+    }
+    @media (max-width: 960px) { .stage-wrap { height: auto; } }
+
+    header.topbar {
+      height: 54px;
+      flex: none;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--sidebar-bg);
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 14px 18px;
-      background: var(--card);
-      border: 1px solid var(--card-border);
-      border-radius: var(--radius);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .brand img { width: 34px; height: 34px; border-radius: 9px; }
-    .brand h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
-    .brand p { margin: 1px 0 0; font-size: 12px; color: var(--muted); }
-    .header-links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .topbar-left { display: flex; flex-direction: column; min-width: 0; }
+    .topbar-left h1 {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 640;
+      letter-spacing: -0.012em;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .topbar-left p {
+      margin: 0;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+    .header-links { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+    main.content-stage {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px 28px;
+      min-width: 0;
+    }
+    .panel { display: none; max-width: 1280px; margin: 0 auto; }
+    .panel.active { display: block; }
+    #tab-chat.panel.active { max-width: none; }
+
+    /* Shared Controls & Cards */
     .pill-link, button {
       font: inherit;
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--text);
-      background: rgba(30, 41, 59, 0.85);
-      border: 1px solid var(--card-border);
-      border-radius: 10px;
-      padding: 7px 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      padding: 6px 11px;
       cursor: pointer;
       text-decoration: none;
-      transition: border-color 0.16s, background 0.16s, transform 0.12s;
+      transition: border-color 0.14s, background 0.14s, transform 0.1s;
     }
-    .pill-link:hover, button:hover { border-color: rgba(56, 189, 248, 0.55); background: rgba(30, 41, 59, 1); }
+    .pill-link:hover, button:hover { border-color: var(--accent-line); background: var(--surface-3); }
     button:active { transform: translateY(1px); }
-    button.primary { background: rgba(14, 165, 233, 0.25); border-color: rgba(56, 189, 248, 0.65); color: #e0f2fe; }
-    button.ok { background: rgba(16, 185, 129, 0.22); border-color: rgba(52, 211, 153, 0.55); color: #d1fae5; }
-    button.warn { background: rgba(245, 158, 11, 0.2); border-color: rgba(251, 191, 36, 0.55); color: #fef3c7; }
-    button.danger { background: rgba(239, 68, 68, 0.2); border-color: rgba(248, 113, 113, 0.55); color: #fee2e2; }
-    nav.tabs {
-      display: flex;
-      gap: 8px;
-      overflow-x: auto;
-      padding: 14px 2px 10px;
-      scrollbar-width: none;
-    }
-    nav.tabs::-webkit-scrollbar { display: none; }
-    nav.tabs button {
-      white-space: nowrap;
-      border-radius: 999px;
-      padding: 8px 14px;
-      color: var(--muted);
-      background: rgba(15, 23, 42, 0.58);
-    }
-    nav.tabs button.active {
-      color: #f0f9ff;
+    button.primary {
       background: var(--accent-soft);
-      border-color: var(--accent);
-      font-weight: 600;
+      border-color: var(--accent-line);
+      color: var(--accent-ink);
+      font-weight: 560;
     }
+    button.primary:hover { border-color: var(--accent); }
+    button.ok { background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.42); color: var(--ok); }
+    button.warn { background: rgba(240, 180, 41, 0.14); border-color: rgba(240, 180, 41, 0.42); color: var(--warn); }
+    button.danger { background: rgba(239, 68, 68, 0.13); border-color: rgba(248, 113, 113, 0.42); color: var(--danger); }
+    button.ghost-del {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 2px 6px;
+      font-size: 13px;
+      border-radius: 6px;
+    }
+    button.ghost-del:hover { color: var(--danger); background: rgba(239, 68, 68, 0.12); }
+
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 14px;
-      margin-top: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 13px;
     }
     .card {
-      background: var(--card);
-      border: 1px solid var(--card-border);
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 16px;
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
     }
     .card h2 {
       margin: 0 0 10px;
-      font-size: 14px;
-      font-weight: 650;
-      color: #f8fafc;
+      font-size: 13.5px;
+      font-weight: 630;
+      color: var(--text);
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      letter-spacing: -0.01em;
     }
-    .kpi { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
-    .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .kpi { font-size: 25px; font-weight: 680; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: var(--text); }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
     .badge {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
       padding: 2px 8px;
       border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      border: 1px solid var(--card-border);
-      background: rgba(30, 41, 59, 0.8);
+      font-size: 10.5px;
+      font-weight: 580;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
       color: var(--muted);
+      white-space: nowrap;
     }
-    .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.12); }
-    .badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.45); background: rgba(245, 158, 11, 0.12); }
-    .badge.danger { color: var(--danger); border-color: rgba(248, 113, 113, 0.45); background: rgba(239, 68, 68, 0.12); }
-    .list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+    .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.36); background: rgba(16, 185, 129, 0.11); }
+    .badge.warn { color: var(--warn); border-color: rgba(240, 180, 41, 0.36); background: rgba(240, 180, 41, 0.11); }
+    .badge.danger { color: var(--danger); border-color: rgba(248, 113, 113, 0.38); background: rgba(239, 68, 68, 0.11); }
+    .badge.gold { color: var(--accent-ink); border-color: var(--accent-line); background: var(--accent-soft); }
+
+    .list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
     .item {
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(2, 6, 23, 0.45);
-      border-radius: 12px;
-      padding: 11px 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 10px;
+      padding: 10px 12px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
     .item-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .mono { font-family: var(--mono); font-size: 12px; }
+    .mono { font-family: var(--mono); font-size: 11.8px; }
     .muted { color: var(--muted); }
     .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     form.stack { display: flex; flex-direction: column; gap: 8px; }
     input, textarea, select {
       width: 100%;
       font: inherit;
-      font-size: 13px;
+      font-size: 12.8px;
       color: var(--text);
-      background: rgba(2, 6, 23, 0.72);
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      border-radius: 10px;
-      padding: 8px 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      padding: 7px 10px;
     }
+    input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); }
     textarea { min-height: 70px; resize: vertical; }
     .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .row4 { display: grid; grid-template-columns: 150px 1fr 1fr 130px auto; gap: 8px; align-items: center; }
-    @media (max-width: 820px) { .row4 { grid-template-columns: 1fr; } }
+    @media (max-width: 900px) { .row4 { grid-template-columns: 1fr; } }
     @media (max-width: 640px) { .row2 { grid-template-columns: 1fr; } }
-    .panel { display: none; }
-    .panel.active { display: block; }
+
     .toast {
       position: fixed;
-      right: 16px;
+      right: 18px;
       bottom: 18px;
-      background: rgba(15, 23, 42, 0.94);
-      border: 1px solid rgba(56, 189, 248, 0.55);
-      color: #f0f9ff;
+      background: var(--surface-elev);
+      border: 1px solid var(--accent-line);
+      color: var(--text);
       padding: 10px 14px;
-      border-radius: 12px;
-      font-size: 13px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      border-radius: 11px;
+      font-size: 12.5px;
+      box-shadow: var(--shadow-lg);
       opacity: 0;
       pointer-events: none;
       transform: translateY(8px);
-      transition: opacity 0.2s, transform 0.2s;
+      transition: opacity 0.18s, transform 0.18s;
       max-width: 360px;
-      z-index: 40;
+      z-index: 80;
     }
     .toast.show { opacity: 1; transform: translateY(0); }
-    .bar-bg { height: 7px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); overflow: hidden; margin-top: 8px; }
-    .bar-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #818cf8); border-radius: 999px; }
+    .bar-bg { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; margin-top: 8px; }
+    .bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
 ${CHAT_CSS}
+${MODELS_CSS}
   </style>
 </head>
 <body>
   <div class="shell" data-base="${safeBase}">
-    <header>
-      <div class="brand">
-        <img src="${safeBase}/icon.svg" alt="Nyx OS" />
-        <div>
+    <aside class="sidebar">
+      <div class="presence-card">
+        <div class="presence-top">
+          <div class="presence-crest"><img src="${safeBase}/icon.svg" alt="Nyx OS" /></div>
+          <div style="min-width:0;">
+            <div class="presence-name"><span class="presence-dot"></span><span id="sidebar-persona-name">Nyx</span></div>
+            <div class="presence-arch" id="sidebar-persona-arch">hacker-girlfriend · balanced</div>
+          </div>
+        </div>
+        <div class="presence-meta">
+          <span class="intimacy-pips" id="sidebar-intimacy-pips" title="Intimacy Level">★★★★★</span>
+          <span id="sidebar-weapon-count">94 weapons</span>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Nyx OS Navigation">
+        <div class="nav-group">
+          <div class="nav-group-label">Companion</div>
+          <button type="button" class="active" data-tab="chat"><span class="nav-btn-left"><span class="nav-ico">◉</span>Nyx Chat · 主权对话中枢</span></button>
+          <button type="button" data-tab="skydive"><span class="nav-btn-left"><span class="nav-ico">◈</span>Skydive Live</span></button>
+          <button type="button" data-tab="soul"><span class="nav-btn-left"><span class="nav-ico">♡</span>Soul &amp; Tuning</span></button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-group-label">Models &amp; Brain</div>
+          <button type="button" data-tab="models"><span class="nav-btn-left"><span class="nav-ico">✦</span>Models &amp; Providers</span></button>
+          <button type="button" data-tab="cortex"><span class="nav-btn-left"><span class="nav-ico">◎</span>Cortex &amp; Research</span></button>
+          <button type="button" data-tab="memory"><span class="nav-btn-left"><span class="nav-ico">◇</span>Memory &amp; Commitments</span></button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-group-label">Autonomy &amp; Studio</div>
+          <button type="button" data-tab="missions"><span class="nav-btn-left"><span class="nav-ico">▸</span>Autonomous Missions</span></button>
+          <button type="button" data-tab="studio"><span class="nav-btn-left"><span class="nav-ico">▣</span>Studio &amp; Team</span></button>
+          <button type="button" data-tab="forge"><span class="nav-btn-left"><span class="nav-ico">⚒</span>Sovereign Forge</span></button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-group-label">System &amp; Shield</div>
+          <button type="button" data-tab="overview"><span class="nav-btn-left"><span class="nav-ico">▤</span>Overview &amp; Pulse</span></button>
+          <button type="button" data-tab="sentinel"><span class="nav-btn-left"><span class="nav-ico">⬡</span>Sentinel Security</span></button>
+          <button type="button" data-tab="mesh"><span class="nav-btn-left"><span class="nav-ico">⌘</span>Mesh &amp; IoT</span></button>
+          <button type="button" data-tab="channels"><span class="nav-btn-left"><span class="nav-ico">⇄</span>Router &amp; Omnichannel</span></button>
+        </div>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="sidebar-stat-row"><span>Spend today</span><strong id="sidebar-spend">$0.0000</strong></div>
+        <div class="sidebar-stat-row"><span>Providers</span><span id="sidebar-provider-count">0/29 providers</span></div>
+        <div style="display:flex;gap:6px;margin-top:4px;">
+          <button type="button" id="theme-toggle-btn" style="flex:1;padding:5px 8px;font-size:11.5px;">☀ Light Porcelain</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="stage-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
           <h1>${safeTitle}</h1>
           <p id="status-line">Connecting to @nyx-os/kernel...</p>
         </div>
-      </div>
-      <div class="header-links">
-        <a class="pill-link" href="${safeVnc}" target="_blank" rel="noopener">Live Browser VNC</a>
-        <button id="refresh-btn" type="button">Refresh</button>
-      </div>
-    </header>
+        <div class="header-links">
+          <button type="button" id="cmd-palette-btn" title="Command Palette (⌘K)">⌘K Commands</button>
+          <a class="pill-link" href="${safeVnc}" target="_blank" rel="noopener">Live Browser</a>
+          <button id="refresh-btn" type="button">Refresh</button>
+        </div>
+      </header>
 
-    <nav class="tabs" role="tablist">
-      <button type="button" class="active" data-tab="chat">Nyx Chat · 主权对话中枢</button>
-      <button type="button" data-tab="overview">Overview &amp; Pulse</button>
-      <button type="button" data-tab="soul">Soul &amp; Tuning 灵魂调教</button>
-      <button type="button" data-tab="skydive">Skydive Live · 全双工视听共驾</button>
-      <button type="button" data-tab="mesh">Mesh &amp; IoT 万物互联</button>
-      <button type="button" data-tab="cortex">Cortex &amp; Research 大脑皮层</button>
-      <button type="button" data-tab="memory">Memory &amp; Commitments</button>
-      <button type="button" data-tab="sentinel">Sentinel Security</button>
-      <button type="button" data-tab="missions">Autonomous Missions</button>
-      <button type="button" data-tab="forge">Sovereign Forge</button>
-      <button type="button" data-tab="studio">Studio &amp; Team · 战队与工坊</button>
-      <button type="button" data-tab="channels">Router &amp; Omnichannel</button>
-    </nav>
-
+      <main class="content-stage">
 ${CHAT_TAB_HTML}
+${MODELS_TAB_HTML}
 
-    <section id="tab-overview" class="panel">
-      <div class="grid" id="kpi-grid"></div>
-      <div class="grid" style="margin-top:14px;">
-        <div class="card">
-          <h2>Proactive Pulse Dispatch <span class="badge" id="digest-badge">0 queued</span></h2>
-          <form class="stack" id="pulse-form">
-            <input name="title" placeholder="Briefing title" required />
-            <textarea name="body" placeholder="Markdown briefing or alert body" required></textarea>
-            <div class="row2">
-              <select name="urgency">
-                <option value="normal">normal</option>
-                <option value="low">low</option>
-                <option value="high">high</option>
-                <option value="critical">critical</option>
-              </select>
-              <button type="submit" class="primary">Send Pulse</button>
+        <section id="tab-overview" class="panel">
+          <div class="grid" id="kpi-grid"></div>
+          <div class="grid" style="margin-top:13px;">
+            <div class="card">
+              <h2>Proactive Pulse Dispatch <span class="badge" id="digest-badge">0 queued</span></h2>
+              <form class="stack" id="pulse-form">
+                <input name="title" placeholder="Briefing title" required />
+                <textarea name="body" placeholder="Markdown briefing or alert body" required></textarea>
+                <div class="row2">
+                  <select name="urgency">
+                    <option value="normal">normal</option>
+                    <option value="low">low</option>
+                    <option value="high">high</option>
+                    <option value="critical">critical</option>
+                  </select>
+                  <button type="submit" class="primary">Send Pulse</button>
+                </div>
+              </form>
+              <div class="actions" style="margin-top:10px;">
+                <button type="button" id="flush-digest-btn">Flush Quiet-Hours Digest</button>
+              </div>
             </div>
-          </form>
-          <div class="actions" style="margin-top:10px;">
-            <button type="button" id="flush-digest-btn">Flush Quiet-Hours Digest</button>
+            <div class="card">
+              <h2>@nyx-os/* Subsystem Matrix</h2>
+              <div class="list" id="subsystem-list"></div>
+            </div>
           </div>
-        </div>
-        <div class="card">
-          <h2>@nyx-os/* Subsystem Matrix</h2>
-          <div class="list" id="subsystem-list"></div>
-        </div>
-      </div>
-    </section>
+        </section>
 
-    <section id="tab-memory" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Add Memory</h2>
-          <form class="stack" id="memory-form">
-            <div class="row2">
-              <input name="key" placeholder="unique.key (optional)" />
-              <select name="category">
-                <option value="knowledge">knowledge</option>
-                <option value="preference">preference</option>
-                <option value="identity">identity</option>
-                <option value="goal">goal</option>
-                <option value="project">project</option>
-                <option value="routine">routine</option>
-                <option value="relationship">relationship</option>
-                <option value="episodic">episodic</option>
-              </select>
+        <section id="tab-memory" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Add Memory</h2>
+              <form class="stack" id="memory-form">
+                <div class="row2">
+                  <input name="key" placeholder="unique.key (optional)" />
+                  <select name="category">
+                    <option value="knowledge">knowledge</option>
+                    <option value="preference">preference</option>
+                    <option value="identity">identity</option>
+                    <option value="goal">goal</option>
+                    <option value="project">project</option>
+                    <option value="routine">routine</option>
+                    <option value="relationship">relationship</option>
+                    <option value="episodic">episodic</option>
+                  </select>
+                </div>
+                <textarea name="content" placeholder="Personal fact or preference (secrets rejected)" required></textarea>
+                <label class="sub"><input type="checkbox" name="pinned" style="width:auto;margin-right:6px;" />Pin to runtime system prompt</label>
+                <button type="submit" class="primary">Save Memory</button>
+              </form>
             </div>
-            <textarea name="content" placeholder="Personal fact or preference (secrets rejected)" required></textarea>
-            <label class="sub"><input type="checkbox" name="pinned" style="width:auto;margin-right:6px;" />Pin to runtime system prompt</label>
-            <button type="submit" class="primary">Save Memory</button>
-          </form>
-        </div>
-        <div class="card">
-          <h2>Track Commitment</h2>
-          <form class="stack" id="commitment-form">
-            <input name="title" placeholder="Commitment or follow-up check-in" required />
-            <textarea name="note" placeholder="Context note (optional)"></textarea>
-            <button type="submit" class="primary">Add Commitment</button>
-          </form>
-        </div>
-      </div>
-      <div class="grid" style="margin-top:14px;">
-        <div class="card">
-          <h2>Open Commitments</h2>
-          <div class="list" id="commitment-list"></div>
-        </div>
-        <div class="card">
-          <h2>Recent Personal Memories</h2>
-          <div class="list" id="memory-list"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-sentinel" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Pending Approvals <span class="badge warn" id="approval-badge">0 pending</span></h2>
-          <div class="list" id="approval-list"></div>
-        </div>
-        <div class="card">
-          <h2>Active Trust Leases &amp; Chain Status</h2>
-          <div id="sentinel-health"></div>
-          <div class="list" id="lease-list"></div>
-        </div>
-      </div>
-      <div class="card" style="margin-top:14px;">
-        <h2>SHA-256 Hash-Chained Audit Ledger</h2>
-        <div class="list" id="audit-list"></div>
-      </div>
-      <div class="card" style="margin-top:14px;">
-        <h2>Encrypted Credentials Vault (AES-256-GCM)</h2>
-        <div class="sub muted">Write-only secrets encrypted at rest in <span class="mono">vault.enc.json</span>. Plaintext values are never returned to the browser.</div>
-        <form class="row2" id="vault-form" style="margin-top:8px;">
-          <input name="key" list="vault-known-keys" placeholder="SECRET_KEY_NAME (e.g. DEEPSEEK_API_KEY)" required />
-          <datalist id="vault-known-keys">
-            <option value="DEEPSEEK_API_KEY"></option>
-            <option value="ANTHROPIC_API_KEY"></option>
-            <option value="OPENAI_API_KEY"></option>
-            <option value="GEMINI_API_KEY"></option>
-            <option value="XAI_API_KEY"></option>
-            <option value="OPENROUTER_API_KEY"></option>
-          </datalist>
-          <div style="display:flex;gap:6px;">
-            <input name="value" type="password" placeholder="Secret value" required />
-            <button type="submit" class="primary" style="white-space:nowrap;">Save Secret</button>
+            <div class="card">
+              <h2>Track Commitment</h2>
+              <form class="stack" id="commitment-form">
+                <input name="title" placeholder="Commitment or follow-up check-in" required />
+                <textarea name="note" placeholder="Context note (optional)"></textarea>
+                <button type="submit" class="primary">Add Commitment</button>
+              </form>
+            </div>
           </div>
-        </form>
-        <div class="list" id="vault-status-list" style="margin-top:10px;"></div>
-      </div>
-    </section>
-
-    <section id="tab-missions" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Launch Autonomous Mission</h2>
-          <form class="stack" id="mission-form">
-            <input name="title" placeholder="Mission title" required />
-            <textarea name="objective" placeholder="Concrete end-state objective" required></textarea>
-            <textarea name="steps" placeholder="One step per line" required></textarea>
-            <div class="row2">
-              <select name="priority">
-                <option value="3">Priority 3 (Normal)</option>
-                <option value="5">Priority 5 (Critical)</option>
-                <option value="4">Priority 4 (High)</option>
-                <option value="2">Priority 2 (Low)</option>
-                <option value="1">Priority 1 (Backlog)</option>
-              </select>
-              <button type="submit" class="primary">Create Mission</button>
+          <div class="grid" style="margin-top:13px;">
+            <div class="card">
+              <h2>Open Commitments</h2>
+              <div class="list" id="commitment-list"></div>
             </div>
-          </form>
-        </div>
-        <div class="card">
-          <h2>Mission Board</h2>
-          <div class="list" id="mission-list"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-forge" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Forge Dynamic Tool (custom_*)</h2>
-          <form class="stack" id="forge-form">
-            <div class="row2">
-              <input name="name" placeholder="custom_my_tool" required />
-              <select name="kind">
-                <option value="http-json">http-json</option>
-                <option value="shell-template">shell-template</option>
-              </select>
+            <div class="card">
+              <h2>Recent Personal Memories</h2>
+              <div class="list" id="memory-list"></div>
             </div>
-            <input name="description" placeholder="Description shown to the model" required />
-            <textarea name="parametersJson" placeholder='{"query":{"type":"string","required":true}}'>{}</textarea>
-            <textarea name="specJson" placeholder='{"method":"GET","url":"https://api.example.com/{{query}}"}' required></textarea>
-            <button type="submit" class="primary">Forge &amp; Hot-Mount</button>
-          </form>
-        </div>
-        <div class="card">
-          <h2>Forged Tools Registry</h2>
-          <div class="list" id="forge-list"></div>
-        </div>
-      </div>
-      <div class="grid" style="margin-top:14px;">
-        <div class="card">
-          <h2>MCP Server Hub (Pooled stdio / Streamable HTTP)</h2>
-          <form class="stack" id="mcp-form">
-            <div class="row2">
-              <input name="name" placeholder="server_slug" required />
-              <select name="transport">
-                <option value="stdio">stdio (warm pooled daemon)</option>
-                <option value="http">http (Streamable HTTP)</option>
-              </select>
-            </div>
-            <textarea name="configJson" placeholder='{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"]}' required></textarea>
-            <button type="submit" class="primary">Connect &amp; Mount MCP</button>
-          </form>
-          <div class="list" id="mcp-list" style="margin-top:10px;"></div>
-        </div>
-        <div class="card">
-          <h2>Staged Business Action Drafts <span class="badge warn" id="draft-badge">0 pending</span></h2>
-          <div class="list" id="draft-list"></div>
-        </div>
-      </div>
-    </section>
+          </div>
+        </section>
 
-    <section id="tab-studio" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Named Teammates · 具名战队</h2>
-          <form class="stack" id="teammate-form">
-            <div class="row2">
-              <input name="name" placeholder="Teammate name (e.g. Scout)" required />
+        <section id="tab-sentinel" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Pending Approvals <span class="badge warn" id="approval-badge">0 pending</span></h2>
+              <div class="list" id="approval-list"></div>
+            </div>
+            <div class="card">
+              <h2>Active Trust Leases &amp; Chain Status</h2>
+              <div id="sentinel-health"></div>
+              <div class="list" id="lease-list"></div>
+            </div>
+          </div>
+          <div class="card" style="margin-top:13px;">
+            <h2>SHA-256 Hash-Chained Audit Ledger</h2>
+            <div class="list" id="audit-list"></div>
+          </div>
+          <div class="card" style="margin-top:13px;">
+            <h2>Encrypted Credentials Vault (AES-256-GCM)</h2>
+            <div class="sub muted">Write-only secrets encrypted at rest in <span class="mono">vault.enc.json</span>. Plaintext values are never returned to the browser.</div>
+            <form class="row2" id="vault-form" style="margin-top:8px;">
+              <input name="key" list="vault-known-keys" placeholder="SECRET_KEY_NAME (e.g. DEEPSEEK_API_KEY)" required />
+              <datalist id="vault-known-keys">
+                <option value="DEEPSEEK_API_KEY"></option>
+                <option value="ANTHROPIC_API_KEY"></option>
+                <option value="OPENAI_API_KEY"></option>
+                <option value="GEMINI_API_KEY"></option>
+                <option value="XAI_API_KEY"></option>
+                <option value="MAGPIE_API_KEY"></option>
+                <option value="COPILOT_GITHUB_TOKEN"></option>
+                <option value="OPENROUTER_API_KEY"></option>
+                <option value="MOONSHOT_API_KEY"></option>
+                <option value="KIMI_CODE_API_KEY"></option>
+                <option value="ZAI_API_KEY"></option>
+                <option value="GLM_CODING_API_KEY"></option>
+                <option value="MINIMAX_API_KEY"></option>
+                <option value="DASHSCOPE_API_KEY"></option>
+                <option value="ARK_API_KEY"></option>
+                <option value="TENCENT_TOKENHUB_API_KEY"></option>
+                <option value="SILICONFLOW_API_KEY"></option>
+                <option value="MISTRAL_API_KEY"></option>
+              </datalist>
+              <div style="display:flex;gap:6px;">
+                <input name="value" type="password" placeholder="Secret value" required />
+                <button type="submit" class="primary" style="white-space:nowrap;">Save Secret</button>
+              </div>
+            </form>
+            <div class="list" id="vault-status-list" style="margin-top:10px;"></div>
+          </div>
+        </section>
+
+        <section id="tab-missions" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Launch Autonomous Mission</h2>
+              <form class="stack" id="mission-form">
+                <input name="title" placeholder="Mission title" required />
+                <textarea name="objective" placeholder="Concrete end-state objective" required></textarea>
+                <textarea name="steps" placeholder="One step per line" required></textarea>
+                <div class="row2">
+                  <select name="priority">
+                    <option value="3">Priority 3 (Normal)</option>
+                    <option value="5">Priority 5 (Critical)</option>
+                    <option value="4">Priority 4 (High)</option>
+                    <option value="2">Priority 2 (Low)</option>
+                    <option value="1">Priority 1 (Backlog)</option>
+                  </select>
+                  <button type="submit" class="primary">Create Mission</button>
+                </div>
+              </form>
+            </div>
+            <div class="card">
+              <h2>Mission Board</h2>
+              <div class="list" id="mission-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-forge" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Forge Dynamic Tool (custom_*)</h2>
+              <form class="stack" id="forge-form">
+                <div class="row2">
+                  <input name="name" placeholder="custom_my_tool" required />
+                  <select name="kind">
+                    <option value="http-json">http-json</option>
+                    <option value="shell-template">shell-template</option>
+                  </select>
+                </div>
+                <input name="description" placeholder="Description shown to the model" required />
+                <textarea name="parametersJson" placeholder='{"query":{"type":"string","required":true}}'>{}</textarea>
+                <textarea name="specJson" placeholder='{"method":"GET","url":"https://api.example.com/{{query}}"}' required></textarea>
+                <button type="submit" class="primary">Forge &amp; Hot-Mount</button>
+              </form>
+            </div>
+            <div class="card">
+              <h2>Forged Tools Registry</h2>
+              <div class="list" id="forge-list"></div>
+            </div>
+          </div>
+          <div class="grid" style="margin-top:13px;">
+            <div class="card">
+              <h2>MCP Server Hub (Pooled stdio / Streamable HTTP)</h2>
+              <form class="stack" id="mcp-form">
+                <div class="row2">
+                  <input name="name" placeholder="server_slug" required />
+                  <select name="transport">
+                    <option value="stdio">stdio (warm pooled daemon)</option>
+                    <option value="http">http (Streamable HTTP)</option>
+                  </select>
+                </div>
+                <textarea name="configJson" placeholder='{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"]}' required></textarea>
+                <button type="submit" class="primary">Connect &amp; Mount MCP</button>
+              </form>
+              <div class="list" id="mcp-list" style="margin-top:10px;"></div>
+            </div>
+            <div class="card">
+              <h2>Staged Business Action Drafts <span class="badge warn" id="draft-badge">0 pending</span></h2>
+              <div class="list" id="draft-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-studio" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Named Teammates · 具名战队</h2>
+              <form class="stack" id="teammate-form">
+                <div class="row2">
+                  <input name="name" placeholder="Teammate name (e.g. Scout)" required />
+                  <select name="role">
+                    <option value="researcher">researcher</option>
+                    <option value="coder">coder</option>
+                    <option value="architect">architect</option>
+                    <option value="coordinator">coordinator</option>
+                    <option value="vision-gui">vision-gui</option>
+                    <option value="companion">companion</option>
+                  </select>
+                </div>
+                <textarea name="personaPrompt" placeholder="Specialist persona instructions"></textarea>
+                <div class="row2">
+                  <input name="allowedTools" placeholder="Allowed tools csv (optional)" />
+                  <input name="handoffTargets" placeholder="Handoff target ids csv (optional)" />
+                </div>
+                <button type="submit" class="primary">Create / Update Teammate</button>
+              </form>
+              <div class="list" id="teammate-list" style="margin-top:10px;"></div>
+            </div>
+            <div class="card">
+              <h2>Multi-Bot Group Chat</h2>
+              <form class="stack" id="group-chat-form">
+                <input name="teammateIds" placeholder="Comma-separated teammate IDs (e.g. scout,scribe)" required />
+                <input name="topic" placeholder="Discussion topic or problem to solve" required />
+                <div class="row2">
+                  <select name="rounds">
+                    <option value="1">1 Round</option>
+                    <option value="2">2 Rounds</option>
+                    <option value="3">3 Rounds</option>
+                  </select>
+                  <button type="submit" class="primary">Run Group Chat</button>
+                </div>
+              </form>
+              <div class="list" id="group-chat-output" style="margin-top:10px;"></div>
+            </div>
+          </div>
+          <div class="grid" style="margin-top:13px;">
+            <div class="card">
+              <h2>SKILL.md Playbooks &amp; Diff Guard <span class="badge warn" id="skill-diff-badge">0 diffs</span></h2>
+              <div class="list" id="skill-diff-list"></div>
+              <div class="list" id="skill-list" style="margin-top:8px;"></div>
+            </div>
+            <div class="card">
+              <h2>Artifact Studio &amp; Commerce Spend Ledger</h2>
+              <div class="list" id="artifact-list"></div>
+              <div class="list" id="commerce-list" style="margin-top:8px;"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-channels" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Model Router &amp; Daily Spend</h2>
+              <div id="router-summary"></div>
+              <div class="list" id="router-models"></div>
+            </div>
+            <div class="card">
+              <h2>Omnichannel Readiness</h2>
+              <div class="list" id="channel-list"></div>
+            </div>
+          </div>
+          <div class="card" style="margin-top:13px;">
+            <h2>Declarative Model Role Matrix · 模型角色矩阵</h2>
+            <div class="sub">Map each cognitive role to primary &amp; fallback routes persisted in SQLite. Use Pick… to choose from all 29+ Magpie-aligned presets.</div>
+            <div class="list" id="role-matrix-list"></div>
+            <form class="row4" id="role-matrix-form" style="margin-top:10px;">
               <select name="role">
-                <option value="researcher">researcher</option>
-                <option value="coder">coder</option>
-                <option value="architect">architect</option>
                 <option value="coordinator">coordinator</option>
+                <option value="architect">architect</option>
+                <option value="coder">coder</option>
+                <option value="researcher">researcher</option>
                 <option value="vision-gui">vision-gui</option>
                 <option value="companion">companion</option>
+                <option value="heartbeat-daemon">heartbeat-daemon</option>
+                <option value="private-local">private-local</option>
               </select>
-            </div>
-            <textarea name="personaPrompt" placeholder="Specialist persona instructions"></textarea>
-            <div class="row2">
-              <input name="allowedTools" placeholder="Allowed tools csv (optional)" />
-              <input name="handoffTargets" placeholder="Handoff target ids csv (optional)" />
-            </div>
-            <button type="submit" class="primary">Create / Update Teammate</button>
-          </form>
-          <div class="list" id="teammate-list" style="margin-top:10px;"></div>
-        </div>
-        <div class="card">
-          <h2>Multi-Bot Group Chat</h2>
-          <form class="stack" id="group-chat-form">
-            <input name="teammateIds" placeholder="Comma-separated teammate IDs (e.g. scout,scribe)" required />
-            <input name="topic" placeholder="Discussion topic or problem to solve" required />
-            <div class="row2">
-              <select name="rounds">
-                <option value="1">1 Round</option>
-                <option value="2">2 Rounds</option>
-                <option value="3">3 Rounds</option>
+              <div style="display:flex;gap:5px;">
+                <input name="primaryRoute" placeholder="Primary (e.g. anthropic/claude-opus-5-5)" required />
+                <button type="button" id="role-pick-primary-btn" style="padding:5px 8px;white-space:nowrap;">Pick…</button>
+              </div>
+              <div style="display:flex;gap:5px;">
+                <input name="fallbackRoute" placeholder="Fallback (e.g. google/gemini-4-neon)" required />
+                <button type="button" id="role-pick-fallback-btn" style="padding:5px 8px;white-space:nowrap;">Pick…</button>
+              </div>
+              <select name="priority">
+                <option value="balanced">balanced</option>
+                <option value="quality">quality</option>
+                <option value="latency">latency</option>
+                <option value="cost">cost</option>
+                <option value="pc-gpu-preferred">pc-gpu-preferred</option>
+                <option value="sovereign-local">sovereign-local</option>
               </select>
-              <button type="submit" class="primary">Run Group Chat</button>
-            </div>
-          </form>
-          <div class="list" id="group-chat-output" style="margin-top:10px;"></div>
-        </div>
-      </div>
-      <div class="grid" style="margin-top:14px;">
-        <div class="card">
-          <h2>SKILL.md Playbooks &amp; Diff Guard <span class="badge warn" id="skill-diff-badge">0 diffs</span></h2>
-          <div class="list" id="skill-diff-list"></div>
-          <div class="list" id="skill-list" style="margin-top:8px;"></div>
-        </div>
-        <div class="card">
-          <h2>Artifact Studio &amp; Commerce Spend Ledger</h2>
-          <div class="list" id="artifact-list"></div>
-          <div class="list" id="commerce-list" style="margin-top:8px;"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-channels" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Model Router &amp; Daily Spend</h2>
-          <div id="router-summary"></div>
-          <div class="list" id="router-models"></div>
-        </div>
-        <div class="card">
-          <h2>Omnichannel Readiness</h2>
-          <div class="list" id="channel-list"></div>
-        </div>
-      </div>
-      <div class="card" style="margin-top:14px;">
-        <h2>Declarative Model Role Matrix · 模型角色矩阵</h2>
-        <div class="sub">Map each cognitive role to primary &amp; fallback routes persisted in SQLite.</div>
-        <div class="list" id="role-matrix-list"></div>
-        <form class="row4" id="role-matrix-form" style="margin-top:10px;">
-          <select name="role">
-            <option value="coordinator">coordinator</option>
-            <option value="architect">architect</option>
-            <option value="coder">coder</option>
-            <option value="researcher">researcher</option>
-            <option value="vision-gui">vision-gui</option>
-            <option value="companion">companion</option>
-            <option value="heartbeat-daemon">heartbeat-daemon</option>
-            <option value="private-local">private-local</option>
-          </select>
-          <input name="primaryRoute" placeholder="Primary route (e.g. anthropic/claude-opus-5-5)" required />
-          <input name="fallbackRoute" placeholder="Fallback route (e.g. google/gemini-4-carbon)" required />
-          <select name="priority">
-            <option value="balanced">balanced</option>
-            <option value="quality">quality</option>
-            <option value="latency">latency</option>
-            <option value="cost">cost</option>
-            <option value="pc-gpu-preferred">pc-gpu-preferred</option>
-            <option value="sovereign-local">sovereign-local</option>
-          </select>
-          <button type="submit" class="primary">Save Role</button>
-        </form>
-      </div>
-      <div class="card" style="margin-top:14px;">
-        <h2>5-Crown Subscription Fleet &amp; Tunneled PC GPU <span class="badge ok" id="fleet-pc-badge">checking</span></h2>
-        <div id="fleet-summary" class="sub">Loading fleet readiness...</div>
-        <div class="list" id="fleet-crown-list"></div>
-        <div class="list" id="fleet-cooldown-list" style="margin-top:8px;"></div>
-      </div>
-      <div class="card" style="margin-top:14px;">
-        <h2>Verified Inbound Webhook &amp; GitHub Inbox</h2>
-        <div class="list" id="inbox-list"></div>
-      </div>
-    </section>
-
-    <section id="tab-soul" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Soul &amp; Intimacy Tuning 灵魂调教</h2>
-          <form class="stack" id="soul-form">
-            <div class="row2">
-              <input name="agentName" placeholder="Agent name (Nyx)" required />
-              <input name="ownerTitle" placeholder="Owner pet name (亲爱的)" required />
-            </div>
-            <div class="row2">
-              <select name="archetype">
-                <option value="hacker-girlfriend">超级黑客女友 (hacker-girlfriend)</option>
-                <option value="chief-of-staff">首席幕僚 (chief-of-staff)</option>
-                <option value="warm-companion">温柔伴侣 (warm-companion)</option>
-                <option value="shadow-operator">暗影特工 (shadow-operator)</option>
-              </select>
-              <select name="mood">
-                <option value="balanced">balanced 完美平衡</option>
-                <option value="passionate">passionate 热烈投入</option>
-                <option value="playful">playful 灵动撩人</option>
-                <option value="tender">tender 温柔宠溺</option>
-                <option value="focused">focused 极客战斗</option>
-              </select>
-            </div>
-            <label class="sub">Intimacy Level (1 Reserved – 5 Uninhibited Private Devotion)
-              <input type="range" name="intimacyLevel" min="1" max="5" step="1" value="5" />
-            </label>
-            <textarea name="customCharter" placeholder="Custom standing whispers / roleplay preferences (secrets rejected)"></textarea>
-            <button type="submit" class="primary">Save Soul Profile</button>
-          </form>
-        </div>
-        <div class="card">
-          <h2>Active Soul State</h2>
-          <div id="soul-status" class="list"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-mesh" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Pair Cross-Platform Device</h2>
-          <form class="stack" id="mesh-form">
-            <div class="row2">
-              <input name="id" placeholder="home-mac" required />
-              <input name="name" placeholder="MacBook Pro" required />
-            </div>
-            <div class="row2">
-              <select name="kind">
-                <option value="ssh">ssh</option>
-                <option value="tailscale-peer">tailscale-peer</option>
-                <option value="webhook-device">webhook-device</option>
-                <option value="iot-hub">iot-hub</option>
-              </select>
-              <select name="platform">
-                <option value="macos">macos</option>
-                <option value="linux">linux</option>
-                <option value="windows">windows</option>
-                <option value="ios">ios</option>
-                <option value="android">android</option>
-                <option value="iot">iot</option>
-              </select>
-            </div>
-            <input name="endpoint" placeholder="owner@mac.ts.net or https://device.local/hook" required />
-            <div class="row2">
-              <input name="secretRef" placeholder="secretRef env var (optional)" />
-              <input name="capabilities" placeholder="xcode, docker, notify" />
-            </div>
-            <button type="submit" class="primary">Register Device Node</button>
-          </form>
-        </div>
-        <div class="card">
-          <h2>Home Assistant IoT Control <span class="badge" id="iot-badge">checking</span></h2>
-          <form class="stack" id="iot-form">
-            <div class="row2">
-              <select name="mode">
-                <option value="list_states">list_states</option>
-                <option value="get_state">get_state</option>
-                <option value="call_service">call_service</option>
-              </select>
-              <input name="domain" placeholder="domain (e.g. light)" />
-            </div>
-            <div class="row2">
-              <input name="service" placeholder="service (e.g. turn_on)" />
-              <input name="entityId" placeholder="entity_id (e.g. light.desk)" />
-            </div>
-            <button type="submit" class="primary">Execute IoT Command</button>
-          </form>
-          <pre id="iot-output" class="mono muted" style="white-space:pre-wrap;margin-top:8px;max-height:140px;overflow:auto;"></pre>
-        </div>
-      </div>
-      <div class="card" style="margin-top:14px;">
-        <h2>Paired Device Mesh</h2>
-        <div class="list" id="mesh-list"></div>
-      </div>
-      <div class="card" style="margin-top:14px;">
-        <h2>Inbound A2A v1.0.0 Peer Task Ledger</h2>
-        <div class="list" id="a2a-task-list"></div>
-      </div>
-    </section>
-
-    <section id="tab-cortex" class="panel">
-      <div class="grid">
-        <div class="card">
-          <h2>Sleep-Time Dream Consolidation <span class="badge ok" id="cortex-dream-badge">0 dreams</span></h2>
-          <div id="cortex-summary" class="sub">Loading Cortex cognitive telemetry...</div>
-          <div class="actions" style="margin-top:10px;">
-            <button type="button" class="primary" data-action="cortex.dream" data-notify="false">Run Dream Consolidation</button>
-            <button type="button" data-action="cortex.dream" data-notify="true">Dream &amp; Send Digest</button>
-            <button type="button" class="ok" data-action="cortex.selfHeal">Run Self-Heal Sweep</button>
+              <button type="submit" class="primary">Save Role</button>
+            </form>
           </div>
-          <div class="list" id="cortex-dream-list"></div>
+          <div class="card" style="margin-top:13px;">
+            <h2>Subscription Fleet &amp; Tunneled PC GPU <span class="badge ok" id="fleet-pc-badge">checking</span></h2>
+            <div id="fleet-summary" class="sub">Loading fleet readiness...</div>
+            <div class="list" id="fleet-crown-list"></div>
+            <div class="list" id="fleet-cooldown-list" style="margin-top:8px;"></div>
+          </div>
+          <div class="card" style="margin-top:13px;">
+            <h2>Verified Inbound Webhook &amp; GitHub Inbox</h2>
+            <div class="list" id="inbox-list"></div>
+          </div>
+        </section>
+
+        <section id="tab-soul" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Soul &amp; Intimacy Tuning 灵魂调教</h2>
+              <form class="stack" id="soul-form">
+                <div class="row2">
+                  <input name="agentName" placeholder="Agent name (Nyx)" required />
+                  <input name="ownerTitle" placeholder="Owner pet name (亲爱的)" required />
+                </div>
+                <div class="row2">
+                  <select name="archetype">
+                    <option value="hacker-girlfriend">超级黑客女友 (hacker-girlfriend)</option>
+                    <option value="chief-of-staff">首席幕僚 (chief-of-staff)</option>
+                    <option value="warm-companion">温柔伴侣 (warm-companion)</option>
+                    <option value="shadow-operator">暗影特工 (shadow-operator)</option>
+                  </select>
+                  <select name="mood">
+                    <option value="balanced">balanced 完美平衡</option>
+                    <option value="passionate">passionate 热烈投入</option>
+                    <option value="playful">playful 灵动撩人</option>
+                    <option value="tender">tender 温柔宠溺</option>
+                    <option value="focused">focused 极客战斗</option>
+                  </select>
+                </div>
+                <label class="sub">Intimacy Level (1 Reserved – 5 Uninhibited Private Devotion)
+                  <input type="range" name="intimacyLevel" min="1" max="5" step="1" value="5" />
+                </label>
+                <textarea name="customCharter" placeholder="Custom standing whispers / roleplay preferences (secrets rejected)"></textarea>
+                <button type="submit" class="primary">Save Soul Profile</button>
+              </form>
+            </div>
+            <div class="card">
+              <h2>Active Soul State</h2>
+              <div id="soul-status" class="list"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-mesh" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Pair Cross-Platform Device</h2>
+              <form class="stack" id="mesh-form">
+                <div class="row2">
+                  <input name="id" placeholder="home-mac" required />
+                  <input name="name" placeholder="MacBook Pro" required />
+                </div>
+                <div class="row2">
+                  <select name="kind">
+                    <option value="ssh">ssh</option>
+                    <option value="tailscale-peer">tailscale-peer</option>
+                    <option value="webhook-device">webhook-device</option>
+                    <option value="iot-hub">iot-hub</option>
+                  </select>
+                  <select name="platform">
+                    <option value="macos">macos</option>
+                    <option value="linux">linux</option>
+                    <option value="windows">windows</option>
+                    <option value="ios">ios</option>
+                    <option value="android">android</option>
+                    <option value="iot">iot</option>
+                  </select>
+                </div>
+                <input name="endpoint" placeholder="owner@mac.ts.net or https://device.local/hook" required />
+                <div class="row2">
+                  <input name="secretRef" placeholder="secretRef env var (optional)" />
+                  <input name="capabilities" placeholder="xcode, docker, notify" />
+                </div>
+                <button type="submit" class="primary">Register Device Node</button>
+              </form>
+            </div>
+            <div class="card">
+              <h2>Home Assistant IoT Control <span class="badge" id="iot-badge">checking</span></h2>
+              <form class="stack" id="iot-form">
+                <div class="row2">
+                  <select name="mode">
+                    <option value="list_states">list_states</option>
+                    <option value="get_state">get_state</option>
+                    <option value="call_service">call_service</option>
+                  </select>
+                  <input name="domain" placeholder="domain (e.g. light)" />
+                </div>
+                <div class="row2">
+                  <input name="service" placeholder="service (e.g. turn_on)" />
+                  <input name="entityId" placeholder="entity_id (e.g. light.desk)" />
+                </div>
+                <button type="submit" class="primary">Execute IoT Command</button>
+              </form>
+              <pre id="iot-output" class="mono muted" style="white-space:pre-wrap;margin-top:8px;max-height:140px;overflow:auto;"></pre>
+            </div>
+          </div>
+          <div class="card" style="margin-top:13px;">
+            <h2>Paired Device Mesh</h2>
+            <div class="list" id="mesh-list"></div>
+          </div>
+          <div class="card" style="margin-top:13px;">
+            <h2>Inbound A2A v1.0.0 Peer Task Ledger</h2>
+            <div class="list" id="a2a-task-list"></div>
+          </div>
+        </section>
+
+        <section id="tab-cortex" class="panel">
+          <div class="grid">
+            <div class="card">
+              <h2>Sleep-Time Dream Consolidation <span class="badge ok" id="cortex-dream-badge">0 dreams</span></h2>
+              <div id="cortex-summary" class="sub">Loading Cortex cognitive telemetry...</div>
+              <div class="actions" style="margin-top:10px;">
+                <button type="button" class="primary" data-action="cortex.dream" data-notify="false">Run Dream Consolidation</button>
+                <button type="button" data-action="cortex.dream" data-notify="true">Dream &amp; Send Digest</button>
+                <button type="button" class="ok" data-action="cortex.selfHeal">Run Self-Heal Sweep</button>
+              </div>
+              <div class="list" id="cortex-dream-list"></div>
+            </div>
+            <div class="card">
+              <h2>Predictive Care &amp; Anticipation Signals</h2>
+              <div class="list" id="cortex-signal-list"></div>
+            </div>
+          </div>
+          <div class="grid" style="margin-top:13px;">
+            <div class="card">
+              <h2>CaMeL Taint &amp; Spotlighting Shield</h2>
+              <div class="list" id="cortex-taint-list"></div>
+            </div>
+            <div class="card">
+              <h2>Forge Drift Health &amp; Semantic Router UCB1 Bandit</h2>
+              <div id="cortex-forge-health" class="sub"></div>
+              <div class="list" id="cortex-bandit-list"></div>
+            </div>
+          </div>
+          <div class="grid" style="margin-top:13px;">
+            <div class="card">
+              <h2>Record Reflexion Lesson</h2>
+              <form class="stack" id="reflect-form">
+                <input name="triggerPattern" placeholder="Trigger pattern (e.g. docker nginx tls)" required />
+                <input name="failureSummary" placeholder="Failure summary" required />
+                <input name="rootCause" placeholder="Root cause" required />
+                <textarea name="preventiveRule" placeholder="Preventive rule for future missions" required></textarea>
+                <button type="submit" class="primary">Save Reflexion Rule</button>
+              </form>
+            </div>
+            <div class="card">
+              <h2>Learned Failure-to-Rule Playbook</h2>
+              <div class="list" id="cortex-reflection-list"></div>
+            </div>
+          </div>
+        </section>${SKYDIVE_TAB_HTML}
+      </main>
+    </div>
+  </div>
+
+${MODEL_PICKER_MODAL_HTML}
+
+  <div class="modal-backdrop" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span style="color:var(--accent);font-family:var(--mono);font-size:13px;">⌘K</span>
+        <input id="cmd-palette-search" placeholder="Jump to view, pick a model, switch theme, or run action..." autocomplete="off" />
+        <button type="button" id="cmd-palette-close" style="padding:4px 9px;font-size:12px;">Esc</button>
+      </div>
+      <div class="modal-list" id="cmd-palette-list"></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="artifact-preview-modal" role="dialog" aria-modal="true" aria-label="Signed Artifact Preview">
+    <div class="modal-box wide">
+      <div class="modal-head" style="justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span style="color:var(--accent);">✦</span>
+          <strong id="artifact-preview-title" style="font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Artifact Preview</strong>
         </div>
-        <div class="card">
-          <h2>Predictive Care &amp; Anticipation Signals</h2>
-          <div class="list" id="cortex-signal-list"></div>
+        <div style="display:flex;align-items:center;gap:7px;">
+          <a class="pill-link" id="artifact-preview-open" href="#" target="_blank" rel="noopener" style="padding:4px 10px;font-size:12px;">Open Tab ↗</a>
+          <button type="button" id="artifact-preview-close" style="padding:4px 9px;font-size:12px;">Esc</button>
         </div>
       </div>
-      <div class="grid" style="margin-top:14px;">
-        <div class="card">
-          <h2>CaMeL Taint &amp; Spotlighting Shield</h2>
-          <div class="list" id="cortex-taint-list"></div>
-        </div>
-        <div class="card">
-          <h2>Forge Drift Health &amp; Semantic Router UCB1 Bandit</h2>
-          <div id="cortex-forge-health" class="sub"></div>
-          <div class="list" id="cortex-bandit-list"></div>
-        </div>
-      </div>
-      <div class="grid" style="margin-top:14px;">
-        <div class="card">
-          <h2>Record Reflexion Lesson</h2>
-          <form class="stack" id="reflect-form">
-            <input name="triggerPattern" placeholder="Trigger pattern (e.g. docker nginx tls)" required />
-            <input name="failureSummary" placeholder="Failure summary" required />
-            <input name="rootCause" placeholder="Root cause" required />
-            <textarea name="preventiveRule" placeholder="Preventive rule for future missions" required></textarea>
-            <button type="submit" class="primary">Save Reflexion Rule</button>
-          </form>
-        </div>
-        <div class="card">
-          <h2>Learned Failure-to-Rule Playbook</h2>
-          <div class="list" id="cortex-reflection-list"></div>
-        </div>
-      </div>
-    </section>${SKYDIVE_TAB_HTML}
+      <iframe id="artifact-preview-iframe" sandbox="allow-scripts" title="Artifact Preview" style="flex:1;width:100%;border:0;background:#ffffff;"></iframe>
+    </div>
   </div>
 
   <div class="toast" id="toast"></div>
@@ -755,6 +1041,22 @@ ${CHAT_TAB_HTML}
           };
         }
       }
+
+      // Theme Engine (Dark Obsidian / Light Porcelain)
+      function applyTheme(theme) {
+        const next = theme === 'light' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('nyx-theme', next); } catch {}
+        const btn = document.getElementById('theme-toggle-btn');
+        if (btn) btn.textContent = next === 'dark' ? '☀ Light Porcelain' : '☾ Dark Obsidian';
+      }
+      const savedTheme = (() => { try { return localStorage.getItem('nyx-theme'); } catch { return null; } })();
+      applyTheme(savedTheme || 'dark');
+      document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        applyTheme(cur === 'dark' ? 'light' : 'dark');
+      });
+
       const toastEl = document.getElementById('toast');
       let toastTimer = null;
 
@@ -769,7 +1071,7 @@ ${CHAT_TAB_HTML}
 
       function notify(msg, isErr) {
         toastEl.textContent = msg;
-        toastEl.style.borderColor = isErr ? 'rgba(248,113,113,0.75)' : 'rgba(56,189,248,0.65)';
+        toastEl.style.borderColor = isErr ? 'rgba(248,113,113,0.75)' : 'var(--accent-line)';
         toastEl.classList.add('show');
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3200);
@@ -797,6 +1099,32 @@ ${CHAT_TAB_HTML}
         btn.addEventListener('click', () => setTab(btn.dataset.tab));
       });
 
+      // Artifact Inline Sandboxed Preview Modal
+      window.__nyxOpenArtifactPreview = function(sharePath, title) {
+        const modal = document.getElementById('artifact-preview-modal');
+        const iframe = document.getElementById('artifact-preview-iframe');
+        const openA = document.getElementById('artifact-preview-open');
+        const titleEl = document.getElementById('artifact-preview-title');
+        if (!modal || !iframe) return;
+        const safeUrl = sharePath && sharePath.startsWith('/share/') ? (base + sharePath) : sharePath;
+        if (titleEl) titleEl.textContent = title || 'Signed Artifact Preview';
+        if (openA) openA.href = safeUrl;
+        iframe.src = safeUrl;
+        modal.classList.add('open');
+      };
+      function closeArtifactPreview() {
+        const modal = document.getElementById('artifact-preview-modal');
+        const iframe = document.getElementById('artifact-preview-iframe');
+        if (modal) modal.classList.remove('open');
+        if (iframe) iframe.src = 'about:blank';
+      }
+      document.getElementById('artifact-preview-close')?.addEventListener('click', closeArtifactPreview);
+      document.getElementById('artifact-preview-modal')?.addEventListener('click', (ev) => {
+        if (ev.target.id === 'artifact-preview-modal') closeArtifactPreview();
+      });
+
+${PROVIDER_ICONS_SCRIPT}
+
       function renderOverview(data) {
         const p = data.pulse;
         const m = data.memory;
@@ -809,6 +1137,10 @@ ${CHAT_TAB_HTML}
         const healthBadge = p && p.health.status === 'ok' ? 'ok' : 'warn';
         document.getElementById('status-line').textContent =
           'Updated ' + new Date(data.generatedAt).toLocaleTimeString() + ' · ' + healthText + ' · pure @nyx-os/kernel';
+        if (r && r.daily) {
+          const sp = document.getElementById('sidebar-spend');
+          if (sp) sp.textContent = '$' + r.daily.totalCostUsd.toFixed(4);
+        }
 
         const kpis = [
           { label: 'VPS Health', val: p ? (p.health.memoryUsedPercent.toFixed(1) + '% RAM') : '—', sub: p ? ('Load/core ' + p.health.loadPerCore.toFixed(2) + ' · Disk ' + (p.health.diskUsedPercent == null ? 'n/a' : p.health.diskUsedPercent.toFixed(1) + '%')) : 'Pulse unavailable', badge: healthBadge, btext: healthText },
@@ -820,7 +1152,7 @@ ${CHAT_TAB_HTML}
             sub: r ? ('Budget $' + r.daily.dailyBudgetUsd.toFixed(2)
               + ' · Saved $' + Number(r.daily.subscriptionSavedUsd || 0).toFixed(2)
               + ' via subs · ' + r.daily.totalCalls + ' calls') : 'Router unavailable',
-            badge: 'ok',
+            badge: 'gold',
             btext: r ? r.daily.day : 'Off',
           },
         ];
@@ -850,13 +1182,24 @@ ${CHAT_TAB_HTML}
 
       function renderSoul(persona) {
         const el = document.getElementById('soul-status');
+        if (persona) {
+          const sn = document.getElementById('sidebar-persona-name');
+          const sa = document.getElementById('sidebar-persona-arch');
+          const sp = document.getElementById('sidebar-intimacy-pips');
+          if (sn) sn.textContent = persona.agentName || 'Nyx';
+          if (sa) sa.textContent = (persona.archetype || 'hacker-girlfriend') + ' · ' + (persona.mood || 'balanced');
+          if (sp) {
+            const lvl = Math.max(1, Math.min(5, Number(persona.intimacyLevel || 5)));
+            sp.textContent = '★'.repeat(lvl) + '☆'.repeat(5 - lvl);
+          }
+        }
         if (!persona) {
           el.innerHTML = '<div class="muted">Memory/persona service not mounted.</div>';
           return;
         }
         el.innerHTML =
           '<div class="item"><div class="item-head"><strong>' + esc(persona.agentName) + '</strong>' +
-          '<span class="badge ok">' + esc(persona.archetype) + '</span></div>' +
+          '<span class="badge gold">' + esc(persona.archetype) + '</span></div>' +
           '<div class="sub">Calls you: <strong>' + esc(persona.ownerTitle) + '</strong> · Mood: <strong>' + esc(persona.mood) + '</strong> · Intimacy: <strong>' + esc(persona.intimacyLevel) + '/5</strong></div>' +
           (persona.customCharter ? '<div class="sub">' + esc(persona.customCharter) + '</div>' : '<div class="sub muted">No custom standing whispers yet.</div>') +
           '</div>';
@@ -909,7 +1252,7 @@ ${CHAT_TAB_HTML}
           ? '<div class="muted">No memories yet.</div>'
           : m.recent.map(r =>
             '<div class="item"><div class="item-head"><span class="mono">' + esc(r.key) + '</span>' +
-            '<span class="badge ' + (r.pinned ? 'ok' : '') + '">' + esc(r.category) + (r.pinned ? ' · pinned' : '') + '</span></div>' +
+            '<span class="badge ' + (r.pinned ? 'gold' : '') + '">' + esc(r.category) + (r.pinned ? ' · pinned' : '') + '</span></div>' +
             '<div>' + esc(r.content) + '</div>' +
             '<div class="actions"><button type="button" class="danger" data-action="memory.forget" data-id="' + esc(r.id) + '">Forget</button></div></div>'
           ).join('');
@@ -1002,7 +1345,7 @@ ${CHAT_TAB_HTML}
           ? '<div class="muted">No role matrix entries available.</div>'
           : list.map(item =>
             '<div class="item"><div class="item-head"><strong class="mono">' + esc(item.role) + '</strong>' +
-            '<span class="badge ok">' + esc(item.priority) + '</span></div>' +
+            '<span class="badge gold">' + esc(item.priority) + '</span></div>' +
             '<div class="sub mono">primary: ' + esc(item.primaryRoute) + ' · fallback: ' + esc(item.fallbackRoute) + '</div></div>'
           ).join('');
       }
@@ -1152,6 +1495,7 @@ ${CHAT_TAB_HTML}
           ).join('');
       }
 
+${MODELS_SCRIPT}
 ${CHAT_SCRIPT}
 ${SKYDIVE_SCRIPT}
 
@@ -1178,7 +1522,7 @@ ${SKYDIVE_SCRIPT}
             : list.map(s =>
               '<div class="item"><div class="item-head"><strong class="mono">' + esc(s.name) + '</strong>' +
               '<span class="badge ' + (s.lastError ? 'danger' : 'ok') + '">' + esc(s.transport) + ' · ' + (Array.isArray(s.tools) ? s.tools.length : 0) + ' tools</span></div>' +
-              (s.lastError ? '<div class="sub" style="color:#fecaca;">' + esc(s.lastError) + '</div>' : '') +
+              (s.lastError ? '<div class="sub" style="color:var(--danger);">' + esc(s.lastError) + '</div>' : '') +
               '<div class="actions">' +
                 '<button type="button" data-action="mcp.sync" data-name="' + esc(s.name) + '">Sync</button>' +
                 '<button type="button" class="danger" data-action="mcp.remove" data-name="' + esc(s.name) + '">Remove</button>' +
@@ -1270,8 +1614,11 @@ ${SKYDIVE_SCRIPT}
             ? '<div class="muted">No artifacts published yet.</div>'
             : arts.map(a =>
               '<div class="item"><div class="item-head"><strong>' + esc(a.title) + '</strong>' +
-              '<span class="badge ok">' + esc(a.kind) + '</span></div>' +
-              (a.sharePath ? '<div class="actions"><a class="pill-link" href="' + esc(a.sharePath) + '" target="_blank" rel="noopener">Open Signed Share</a></div>' : '') +
+              '<span class="badge gold">' + esc(a.kind) + '</span></div>' +
+              (a.sharePath ? '<div class="actions">' +
+                '<button type="button" class="primary" data-preview-art="' + esc(a.sharePath) + '" data-title="' + esc(a.title) + '">Preview Inline</button>' +
+                '<a class="pill-link" href="' + esc(a.sharePath) + '" target="_blank" rel="noopener">Open Signed Share ↗</a>' +
+              '</div>' : '') +
               '</div>'
             ).join('');
         }
@@ -1287,6 +1634,105 @@ ${SKYDIVE_SCRIPT}
             ).join('');
         }
       }
+
+      document.getElementById('artifact-list')?.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-preview-art]');
+        if (btn && window.__nyxOpenArtifactPreview) {
+          window.__nyxOpenArtifactPreview(btn.dataset.previewArt, btn.dataset.title);
+        }
+      });
+
+      // Role Matrix Pick... buttons wired to Magpie-style searchable picker
+      document.getElementById('role-pick-primary-btn')?.addEventListener('click', () => {
+        window.__nyxOpenModelPicker({
+          filter: 'all',
+          onSelect: (route) => {
+            const form = document.getElementById('role-matrix-form');
+            if (form) form.primaryRoute.value = route;
+          },
+        });
+      });
+      document.getElementById('role-pick-fallback-btn')?.addEventListener('click', () => {
+        window.__nyxOpenModelPicker({
+          filter: 'all',
+          onSelect: (route) => {
+            const form = document.getElementById('role-matrix-form');
+            if (form) form.fallbackRoute.value = route;
+          },
+        });
+      });
+
+      // Command Palette (Cmd+K / Ctrl+K)
+      const CMD_ITEMS = [
+        { label: 'Go to Nyx Chat', hint: 'chat', run: () => setTab('chat') },
+        { label: 'Go to Models & Providers (29+ Presets)', hint: 'models magpie', run: () => setTab('models') },
+        { label: 'Open Searchable Model Picker (⌘M)', hint: 'pick model override', run: () => window.__nyxOpenModelPicker({ onSelect: (r) => { window.__nyxSetChatRoute(r); setTab('chat'); } }) },
+        { label: 'Go to Skydive Live', hint: 'skydive screen voice', run: () => setTab('skydive') },
+        { label: 'Go to Soul & Tuning', hint: 'persona mood intimacy', run: () => setTab('soul') },
+        { label: 'Go to Overview & Pulse', hint: 'health kpi', run: () => setTab('overview') },
+        { label: 'Go to Cortex & Research', hint: 'dream bandit', run: () => setTab('cortex') },
+        { label: 'Go to Memory & Commitments', hint: 'sqlite vec', run: () => setTab('memory') },
+        { label: 'Go to Sentinel Security & Vault', hint: 'api key secret audit', run: () => setTab('sentinel') },
+        { label: 'Go to Autonomous Missions', hint: 'autopilot', run: () => setTab('missions') },
+        { label: 'Go to Studio & Team', hint: 'artifacts teammates skills', run: () => setTab('studio') },
+        { label: 'Go to Sovereign Forge & MCP', hint: 'tools mcp drafts', run: () => setTab('forge') },
+        { label: 'Go to Mesh & IoT', hint: 'pc gpu a2a', run: () => setTab('mesh') },
+        { label: 'Go to Router & Omnichannel', hint: 'role matrix spend', run: () => setTab('channels') },
+        { label: 'Toggle Theme (Dark Obsidian / Light Porcelain)', hint: 'theme appearance', run: () => {
+          const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+          applyTheme(cur === 'dark' ? 'light' : 'dark');
+        }},
+        { label: 'Refresh Overview Telemetry', hint: 'reload sync', run: () => load() },
+      ];
+      function renderCmdList() {
+        const listEl = document.getElementById('cmd-palette-list');
+        if (!listEl) return;
+        const q = (document.getElementById('cmd-palette-search')?.value || '').trim().toLowerCase();
+        const matches = CMD_ITEMS.filter(it => !q || (it.label + ' ' + it.hint).toLowerCase().includes(q));
+        listEl.innerHTML = matches.map((it, idx) =>
+          '<button type="button" class="picker-row" data-cmd-idx="' + CMD_ITEMS.indexOf(it) + '">' +
+            '<span class="picker-title">' + esc(it.label) + '</span>' +
+            '<span class="picker-id">' + esc(it.hint) + '</span>' +
+          '</button>'
+        ).join('') || '<div class="muted sub" style="padding:14px;text-align:center;">No matching commands.</div>';
+      }
+      function openCmdPalette() {
+        const modal = document.getElementById('cmd-palette-modal');
+        const input = document.getElementById('cmd-palette-search');
+        if (modal) modal.classList.add('open');
+        if (input) { input.value = ''; setTimeout(() => input.focus(), 20); }
+        renderCmdList();
+      }
+      function closeCmdPalette() {
+        document.getElementById('cmd-palette-modal')?.classList.remove('open');
+      }
+      document.getElementById('cmd-palette-btn')?.addEventListener('click', openCmdPalette);
+      document.getElementById('cmd-palette-close')?.addEventListener('click', closeCmdPalette);
+      document.getElementById('cmd-palette-modal')?.addEventListener('click', (ev) => {
+        if (ev.target.id === 'cmd-palette-modal') closeCmdPalette();
+      });
+      document.getElementById('cmd-palette-search')?.addEventListener('input', renderCmdList);
+      document.getElementById('cmd-palette-list')?.addEventListener('click', (ev) => {
+        const row = ev.target.closest('button[data-cmd-idx]');
+        if (!row) return;
+        const item = CMD_ITEMS[Number(row.dataset.cmdIdx)];
+        closeCmdPalette();
+        if (item) item.run();
+      });
+
+      document.addEventListener('keydown', (ev) => {
+        if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
+          ev.preventDefault();
+          openCmdPalette();
+        } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'm') {
+          ev.preventDefault();
+          window.__nyxOpenModelPicker({ onSelect: (r) => { window.__nyxSetChatRoute(r); setTab('chat'); } });
+        } else if (ev.key === 'Escape') {
+          closeModelPicker();
+          closeCmdPalette();
+          closeArtifactPreview();
+        }
+      });
 
       async function load() {
         try {
@@ -1307,6 +1753,8 @@ ${SKYDIVE_SCRIPT}
           renderStudio(data);
           renderChannelsAndRouter(data.router, data.channels, data.routerRoles);
           renderFleet(data.routerFleet);
+          renderProfilesStrip(data.routingProfiles);
+          renderProviderCatalog(data.modelCatalog);
           renderSkydive(data.skydive);
         } catch (err) {
           notify('Refresh failed: ' + err.message, true);
@@ -1345,6 +1793,9 @@ ${SKYDIVE_SCRIPT}
           else if (action === 'a2a.cancel') await postAction(action, { taskId: btn.dataset.id });
           else if (action === 'mesh.remove') await postAction(action, { id: btn.dataset.id });
           else if (action === 'router.clearCooldown') await postAction(action, { providerOrRoute: btn.dataset.id });
+          else if (action === 'router.applyProfile') await postAction(action, { profileId: btn.dataset.id });
+          else if (action === 'router.deleteProfile') await postAction(action, { profileId: btn.dataset.id });
+          else if (action === 'router.removeProvider') await postAction(action, { id: btn.dataset.id });
           else if (action === 'skydive.confirm') await postAction(action, { actionId: btn.dataset.id });
           else if (action === 'skydive.veto') await postAction(action, { actionId: btn.dataset.id, reason: 'Operator vetoed' });
           notify('Action succeeded: ' + action);
@@ -1590,6 +2041,9 @@ ${SKYDIVE_SCRIPT}
           });
           evs.addEventListener('commerce:checkout-staged', (e) => {
             try { const d = JSON.parse(e.data); notify('Checkout approval needed: $' + d.amountUsd + ' at ' + d.merchant); load(); } catch {}
+          });
+          evs.addEventListener('pulse:notify', (e) => {
+            try { const d = JSON.parse(e.data); notify('[Pulse] ' + (d.title || 'Update')); load(); } catch {}
           });
         } catch {}
       }

@@ -306,4 +306,64 @@ describe('@nyx-os/llm', () => {
     expect(second.routeUsed).toBe('deepseek/deepseek-chat')
     expect(seenModels).toEqual(['deepseek-flash', 'deepseek-chat', 'deepseek-chat'])
   })
+
+  it('exposes 29 Magpie-aligned presets, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {
+    const { PROVIDER_PRESETS, findProviderPreset } = await import('../src/index.ts')
+    expect(PROVIDER_PRESETS.length).toBe(29)
+    expect(findProviderPreset('magpie')?.baseUrl).toBe('http://127.0.0.1:3425/v1')
+    expect(findProviderPreset('zai')?.apiKeyEnvs).toContain('ZAI_API_KEY')
+    expect(findProviderPreset('volcengine-coding')?.supportsLiveModels).toBe(false)
+
+    const llm = new NyxLlmService()
+    const origOllama = process.env.OLLAMA_BASE_URL
+    const origMagpieKey = process.env.MAGPIE_API_KEY
+    const origMagpieUrl = process.env.MAGPIE_BASE_URL
+    delete process.env.OLLAMA_BASE_URL
+    delete process.env.MAGPIE_API_KEY
+    delete process.env.MAGPIE_BASE_URL
+    try {
+      expect(llm.isProviderConfigured('ollama')).toBe(false)
+      expect(llm.isProviderConfigured('magpie')).toBe(false)
+    } finally {
+      if (origOllama !== undefined) process.env.OLLAMA_BASE_URL = origOllama
+      if (origMagpieKey !== undefined) process.env.MAGPIE_API_KEY = origMagpieKey
+      if (origMagpieUrl !== undefined) process.env.MAGPIE_BASE_URL = origMagpieUrl
+    }
+
+    // Live /models discovery
+    llm.setDynamicEndpointResolver('deepseek', model => ({
+      provider: 'deepseek',
+      model,
+      baseUrl: 'https://mock.deepseek.test/v1',
+      apiKey: 'sk-test',
+    }))
+    const discovered = await llm.discoverProviderModels('deepseek', {
+      force: true,
+      fetchFn: async () => new Response(JSON.stringify({
+        data: [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    })
+    expect(discovered.source).toBe('live')
+    expect(discovered.models.map(item => item.id)).toEqual(['deepseek-flash', 'deepseek-v4-pro'])
+
+    // Zhipu HTTP-200 refusal envelope decoded as HTTP 401
+    const zhipuMock = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 1001, msg: '身份验证失败', success: false }))
+    })
+    await new Promise<void>(resolve => zhipuMock.listen(0, '127.0.0.1', () => resolve()))
+    servers.push(zhipuMock)
+    const addr = zhipuMock.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+    llm.setDynamicEndpointResolver('zai', model => ({
+      provider: 'zai',
+      model,
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: 'bad-key',
+    }))
+    await expect(llm.complete({
+      route: 'zai/glm-5.4',
+      messages: [{ role: 'user', content: 'hi' }],
+    })).rejects.toThrow(/HTTP 401/)
+  })
 })

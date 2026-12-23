@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { NyxError } from '@nyx-os/kernel'
+import type { CustomProviderRecord, ProviderProtocol } from '@nyx-os/llm'
 import {
   DEFAULT_ROLE_ROUTES,
   MODEL_ROLE_IDS,
@@ -17,7 +18,93 @@ import {
   type ModelUsageRow,
   type RoleRouteEntry,
   type RoutingPriority,
+  type RoutingProfileRecord,
 } from './types.ts'
+
+export type RoleRouteMap = Record<ModelRoleId, { primaryRoute: string; fallbackRoute: string; priority: RoutingPriority }>
+
+export const BUILTIN_ROUTING_PROFILES: readonly Omit<RoutingProfileRecord, 'updatedAt'>[] = [
+  {
+    id: 'frontier-5-crown',
+    name: '5-Crown Frontier',
+    description: 'Claude Fable 5.2 / Opus 5.5 + GPT-6.2 Astra + Gemini 4 Neon + Grok 4.7 + DeepSeek Flash',
+    builtIn: true,
+    roles: {
+      coordinator: { primaryRoute: 'anthropic/claude-opus-5-5', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
+      architect: { primaryRoute: 'anthropic/claude-fable-5-2', fallbackRoute: 'openai-codex/gpt-6.2-astra', priority: 'quality' },
+      coder: { primaryRoute: 'anthropic/claude-sonnet-5-5', fallbackRoute: 'openai-codex/gpt-6.2-sol', priority: 'balanced' },
+      researcher: { primaryRoute: 'xai/grok-4.7', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
+      'vision-gui': { primaryRoute: 'openai-codex/gpt-6.2-astra', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
+      companion: { primaryRoute: 'google/gemini-4-neon', fallbackRoute: 'anthropic/claude-sonnet-5-5', priority: 'balanced' },
+      'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'google/gemini-3.8-flash', priority: 'cost' },
+      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+    },
+  },
+  {
+    id: 'magpie-pool',
+    name: 'Magpie Pool',
+    description: 'Route everything through local Magpie subscription gateway (127.0.0.1:3425) with $0 pooling',
+    builtIn: true,
+    roles: {
+      coordinator: { primaryRoute: 'magpie/group/smart', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
+      architect: { primaryRoute: 'magpie/group/opus-anywhere', fallbackRoute: 'magpie/codex/gpt-6.2-astra', priority: 'quality' },
+      coder: { primaryRoute: 'magpie/claude/claude-sonnet-5-5', fallbackRoute: 'magpie/codex/gpt-6.2-sol', priority: 'balanced' },
+      researcher: { primaryRoute: 'magpie/google/gemini-4-neon', fallbackRoute: 'magpie/deepseek/deepseek-v4-pro', priority: 'balanced' },
+      'vision-gui': { primaryRoute: 'magpie/codex/gpt-6.2-astra', fallbackRoute: 'magpie/google/gemini-4-neon', priority: 'balanced' },
+      companion: { primaryRoute: 'magpie/google/gemini-4-neon', fallbackRoute: 'magpie/claude/claude-sonnet-5-5', priority: 'balanced' },
+      'heartbeat-daemon': { primaryRoute: 'magpie/deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
+      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+    },
+  },
+  {
+    id: 'deepseek-sovereign',
+    name: 'DeepSeek Economy',
+    description: 'Single-key ultra-low-cost profile using DeepSeek V4.1 Flash 1017 & DeepSeek V4 Pro',
+    builtIn: true,
+    roles: {
+      coordinator: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'cost' },
+      architect: { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-flash', priority: 'quality' },
+      coder: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'balanced' },
+      researcher: { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
+      'vision-gui': { primaryRoute: 'deepseek/deepseek-v4-flash-vision-exp', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
+      companion: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'balanced' },
+      'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
+      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+    },
+  },
+  {
+    id: 'coding-plans-cn',
+    name: 'CN Coding Plans',
+    description: 'Flat-rate GLM Coding Plan + Kimi Code Plan + Qwen Token Plan + Volcengine Ark Plan',
+    builtIn: true,
+    roles: {
+      coordinator: { primaryRoute: 'kimi-code/kimi-k3.1-pro', fallbackRoute: 'glm-coding/glm-5.4', priority: 'balanced' },
+      architect: { primaryRoute: 'kimi-code/kimi-k3.1-pro', fallbackRoute: 'qwen-token-plan/qwen4-max', priority: 'quality' },
+      coder: { primaryRoute: 'glm-coding/glm-5.4', fallbackRoute: 'volcengine-coding/ark-code-latest', priority: 'balanced' },
+      researcher: { primaryRoute: 'qwen-token-plan/qwen4-max', fallbackRoute: 'kimi-code/kimi-k3.1-pro', priority: 'balanced' },
+      'vision-gui': { primaryRoute: 'glm-coding/glm-5.4', fallbackRoute: 'qwen-token-plan/qwen4-max', priority: 'balanced' },
+      companion: { primaryRoute: 'kimi-code/kimi-k3.1-pro', fallbackRoute: 'glm-coding/glm-5.3-flash', priority: 'balanced' },
+      'heartbeat-daemon': { primaryRoute: 'glm-coding/glm-5.3-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
+      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+    },
+  },
+  {
+    id: 'pc-gpu-zero-egress',
+    name: 'PC GPU Zero-Egress',
+    description: 'Prefer tunneled home PC GPU (Gemma 4 / Qwen 3.8) across all roles with strict private lock',
+    builtIn: true,
+    roles: {
+      coordinator: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'deepseek/deepseek-flash', priority: 'pc-gpu-preferred' },
+      architect: { primaryRoute: 'pc-gpu/gemma-4-31b-it', fallbackRoute: 'pc-gpu/local-model', priority: 'pc-gpu-preferred' },
+      coder: { primaryRoute: 'pc-gpu/qwen3.8-flash', fallbackRoute: 'pc-gpu/local-model', priority: 'pc-gpu-preferred' },
+      researcher: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+      'vision-gui': { primaryRoute: 'pc-gpu/gemma-4-31b-it', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+      companion: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+      'heartbeat-daemon': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'deepseek/deepseek-flash', priority: 'pc-gpu-preferred' },
+      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+    },
+  },
+]
 
 type SqlRow = Record<string, SQLOutputValue>
 
@@ -107,6 +194,26 @@ export class ModelUsageLedger {
         priority TEXT NOT NULL DEFAULT 'balanced',
         updated_at INTEGER NOT NULL
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS custom_providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        protocol TEXT NOT NULL DEFAULT 'openai',
+        base_url TEXT NOT NULL,
+        api_key_env TEXT,
+        models_json TEXT NOT NULL DEFAULT '[]',
+        headers_json TEXT,
+        flat_rate_plan INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS routing_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        roles_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
     `)
     this.ensureSavedUsdColumn()
     this.seedDefaultRoleRoutes()
@@ -121,6 +228,14 @@ export class ModelUsageLedger {
     for (const entry of DEFAULT_ROLE_ROUTES) {
       stmt.run(entry.role, entry.primaryRoute, entry.fallbackRoute, entry.priority, now)
     }
+    this.db.prepare(`
+      UPDATE role_routes SET primary_route = 'openai-codex/gpt-6.2-astra', updated_at = ?
+      WHERE primary_route = 'openai-codex/gpt-6.3-astra'
+    `).run(now)
+    this.db.prepare(`
+      UPDATE role_routes SET fallback_route = 'openai-codex/gpt-6.2-astra', updated_at = ?
+      WHERE fallback_route = 'openai-codex/gpt-6.3-astra'
+    `).run(now)
   }
 
   private ensureSavedUsdColumn(): void {
@@ -364,6 +479,185 @@ export class ModelUsageLedger {
         updated_at = excluded.updated_at
     `).run(role, primaryRoute, fallbackRoute, priority, updatedAt)
     return { role, primaryRoute, fallbackRoute, priority, updatedAt }
+  }
+
+  /** List built-in and saved custom routing profiles ("方案"). */
+  listRoutingProfiles(): RoutingProfileRecord[] {
+    this.ensureOpen()
+    const builtIns: RoutingProfileRecord[] = BUILTIN_ROUTING_PROFILES.map(p => ({ ...p, updatedAt: 0 }))
+    const rows = this.db.prepare('SELECT * FROM routing_profiles ORDER BY updated_at DESC').all() as SqlRow[]
+    const custom: RoutingProfileRecord[] = []
+    for (const row of rows) {
+      try {
+        const roles = JSON.parse(asString(row.roles_json)) as RoleRouteMap
+        custom.push({
+          id: asString(row.id),
+          name: asString(row.name),
+          description: asString(row.description),
+          builtIn: false,
+          roles,
+          updatedAt: asNumber(row.updated_at),
+        })
+      } catch {
+        // Skip malformed profile JSON row.
+      }
+    }
+    return [...builtIns, ...custom]
+  }
+
+  /** Save or update a custom routing profile ("方案"). */
+  saveRoutingProfile(input: {
+    readonly id?: string
+    readonly name: string
+    readonly description?: string
+    readonly roles: RoleRouteMap
+  }): RoutingProfileRecord {
+    this.ensureOpen()
+    const name = input.name.trim()
+    if (name.length === 0) {
+      throw new NyxError('Profile name cannot be empty.', 'MODEL_ROUTER_VALIDATION')
+    }
+    const slug = (input.id?.trim() || name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '')) || `profile-${Date.now()}`
+    if (BUILTIN_ROUTING_PROFILES.some(p => p.id === slug)) {
+      throw new NyxError(`Cannot overwrite built-in routing profile "${slug}".`, 'MODEL_ROUTER_VALIDATION')
+    }
+    const description = input.description?.trim() ?? ''
+    const updatedAt = Date.now()
+    this.db.prepare(`
+      INSERT INTO routing_profiles (id, name, description, roles_json, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        roles_json = excluded.roles_json,
+        updated_at = excluded.updated_at
+    `).run(slug, name, description, JSON.stringify(input.roles), updatedAt)
+    return { id: slug, name, description, builtIn: false, roles: input.roles, updatedAt }
+  }
+
+  /** Delete a custom routing profile by id. Built-in profiles cannot be deleted. */
+  deleteRoutingProfile(id: string): boolean {
+    this.ensureOpen()
+    const trimmed = id.trim()
+    if (BUILTIN_ROUTING_PROFILES.some(p => p.id === trimmed)) return false
+    const res = this.db.prepare('DELETE FROM routing_profiles WHERE id = ?').run(trimmed)
+    return Number(res.changes) > 0
+  }
+
+  /** Apply one built-in or custom routing profile across all cognitive roles. */
+  applyRoutingProfile(id: string): { profile: RoutingProfileRecord; roles: RoleRouteEntry[] } {
+    this.ensureOpen()
+    const target = this.listRoutingProfiles().find(p => p.id === id.trim())
+    if (target === undefined) {
+      throw new NyxError(`Unknown routing profile "${id}".`, 'MODEL_ROUTER_VALIDATION')
+    }
+    for (const role of MODEL_ROLE_IDS) {
+      const rule = target.roles[role]
+      if (rule !== undefined) {
+        this.upsertRoleRoute(role, rule)
+      }
+    }
+    return { profile: target, roles: this.listRoleRoutes() }
+  }
+
+  /** List all persisted custom LLM provider definitions. */
+  listCustomProviders(): CustomProviderRecord[] {
+    this.ensureOpen()
+    const rows = this.db.prepare('SELECT * FROM custom_providers ORDER BY updated_at DESC').all() as SqlRow[]
+    const out: CustomProviderRecord[] = []
+    for (const row of rows) {
+      let models: string[] = []
+      let headers: Record<string, string> | undefined
+      try {
+        const parsedModels = JSON.parse(asString(row.models_json)) as unknown
+        if (Array.isArray(parsedModels)) models = parsedModels.map(String).filter(Boolean)
+      } catch {
+        models = []
+      }
+      const rawHeaders = asString(row.headers_json)
+      if (rawHeaders.length > 0) {
+        try {
+          const parsedHeaders = JSON.parse(rawHeaders) as unknown
+          if (typeof parsedHeaders === 'object' && parsedHeaders !== null && !Array.isArray(parsedHeaders)) {
+            headers = parsedHeaders as Record<string, string>
+          }
+        } catch {
+          headers = undefined
+        }
+      }
+      const apiKeyEnv = asString(row.api_key_env)
+      out.push({
+        id: asString(row.id),
+        name: asString(row.name),
+        protocol: (asString(row.protocol) || 'openai') as ProviderProtocol,
+        baseUrl: asString(row.base_url),
+        ...(apiKeyEnv.length > 0 ? { apiKeyEnv } : {}),
+        models,
+        ...(headers === undefined ? {} : { headers }),
+        flatRatePlan: asNumber(row.flat_rate_plan) === 1,
+        updatedAt: asNumber(row.updated_at),
+      })
+    }
+    return out
+  }
+
+  /** Insert or update a custom LLM provider definition. */
+  upsertCustomProvider(input: Omit<CustomProviderRecord, 'updatedAt'>): CustomProviderRecord {
+    this.ensureOpen()
+    const id = input.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')
+    if (id.length === 0) throw new NyxError('Provider id is required.', 'MODEL_ROUTER_VALIDATION')
+    const name = input.name.trim() || id
+    const baseUrl = input.baseUrl.trim()
+    if (!/^https?:\/\//i.test(baseUrl)) {
+      throw new NyxError('Provider baseUrl must start with http:// or https://.', 'MODEL_ROUTER_VALIDATION')
+    }
+    const protocol: ProviderProtocol = input.protocol === 'anthropic' || input.protocol === 'gemini' ? input.protocol : 'openai'
+    const apiKeyEnv = input.apiKeyEnv?.trim() || undefined
+    const models = [...new Set(input.models.map(item => item.trim()).filter(Boolean))]
+    const headers = input.headers
+    const flatRatePlan = input.flatRatePlan === true
+    const updatedAt = Date.now()
+    this.db.prepare(`
+      INSERT INTO custom_providers (id, name, protocol, base_url, api_key_env, models_json, headers_json, flat_rate_plan, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        protocol = excluded.protocol,
+        base_url = excluded.base_url,
+        api_key_env = excluded.api_key_env,
+        models_json = excluded.models_json,
+        headers_json = excluded.headers_json,
+        flat_rate_plan = excluded.flat_rate_plan,
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      name,
+      protocol,
+      baseUrl,
+      apiKeyEnv ?? null,
+      JSON.stringify(models),
+      headers === undefined ? null : JSON.stringify(headers),
+      flatRatePlan ? 1 : 0,
+      updatedAt,
+    )
+    return {
+      id,
+      name,
+      protocol,
+      baseUrl,
+      ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
+      models,
+      ...(headers === undefined ? {} : { headers }),
+      flatRatePlan,
+      updatedAt,
+    }
+  }
+
+  /** Remove a custom LLM provider definition by id. */
+  removeCustomProvider(id: string): boolean {
+    this.ensureOpen()
+    const res = this.db.prepare('DELETE FROM custom_providers WHERE id = ?').run(id.trim().toLowerCase())
+    return Number(res.changes) > 0
   }
 
   /** Close the underlying SQLite connection. Idempotent. */

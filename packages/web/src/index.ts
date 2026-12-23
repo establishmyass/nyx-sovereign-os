@@ -33,7 +33,7 @@ import {
   type NyxHttpServer,
   type NyxKernel,
 } from '@nyx-os/kernel'
-import type { LlmAttachment, NyxLlmService } from '@nyx-os/llm'
+import type { LlmAttachment, NyxLlmService, ProviderProtocol, ReasoningEffort } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService, PersonaArchetype, PersonaMood } from '@nyx-os/memory'
 import type { MeshNodeKind, MeshPlatform, NyxMeshService } from '@nyx-os/mesh'
 import type { NyxMissionsService } from '@nyx-os/missions'
@@ -62,6 +62,7 @@ const MEMORY_CATEGORIES = new Set<MemoryCategory>([
 const PULSE_URGENCIES = new Set<PulseUrgency>(['low', 'normal', 'high', 'critical'])
 const APPROVAL_ACTIONS = new Set<ApprovalDecisionAction>(['approve', 'trust', 'deny'])
 const VALID_ROLES = new Set<string>(MODEL_ROLE_IDS)
+const VALID_EFFORTS = new Set<ReasoningEffort>(['low', 'medium', 'high', 'max'])
 const VALID_PRIORITIES = new Set<RoutingPriority>([
   'balanced', 'quality', 'latency', 'cost', 'pc-gpu-preferred', 'sovereign-local',
 ])
@@ -396,6 +397,7 @@ export class NyxWebService extends BaseNyxService {
     const skydive = this.kernelRef?.get<NyxSkydiveService>('skydive')
     const agent = this.kernelRef?.get<NyxAgentService>('agent')
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    const llm = this.kernelRef?.get<NyxLlmService>('llm')
 
     return {
       generatedAt: Date.now(),
@@ -426,6 +428,9 @@ export class NyxWebService extends BaseNyxService {
       routerFleet: router === undefined ? null : router.fleetStatus(),
       routerBandit: router === undefined ? [] : router.listBanditArms(),
       routerRoles: router === undefined ? [] : router.listRoleRoutes(),
+      routingProfiles: router === undefined ? [] : router.listRoutingProfiles(),
+      customProviders: router === undefined ? [] : router.listCustomProviders(),
+      modelCatalog: llm === undefined ? [] : llm.listProviderStatuses(),
       missions: missions === undefined ? null : missions.listMissions(),
       missionsReflections: missions === undefined ? [] : missions.listReflections(15),
       forge: forge === undefined ? null : forge.listTools(),
@@ -488,6 +493,10 @@ export class NyxWebService extends BaseNyxService {
       : undefined
     const teammateId = asString(body.teammateId)
     const routeOverride = asString(body.routeOverride)
+    const rawEffort = asString(body.reasoningEffort)
+    const reasoningEffort: ReasoningEffort | undefined = rawEffort !== undefined && VALID_EFFORTS.has(rawEffort as ReasoningEffort)
+      ? rawEffort as ReasoningEffort
+      : undefined
     const attachments = Array.isArray(body.attachments) ? body.attachments as LlmAttachment[] : undefined
 
     const ac = new AbortController()
@@ -500,6 +509,7 @@ export class NyxWebService extends BaseNyxService {
         ...(role === undefined ? {} : { role }),
         ...(teammateId === undefined ? {} : { teammateId }),
         ...(routeOverride === undefined ? {} : { routeOverride }),
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         ...(attachments === undefined || attachments.length === 0 ? {} : { attachments }),
         actor: 'web-cockpit',
         signal: ac.signal,
@@ -854,6 +864,68 @@ export class NyxWebService extends BaseNyxService {
       const providerOrRoute = asString(payload.providerOrRoute)
       if (providerOrRoute === undefined) throw new Error('providerOrRoute is required.')
       return { providerOrRoute, cleared: router.clearRouteCooldown(providerOrRoute) }
+    }
+
+    if (action === 'models.syncLive') {
+      const llm = this.kernel.require<NyxLlmService>('llm')
+      const providerId = asString(payload.providerId)
+      if (providerId === undefined) throw new Error('providerId is required.')
+      return llm.discoverProviderModels(providerId, { force: true })
+    }
+
+    if (action === 'router.applyProfile') {
+      const router = this.kernel.require<NyxRouterService>('router')
+      const profileId = asString(payload.profileId)
+      if (profileId === undefined) throw new Error('profileId is required.')
+      return router.applyRoutingProfile(profileId)
+    }
+
+    if (action === 'router.saveProfile') {
+      const router = this.kernel.require<NyxRouterService>('router')
+      const name = asString(payload.name)
+      if (name === undefined) throw new Error('Profile name is required.')
+      const id = asString(payload.id)
+      const description = asString(payload.description)
+      return router.saveCurrentRoutingProfile({
+        ...(id === undefined ? {} : { id }),
+        name,
+        ...(description === undefined ? {} : { description }),
+      })
+    }
+
+    if (action === 'router.deleteProfile') {
+      const router = this.kernel.require<NyxRouterService>('router')
+      const profileId = asString(payload.profileId)
+      if (profileId === undefined) throw new Error('profileId is required.')
+      return { profileId, deleted: router.deleteRoutingProfile(profileId) }
+    }
+
+    if (action === 'router.upsertProvider') {
+      const router = this.kernel.require<NyxRouterService>('router')
+      const id = asString(payload.id)
+      const name = asString(payload.name) ?? id
+      const baseUrl = asString(payload.baseUrl)
+      if (!id || !name || !baseUrl) throw new Error('id, name, and baseUrl are required.')
+      const rawProto = asString(payload.protocol)
+      const protocol: ProviderProtocol = rawProto === 'anthropic' || rawProto === 'gemini' ? rawProto : 'openai'
+      const apiKeyEnv = asString(payload.apiKeyEnv)
+      const models = Array.isArray(payload.models) ? payload.models.map(String) : []
+      return router.upsertCustomProvider({
+        id,
+        name,
+        protocol,
+        baseUrl,
+        ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
+        models,
+        flatRatePlan: payload.flatRatePlan === true,
+      })
+    }
+
+    if (action === 'router.removeProvider') {
+      const router = this.kernel.require<NyxRouterService>('router')
+      const id = asString(payload.id)
+      if (id === undefined) throw new Error('Provider id is required.')
+      return { id, removed: router.removeCustomProvider(id) }
     }
 
     if (action === 'skydive.start') {

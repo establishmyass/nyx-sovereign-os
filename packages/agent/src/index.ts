@@ -19,7 +19,7 @@ import {
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
-import type { LlmAttachment, LlmMessage, LlmToolCall, NyxLlmService } from '@nyx-os/llm'
+import type { LlmAttachment, LlmMessage, LlmToolCall, NyxLlmService, ReasoningEffort } from '@nyx-os/llm'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
@@ -133,6 +133,7 @@ export interface AgentChatRequest {
   readonly role?: ModelRoleId
   readonly teammateId?: string
   readonly routeOverride?: string
+  readonly reasoningEffort?: ReasoningEffort
   readonly maxSteps?: number
   readonly actor?: string
   readonly signal?: AbortSignal
@@ -181,6 +182,29 @@ export const KNOWN_VAULT_SECRET_KEYS = [
   'XAI_OAUTH_TOKEN',
   'XAI_API_KEY',
   'DEEPSEEK_API_KEY',
+  'MAGPIE_API_KEY',
+  'MAGPIE_BASE_URL',
+  'COPILOT_GITHUB_TOKEN',
+  'OPENROUTER_API_KEY',
+  'MOONSHOT_API_KEY',
+  'KIMI_CODE_API_KEY',
+  'ZAI_API_KEY',
+  'ZHIPU_API_KEY',
+  'GLM_CODING_API_KEY',
+  'MINIMAX_API_KEY',
+  'DASHSCOPE_API_KEY',
+  'DASHSCOPE_PLAN_API_KEY',
+  'ARK_API_KEY',
+  'TENCENT_TOKENHUB_API_KEY',
+  'STEPFUN_API_KEY',
+  'SILICONFLOW_API_KEY',
+  'MISTRAL_API_KEY',
+  'META_API_KEY',
+  'GROQ_API_KEY',
+  'FIREWORKS_API_KEY',
+  'TOGETHER_API_KEY',
+  'VERCEL_AI_API_KEY',
+  'NVIDIA_API_KEY',
   'BRAVE_API_KEY',
   'TAVILY_API_KEY',
   'GITHUB_TOKEN',
@@ -699,7 +723,7 @@ export class NyxAgentService extends BaseNyxService {
         ])]
       }
       if (routes.length < 3) {
-        for (const fb of ['anthropic/claude-opus-5-5', 'openai/gpt-6.3', 'google/gemini-4-carbon']) {
+        for (const fb of ['anthropic/claude-opus-5-5', 'openai/gpt-6.2-astra', 'google/gemini-4-neon']) {
           if (!routes.includes(fb)) routes.push(fb)
         }
       }
@@ -993,6 +1017,7 @@ export class NyxAgentService extends BaseNyxService {
         for await (const event of llm.stream({
           route,
           ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
+          ...(req.reasoningEffort === undefined ? {} : { reasoningEffort: req.reasoningEffort }),
           messages: compacted,
           systemPrompt,
           ...(turnSchemas.length > 0 ? { tools: turnSchemas } : {}),

@@ -100,16 +100,26 @@ export async function* streamOpenAiCompatible(
   endpoint: ResolvedEndpoint,
   req: LlmStreamRequest,
 ): AsyncGenerator<LlmStreamEvent, void> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    ...endpoint.extraHeaders,
+  }
   const token = endpoint.oauthToken ?? endpoint.apiKey
+  const isKeylessAllowed = endpoint.provider === 'pc-gpu'
+    || endpoint.provider === 'ollama'
+    || endpoint.provider === 'lmstudio'
+    || !/^https:\/\//i.test(endpoint.baseUrl)
   if (token !== undefined && token.length > 0) {
     headers.authorization = `Bearer ${token}`
-  } else if (endpoint.provider !== 'pc-gpu' && /^https:\/\//i.test(endpoint.baseUrl)) {
+  } else if (!isKeylessAllowed) {
     throw new LlmHttpError(endpoint.provider, endpoint.model, 401, `Missing API key for provider "${endpoint.provider}".`)
   }
 
   const base = endpoint.baseUrl.replace(/\/+$/, '')
   const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
+  const supportsReasoningEffort = [
+    'openai', 'openai-codex', 'magpie', 'openrouter', 'github-copilot', 'xai',
+  ].includes(endpoint.provider)
 
   const payload: Record<string, unknown> = {
     model: endpoint.model,
@@ -118,6 +128,9 @@ export async function* streamOpenAiCompatible(
     messages: formatOpenAiMessages(req.messages, req.systemPrompt),
     ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+    ...(req.reasoningEffort !== undefined && supportsReasoningEffort
+      ? { reasoning_effort: req.reasoningEffort === 'max' ? 'high' : req.reasoningEffort }
+      : {}),
     ...(req.tools !== undefined && req.tools.length > 0 ? {
       tools: req.tools.map(t => ({
         type: 'function',
@@ -143,6 +156,30 @@ export async function* streamOpenAiCompatible(
   if (!res.ok || res.body === null) {
     const errText = await res.text().catch(() => '')
     throw new LlmHttpError(endpoint.provider, endpoint.model, res.status, errText)
+  }
+
+  // Zhipu / Z.ai can return HTTP 200 JSON error envelopes (e.g. code 1000..1005 auth failures).
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+  if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
+    const text = await res.text().catch(() => '')
+    let parsed: { success?: boolean; code?: number | string; error?: unknown } | undefined
+    try {
+      parsed = JSON.parse(text) as { success?: boolean; code?: number | string; error?: unknown }
+    } catch {
+      parsed = undefined
+    }
+    if (parsed !== undefined && (parsed.success === false || parsed.error !== undefined)) {
+      const code = Number(parsed.code)
+      const mappedStatus = code >= 1000 && code <= 1005
+        ? 401
+        : (code === 1113 || (code >= 1302 && code <= 1399))
+            ? 429
+            : code === 1220
+              ? 403
+              : 400
+      throw new LlmHttpError(endpoint.provider, endpoint.model, mappedStatus, text)
+    }
+    throw new LlmHttpError(endpoint.provider, endpoint.model, 502, `Unexpected non-SSE JSON response: ${text.slice(0, 300)}`)
   }
 
   let inputTokens = 0

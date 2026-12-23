@@ -40,6 +40,9 @@ export type LlmStreamEvent =
   | { readonly type: 'usage'; readonly usage: LlmUsage }
   | { readonly type: 'done'; readonly stopReason: string; readonly routeUsed: string }
 
+export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini'
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max'
+
 export interface LlmStreamRequest {
   readonly route: string
   readonly fallbackRoute?: string
@@ -48,6 +51,7 @@ export interface LlmStreamRequest {
   readonly tools?: readonly NyxToolSchema[]
   readonly maxTokens?: number
   readonly temperature?: number
+  readonly reasoningEffort?: ReasoningEffort
   readonly purpose?: 'interactive' | 'auxiliary'
   readonly sessionId?: string
   readonly enablePromptCaching?: boolean
@@ -68,8 +72,10 @@ export interface ResolvedEndpoint {
   readonly provider: string
   readonly model: string
   readonly baseUrl: string
+  readonly protocol?: ProviderProtocol
   readonly apiKey?: string
   readonly oauthToken?: string
+  readonly extraHeaders?: Readonly<Record<string, string>>
   readonly fetchFn?: typeof fetch
 }
 

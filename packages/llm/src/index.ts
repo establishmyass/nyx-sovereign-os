@@ -5,6 +5,15 @@
  */
 
 import { BaseNyxService, type CredentialsVault } from '@nyx-os/kernel'
+import {
+  PROVIDER_PRESETS,
+  enrichRawModelId,
+  findProviderPreset,
+  type CatalogModelSpec,
+  type CustomProviderRecord,
+  type DiscoveredModelsResult,
+  type ProviderStatusView,
+} from './catalog.ts'
 import { streamAnthropic } from './drivers/anthropic.ts'
 import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
@@ -16,9 +25,23 @@ import {
   type LlmToolCall,
   type LlmTurnOutput,
   type LlmUsage,
+  type ProviderProtocol,
   type ResolvedEndpoint,
 } from './types.ts'
 
+export {
+  PROVIDER_PRESETS,
+  enrichRawModelId,
+  findCatalogModel,
+  findProviderPreset,
+  type CatalogModelSpec,
+  type CustomProviderRecord,
+  type DiscoveredModelsResult,
+  type ProviderCategory,
+  type ProviderPresetSpec,
+  type ProviderRegionSpec,
+  type ProviderStatusView,
+} from './catalog.ts'
 export { buildAnthropicPayload } from './drivers/anthropic.ts'
 export { sanitizeGeminiSchema } from './drivers/gemini.ts'
 export { RETRYABLE_HTTP_STATUSES, fetchWithRetry } from './retry.ts'
@@ -32,6 +55,8 @@ export {
   type LlmToolCall,
   type LlmTurnOutput,
   type LlmUsage,
+  type ProviderProtocol,
+  type ReasoningEffort,
   type ResolvedEndpoint,
 } from './types.ts'
 
@@ -49,13 +74,26 @@ export function resolveLiveProductionModel(
   if (p === 'deepseek' || p === 'deepseek-official') {
     candidate = 'deepseek-chat'
   } else if (p === 'anthropic') {
-    candidate = /haiku/i.test(requestedModel) ? 'claude-3-5-haiku-latest' : 'claude-sonnet-4-20250514'
+    const dashed = requestedModel.replace(/(\d)\.(\d)/g, '$1-$2')
+    if (dashed !== requestedModel) candidate = dashed
+    else candidate = /haiku/i.test(requestedModel) ? 'claude-haiku-5-5' : (/opus/i.test(requestedModel) ? 'claude-opus-5-5' : 'claude-sonnet-5-5')
   } else if (p === 'openai' || p === 'openai-codex') {
-    candidate = /mini|luna|terra|fast/i.test(requestedModel) ? 'gpt-4.1-mini' : 'gpt-4.1'
+    if (/6\.3/.test(requestedModel)) candidate = 'gpt-6.2-astra'
+    else if (/mini|luna|fast/i.test(requestedModel)) candidate = 'gpt-6-luna'
+    else if (/terra/i.test(requestedModel)) candidate = 'gpt-6.1-terra'
+    else candidate = /sol|codex/i.test(requestedModel) ? 'gpt-6.2-sol' : 'gpt-6.2-astra'
   } else if (p === 'google' || p === 'google-ai-ultra') {
-    candidate = /flash/i.test(requestedModel) ? 'gemini-2.5-flash' : 'gemini-2.5-pro'
+    candidate = /lite/i.test(requestedModel) ? 'gemini-3.5-flash-lite' : (/flash/i.test(requestedModel) ? 'gemini-3.8-flash' : 'gemini-4-neon')
   } else if (p === 'xai') {
-    candidate = /mini|fast|4\.6/i.test(requestedModel) ? 'grok-3-mini' : 'grok-3'
+    candidate = /mini|fast|4\.6/i.test(requestedModel) ? 'grok-4.6' : 'grok-4.7'
+  } else if (p === 'moonshot' || p === 'kimi' || p === 'moonshot-cn' || p === 'kimi-code') {
+    candidate = 'kimi-k3.1-pro'
+  } else if (p === 'zai' || p === 'zhipu' || p === 'glm-coding') {
+    candidate = /flash/i.test(requestedModel) ? 'glm-5.3-flash' : 'glm-5.4'
+  } else if (p === 'minimax' || p === 'minimax-cn') {
+    candidate = 'MiniMax-M3.1-Flash'
+  } else if (p === 'qwen' || p === 'alibaba' || p === 'dashscope' || p === 'qwen-token-plan') {
+    candidate = /flash/i.test(requestedModel) ? 'qwen3.8-flash' : 'qwen4-max'
   }
   return candidate !== undefined && candidate !== requestedModel ? candidate : undefined
 }
@@ -74,10 +112,12 @@ export type SpeechSynthesizer = (input: {
   readonly signal?: AbortSignal
 }) => Promise<{ mimeType: string; dataBase64: string; provider: string }>
 
-/** Sovereign LLM service managing native protocol drivers and kernel waterfall hooks. */
+/** Sovereign LLM service managing native protocol drivers, 29 Magpie-aligned presets, live discovery, and waterfall hooks. */
 export class NyxLlmService extends BaseNyxService {
   private readonly endpointOverrides = new Map<string, DynamicEndpointResolver>()
   private readonly customDrivers = new Map<string, StreamDriver>()
+  private readonly customProviders = new Map<string, CustomProviderRecord>()
+  private readonly liveModelsCache = new Map<string, DiscoveredModelsResult>()
   private readonly verifiedModelAliases = new Map<string, string>()
   private audioTranscriber: AudioTranscriber | undefined
   private speechSynthesizer: SpeechSynthesizer | undefined
@@ -100,39 +140,51 @@ export class NyxLlmService extends BaseNyxService {
     return this.customDrivers.has(provider.trim().toLowerCase())
   }
 
+  upsertCustomProvider(record: CustomProviderRecord): void {
+    const id = record.id.trim().toLowerCase()
+    this.customProviders.set(id, { ...record, id })
+  }
+
+  removeCustomProvider(id: string): boolean {
+    const key = id.trim().toLowerCase()
+    this.liveModelsCache.delete(key)
+    return this.customProviders.delete(key)
+  }
+
+  listCustomProviders(): CustomProviderRecord[] {
+    return [...this.customProviders.values()]
+  }
+
+  private firstConfiguredSecret(names: readonly string[] | undefined): string | undefined {
+    if (names === undefined) return undefined
+    for (const key of names) {
+      const value = this.resolveSecret(key)
+      if (value !== undefined && value.trim().length > 0) return value.trim()
+    }
+    return undefined
+  }
+
   /** Return true when the given provider has a custom driver or configured Vault/env credential. */
   isProviderConfigured(provider: string): boolean {
     const p = provider.trim().toLowerCase()
     if (this.customDrivers.has(p)) return true
-    switch (p) {
-      case 'anthropic':
-        return Boolean(this.resolveSecret('ANTHROPIC_OAUTH_TOKEN') || this.resolveSecret('ANTHROPIC_API_KEY'))
-      case 'google':
-      case 'google-ai-ultra':
-        return Boolean(
-          this.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN')
-          || this.resolveSecret('GEMINI_API_KEY')
-          || this.resolveSecret('GOOGLE_API_KEY'),
-        )
-      case 'openai':
-      case 'openai-codex':
-        return Boolean(this.resolveSecret('OPENAI_OAUTH_TOKEN') || this.resolveSecret('OPENAI_API_KEY'))
-      case 'xai':
-        return Boolean(this.resolveSecret('XAI_OAUTH_TOKEN') || this.resolveSecret('XAI_API_KEY'))
-      case 'deepseek':
-      case 'deepseek-official':
-        return Boolean(this.resolveSecret('DEEPSEEK_API_KEY'))
-      case 'openrouter':
-        return Boolean(this.resolveSecret('OPENROUTER_API_KEY'))
-      case 'kimi':
-        return Boolean(this.resolveSecret('KIMI_API_KEY'))
-      case 'zai':
-        return Boolean(this.resolveSecret('ZAI_API_KEY'))
-      case 'pc-gpu':
-        return Boolean(this.resolveSecret('SOVEREIGN_PC_LLM_URL'))
-      default:
-        return Boolean(this.resolveSecret(`${p.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`))
+    const custom = this.customProviders.get(p)
+    if (custom !== undefined) {
+      if (custom.apiKeyEnv !== undefined && custom.apiKeyEnv.trim().length > 0) {
+        return Boolean(this.resolveSecret(custom.apiKeyEnv.trim()))
+      }
+      return true
     }
+    const preset = findProviderPreset(p)
+    if (preset !== undefined) {
+      if (this.firstConfiguredSecret(preset.oauthTokenEnvs) !== undefined) return true
+      if (this.firstConfiguredSecret(preset.apiKeyEnvs) !== undefined) return true
+      if (preset.keyOptional === true && preset.baseUrlEnv !== undefined) {
+        return Boolean(this.resolveSecret(preset.baseUrlEnv)?.trim())
+      }
+      return false
+    }
+    return Boolean(this.resolveSecret(`${p.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`))
   }
 
   /** Register a custom STT transcriber override (for testing or local Whisper daemon). */
@@ -158,117 +210,230 @@ export class NyxLlmService extends BaseNyxService {
       const resolved = await dynamic(model)
       if (resolved !== undefined) return resolved
     }
-    switch (provider) {
-      case 'anthropic': {
-        const oauthToken = this.resolveSecret('ANTHROPIC_OAUTH_TOKEN')
-        const apiKey = this.resolveSecret('ANTHROPIC_API_KEY')
-        return {
-          provider,
-          model,
-          baseUrl: this.resolveSecret('ANTHROPIC_BASE_URL') ?? 'https://api.anthropic.com',
-          ...(oauthToken === undefined ? {} : { oauthToken }),
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
-      }
-      case 'google':
-      case 'google-ai-ultra': {
-        const oauthToken = this.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN')
-        const apiKey = this.resolveSecret('GEMINI_API_KEY') ?? this.resolveSecret('GOOGLE_API_KEY')
-        return {
-          provider,
-          model,
-          baseUrl: this.resolveSecret('GEMINI_BASE_URL') ?? 'https://generativelanguage.googleapis.com',
-          ...(oauthToken === undefined ? {} : { oauthToken }),
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
-      }
-      case 'openai':
-      case 'openai-codex': {
-        const oauthToken = this.resolveSecret('OPENAI_OAUTH_TOKEN')
-        const apiKey = this.resolveSecret('OPENAI_API_KEY')
-        return {
-          provider,
-          model,
-          baseUrl: this.resolveSecret('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1',
-          ...(oauthToken === undefined ? {} : { oauthToken }),
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
-      }
-      case 'xai': {
-        const oauthToken = this.resolveSecret('XAI_OAUTH_TOKEN')
-        const apiKey = this.resolveSecret('XAI_API_KEY')
-        return {
-          provider,
-          model,
-          baseUrl: this.resolveSecret('XAI_BASE_URL') ?? 'https://api.x.ai/v1',
-          ...(oauthToken === undefined ? {} : { oauthToken }),
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
-      }
-      case 'deepseek':
-      case 'deepseek-official': {
-        const apiKey = this.resolveSecret('DEEPSEEK_API_KEY')
-        return {
-          provider: 'deepseek',
-          model,
-          baseUrl: this.resolveSecret('DEEPSEEK_BASE_URL') ?? 'https://api.deepseek.com/v1',
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
-      }
-      case 'pc-gpu': {
-        const apiKey = this.resolveSecret('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc'
-        const baseUrl = this.resolveSecret('SOVEREIGN_PC_LLM_URL') ?? 'http://127.0.0.1:21434/v1'
-        return { provider, model, baseUrl, apiKey }
-      }
-      case 'openrouter': {
-        const apiKey = this.resolveSecret('OPENROUTER_API_KEY')
-        return {
-          provider,
-          model,
-          baseUrl: 'https://openrouter.ai/api/v1',
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
-      }
-      case 'kimi': {
-        const apiKey = this.resolveSecret('KIMI_API_KEY')
-        return {
-          provider,
-          model,
-          baseUrl: this.resolveSecret('KIMI_BASE_URL') ?? 'https://api.moonshot.cn/v1',
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
-      }
-      case 'zai': {
-        const apiKey = this.resolveSecret('ZAI_API_KEY')
-        return {
-          provider,
-          model,
-          baseUrl: this.resolveSecret('ZAI_BASE_URL') ?? 'https://open.bigmodel.cn/api/paas/v4',
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
-      }
-      default: {
-        const apiKey = this.resolveSecret(`${provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`)
-        const baseUrl = this.resolveSecret('VLLM_BASE_URL') ?? 'http://127.0.0.1:8000/v1'
-        return {
-          provider,
-          model,
-          baseUrl,
-          ...(apiKey === undefined ? {} : { apiKey }),
-        }
+    const custom = this.customProviders.get(provider)
+    if (custom !== undefined) {
+      const apiKey = custom.apiKeyEnv ? this.resolveSecret(custom.apiKeyEnv) : undefined
+      return {
+        provider: custom.id,
+        model,
+        baseUrl: custom.baseUrl,
+        protocol: custom.protocol,
+        ...(apiKey === undefined ? {} : { apiKey }),
+        ...(custom.headers === undefined ? {} : { extraHeaders: custom.headers }),
       }
     }
+    const preset = findProviderPreset(provider)
+    if (preset !== undefined) {
+      const oauthToken = this.firstConfiguredSecret(preset.oauthTokenEnvs)
+      const apiKey = this.firstConfiguredSecret(preset.apiKeyEnvs) ?? preset.defaultApiKey
+      const envBaseUrl = preset.baseUrlEnv !== undefined ? this.resolveSecret(preset.baseUrlEnv)?.trim() : undefined
+      const baseUrl = envBaseUrl && envBaseUrl.length > 0 ? envBaseUrl : preset.baseUrl
+      const normalizedProvider = provider === 'deepseek-official' ? 'deepseek' : provider
+      return {
+        provider: normalizedProvider,
+        model,
+        baseUrl,
+        protocol: preset.protocol,
+        ...(oauthToken === undefined ? {} : { oauthToken }),
+        ...(apiKey === undefined ? {} : { apiKey }),
+      }
+    }
+    const apiKey = this.resolveSecret(`${provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`)
+    const baseUrl = this.resolveSecret('VLLM_BASE_URL') ?? 'http://127.0.0.1:8000/v1'
+    return {
+      provider,
+      model,
+      baseUrl,
+      protocol: 'openai',
+      ...(apiKey === undefined ? {} : { apiKey }),
+    }
+  }
+
+  /** Fetch live `/models` list for a configured preset or custom provider, falling back to preset catalog specs. */
+  async discoverProviderModels(
+    providerId: string,
+    options: { readonly force?: boolean; readonly fetchFn?: typeof fetch } = {},
+  ): Promise<DiscoveredModelsResult> {
+    const key = providerId.trim().toLowerCase()
+    const cached = this.liveModelsCache.get(key)
+    if (!options.force && cached !== undefined && Date.now() - cached.fetchedAt < 300_000) {
+      return cached
+    }
+    const preset = findProviderPreset(key)
+    const custom = this.customProviders.get(key)
+    const fallbackModels: readonly CatalogModelSpec[] = custom !== undefined
+      ? custom.models.map(id => enrichRawModelId(key, id))
+      : (preset?.models ?? [])
+
+    if (preset !== undefined && !preset.supportsLiveModels && custom === undefined) {
+      const result: DiscoveredModelsResult = {
+        provider: key,
+        source: 'preset',
+        fetchedAt: Date.now(),
+        models: fallbackModels,
+      }
+      this.liveModelsCache.set(key, result)
+      return result
+    }
+
+    const endpoint = await this.resolveEndpoint(`${key}/_list`)
+    const protocol: ProviderProtocol = endpoint.protocol
+      ?? (key === 'anthropic' ? 'anthropic' : (key === 'google' || key === 'google-ai-ultra' ? 'gemini' : 'openai'))
+    const base = endpoint.baseUrl.replace(/\/+$/, '')
+    const token = endpoint.oauthToken ?? endpoint.apiKey
+    const isLocal = key === 'pc-gpu' || key === 'ollama' || key === 'lmstudio' || key === 'magpie' || !/^https:\/\//i.test(base)
+    if (!token && !isLocal) {
+      const res: DiscoveredModelsResult = {
+        provider: key,
+        source: 'preset',
+        fetchedAt: Date.now(),
+        models: fallbackModels,
+        error: 'Provider credentials not configured yet',
+      }
+      this.liveModelsCache.set(key, res)
+      return res
+    }
+
+    const fetchFn = options.fetchFn ?? fetch
+    const headers: Record<string, string> = { ...endpoint.extraHeaders }
+    let listUrl = `${base}/models`
+    if (protocol === 'anthropic') {
+      headers['anthropic-version'] = '2023-06-01'
+      if (endpoint.oauthToken) headers.authorization = `Bearer ${endpoint.oauthToken}`
+      else if (endpoint.apiKey) headers['x-api-key'] = endpoint.apiKey
+      listUrl = base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`
+    } else if (protocol === 'gemini') {
+      if (endpoint.oauthToken) headers.authorization = `Bearer ${endpoint.oauthToken}`
+      else if (endpoint.apiKey) headers['x-goog-api-key'] = endpoint.apiKey
+      listUrl = `${base}/v1beta/models`
+    } else if (token) {
+      headers.authorization = `Bearer ${token}`
+    }
+
+    try {
+      const response = await fetchFn(listUrl, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(6000),
+      })
+      if (!response.ok) {
+        const msg = `HTTP ${response.status}`
+        const res: DiscoveredModelsResult = {
+          provider: key,
+          source: 'preset',
+          fetchedAt: Date.now(),
+          models: fallbackModels,
+          error: msg,
+        }
+        this.liveModelsCache.set(key, res)
+        return res
+      }
+      const body = await response.json() as {
+        data?: { id?: string; display_name?: string; name?: string }[]
+        models?: { name?: string; displayName?: string }[]
+      }
+      const discovered: CatalogModelSpec[] = []
+      const seen = new Set<string>()
+      if (Array.isArray(body.data)) {
+        for (const item of body.data) {
+          const id = typeof item.id === 'string' ? item.id.trim() : ''
+          if (!id || seen.has(id)) continue
+          seen.add(id)
+          const label = typeof item.display_name === 'string'
+            ? item.display_name
+            : (typeof item.name === 'string' ? item.name : undefined)
+          discovered.push(enrichRawModelId(key, id, label))
+        }
+      } else if (Array.isArray(body.models)) {
+        for (const item of body.models) {
+          const rawName = typeof item.name === 'string' ? item.name.trim() : ''
+          const id = rawName.startsWith('models/') ? rawName.slice('models/'.length) : rawName
+          if (!id || seen.has(id)) continue
+          seen.add(id)
+          discovered.push(enrichRawModelId(key, id, typeof item.displayName === 'string' ? item.displayName : undefined))
+        }
+      }
+      const result: DiscoveredModelsResult = discovered.length > 0
+        ? { provider: key, source: 'live', fetchedAt: Date.now(), models: discovered }
+        : { provider: key, source: 'preset', fetchedAt: Date.now(), models: fallbackModels, error: 'Empty live model list' }
+      this.liveModelsCache.set(key, result)
+      return result
+    } catch (error) {
+      const result: DiscoveredModelsResult = {
+        provider: key,
+        source: 'preset',
+        fetchedAt: Date.now(),
+        models: fallbackModels,
+        error: error instanceof Error ? error.message : String(error),
+      }
+      this.liveModelsCache.set(key, result)
+      return result
+    }
+  }
+
+  /** Return complete serializable status list across all 29 presets and custom providers. */
+  listProviderStatuses(): ProviderStatusView[] {
+    const out: ProviderStatusView[] = PROVIDER_PRESETS.map((preset) => {
+      const cached = this.liveModelsCache.get(preset.id)
+      const envBaseUrl = preset.baseUrlEnv !== undefined ? this.resolveSecret(preset.baseUrlEnv)?.trim() : undefined
+      return {
+        id: preset.id,
+        name: preset.name,
+        shortName: preset.shortName,
+        category: preset.category,
+        protocol: preset.protocol,
+        baseUrl: envBaseUrl && envBaseUrl.length > 0 ? envBaseUrl : preset.baseUrl,
+        ...(preset.baseUrlEnv === undefined ? {} : { baseUrlEnv: preset.baseUrlEnv }),
+        apiKeyEnvs: preset.apiKeyEnvs,
+        ...(preset.oauthTokenEnvs === undefined ? {} : { oauthTokenEnvs: preset.oauthTokenEnvs }),
+        configured: this.isProviderConfigured(preset.id),
+        flatRatePlan: preset.flatRatePlan === true,
+        keyOptional: preset.keyOptional === true,
+        isCustom: false,
+        supportsLiveModels: preset.supportsLiveModels,
+        docsUrl: preset.docsUrl,
+        ...(preset.keysUrl === undefined ? {} : { keysUrl: preset.keysUrl }),
+        ...(preset.note === undefined ? {} : { note: preset.note }),
+        ...(preset.regions === undefined ? {} : { regions: preset.regions }),
+        source: cached?.source ?? 'preset',
+        ...(cached === undefined ? {} : { fetchedAt: cached.fetchedAt }),
+        ...(cached?.error === undefined ? {} : { lastError: cached.error }),
+        models: cached?.models ?? preset.models,
+      }
+    })
+    for (const custom of this.customProviders.values()) {
+      const cached = this.liveModelsCache.get(custom.id)
+      out.push({
+        id: custom.id,
+        name: custom.name,
+        shortName: custom.name.slice(0, 14),
+        category: 'cloud-relay',
+        protocol: custom.protocol,
+        baseUrl: custom.baseUrl,
+        apiKeyEnvs: custom.apiKeyEnv ? [custom.apiKeyEnv] : [],
+        configured: this.isProviderConfigured(custom.id),
+        flatRatePlan: custom.flatRatePlan === true,
+        keyOptional: !custom.apiKeyEnv,
+        isCustom: true,
+        supportsLiveModels: true,
+        source: cached?.source ?? 'preset',
+        ...(cached === undefined ? {} : { fetchedAt: cached.fetchedAt }),
+        ...(cached?.error === undefined ? {} : { lastError: cached.error }),
+        models: cached?.models ?? custom.models.map(id => enrichRawModelId(custom.id, id)),
+      })
+    }
+    return out
   }
 
   private async* callNativeDriver(
     endpoint: ResolvedEndpoint,
     req: LlmStreamRequest,
   ): AsyncGenerator<LlmStreamEvent, void> {
-    if (endpoint.provider === 'anthropic') {
+    if (endpoint.protocol === 'anthropic' || endpoint.provider === 'anthropic') {
       yield* streamAnthropic(endpoint, req)
       return
     }
-    if (endpoint.provider === 'google' || endpoint.provider === 'google-ai-ultra') {
+    if (endpoint.protocol === 'gemini' || endpoint.provider === 'google' || endpoint.provider === 'google-ai-ultra') {
       yield* streamGemini(endpoint, req)
       return
     }
@@ -424,7 +589,7 @@ export class NyxLlmService extends BaseNyxService {
       ?? this.resolveSecret('GOOGLE_API_KEY')
     if (gemKey !== undefined) {
       const out = await this.complete({
-        route: 'google/gemini-3-flash',
+        route: 'google/gemini-3.8-flash',
         messages: [{
           role: 'user',
           content: 'Transcribe this audio verbatim. Output only the spoken words.',

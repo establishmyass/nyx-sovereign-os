@@ -48,8 +48,28 @@ export interface DailySpendSummary {
   readonly models: readonly ModelUsageRow[]
 }
 
-/** Flat-rate subscription crowns wired into the owner's 5-Crown fleet. */
-export type SubscriptionPlanId = 'claude-max' | 'chatgpt-pro' | 'gemini-ultra' | 'x-premium'
+/** Flat-rate subscription crowns and coding plans wired into the sovereign fleet. */
+export type SubscriptionPlanId =
+  | 'claude-max'
+  | 'chatgpt-pro'
+  | 'gemini-ultra'
+  | 'x-premium'
+  | 'magpie-pool'
+  | 'github-copilot'
+  | 'kimi-code'
+  | 'glm-coding-plan'
+  | 'volcengine-coding-plan'
+  | 'qwen-token-plan'
+
+/** Persisted one-click routing profile ("方案") mapping all cognitive roles. */
+export interface RoutingProfileRecord {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly builtIn: boolean
+  readonly roles: Readonly<Record<ModelRoleId, { primaryRoute: string; fallbackRoute: string; priority: RoutingPriority }>>
+  readonly updatedAt: number
+}
 
 /** Domain specialty routed to the strongest matching crown, elastic API, or PC GPU. */
 export type WorkloadSpecialty =
@@ -212,13 +232,13 @@ export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] =
   {
     role: 'coordinator',
     primaryRoute: 'anthropic/claude-opus-5-5',
-    fallbackRoute: 'google/gemini-4-carbon',
+    fallbackRoute: 'google/gemini-4-neon',
     priority: 'balanced',
   },
   {
     role: 'architect',
-    primaryRoute: 'anthropic/claude-opus-5-5',
-    fallbackRoute: 'openai-codex/gpt-6.3-astra',
+    primaryRoute: 'anthropic/claude-fable-5-2',
+    fallbackRoute: 'openai-codex/gpt-6.2-astra',
     priority: 'quality',
   },
   {
@@ -230,18 +250,18 @@ export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] =
   {
     role: 'researcher',
     primaryRoute: 'xai/grok-4.7',
-    fallbackRoute: 'google/gemini-4-carbon',
+    fallbackRoute: 'google/gemini-4-neon',
     priority: 'balanced',
   },
   {
     role: 'vision-gui',
-    primaryRoute: 'openai-codex/gpt-6.3-astra',
-    fallbackRoute: 'google/gemini-4-carbon',
+    primaryRoute: 'openai-codex/gpt-6.2-astra',
+    fallbackRoute: 'google/gemini-4-neon',
     priority: 'balanced',
   },
   {
     role: 'companion',
-    primaryRoute: 'google/gemini-4-carbon',
+    primaryRoute: 'google/gemini-4-neon',
     fallbackRoute: 'anthropic/claude-sonnet-5-5',
     priority: 'balanced',
   },

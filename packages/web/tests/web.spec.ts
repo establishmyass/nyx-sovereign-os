@@ -70,12 +70,31 @@ describe('@nyx-os/web', () => {
     const html = await authed.text()
     expect(html).toContain('Nyx Chat')
     expect(html).toContain('Skydive Live')
+    expect(html).toContain('Models &amp; Providers')
+    expect(html).toContain('model-picker-modal')
+    expect(html).toContain('cmd-palette-modal')
+    expect(html).toContain('artifact-preview-modal')
     expect(html).toContain('Declarative Model Role Matrix')
     expect(html).toContain('Studio &amp; Team')
     expect(html).toContain('MCP Server Hub')
     expect(html).toContain('Encrypted Credentials Vault')
     const cookie = authed.headers.get('set-cookie') ?? ''
     expect(cookie).toContain('nyx_session=')
+
+    const ovRes = await fetch(`${http.baseUrl}/api/overview`, {
+      headers: { authorization: 'Bearer web-secret-99' },
+    })
+    expect(ovRes.status).toBe(200)
+    const ovJson = await ovRes.json() as { modelCatalog: unknown[]; routingProfiles: { id: string }[] }
+    expect(ovJson.modelCatalog.length).toBe(29)
+    expect(ovJson.routingProfiles.some(p => p.id === 'magpie-pool')).toBe(true)
+
+    const applyRes = await fetch(`${http.baseUrl}/api/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer web-secret-99' },
+      body: JSON.stringify({ action: 'router.applyProfile', payload: { profileId: 'deepseek-sovereign' } }),
+    })
+    expect(applyRes.status).toBe(200)
 
     const sovRes = await fetch(`${http.baseUrl}/sovereign`, {
       headers: { authorization: 'Bearer web-secret-99' },
@@ -87,12 +106,12 @@ describe('@nyx-os/web', () => {
       headers: { 'content-type': 'application/json', authorization: 'Bearer web-secret-99' },
       body: JSON.stringify({
         action: 'router.setRole',
-        payload: { role: 'coder', primaryRoute: 'google/gemini-4-carbon', priority: 'latency' },
+        payload: { role: 'coder', primaryRoute: 'google/gemini-4-neon', priority: 'latency' },
       }),
     })
     expect(actionRes.status).toBe(200)
     const actionJson = await actionRes.json() as { ok: boolean; result: { primaryRoute: string } }
-    expect(actionJson.result.primaryRoute).toBe('google/gemini-4-carbon')
+    expect(actionJson.result.primaryRoute).toBe('google/gemini-4-neon')
 
     const sseRes = await fetch(`${http.baseUrl}/api/chat/stream`, {
       method: 'POST',
