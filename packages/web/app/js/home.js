@@ -61,7 +61,7 @@ export function homeScreen() {
     const busy = home.chats.some(chat => chat.isBusy)
     el.classList.toggle('searching', query !== '')
     name.textContent = herName()
-    state.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : busy ? 'Working on it' : 'Here for you')
+    state.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : home.waiting > 0 ? 'Waiting for your answer' : busy ? 'Working on it' : 'Here for you')
     setMood(herFace, home.waiting > 0 ? 'attention' : busy ? 'thinking' : 'idle')
     waiting.replaceChildren(...home.waiting === 0 ? [] : [h('a.card.row', { href: '/activity', data: { nav: '1' } }, h('span.badge', {}, String(home.waiting)), h('span.main', {}, h('b', {}, home.waiting === 1 ? 'Something waits for your answer' : `${home.waiting} things wait for your answer`)), icon('arrow'))])
     if (query !== '') {
