@@ -23,6 +23,7 @@ import {
   renderPersonaCharter,
 } from './persona.ts'
 import { PersonalMemoryStore } from './store.ts'
+import { pickWhatMatters } from './what-matters.ts'
 import type {
   AvatarAccessoryId,
   AvatarColorId,
@@ -80,6 +81,7 @@ export {
   detectEmbeddedSecret,
   detectMemoryPoisoning,
 } from './secret-guard.ts'
+export { keywords, pickWhatMatters } from './what-matters.ts'
 export { MemoryValidationError, PersonalMemoryStore, computeRecencyWeight } from './store.ts'
 
 export interface NyxMemoryOptions {
@@ -398,6 +400,11 @@ export class NyxMemoryService extends BaseNyxService {
   listBotAvatars(): BotAvatarProfile[] { return this.store.listBotAvatars() }
   upsertBotAvatar(patch: BotAvatarPatch): BotAvatarProfile { return this.store.upsertBotAvatar(patch) }
   deleteBotAvatar(botId: string): boolean { return this.store.deleteBotAvatar(botId) }
+
+  /** Memories that belong to a message, besides the ones that are always in mind. */
+  whatMatters(message: string, limit?: number): MemoryRecord[] {
+    return pickWhatMatters(message, this.store.listQuiet(), limit)
+  }
 
   renderPinnedContext(): string {
     const pinned = this.store.listPinned()

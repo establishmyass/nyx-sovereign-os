@@ -1,5 +1,6 @@
 /**
- * Zero-LLM-cost, secret-safe bilingual companion memory & commitment auto-capture extractor.
+ * Keeps what the owner plainly asks to be remembered, also when the model forgets to. Plans and promises are left
+ * to her tools: a second note about every reminder only got in the way.
  * @module @nyx-os/agent/companion-extractor
  */
 
@@ -11,16 +12,6 @@ export interface ExtractedMemorySignal {
   readonly category: MemoryCategory
   readonly content: string
   readonly importance: number
-}
-
-export interface ExtractedCommitmentSignal {
-  readonly title: string
-  readonly note: string
-}
-
-export interface CompanionExtractionResult {
-  readonly memories: ExtractedMemorySignal[]
-  readonly commitments: ExtractedCommitmentSignal[]
 }
 
 const SKIP_PREFIXES = [
@@ -41,20 +32,19 @@ function cleanSnippet(raw: string): string {
   return raw.trim().replace(/[。！!；;\s]+$/u, '').trim()
 }
 
-export function extractCompanionSignals(message: string): CompanionExtractionResult {
+export function extractCompanionSignals(message: string): ExtractedMemorySignal[] {
   const text = message.trim()
   if (text.length < 6 || text.length > 1500) {
-    return { memories: [], commitments: [] }
+    return []
   }
   if (SKIP_PREFIXES.some(prefix => text.startsWith(prefix))) {
-    return { memories: [], commitments: [] }
+    return []
   }
   if (detectEmbeddedSecret(text) !== undefined || detectMemoryPoisoning(text) !== undefined) {
-    return { memories: [], commitments: [] }
+    return []
   }
 
   const memories: ExtractedMemorySignal[] = []
-  const commitments: ExtractedCommitmentSignal[] = []
   const seenKeys = new Set<string>()
 
   const pushMemory = (category: MemoryCategory, content: string, importance: number): void => {
@@ -75,11 +65,11 @@ export function extractCompanionSignals(message: string): CompanionExtractionRes
     pushMemory('knowledge', rememberEn[1], 8)
   }
 
-  const prefZh = /(我(?:平时|一直|最|非常|很)?(?:喜欢|讨厌|偏好|习惯|对[^，,。]{1,20}过敏).{2,120})/u.exec(text)
+  const prefZh = /(我(?:平时|一直|最|非常|很)?(?:偏好|习惯|对[^，,。]{1,20}过敏).{2,120})/u.exec(text)
   if (prefZh?.[1] !== undefined) {
     pushMemory('preference', prefZh[1], 7)
   }
-  const prefEn = /\b(i\s+(?:really\s+)?(?:prefer|love|hate|dislike|am\s+allergic\s+to|always\s+use)\s+.{3,160})/i.exec(text)
+  const prefEn = /\b(i\s+(?:really\s+)?(?:prefer|am\s+allergic\s+to|always\s+use)\s+.{3,160})/i.exec(text)
   if (prefEn?.[1] !== undefined) {
     pushMemory('preference', prefEn[1], 7)
   }
@@ -93,20 +83,5 @@ export function extractCompanionSignals(message: string): CompanionExtractionRes
     pushMemory('identity', idEn[1], 8)
   }
 
-  const commitZh = /(?:记得)?(?:提醒我|督促我)[：:，,\s]*(.{3,140})/u.exec(text)
-  if (commitZh?.[1] !== undefined) {
-    const title = cleanSnippet(commitZh[1])
-    if (title.length >= 3) {
-      commitments.push({ title, note: 'Auto-captured from owner conversation' })
-    }
-  }
-  const commitEn = /\b(?:remind\s+me\s+to|follow\s+up\s+with\s+me\s+(?:on|about))\s+(.{4,160})/i.exec(text)
-  if (commitEn?.[1] !== undefined) {
-    const title = cleanSnippet(commitEn[1])
-    if (title.length >= 4) {
-      commitments.push({ title, note: 'Auto-captured from owner conversation' })
-    }
-  }
-
-  return { memories, commitments }
+  return memories
 }
