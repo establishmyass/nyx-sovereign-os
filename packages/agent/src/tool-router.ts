@@ -46,6 +46,8 @@ const EVERYDAY_TOOLS = new Set<string>([
   'mission_step_update',
   'mission_answer',
   'skill_read',
+  'server_look',
+  'server_change',
 ])
 
 /** More tools for the roles that work on one kind of thing. */

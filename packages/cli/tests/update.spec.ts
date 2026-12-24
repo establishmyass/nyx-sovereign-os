@@ -26,9 +26,9 @@ describe('an update on the server', () => {
     }
     git(source, 'reset', '-q', '--hard', last)
   }
-  function update(): { ok: boolean, said: string } {
+  function update(env: Record<string, string> = {}): { ok: boolean, said: string } {
     const script = INSTALL.replace(/\nnyx_main\n$/, '\nset -euo pipefail\nnyx_get_code\n')
-    const { status, stdout, stderr } = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NYX_DIR: server, NYX_REPO: source, NYX_BRANCH: 'main' } })
+    const { status, stdout, stderr } = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NYX_DIR: server, NYX_REPO: source, NYX_BRANCH: 'main', ...env } })
     return { ok: status === 0, said: stdout + stderr }
   }
   const isNewest = (): boolean => git(server, 'rev-parse', 'HEAD') === git(source, 'rev-parse', 'main')
@@ -60,6 +60,21 @@ describe('an update on the server', () => {
     // The next one is an ordinary update again.
     commit(source, 'app.js', 'three\n')
     expect(update().ok && isNewest()).toBe(true)
+  })
+
+  it.each([
+    ['the usual way', () => {}],
+    ['when the history was written anew', writeHistoryAnew],
+  ])('takes only the version that the owner said yes to in server care, %s', (_when, change) => {
+    change()
+    commit(source, 'app.js', 'two\n')
+    const agreed = git(source, 'rev-parse', 'main')
+    expect(update({ NYX_COMMIT: agreed }).ok && isNewest()).toBe(true)
+    commit(source, 'app.js', 'three\n')
+    const { ok, said } = update({ NYX_COMMIT: agreed })
+    expect(ok).toBe(false)
+    expect(said).toContain('even newer version since your yes')
+    expect(git(server, 'rev-parse', 'HEAD')).toBe(agreed)
   })
 
   it('keeps a file that was changed by hand, as long as the new version has no other one', () => {

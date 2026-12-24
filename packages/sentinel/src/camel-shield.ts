@@ -61,7 +61,7 @@ const PRIVILEGED_SINK_PATTERN = new RegExp(
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
   + 'persona_tune|mission_reflect)',
 )
-const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look)/
+const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|library_share|custom_|mcp_|forge_create_tool)',
@@ -129,6 +129,8 @@ export function spotlightUntrustedText(
  */
 export function isUntrustedSourceTool(toolName: string, args?: Readonly<Record<string, unknown>>, output: string = ''): boolean {
   if (UNTRUSTED_SOURCE_PATTERN.test(toolName)) return true
+  // Strangers can write into the logs of a server, for example as the name that they sign in with.
+  if (toolName === 'server_look' || toolName === 'server_change') return !/^(?:Server care is off|The owner said no|Nobody answered in time)|"what":"(?:overview|updates|disk|services|sign_ins)"/.test(output)
   // Files that came with a mail stay outside text, however she reads them.
   return /^(?:fs_read|fs_search|data_query)$/.test(toolName) && /(?:^|[\s"'./\\])mail[/\\]/.test(`${JSON.stringify(args ?? {})}\n${output}`)
 }
