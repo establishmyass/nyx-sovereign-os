@@ -12,25 +12,40 @@ const STEPS = {
   process_manage: ['Manage a program', 'terminal', 'command'],
   ssh_exec: ['Run a command on another computer', 'terminal', 'command'],
   mesh_dispatch: ['Run a command on your device', 'terminal', 'command'],
+  mesh_iot_control: ['Smart home', 'spark', 'entityId'],
+  mesh_list_nodes: ['Look at your devices', 'devices'],
   fs_read: ['Read a file', 'file', 'path'],
   fs_write: ['Write a file', 'file', 'path'],
   fs_edit: ['Change a file', 'file', 'path'],
-  fs_grep: ['Search in files', 'file', 'pattern'],
-  fs_glob: ['Look for files', 'file', 'pattern'],
+  fs_list: ['Look in a folder', 'file', 'path'],
+  fs_search: ['Search in files', 'file', 'query'],
+  data_query: ['Look something up in data', 'file', 'sql'],
+  git_ops: ['Work with Git', 'terminal', 'op'],
   web_search: ['Search the web', 'globe', 'query'],
   web_fetch: ['Read a page', 'globe', 'url'],
   browser_cdp: ['Use the browser', 'globe', 'url'],
   memory_remember: ['Remember something', 'spark', 'content'],
+  memory_supersede: ['Correct a memory', 'spark', 'content'],
   memory_recall: ['Look in her memory', 'spark', 'query'],
   memory_forget: ['Forget something', 'spark', 'idOrKey'],
-  session_recall: ['Look in earlier chats', 'spark', 'query'],
-  schedule_task: ['Plan something', 'activity', 'prompt'],
+  memory_commitment_add: ['Note a promise', 'check', 'title'],
+  memory_commitment_done: ['Keep a promise', 'check'],
+  session_recall: ['Look in earlier chats', 'chat', 'query'],
+  schedule_manage: ['Plan something', 'activity', 'prompt'],
+  tool_search: ['Look for the right tool', 'spark', 'query'],
   subagent_delegate: ['Give a task to a helper', 'spark', 'task'],
+  teammate_handoff: ['Give a task to a helper', 'spark', 'task'],
+  mission_create: ['Start a project', 'activity', 'title'],
+  mission_step_update: ['Update a project', 'activity', 'evidence'],
+  mission_answer: ['Go on with a project', 'activity', 'answer'],
   channel_send: ['Send a message', 'send', 'text'],
   pulse_notify: ['Send you an alert', 'activity', 'title'],
-  data_query: ['Look something up in data', 'file', 'sql'],
-  git_ops: ['Work with Git', 'terminal', 'op'],
+  connector_execute: ['Use one of your accounts', 'globe', 'connector'],
+  email_inbox_triage: ['Read your mail', 'file'],
+  draft_stage: ['Prepare a draft', 'edit', 'title'],
   artifact_publish: ['Make a page', 'file', 'title'],
+  persona_tune: ['Change something about herself', 'moon'],
+  skill_read: ['Read a playbook', 'file', 'name'],
 }
 
 /** @param {string} name */
@@ -178,12 +193,17 @@ export function renderMessages(messages) {
   let turn = createTurn()
   const close = () => {
     turn.finish()
-    if (!turn.isEmpty) out.push(turn.el)
+    if (!turn.isEmpty && turn.text !== 'NOTHING_TO_TELL') out.push(turn.el)
     turn = createTurn()
   }
   for (const message of messages) {
     if (message.role === 'user') {
       close()
+      const plan = /^\[Scheduled Task[^\]]*\] (?:You planned this with the owner for .*?: )?([\s\S]*?)(?:\nDo it now\. [\s\S]*)?$/.exec(message.content)
+      if (plan !== null) {
+        out.push(h('p.planned', {}, icon('activity'), `Planned: ${plan[1]}`))
+        continue
+      }
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File'))))
     } else if (message.role === 'assistant') {
       if (message.thinking) turn.addThought(message.thinking)

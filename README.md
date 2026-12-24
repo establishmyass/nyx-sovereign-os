@@ -2,11 +2,11 @@
 
 **Pure Zero-Dependency Sovereign Personal AI Agent OS Micro-Kernel**
 
-Independent 15-package `@nyx-os/*` TypeScript 6 + Node.js 24 micro-kernel with **0 external runtime dependencies** and **94 native autonomous weapons** — engineered as a closed-loop, self-hosted superset of Grok Bot and Meta Muse on a GPU-less VPS paired with your home PC GPU.
+Independent 16-package `@nyx-os/*` TypeScript 6 + Node.js 24 micro-kernel with **0 external runtime dependencies** and **95 native tools** — engineered as a closed-loop, self-hosted superset of Grok Bot and Meta Muse on a GPU-less VPS paired with your home PC GPU.
 
 Repository: [`https://github.com/establishmyass/nyx-sovereign-os`](https://github.com/establishmyass/nyx-sovereign-os)
 
-## Core Architecture (15 Packages · 94 Native Weapons)
+## Core Architecture (16 Packages · 95 Native Tools)
 
 - **L0 `@nyx-os/kernel`**: DI micro-kernel, waterfall interceptors, AES-256-GCM credentials vault (auto-discovers `<homeDir>/.env`, zero-leak `listSecretStatus`), literal-safe prompt registry, tool registry with `rawInputSchema` pass-through, HTTP/SSE auth server with baseline security headers (`nosniff`, `no-referrer`) and per-IP brute-force `429` rate limiting.
 - **L1 `@nyx-os/llm`**: Native Anthropic, Gemini, and OpenAI-compatible SSE drivers with **29 Magpie-aligned Dec-2026 provider presets** (`yetone/magpie` + `models.dev`), **built-in OAuth 2.0 S256 PKCE, GitHub Copilot Device Code flow, and automatic `refresh_token` rotation** (`@nyx-os/llm/oauth`), **live `/models` discovery**, **custom OpenAI/Anthropic/Gemini providers**, **`reasoning_effort`**, **Zhipu/Z.ai HTTP-200 refusal envelope decoding**, **ephemeral prompt caching**, **jittered exponential backoff retries**, **multimodal attachments**, dynamic `pc-gpu` endpoint resolution, pre-token failover, and **STT/TTS** with zero-key browser speech fallback.
@@ -16,7 +16,7 @@ Repository: [`https://github.com/establishmyass/nyx-sovereign-os`](https://githu
   - `@nyx-os/pulse` (2 tools): Proactive watchdog with **quiet-hours auto-flush on `tickWatchdog()`**, bounded recent pulse history (`recentPulses()`), and live SSE + Web Push + omnichannel push hooks.
   - `@nyx-os/mesh` (8 tools): **Single-use 6-digit PC pairing codes** (`POST /nyx/mesh/pair` with brute-force rate limiting), Home PC GPU heartbeat discovery, **full Linux Foundation A2A Protocol v1.0.0 Agent Card + JSON-RPC 2.0 Server** (`POST /a2a/jsonrpc` supporting `SendMessage`/`GetTask`/`CancelTask` with Spotlighting, plus `mesh_a2a_tasks`), Home Assistant IoT bridge.
   - `@nyx-os/router` (7 tools): **10 flat-rate subscriptions & coding plans** (`Claude Max`, `ChatGPT Pro`, `Gemini Ultra 5x`, `X Premium`, **`Magpie Pool`**, `GitHub Copilot`, `Kimi Code`, `GLM Coding Plan`, `Volcengine Ark`, `Qwen Token Plan`), **5 built-in one-click Routing Profiles ("方案")** + custom profiles, **`router_catalog`**, Dec-23-2026 `models.dev` pricing, multi-hop cooldown-aware `resolveRolePlan()`, **`cacheWriteTokens` (1.25x) costing**, Declarative Model Role Matrix, UCB1 bandit feedback, and cost ledger.
-  - `@nyx-os/missions` (8 tools): Multi-stage mission ledger, Reflexion playbooks, and **mutex-guarded autonomous step executor** (`mission_autopilot_step`) with automatic **Reflexion preventive rule pre-injection** and default 60s autopilot loop in `nyx up`.
+  - `@nyx-os/missions` (9 tools): Multi-stage mission ledger, Reflexion playbooks, and **mutex-guarded autonomous step executor** (`mission_autopilot_step`) with automatic **Reflexion preventive rule pre-injection** and default 60s autopilot loop in `nyx up`.
   - `@nyx-os/forge` (13 tools): Dynamic `custom_*` tools, Library Drift auto-quarantine, **persistent warm-pooled `stdio` + Streamable `http` MCP Client** (`StdioMcpPool`), **7 Productivity Connectors** (`gmail` with base64url MIME decoding + `<<<UNTRUSTED_EMAIL_DATA>>>` Spotlighting, `google_calendar`, `google_drive` with **automatic Google OAuth refresh token exchange**, `notion`, `linear`, **`github`** with PR/issue/actions ops, `x`), and **Business Draft-and-Approve staging** (`draft_stage` / `draft_decide`, incl. `github:create_issue` & `github:comment_issue`).
   - `@nyx-os/channels` (4 tools): **Feishu (Lark)** (Custom Bot HMAC webhook, OpenAPI sender, `/webhooks/feishu` challenge & events, which require `FEISHU_VERIFICATION_TOKEN`, optional WebSocket listener), **Discord Gateway v10 WebSocket** (zero-public-IP DM & `@mention` replies), Slack (outbound + **Events API `v0=` HMAC two-way**), Email (Resend + **Spotlighted `email_inbox_triage`**), **WhatsApp Cloud API (`GET` challenge + `POST` HMAC two-way)**, GitHub HMAC webhooks + **reactive auto-wake**, **always-ready outbound Telegram push** with Discord/Slack/Feishu fallback hooks, and **multimodal streaming Telegram Bot** (voice/photo/doc download, `editMessageText` streaming, `/stop`, Sentinel & Draft inline buttons).
   - `@nyx-os/skydive` (6 tools): Full-duplex co-pilot state machine, 5-slot frame arena, **4 MB visual frame buffer** (`/api/skydive/frame`), HUD annotations, 2-stage safety gate, and **closed-loop multimodal vision brain (`skydive_vision_step` / `setCopilotBrain`)**.
@@ -57,7 +57,16 @@ Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `N
 
 She asks you before she runs a command, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock or an alarm, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat. Under Nyx you can change each kind of step to always, ask or never. In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a mission, no answer within 5 minutes means no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
 
+Commands that only show the state of the server, such as `df -h` or `uptime`, run without a question. The list is short and strict, and stands in `packages/sentinel/src/look-only.ts`.
+
 Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
+
+### What she knows by herself
+
+- **Your clock:** she knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
+- **Reminders and jobs:** ask in your own words. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent.
+- **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under Activity and answer it there.
+- **Her tools:** she sees about 30 everyday tools and looks up the others when she needs them. That costs less than half as much per message, and she picks the right one more easily.
 
 ### Leaving and coming back
 

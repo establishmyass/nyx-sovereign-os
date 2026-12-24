@@ -1,6 +1,6 @@
 /**
  * @nyx-os/cli — Unified v4.1 bootstrapper (`createNyxOs`) mounting the pure
- * 15-package Nyx OS v4.1 sovereign micro-kernel, all 94 native weapons, and full closed-loop autonomous wiring.
+ * 16-package Nyx OS v4.1 sovereign micro-kernel, all 95 native tools, and full closed-loop autonomous wiring.
  * @module @nyx-os/cli
  */
 
@@ -21,7 +21,7 @@ import {
   ToolRegistry,
 } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
-import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
+import { DEFAULT_PERSONA_PROFILE, NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxMissionsService } from '@nyx-os/missions'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
@@ -157,7 +157,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const allowPlanSignIn = /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_ALLOW_PLAN_SIGN_IN')?.trim() ?? '')
   const subscriptions = allowPlanSignIn ? parseSubscriptions(vault.resolve('SOVEREIGN_SUBSCRIPTIONS')) : []
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME') ?? 'Nyx'
-  const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE') ?? '亲爱的'
+  const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE') ?? DEFAULT_PERSONA_PROFILE.ownerTitle
   const archetype = (vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE') ?? 'hacker-girlfriend') as PersonaArchetype
 
   const llm = await kernel.mount(new NyxLlmService({ allowPlanSignIn }))
@@ -285,12 +285,23 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       const res = await agent.chat({
         sessionId: `mission:${mission.id}:step:${stepIndex}`,
         role: 'coder',
-        message: `Execute mission step #${stepIndex} for "${mission.title}" (${mission.objective}).\nStep: ${stepTitle}${verification ? `\nVerification: ${verification}` : ''}${rulesBlock}\nPrefix your reply with VERIFIED: or BLOCKED: followed by concise evidence.`,
+        message: [
+          `Execute mission step ${stepIndex + 1} of ${mission.steps.length} for "${mission.title}". The owner isn't here, so work on your own.`,
+          `Goal of the mission: ${mission.objective}`,
+          ...mission.steps.filter(step => step.stepIndex < stepIndex).map(step => `Done before: ${step.title}. ${step.evidence.slice(0, 600)}`),
+          `Your step: ${stepTitle}`,
+          verification ? `It is done when: ${verification}` : '',
+          rulesBlock.trim(),
+          'Do only this step, and check the result with a tool. End with one line that starts with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.',
+        ].filter(Boolean).join('\n'),
         actor: 'mission-autopilot',
         maxSteps: 8,
       })
-      const blocked = /^\s*BLOCKED:/i.test(res.text)
-      return { status: blocked ? 'blocked' : 'verified', evidence: res.text.slice(0, 1200) }
+      // Without her own word that the step is proven, it isn't done.
+      const [, verdict, proof = ''] = /(?:^|\n)\W*(VERIFIED|BLOCKED)\W*:\W*([\s\S]+)$/i.exec(res.text) ?? []
+      return verdict?.toUpperCase() === 'VERIFIED'
+        ? { status: 'verified', evidence: proof.trim().slice(0, 1200) }
+        : { status: 'blocked', evidence: (proof.trim() || res.text.trim() || 'The step ended without a result.').slice(0, 1200) }
     } catch (error) {
       return { status: 'blocked', evidence: error instanceof Error ? error.message : String(error) }
     }

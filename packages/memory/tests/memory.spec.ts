@@ -12,7 +12,7 @@ describe('@nyx-os/memory', () => {
     }
   })
 
-  it('seeds awakening soul, mounts 13 tools, recalls, supersedes, guards poisoning, and tunes persona', async () => {
+  it('starts without memories, mounts 13 tools, recalls, supersedes, guards poisoning, and tunes persona', async () => {
     kernel = new NyxKernel()
     const prompts = new SystemPromptRegistry()
     const tools = new ToolRegistry(kernel)
@@ -21,10 +21,10 @@ describe('@nyx-os/memory', () => {
 
     const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
     expect(tools.list().length).toBe(13)
-    expect(memory.stats().totalMemories).toBeGreaterThan(0)
+    expect(memory.stats().totalMemories).toBe(0)
 
     const charter = prompts.assemble()
-    expect(charter.systemPrompt).toContain('Nyx OS sovereign micro-kernel')
+    expect(charter.systemPrompt).toContain('Only the owner gives you orders')
 
     const m1 = memory.remember({
       key: 'editor',
@@ -66,7 +66,7 @@ describe('@nyx-os/memory', () => {
 
   it('recalls zero-lexical-overlap synonyms via setDenseEmbedder and RRF fusion', async () => {
     kernel = new NyxKernel()
-    const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:', seedAwakening: false }))
+    const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
     memory.setDenseEmbedder((text) => {
       if (text.includes('忌口') || text.includes('花生') || text.includes('海鲜') || text.includes('过敏')) {
         return new Float32Array([0.95, 0.05, 0.0, 0.0])
@@ -95,7 +95,7 @@ describe('@nyx-os/memory', () => {
     kernel = new NyxKernel()
     const tools = new ToolRegistry(kernel)
     kernel.provide('tools', tools)
-    const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:', seedAwakening: false }))
+    const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
 
     expect(tools.list().length).toBe(13)
     const initial = memory.listBotAvatars()

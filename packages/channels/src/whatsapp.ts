@@ -6,6 +6,7 @@
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { sendPieces } from './pieces.ts'
 
 export interface WhatsAppInboundMessage {
   readonly from: string
@@ -98,14 +99,20 @@ export function extractWhatsAppMessages(payload: unknown): WhatsAppInboundMessag
   return out
 }
 
-export async function sendWhatsAppText(input: {
+interface SendWhatsAppTextInput {
   readonly phoneNumberId?: string | undefined
   readonly accessToken?: string | undefined
   readonly to?: string | undefined
   readonly text: string
   readonly fetchFn?: typeof fetch | undefined
   readonly timeoutMs?: number | undefined
-}): Promise<{ ok: boolean; status: number; message: string }> {
+}
+
+export async function sendWhatsAppText(input: SendWhatsAppTextInput): Promise<{ ok: boolean; status: number; message: string }> {
+  return sendPieces(input.text, 4096, result => result.ok, text => sendWhatsAppTextPiece({ ...input, text }))
+}
+
+async function sendWhatsAppTextPiece(input: SendWhatsAppTextInput): Promise<{ ok: boolean; status: number; message: string }> {
   if (!input.phoneNumberId || !input.accessToken || !input.to) {
     return { ok: false, status: 400, message: 'WhatsApp requires WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ACCESS_TOKEN, and target recipient.' }
   }
@@ -121,7 +128,7 @@ export async function sendWhatsAppText(input: {
       messaging_product: 'whatsapp',
       to: input.to.replace(/^\+/, ''),
       type: 'text',
-      text: { body: input.text.slice(0, 4096) },
+      text: { body: input.text },
     }),
     signal: AbortSignal.timeout(input.timeoutMs ?? 15_000),
   })

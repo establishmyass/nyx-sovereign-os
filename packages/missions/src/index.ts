@@ -91,7 +91,7 @@ export class NyxMissionsService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'mission_create',
-            description: 'Create a persistent multi-stage autonomous mission with ordered verifiable steps.',
+            description: 'Start a job with several steps that goes on in the background, also after this conversation. You do its steps there one by one, so don\'t start them here. For something that you can finish now, just do it.',
             parameters: {
               title: { type: 'string', required: true, description: 'Concise mission title.' },
               objective: { type: 'string', required: true, description: 'Concrete end-state objective.' },
@@ -126,7 +126,7 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_step_update',
-            description: 'Advance a mission step status (`pending`, `in_progress`, `verified`, or `blocked`) and record verification evidence.',
+            description: 'Note how far a step of a mission is, with the proof that it is done.',
             parameters: {
               missionId: { type: 'string', required: true },
               stepIndex: { type: 'integer', required: true },
@@ -142,7 +142,7 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_escalate_blocker',
-            description: 'Mark a mission as blocked and escalate immediately to the owner via Proactive Pulse.',
+            description: 'Say that a mission can\'t go on, and tell the owner what is needed.',
             parameters: {
               missionId: { type: 'string', required: true },
               reason: { type: 'string', required: true },
@@ -154,7 +154,7 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_complete',
-            description: 'Complete a mission once all steps are verified and deliver a completion summary to the owner.',
+            description: 'Finish a mission after all its steps are proven, and tell the owner the result.',
             parameters: {
               missionId: { type: 'string', required: true },
               summary: { type: 'string', required: true },
@@ -168,7 +168,7 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_list',
-            description: 'List autonomous missions optionally filtered by status.',
+            description: 'List missions and how far they are.',
             parameters: {
               status: { type: 'string', enum: ['active', 'blocked', 'paused', 'completed', 'failed'] },
             },
@@ -178,7 +178,7 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_reflect',
-            description: 'Distill a mission failure, outage, or blocker into a reusable Reflexion preventive rule.',
+            description: 'Note what to do differently after something went wrong.',
             parameters: {
               missionId: { type: 'string' },
               triggerPattern: { type: 'string', required: true },
@@ -196,7 +196,7 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_lessons',
-            description: 'Semantically recall past Reflexion failure-to-rule lessons relevant to a task or mission.',
+            description: 'Look up what you learned from earlier failures that fits a job.',
             parameters: {
               query: { type: 'string', required: true },
               limit: { type: 'integer' },
@@ -206,8 +206,20 @@ export class NyxMissionsService extends BaseNyxService {
             }),
           })),
           tools.register(defineTool({
+            name: 'mission_answer',
+            description: 'Go on with a mission that is stuck, after the owner said what it needs, or drop a mission that they no longer want.',
+            parameters: {
+              missionId: { type: 'string', required: true },
+              answer: { type: 'string', description: 'What the owner said, for the steps that follow.' },
+              drop: { type: 'boolean', description: 'True to give the mission up.' },
+            },
+            execute: args => args.drop === true
+              ? this.dropMission(String(args.missionId))
+              : this.resumeMission(String(args.missionId), typeof args.answer === 'string' ? args.answer : ''),
+          })),
+          tools.register(defineTool({
             name: 'mission_autopilot_step',
-            description: 'Execute the next unverified step of an active autonomous mission using the wired step executor and auto-complete or escalate blockers.',
+            description: 'Work on the next open step of a mission now.',
             parameters: {
               missionId: { type: 'string' },
             },
@@ -267,7 +279,7 @@ export class NyxMissionsService extends BaseNyxService {
       if (nextStep === undefined) {
         const done = await this.completeMission({
           missionId: mission.id,
-          summary: `Autopilot verified all ${mission.steps.length} step(s).`,
+          summary: `All ${mission.steps.length} steps are done.`,
         })
         return { executed: true, mission: done, outcome: 'completed' }
       }
@@ -299,7 +311,7 @@ export class NyxMissionsService extends BaseNyxService {
         if (allVerified) {
           const completed = await this.completeMission({
             missionId: mission.id,
-            summary: `Autopilot verified all ${mission.steps.length} step(s). Final evidence: ${result.evidence.slice(0, 400)}`,
+            summary: result.evidence.slice(0, 600),
           })
           return { executed: true, mission: completed, stepIndex: nextStep.stepIndex, outcome: 'completed' }
         }
@@ -330,17 +342,13 @@ export class NyxMissionsService extends BaseNyxService {
     return this.store.setStatus(missionId, 'paused')
   }
 
-  resumeMission(missionId: string): MissionRecord {
-    return this.store.setStatus(missionId, 'active')
-  }
-
   async escalateBlocker(input: { readonly missionId: string; readonly reason: string }): Promise<MissionRecord> {
     const mission = this.store.markBlocked(input.missionId, input.reason)
     const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
     if (pulse !== undefined) {
       await pulse.notify({
-        title: `Mission blocked: ${mission.title}`,
-        body: `Mission \`${mission.id}\` requires your input:\n\n${input.reason}`,
+        title: `Stuck: ${mission.title}`,
+        body: input.reason,
         urgency: 'high',
         source: 'missions',
         tags: ['mission', 'blocked'],
@@ -354,7 +362,7 @@ export class NyxMissionsService extends BaseNyxService {
     const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
     if (pulse !== undefined) {
       await pulse.notify({
-        title: `Mission completed: ${mission.title}`,
+        title: `Done: ${mission.title}`,
         body: input.summary,
         urgency: 'normal',
         source: 'missions',
@@ -362,6 +370,14 @@ export class NyxMissionsService extends BaseNyxService {
       })
     }
     return mission
+  }
+
+  resumeMission(missionId: string, answer: string = ''): MissionRecord {
+    return this.store.resume(missionId, answer)
+  }
+
+  dropMission(missionId: string): MissionRecord {
+    return this.store.setStatus(missionId, 'failed')
   }
 
   getMission(missionId: string): MissionRecord | undefined {

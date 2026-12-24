@@ -159,7 +159,7 @@ export function createDataQueryTool(ctx: DataQueryContext): NyxTool {
 
   return defineTool({
     name: 'data_query',
-    description: 'Run strictly read-only SQL analytics (SELECT/WITH/EXPLAIN) over workspace SQLite (.sqlite/.db), CSV, JSON, JSONL files, or inline jsonRows via built-in node:sqlite.',
+    description: 'Ask a question in SQL about a SQLite, CSV or JSON file, or rows that you pass. It only reads.',
     parameters: {
       sql: { type: 'string', required: true },
       filePath: { type: 'string' },

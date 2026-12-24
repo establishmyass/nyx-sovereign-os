@@ -5,6 +5,8 @@
  */
 
 import type { ApprovalDecisionAction, PendingImApproval } from '@nyx-os/sentinel'
+import { splitMessage } from './pieces.ts'
+import { toTelegramHtml } from './telegram-html.ts'
 
 export interface TelegramMediaItem {
   readonly kind: 'image' | 'audio' | 'document'
@@ -78,6 +80,9 @@ export function parseTelegramAllowlist(raw: string | undefined): string[] {
  * Self-contained Telegram Bot API bridge using native `fetch` long-polling.
  * Rejects all messages and callbacks from users outside `allowedUserIds`.
  */
+/** Telegram takes 4096 characters after the format is read. A little less leaves room for signs that count double. */
+const TELEGRAM_LIMIT = 3900
+
 export class TelegramBotBridge {
   private readonly token: string
   private readonly allowedUsers: Set<string>
@@ -210,6 +215,12 @@ export class TelegramBotBridge {
       text: text.slice(0, 4096),
     }).catch(() => ({ ok: false }))
     return out.ok
+  }
+
+  /** Send Markdown as Telegram shows it. If Telegram refuses the format, send the plain text. */
+  private async sendFormatted(method: 'sendMessage' | 'editMessageText', target: Record<string, unknown>, text: string): Promise<void> {
+    const out = await this.callApi(method, { ...target, text: toTelegramHtml(text), parse_mode: 'HTML' }).catch(() => ({ ok: false }))
+    if (!out.ok) await this.callApi(method, { ...target, text }).catch(() => undefined)
   }
 
   /** Push a notification to every authorized Telegram chat known to the bridge. */
@@ -420,21 +431,28 @@ export class TelegramBotBridge {
           await this.editMessageText(chatId, placeholderId, fullTextSoFar)
         }
       }
-      const reply = await this.hooks.onMessage({
-        chatId,
-        userId,
-        isPrivate,
-        text: rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]'),
-        media,
-        onProgressDelta,
-      })
-      if (reply.length > 0) {
-        if (placeholderId !== undefined && placeholderId > 0) {
-          await this.editMessageText(chatId, placeholderId, reply)
-        } else {
-          await this.sendMessage(chatId, reply)
-        }
+      let reply: string
+      try {
+        reply = await this.hooks.onMessage({
+          chatId,
+          userId,
+          isPrivate,
+          text: rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]'),
+          media,
+          onProgressDelta,
+        })
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        // The owner stopped it, or wrote something new instead.
+        if (/stopped|something new/i.test(reason)) return
+        await this.sendMessage(chatId, isPrivate ? `I couldn't finish this. ${reason.slice(0, 300)}` : 'I couldn\'t finish this. Please try again later.')
+        return
       }
+      const [first, ...others] = splitMessage(reply, TELEGRAM_LIMIT)
+      if (first === undefined) return
+      if (placeholderId !== undefined && placeholderId > 0) await this.sendFormatted('editMessageText', { chat_id: chatId, message_id: placeholderId }, first)
+      else await this.sendFormatted('sendMessage', { chat_id: chatId }, first)
+      for (const piece of others) await this.sendFormatted('sendMessage', { chat_id: chatId }, piece)
     }
   }
 
@@ -448,7 +466,8 @@ export class TelegramBotBridge {
         )
         if (res.ok && Array.isArray(res.result)) {
           for (const raw of res.result) {
-            await this.handleUpdate(raw as TelegramUpdate)
+            // Don't wait for the answer. Her question to the owner is answered by a later update.
+            void this.handleUpdate(raw as TelegramUpdate).catch(() => undefined)
           }
         }
       } catch {

@@ -7,35 +7,54 @@
 import type { NyxToolSchema } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 
-const CORE_ALWAYS_ON = new Set<string>([
+/** What nearly every conversation may need. A short list costs less and leads to better choices. */
+const EVERYDAY_TOOLS = new Set<string>([
+  'tool_search',
+  'web_search',
+  'web_fetch',
+  'browser_cdp',
   'bash_exec',
+  'process_manage',
   'fs_read',
   'fs_write',
   'fs_edit',
   'fs_list',
   'fs_search',
-  'web_fetch',
-  'web_search',
-  'tool_search',
+  'data_query',
   'memory_remember',
   'memory_recall',
+  'memory_supersede',
+  'memory_forget',
+  'session_recall',
+  'schedule_manage',
+  'memory_commitment_add',
+  'memory_commitment_done',
+  'channel_send',
+  'connector_execute',
+  'artifact_publish',
+  'persona_tune',
+  'subagent_delegate',
   'mission_create',
   'mission_step_update',
+  'mission_answer',
   'skill_read',
-  'session_recall',
-  'subagent_delegate',
 ])
 
-const ROLE_PREFIXES: Record<ModelRoleId, readonly string[]> = {
-  coordinator: ['memory_', 'mission_', 'cortex_', 'channel_', 'draft_', 'teammate_', 'skill_', 'artifact_', 'council_', 'vault_', 'mesh_', 'data_'],
-  architect: ['memory_', 'mission_', 'fs_', 'git_', 'data_', 'artifact_', 'skill_', 'council_', 'vault_', 'mesh_'],
-  coder: ['fs_', 'git_', 'data_', 'bash_', 'process_', 'forge_', 'mcp_', 'ssh_'],
-  researcher: ['web_', 'browser_', 'data_', 'memory_', 'connector_', 'email_', 'artifact_'],
-  'vision-gui': ['browser_', 'skydive_', 'fs_', 'artifact_'],
-  companion: ['memory_', 'persona_', 'cortex_', 'channel_', 'schedule_'],
-  'heartbeat-daemon': ['pulse_', 'cortex_', 'mission_', 'schedule_', 'email_', 'sentinel_'],
-  'private-local': ['fs_', 'git_', 'data_', 'bash_', 'memory_', 'process_', 'skill_'],
+/** More tools for the roles that work on one kind of thing. */
+const ROLE_PREFIXES: Partial<Record<ModelRoleId, readonly string[]>> = {
+  architect: ['mission_', 'git_', 'skill_', 'council_', 'mesh_'],
+  coder: ['git_', 'forge_', 'mcp_', 'ssh_', 'skill_'],
+  researcher: ['email_', 'memory_'],
+  'vision-gui': ['skydive_'],
+  'heartbeat-daemon': ['pulse_', 'cortex_', 'mission_', 'email_', 'mesh_', 'router_status', 'memory_commitment_'],
+  'private-local': ['git_', 'skill_'],
 }
+
+/** Tools that the owner added: plugins, and tools that she made with them. */
+const isAdded = (name: string): boolean => name.startsWith('custom_') || name.startsWith('mcp_') && !BUILT_IN_MCP_TOOLS.has(name)
+const BUILT_IN_MCP_TOOLS = new Set(['mcp_connect_server', 'mcp_list_servers', 'mcp_remove_server', 'mcp_sync_tools'])
+/** With more plugins than this, she finds their tools with `tool_search`. */
+const MAX_ADDED_TOOLS = 40
 
 export function selectToolsForTurn(
   allSchemas: readonly NyxToolSchema[],
@@ -55,8 +74,9 @@ export function selectToolsForTurn(
   if (!smartActive) return pool.slice(0, 128)
 
   const prefixes = ROLE_PREFIXES[options.role] ?? []
+  const showAdded = pool.filter(schema => isAdded(schema.name)).length <= MAX_ADDED_TOOLS
   return pool.filter((schema) => {
-    if (CORE_ALWAYS_ON.has(schema.name)) return true
+    if (EVERYDAY_TOOLS.has(schema.name) || (showAdded && isAdded(schema.name))) return true
     if (options.sessionUnlocked.has(schema.name)) return true
     return prefixes.some(prefix => schema.name.startsWith(prefix))
   }).slice(0, 128)
@@ -67,15 +87,18 @@ export function searchToolSchemas(
   query: string,
   limit: number = 10,
 ): NyxToolSchema[] {
-  const tokens = query.toLowerCase().split(/\s+/).filter(Boolean)
-  if (tokens.length === 0) return allSchemas.slice(0, limit)
+  const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2 && !FILLER.has(word))
+  if (words.length === 0) return []
   return allSchemas
     .map((schema) => {
-      const hay = `${schema.name} ${schema.description}`.toLowerCase()
+      const name = schema.name.toLowerCase()
+      const about = schema.description.toLowerCase()
       let score = 0
-      for (const t of tokens) {
-        if (schema.name.toLowerCase().includes(t)) score += 3
-        if (hay.includes(t)) score += 1
+      for (const word of words) {
+        // "lights" finds "light", and "commit" finds "commits".
+        const stem = word.length > 4 ? word.replace(/(?:ing|es|s)$/, '') : word
+        if (name.includes(stem)) score += 3
+        if (about.includes(stem)) score += 1
       }
       return { schema, score }
     })
@@ -84,3 +107,5 @@ export function searchToolSchemas(
     .slice(0, Math.max(1, Math.min(25, limit)))
     .map(item => item.schema)
 }
+
+const FILLER = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'tool', 'tools', 'use', 'how', 'can', 'you', 'your', 'one', 'all', 'any', 'owner'])

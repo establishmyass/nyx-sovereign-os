@@ -291,7 +291,7 @@ export class NyxForgeService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'forge_create_tool',
-            description: 'Create or update a persistent `custom_*` dynamic tool (`http-json` or `shell-template`) and hot-mount it immediately. Reference secrets via {{secret:ENV_VAR_NAME}}; plaintext secrets are rejected.',
+            description: 'Make a new tool for yourself, for something that you need again and again: a call to a web service or a command with blanks. Write keys only as {{secret:NAME}}.',
             parameters: {
               name: { type: 'string', required: true },
               description: { type: 'string', required: true },
@@ -322,13 +322,13 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'forge_list_tools',
-            description: 'List all dynamically forged Nyx OS tools and their enabled status.',
+            description: 'List the tools that you made.',
             parameters: {},
             execute: () => ({ tools: this.listTools() }),
           })),
           tools.register(defineTool({
             name: 'forge_toggle_tool',
-            description: 'Enable or disable a dynamically forged tool, hot-mounting or unmounting it live.',
+            description: 'Turn a tool that you made on or off.',
             parameters: {
               name: { type: 'string', required: true },
               enabled: { type: 'boolean', required: true },
@@ -337,19 +337,19 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'forge_delete_tool',
-            description: 'Unmount and permanently delete a dynamically forged tool.',
+            description: 'Delete a tool that you made.',
             parameters: { name: { type: 'string', required: true } },
             execute: args => ({ deleted: this.deleteTool(String(args.name ?? '')), name: String(args.name ?? '') }),
           })),
           tools.register(defineTool({
             name: 'forge_health_audit',
-            description: 'Audit empirical reliability metrics across forged tools to spot Library Drift and quarantined endpoints.',
+            description: 'See which of the tools that you made fail often.',
             parameters: {},
             execute: () => this.healthAudit(),
           })),
           tools.register(defineTool({
             name: 'mcp_connect_server',
-            description: 'Connect a zero-dep MCP server (`stdio` or Streamable `http`), discover its tools, persist it, and hot-mount them onto Nyx OS as `mcp_<server>_<tool>`.',
+            description: 'Add a plugin (an MCP server). Its tools then belong to yours.',
             parameters: {
               name: { type: 'string', required: true },
               transport: { type: 'string', required: true, enum: ['stdio', 'http'] },
@@ -369,25 +369,25 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mcp_list_servers',
-            description: 'List all connected MCP servers and their discovered tool counts.',
+            description: 'List the plugins and how many tools each one has.',
             parameters: {},
             execute: () => ({ servers: this.listMcpServers() }),
           })),
           tools.register(defineTool({
             name: 'mcp_sync_tools',
-            description: 'Re-sync tools/list from a connected MCP server and re-mount them live.',
+            description: 'Read a plugin\'s list of tools again.',
             parameters: { name: { type: 'string', required: true } },
             execute: async args => this.syncMcpServer(String(args.name ?? '')),
           })),
           tools.register(defineTool({
             name: 'mcp_remove_server',
-            description: 'Unmount and remove a connected MCP server.',
+            description: 'Remove a plugin and its tools.',
             parameters: { name: { type: 'string', required: true } },
             execute: args => ({ removed: this.removeMcpServer(String(args.name ?? '')) }),
           })),
           tools.register(defineTool({
             name: 'draft_stage',
-            description: 'Stage an outbound action draft (email, calendar invite, tweet, message) awaiting owner approval or edits before sending.',
+            description: 'Prepare a mail, message, invitation or post for the owner to approve, change or reject before it goes out.',
             parameters: {
               kind: { type: 'string', required: true },
               title: { type: 'string', required: true },
@@ -409,7 +409,7 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'draft_list',
-            description: 'List staged outbound business drafts (pending, approved, rejected, executed, failed).',
+            description: 'List prepared drafts and what became of them.',
             parameters: {
               status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'executed', 'failed'] },
             },
@@ -419,7 +419,7 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'draft_decide',
-            description: 'Approve (optionally editing payload) or reject a staged outbound business draft. Approving executes the underlying connector action.',
+            description: 'Send or reject a prepared draft, as the owner said.',
             parameters: {
               id: { type: 'string', required: true },
               decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
@@ -435,7 +435,7 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'connector_execute',
-            description: 'Call a productivity connector (`gmail`, `google_calendar`, `google_drive`, `notion`, `linear`, `github`, `x`). External writes automatically stage a pending draft unless approved.',
+            description: 'Use Gmail, Google Calendar, Google Drive, Notion, Linear, GitHub or X. Anything that changes or sends something waits as a draft for the owner\'s yes.',
             parameters: {
               connector: { type: 'string', required: true, enum: ['gmail', 'google_calendar', 'google_drive', 'notion', 'linear', 'github', 'x'] },
               op: { type: 'string', required: true },
