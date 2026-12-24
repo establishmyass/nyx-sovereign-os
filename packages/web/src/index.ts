@@ -624,6 +624,7 @@ export class NyxWebService extends BaseNyxService {
       commerceOrders: agent === undefined ? [] : agent.listCommerceOrders(20),
       vaultStatus: vault === undefined ? [] : vault.listSecretStatus(KNOWN_VAULT_SECRET_KEYS),
       vaultKeys: vault === undefined ? [] : vault.listVaultKeys(),
+      planSignIn: llm?.allowPlanSignIn ?? false,
       oauthStatuses: llm === undefined ? [] : llm.oauth.listStatuses(vault),
       pairingCodes: mesh === undefined ? [] : mesh.listPairingCodes(),
       pushStatus: this.pushHub.status(vault),
@@ -1411,6 +1412,10 @@ export class NyxWebService extends BaseNyxService {
       const mesh = this.kernel.require<NyxMeshService>('mesh')
       const ttlMs = typeof payload.ttlMs === 'number' ? payload.ttlMs : 600_000
       return mesh.createPairingCode(ttlMs)
+    }
+
+    if (action.startsWith('oauth.') && !this.kernel.require<NyxLlmService>('llm').allowPlanSignIn) {
+      throw new Error('Plan sign-in is off, so models use API keys only. Set NYX_ALLOW_PLAN_SIGN_IN=true and restart to turn it on.')
     }
 
     if (action === 'oauth.copilotStart') {

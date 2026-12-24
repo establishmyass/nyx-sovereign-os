@@ -119,12 +119,15 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   kernel.provide('http', http)
 
   const dailyBudgetUsd = Number(vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10')
-  const subscriptions = parseSubscriptions(vault.resolve('SOVEREIGN_SUBSCRIPTIONS'))
+  // API keys only, unless the owner turns plan sign-in on. Without it no plan is assumed to pay for a call,
+  // so every call counts against the daily budget.
+  const allowPlanSignIn = /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_ALLOW_PLAN_SIGN_IN')?.trim() ?? '')
+  const subscriptions = allowPlanSignIn ? parseSubscriptions(vault.resolve('SOVEREIGN_SUBSCRIPTIONS')) : []
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME') ?? 'Nyx'
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE') ?? '亲爱的'
   const archetype = (vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE') ?? 'hacker-girlfriend') as PersonaArchetype
 
-  const llm = await kernel.mount(new NyxLlmService())
+  const llm = await kernel.mount(new NyxLlmService({ allowPlanSignIn }))
   const memory = await kernel.mount(new NyxMemoryService({
     path: join(dbDir, 'memory.sqlite'),
     initialPersona: { agentName, ownerTitle, archetype },
@@ -202,7 +205,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   // Wire optional dense embeddings (PC GPU / OpenAI `/embeddings`, falling back cleanly offline).
   memory.setDenseEmbedder(async (text) => {
     const node = mesh.listOnlinePcGpuNodes()[0]
-    const openaiKey = vault.resolve('OPENAI_API_KEY') ?? vault.resolve('OPENAI_OAUTH_TOKEN')
+    const openaiKey = vault.resolve('OPENAI_API_KEY') ?? (allowPlanSignIn ? vault.resolve('OPENAI_OAUTH_TOKEN') : undefined)
     const baseUrl = node !== undefined
       ? node.llmEndpoint
       : (openaiKey !== undefined ? (vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1') : undefined)
