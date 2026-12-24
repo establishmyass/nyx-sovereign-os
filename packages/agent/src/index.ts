@@ -227,6 +227,8 @@ export interface AgentChatRequest {
   readonly allowedTools?: ReadonlySet<string>
   /** Go on with this turn after a restart. For the owner's own messages, not for jobs that start again by themselves. */
   readonly durable?: boolean
+  /** Take the place of the owner's last message, which has this id. Its files stay unless new ones come along. */
+  readonly replaces?: number
   /** The owner said this in a voice call and will hear the answer. */
   readonly spoken?: boolean
   /** A key from the device that sent the message. Sending it again joins the first run. */
@@ -251,6 +253,9 @@ export interface NyxAgentOptions {
   readonly shareSecret?: string
   readonly autoCaptureMemory?: boolean
 }
+
+/** Steps that leave nothing behind. She needn't hear about them again when the owner changes a message. */
+const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|tool_search|skill_read|data_query|fs_(?:read|list|search))/
 
 const VALID_ROLES = [
   'coordinator',
@@ -869,6 +874,7 @@ export class NyxAgentService extends BaseNyxService {
   listMessages(sessionId: string, limit?: number, beforeId?: number): StoredMessageRecord[] {
     return this.store.listMessages(sessionId, limit, beforeId)
   }
+  renameSession(sessionId: string, title: string): boolean { return this.store.renameSession(sessionId, title) }
   searchSessions(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
     return this.store.searchMessages(query, limit)
   }
@@ -1148,6 +1154,13 @@ export class NyxAgentService extends BaseNyxService {
     return { route: 'deepseek/deepseek-flash' }
   }
 
+  /** Whether she can't answer yet, because no model has a key. */
+  async isKeyMissing(): Promise<boolean> {
+    const { route, fallbackRoute } = this.resolveRoute('coordinator')
+    const llm = this.kernel.require<NyxLlmService>('llm')
+    return await llm.missingKey(route) !== undefined && (fallbackRoute === undefined || await llm.missingKey(fallbackRoute) !== undefined)
+  }
+
   /** The time zone of the owner's device. Until one is known, the one of the quiet hours. */
   ownerTimeZone(): string {
     const known = this.kernelRef?.get<SettingsStore>('settings')?.get('timeZone')
@@ -1160,7 +1173,7 @@ export class NyxAgentService extends BaseNyxService {
       role: row.role,
       content: [
         timeZone !== undefined && row.role === 'user' ? `[${ownerTime(row.createdAt, timeZone)}]\n${row.content}` : row.content,
-        row.context === undefined ? '' : `[From your memory, in case it helps. The owner didn't write this.]\n${row.context}`,
+        row.context === undefined ? '' : `[What you know already, in case it helps. The owner didn't write this.]\n${row.context}`,
       ].filter(Boolean).join('\n\n') || row.content,
       ...(row.attachments !== undefined && row.attachments.length > 0 ? { attachments: row.attachments } : {}),
       ...(row.toolCalls.length > 0 ? { toolCalls: row.toolCalls } : {}),
@@ -1440,15 +1453,26 @@ export class NyxAgentService extends BaseNyxService {
     // Channels only let the owner's own accounts through, so in a private chat their messages are the owner's words.
     const isOwnerTurn = audience === 'private' && isOwnerActor(req.actor ?? (teammate === undefined ? 'owner' : `teammate:${teammate.id}`))
     if (resumed?.messageSaved !== true) {
+      const before = req.replaces === undefined ? undefined : this.store.takeBackFrom(session.id, req.replaces)
+      if (req.replaces !== undefined && before === undefined) throw new Error('That message can\'t be changed any more. Send a new one.')
+      const alreadyDone = (before ?? []).flatMap(message => message.toolCalls)
+        .filter(call => !ONLY_LOOKS.test(call.name))
+        .map(call => `- Before the owner changed this message, you already used ${call.name}, and that stays done: ${JSON.stringify(call.arguments).slice(0, 300)}`)
+      if (before?.[0] !== undefined && forwardedAttachments.length === 0) {
+        forwardedAttachments.push(...before[0].attachments ?? [])
+        const files = before[0].content.indexOf('\n\n[Attached Document: ')
+        if (files !== -1 && !enrichedMessage.includes('\n\n[Attached Document: ')) enrichedMessage += before[0].content.slice(files)
+      }
       const inMind = audience === 'private' && (isOwnerTurn || req.actor === 'scheduler') ? memory?.whatMatters(req.message) ?? [] : []
       const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
       if (isOwnerTurn) sentinel?.noteOwnerWords(session.id, req.message)
       // The shield treats this like a look into her memory.
       if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
+      const context = [...alreadyDone, ...inMind.map(item => `- ${item.content.replace(/\s+/g, ' ').slice(0, 500)}`)].join('\n')
       const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,
-        ...(inMind.length === 0 ? {} : { context: inMind.map(item => `- ${item.content.replace(/\s+/g, ' ').slice(0, 500)}`).join('\n') }),
+        ...(context === '' ? {} : { context }),
         ...(forwardedAttachments.length > 0 ? { attachments: forwardedAttachments } : {}),
       })
       run.baseMessageId = saved.id

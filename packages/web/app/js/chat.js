@@ -5,6 +5,7 @@ import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import * as live from './live.js'
 import { BLOCK_MS, openMic, toWav } from './mic.js'
+import { plainAnswer } from './plain-answer.js'
 import { createTurn, ownerBubble, renderMessages } from './turn.js'
 import { startCall } from './voice-call.js'
 
@@ -33,12 +34,16 @@ export function chatScreen() {
   /** @type {any[]} */
   let messages = []
   let hasMore = false
+  let isAnswering = false
   /** @type {{ runId: string, turn: any, bubble: any, stream: EventSource } | undefined} */
   let running
   /** @type {any[]} */
   let queued = []
   /** @type {any[]} */
   let files = []
+  /** The id of the message that the next one replaces. */
+  let replaces = 0
+  let isKeyMissing = false
   let closed = false
   let loadCount = 0
   const offs = /** @type {(() => void)[]} */ ([])
@@ -77,6 +82,7 @@ export function chatScreen() {
     },
   })
   const picker = h('input', { type: 'file', multiple: true, hidden: true, accept: 'image/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json', onchange: () => { void addFiles([...picker.files]); picker.value = '' } })
+  const editRow = h('div.editing', { hidden: true }, icon('edit'), h('span', {}, 'Changing your last message'), h('button.icon', { type: 'button', 'aria-label': 'Leave it as it was', onclick: () => { leaveEdit(); input.value = ''; resize() } }, icon('close')))
   const fileRow = h('div.files', { hidden: true })
   const mic = iconButton('mic', 'Dictate', () => { void dictate() })
   const sendButton = h('button.icon.send', { type: 'button', 'aria-label': 'Send', title: 'Send', onclick: () => { if (sendButton.classList.contains('stop')) void stop(); else void send() } }, icon('send'))
@@ -86,7 +92,7 @@ export function chatScreen() {
   },
   h('header', {}, herFace, h('div.who', {}, title, status), iconButton('phone', 'Voice call', talkToHer), iconButton('plus', 'New chat', startNew), iconButton('menu', 'Your chats', () => { drawer.classList.add('open') }, '.menu-button')),
   scroller,
-  h('div.composer', {}, h('div.box', {}, fileRow, input, h('div.row', {}, iconButton('clip', 'Add a file', () => picker.click()), mic, h('span.grow'), sendButton)), picker))
+  h('div.composer', {}, h('div.box', {}, editRow, fileRow, input, h('div.row', {}, iconButton('clip', 'Add a file', () => picker.click()), mic, h('span.grow'), sendButton)), picker))
   const el = h('div.chat', {}, drawer, talk)
 
   // ── Following the conversation ───────────────────────────────────────────
@@ -121,7 +127,16 @@ export function chatScreen() {
   function showMessages() {
     saved.replaceChildren(
       ...(hasMore ? [h('button.small.older', { type: 'button', onclick: loadOlder }, 'Show earlier messages')] : []),
-      ...renderMessages(messages),
+      ...renderMessages(messages, isAnswering || placeOf(sessionId) ? {} : {
+        onEdit: (message, words) => {
+          replaces = message.id
+          editRow.hidden = false
+          input.value = words
+          resize()
+          input.focus()
+        },
+        onAgain: (message, words) => { replaces = message.id; void send(words || 'Please look at this.') },
+      }),
     )
   }
 
@@ -141,8 +156,13 @@ export function chatScreen() {
   }
 
   function welcome() {
-    return h('div.empty.waiting', {}, face(92), h('h2', {}, `Hi, I'm ${herName()}`), h('p', {}, 'Ask me something, or give me something to do.'),
+    return h('div.empty.waiting', {}, face(92), h('h2', {}, `Hi, I'm ${herName()}`), !isKeyMissing ? h('p', {}, 'Ask me something, or give me something to do.') : h('p', {}, 'Before I can answer, I need a key for an AI model. ', h('a', { href: '/nyx?go=ai-model', data: { nav: '1' } }, 'Add it here')),
       h('div.starters', {}, STARTERS.map(text => h('button', { type: 'button', onclick: () => { input.value = text; resize(); input.focus() } }, text))))
+  }
+
+  function leaveEdit() {
+    replaces = 0
+    editRow.hidden = true
   }
 
   /** Read the conversation again and join the answer that is being written. */
@@ -155,6 +175,8 @@ export function chatScreen() {
         if (closed || count !== loadCount || id !== sessionId) return
         messages = data.messages
         hasMore = data.hasMore
+        isAnswering = data.openRuns.length > 0
+        isKeyMissing = data.isKeyMissing === true
         if (!fresh) { showMessages(); return }
         const [first, ...others] = data.openRuns
         queued = others.filter((/** @type {any} */ run) => run.status === 'queued')
@@ -251,8 +273,15 @@ export function chatScreen() {
   async function send(text) {
     const words = text ?? input.value.trim()
     if (words === '' && files.length === 0) return
+    if (text === undefined && files.length === 0 && await answered(words)) return
     if (sessionId === '') open(`app-${newKey().slice(0, 12)}`, false)
-    const message = { clientKey: newKey(), sessionId, text: words, attachments: text === undefined ? files : [], createdAt: Date.now(), timeZone: timeZone() }
+    const message = { clientKey: newKey(), sessionId, text: words, attachments: text === undefined ? files : [], createdAt: Date.now(), timeZone: timeZone(), ...(replaces === 0 ? {} : { replaces }) }
+    if (replaces !== 0) {
+      // The old message and its answer go now, so that nothing stands there twice.
+      messages = messages.slice(0, messages.findIndex(item => item.id === replaces))
+      leaveEdit()
+      showMessages()
+    }
     if (text === undefined) {
       input.value = ''
       files = []
@@ -270,6 +299,31 @@ export function chatScreen() {
     void flush()
   }
 
+  /**
+   * A plain "yes" or "no" answers the question on the screen. It has to be the only one, and has stood there long
+   * enough to be read, so that a "yes" to something else never approves a step.
+   * @param {string} words
+   */
+  async function answered(words) {
+    const decision = plainAnswer(words)
+    const open = [...now.querySelectorAll('.question:not(.answered)')]
+    if (decision === undefined || open.length === 0) return false
+    const [card] = open
+    const place = card.getBoundingClientRect()
+    const view = scroller.getBoundingClientRect()
+    const isSeen = place.bottom > view.top + 40 && place.top < view.bottom - 40 && Date.now() - card.shownAt > 1500
+    if (open.length > 1 || !isSeen) {
+      card.scrollIntoView({ block: 'center' })
+      toast(open.length > 1 ? 'She asks more than one thing. Please press a button for each.' : 'Please look at her question first.')
+      return true
+    }
+    input.value = ''
+    resize()
+    await card.answer(decision)
+    showState()
+    return true
+  }
+
   /** @param {any} message */
   async function retry(message) {
     const { problem: _problem, ...clean } = message
@@ -277,14 +331,17 @@ export function chatScreen() {
     await flush()
   }
 
+  const nextOut = async () => (await db.outbox()).filter((/** @type {any} */ message) => message.problem === undefined)
+
   let flushing = false
+  let flushAgain = false
   /** Send what waits, in the order in which it was written. */
   async function flush() {
-    if (flushing) return
+    // A message can come while the last ones are on their way. The list is read again for it.
+    if (flushing) { flushAgain = true; return }
     flushing = true
     try {
-      for (const message of await db.outbox()) {
-        if (message.problem !== undefined) continue
+      for (let [message] = await nextOut(); message !== undefined; [message] = await nextOut()) {
         try {
           await call('/api/messages', message)
           await db.dropFromOutbox(message.clientKey)
@@ -293,6 +350,7 @@ export function chatScreen() {
           if (error instanceof OfflineError) {
             const worker = /** @type {any} */ (await navigator.serviceWorker?.getRegistration())
             await worker?.sync?.register('nyx-outbox').catch(() => undefined)
+            if (!closed && live.isOnline) setTimeout(() => { if (!closed) void flush() }, 3000)
             break
           }
           await db.addToOutbox({ ...message, problem: error instanceof Error ? error.message : String(error) })
@@ -301,7 +359,10 @@ export function chatScreen() {
     } finally {
       flushing = false
     }
-    if (!closed) await refresh()
+    if (flushAgain) {
+      flushAgain = false
+      await flush()
+    } else if (!closed) await refresh()
   }
 
   async function stop() {
@@ -400,7 +461,7 @@ export function chatScreen() {
     list.replaceChildren(...items.map(item => h(`div.chat-row${item.id === sessionId ? '.current' : ''}`, {},
       h('button.open', { type: 'button', 'aria-current': item.id === sessionId ? 'true' : undefined, onclick: () => { drawer.classList.remove('open'); open(item.id) } },
         h('b', {}, item.title), h('small', {}, [placeOf(item.id), when(item.updatedAt)].filter(Boolean).join(' · '))),
-      iconButton('trash', `Delete "${item.title}"`, () => { void remove(item) }))))
+      iconButton('more', `More about "${item.title}"`, () => { void manage(item) }))))
     if (items.length === 0) list.append(h('p.none', {}, 'Nothing here yet.'))
   }
 
@@ -416,6 +477,40 @@ export function chatScreen() {
       const ids = new Set(hits.map((/** @type {any} */ hit) => hit.sessionId))
       showSessions([...inTitle, ...sessions.filter(item => ids.has(item.id) && !inTitle.includes(item))])
     }, 200)
+  }
+
+  /** @param {any} item */
+  async function manage(item) {
+    let next = ''
+    const choose = (/** @type {string} */ what) => (/** @type {any} */ event) => { next = what; event.target.closest('dialog').close() }
+    const done = await ask({
+      title: 'This chat',
+      fields: [
+        h('label', { for: 'chat-name' }, 'Name'), h('input', { id: 'chat-name', type: 'text', name: 'title', maxlength: 100, value: item.title, required: true }),
+        h('div.choices', {}, h('button', { type: 'button', onclick: choose('keep') }, 'Save as a file'), h('button.warn', { type: 'button', onclick: choose('delete') }, 'Delete')),
+      ],
+      action: 'Save the name',
+      submit: async (form) => { item.title = (await call('/api/sessions/rename', { id: item.id, title: form.get('title') })).title },
+    })
+    if (done) showSessions(sessions)
+    else if (next === 'delete') await remove(item)
+    else if (next === 'keep') await saveAsFile(item).catch(error => toast(error instanceof Error ? error.message : String(error)))
+  }
+
+  /** The whole chat as a text file, made on this device. @param {any} item */
+  async function saveAsFile(item) {
+    /** @type {any[]} */
+    let all = []
+    for (let hasOlder = true; hasOlder;) {
+      const part = await call(`/api/conversation?sessionId=${encodeURIComponent(item.id)}${all[0] === undefined ? '' : `&before=${all[0].id}`}`)
+      all = [...part.messages, ...all]
+      hasOlder = part.hasMore && part.messages.length > 0
+    }
+    const words = all.filter(message => message.role !== 'tool' && message.content.trim() !== '')
+      .map(message => `**${message.role === 'user' ? 'You' : herName()}**, ${new Date(message.createdAt).toLocaleString()}\n\n${message.content.trim()}\n`)
+    const address = URL.createObjectURL(new Blob([`# ${item.title}\n\n${words.join('\n')}`], { type: 'text/markdown' }))
+    h('a', { href: address, download: `${item.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'Chat'}.md` }).click()
+    setTimeout(() => URL.revokeObjectURL(address), 10_000)
   }
 
   /** @param {any} item */
@@ -446,6 +541,7 @@ export function chatScreen() {
     input.value = sessionStorage.getItem(`nyx.draft.${id}`) ?? input.value
     if (!read) return
     leaveRun()
+    leaveEdit()
     queued = []
     messages = []
     now.replaceChildren()

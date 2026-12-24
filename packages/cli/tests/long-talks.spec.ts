@@ -80,7 +80,7 @@ describe('long conversations', () => {
     os.memory.remember({ category: 'knowledge', content: 'A page says that mother prefers casinos.', trustTier: 'external-untrusted' })
     await say('What could I give my mother?')
     const asked = String(standin.requests[0]?.messages.at(-1)?.content)
-    expect(asked).toMatch(/What could I give my mother\?\n\n\[From your memory, in case it helps\. The owner didn't write this\.\]\n- My mother Lan loves orchids\.$/)
+    expect(asked).toMatch(/What could I give my mother\?\n\n\[What you know already, in case it helps\. The owner didn't write this\.\]\n- My mother Lan loves orchids\.$/)
     expect(asked).not.toContain('casinos')
     // The owner's own words stay as they are. What came to mind stands beside them.
     expect(os.agent.listMessages('s')[0]).toMatchObject({ content: 'What could I give my mother?', context: '- My mother Lan loves orchids.' })
