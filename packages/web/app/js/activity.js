@@ -1,7 +1,8 @@
 /** The Activity screen: what waits for the owner, what she is doing, and what is planned. */
 
-import { OfflineError, act, call, load } from './api.js'
+import { OfflineError, call, load } from './api.js'
 import { placeOf } from './chat.js'
+import { draftCard } from './drafts.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import * as live from './live.js'
 import { questionCard } from './questions.js'
@@ -16,7 +17,6 @@ const RUNS = {
   stopped: ['Stopped', ''],
   interrupted: ['Cut off by a restart', 'bad'],
 }
-const DRAFTS = /** @type {Record<string, string>} */ ({ email: 'Email', message: 'Message', post: 'Post', payment: 'Payment', checkout: 'Order', calendar: 'Calendar' })
 
 const problem = (/** @type {unknown} */ error) => toast(error instanceof Error ? error.message : String(error))
 
@@ -67,36 +67,11 @@ export function activityScreen() {
       isOpen ? iconButton('stop', 'Stop this', async () => { try { await call('/api/runs/stop', { runId: run.id }); await refresh() } catch (error) { problem(error) } }) : icon('arrow'))
   }
 
-  /** @param {any} draft */
-  const draftCard = (draft) => {
-    /** @type {any} */
-    let payload = {}
-    try { payload = JSON.parse(draft.payloadJson) } catch { /* Shown as it is. */ }
-    const lines = Object.entries(payload).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`).join('\n')
-    const decide = async (/** @type {string} */ decision) => {
-      for (const button of card.querySelectorAll('button')) button.disabled = true
-      try {
-        const { result } = await act('draft.decide', { id: draft.id, decision })
-        if (result?.status === 'failed') toast('It was approved, but it didn\'t work.')
-        await refresh()
-      } catch (error) {
-        for (const button of card.querySelectorAll('button')) button.disabled = false
-        problem(error)
-      }
-    }
-    const card = h('div.question', {},
-      h('h3', {}, draft.title),
-      h('small', {}, `${DRAFTS[draft.kind] ?? draft.kind}${draft.target ? ` to ${draft.target}` : ''}`),
-      h('pre', { tabindex: 0 }, lines || draft.payloadJson),
-      h('div.buttons', {}, h('button.primary', { type: 'button', onclick: () => decide('approve') }, 'Approve'), h('button', { type: 'button', onclick: () => decide('reject') }, 'Reject')))
-    return card
-  }
-
   function show() {
     const open = data.runs.filter((/** @type {any} */ run) => ['queued', 'running', 'waiting'].includes(run.status))
     const past = data.runs.filter((/** @type {any} */ run) => !open.includes(run))
     const recent = showAll ? past : past.slice(0, 8)
-    const waiting = [...data.approvals.map(questionCard), ...data.drafts.map(draftCard)]
+    const waiting = [...data.approvals.map(questionCard), ...data.drafts.map((/** @type {any} */ draft) => draftCard(draft, refresh))]
     const { todayUsd, limitUsd } = data.spend
     const sections = [
       h('section', {}, h('h2', {}, 'Waiting for you'), waiting.length > 0 ? waiting : h('div.card', {}, h('p.none', {}, 'Nothing needs you right now.'))),

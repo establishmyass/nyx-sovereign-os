@@ -1,0 +1,69 @@
+/** A small SMTP server for tests. It keeps what it gets and sends nothing anywhere. */
+
+import { createServer, type AddressInfo, type Socket } from 'node:net'
+
+export interface SmtpStandin {
+  readonly port: number
+  readonly mails: { readonly from: string, readonly to: string[], readonly raw: string }[]
+  readonly signIns: string[]
+  close(): Promise<void>
+}
+
+export async function startSmtpStandin(options: { readonly refuse?: string } = {}): Promise<SmtpStandin> {
+  const mails: SmtpStandin['mails'] = []
+  const signIns: string[] = []
+  const sockets = new Set<Socket>()
+  const talk = (socket: Socket): void => {
+    let from = ''
+    let to: string[] = []
+    let data: string | undefined
+    let rest = ''
+    const say = (line: string): void => { socket.write(`${line}\r\n`) }
+    socket.on('error', () => undefined)
+    socket.on('data', (chunk: Buffer) => {
+      rest += chunk.toString('latin1')
+      for (;;) {
+        if (data !== undefined) {
+          const end = rest.indexOf('\r\n.\r\n')
+          if (end === -1) return
+          mails.push({ from, to, raw: rest.slice(0, end).replace(/^\.\./gm, '.') })
+          rest = rest.slice(end + 5)
+          data = undefined
+          say('250 Kept')
+          continue
+        }
+        const end = rest.indexOf('\r\n')
+        if (end === -1) return
+        const line = rest.slice(0, end)
+        rest = rest.slice(end + 2)
+        if (/^EHLO/i.test(line)) say(`250-standin\r\n250 AUTH PLAIN LOGIN`)
+        else if (/^AUTH PLAIN /i.test(line)) {
+          const [, user, password] = Buffer.from(line.slice(11), 'base64').toString().split('\0')
+          signIns.push(user ?? '')
+          say(password === 'app-pass' ? '235 Welcome' : '535 5.7.8 Wrong user or password')
+        } else if (/^MAIL FROM:/i.test(line)) { from = /<(.*)>/.exec(line)?.[1] ?? ''; to = []; say('250 OK') }
+        else if (/^RCPT TO:/i.test(line)) {
+          const who = /<(.*)>/.exec(line)?.[1] ?? ''
+          if (who === options.refuse) say('550 No such person')
+          else { to.push(who); say('250 OK') }
+        } else if (/^DATA/i.test(line)) { data = ''; say('354 Go on') }
+        else if (/^QUIT/i.test(line)) { say('221 Bye'); socket.end() }
+        else say('500 What?')
+      }
+    })
+  }
+  const server = createServer((socket) => {
+    sockets.add(socket)
+    socket.setNoDelay(true)
+    socket.on('close', () => sockets.delete(socket))
+    socket.write('220 standin\r\n')
+    talk(socket)
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  return {
+    port: (server.address() as AddressInfo).port,
+    mails,
+    signIns,
+    close: () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => { resolve() }) }),
+  }
+}
