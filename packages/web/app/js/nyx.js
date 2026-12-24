@@ -2,6 +2,7 @@
 
 import { accountsSection } from './accounts.js'
 import { OfflineError, act, call, load } from './api.js'
+import { crewSections } from './crew.js'
 import { ask, h, icon, iconButton, toast } from './dom.js'
 import { face, setLook } from './face.js'
 import { AV_ACCS, AV_EXPRS, AV_PALETTES, AV_SHAPES } from './face-drawing.js'
@@ -56,6 +57,7 @@ function select(label, options, current, choose) {
 
 export function nyxScreen() {
   let closed = false
+  const crew = crewSections((path) => { const link = h('a', { href: path, data: { nav: '1' }, hidden: true }); el.append(link); link.click() })
   const body = h('div.page', {}, h('header', {}, h('h1', {}, 'Nyx')))
   const el = h('div.scroll', {}, body)
 
@@ -94,6 +96,8 @@ export function nyxScreen() {
         h('div.field', {}, h('label', { for: 'charter' }, 'What she should always keep in mind'),
           field('customCharter', h('textarea', { id: 'charter', rows: 4, maxlength: 4000, placeholder: 'For example: Keep answers short. Ask before you change my calendar.', value: persona.customCharter })),
           h('small', {}, 'She reads this before every answer.')))),
+
+      ...crew.sections,
 
       h('section', {}, h('h2', {}, 'What she may do'), h('p.about', {}, 'Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it. A few dangerous commands stay blocked either way.'),
         h('div.card', {}, data.policy.map((/** @type {any} */ group) => h('div.item.stack', {}, h('div.main', {}, group.label),
@@ -370,5 +374,5 @@ export function nyxScreen() {
     }
   }
   void refresh()
-  return { el, close() { closed = true } }
+  return { el, close() { closed = true; crew.close() } }
 }

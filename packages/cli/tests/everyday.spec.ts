@@ -99,7 +99,7 @@ describe('what she sees and does every day', () => {
     await boot([{ content: 'Done once.' }, { content: 'Done twice.' }])
     os.agent.upsertTeammate({ id: 'nora', name: 'Nora', role: 'researcher', personaPrompt: 'You research.', dailyBudgetUsd: 0.000001 })
     expect((await os.agent.handoffToTeammate({ toTeammateId: 'nora', task: 'Look something up.' })).reply).toBe('Done once.')
-    await expect(os.agent.handoffToTeammate({ toTeammateId: 'nora', task: 'And again.' })).rejects.toThrow('daily budget')
+    await expect(os.agent.handoffToTeammate({ toTeammateId: 'nora', task: 'And again.' })).rejects.toThrow('for today')
     expect(standin?.requests).toHaveLength(1)
   })
 

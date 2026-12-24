@@ -44,6 +44,8 @@ export function chatScreen() {
   /** The id of the message that the next one replaces. */
   let replaces = 0
   let isKeyMissing = false
+  /** The helper that this chat is with, if it isn't her. */
+  let helper = ''
   let closed = false
   let loadCount = 0
   const offs = /** @type {(() => void)[]} */ ([])
@@ -107,7 +109,7 @@ export function chatScreen() {
     const waiting = scroller.querySelector('.question:not(.answered)') !== null
     const isBusy = running !== undefined
     setMood(herFace, waiting ? 'attention' : isBusy ? 'thinking' : 'idle')
-    status.textContent = !live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : 'Here for you'
+    status.textContent = !live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : helper !== '' ? `${helper}, a helper` : 'Here for you'
     const canSend = input.value.trim() !== '' || files.length > 0
     const showStop = isBusy && !canSend
     sendButton.classList.toggle('stop', showStop)
@@ -156,7 +158,7 @@ export function chatScreen() {
   }
 
   function welcome() {
-    return h('div.empty.waiting', {}, face(92), h('h2', {}, `Hi, I'm ${herName()}`), !isKeyMissing ? h('p', {}, 'Ask me something, or give me something to do.') : h('p', {}, 'Before I can answer, I need a key for an AI model. ', h('a', { href: '/nyx?go=ai-model', data: { nav: '1' } }, 'Add it here')),
+    return h('div.empty.waiting', {}, face(92), h('h2', {}, `Hi, I'm ${helper || herName()}`), !isKeyMissing ? h('p', {}, 'Ask me something, or give me something to do.') : h('p', {}, 'Before I can answer, I need a key for an AI model. ', h('a', { href: '/nyx?go=ai-model', data: { nav: '1' } }, 'Add it here')),
       h('div.starters', {}, STARTERS.map(text => h('button', { type: 'button', onclick: () => { input.value = text; resize(); input.focus() } }, text))))
   }
 
@@ -177,6 +179,9 @@ export function chatScreen() {
         hasMore = data.hasMore
         isAnswering = data.openRuns.length > 0
         isKeyMissing = data.isKeyMissing === true
+        helper = data.helper ?? ''
+        input.placeholder = `Message ${helper || herName()}`
+        input.setAttribute('aria-label', input.placeholder)
         if (!fresh) { showMessages(); return }
         const [first, ...others] = data.openRuns
         queued = others.filter((/** @type {any} */ run) => run.status === 'queued')
@@ -457,7 +462,7 @@ export function chatScreen() {
   /** @param {any[]} items */
   function showSessions(items) {
     const current = sessions.find(item => item.id === sessionId)
-    title.textContent = current?.title && messages.length > 0 ? current.title : herName()
+    title.textContent = current?.title && messages.length > 0 ? current.title : helper || herName()
     list.replaceChildren(...items.map(item => h(`div.chat-row${item.id === sessionId ? '.current' : ''}`, {},
       h('button.open', { type: 'button', 'aria-current': item.id === sessionId ? 'true' : undefined, onclick: () => { drawer.classList.remove('open'); open(item.id) } },
         h('b', {}, item.title), h('small', {}, [placeOf(item.id), when(item.updatedAt)].filter(Boolean).join(' · '))),

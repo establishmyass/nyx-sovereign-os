@@ -1,0 +1,103 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { startDeepSeekStandin, type DeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
+import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+
+describe('playbooks and helpers', () => {
+  let folder: string
+  let standin: DeepSeekStandin
+  let os: NyxOsInstance
+
+  const headers = { authorization: 'Bearer app-token-0123456789' }
+  const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
+  const post = async (path: string, body: object = {}): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })).json()
+  const talk = async (sessionId: string, text: string): Promise<any> => {
+    const { runId } = await post('/api/messages', { sessionId, text })
+    for (let i = 0; i < 400; i += 1) {
+      const run = (await get(`/api/runs?sessionId=${sessionId}`)).runs.find((item: any) => item.id === runId)
+      if (run?.status === 'done' || run?.status === 'failed') return run
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error('No end.')
+  }
+  const sent = (): any => standin.requests.at(-1)
+  const system = (): string => String(sent()?.messages[0]?.content)
+
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-crew-'))
+    standin = await startDeepSeekStandin({ replies: () => ({ content: 'Okay.' }) })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    await os.listen()
+  })
+  afterEach(async () => {
+    await os.shutdown()
+    await standin.close()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('follows a playbook of the owner, and knows about the others', async () => {
+    const { id } = await post('/api/crew/playbook', { name: 'Đi chợ', description: 'How I shop for food', words: ['groceries'], steps: '1. Look into the fridge first.' })
+    await post('/api/crew/playbook', { name: '買い物', description: 'Something else', steps: 'x' })
+    await post('/api/crew/playbook', { name: '旅行', description: 'Trips', steps: 'y' })
+    expect((await get('/api/crew')).playbooks).toHaveLength(3)
+    await talk('app-1', 'Help me with the groceries')
+    expect(system()).toContain('Look into the fridge first')
+    expect(system()).toContain('- 旅行: Trips')
+    await talk('app-1', 'Tell me a joke')
+    expect(system()).not.toContain('Look into the fridge first')
+    expect(system()).toContain('- Đi chợ: How I shop for food')
+
+    // Another name keeps it one playbook.
+    await post('/api/crew/playbook', { id, name: 'Shopping', description: 'a\n---\nb', words: [], steps: 'z' })
+    const { playbooks } = await get('/api/crew')
+    expect(playbooks).toHaveLength(3)
+    expect(playbooks.find((item: any) => item.id === id)).toEqual({ id, name: 'Shopping', description: 'a --- b', words: [], steps: 'z' })
+    expect((await post('/api/crew/playbook', { name: 'shopping', steps: 'q' })).ok).toBe(false)
+    expect((await post('/api/crew/playbook', { name: 'Empty', steps: ' ' })).ok).toBe(false)
+    expect((await post('/api/crew/playbook/forget', { id: '../../state' })).removed).toBe(false)
+    expect((await post('/api/crew/playbook/forget', { id })).removed).toBe(true)
+  })
+
+  it('lets the owner decide about a change that she wants', async () => {
+    await post('/api/crew/playbook', { name: 'Report', description: 'd', steps: 'Old way' })
+    const save = (steps: string): Promise<unknown> => os.tools.invoke('skill_crystallize', { name: 'Report', description: 'd', triggers: ['report'], stepsMarkdown: steps }, { sessionId: 's', actor: 'owner' })
+    await save('New way')
+    const { changes: [change], playbooks: [before] } = await get('/api/crew')
+    // Every call of the tool is hers, whoever the conversation is with.
+    if (change !== undefined) {
+      expect(before.steps).toBe('Old way')
+      expect(change.after).toContain('New way')
+      await post('/api/crew/playbook/decide', { id: change.id, accept: true })
+    }
+    expect((await get('/api/crew')).playbooks[0].steps).toBe('New way')
+    expect((await get('/api/crew')).changes).toEqual([])
+  })
+
+  it('reads a playbook from another assistant into the form', async () => {
+    const read = await post('/api/crew/playbook/read', { file: '---\r\nname: "pdf-forms"\r\ndescription: >-\r\n  Fill in forms.\r\n  Use it for PDF files.\r\nlicense: MIT\r\n---\r\n\r\n# Forms\r\nDo this.' })
+    expect(read).toMatchObject({ name: 'pdf-forms', description: 'Fill in forms. Use it for PDF files.', words: [], steps: '# Forms\r\nDo this.' })
+    expect((await get('/api/crew')).playbooks).toEqual([])
+  })
+
+  it('gives a helper a job, a chat, its own reach and its own limit', async () => {
+    const { id } = await post('/api/crew/helper', { name: 'Coach', job: 'Help me run more.', reach: 'web', budget: '0.5' })
+    expect((await get('/api/crew')).helpers).toMatchObject([{ id, name: 'Coach', job: 'Help me run more.', reach: 'web', budget: 0.5, spent: 0 }])
+    expect((await get(`/api/conversation?sessionId=app-with-${id}--abc`)).helper).toBe('Coach')
+    expect((await talk(`app-with-${id}--abc`, 'Hello')).status).toBe('done')
+    expect(system()).toContain('You are Coach, a helper')
+    expect(system()).toContain('Help me run more.')
+    expect(sent().tools.map((tool: any) => tool.function.name).sort()).toEqual(['tool_search', 'web_fetch', 'web_search'])
+    expect((await get('/api/crew')).helpers[0].spent).toBeGreaterThan(0)
+
+    await post('/api/crew/helper', { id, name: 'Coach', job: 'Help me run more.', reach: 'web', budget: 0.0000001 })
+    expect((await talk(`app-with-${id}--abc`, 'And now?')).status).toBe('failed')
+    expect(JSON.stringify(await get(`/api/conversation?sessionId=app-with-${id}--abc`))).toContain('Coach has used up')
+
+    expect((await post('/api/crew/helper', { name: 'coach', job: 'x', budget: 1 })).ok).toBe(false)
+    await post('/api/crew/helper/forget', { id })
+    await talk(`app-with-${id}--abc`, 'Still there?')
+    expect(system()).not.toContain('You are Coach')
+  })
+})
