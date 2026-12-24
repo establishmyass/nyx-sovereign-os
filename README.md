@@ -44,7 +44,7 @@ node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 
 One API key is enough, for example from DeepSeek. Add it in the app: Nyx, then AI model. It is kept on the server.
 
-Before an update, save her state: `node packages/cli/dist/bin.js backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`. To check the code, run `pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm test`.
+She backs herself up every night into `backups` in her home folder and keeps the last seven. Under Devices you save an encrypted copy of everything to keep somewhere else, and `node packages/cli/dist/bin.js restore <file>` brings it back. By hand: `node packages/cli/dist/bin.js backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`. To check the code, run `pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm test`.
 
 The first start prints a setup link. Open it to choose a password and add your authenticator app. After that every device signs in with both, and gets a key of its own that you can take away. Lost your phone? `node packages/cli/dist/bin.js auth reset --yes` on the server gives you a new setup link and keeps her memory.
 

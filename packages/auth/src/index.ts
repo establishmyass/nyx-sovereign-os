@@ -337,6 +337,9 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
     throw new AuthError('no_match', 'That password and code don\'t match. A code works only once, so wait for the next one if you just used it.', 401)
   }
 
+  /** Before something that needs more than a signed-in device. It throws when the password or the code is wrong. */
+  async confirmOwner(req: IncomingMessage, password: string, code: string): Promise<void> { await this.verifyOwner(req, password, code) }
+
   private announce(kind: SignInEvent['kind'], device: string, req: IncomingMessage): void {
     const event: SignInEvent = { kind, device, ip: this.http?.clientIp(req) ?? 'unknown', at: this.now() }
     this.kernelRef?.emit('auth:event', event)

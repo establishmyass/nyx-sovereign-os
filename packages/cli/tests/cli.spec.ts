@@ -145,9 +145,9 @@ describe('@nyx-os/cli', () => {
 
     // A restored backup signs every device out, so a removed one can't come back.
     const copy = join(tempDir, 'copy.nyxbak')
-    exportSovereignBackup({ homeDir: tempDir, outPath: copy, passphrase: 'a long passphrase' })
+    await exportSovereignBackup({ homeDir: tempDir, outPath: copy, passphrase: 'a long passphrase' })
     const restored = join(tempDir, 'restored')
-    importSovereignBackup({ homeDir: restored, inPath: copy, passphrase: 'a long passphrase' })
+    await importSovereignBackup({ homeDir: restored, inPath: copy, passphrase: 'a long passphrase' })
     const again = await createNyxOs({ homeDir: restored, workspaceRoot: tempDir, port: 0, env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
     expect(again.auth.isSetUp).toBe(true)
     expect(again.auth.listDevices()).toEqual([])
@@ -205,10 +205,10 @@ describe('@nyx-os/cli', () => {
       booted.memory.remember({ key: 'fav.editor', category: 'preference', content: 'Prefers minimal zero-dep TypeScript.' })
       await booted.shutdown()
 
-      const exported = exportSovereignBackup({ homeDir: srcDir, outPath: bakPath, passphrase: 'strong-test-password' })
+      const exported = await exportSovereignBackup({ homeDir: srcDir, outPath: bakPath, passphrase: 'strong-test-password' })
       expect(exported.fileCount).toBeGreaterThanOrEqual(2)
 
-      const restored = importSovereignBackup({ homeDir: dstDir, inPath: bakPath, passphrase: 'strong-test-password' })
+      const restored = await importSovereignBackup({ homeDir: dstDir, inPath: bakPath, passphrase: 'strong-test-password' })
       expect(restored.restoredFiles).toBe(exported.fileCount)
 
       const booted2 = await createNyxOs({
@@ -226,12 +226,10 @@ describe('@nyx-os/cli', () => {
       }
 
       // Tampering with ciphertext must fail GCM authentication
-      const envJson = JSON.parse(readFileSync(bakPath, 'utf8')) as { ciphertext: string }
-      const rawBuf = Buffer.from(envJson.ciphertext, 'base64')
-      rawBuf[0] = (rawBuf[0] ?? 0) ^ 0xff
-      envJson.ciphertext = rawBuf.toString('base64')
-      writeFileSync(bakPath, JSON.stringify(envJson), 'utf8')
-      expect(() => importSovereignBackup({ homeDir: dstDir, inPath: bakPath, passphrase: 'strong-test-password' })).toThrow()
+      const bytes = readFileSync(bakPath)
+      bytes[bytes.length - 30] = (bytes[bytes.length - 30] ?? 0) ^ 0xff
+      writeFileSync(bakPath, bytes)
+      await expect(importSovereignBackup({ homeDir: dstDir, inPath: bakPath, passphrase: 'strong-test-password' })).rejects.toThrow('Nothing was changed')
     } finally {
       rmSync(srcDir, { recursive: true, force: true })
       rmSync(dstDir, { recursive: true, force: true })

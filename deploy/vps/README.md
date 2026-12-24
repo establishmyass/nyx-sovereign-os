@@ -22,6 +22,8 @@ Without `curl`, run `apt-get update && apt-get install -y curl` first. The line 
 
 **The same line again**, or `nyx update`, makes a backup, gets her newest version and starts it. Her memory, chats and settings stay, and it asks nothing again. After a restart of the server she comes back by herself.
 
+**Backups:** she makes one every night and keeps the last seven in her own storage. In case the server itself breaks, save a copy to your phone or computer under Devices. `nyx restore <file>` brings a copy back, also on a new server, and asks for its passphrase. `nyx restore` alone lists her nights, and `nyx restore <name>` goes back to one.
+
 **Memory:** with less than about 4 GB she starts without a browser of her own. She can still search and read the web. After an upgrade of the server, set `COMPOSE_PROFILES=browser` in `/opt/nyx/deploy/vps/.env` and run `nyx build && nyx start`.
 
 **The command `nyx`** on the server is `sovereignctl` below, so `nyx help`, `nyx link`, `nyx logs`, `nyx backup` and the others work from every folder.

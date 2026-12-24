@@ -51,6 +51,8 @@ button { cursor: pointer; border: 1px solid var(--line); background: var(--raise
 button:hover { border-color: var(--faint); }
 button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--gold); border-color: transparent; color: var(--on-gold); font-weight: 650; }
+a.button { display: block; border-radius: 11px; padding: 10px 15px; text-align: center; text-decoration: none; background: var(--gold); color: var(--on-gold); font-weight: 650; }
+small.bad { color: var(--bad); }
 button.danger { color: var(--bad); }
 button.plain { border-color: transparent; background: none; }
 button.icon { display: inline-grid; place-items: center; flex: none; width: 42px; height: 42px; min-height: 0; padding: 0; border-color: transparent; background: none; color: var(--soft); }

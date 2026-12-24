@@ -1,0 +1,117 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { totpCode, totpStep } from '@nyx-os/auth'
+import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
+
+const PHRASE = 'seven quiet moons'
+const HOUR = 3_600_000
+
+describe('backups', () => {
+  let folder: string
+  let home: string
+  let os: NyxOsInstance | undefined
+
+  const boot = async (homeDir: string, env: NodeJS.ProcessEnv = {}): Promise<NyxOsInstance> => {
+    os = await createNyxOs({ homeDir, workspaceRoot: join(homeDir, 'workspace'), port: 0, authToken: 'start-token-0123456789', env, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0, scryptCost: 1024 })
+    await os.listen()
+    return os
+  }
+  const stop = async (): Promise<void> => { await os?.shutdown(); os = undefined }
+  beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-backup-')); home = join(folder, 'home') })
+  afterEach(async () => { await stop(); rmSync(folder, { recursive: true, force: true }) })
+
+  it('brings everything back on another server, also with another key there', async () => {
+    const first = await boot(home, { NYX_MASTER_KEY: 'the key of the first server' })
+    first.vault.setSecret('DEEPSEEK_API_KEY', 'standin-key')
+    first.memory.remember({ category: 'identity', content: 'The owner has a sister, Lan' })
+    writeFileSync(join(home, 'settings.json'), '{"quiet":"kept"}')
+    mkdirSync(join(home, 'workspace', 'node_modules'), { recursive: true })
+    writeFileSync(join(home, 'workspace', 'node_modules', 'big.js'), 'x')
+    writeFileSync(join(home, 'workspace', 'empty.txt'), '')
+    writeFileSync(join(home, 'workspace', 'photo.bin'), Buffer.alloc(3_000_000, 7))
+    symlinkSync('/etc/hostname', join(home, 'workspace', 'link'))
+    const before = process.env.NYX_MASTER_KEY
+    process.env.NYX_MASTER_KEY = 'the key of the first server'
+    const copy = join(folder, 'copy.nyxbak')
+    try { await exportSovereignBackup({ homeDir: home, outPath: copy, passphrase: PHRASE }) } finally { if (before === undefined) delete process.env.NYX_MASTER_KEY; else process.env.NYX_MASTER_KEY = before }
+    await stop()
+    expect(readFileSync(copy).includes('Lan')).toBe(false)
+    expect(statSync(copy).mode & 0o77).toBe(0)
+
+    const other = join(folder, 'other')
+    // What an older database left beside its file must not get mixed in.
+    mkdirSync(join(other, 'state'), { recursive: true })
+    writeFileSync(join(other, 'state', 'memory.sqlite-wal'), 'old')
+    await importSovereignBackup({ homeDir: other, inPath: copy, passphrase: PHRASE })
+    expect(readdirSync(other).filter(name => name.startsWith('.restoring'))).toEqual([])
+    expect(readdirSync(join(other, 'workspace')).sort()).toEqual(['empty.txt', 'photo.bin'])
+    expect(statSync(join(other, 'workspace', 'photo.bin')).size).toBe(3_000_000)
+    expect(readFileSync(join(other, 'settings.json'), 'utf8')).toContain('kept')
+    const second = await boot(other, { NYX_MASTER_KEY: 'another key' })
+    expect(second.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
+    expect(second.memory.recall({ query: 'sister' })[0]?.record.content).toContain('Lan')
+  })
+
+  it('changes nothing when the backup is damaged, cut off or opened with a wrong passphrase', async () => {
+    mkdirSync(join(home, 'skills', 'a'), { recursive: true })
+    writeFileSync(join(home, 'skills', 'a', 'SKILL.md'), 'Mine'.repeat(50_000))
+    const copy = join(folder, 'copy.nyxbak')
+    await exportSovereignBackup({ homeDir: home, outPath: copy, passphrase: PHRASE })
+    writeFileSync(join(home, 'skills', 'a', 'SKILL.md'), 'Newer')
+    const good = readFileSync(copy)
+    const flipped = Buffer.from(good)
+    flipped[good.length - 40] = (flipped[good.length - 40] ?? 0) ^ 1
+    for (const [bytes, passphrase] of [[good, 'not this one'], [flipped, PHRASE], [good.subarray(0, -20), PHRASE], [Buffer.from('{"format":"x"}'), PHRASE], [Buffer.alloc(0), PHRASE]] as const) {
+      writeFileSync(copy, bytes)
+      await expect(importSovereignBackup({ homeDir: home, inPath: copy, passphrase })).rejects.toThrow('Nothing was changed')
+    }
+    expect(readFileSync(join(home, 'skills', 'a', 'SKILL.md'), 'utf8')).toBe('Newer')
+    expect(readdirSync(home)).toEqual(['skills'])
+  })
+
+  it('makes one every night, keeps seven, and makes up for a night when it was off', async () => {
+    const { backups } = await boot(home)
+    os?.kernel.require<{ set(key: string, value: unknown): void }>('settings').set('timeZone', 'America/Chicago')
+    // Noon, and there is none yet.
+    expect(await backups.look()).toBe(true)
+    expect(await backups.look()).toBe(false)
+    const [name = ''] = readdirSync(join(home, 'backups'))
+    const at = statSync(join(home, 'backups', name)).mtimeMs
+    const next = (hour: number, days = 1): number => { for (let time = at + days * 20 * HOUR; ; time += HOUR) if (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', hourCycle: 'h23' }).format(time)) === hour && time - at >= 20 * HOUR) return time }
+    expect(await backups.look(at + 19 * HOUR)).toBe(false)
+    expect(await backups.look(next(3))).toBe(true)
+    for (let day = 0; day < 8; day += 1) await backups.make(at + day * 24 * HOUR + 1000)
+    expect(readdirSync(join(home, 'backups'))).toHaveLength(7)
+    expect(backups.status()).toMatchObject({ count: 7, problem: '' })
+    // It opens with the key of this server.
+    const file = join(home, 'backups', readdirSync(join(home, 'backups'))[0] ?? '')
+    expect((await importSovereignBackup({ homeDir: home, inPath: file })).restoredFiles).toBeGreaterThan(5)
+  })
+
+  it('gives the owner a copy only with their password and a code', async () => {
+    const nyx = await boot(home)
+    const post = async (path: string, body: object, cookie = ''): Promise<{ status: number, data: any, cookie: string }> => {
+      const res = await fetch(`${nyx.http.baseUrl}${path}`, { method: 'POST', headers: { cookie }, body: JSON.stringify(body) })
+      return { status: res.status, data: await res.json(), cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' }
+    }
+    const { data: offer } = await post('/api/auth/setup/start', { token: 'start-token-0123456789' })
+    const password = 'quiet moon over water'
+    const { data: { recoveryCodes: [recovery] }, cookie } = await post('/api/auth/setup/finish', { token: 'start-token-0123456789', draftId: offer.draftId, password, code: totpCode(offer.secret, totpStep()) })
+    expect((await post('/api/backup/copy', { passphrase: PHRASE })).status).toBe(401)
+    expect((await post('/api/backup/copy', { passphrase: 'short', password, code: recovery }, cookie)).data.error).toContain('12 characters')
+    expect((await post('/api/backup/copy', { passphrase: PHRASE, password: 'wrong', code: recovery }, cookie)).data).toMatchObject({ ok: false })
+    expect(readdirSync(home).includes('backups') ? readdirSync(join(home, 'backups')) : []).toEqual([])
+    const { data: { id } } = await post('/api/backup/copy', { passphrase: PHRASE, password, code: recovery }, cookie)
+    expect((await fetch(`${nyx.http.baseUrl}/api/backup/copy?id=${id}`)).status).toBe(401)
+    const res = await fetch(`${nyx.http.baseUrl}/api/backup/copy?id=${id}`, { headers: { cookie } })
+    expect(res.headers.get('content-disposition')).toMatch(/nyx-[\d-]+\.nyxbak/)
+    const copy = join(folder, 'mine.nyxbak')
+    writeFileSync(copy, Buffer.from(await res.arrayBuffer()))
+    await importSovereignBackup({ homeDir: join(folder, 'new'), inPath: copy, passphrase: PHRASE })
+    expect(existsSync(join(folder, 'new', '.master.key'))).toBe(true)
+    await stop()
+    expect(readdirSync(join(home, 'backups'))).toEqual([])
+  })
+})
