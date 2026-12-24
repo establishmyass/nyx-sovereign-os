@@ -29,6 +29,8 @@ export type * from './types.ts'
 export { MissionError, MissionStore } from './store.ts'
 
 const ACTIVE_MISSIONS_CONTEXT_ORDER = 140
+/** So often a step may fail for a passing reason, such as no connection, before the owner hears about it. */
+const MAX_STEP_FAILURES = 3
 
 export type MissionStepExecutor = (ctx: {
   readonly mission: MissionRecord
@@ -36,7 +38,9 @@ export type MissionStepExecutor = (ctx: {
   readonly stepTitle: string
   readonly verification?: string
   readonly lessons?: readonly string[]
-}) => Promise<{ readonly status: 'verified' | 'blocked'; readonly evidence: string }>
+  /** Ends when the owner gives the mission up. */
+  readonly signal: AbortSignal
+}) => Promise<{ readonly status: 'verified' | 'blocked' | 'retry'; readonly evidence: string }>
 
 export interface NyxMissionsOptions {
   readonly dbPath?: string
@@ -52,6 +56,10 @@ export class NyxMissionsService extends BaseNyxService {
   private stepExecutor: MissionStepExecutor | undefined
   private autopilotTimer: ReturnType<typeof setInterval> | undefined
   private autopilotInFlight = false
+  /** The step that runs now. */
+  private working: { readonly missionId: string, readonly controller: AbortController } | undefined
+  /** How often a step failed for a passing reason. */
+  private readonly failures = new Map<string, number>()
 
   constructor(options: NyxMissionsOptions = {}) {
     super('missions')
@@ -234,7 +242,7 @@ export class NyxMissionsService extends BaseNyxService {
     const intervalMs = this.opts.autopilotIntervalMs ?? 0
     if (intervalMs > 0) {
       this.autopilotTimer = setInterval(() => {
-        void this.runAutopilotStep()
+        void this.runAutopilotStep().catch(() => undefined)
       }, intervalMs)
       this.autopilotTimer.unref?.()
     }
@@ -293,13 +301,30 @@ export class NyxMissionsService extends BaseNyxService {
         status: 'in_progress',
         evidence: 'autopilot executing step',
       })
+      const controller = new AbortController()
+      this.working = { missionId: mission.id, controller }
       const result = await this.stepExecutor({
         mission,
         stepIndex: nextStep.stepIndex,
         stepTitle: nextStep.title,
         ...(nextStep.verification === undefined ? {} : { verification: nextStep.verification }),
         ...(lessons.length > 0 ? { lessons } : {}),
+        signal: controller.signal,
       })
+      // Nyx stopped meanwhile. The step is still open, so it starts again later.
+      if (this.storeInstance === undefined) return { executed: false, outcome: 'stopped' }
+      const now = this.store.getMission(mission.id)
+      if (now === undefined || now.status !== 'active') {
+        return { executed: true, ...(now === undefined ? {} : { mission: now }), stepIndex: nextStep.stepIndex, outcome: 'no_longer_active' }
+      }
+      const failureKey = `${mission.id}:${nextStep.stepIndex}`
+      const failures = result.status === 'retry' ? (this.failures.get(failureKey) ?? 0) + 1 : 0
+      if (failures > 0 && failures < MAX_STEP_FAILURES) {
+        this.failures.set(failureKey, failures)
+        const waiting = this.store.updateStep({ missionId: mission.id, stepIndex: nextStep.stepIndex, status: 'pending', evidence: result.evidence })
+        return { executed: true, mission: waiting, stepIndex: nextStep.stepIndex, outcome: 'retry' }
+      }
+      this.failures.delete(failureKey)
       if (result.status === 'verified') {
         const updated = this.store.updateStep({
           missionId: mission.id,
@@ -326,6 +351,7 @@ export class NyxMissionsService extends BaseNyxService {
       const blocked = await this.escalateBlocker({ missionId: mission.id, reason: result.evidence })
       return { executed: true, mission: blocked, stepIndex: nextStep.stepIndex, outcome: 'blocked' }
     } finally {
+      this.working = undefined
       this.autopilotInFlight = false
     }
   }
@@ -377,7 +403,9 @@ export class NyxMissionsService extends BaseNyxService {
   }
 
   dropMission(missionId: string): MissionRecord {
-    return this.store.setStatus(missionId, 'failed')
+    const dropped = this.store.setStatus(missionId, 'failed')
+    if (this.working?.missionId === missionId) this.working.controller.abort(new Error('Stopped by the owner.'))
+    return dropped
   }
 
   getMission(missionId: string): MissionRecord | undefined {

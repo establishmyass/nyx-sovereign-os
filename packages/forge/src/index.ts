@@ -561,6 +561,10 @@ export class NyxForgeService extends BaseNyxService {
     const existing = this.store.getDraft(input.id)
     if (existing === undefined) throw new ForgeValidationError(`Draft "${input.id}" not found.`)
     const actor = input.actor ?? 'owner'
+    // One decision counts, however many buttons for it are still on some screen.
+    if (!this.store.claimDraft(input.id, actor)) {
+      throw new ForgeValidationError(`This was decided before (${this.store.getDraft(input.id)?.status ?? existing.status}), so nothing happened now.`)
+    }
     if (input.decision === 'reject') {
       const rejected = this.store.updateDraftDecision(input.id, {
         status: 'rejected',

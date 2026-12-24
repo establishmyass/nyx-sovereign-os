@@ -192,6 +192,8 @@ interface LiveRun {
   /** Everything up to this message is in the conversation. What follows comes from the run's stream. */
   baseMessageId: number | undefined
   status: RunStatus
+  /** The owner deleted the conversation, so nothing of this run may be written down any more. */
+  isForgotten?: boolean
 }
 
 /** A run in this process, as a screen needs it to join in. */
@@ -204,6 +206,8 @@ export interface OpenRun {
 
 const RESTARTED_DURING_STEP = 'Nyx restarted while this step was running. It may or may not have finished, and it was not started again. Check the result before you try it once more.'
 const MAX_RESUMES = 3
+/** So often a planned task is tried before the owner hears that it failed. */
+const MAX_TASK_FAILURES = 3
 const RESUME_WITHIN_MS = 25 * 3_600_000
 
 export interface AgentChatRequest {
@@ -349,6 +353,8 @@ export class NyxAgentService extends BaseNyxService {
   /** Conversations in which a lasting helper works now, to count what it spends. */
   private readonly workingHelpers = new Map<string, string>()
   private readonly runningTasks = new Set<string>()
+  /** Planned tasks that failed and are tried again. */
+  private readonly failedTasks = new Map<string, { readonly count: number, readonly dueAt: number }>()
   private readonly sessionUnlockedTools = new Map<string, Set<string>>()
   private storeInstance: AgentSessionStore | undefined
   private teammateStoreInstance: TeammateStore | undefined
@@ -726,7 +732,7 @@ export class NyxAgentService extends BaseNyxService {
     const intervalMs = this.opts.schedulerIntervalMs ?? 30_000
     if (intervalMs > 0) {
       this.schedulerTimer = setInterval(() => {
-        void this.runDueScheduledTasks()
+        void this.runDueScheduledTasks().catch(() => undefined)
       }, intervalMs)
       this.schedulerTimer.unref?.()
     }
@@ -864,6 +870,7 @@ export class NyxAgentService extends BaseNyxService {
     return this.store.searchMessages(query, limit)
   }
   deleteSession(sessionId: string): boolean {
+    for (const run of this.liveRuns.values()) if (run.sessionId === sessionId) run.isForgotten = true
     this.abortSession(sessionId)
     this.runs.forgetSession(sessionId)
     return this.store.deleteSession(sessionId)
@@ -1067,34 +1074,63 @@ export class NyxAgentService extends BaseNyxService {
 
   async runDueScheduledTasks(now: number = Date.now()): Promise<number> {
     let executed = 0
-    for (const task of this.store.listDueTasks(now)) {
+    for (const { id } of this.store.listDueTasks(now)) {
+      // The task before this one can take minutes, so look again: the next tick may have done this one meanwhile.
+      const task = this.store.listDueTasks(now).find(item => item.id === id)
       // A run can outlast the timer, for example while it waits for an approval. Don't start it twice.
-      if (this.runningTasks.has(task.id)) continue
-      this.runningTasks.add(task.id)
+      if (task === undefined || this.runningTasks.has(id)) continue
+      this.runningTasks.add(id)
       try {
-        const res = await this.chat({
-          sessionId: task.sessionId,
-          role: 'heartbeat-daemon',
-          message: `[Scheduled Task] You planned this with the owner for ${ownerTime(task.nextRunAt, this.ownerTimeZone())}: ${task.prompt}\nDo it now. Then write only what the owner should read. If there is nothing worth telling, write ${NOTHING_TO_TELL} and nothing else.`,
-          actor: 'scheduler',
-          maxSteps: 8,
-        })
-        this.store.markTaskRun(task.id, 'ok', now)
-        const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
-        const words = res.text.trim()
-        if (pulse !== undefined && words !== '' && words !== NOTHING_TO_TELL) {
-          // The owner chose the time, so a reminder for six in the morning also comes in their quiet hours.
-          const hasOwnTime = task.scheduleKind === 'once' || (task.scheduleKind === 'cron' && /^\S+\s+\d/.test(task.cronExpr ?? ''))
-          await pulse.notify({ title: task.prompt.slice(0, 80), body: words.slice(0, 600), urgency: hasOwnTime ? 'high' : 'normal', source: 'scheduler' })
-        }
-      } catch (error) {
-        this.store.markTaskRun(task.id, `error: ${error instanceof Error ? error.message : String(error)}`, now)
+        await this.runScheduledTask(task, now)
       } finally {
-        this.runningTasks.delete(task.id)
+        this.runningTasks.delete(id)
       }
+      if (this.stopping) break
       executed += 1
     }
     return executed
+  }
+
+  private async runScheduledTask(task: ScheduledTaskRecord, now: number): Promise<void> {
+    const failed = this.failedTasks.get(task.id)
+    const dueAt = failed?.dueAt ?? task.nextRunAt
+    const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
+    // The owner chose the time, so a reminder for six in the morning also comes in their quiet hours.
+    const hasOwnTime = task.scheduleKind === 'once' || (task.scheduleKind === 'cron' && /^\S+\s+\d/.test(task.cronExpr ?? ''))
+    let text: string
+    try {
+      const res = await this.chat({
+        // The chat where it was planned, unless a turn is open there: that one may wait for the owner for hours.
+        sessionId: this.sessionTails.has(task.sessionId) ? `job:${task.id}` : task.sessionId,
+        role: 'heartbeat-daemon',
+        message: `[Scheduled Task] You planned this with the owner for ${ownerTime(dueAt, this.ownerTimeZone())}: ${task.prompt}\nDo it now. Then write only what the owner should read. If there is nothing worth telling, write ${NOTHING_TO_TELL} and nothing else.`,
+        actor: 'scheduler',
+        maxSteps: 8,
+      })
+      text = res.text.trim()
+    } catch (error) {
+      // It stays due, so it runs after the start.
+      if (this.stopping) return
+      const reason = error instanceof Error ? error.message : String(error)
+      const isOwnersChoice = /^(?:Stopped by the owner|The owner wrote something new)/.test(reason)
+      const failures = (failed?.count ?? 0) + 1
+      if (!isOwnersChoice && failures < MAX_TASK_FAILURES) {
+        this.failedTasks.set(task.id, { count: failures, dueAt })
+        this.store.retryTask(task.id, now + failures * 60_000, `error: ${reason}`)
+        return
+      }
+      this.failedTasks.delete(task.id)
+      this.store.markTaskRun(task.id, `error: ${reason}`, now)
+      if (!isOwnersChoice && hasOwnTime) {
+        await pulse?.notify({ title: task.prompt.slice(0, 80), body: `Planned for ${ownerTime(dueAt, this.ownerTimeZone())}. I couldn't work on it: ${reason}`.slice(0, 600), urgency: 'high', source: 'scheduler' })
+      }
+      return
+    }
+    this.failedTasks.delete(task.id)
+    this.store.markTaskRun(task.id, 'ok', now)
+    if (text !== '' && text !== NOTHING_TO_TELL) {
+      await pulse?.notify({ title: task.prompt.slice(0, 80), body: text.slice(0, 600), urgency: hasOwnTime ? 'high' : 'normal', source: 'scheduler' })
+    }
   }
 
   private resolveRoute(role: ModelRoleId, routeOverride?: string): { route: string; fallbackRoute?: string } {
@@ -1278,6 +1314,12 @@ export class NyxAgentService extends BaseNyxService {
     req.onEvent?.(event)
   }
 
+  /** Write a message of a run into its conversation. */
+  private keep(run: LiveRun, message: Parameters<AgentSessionStore['appendMessage']>[1]): StoredMessageRecord {
+    if (run.isForgotten === true) throw new Error('The owner deleted this conversation.')
+    return this.store.appendMessage(run.sessionId, message)
+  }
+
   /** Start a turn and wait for its answer. */
   async chat(req: AgentChatRequest): Promise<AgentChatResult> {
     const { result } = this.startRun(req)
@@ -1290,7 +1332,7 @@ export class NyxAgentService extends BaseNyxService {
     const { signal } = run.controller
     if (signal.aborted) {
       // Stopped before its turn came. Keep the owner's words in the conversation all the same.
-      if (!this.stopping && resumed?.messageSaved !== true) this.store.appendMessage(run.sessionId, { role: 'user', content: req.message })
+      if (!this.stopping && resumed?.messageSaved !== true) this.keep(run, { role: 'user', content: req.message })
       signal.throwIfAborted()
     }
     this.setRunStatus(run, 'running')
@@ -1344,7 +1386,7 @@ export class NyxAgentService extends BaseNyxService {
     }
 
     if (resumed?.messageSaved !== true) {
-      const saved = this.store.appendMessage(session.id, {
+      const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,
         ...(forwardedAttachments.length > 0 ? { attachments: forwardedAttachments } : {}),
@@ -1421,7 +1463,7 @@ export class NyxAgentService extends BaseNyxService {
     const startedAt = performance.now()
 
     const saveToolResult = (call: LlmToolCall, output: string, attachments: readonly LlmAttachment[] = []): void => {
-      this.store.appendMessage(session.id, {
+      this.keep(run, {
         role: 'tool',
         toolCallId: call.id,
         toolName: call.name,
@@ -1518,7 +1560,7 @@ export class NyxAgentService extends BaseNyxService {
         } catch (error) {
           // Keep what the owner has already read. After a shutdown the step starts again, so nothing is kept twice.
           if (turnText.trim().length > 0 && !(this.stopping && run.durable)) {
-            this.store.appendMessage(session.id, {
+            this.keep(run, {
               role: 'assistant',
               content: turnText,
               ...(turnThinking.length > 0 ? { thinking: turnThinking } : {}),
@@ -1532,7 +1574,7 @@ export class NyxAgentService extends BaseNyxService {
         finalThinking += turnThinking
         const calls = isLastStep ? [] : toolCalls
 
-        const saved = this.store.appendMessage(session.id, {
+        const saved = this.keep(run, {
           role: 'assistant',
           content: turnText,
           ...(turnThinking.length > 0 ? { thinking: turnThinking } : {}),

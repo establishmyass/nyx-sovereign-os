@@ -18,7 +18,11 @@ export type ProductivityConnectorKind =
 
 export const STAGED_WRITE_OPS = new Set<string>([
   'gmail:send_email',
+  'gmail:create_draft',
   'google_calendar:create_event',
+  'google_drive:create_doc',
+  'notion:append_note',
+  'linear:create_issue',
   'github:create_issue',
   'github:comment_issue',
   'x:post_tweet',

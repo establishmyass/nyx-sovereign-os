@@ -10,6 +10,13 @@ export class OfflineError extends Error {
   }
 }
 
+/** This device isn't signed in any more. */
+export class SignedOutError extends Error {
+  constructor() {
+    super('This device is signed out.')
+  }
+}
+
 /** This device is signed out. Forget what it kept, because it may be somebody else's phone by now. */
 export async function leave() {
   await db.wipe()
@@ -33,7 +40,7 @@ export async function call(path, body) {
   }
   if (response.status === 401 && !path.startsWith('/api/auth/')) {
     await leave()
-    throw new Error('This device is signed out.')
+    throw new SignedOutError()
   }
   // A proxy answers with these while Nyx restarts.
   if (response.status === 502 || response.status === 503 || response.status === 504) throw new OfflineError()
