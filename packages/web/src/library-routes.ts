@@ -1,0 +1,137 @@
+/**
+ * The library in the app: her pages, the trackers, and the files in her workspace.
+ * @module @nyx-os/web/library-routes
+ */
+
+import { createReadStream } from 'node:fs'
+import type { ServerResponse } from 'node:http'
+import { basename, extname } from 'node:path'
+import { pipeline } from 'node:stream'
+import type { ArtifactRecord, NyxAgentService, TrackerRecord } from '@nyx-os/agent'
+import { writeJson, writeText, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
+import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+
+/** Whatever she wrote runs in a box of its own: no sign-in, nothing from the internet, nothing out. */
+const PAGE_CSP = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+
+export function writePage(res: ServerResponse, html: string): void {
+  writeText(res, 200, 'text/html; charset=utf-8', html, { 'content-security-policy': PAGE_CSP })
+}
+
+/** These open in the browser. Everything else is only for saving, so that no file can act as a page of this server. */
+const SHOWN: Readonly<Record<string, string>> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8', '.json': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.mp4': 'video/mp4',
+}
+
+const asFile = (name: string, how: 'inline' | 'attachment'): string => `${how}; filename="${name.replace(/[^\x20-\x7e]|["\\%]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16)}`)}`
+
+export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
+  const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
+  const post = (path: string, run: (body: JsonBody) => object): Disposer => http.register({
+    kind: 'exact', method: 'POST', path, auth: 'required',
+    handler: async (req, res) => {
+      await sendJson(res, async () => {
+        const body = await readJson(req, 1_048_576)
+        try {
+          return run(body)
+        } catch (error) {
+          throw error instanceof RequestError ? error : new RequestError(error instanceof Error ? error.message : String(error))
+        }
+      })
+    },
+  })
+  const get = (path: string, handler: (url: URL, res: ServerResponse) => void): Disposer => http.register({ kind: 'exact', method: 'GET', path, auth: 'required', handler: (_req, res, url) => { handler(url, res) } })
+  const sharedUntil = (id: string): number => { const { until } = agent().library.shareOf(id); return until * 1000 > Date.now() ? until * 1000 : 0 }
+  const page = ({ id, title, kind, updatedAt, uses }: ArtifactRecord): object => ({ id, title, kind, updatedAt, uses, sharedUntil: sharedUntil(id) })
+  const tracker = ({ id, title, columns, updatedAt, rowCount }: TrackerRecord): object => ({ id, title, kind: 'tracker', columns, updatedAt, rowCount, sharedUntil: sharedUntil(id) })
+  const known = (body: JsonBody): string => {
+    const id = text(body.id)
+    if (agent().library.getPage(id) === undefined && agent().library.getTracker(id) === undefined) throw new RequestError('This is gone.', 404)
+    return id
+  }
+  const list = (value: unknown): { readonly [name: string]: readonly unknown[] } | undefined => Array.isArray(value) ? { value } : undefined
+
+  return [
+    get('/api/library', (_url, res) => {
+      const { library } = agent()
+      writeJson(res, 200, { ok: true, items: [...library.listTrackers().map(tracker), ...library.listPages().map(page)], files: agent().listFiles(60) })
+    }),
+    get('/api/library/item', (url, res) => {
+      const { library } = agent()
+      const id = url.searchParams.get('id') ?? ''
+      const [foundTracker, foundPage] = [library.getTracker(id), library.getPage(id)]
+      if (foundTracker !== undefined) writeJson(res, 200, { ok: true, item: tracker(foundTracker), rows: library.rowsOf(id) })
+      else if (foundPage !== undefined) writeJson(res, 200, { ok: true, item: page(foundPage), hasOlder: library.hasOlder(foundPage), uses: foundPage.uses.map(used => library.getTracker(used)?.title).filter(Boolean) })
+      else writeJson(res, 404, { ok: false, error: 'This is gone.' })
+    }),
+    get('/api/library/view', (url, res) => {
+      const shown = agent().library.render(url.searchParams.get('id') ?? '')
+      if (shown === undefined) writeJson(res, 404, { ok: false, error: 'This is gone.' })
+      else writePage(res, shown.html)
+    }),
+    get('/api/library/download', (url, res) => {
+      const file = agent().library.file(url.searchParams.get('id') ?? '')
+      if (file === undefined) { writeJson(res, 404, { ok: false, error: 'This is gone.' }); return }
+      writeText(res, 200, file.type, file.content, { 'content-disposition': asFile(file.name, 'attachment'), 'content-security-policy': PAGE_CSP })
+    }),
+    get('/api/library/file', (url, res) => {
+      const file = agent().findFile(url.searchParams.get('path') ?? '')
+      if (file === undefined) { writeJson(res, 404, { ok: false, error: 'This file is gone.' }); return }
+      const type = SHOWN[extname(file.path).toLowerCase()]
+      res.writeHead(200, {
+        'content-type': type ?? 'application/octet-stream', 'content-length': file.size, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'SAMEORIGIN',
+        'content-disposition': asFile(basename(file.path), type === undefined || url.searchParams.has('save') ? 'attachment' : 'inline'),
+        // A browser's own viewer for PDF doesn't work in a sandbox. It runs nothing with the sign-in of this server.
+        ...(type === 'application/pdf' ? {} : { 'content-security-policy': PAGE_CSP }),
+      })
+      pipeline(createReadStream(file.path, { end: Math.max(0, file.size - 1) }), res, () => undefined)
+    }),
+    post('/api/library/tracker', (body) => {
+      const id = text(body.id)
+      const { library } = agent()
+      if (id === '') {
+        const made = library.addTracker({ title: text(body.title), columns: list(body.columns)?.value ?? [], rows: list(body.rows)?.value ?? [] })
+        agent().noteLibraryChange(made.id)
+        return { item: tracker(made) }
+      }
+      const [columns, add, change, remove] = [body.columns, body.add, body.change, body.remove].map(value => list(value)?.value)
+      const { tracker: next } = library.changeTracker(id, { title: text(body.title), ...(columns === undefined ? {} : { columns }), ...(add === undefined ? {} : { add }), ...(change === undefined ? {} : { change }), ...(remove === undefined ? {} : { remove }) })
+      agent().noteLibraryChange(id)
+      return { item: tracker(next), rows: library.rowsOf(id) }
+    }),
+    post('/api/library/rename', (body) => {
+      const id = known(body)
+      if (text(body.title) === '') throw new RequestError('Write a name.')
+      if (agent().library.getPage(id) === undefined) agent().library.changeTracker(id, { title: text(body.title) })
+      else agent().library.changePage(id, { title: text(body.title) })
+      agent().noteLibraryChange(id)
+      return {}
+    }),
+    post('/api/library/undo', (body) => {
+      const id = known(body)
+      agent().library.undoPage(id)
+      agent().noteLibraryChange(id)
+      return {}
+    }),
+    post('/api/library/share', (body) => {
+      const id = known(body)
+      const { path, until } = agent().shareItem(id, Number(body.hours))
+      const address = agent().addressForOthers()
+      return { path, link: `${address ?? http.baseUrl}${path}`, until: until * 1000, worksForOthers: address !== undefined }
+    }),
+    post('/api/library/stop-sharing', (body) => {
+      const id = known(body)
+      agent().library.stopSharing(id)
+      agent().noteLibraryChange(id)
+      return {}
+    }),
+    post('/api/library/delete', (body) => {
+      const id = known(body)
+      agent().library.remove(id)
+      agent().noteLibraryChange(id)
+      return {}
+    }),
+  ]
+}

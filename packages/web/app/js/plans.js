@@ -79,7 +79,7 @@ function readTime(form) {
 }
 
 /** @param {any} plan @param {{ hasMail: boolean, refresh: () => unknown }} options */
-async function edit(plan, { hasMail, refresh }) {
+export async function editPlan(plan, { hasMail, refresh }) {
   const isNew = plan.id === undefined
   /** @type {any} */
   let saved
@@ -105,7 +105,7 @@ async function edit(plan, { hasMail, refresh }) {
   try {
     if (!done) await next?.()
     await refresh()
-    if (done && isNew && saved?.address !== undefined) await edit(saved, { hasMail, refresh })
+    if (done && isNew && saved?.address !== undefined) await editPlan(saved, { hasMail, refresh })
   } catch (error) {
     problem(error)
   }
@@ -121,10 +121,10 @@ export function plansSection({ plans, hasMail }, refresh) {
       fields: [h('div.ways', {}, IDEAS.map(idea => h('button.with-icon', { type: 'button', onclick: (/** @type {any} */ event) => { chosen = idea; event.target.closest('dialog').close() } }, icon(/** @type {any} */ (idea[0])), h('span', {}, h('b', {}, idea[1]), h('small', {}, idea[2])))))],
       action: 'Close', cancel: null, submit: () => undefined,
     })
-    if (chosen !== undefined) await edit({ title: chosen[3] === '' ? '' : chosen[1], prompt: chosen[3], when: chosen[4] }, { hasMail, refresh })
+    if (chosen !== undefined) await editPlan({ title: chosen[3] === '' ? '' : chosen[1], prompt: chosen[3], when: chosen[4] }, { hasMail, refresh })
   }
   return h('section', {}, h('div.section-head', {}, h('h2', {}, 'Planned'), h('button.small', { type: 'button', onclick: add }, 'New plan')),
     h('div.card', {}, plans.length === 0 ? h('p.none', {}, 'Nothing yet. She can brief you every morning, watch your mail, or do whatever you tell her.') : plans.map(plan =>
-      h(`button.item.row${plan.enabled ? '' : '.paused'}`, { type: 'button', onclick: () => edit(plan, { hasMail, refresh }) },
+      h(`button.item.row${plan.enabled ? '' : '.paused'}`, { type: 'button', onclick: () => editPlan(plan, { hasMail, refresh }) },
         h('span.main', {}, h('b.short', {}, plan.title || plan.prompt), h('small', {}, `${plan.enabled ? '' : 'Paused. '}${plan.lastStatus.startsWith('error') ? 'Didn\'t work last time. ' : ''}${describePlan(plan)}`)), icon('arrow')))))
 }

@@ -1,0 +1,433 @@
+/**
+ * The library: pages that she made and trackers that she and the owner keep together.
+ * Everything in it is for the owner alone until they share it, and a shared link ends when they say so.
+ * @module @nyx-os/agent/library
+ */
+
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import { csvLine, escapeHtml, finishHtml, markdownToHtml, readCsv, tableHtml, wrapPage } from './page-html.ts'
+
+type SqlRow = Record<string, SQLOutputValue>
+
+export const PAGE_KINDS = ['html-dashboard', 'slide-deck-html', 'svg-diagram', 'markdown-report', 'csv-table'] as const
+export type ArtifactKind = typeof PAGE_KINDS[number]
+
+export interface ArtifactRecord {
+  readonly id: string
+  readonly title: string
+  readonly kind: ArtifactKind
+  readonly filePath: string
+  readonly contentType: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  /** Goes up with each change. The one before can come back. */
+  readonly version: number
+  /** Trackers whose rows this page shows. */
+  readonly uses: readonly string[]
+}
+
+export const COLUMN_TYPES = ['text', 'number', 'date', 'check', 'choice', 'link'] as const
+export type CellValue = string | number | boolean
+export type TrackerRow = Readonly<Record<string, CellValue>>
+
+export interface TrackerColumn {
+  readonly name: string
+  readonly type: typeof COLUMN_TYPES[number]
+  /** For numbers, such as "$" or "km". */
+  readonly unit?: string
+  readonly options?: readonly string[]
+  readonly total?: 'sum' | 'average' | 'last'
+  readonly goal?: number
+}
+
+export interface TrackerRecord {
+  readonly id: string
+  readonly title: string
+  readonly columns: readonly TrackerColumn[]
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly rowCount: number
+}
+
+export interface SavedRow { readonly row: number, readonly values: TrackerRow }
+
+const KINDS: Record<ArtifactKind, { readonly ext: string, readonly mime: string }> = {
+  'html-dashboard': { ext: 'html', mime: 'text/html; charset=utf-8' },
+  'slide-deck-html': { ext: 'html', mime: 'text/html; charset=utf-8' },
+  'svg-diagram': { ext: 'svg', mime: 'image/svg+xml; charset=utf-8' },
+  'markdown-report': { ext: 'md', mime: 'text/markdown; charset=utf-8' },
+  'csv-table': { ext: 'csv', mime: 'text/csv; charset=utf-8' },
+}
+const MAX_PAGE = 2_000_000
+const MAX_ROWS = 5000
+const MAX_COLUMNS = 30
+const OLD_VERSIONS = 10
+
+/** A share link belongs to one item, one end, and one round of sharing. Stopping to share starts a new round. */
+export function signShareToken(id: string, expiresAtSec: number, secret: string, round: number = 0): string {
+  return createHmac('sha256', secret).update(round === 0 ? `${id}.${expiresAtSec}` : `${id}.${expiresAtSec}.${round}`).digest('hex')
+}
+
+export function verifyShareToken(id: string, expiresAtSec: number, providedSig: string, secret: string, nowSec: number = Math.floor(Date.now() / 1000), round: number = 0): boolean {
+  if (!secret || !Number.isFinite(expiresAtSec) || expiresAtSec < nowSec) return false
+  const a = Buffer.from(signShareToken(id, expiresAtSec, secret, round), 'utf8')
+  const b = Buffer.from(providedSig.trim(), 'utf8')
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+const str = (value: SQLOutputValue | undefined): string => typeof value === 'string' ? value : ''
+const num = (value: SQLOutputValue | undefined): number => typeof value === 'number' ? value : 0
+const cleanTitle = (title: string): string => title.replace(/\s+/g, ' ').trim().slice(0, 160)
+
+export function showCell(value: CellValue | undefined, column: TrackerColumn): string {
+  if (value === undefined || value === '') return ''
+  if (column.type === 'check') return value === true ? '✓' : ''
+  if (column.type !== 'number') return String(value)
+  const shown = Number(value).toLocaleString('en-US', { maximumFractionDigits: 4 })
+  return column.unit === undefined ? shown : /^[$€£¥]$/.test(column.unit) ? `${column.unit}${shown}` : `${shown} ${column.unit}`
+}
+
+export class LibraryStore {
+  private readonly dir: string
+  private readonly db: DatabaseSync
+
+  constructor(options: { readonly artifactsDir: string, readonly dbPath?: string }) {
+    this.dir = options.artifactsDir
+    mkdirSync(this.dir, { recursive: true })
+    this.db = new DatabaseSync(options.dbPath ?? ':memory:')
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000')
+    const isFirst = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'library_shares'").get() === undefined
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, file_path TEXT NOT NULL, content_type TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS library_shares (item_id TEXT PRIMARY KEY, round INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS trackers (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, columns_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS tracker_rows (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, tracker_id TEXT NOT NULL REFERENCES trackers(id) ON DELETE CASCADE, values_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS tracker_rows_of ON tracker_rows (tracker_id, id);
+    `)
+    const columns = new Set((this.db.prepare('PRAGMA table_info(artifacts)').all() as SqlRow[]).map(row => str(row.name)))
+    for (const [name, type] of [['updated_at', 'INTEGER NOT NULL DEFAULT 0'], ['version', 'INTEGER NOT NULL DEFAULT 1'], ['uses_json', "TEXT NOT NULL DEFAULT '[]'"]] as const) {
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE artifacts ADD COLUMN ${name} ${type}`)
+    }
+    // Links from before could run for up to 30 days. Show such pages as shared, so that the owner can stop them.
+    if (isFirst) this.db.prepare('INSERT INTO library_shares (item_id, round, until) SELECT id, 0, created_at / 1000 + 2592000 FROM artifacts WHERE created_at / 1000 + 2592000 > ?').run(Math.floor(Date.now() / 1000))
+  }
+
+  // ── Pages ────────────────────────────────────────────────────────────────
+
+  private pageOf(row: SqlRow): ArtifactRecord {
+    const kind = str(row.kind) as ArtifactKind
+    return {
+      id: str(row.id), title: str(row.title), kind, contentType: str(row.content_type), createdAt: num(row.created_at),
+      // Only the name counts, so that a backup also works in another folder.
+      filePath: join(this.dir, basename(str(row.file_path).replaceAll('\\', '/'))),
+      updatedAt: num(row.updated_at) || num(row.created_at), version: num(row.version) || 1, uses: JSON.parse(str(row.uses_json) || '[]') as string[],
+    }
+  }
+
+  listPages(limit: number = 200): ArtifactRecord[] {
+    return (this.db.prepare('SELECT * FROM artifacts ORDER BY MAX(updated_at, created_at) DESC LIMIT ?').all(limit) as SqlRow[]).map(row => this.pageOf(row))
+  }
+
+  getPage(id: string): ArtifactRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM artifacts WHERE id = ?').get(id) as SqlRow | undefined
+    return row === undefined ? undefined : this.pageOf(row)
+  }
+
+  readPage(page: ArtifactRecord): string {
+    if (!existsSync(page.filePath)) throw new Error('The file of this page is gone.')
+    return readFileSync(page.filePath, 'utf8')
+  }
+
+  addPage(input: { readonly title: string, readonly kind: ArtifactKind, readonly content: string, readonly uses?: readonly string[] }): ArtifactRecord {
+    const kind = KINDS[input.kind]
+    if (kind === undefined) throw new Error(`There is no kind "${String(input.kind)}". There are: ${PAGE_KINDS.join(', ')}.`)
+    checkPage(input.content)
+    const id = `art_${randomUUID().slice(0, 10)}`
+    const name = `${id}.${kind.ext}`
+    writeFileSync(join(this.dir, name), input.content, { encoding: 'utf8', mode: 0o600 })
+    const now = Date.now()
+    this.db.prepare('INSERT INTO artifacts (id, title, kind, file_path, content_type, created_at, updated_at, uses_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, cleanTitle(input.title) || 'Page', input.kind, name, kind.mime, now, now, JSON.stringify(this.knownTrackers(input.uses)))
+    return this.getPage(id) as ArtifactRecord
+  }
+
+  changePage(id: string, input: { readonly title?: string, readonly content?: string, readonly uses?: readonly string[] }): ArtifactRecord {
+    const page = this.getPage(id)
+    if (page === undefined) throw new Error('This page is gone.')
+    let { version } = page
+    if (input.content !== undefined && input.content !== this.readPage(page)) {
+      checkPage(input.content)
+      copyFileSync(page.filePath, this.versionPath(page, version))
+      rmSync(this.versionPath(page, version - OLD_VERSIONS), { force: true })
+      writeFileSync(page.filePath, input.content, 'utf8')
+      version += 1
+    }
+    this.db.prepare('UPDATE artifacts SET title = ?, version = ?, uses_json = ?, updated_at = ? WHERE id = ?')
+      .run(cleanTitle(input.title ?? '') || page.title, version, JSON.stringify(input.uses === undefined ? page.uses : this.knownTrackers(input.uses)), Date.now(), id)
+    return this.getPage(id) as ArtifactRecord
+  }
+
+  /** Bring the version before the last change back. */
+  undoPage(id: string): ArtifactRecord {
+    const page = this.getPage(id)
+    const before = page === undefined ? '' : this.versionPath(page, page.version - 1)
+    if (page === undefined || !existsSync(before)) throw new Error('There is no older version.')
+    copyFileSync(before, page.filePath)
+    rmSync(before)
+    this.db.prepare('UPDATE artifacts SET version = ?, updated_at = ? WHERE id = ?').run(page.version - 1, Date.now(), id)
+    return this.getPage(id) as ArtifactRecord
+  }
+
+  hasOlder(page: ArtifactRecord): boolean { return existsSync(this.versionPath(page, page.version - 1)) }
+
+  private versionPath(page: ArtifactRecord, version: number): string { return page.filePath.replace(/(\.\w+)$/, `.v${version}$1`) }
+
+  private knownTrackers(ids: readonly string[] | undefined): string[] {
+    const known = [...new Set(ids ?? [])]
+    for (const id of known) if (this.getTracker(id) === undefined) throw new Error(`There is no tracker "${id}".`)
+    return known
+  }
+
+  // ── Trackers ─────────────────────────────────────────────────────────────
+
+  private trackerOf(row: SqlRow): TrackerRecord {
+    return { id: str(row.id), title: str(row.title), columns: JSON.parse(str(row.columns_json)) as TrackerColumn[], createdAt: num(row.created_at), updatedAt: num(row.updated_at), rowCount: num(row.row_count) }
+  }
+
+  listTrackers(): TrackerRecord[] {
+    return (this.db.prepare('SELECT *, (SELECT COUNT(*) FROM tracker_rows WHERE tracker_id = trackers.id) AS row_count FROM trackers ORDER BY updated_at DESC').all() as SqlRow[]).map(row => this.trackerOf(row))
+  }
+
+  getTracker(id: string): TrackerRecord | undefined {
+    const row = this.db.prepare('SELECT *, (SELECT COUNT(*) FROM tracker_rows WHERE tracker_id = trackers.id) AS row_count FROM trackers WHERE id = ?').get(id) as SqlRow | undefined
+    return row === undefined ? undefined : this.trackerOf(row)
+  }
+
+  rowsOf(id: string): SavedRow[] {
+    return (this.db.prepare('SELECT id, values_json FROM tracker_rows WHERE tracker_id = ? ORDER BY id').all(id) as SqlRow[]).map(row => ({ row: num(row.id), values: JSON.parse(str(row.values_json)) as TrackerRow }))
+  }
+
+  addTracker(input: { readonly title: string, readonly columns: readonly unknown[], readonly rows?: readonly unknown[] }): TrackerRecord {
+    const title = cleanTitle(input.title)
+    if (title === '') throw new Error('A tracker needs a name.')
+    const columns = readColumns(input.columns)
+    const id = `trk_${randomUUID().slice(0, 10)}`
+    const now = Date.now()
+    this.together(() => {
+      this.db.prepare('INSERT INTO trackers (id, title, columns_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, title, JSON.stringify(columns), now, now)
+      this.insertRows(id, columns, input.rows ?? [])
+    })
+    return this.getTracker(id) as TrackerRecord
+  }
+
+  /** All of it happens, or nothing. */
+  changeTracker(id: string, input: { readonly title?: string, readonly columns?: readonly unknown[], readonly add?: readonly unknown[], readonly change?: readonly unknown[], readonly remove?: readonly unknown[] }): { readonly tracker: TrackerRecord, readonly added: number[], readonly changed: number, readonly removed: number } {
+    const old = this.getTracker(id)
+    if (old === undefined) throw new Error('This tracker is gone.')
+    let { columns } = old
+    let added: number[] = []
+    let changed = 0
+    let removed = 0
+    this.together(() => {
+      if (input.columns !== undefined) {
+        const wanted = input.columns
+        columns = readColumns(wanted)
+        const names = wanted.map((item, i) => ({ name: columns[i]?.name ?? '', was: String((item as { was?: unknown }).was ?? columns[i]?.name ?? '') }))
+        for (const { row, values } of this.rowsOf(id)) {
+          const next: Record<string, CellValue> = {}
+          for (const [i, { name, was }] of names.entries()) {
+            const column = columns[i]
+            if (values[was] === undefined || column === undefined) continue
+            // What doesn't fit the new kind of column any more is left out, but never the whole row.
+            try { const value = readCell(values[was], column); if (value !== undefined) next[name] = value } catch { /* left out */ }
+          }
+          this.db.prepare('UPDATE tracker_rows SET values_json = ? WHERE id = ?').run(JSON.stringify(next), row)
+        }
+      }
+      for (const item of input.change ?? []) {
+        const { row, values } = (typeof item === 'object' && item !== null ? item : {}) as { row?: unknown, values?: unknown }
+        const saved = this.db.prepare('SELECT values_json FROM tracker_rows WHERE id = ? AND tracker_id = ?').get(Number(row) || 0, id) as SqlRow | undefined
+        if (saved === undefined) throw new Error(`There is no row ${String(row)}.`)
+        const next: Record<string, CellValue> = { ...JSON.parse(str(saved.values_json)) as TrackerRow }
+        for (const [name, value] of Object.entries(readRow(values, columns, true))) if (value === undefined) delete next[name]; else next[name] = value
+        this.db.prepare('UPDATE tracker_rows SET values_json = ? WHERE id = ?').run(JSON.stringify(next), Number(row))
+        changed += 1
+      }
+      for (const row of input.remove ?? []) {
+        if (Number(this.db.prepare('DELETE FROM tracker_rows WHERE id = ? AND tracker_id = ?').run(Number(row) || 0, id).changes) === 0) throw new Error(`There is no row ${String(row)}.`)
+        removed += 1
+      }
+      added = this.insertRows(id, columns, input.add ?? [])
+      this.db.prepare('UPDATE trackers SET title = ?, columns_json = ?, updated_at = ? WHERE id = ?').run(cleanTitle(input.title ?? '') || old.title, JSON.stringify(columns), Date.now(), id)
+    })
+    return { tracker: this.getTracker(id) as TrackerRecord, added, changed, removed }
+  }
+
+  private insertRows(id: string, columns: readonly TrackerColumn[], rows: readonly unknown[]): number[] {
+    if (num((this.db.prepare('SELECT COUNT(*) AS count FROM tracker_rows WHERE tracker_id = ?').get(id) as SqlRow).count) + rows.length > MAX_ROWS) throw new Error(`A tracker holds at most ${MAX_ROWS} rows.`)
+    return rows.map((row) => {
+      const values = readRow(row, columns, false)
+      if (Object.keys(values).length === 0) throw new Error('A row is empty.')
+      return Number(this.db.prepare('INSERT INTO tracker_rows (tracker_id, values_json) VALUES (?, ?)').run(id, JSON.stringify(values)).lastInsertRowid)
+    })
+  }
+
+  private together(work: () => void): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try { work(); this.db.exec('COMMIT') } catch (error) { this.db.exec('ROLLBACK'); throw error }
+  }
+
+  // ── Both ─────────────────────────────────────────────────────────────────
+
+  remove(id: string): boolean {
+    const page = this.getPage(id)
+    if (page !== undefined) {
+      rmSync(page.filePath, { force: true })
+      for (let version = page.version; version > 0 && version >= page.version - OLD_VERSIONS - 1; version -= 1) rmSync(this.versionPath(page, version), { force: true })
+    }
+    // The round stays, so that an old link never works again.
+    this.stopSharing(id)
+    return Number(this.db.prepare('DELETE FROM artifacts WHERE id = ?').run(id).changes) + Number(this.db.prepare('DELETE FROM trackers WHERE id = ?').run(id).changes) > 0
+  }
+
+  shareOf(id: string): { readonly round: number, readonly until: number } {
+    const row = this.db.prepare('SELECT round, until FROM library_shares WHERE item_id = ?').get(id) as SqlRow | undefined
+    return { round: num(row?.round), until: num(row?.until) }
+  }
+
+  share(id: string, hours: number, secret: string): { readonly path: string, readonly until: number, readonly signature: string } {
+    const seconds = Math.max(300, Math.min(30 * 86_400, Math.round((Number.isFinite(hours) ? hours : 72) * 3600)))
+    const until = Math.floor(Date.now() / 1000) + seconds
+    this.db.prepare('INSERT INTO library_shares (item_id, round, until) VALUES (?, 0, ?) ON CONFLICT(item_id) DO UPDATE SET until = MAX(until, excluded.until)').run(id, until)
+    const signature = signShareToken(id, until, secret, this.shareOf(id).round)
+    return { path: `/share/${id}?exp=${until}&sig=${signature}`, until, signature }
+  }
+
+  stopSharing(id: string): void {
+    this.db.prepare('INSERT INTO library_shares (item_id, round, until) VALUES (?, 1, 0) ON CONFLICT(item_id) DO UPDATE SET round = round + 1, until = 0').run(id)
+  }
+
+  isLinkGood(id: string, until: number, signature: string, secret: string): boolean {
+    return verifyShareToken(id, until, signature, secret, undefined, this.shareOf(id).round)
+  }
+
+  /** The item as one page. Undefined when it is gone. */
+  render(id: string): { readonly title: string, readonly html: string } | undefined {
+    const tracker = this.getTracker(id)
+    if (tracker !== undefined) {
+      const rows = this.rowsOf(id).map(({ values }) => tracker.columns.map(column => showCell(values[column.name], column)))
+      return { title: tracker.title, html: wrapPage(tracker.title, `<h1>${escapeHtml(tracker.title)}</h1>${rows.length === 0 ? '<p class="soft">Nothing in it yet.</p>' : tableHtml(tracker.columns.map(column => column.name), rows)}`) }
+    }
+    const page = this.getPage(id)
+    if (page === undefined || !existsSync(page.filePath)) return undefined
+    const content = this.readPage(page)
+    const { title } = page
+    switch (page.kind) {
+      case 'svg-diagram': return { title, html: wrapPage(title, content.replace(/<\?xml[^>]*\?>|<!doctype[^>]*>/gi, '')) }
+      case 'markdown-report': return { title, html: wrapPage(title, markdownToHtml(content)) }
+      case 'csv-table': {
+        const [head = [], ...rows] = readCsv(content)
+        return { title, html: wrapPage(title, `<h1>${escapeHtml(title)}</h1>${tableHtml(head, rows)}`) }
+      }
+      default: {
+        const trackers = Object.fromEntries(page.uses.flatMap((used) => {
+          const found = this.getTracker(used)
+          return found === undefined ? [] : [[found.title, { columns: found.columns, rows: this.rowsOf(used).map(({ values }) => values) }]]
+        }))
+        return { title, html: finishHtml(title, content, page.uses.length === 0 ? undefined : { trackers }) }
+      }
+    }
+  }
+
+  /** The item as a file for the owner. */
+  file(id: string): { readonly name: string, readonly type: string, readonly content: string } | undefined {
+    const named = (title: string, ext: string): string => `${title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, ' ').trim().slice(0, 80) || 'Page'}.${ext}`
+    const tracker = this.getTracker(id)
+    if (tracker !== undefined) {
+      const rows = this.rowsOf(id).map(({ values }) => tracker.columns.map((column) => { const value = values[column.name]; return value === undefined ? '' : value === true ? 'yes' : value === false ? 'no' : String(value) }))
+      return { name: named(tracker.title, 'csv'), type: KINDS['csv-table'].mime, content: `\uFEFF${[tracker.columns.map(column => column.name), ...rows].map(csvLine).join('\r\n')}\r\n` }
+    }
+    const page = this.getPage(id)
+    if (page === undefined) return undefined
+    const { ext, mime } = KINDS[page.kind]
+    return { name: named(page.title, ext), type: mime, content: ext === 'html' ? this.render(id)?.html ?? '' : this.readPage(page) }
+  }
+
+  close(): void { if (this.db.isOpen) this.db.close() }
+}
+
+function checkPage(content: string): void {
+  if (content.trim() === '') throw new Error('The page is empty.')
+  if (content.length > MAX_PAGE) throw new Error('This page is too large.')
+}
+
+function readColumns(input: readonly unknown[]): TrackerColumn[] {
+  if (input.length === 0 || input.length > MAX_COLUMNS) throw new Error(`A tracker has 1 to ${MAX_COLUMNS} columns.`)
+  const names = new Set<string>()
+  return input.map((item) => {
+    const given = (typeof item === 'string' ? { name: item } : typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>
+    const name = String(given.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    if (name === '' || name === '__proto__') throw new Error('Every column needs a name.')
+    if (names.has(name.toLowerCase())) throw new Error(`Two columns are called "${name}".`)
+    names.add(name.toLowerCase())
+    const type = given.type === undefined || given.type === '' ? 'text' : COLUMN_TYPES.find(known => known === given.type)
+    if (type === undefined) throw new Error(`"${name}" can't be a ${String(given.type)}. There are: ${COLUMN_TYPES.join(', ')}.`)
+    const unit = typeof given.unit === 'string' ? given.unit.trim().slice(0, 12) : ''
+    const options = Array.isArray(given.options) ? [...new Set(given.options.map(option => String(option).trim().slice(0, 60)).filter(Boolean))].slice(0, 50) : []
+    const goal = Number(given.goal)
+    return {
+      name, type,
+      ...(type === 'number' && unit !== '' ? { unit } : {}),
+      ...(type === 'choice' ? { options } : {}),
+      ...(type === 'number' && (given.total === 'sum' || given.total === 'average' || given.total === 'last') ? { total: given.total } : {}),
+      ...(type === 'number' && given.goal !== undefined && given.goal !== '' && Number.isFinite(goal) && goal > 0 ? { goal } : {}),
+    }
+  })
+}
+
+/** What stands in a cell, or undefined for an empty one. */
+function readCell(value: unknown, column: TrackerColumn): CellValue | undefined {
+  if (column.type === 'check') return value === true || /^(?:true|yes|x|1|✓|on)$/i.test(String(value ?? '').trim()) ? true : undefined
+  const words = String(value ?? '').trim()
+  if (words === '') return undefined
+  switch (column.type) {
+    case 'number': {
+      const read = typeof value === 'number' ? value : Number(words.replace(/[^\d.,eE+-]/g, '').replace(/,(?=\d{3}(?:\D|$))/g, '').replace(',', '.'))
+      if (!Number.isFinite(read) || !/\d/.test(words)) throw new Error(`"${words.slice(0, 40)}" is no number for "${column.name}".`)
+      return read
+    }
+    case 'date': {
+      const day = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(words)?.[1]
+      if (day === undefined || new Date(`${day}T00:00:00Z`).toJSON()?.slice(0, 10) !== day) throw new Error(`"${words.slice(0, 40)}" is no day for "${column.name}". Write it like 2026-12-24.`)
+      return day
+    }
+    case 'link': {
+      const url = URL.parse(/^[\w-]+(?:\.[\w-]+)+(?:[/?#]|$)/.test(words) ? `https://${words}` : words)
+      if (url === null || !/^https?:$/.test(url.protocol)) throw new Error(`"${words.slice(0, 40)}" is no link for "${column.name}".`)
+      return url.href.slice(0, 2000)
+    }
+    default: return words.slice(0, 4000)
+  }
+}
+
+/** The cells of one row. In a change, an empty cell comes as undefined, so that it can be cleared. */
+function readRow(input: unknown, columns: readonly TrackerColumn[], isChange: boolean): Record<string, CellValue | undefined> {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new Error('A row is written like {"Name of a column": value}.')
+  const out: Record<string, CellValue | undefined> = {}
+  for (const [name, value] of Object.entries(input)) {
+    const column = columns.find(item => item.name.toLowerCase() === name.trim().toLowerCase())
+    if (column === undefined) throw new Error(`There is no column "${name.slice(0, 60)}". There are: ${columns.map(item => item.name).join(', ')}.`)
+    const cell = readCell(value, column)
+    if (cell !== undefined || isChange) out[column.name] = cell
+  }
+  return out
+}

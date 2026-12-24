@@ -29,14 +29,9 @@ import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
-import {
-  ArtifactAndCommerceStore,
-  signShareToken,
-  verifyShareToken,
-  type ArtifactKind,
-  type ArtifactRecord,
-  type CommerceOrderCheck,
-} from './artifacts.ts'
+import { CommerceStore, type CommerceOrderCheck } from './commerce.ts'
+import { LibraryStore, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
+import { findWorkspaceFile, listWorkspaceFiles, type WorkspaceFile } from './workspace-files.ts'
 import { isTimeZone, ownerTime } from './owner-time.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
 import {
@@ -84,6 +79,7 @@ import {
   executeBrowserCdpAction,
   type BrowserRemoteInput,
 } from './weapons/browser-cdp.ts'
+import { createLibraryTools } from './weapons/library-tools.ts'
 import { createCoreWeapons } from './weapons/core-weapons.ts'
 import { assertReadOnlySql, createDataQueryTool, parseCsvRows } from './weapons/data-query.ts'
 import { createGitOpsTool } from './weapons/git-ops.ts'
@@ -100,7 +96,8 @@ export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
 export {
   AgentSessionStore,
-  ArtifactAndCommerceStore,
+  CommerceStore,
+  LibraryStore,
   AudienceMismatchError,
   MinimalCdpClient,
   SkillStore,
@@ -136,7 +133,12 @@ export {
   type ArtifactRecord,
   type BrowserRemoteInput,
   type ChatAudience,
+  type CellValue,
   type CommerceOrderCheck,
+  type SavedRow,
+  type TrackerColumn,
+  type TrackerRecord,
+  type WorkspaceFile,
   type ExtractedDocument,
   type ExtractedMemorySignal,
   type ParsedCron,
@@ -282,7 +284,6 @@ const VALID_ROLES = [
   'private-local',
 ] as const
 
-const ARTIFACT_KINDS = ['html-dashboard', 'slide-deck-html', 'svg-diagram', 'markdown-report', 'csv-table'] as const
 
 export const KNOWN_VAULT_SECRET_KEYS = [
   'ANTHROPIC_OAUTH_TOKEN',
@@ -379,7 +380,9 @@ export class NyxAgentService extends BaseNyxService {
   private storeInstance: AgentSessionStore | undefined
   private teammateStoreInstance: TeammateStore | undefined
   private skillStoreInstance: SkillStore | undefined
-  private artifactStoreInstance: ArtifactAndCommerceStore | undefined
+  private commerceInstance: CommerceStore | undefined
+  private libraryInstance: LibraryStore | undefined
+  private workspace = process.cwd()
   private weaponDisposer: (() => void) | undefined
   /** When each plan with an address was called last, so that nobody can keep her busy. */
   private readonly hookCalls = new Map<string, number>()
@@ -405,9 +408,14 @@ export class NyxAgentService extends BaseNyxService {
     return this.skillStoreInstance
   }
 
-  private get artifacts(): ArtifactAndCommerceStore {
-    if (this.artifactStoreInstance === undefined) throw new Error('NyxAgentService has not been started.')
-    return this.artifactStoreInstance
+  private get commerce(): CommerceStore {
+    if (this.commerceInstance === undefined) throw new Error('NyxAgentService has not been started.')
+    return this.commerceInstance
+  }
+  /** Her pages and the trackers that she keeps with the owner. */
+  get library(): LibraryStore {
+    if (this.libraryInstance === undefined) throw new Error('NyxAgentService has not been started.')
+    return this.libraryInstance
   }
 
   private resolveSecret(name: string): string | undefined {
@@ -451,7 +459,19 @@ export class NyxAgentService extends BaseNyxService {
     )
     this.teammateStoreInstance = new TeammateStore(dbPath)
     this.skillStoreInstance = new SkillStore({ skillsDir, dbPath })
-    this.artifactStoreInstance = new ArtifactAndCommerceStore({ artifactsDir, dbPath })
+    this.commerceInstance = new CommerceStore({ dbPath })
+    this.libraryInstance = new LibraryStore({ artifactsDir, dbPath })
+    this.workspace = baseRoot
+
+    const context = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({
+      name: 'nyx:trackers',
+      order: 140,
+      render: () => {
+        const trackers = this.library.listTrackers().slice(0, 20)
+        return trackers.length === 0 ? '' : `Trackers that you keep with the owner. When they mention something that belongs into one, add it with tracker_change and say so in a few words.\n${trackers.map(({ id, title, columns }) => `- ${id} "${title.slice(0, 60)}": ${columns.map(column => column.name).join(', ').slice(0, 200)}`).join('\n')}`
+      },
+    })
+    if (context !== undefined) this.disposers.push(context)
 
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
@@ -646,35 +666,13 @@ export class NyxAgentService extends BaseNyxService {
               return { found: found.map(({ name, description }) => ({ name, description })), note: found.length === 0 ? 'Nothing fits. Try other words.' : 'You can call these now.' }
             },
           })),
-          tools.register(defineTool({
-            name: 'artifact_publish',
-            description: 'Make a page, report, slides, diagram or table that the owner can open and share through a link. The link works for anybody who has it, until it ends.',
-            parameters: {
-              title: { type: 'string', required: true },
-              kind: { type: 'string', required: true, enum: ARTIFACT_KINDS },
-              content: { type: 'string', required: true },
-              ttlHours: { type: 'number', description: 'How long the link works. 72 without it, 720 at most.' },
-            },
-            execute: (args) => {
-              const { record, sharePath, expiresAt } = this.publishArtifact({
-                title: String(args.title ?? ''),
-                kind: args.kind as ArtifactKind,
-                content: String(args.content ?? ''),
-                ...(typeof args.ttlHours === 'number' ? { ttlHours: args.ttlHours } : {}),
-              })
-              const address = publicAddress(this.kernelRef?.get<SettingsStore>('settings'), this.resolveSecret('NYX_PUBLIC_URL'))
-              // Others can't open an address that only works on this server or through the owner's own tunnel.
-              const base = address === undefined || URL.parse(address)?.hostname === 'localhost' ? undefined : address
-              return {
-                id: record.id,
-                link: `${base ?? ''}${sharePath}`,
-                worksUntil: ownerTime(expiresAt * 1000, this.ownerTimeZone()),
-                note: base === undefined
-                  ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no address of its own yet. The owner can set one on the Devices screen.'
-                  : 'Anybody with the link can open it. Give the owner the whole link.',
-              }
-            },
-          })),
+          ...createLibraryTools({
+            library: this.library,
+            secret: () => this.resolveShareSecret(),
+            address: () => this.addressForOthers(),
+            showTime: at => ownerTime(at, this.ownerTimeZone()),
+            changed: (id) => { this.noteLibraryChange(id) },
+          }).map(tool => tools.register(tool)),
           tools.register(defineTool({
             name: 'commerce_checkout_guard',
             description: 'Check a purchase against the owner\'s limits and ask for their yes. Always use it before you buy anything.',
@@ -685,7 +683,7 @@ export class NyxAgentService extends BaseNyxService {
               currency: { type: 'string' },
             },
             execute: (args) => {
-              const check = this.artifacts.evaluateCommerceCheckout({
+              const check = this.commerce.evaluateCommerceCheckout({
                 merchant: String(args.merchant ?? ''),
                 itemSummary: String(args.itemSummary ?? ''),
                 amountUsd: Number(args.amountUsd ?? 0),
@@ -779,8 +777,10 @@ export class NyxAgentService extends BaseNyxService {
     this.weaponDisposer?.()
     this.weaponDisposer = undefined
     while (this.disposers.length > 0) this.disposers.pop()?.()
-    this.artifactStoreInstance?.close()
-    this.artifactStoreInstance = undefined
+    this.commerceInstance?.close()
+    this.commerceInstance = undefined
+    this.libraryInstance?.close()
+    this.libraryInstance = undefined
     this.skillStoreInstance?.close()
     this.skillStoreInstance = undefined
     this.teammateStoreInstance?.close()
@@ -960,22 +960,40 @@ export class NyxAgentService extends BaseNyxService {
   }
 
   publishArtifact(input: { readonly title: string; readonly kind: ArtifactKind; readonly content: string; readonly ttlHours?: number }) {
-    return this.artifacts.publish({ ...input, shareSecret: this.resolveShareSecret() })
+    const record = this.library.addPage(input)
+    const { path, until, signature } = this.shareItem(record.id, input.ttlHours ?? 72)
+    return { record, expiresAt: until, signature, sharePath: path }
   }
-  listArtifacts(): ArtifactRecord[] { return this.artifacts.list() }
+  listArtifacts(): ArtifactRecord[] { return this.library.listPages(50) }
   listArtifactsWithShareLinks(ttlHours: number = 24): (ArtifactRecord & { sharePath: string })[] {
     const secret = this.resolveShareSecret()
     const exp = Math.floor(Date.now() / 1000) + Math.round(ttlHours * 3600)
-    return this.artifacts.list().map(record => ({
+    return this.listArtifacts().map(record => ({
       ...record,
-      sharePath: `/share/${record.id}?exp=${exp}&sig=${signShareToken(record.id, exp, secret)}`,
+      sharePath: `/share/${record.id}?exp=${exp}&sig=${signShareToken(record.id, exp, secret, this.library.shareOf(record.id).round)}`,
     }))
   }
-  listCommerceOrders(limit: number = 25): CommerceOrderCheck[] {
-    return this.artifacts.listCommerceOrders(limit)
+  /** Open something in the library to everybody who has the link. */
+  shareItem(id: string, hours: number) {
+    const link = this.library.share(id, hours, this.resolveShareSecret())
+    this.noteLibraryChange(id)
+    return link
   }
-  verifyAndReadSharedArtifact(id: string, expSec: number, sig: string) {
-    return this.artifacts.verifyAndRead(id, expSec, sig, this.resolveShareSecret())
+  /** The address of the server when others can reach it, not one that only works on this computer or in the owner's own tunnel. */
+  addressForOthers(): string | undefined {
+    const address = publicAddress(this.kernelRef?.get<SettingsStore>('settings'), this.resolveSecret('NYX_PUBLIC_URL'))
+    return address === undefined || URL.parse(address)?.hostname === 'localhost' ? undefined : address
+  }
+  noteLibraryChange(id: string): void { this.kernelRef?.emit('agent:library', { id }) }
+  listFiles(limit?: number): WorkspaceFile[] { return listWorkspaceFiles(this.workspace, limit) }
+  findFile(path: string): { readonly path: string, readonly size: number } | undefined { return findWorkspaceFile(this.workspace, path) }
+  listCommerceOrders(limit: number = 25): CommerceOrderCheck[] {
+    return this.commerce.listCommerceOrders(limit)
+  }
+  verifyAndReadSharedArtifact(id: string, expSec: number, sig: string): { readonly ok: true, readonly title: string, readonly html: string } | { readonly ok: false, readonly reason: string } {
+    if (!this.library.isLinkGood(id, expSec, sig, this.resolveShareSecret())) return { ok: false, reason: 'invalid_or_expired_signature' }
+    const page = this.library.render(id)
+    return page === undefined ? { ok: false, reason: 'artifact_not_found' } : { ok: true, ...page }
   }
 
   /** Convene a parallel Multi-Crown Mixture-of-Agents tribunal and synthesize an adversarial consensus. */

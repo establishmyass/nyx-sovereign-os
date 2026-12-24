@@ -135,7 +135,8 @@ function inline(text) {
 
 /** Only web and mail addresses become links. @param {string} target @param {(Node | string)[]} label */
 function link(target, label) {
-  if (!/^(https?:|mailto:|\/share\/)/i.test(target)) return h('span', {}, label, ` (${target})`)
+  if (!/^(https?:|mailto:|\/share\/|\/library\?open=\w+$)/i.test(target)) return h('span', {}, label, ` (${target})`)
+  if (/^\/library\?open=\w+$/.test(target)) return h('a', { href: target, data: { nav: '1' } }, label)
   return h('a', { href: target, target: '_blank', rel: 'noopener noreferrer' }, label)
 }
 

@@ -1,6 +1,6 @@
 /**
  * @nyx-os/cli — Unified v4.1 bootstrapper (`createNyxOs`) mounting the pure
- * 16-package Nyx OS v4.1 sovereign micro-kernel, all 102 native tools, and full closed-loop autonomous wiring.
+ * 16-package Nyx OS v4.1 sovereign micro-kernel, all 106 native tools, and full closed-loop autonomous wiring.
  * @module @nyx-os/cli
  */
 
