@@ -2,6 +2,8 @@ name: Look
 on:
   push:
     branches: [scratch/look]
+permissions:
+  contents: write
 jobs:
   look:
     runs-on: ubuntu-latest
@@ -18,10 +20,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: node scripts/check-screens/check.mjs google-chrome pictures "$(cat look-only.txt)"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: look
-          path: pictures/*
-          if-no-files-found: ignore
-          retention-days: 3
+      - if: always()
+        run: |
+          cd pictures && git init -q -b pictures . && git add -A
+          git -c user.name=establishmyass -c user.email=310002099+establishmyass@users.noreply.github.com commit -qm "Pictures of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" pictures:scratch/pictures
