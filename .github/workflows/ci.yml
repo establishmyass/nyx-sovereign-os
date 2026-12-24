@@ -109,7 +109,7 @@ jobs:
         run: |
           docker exec nyx-check-server sh -c 'journalctl --no-pager -n 40; cd /opt/nyx/deploy/vps && docker compose ps -a && docker compose logs --no-color --tail=80' || true
 
-  # The app for Linux, Windows and macOS has its own packages, and the server never loads them.
+  # The app for Linux and Windows has its own packages, and the server never loads them. The Mac is in mac.yml.
   desktop:
     strategy:
       fail-fast: false
@@ -117,7 +117,6 @@ jobs:
         include:
           - { name: linux, runner: ubuntu-latest }
           - { name: windows, runner: windows-latest }
-          - { name: mac, runner: macos-latest }
     name: desktop (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     defaults:
@@ -151,13 +150,6 @@ jobs:
           Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
           node apps/desktop/tests/installed.mjs "$env:LOCALAPPDATA\Programs\Nyx\Nyx.exe" pictures
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Install it and use it (macOS)
-        if: matrix.name == 'mac'
-        run: |
-          hdiutil attach apps/desktop/out/*-apple-silicon.dmg -mountpoint /tmp/nyx-disk
-          cp -R /tmp/nyx-disk/Nyx.app /Applications/
-          hdiutil detach /tmp/nyx-disk
-          node apps/desktop/tests/installed.mjs /Applications/Nyx.app/Contents/MacOS/Nyx pictures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -172,3 +164,25 @@ jobs:
           path: apps/desktop/out/*
           compression-level: 0
           retention-days: 14
+
+  # GitHub often has no Mac free, and ends a check that waited 15 minutes for one as failed. So the Mac has a run of
+  # its own. This job starts it and passes its result on. It fails when the app fails on a Mac, and only warns when no
+  # Mac came.
+  mac:
+    name: desktop (mac)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BRANCH: ${{ github.head_ref || github.ref_name }}
+      BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node scripts/check-on-a-mac.mjs
