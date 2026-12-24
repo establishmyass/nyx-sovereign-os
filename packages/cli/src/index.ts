@@ -277,7 +277,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   })
 
   // Wire autonomous mission autopilot step executor with Reflexion preventive rules.
-  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification, lessons }) => {
+  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification, lessons, signal }) => {
     try {
       const rulesBlock = lessons !== undefined && lessons.length > 0
         ? `\nPreventive Reflexion Rules:\n- ${lessons.join('\n- ')}`
@@ -296,6 +296,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         ].filter(Boolean).join('\n'),
         actor: 'mission-autopilot',
         maxSteps: 8,
+        signal,
       })
       // Without her own word that the step is proven, it isn't done.
       const [, verdict, proof = ''] = /(?:^|\n)\W*(VERIFIED|BLOCKED)\W*:\W*([\s\S]+)$/i.exec(res.text) ?? []
@@ -303,7 +304,9 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         ? { status: 'verified', evidence: proof.trim().slice(0, 1200) }
         : { status: 'blocked', evidence: (proof.trim() || res.text.trim() || 'The step ended without a result.').slice(0, 1200) }
     } catch (error) {
-      return { status: 'blocked', evidence: error instanceof Error ? error.message : String(error) }
+      const reason = error instanceof Error ? error.message : String(error)
+      // A restart or a break in the connection is no question for the owner. Their stop is.
+      return { status: reason === 'Stopped by the owner.' ? 'blocked' : 'retry', evidence: reason }
     }
   })
 
@@ -434,7 +437,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         onEvent: (ev) => {
           if (ev.type === 'text-delta' && onProgressDelta !== undefined) {
             streamed += ev.delta
-            void onProgressDelta(streamed)
+            void onProgressDelta(streamed).catch(() => undefined)
           }
         },
       })

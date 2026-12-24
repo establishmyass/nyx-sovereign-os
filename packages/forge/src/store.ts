@@ -411,6 +411,14 @@ export class ForgeStore {
     return this.getDraft(id)
   }
 
+  /** Take a waiting draft for a decision. False if somebody has decided it already. */
+  claimDraft(id: string, decidedBy: string): boolean {
+    const claimed = this.db.prepare(`
+      UPDATE action_drafts SET status = 'approved', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'
+    `).run(Date.now(), decidedBy, id)
+    return Number(claimed.changes) === 1
+  }
+
   /** Close the underlying SQLite connection. */
   close(): void {
     this.db.close()

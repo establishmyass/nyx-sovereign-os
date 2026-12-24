@@ -104,6 +104,8 @@ export function renderSignInPage(): AuthPage {
   <p class="error" id="error" role="alert"></p>
   <button type="submit">Sign in</button>
 </form>`, `
+// Nobody is signed in on this device, so it keeps no chats. The app does this too, unless it was closed when the device was removed.
+indexedDB.deleteDatabase('nyx');
 $('recovery').addEventListener('click',event=>{
   event.preventDefault();
   document.querySelector('label[for=code]').textContent='Recovery code';
