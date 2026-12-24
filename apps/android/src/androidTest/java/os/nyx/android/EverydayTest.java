@@ -14,6 +14,7 @@ import android.widget.EditText;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.uiautomator.By;
+import androidx.test.uiautomator.BySelector;
 
 import org.json.JSONObject;
 import org.junit.Assume;
@@ -182,6 +183,9 @@ public final class EverydayTest {
         phone.device.pressHome();
 
         phone.device.openNotification();
+        phone.sees("Nyx answered");
+        // The list is still sliding.
+        Thread.sleep(1_500);
         phone.press("Nyx answered");
         phone.untilPage("The chat of the alert", "location.search.includes('app-from-elsewhere') && document.body.innerText.includes('The command ran.')");
         Phone.until("The alerts go when the app is open", () -> !phone.hasAlert("Nyx answered"));
@@ -220,7 +224,12 @@ public final class EverydayTest {
     @Test
     public void k_hearsAndSpeaks() throws Exception {
         phone.js("window.testBlocks = 0; import('/app/js/mic.js').then(({ openMic }) => openMic(() => { window.testBlocks += 1 })).then((close) => { window.testClose = close }, (error) => { window.testBlocks = String(error) })");
-        phone.sees(By.res("com.android.permissioncontroller", "permission_allow_foreground_only_button")).click();
+        BySelector allow = By.res("com.android.permissioncontroller", "permission_allow_foreground_only_button");
+        Phone.until("Android asks for the microphone", () -> {
+            if (phone.device.hasObject(allow)) return true;
+            throw new AssertionError(phone.js("String(window.testBlocks)"));
+        });
+        phone.sees(allow).click();
         phone.untilPage("Sound from the microphone", "window.testBlocks > 20");
         phone.js("window.testClose()");
         assertTrue(phone.jsLater("return await navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'open', error => error.name)").contains("NotAllowed"));
@@ -349,7 +358,12 @@ public final class EverydayTest {
         phone.untilPage("Another site", "document.title === 'Another site'");
         assertEquals("\"undefined\"", phone.js("typeof nyxAndroid"));
         assertEquals("\"undefined\"", phone.js("typeof SpeechSynthesisUtterance"));
-        phone.tools.runOnMainSync(() -> web.loadUrl("https://nyx.example.com:8444/"));
+        // A wrong certificate shows nothing at all.
+        phone.tools.runOnMainSync(() -> web.loadUrl("https://nyx.example.com:8444/other"));
+        Thread.sleep(2_000);
+        assertFalse(phone.js("location.href").contains("8444/other") && phone.js("document.title").contains("Another site"));
+        // Her server restarts.
+        phone.tools.runOnMainSync(() -> web.loadUrl(Phone.SERVER + "/.gone"));
         phone.sees(phone.words(R.string.unreachable));
         phone.picture("11-unreachable");
         phone.press(phone.words(R.string.try_again));

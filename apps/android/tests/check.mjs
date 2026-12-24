@@ -140,6 +140,7 @@ const front = createServer(keysOf('trusted'), (req, res) => {
     Promise.resolve().then(helper).then(answer => res.end(JSON.stringify(answer)), error => { res.writeHead(500); res.end(String(error)) })
     return
   }
+  if (req.url === '/.gone') { res.writeHead(502); res.end(); return }
   if (req.url === '/api/push/stream') {
     lines.add(req.socket)
     req.socket.once('close', () => lines.delete(req.socket))
