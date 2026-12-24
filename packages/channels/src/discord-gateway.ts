@@ -4,6 +4,8 @@
  * @module @nyx-os/channels/discord-gateway
  */
 
+import { sendPieces } from './pieces.ts'
+
 export interface DiscordInboundMessage {
   readonly id: string
   readonly channelId: string
@@ -123,15 +125,15 @@ export class DiscordGatewayBridge {
         isDm,
       }).catch(() => '')
       if (reply.trim().length > 0) {
-        await this.fetchFn(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId)}/messages`, {
+        await sendPieces<Response | undefined>(reply, 2000, res => res?.ok === true, piece => this.fetchFn(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId)}/messages`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
             authorization: `Bot ${this.botToken}`,
           },
-          body: JSON.stringify({ content: reply.slice(0, 1950) }),
+          body: JSON.stringify({ content: piece }),
           signal: AbortSignal.timeout(10_000),
-        }).catch(() => undefined)
+        }).catch(() => undefined))
       }
     }
   }

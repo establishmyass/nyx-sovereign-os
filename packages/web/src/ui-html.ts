@@ -599,7 +599,7 @@ ${MARKETPLACE_CSS}
         <div class="sidebar-stat-row"><span>今日花费</span><strong id="sidebar-spend">$0.0000</strong></div>
         <div class="sidebar-stat-row"><span>已接厂商</span><span id="sidebar-provider-count">0/29 providers</span></div>
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;padding:0 2px;">
-          <span class="muted" id="sidebar-weapon-count">94 weapons</span>
+          <span class="muted" id="sidebar-weapon-count">95 tools</span>
           <span class="muted">⌘K 命令 · ⌘M 模型</span>
         </div>
         <div style="display:flex;gap:6px;margin-top:2px;">

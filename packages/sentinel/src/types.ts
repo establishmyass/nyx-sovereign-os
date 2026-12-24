@@ -21,6 +21,8 @@ export interface SentinelMatcher {
   argPresent?: readonly string[] | undefined
   /** Name of a path argument. Matches when it points outside the workspace or into a `.git` folder. */
   pathOutsideWorkspace?: string | undefined
+  /** Name of a command argument. Matches when the command only shows the state of the computer. */
+  looksOnly?: string | undefined
   /** Matches tools that declare `runsCommands`. */
   runsCommands?: true | undefined
 }

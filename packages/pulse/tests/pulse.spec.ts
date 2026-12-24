@@ -63,7 +63,7 @@ describe('@nyx-os/pulse', () => {
 
     await pulse.tickWatchdog(new Date('2026-12-23T10:00:00Z'))
     expect(pulse.pendingDigestCount()).toBe(0)
-    expect(delivered.some(t => t.startsWith('Quiet-Hours Digest (1)'))).toBe(true)
+    expect(delivered.some(t => t.startsWith('While it was quiet'))).toBe(true)
     expect(pulse.recentPulses(5).some(m => m.source === 'pulse-digest')).toBe(true)
   })
 })

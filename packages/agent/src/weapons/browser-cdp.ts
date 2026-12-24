@@ -462,7 +462,7 @@ export function createBrowserCdpTool(
 ): NyxTool {
   return defineTool({
     name: 'browser_cdp',
-    description: 'Control an authorized Chromium browser via zero-dep Node 24 WebSocket CDP with visual Set-of-Mark overlays, navigation readiness wait, scroll/wait_for, Vault secretRef autofill, screenshots, and human login takeover.',
+    description: 'Use a real browser on the server. Start with `navigate`, then `som_mark` to get numbered marks for everything you can press, then `click_mark` or `type` with a markId. `snapshot` reads the page. For a sign-in, a payment or a check for humans use `request_human_takeover`, so that the owner does that step.',
     parameters: {
       op: {
         type: 'string',

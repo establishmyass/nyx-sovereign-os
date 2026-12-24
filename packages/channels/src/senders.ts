@@ -5,6 +5,7 @@
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { sendPieces } from './pieces.ts'
 import type { ChannelSendResult } from './types.ts'
 
 /** Resolve a credential reference name at send time. */
@@ -80,12 +81,16 @@ async function postJsonWithTimeout(
  * @returns delivery result.
  */
 export async function sendDiscord(params: DiscordSendParams): Promise<ChannelSendResult> {
+  return sendPieces(params.text, 2000, result => result.ok, text => sendDiscordPiece({ ...params, text }))
+}
+
+async function sendDiscordPiece(params: DiscordSendParams): Promise<ChannelSendResult> {
   try {
     if (params.webhookUrl !== undefined && params.webhookUrl.length > 0) {
       const res = await postJsonWithTimeout(
         params.webhookUrl,
         {},
-        { content: params.text.slice(0, 2000) },
+        { content: params.text },
         params.timeoutMs,
         params.signal,
       )
@@ -97,7 +102,7 @@ export async function sendDiscord(params: DiscordSendParams): Promise<ChannelSen
       const res = await postJsonWithTimeout(
         `https://discord.com/api/v10/channels/${encodeURIComponent(params.channelId)}/messages`,
         { authorization: `Bot ${params.botToken}` },
-        { content: params.text.slice(0, 2000) },
+        { content: params.text },
         params.timeoutMs,
         params.signal,
       )

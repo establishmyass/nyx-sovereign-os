@@ -454,6 +454,8 @@ export class AgentSessionStore {
     readonly cronExpr?: string
     readonly timezone?: string
     readonly delayMs?: number
+    /** For `once`, instead of `delayMs`. */
+    readonly runAt?: number
     readonly now?: number
   }): ScheduledTaskRecord {
     const now = input.now ?? Date.now()
@@ -467,7 +469,7 @@ export class AgentSessionStore {
       if (!input.cronExpr) throw new Error('cronExpr is required when scheduleKind is "cron".')
       nextRunAt = computeNextCronRunMs(input.cronExpr, timezone, now)
     } else if (scheduleKind === 'once') {
-      nextRunAt = now + Math.max(1_000, Math.floor(input.delayMs ?? intervalMs))
+      nextRunAt = input.runAt ?? now + Math.max(1_000, Math.floor(input.delayMs ?? intervalMs))
     }
     this.db.prepare(`
       INSERT INTO scheduled_tasks (id, session_id, prompt, schedule_kind, cron_expr, timezone, interval_ms, next_run_at, enabled, last_status, created_at)

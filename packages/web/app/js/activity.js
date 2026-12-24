@@ -2,7 +2,7 @@
 
 import { OfflineError, act, call, load } from './api.js'
 import { placeOf } from './chat.js'
-import { h, icon, iconButton, toast, when } from './dom.js'
+import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import * as live from './live.js'
 import { questionCard } from './questions.js'
 
@@ -37,6 +37,13 @@ function describeSchedule(schedule) {
   return `Repeats. ${next}`
 }
 
+/** @param {string} title What her own jobs are about, without the words that start them. */
+function runTitle(title) {
+  const step = /^Execute mission step (\d+) of \d+ for "(.+?)"/.exec(title)
+  if (step !== null) return `${step[2]}, step ${step[1]}`
+  return title.replace(/^\[Scheduled Task[^\]]*\] (?:You planned this with the owner for .*?: )?/, '').replace(/\s*Do it now\.[\s\S]*$/, '') || 'A task'
+}
+
 export function activityScreen() {
   let closed = false
   /** @type {any} */
@@ -55,7 +62,7 @@ export function activityScreen() {
     const place = placeOf(run.sessionId)
     return h('div.item', {},
       h(`span.dotted${dot === '' ? '' : `.${dot}`}`),
-      h('a.main', { href: `/?chat=${encodeURIComponent(run.sessionId)}`, data: { nav: '1' } }, h('b', {}, run.title || 'A task'),
+      h('a.main', { href: `/?chat=${encodeURIComponent(run.sessionId)}`, data: { nav: '1' } }, h('b.short', {}, runTitle(run.title)),
         h('small', {}, [label, place === '' ? '' : `from ${place}`, when(run.updatedAt), run.toolCalls > 0 ? `${run.toolCalls} ${run.toolCalls === 1 ? 'step' : 'steps'}` : ''].filter(Boolean).join(' · '))),
       isOpen ? iconButton('stop', 'Stop this', async () => { try { await call('/api/runs/stop', { runId: run.id }); await refresh() } catch (error) { problem(error) } }) : icon('arrow'))
   }
@@ -95,10 +102,17 @@ export function activityScreen() {
       h('section', {}, h('h2', {}, 'Waiting for you'), waiting.length > 0 ? waiting : h('div.card', {}, h('p.none', {}, 'Nothing needs you right now.'))),
       group('Working on', open.map(runRow)),
       group('Projects', data.missions.map((/** @type {any} */ mission) => {
+        const answer = async () => {
+          if (await ask({ title: mission.title, about: mission.blockerReason, fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, 'aria-label': 'Your answer', placeholder: 'Your answer, or leave it empty to let her try again' })], action: 'Go on', submit: form => call('/api/activity/mission', { id: mission.id, answer: form.get('answer') }) })) await refresh()
+        }
+        const drop = async () => {
+          if (await ask({ title: 'Give this project up?', about: `"${mission.title}" stops. What is done already stays.`, action: 'Give up', danger: true, submit: () => call('/api/activity/mission', { id: mission.id, drop: true }) })) await refresh()
+        }
         const finished = mission.steps.filter((/** @type {any} */ step) => step.status === 'verified').length
-        return h('details', {}, h('summary.item', {}, h(`span.dotted.${mission.status === 'active' ? 'busy' : 'bad'}`),
+        return h('details', { open: mission.status === 'blocked' }, h('summary.item', {}, h(`span.dotted.${mission.status === 'active' ? 'busy' : 'bad'}`),
           h('span.main', {}, h('b', {}, mission.title), h('small', {}, mission.blockerReason || `${finished} of ${mission.steps.length} steps done`)), icon('arrow')),
-        mission.steps.map((/** @type {any} */ step) => h('div.item', {}, h(`span.dotted${step.status === 'verified' ? '.good' : step.status === 'blocked' ? '.bad' : step.status === 'in_progress' ? '.busy' : ''}`), h('span.main', {}, step.title, step.evidence ? h('small', {}, step.evidence) : ''))))
+        mission.steps.map((/** @type {any} */ step) => h('div.item', {}, h(`span.dotted${step.status === 'verified' ? '.good' : step.status === 'blocked' ? '.bad' : step.status === 'in_progress' ? '.busy' : ''}`), h('span.main', {}, step.title, step.evidence ? h('small', {}, step.evidence) : ''))),
+        h('div.item', {}, mission.status === 'blocked' ? h('button.small.primary', { type: 'button', onclick: answer }, 'Answer') : '', h('button.small', { type: 'button', onclick: drop }, 'Give up')))
       })),
       group('Planned', data.schedules.map((/** @type {any} */ schedule) => h('div.item', {}, h('div.main', {}, h('b', {}, schedule.prompt), h('small', {}, describeSchedule(schedule))),
         iconButton('trash', 'Cancel this plan', async () => { try { await call('/api/activity/cancel-schedule', { id: schedule.id }); await refresh() } catch (error) { problem(error) } })))),

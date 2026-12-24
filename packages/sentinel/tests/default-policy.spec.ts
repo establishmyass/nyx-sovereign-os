@@ -48,11 +48,11 @@ describe('what Nyx asks about first', () => {
   it('asks before the risky steps and not before the ordinary ones', async () => {
     await boot()
     for (const [name, args] of [
-      ['bash_exec', { command: 'ls' }],
-      ['ssh_exec', { command: 'ls' }],
-      ['mesh_dispatch', { command: 'ls' }],
-      ['process_manage', { op: 'start', command: 'ls' }],
-      ['process_manage', { op: 'START', command: 'ls' }],
+      ['bash_exec', { command: 'touch x' }],
+      ['ssh_exec', { command: 'touch x' }],
+      ['mesh_dispatch', { command: 'touch x' }],
+      ['process_manage', { op: 'start', command: 'touch x' }],
+      ['process_manage', { op: 'START', command: 'touch x' }],
       ['custom_backup', {}],
       ['fs_write', { path: join(folder, 'elsewhere', 'a.txt') }],
       ['fs_write', { path: '../elsewhere/a.txt' }],
@@ -82,9 +82,9 @@ describe('what Nyx asks about first', () => {
 
   it('lets the owner loosen or forbid a group', async () => {
     await boot(buildPolicyRules({ commands: 'deny', files: 'allow' }))
-    expect(await run('bash_exec', { command: 'ls' })).toBe(false)
+    expect(await run('bash_exec', { command: 'touch x' })).toBe(false)
     expect(await run('fs_write', { path: '/tmp/a.txt' })).toBe(true)
-    expect(await run('ssh_exec', { command: 'ls' })).toBe(false)
+    expect(await run('ssh_exec', { command: 'touch x' })).toBe(false)
   })
 
   it.each([
