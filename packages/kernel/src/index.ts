@@ -23,6 +23,7 @@ export {
   type SecretStatusEntry,
 } from './vault.ts'
 export { SettingsStore } from './settings.ts'
+export { DOMAIN_SETTING, chosenDomain, parseDomain, publicAddress } from './address.ts'
 export {
   SystemPromptRegistry,
   type AssembledPrompt,

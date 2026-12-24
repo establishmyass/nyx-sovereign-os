@@ -1,0 +1,275 @@
+/**
+ * `nyx setup`: a few questions in the terminal, for the settings that she needs first. Everything here can be changed
+ * in the app later. Nothing is saved before the last question, so Ctrl+C leaves all as it was.
+ * @module @nyx-os/cli/setup
+ */
+
+import { lookup } from 'node:dns/promises'
+import { join } from 'node:path'
+import { createInterface, type Interface } from 'node:readline'
+import { Writable } from 'node:stream'
+import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
+import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
+
+/** The same four as on the Nyx screen of the app. */
+const CHARACTERS: readonly (readonly [PersonaArchetype, string])[] = [
+  ['warm-companion', 'Warm companion: close, caring and easy to talk with'],
+  ['chief-of-staff', 'Chief of staff: organized, direct and one step ahead'],
+  ['hacker-girlfriend', 'Clever partner: playful, technical and on your side'],
+  ['shadow-operator', 'Quiet operator: few words, gets things done'],
+]
+
+const LONGEST_NAME = 40
+
+/** The owner left before the end. */
+export class SetupStopped extends Error {
+  constructor() {
+    super('Stopped. Nothing was changed.')
+  }
+}
+
+/** Asks one question after the other, also when the answers come from a file. */
+class Questions {
+  private readonly lines: string[] = []
+  private readonly reader: Interface
+  private readonly output: NodeJS.WritableStream
+  private readonly isTerminal: boolean
+  private waiting: { answer: (line: string) => void, stop: (reason: Error) => void } | undefined
+  private isClosed = false
+  private isHidden = false
+
+  constructor(input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
+    this.output = output
+    this.isTerminal = (input as NodeJS.ReadStream).isTTY === true
+    // Everything that the terminal repeats goes through here, so a secret can be kept off the screen.
+    const screen = new Writable({
+      write: (chunk, _encoding, done) => {
+        if (!this.isHidden) output.write(chunk as Buffer)
+        done()
+      },
+    })
+    this.reader = createInterface({ input, output: screen, terminal: this.isTerminal, historySize: 0 })
+    this.reader.on('line', (line) => {
+      const { waiting } = this
+      this.waiting = undefined
+      if (waiting === undefined) this.lines.push(line)
+      else waiting.answer(line)
+    })
+    this.reader.on('close', () => {
+      this.isClosed = true
+      this.waiting?.stop(new SetupStopped())
+    })
+  }
+
+  say(text: string): void {
+    this.output.write(`${text}\n`)
+  }
+
+  private next(prompt: string): Promise<string> {
+    const ready = this.lines.shift()
+    if (ready !== undefined) {
+      this.output.write(prompt)
+      return Promise.resolve(ready)
+    }
+    if (this.isClosed) return Promise.reject(new SetupStopped())
+    return new Promise((answer, stop) => {
+      this.waiting = { answer, stop }
+      this.reader.setPrompt(prompt)
+      this.reader.prompt()
+    })
+  }
+
+  async ask(question: string, usual = ''): Promise<string> {
+    const answer = (await this.next(usual === '' ? `${question}: ` : `${question} [${usual}]: `)).trim()
+    if (!this.isTerminal) this.output.write('\n')
+    return answer === '' ? usual : answer
+  }
+
+  /** Like `ask`, but what the owner types or pastes never appears. */
+  async askSecret(question: string): Promise<string> {
+    this.output.write(`${question}: `)
+    this.isHidden = true
+    try {
+      return (await this.next('')).trim()
+    } finally {
+      this.isHidden = false
+      this.output.write('\n')
+    }
+  }
+
+  async askYes(question: string): Promise<boolean> {
+    for (;;) {
+      const answer = (await this.ask(`${question} [Y/n]`)).toLowerCase()
+      if (answer === '' || answer === 'y' || answer === 'yes') return true
+      if (answer === 'n' || answer === 'no') return false
+      this.say('Please type y or n.')
+    }
+  }
+
+  close(): void {
+    this.reader.close()
+  }
+}
+
+/** Ask DeepSeek for its list of models, which is free. */
+async function tryDeepSeek(baseUrl: string, key: string): Promise<'works' | 'refused' | 'unknown'> {
+  try {
+    const answer = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
+      headers: { authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+    await answer.body?.cancel()
+    if (answer.ok) return 'works'
+    return answer.status === 401 || answer.status === 403 ? 'refused' : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+async function askKey(questions: Questions, vault: CredentialsVault): Promise<string | undefined> {
+  const isSaved = vault.has('DEEPSEEK_API_KEY')
+  questions.say([
+    '',
+    'AI model',
+    'She thinks with DeepSeek, using your own key from platform.deepseek.com.',
+    'You can also add a key later, or one from another provider, in the app.',
+    'Paste the key and press Enter. It stays invisible, and is kept encrypted on this server.',
+  ].join('\n'))
+  for (;;) {
+    const key = await questions.askSecret(isSaved ? 'DeepSeek key (Enter keeps the saved one)' : 'DeepSeek key (Enter to add it later)')
+    if (key === '') {
+      questions.say(isSaved ? 'The saved key stays.' : 'No key for now. She can\'t answer until you add one in the app: Nyx, then AI model.')
+      return undefined
+    }
+    if (/\s/.test(key) || key.length < 8) {
+      questions.say('That doesn\'t look like a key. Copy it again, without spaces.')
+      continue
+    }
+    questions.say(`Got ${key.length} characters. Asking DeepSeek…`)
+    const result = await tryDeepSeek(vault.resolve('DEEPSEEK_BASE_URL') ?? 'https://api.deepseek.com/v1', key)
+    if (result === 'works') {
+      questions.say('DeepSeek answers, and the key works.')
+      return key
+    }
+    if (result === 'unknown') {
+      questions.say('DeepSeek can\'t be reached right now, so the key isn\'t tested. You can test it in the app.')
+      return key
+    }
+    questions.say('DeepSeek refuses this key. Try again, or press Enter to go on without it.')
+  }
+}
+
+async function askLimit(questions: Questions, current: number): Promise<number> {
+  questions.say('\nDaily limit\nShe stops using the paid model for the day when this is spent. 0 means no limit.')
+  for (;;) {
+    const answer = await questions.ask('Dollars per day', String(current))
+    const usd = Number(answer.replace(/^\$/, '').replace(',', '.'))
+    if (Number.isFinite(usd) && usd >= 0 && usd <= 10_000) return usd
+    questions.say('Please type a number, for example 10.')
+  }
+}
+
+async function askDomain(questions: Questions, current: string | undefined): Promise<string> {
+  questions.say([
+    '',
+    'Address',
+    'With a domain of your own you reach her from everywhere, and can install the app on Android.',
+    'It needs an A record with this server\'s IP address. Without one you reach her from your computer, through SSH.',
+  ].join('\n'))
+  for (;;) {
+    const answer = await questions.ask(current === undefined ? 'Your domain (Enter for none yet)' : 'Your domain ("none" removes it)', current)
+    if (answer === '' || answer.toLowerCase() === 'none') return ''
+    const domain = parseDomain(answer)
+    if (domain === undefined) {
+      questions.say('Please type only the name, for example nyx.example.com.')
+      continue
+    }
+    if (domain !== current && !await lookup(domain).then(() => true, () => false)) {
+      questions.say(`Nobody knows ${domain} yet. That is fine: she can be reached there once its A record has this server's IP address.`)
+    }
+    return domain
+  }
+}
+
+export interface SetupOptions {
+  readonly homeDir: string
+  readonly input?: NodeJS.ReadableStream
+  readonly output?: NodeJS.WritableStream
+  readonly env?: NodeJS.ProcessEnv
+}
+
+/**
+ * Ask, show the answers, and save them after a yes. A running Nyx reads them when she starts again.
+ * @returns the domain that the owner chose, or an empty text.
+ */
+export async function runSetup(options: SetupOptions): Promise<{ readonly domain: string }> {
+  const { homeDir, env = process.env } = options
+  const kernel = new NyxKernel()
+  const vault = new CredentialsVault({ homeDir, env })
+  const settings = new SettingsStore(join(homeDir, 'settings.json'))
+  const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
+  const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
+  kernel.provide('vault', vault)
+  const memory = await kernel.mount(new NyxMemoryService({
+    path: join(homeDir, 'state', 'memory.sqlite'),
+    initialPersona: {
+      ...(agentName === undefined ? {} : { agentName }),
+      ...(ownerTitle === undefined ? {} : { ownerTitle }),
+      archetype: (vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE') ?? 'hacker-girlfriend') as PersonaArchetype,
+    },
+  }))
+  const questions = new Questions(options.input ?? process.stdin, options.output ?? process.stdout)
+  try {
+    const now = memory.getPersona()
+    questions.say('Six questions. Press Enter to take what stands in [brackets]. You can change all of it in the app later.\n')
+
+    const askName = async (question: string, usual: string): Promise<string> => {
+      for (;;) {
+        const name = await questions.ask(question, usual)
+        if (/^sk-\S{8,}/.test(name)) {
+          questions.say('That looks like a key. The question for the key comes later.')
+          continue
+        }
+        if (name.length <= LONGEST_NAME && !/\p{Cc}/u.test(name)) return name
+        questions.say(`Please use at most ${LONGEST_NAME} ordinary characters.`)
+      }
+    }
+    const name = await askName('Her name', now.agentName)
+    const title = await askName('What should she call you?', now.ownerTitle)
+
+    questions.say(`\nHer character\n${CHARACTERS.map(([, label], index) => `  ${index + 1}. ${label}`).join('\n')}`)
+    const usual = CHARACTERS.findIndex(([id]) => id === now.archetype) + 1 || 1
+    let character: typeof CHARACTERS[number] | undefined
+    while (character === undefined) {
+      character = CHARACTERS[Number(await questions.ask('Number', String(usual))) - 1]
+      if (character === undefined) questions.say(`Please type a number from 1 to ${CHARACTERS.length}.`)
+    }
+
+    const key = await askKey(questions, vault)
+    const limit = await askLimit(questions, Number(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10'))
+    const domain = await askDomain(questions, chosenDomain(settings))
+
+    questions.say([
+      '',
+      'Your answers',
+      `  Her name:         ${name}`,
+      `  She calls you:    ${title}`,
+      `  Character:        ${character[1].split(':')[0]}`,
+      `  DeepSeek key:     ${key !== undefined ? 'new' : vault.has('DEEPSEEK_API_KEY') ? 'the saved one' : 'none yet'}`,
+      `  Limit per day:    ${limit === 0 ? 'none' : `$${limit}`}`,
+      `  Domain:           ${domain || 'none yet'}`,
+      '',
+    ].join('\n'))
+    if (!await questions.askYes('Save them?')) throw new SetupStopped()
+
+    memory.updatePersona({ agentName: name, ownerTitle: title, archetype: character[0] })
+    if (key !== undefined) vault.setSecret('DEEPSEEK_API_KEY', key)
+    settings.set('dailyLimitUsd', limit)
+    settings.set(DOMAIN_SETTING, domain)
+    questions.say('Saved.')
+    return { domain }
+  } finally {
+    questions.close()
+    await kernel.shutdown()
+  }
+}
