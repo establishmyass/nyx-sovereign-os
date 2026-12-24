@@ -1,11 +1,13 @@
 /** The Chat screen. */
 
 import { OfflineError, SignedOutError, call, db, load, newKey, timeZone } from './api.js'
-import { ask, h, icon, iconButton, toast, when } from './dom.js'
+import { helperOf, home, loadHome, manageChat, onHome, placeOf } from './chats.js'
+import { buzz, h, icon, iconButton, say, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { currentLang, t } from './i18n.js'
 import * as live from './live.js'
 import { BLOCK_MS, browserSpeechCtor, openMic, toWav } from './mic.js'
+import { bar } from './parts.js'
 import { plainAnswer } from './plain-answer.js'
 import { createTurn, ownerBubble, renderMessages } from './turn.js'
 import { startCall } from './voice-call.js'
@@ -17,21 +19,12 @@ const STARTERS = [
   'Every weekday at 8, tell me what I planned for the day',
 ]
 
-/** Conversations that belong to her own jobs. They show on the Activity screen. */
-const isOwnTalk = (/** @type {any} */ session) => session.audience === 'private' && !/^(mission|event|a2a|tm|grp|job):|:sub:/.test(session.id)
-
-/** @param {string} id */
-export function placeOf(id) {
-  if (id.startsWith('tg:') || id.startsWith('room:tg:')) return 'Telegram'
-  const app = /^(?:room:)?(slack|discord|feishu|wa):/.exec(id)?.[1]
-  return app === 'wa' ? 'WhatsApp' : app === undefined ? '' : app.charAt(0).toUpperCase() + app.slice(1)
-}
-
 export function chatScreen() {
   const params = new URLSearchParams(location.search)
-  let sessionId = params.get('new') ? `app-${newKey().slice(0, 12)}` : params.get('chat') ?? sessionStorage.getItem('nyx.chat') ?? ''
-  /** @type {any[]} */
-  let sessions = []
+  const sessionId = params.get('chat') || `app-${newKey().slice(0, 12)}`
+  // The address names the chat from the start, so that a reload and "back" find it.
+  if (!params.has('chat')) history.replaceState(history.state, '', `/?chat=${sessionId}`)
+  const withHelper = /^app-with-(.+?)--/.exec(sessionId)?.[1] ?? ''
   /** @type {any[]} */
   let messages = []
   let hasMore = false
@@ -46,30 +39,23 @@ export function chatScreen() {
   let replaces = 0
   let isKeyMissing = false
   /** The helper that this chat is with, if it isn't her. */
-  let helper = ''
+  let helper = helperOf(withHelper)?.name ?? ''
   let closed = false
   let loadCount = 0
   const offs = /** @type {(() => void)[]} */ ([])
 
   // ── Parts of the screen ──────────────────────────────────────────────────
-  const title = h('h1', {}, herName())
-  const status = h('p', { role: 'status' }, '')
-  const herFace = face(38)
+  const title = h('b', { dir: 'auto' }, helper || herName())
+  const status = h('small', { role: 'status' }, '')
+  let herFace = face(38, helperOf(withHelper)?.look)
+  const who = h('a.who', { href: withHelper === '' ? '/nyx' : `/helpers?id=${encodeURIComponent(withHelper)}`, data: { nav: '1' } }, herFace, h('span.main', {}, title, status))
   const saved = h('div.thread.saved')
   const now = h('div.thread.now')
-  const scroller = h('div.messages', { tabindex: -1 }, saved, now)
-  const list = h('nav.list', { 'aria-label': 'Chats' })
-  const drawer = h('div.chats', {},
-    h('button.shade', { type: 'button', 'aria-label': 'Close the list', onclick: () => drawer.classList.remove('open') }),
-    h('div.drawer', {},
-      h('div.top', {},
-        h('button', { type: 'button', onclick: startNew }, 'New chat'),
-        h('input', { type: 'search', placeholder: 'Search your chats', 'aria-label': 'Search your chats', oninput: search })),
-      list))
+  const scroller = h('div.messages', { tabindex: -1, 'aria-label': 'Messages' }, saved, now)
   const input = h('textarea', {
     rows: 1,
-    placeholder: `Message ${herName()}`,
-    'aria-label': `Message ${herName()}`,
+    placeholder: `Message ${helper || herName()}`,
+    'aria-label': `Message ${helper || herName()}`,
     oninput: resize,
     onkeydown: (/** @type {KeyboardEvent} */ event) => {
       // On a phone, Enter makes a new line and the button sends.
@@ -89,19 +75,26 @@ export function chatScreen() {
   const fileRow = h('div.files', { hidden: true })
   const mic = iconButton('mic', 'Dictate', () => { void dictate() })
   const sendButton = h('button.icon.send', { type: 'button', 'aria-label': 'Send', title: 'Send', onclick: () => { if (sendButton.classList.contains('stop')) void stop(); else void send() } }, icon('send'))
-  const talk = h('div.talk', {
+  const moreButton = iconButton('more', 'More about this chat', () => { void manageChat(home.chats.find(chat => chat.id === sessionId) ?? { id: sessionId, title: helper || herName() }) })
+  moreButton.hidden = true
+  const down = iconButton('back', 'To the newest message', () => { stick = true; scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }) }, '.round.down')
+  down.hidden = true
+  const top = bar({ title: who, back: '/', right: [iconButton('phone', 'Voice call', () => { startCall(sessionId).catch(say) }), moreButton] })
+  const el = h('div.talk', {
     ondragover: (/** @type {DragEvent} */ event) => event.preventDefault(),
     ondrop: (/** @type {DragEvent} */ event) => { event.preventDefault(); void addFiles([...event.dataTransfer?.files ?? []]) },
   },
-  h('header', {}, herFace, h('div.who', {}, title, status), iconButton('phone', 'Voice call', talkToHer), iconButton('plus', 'New chat', startNew), iconButton('menu', 'Your chats', () => { drawer.classList.add('open') }, '.menu-button')),
-  scroller,
-  h('div.composer', {}, h('div.box', {}, editRow, fileRow, input, h('div.row', {}, iconButton('clip', 'Add a file', () => picker.click()), mic, h('span.grow'), sendButton)), picker))
-  const el = h('div.chat', {}, drawer, talk)
+  top, scroller,
+  h('div.composer', {}, down, h('div.box', {}, editRow, fileRow, h('div.line', {}, iconButton('plus', 'Add a file', () => picker.click()), input, mic, sendButton)), picker))
 
   // ── Following the conversation ───────────────────────────────────────────
   const isAtEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
   let stick = true
-  scroller.addEventListener('scroll', () => { stick = isAtEnd() })
+  scroller.addEventListener('scroll', () => {
+    stick = isAtEnd()
+    down.hidden = stick || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 400
+    top.classList.toggle('scrolled', scroller.scrollTop > 8)
+  }, { passive: true })
   const sizes = new ResizeObserver(() => { if (stick) scroller.scrollTop = scroller.scrollHeight })
   sizes.observe(now)
   sizes.observe(saved)
@@ -109,21 +102,23 @@ export function chatScreen() {
   function showState() {
     const waiting = scroller.querySelector('.question:not(.answered)') !== null
     const isBusy = running !== undefined
+    status.classList.toggle('waits', waiting)
     setMood(herFace, waiting ? 'attention' : isBusy ? 'thinking' : 'idle')
-    status.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : helper !== '' ? `${helper}, a helper` : 'Here for you')
+    status.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : home.chats.find(chat => chat.id === sessionId)?.title ?? (withHelper !== '' ? 'Your helper' : 'Here for you'))
     const canSend = input.value.trim() !== '' || files.length > 0
     const showStop = isBusy && !canSend
     sendButton.classList.toggle('stop', showStop)
     sendButton.replaceChildren(icon(showStop ? 'stop' : 'send'))
     sendButton.setAttribute('aria-label', t(showStop ? 'Stop' : 'Send'))
     sendButton.title = t(showStop ? 'Stop' : 'Send')
-    sendButton.disabled = !isBusy && !canSend
+    // An empty field needs no button for sending, so the microphone stands alone there.
+    sendButton.hidden = !isBusy && !canSend
   }
 
   function resize() {
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, innerHeight * 0.38)}px`
-    if (sessionId !== '') sessionStorage.setItem(`nyx.draft.${sessionId}`, input.value)
+    sessionStorage.setItem(`nyx.draft.${sessionId}`, input.value)
     showState()
   }
 
@@ -159,8 +154,12 @@ export function chatScreen() {
   }
 
   function welcome() {
-    return h('div.empty.waiting', {}, face(92), h('h2', {}, `Hi, I'm ${helper || herName()}`), !isKeyMissing ? h('p', {}, 'Ask me something, or give me something to do.') : h('p', {}, 'Before I can answer, I need a key for an AI model. ', h('a', { href: '/nyx?go=ai-model', data: { nav: '1' } }, 'Add it here')),
-      h('div.starters', {}, STARTERS.map(text => h('button', { type: 'button', onclick: () => { input.value = text; resize(); input.focus() } }, text))))
+    const look = helperOf(withHelper)
+    const job = look?.job ?? ''
+    return h('div.empty.waiting', {}, face(120, look?.look), h('h2', {}, `Hi, I'm ${helper || herName()}`),
+      isKeyMissing ? h('p', {}, 'Before I can answer, I need a key for an AI model.') : h('p', { dir: 'auto' }, job === '' ? 'Ask me something, or give me something to do.' : job.length > 160 ? `${job.slice(0, 150).replace(/\s+\S*$/, '')}…` : job),
+      isKeyMissing ? h('a.button.primary', { href: '/settings?page=model', data: { nav: '1' } }, 'Add a key')
+        : look !== undefined ? '' : h('div.starters', {}, STARTERS.map(text => h('button', { type: 'button', onclick: () => { input.value = t(text); resize(); input.focus() } }, text))))
   }
 
   function leaveEdit() {
@@ -172,7 +171,6 @@ export function chatScreen() {
   async function refresh() {
     const count = loadCount += 1
     const id = sessionId
-    if (id === '') { messages = []; hasMore = false; showMessages(); await showWaiting(); showState(); return }
     try {
       await load(`/api/conversation?sessionId=${encodeURIComponent(id)}`, (data, fresh) => {
         if (closed || count !== loadCount || id !== sessionId) return
@@ -181,8 +179,7 @@ export function chatScreen() {
         isAnswering = data.openRuns.length > 0
         isKeyMissing = data.isKeyMissing === true
         helper = data.helper ?? ''
-        input.placeholder = `Message ${helper || herName()}`
-        input.setAttribute('aria-label', input.placeholder)
+        showName()
         if (!fresh) { showMessages(); return }
         const [first, ...others] = data.openRuns
         queued = others.filter((/** @type {any} */ run) => run.status === 'queued')
@@ -202,10 +199,24 @@ export function chatScreen() {
         }
       })
     } catch (error) {
-      if (!(error instanceof OfflineError)) toast(error instanceof Error ? error.message : String(error))
+      if (!(error instanceof OfflineError)) say(error)
     }
     if (count !== loadCount) return
     await showWaiting()
+    showState()
+  }
+
+  function showName() {
+    title.textContent = helper || herName()
+    input.placeholder = t(`Message ${helper || herName()}`)
+    input.setAttribute('aria-label', input.placeholder)
+    const look = helperOf(withHelper)?.look
+    if (look !== undefined && herFace.dataset.hers !== undefined) {
+      const next = face(38, look)
+      herFace.replaceWith(next)
+      herFace = next
+    }
+    moreButton.hidden = messages.length === 0
     showState()
   }
 
@@ -218,7 +229,7 @@ export function chatScreen() {
   function join(run) {
     const turn = createTurn({ onRetry: () => { void send('Please try again.') } })
     const bubble = run.baseMessageId === undefined ? ownerBubble(run.message) : undefined
-    const pulse = h('span.writing', { 'aria-label': 'Nyx is working' })
+    const pulse = h('span.writing', { 'aria-label': 'Working on it' })
     if (bubble !== undefined) now.append(bubble)
     now.append(turn.el, pulse)
     const stream = new EventSource(`/api/runs/stream?id=${encodeURIComponent(run.runId)}`)
@@ -251,7 +262,7 @@ export function chatScreen() {
       if (problem !== '') turn.fail(problem)
       if (problem === '') void refresh()
       else { void showWaiting(); showState() }
-      void loadSessions()
+      void loadHome()
     })
     stream.onerror = () => {
       // The browser connects again by itself and goes on from the last event. Only a refusal ends the stream.
@@ -270,7 +281,7 @@ export function chatScreen() {
       showMessages()
       scroller.scrollTop = scroller.scrollHeight - top
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      say(error)
     }
   }
 
@@ -280,7 +291,7 @@ export function chatScreen() {
     const words = text ?? input.value.trim()
     if (words === '' && files.length === 0) return
     if (text === undefined && files.length === 0 && await answered(words)) return
-    if (sessionId === '') open(`app-${newKey().slice(0, 12)}`, false)
+    buzz()
     const message = { clientKey: newKey(), sessionId, text: words, attachments: text === undefined ? files : [], createdAt: Date.now(), timeZone: timeZone(), ...(replaces === 0 ? {} : { replaces }) }
     if (replaces !== 0) {
       // The old message and its answer go now, so that nothing stands there twice.
@@ -380,7 +391,7 @@ export function chatScreen() {
     try {
       await call('/api/runs/stop', { runId: running.runId })
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      say(error)
     }
   }
 
@@ -390,7 +401,7 @@ export function chatScreen() {
       try {
         files.push(await readFile(file))
       } catch (error) {
-        toast(error instanceof Error ? error.message : String(error))
+        say(error)
       }
     }
     showFiles()
@@ -452,7 +463,7 @@ export function chatScreen() {
         stopDictation = undefined
         mic.classList.remove('recording')
         mic.setAttribute('aria-label', t('Dictate'))
-        toast(error instanceof Error ? error.message : String(error))
+        say(error)
       }
       if (closed) finish()
       return
@@ -469,7 +480,7 @@ export function chatScreen() {
       })
     } catch (error) {
       stopDictation = undefined
-      toast(error instanceof Error ? error.message : String(error))
+      say(error)
       return
     }
     mic.classList.add('recording')
@@ -487,135 +498,11 @@ export function chatScreen() {
         resize()
         input.focus()
       } catch (error) {
-        toast(error instanceof Error ? error.message : String(error))
+        say(error)
       }
       mic.disabled = false
     }
     if (closed) stopDictation()
-  }
-
-  function talkToHer() {
-    if (sessionId === '') open(`app-${newKey().slice(0, 12)}`)
-    startCall(sessionId).catch(error => toast(error instanceof Error ? error.message : String(error)))
-  }
-
-  // ── The list of chats ────────────────────────────────────────────────────
-  async function loadSessions() {
-    try {
-      await load('/api/sessions', (data) => {
-        if (closed) return
-        sessions = data.sessions.filter(isOwnTalk)
-        if (sessionId === '' && sessions[0] !== undefined) open(sessions[0].id)
-        showSessions(sessions)
-      })
-    } catch {
-      // The list stays as it is.
-    }
-  }
-
-  /** @param {any[]} items */
-  function showSessions(items) {
-    const current = sessions.find(item => item.id === sessionId)
-    title.textContent = current?.title && messages.length > 0 ? current.title : helper || herName()
-    list.replaceChildren(...items.map(item => h(`div.chat-row${item.id === sessionId ? '.current' : ''}`, {},
-      h('button.open', { type: 'button', 'aria-current': item.id === sessionId ? 'true' : undefined, onclick: () => { drawer.classList.remove('open'); open(item.id) } },
-        h('b', {}, item.title), h('small', {}, [placeOf(item.id), when(item.updatedAt)].filter(Boolean).join(' · '))),
-      iconButton('more', `More about "${item.title}"`, () => { void manage(item) }))))
-    if (items.length === 0) list.append(h('p.none', {}, 'Nothing here yet.'))
-  }
-
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let searching
-  function search(/** @type {any} */ event) {
-    const query = event.target.value.trim()
-    clearTimeout(searching)
-    if (query === '') { showSessions(sessions); return }
-    searching = setTimeout(async () => {
-      const inTitle = sessions.filter(item => item.title.toLowerCase().includes(query.toLowerCase()))
-      const { hits } = await call(`/api/sessions/search?q=${encodeURIComponent(query)}`).catch(() => ({ hits: [] }))
-      const ids = new Set(hits.map((/** @type {any} */ hit) => hit.sessionId))
-      showSessions([...inTitle, ...sessions.filter(item => ids.has(item.id) && !inTitle.includes(item))])
-    }, 200)
-  }
-
-  /** @param {any} item */
-  async function manage(item) {
-    let next = ''
-    const choose = (/** @type {string} */ what) => (/** @type {any} */ event) => { next = what; event.target.closest('dialog').close() }
-    const done = await ask({
-      title: 'This chat',
-      fields: [
-        h('label', { for: 'chat-name' }, 'Name'), h('input', { id: 'chat-name', type: 'text', name: 'title', maxlength: 100, value: item.title, required: true }),
-        h('div.choices', {}, h('button', { type: 'button', onclick: choose('keep') }, 'Save as a file'), h('button.warn', { type: 'button', onclick: choose('delete') }, 'Delete')),
-      ],
-      action: 'Save the name',
-      submit: async (form) => { item.title = (await call('/api/sessions/rename', { id: item.id, title: form.get('title') })).title },
-    })
-    if (done) showSessions(sessions)
-    else if (next === 'delete') await remove(item)
-    else if (next === 'keep') await saveAsFile(item).catch(error => toast(error instanceof Error ? error.message : String(error)))
-  }
-
-  /** The whole chat as a text file, made on this device. @param {any} item */
-  async function saveAsFile(item) {
-    /** @type {any[]} */
-    let all = []
-    for (let hasOlder = true; hasOlder;) {
-      const part = await call(`/api/conversation?sessionId=${encodeURIComponent(item.id)}${all[0] === undefined ? '' : `&before=${all[0].id}`}`)
-      all = [...part.messages, ...all]
-      hasOlder = part.hasMore && part.messages.length > 0
-    }
-    const words = all.filter(message => message.role !== 'tool' && message.content.trim() !== '')
-      .map(message => `**${message.role === 'user' ? 'You' : herName()}**, ${new Date(message.createdAt).toLocaleString()}\n\n${message.content.trim()}\n`)
-    const address = URL.createObjectURL(new Blob([`# ${item.title}\n\n${words.join('\n')}`], { type: 'text/markdown' }))
-    h('a', { href: address, download: `${item.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'Chat'}.md` }).click()
-    setTimeout(() => URL.revokeObjectURL(address), 10_000)
-  }
-
-  /** @param {any} item */
-  async function remove(item) {
-    const done = await ask({
-      title: 'Delete this chat?',
-      about: `"${item.title}" will be gone from all your devices. What she remembered from it stays in her memory.`,
-      action: 'Delete',
-      danger: true,
-      submit: async () => {
-        const response = await fetch(`/api/sessions?id=${encodeURIComponent(item.id)}`, { method: 'DELETE' })
-        if (!response.ok) throw new Error('That didn\'t work. Please try again.')
-        await db.dropCache(`/api/conversation?sessionId=${encodeURIComponent(item.id)}`)
-      },
-    })
-    if (!done) return
-    sessions = sessions.filter(other => other.id !== item.id)
-    if (item.id === sessionId) open(sessions[0]?.id ?? '')
-    showSessions(sessions)
-  }
-
-  /** @param {string} id @param {boolean} [read] */
-  function open(id, read = true) {
-    sessionId = id
-    if (id === '') sessionStorage.removeItem('nyx.chat')
-    else sessionStorage.setItem('nyx.chat', id)
-    history.replaceState(null, '', '/')
-    input.value = sessionStorage.getItem(`nyx.draft.${id}`) ?? input.value
-    if (!read) return
-    leaveRun()
-    leaveEdit()
-    queued = []
-    messages = []
-    now.replaceChildren()
-    saved.replaceChildren()
-    stick = true
-    void refresh().then(() => showSessions(sessions))
-    resize()
-  }
-
-  function startNew() {
-    drawer.classList.remove('open')
-    input.value = ''
-    open(`app-${newKey().slice(0, 12)}`)
-    showSessions(sessions)
-    if (matchMedia('(pointer: fine)').matches) input.focus()
   }
 
   // ── Start ────────────────────────────────────────────────────────────────
@@ -629,20 +516,26 @@ export function chatScreen() {
     live.on('agent:run', (run) => {
       // Another device wrote something, or the next message has its turn.
       if (run.sessionId === sessionId && run.parentId === '' && run.id !== running?.runId && run.status !== 'queued') void refresh()
-      if (run.status === 'done') void loadSessions()
     }),
     live.on('online', (online) => {
       if (online) {
         // What was written while the line was down, or before it stood.
-        if (sessionId !== '') void refresh()
+        void refresh()
         void flush()
       }
       void showWaiting()
       showState()
     }),
   )
-  if (sessionId !== '') open(sessionId)
-  void loadSessions().then(() => { if (sessionId === '') void refresh() })
+  input.value = sessionStorage.getItem(`nyx.draft.${sessionId}`) ?? ''
+  offs.push(onHome(showName))
+  void refresh()
+  requestAnimationFrame(resize)
+  if (sessionStorage.getItem('nyx.send') === sessionId) {
+    // Written on the home screen and sent there.
+    sessionStorage.removeItem('nyx.send')
+    void send()
+  } else if (matchMedia('(pointer: fine)').matches) queueMicrotask(() => input.focus())
   if (params.get('shared')) {
     void db.takeShared().then(async (/** @type {any[]} */ items) => {
       input.value = items.map(item => item.text).filter(Boolean).join('\n')
@@ -666,12 +559,12 @@ export function chatScreen() {
 
 /** @param {string} error */
 function describeProblem(error) {
-  if (/No (?:credential|api key|configured)|not configured|missing.*key/i.test(error)) return 'Nyx has no AI model yet. Add a key under Nyx, AI model.'
-  if (/\b401\b|api key|apikey|unauthorized/i.test(error)) return 'The AI model refused the key. Check it under Nyx, AI model.'
+  if (/No (?:credential|api key|configured)|not configured|missing.*key/i.test(error)) return 'Nyx has no AI model yet. Add a key in Settings, under AI model.'
+  if (/\b401\b|api key|apikey|unauthorized/i.test(error)) return 'The AI model refused the key. Check it in Settings, under AI model.'
   if (/\b402\b|insufficient balance/i.test(error)) return 'The AI account has no money left. Top it up with the provider, then try again.'
   if (/\b429\b/.test(error)) return 'The AI model is getting too many requests. Please try again in a minute.'
   if (/budget/i.test(error)) return 'Today\'s spending limit is reached.'
-  return `She couldn't finish this. ${error.slice(0, 200)}`
+  return `That didn't work. ${error.slice(0, 200)}`
 }
 
 /** @param {Blob} blob @returns {Promise<string>} */

@@ -13,7 +13,7 @@ export async function startCall(sessionId) {
   const { voice } = await call('/api/nyx')
   const SpeechCtor = browserSpeechCtor()
   if (!voice.canListen && SpeechCtor === undefined) {
-    toast('A call needs a way to turn speech into text. Add one on the Nyx screen, under Voice.')
+    toast('A call needs a way to turn speech into text. Add one in Settings, under Voice.')
     return
   }
 
@@ -49,7 +49,7 @@ export async function startCall(sessionId) {
     show()
   })
   const dialog = h('dialog.call', { 'aria-label': `Call with ${herName()}`, onclose: () => { hangUp() } },
-    herFace, h('h2', {}, herName()), status, heard, said, questions,
+    herFace, h('h2', {}, herName()), status, h('div.call-words', { 'aria-live': 'polite' }, heard, said), questions,
     h('div.call-buttons', {}, mute, h('button.hang-up', { type: 'button', onclick: () => { hangUp() } }, 'Hang up')))
 
   function show() {

@@ -1,0 +1,89 @@
+/** The first screen: her, what waits for the owner, and the chats. */
+
+import { newKey } from './api.js'
+import { chatRow, helperRow, home, isLoaded, loadHome, onHome, searchChats } from './chats.js'
+import { chooseFrom, go, h, icon, iconButton } from './dom.js'
+import { face, herName, setMood } from './face.js'
+import { t } from './i18n.js'
+import * as live from './live.js'
+import { bar } from './parts.js'
+
+const STARTERS = [
+  'What can you do for me?',
+  'Every weekday at 8, tell me what I planned for the day',
+  'Find me a quiet place for dinner on Friday',
+]
+
+/** Open a new chat, with words that are written already or sent at once. @param {string} [words] @param {{ send?: boolean, helper?: string }} [options] */
+export function startChat(words = '', { send = false, helper } = {}) {
+  const id = `${helper === undefined ? 'app-' : `app-with-${helper}--`}${newKey().slice(0, 12)}`
+  if (words !== '') sessionStorage.setItem(`nyx.draft.${id}`, words)
+  if (send) sessionStorage.setItem('nyx.send', id)
+  go(`/?chat=${encodeURIComponent(id)}`)
+}
+
+/** What the owner can begin. */
+export const createSomething = () => chooseFrom({
+  title: 'New',
+  options: [
+    ['compose', 'Chat', () => startChat(), { sub: 'Ask her something, or give her something to do' }],
+    ['helpers', 'Helper', () => go('/helpers?new=1'), { sub: 'With a face, a job and a chat of its own' }],
+    ['clock', 'Plan', () => go('/plans?new=1'), { sub: 'What she does by herself, and when' }],
+    ['list', 'Tracker', () => go('/library?new=1'), { sub: 'A list that you both keep' }],
+    ['memory', 'Memory', () => go('/memory?new=1'), { sub: 'Something that she should know about you' }],
+  ],
+})
+
+export function homeScreen() {
+  const herFace = face(132)
+  const name = h('b')
+  const state = h('small', { role: 'status' })
+  const hero = h('a.hero', { href: '/nyx', data: { nav: '1' } }, herFace, name, state)
+  const waiting = h('div.waits-card')
+  const list = h('nav.chats', { 'aria-label': 'Chats' })
+  const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search your chats', oninput: () => { clearTimeout(timer); timer = setTimeout(show, 180) } })
+  const words = h('textarea', { rows: 1, placeholder: `Message ${herName()}`, 'aria-label': `Message ${herName()}`, onkeydown: (/** @type {KeyboardEvent} */ event) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+    event.preventDefault()
+    begin()
+  } })
+  const begin = () => { if (words.value.trim() === '') words.focus(); else startChat(words.value.trim(), { send: true }) }
+  const start = h('div.start', {}, h('div.composer', {}, h('div.box', {}, words, iconButton('send', 'Send', begin, '.send'))),
+    h('div.starters', {}, STARTERS.map(starter => h('button', { type: 'button', onclick: () => { words.value = t(starter); words.focus() } }, starter))))
+  const el = h('div.home', {},
+    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, waiting, start, list),
+    h('div.dock', {}, h('label.search', {}, icon('search'), search), iconButton('compose', 'New chat', () => startChat(), '.round.strong')))
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer
+
+  async function show() {
+    const query = search.value.trim()
+    const busy = home.chats.some(chat => chat.isBusy)
+    el.classList.toggle('searching', query !== '')
+    name.textContent = herName()
+    state.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : busy ? 'Working on it' : 'Here for you')
+    setMood(herFace, home.waiting > 0 ? 'attention' : busy ? 'thinking' : 'idle')
+    waiting.replaceChildren(...home.waiting === 0 ? [] : [h('a.card.row', { href: '/activity', data: { nav: '1' } }, h('span.badge', {}, String(home.waiting)), h('span.main', {}, h('b', {}, home.waiting === 1 ? 'Something waits for your answer' : `${home.waiting} things wait for your answer`)), icon('arrow'))])
+    if (query !== '') {
+      const found = await searchChats(query)
+      if (query !== search.value.trim()) return
+      const helpers = home.helpers.filter(helper => helper.name.toLowerCase().includes(query.toLowerCase()) && !found.some(chat => chat.helper === helper.id))
+      list.replaceChildren(...found.map(chat => chatRow(chat)), ...helpers.map(helperRow))
+      if (list.childElementCount === 0) list.append(h('p.none', {}, 'Nothing found.'))
+      return
+    }
+    // A helper has one line, with the last chat. Its other chats stand on its own page.
+    const seen = new Set()
+    const chats = home.chats.filter(chat => chat.helper === '' || !seen.has(chat.helper) && seen.add(chat.helper))
+    const others = home.helpers.filter(helper => !seen.has(helper.id))
+    list.replaceChildren(...chats.map(chat => chatRow(chat)), ...others.map(helperRow))
+    if (isLoaded && list.childElementCount === 0) {
+      list.append(h('div.starters', {}, STARTERS.map(starter => h('button', { type: 'button', onclick: () => startChat(t(starter)) }, starter))))
+    }
+  }
+  const offs = [onHome(show), live.on('online', show)]
+  void show()
+  void loadHome()
+  if (matchMedia('(pointer: fine) and (min-width: 960px)').matches) queueMicrotask(() => words.focus({ preventScroll: true }))
+  return { el, close() { for (const off of offs) off() } }
+}

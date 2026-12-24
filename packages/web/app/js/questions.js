@@ -1,7 +1,7 @@
 /** The card on which Nyx asks before she does something. */
 
 import { call } from './api.js'
-import { h, toast, when } from './dom.js'
+import { h, icon, toast, when } from './dom.js'
 
 /** @type {Record<string, string>} */
 const ENDINGS = {
@@ -32,17 +32,17 @@ export function questionCard(question) {
   }
   const close = (/** @type {string} */ status) => {
     card.className = 'question answered'
-    card.replaceChildren(h('small', {}, `${question.reason} `, h('b', {}, ENDINGS[status] ?? 'Answered.')))
+    card.replaceChildren(h('small', {}, question.reason, ' ', h('b', {}, ENDINGS[status] ?? 'Answered.')))
   }
   card.append(
-    h('h3', {}, title),
+    h('h3', {}, icon('shield'), h('span', {}, title)),
     question.detail ? h('pre', { tabindex: 0 }, question.detail) : '',
     question.toolName === 'browser_cdp:takeover' ? h('p', {}, question.reason) : '',
     h('div.buttons', {},
       h('button.primary', { type: 'button', onclick: () => answer('approve') }, 'Approve'),
       h('button', { type: 'button', onclick: () => answer('deny') }, 'Deny'),
-      question.canTrust === false ? '' : h('button.plain.small.wide', { type: 'button', onclick: () => answer('trust') }, 'Approve, and don\'t ask again for this kind of step in this chat for 30 minutes')),
-    h('small', {}, `She waits until ${when(question.expiresAt).replace('Tomorrow', 'tomorrow')}. Without an answer she won't do it.`),
+      question.canTrust === false ? '' : h('button.plain.small.wide', { type: 'button', onclick: () => answer('trust') }, 'Yes to steps like this in this chat for 30 minutes')),
+    h('small', {}, `She waits until ${when(question.expiresAt).replace('Tomorrow', 'tomorrow')}. Without an answer, nothing happens.`),
   )
   return Object.assign(card, { close, answer, shownAt })
 }

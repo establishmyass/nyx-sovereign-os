@@ -9,8 +9,6 @@ import {
   KNOWN_VAULT_SECRET_KEYS,
   captureRawBrowserFrame,
   dispatchBrowserRemoteInput,
-  extractDocumentText,
-  isBinaryDocument,
   type BrowserRemoteInput,
   type FinishedAnswer,
   type NyxAgentService,
@@ -70,6 +68,7 @@ import { registerAppRoutes } from './app-routes.ts'
 import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
 import { NYX_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
 import { registerCrewRoutes } from './crew-routes.ts'
+import { registerHomeRoutes, rememberDocument } from './home-routes.ts'
 import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerPlanRoutes } from './plan-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
@@ -211,7 +210,7 @@ export class NyxWebService extends BaseNyxService {
       }),
     )
 
-    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http), ...registerCrewRoutes(kernel, http))
+    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http), ...registerCrewRoutes(kernel, http), ...registerHomeRoutes(kernel, http))
 
     // The app lives at `/`. The cockpit is the advanced view. Its API also answers at `/`, for programs that use it.
     for (const base of ['', '/cockpit', '/sovereign']) {
@@ -1575,41 +1574,7 @@ export class NyxWebService extends BaseNyxService {
     }
 
     if (action === 'kb.ingest') {
-      const memory = this.kernel.require<NyxMemoryService>('memory')
-      const filename = asString(payload.filename) ?? 'document.txt'
-      const mimeType = asString(payload.mimeType) ?? 'application/octet-stream'
-      const dataBase64 = typeof payload.dataBase64 === 'string' ? payload.dataBase64 : ''
-      if (!dataBase64) throw new Error('dataBase64 is required.')
-      const buf = Buffer.from(dataBase64, 'base64')
-      if (buf.byteLength > 6_291_456) throw new Error('Document exceeds 6 MB limit.')
-      let text = ''
-      let documentKind = 'text'
-      if (isBinaryDocument(filename, buf.subarray(0, 8)) || isBinaryDocument(mimeType)) {
-        const extracted = extractDocumentText(buf, filename)
-        text = extracted.text
-        documentKind = extracted.kind
-      } else {
-        text = buf.toString('utf8')
-      }
-      const clean = text.trim()
-      if (!clean) throw new Error(`No readable text extracted from ${filename}.`)
-      const chunkSize = 1500
-      const maxChunks = 12
-      const chunks: string[] = []
-      for (let i = 0; i < clean.length && chunks.length < maxChunks; i += chunkSize) {
-        chunks.push(clean.slice(i, i + chunkSize))
-      }
-      const slug = filename.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 48)
-      for (let i = 0; i < chunks.length; i += 1) {
-        memory.remember({
-          key: `kb:${slug}:${i + 1}`,
-          category: 'knowledge',
-          content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunks[i]}`,
-          pinned: false,
-          source: 'kb-ingest',
-        })
-      }
-      return { filename, documentKind, chars: clean.length, chunksStored: chunks.length }
+      return rememberDocument(this.kernel.require<NyxMemoryService>('memory'), payload)
     }
 
     if (action === 'skydive.visionStep') {

@@ -1,7 +1,8 @@
 /** Something she prepared: a mail, an event or a post. It happens only when the owner says yes. */
 
 import { call } from './api.js'
-import { h, toast } from './dom.js'
+import { h, icon, toast } from './dom.js'
+import { locale } from './i18n.js'
 import * as live from './live.js'
 
 /** What it is, the button for yes, and what stands there afterwards. */
@@ -28,8 +29,8 @@ const showSize = size => size > 1_000_000 ? `${(size / 1_000_000).toFixed(1)} MB
 function showWhen({ start, end, isAllDay }) {
   // Only a day has no time, and it ends when the next one begins.
   const last = isAllDay ? end - 3_600_000 : end
-  const day = (/** @type {number} */ at) => new Date(at).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })
-  const time = (/** @type {number} */ at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const day = (/** @type {number} */ at) => new Date(at).toLocaleDateString(locale(), { weekday: 'long', month: 'long', day: 'numeric' })
+  const time = (/** @type {number} */ at) => new Date(at).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' })
   if (isAllDay) return day(start) === day(last) ? `${day(start)}, all day` : `${day(start)} to ${day(last)}`
   return day(start) === day(last) ? `${day(start)}, ${time(start)} to ${time(last)}` : `${day(start)}, ${time(start)} to ${day(last)}, ${time(last)}`
 }
@@ -49,7 +50,7 @@ export function draftCard(draft, onDone) {
   const close = (result) => {
     const ending = result.status === 'executed' ? done : result.status === 'rejected' ? 'You said no.' : result.status === 'failed' ? `It didn't work. ${result.resultOutput}` : 'Approved.'
     card.className = 'question draft answered'
-    card.replaceChildren(h('small', {}, `${kind}: ${draft.title} `, h('b', {}, ending)))
+    card.replaceChildren(h('small', {}, kind, `: ${draft.title} `, h('b', {}, ending)))
   }
   /** @param {string} decision */
   const answer = async (decision) => {
@@ -77,7 +78,7 @@ export function draftCard(draft, onDone) {
     const rows = Object.entries({ ...now, ...(isOwnKind && typeof now.technical?.start === 'number' ? { when: showWhen(now.technical) } : {}) }).filter(([name, value]) => !(isOwnKind ? OWN_HIDDEN : HIDDEN).has(name) && value !== '' && name !== 'title' && !(name === 'subject' && draft.kind.startsWith('mail:')))
       .map(([name, value]) => h('div', {}, h('dt', {}, LABELS[name] ?? name), h('dd', { dir: 'auto' }, typeof value === 'string' ? value : JSON.stringify(value))))
     card.replaceChildren(
-      h('small', {}, kind),
+      h('small.kind', {}, icon(/^calendar|calendar:/.test(draft.kind) ? 'calendar' : /mail/.test(draft.kind) ? 'mail' : 'edit'), kind),
       h('h3', {}, draft.kind.startsWith('mail:') ? now.subject || 'No subject' : now.title ?? draft.title),
       rows.length === 0 ? '' : h('dl', {}, rows),
       typeof words === 'string' ? h('pre.letter', { tabindex: 0, dir: 'auto' }, words) : '',

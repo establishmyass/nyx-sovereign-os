@@ -1,16 +1,19 @@
 /** Plans: what she does by herself at a time, when mail comes, or when an address is called. */
 
-import { call, timeZone } from './api.js'
-import { ask, h, icon, iconButton, toast, when } from './dom.js'
+import { OfflineError, call, load, timeZone } from './api.js'
+import { ask, chooseFrom, h, icon, iconButton, toast, when } from './dom.js'
+import { locale } from './i18n.js'
+import * as live from './live.js'
 import { copy } from './markdown.js'
+import { nothing } from './parts.js'
 
 const problem = (/** @type {unknown} */ error) => toast(error instanceof Error ? error.message : String(error))
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
 const WEEKDAYS = [1, 2, 3, 4, 5]
 /** Weeks begin on Monday in this form. 2024-01-01 was one. */
-const dayName = (/** @type {number} */ day, /** @type {'short' | 'long'} */ size) => new Date(2024, 0, day === 0 ? 7 : day).toLocaleDateString([], { weekday: size })
-const showClock = (/** @type {string} */ time) => new Date(2000, 0, 1, Number(time.slice(0, 2)), Number(time.slice(3))).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-const showHour = (/** @type {number} */ hour) => new Date(2000, 0, 1, hour).toLocaleTimeString([], { hour: 'numeric' })
+const dayName = (/** @type {number} */ day, /** @type {'short' | 'long'} */ size) => new Date(2024, 0, day === 0 ? 7 : day).toLocaleDateString(locale(), { weekday: size })
+const showClock = (/** @type {string} */ time) => new Date(2000, 0, 1, Number(time.slice(0, 2)), Number(time.slice(3))).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' })
+const showHour = (/** @type {number} */ hour) => new Date(2000, 0, 1, hour).toLocaleTimeString(locale(), { hour: 'numeric' })
 const sameDays = (/** @type {number[]} */ a, /** @type {number[]} */ b) => a.length === b.length && a.every(day => b.includes(day))
 
 /** @type {[string, string, string, string, any][]} an icon, a name, what it is, what she does, when */
@@ -113,20 +116,35 @@ export async function editPlan(plan, { hasMail, refresh }) {
   }
 }
 
-/** @param {{ plans: any[], hasMail: boolean }} data @param {() => unknown} refresh */
-export function plansSection({ plans, hasMail }, refresh) {
-  const add = async () => {
-    /** @type {typeof IDEAS[number] | undefined} */
-    let chosen
-    await ask({
-      title: 'What should she do by herself?',
-      fields: [h('div.ways', {}, IDEAS.map(idea => h('button.with-icon', { type: 'button', onclick: (/** @type {any} */ event) => { chosen = idea; event.target.closest('dialog').close() } }, icon(/** @type {any} */ (idea[0])), h('span', {}, h('b', {}, idea[1]), h('small', {}, idea[2])))))],
-      action: 'Close', cancel: null, submit: () => undefined,
-    })
-    if (chosen !== undefined) await editPlan({ title: chosen[3] === '' ? '' : chosen[1], prompt: chosen[3], when: chosen[4] }, { hasMail, refresh })
+/** The plans, for her page. */
+export function plansSide() {
+  let closed = false
+  let data = { plans: /** @type {any[]} */ ([]), hasMail: false }
+  const list = h('div.card')
+  const refresh = async () => {
+    try {
+      await load('/api/plans', (next) => { if (!closed) { data = next; show() } })
+    } catch (error) {
+      if (!(error instanceof OfflineError)) problem(error)
+      else if (list.childElementCount === 0) list.append(nothing('Her plans need a connection the first time.'))
+    }
   }
-  return h('section', {}, h('div.section-head', {}, h('h2', {}, 'Planned'), h('button.small', { type: 'button', onclick: add }, 'New plan')),
-    h('div.card', {}, plans.length === 0 ? h('p.none', {}, 'Nothing yet. She can brief you every morning, watch your mail, or do whatever you tell her.') : plans.map(plan =>
-      h(`button.item.row${plan.enabled ? '' : '.paused'}`, { type: 'button', onclick: () => editPlan(plan, { hasMail, refresh }) },
-        h('span.main', {}, h('b.short', {}, plan.title || plan.prompt), h('small', {}, `${plan.enabled ? '' : 'Paused. '}${plan.lastStatus.startsWith('error') ? 'Didn\'t work last time. ' : ''}${describePlan(plan)}`)), icon('arrow')))))
+  const edit = (/** @type {any} */ plan) => editPlan(plan, { hasMail: data.hasMail, refresh })
+  const add = () => chooseFrom({
+    title: 'What should she do by herself?',
+    options: IDEAS.map(([image, name, sub, prompt, time]) => [image, name, () => edit({ title: prompt === '' ? '' : name, prompt, when: time }), { sub }]),
+  })
+  function show() {
+    list.replaceChildren(...data.plans.map(plan => h(`button.row${plan.enabled ? '' : '.paused'}`, { type: 'button', onclick: () => edit(plan) },
+      h('span.main', {}, h('b.short', { dir: 'auto' }, plan.title || plan.prompt), h('small', {}, `${plan.enabled ? '' : 'Paused. '}${plan.lastStatus.startsWith('error') ? 'Didn\'t work last time. ' : ''}${describePlan(plan)}`)), icon('arrow'))))
+    if (data.plans.length === 0) list.append(nothing('Nothing yet. She can brief you every morning, watch your mail, or do whatever you tell her.'))
+  }
+  const offs = [live.on('agent:run', refresh), live.on('online', refresh)]
+  void refresh()
+  if (new URLSearchParams(location.search).has('new')) { history.replaceState(history.state, '', '/plans'); void add() }
+  return {
+    el: h('div.stack', {}, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she does by herself'), h('button.small', { type: 'button', onclick: add }, 'New plan')), list,
+      h('p.note', {}, 'You can also tell her in a chat, like "every Sunday, plan my week".'))),
+    close() { closed = true; for (const off of offs) off() },
+  }
 }

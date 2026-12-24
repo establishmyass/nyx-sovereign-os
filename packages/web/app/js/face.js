@@ -17,16 +17,20 @@ export function setLook(avatar, agentName) {
   for (const el of document.querySelectorAll('.face[data-hers]')) draw(/** @type {HTMLElement} */ (el), look)
 }
 
+/** The looks of the faces that aren't hers. @type {WeakMap<HTMLElement, any>} */
+const looks = new WeakMap()
+
 /** @param {HTMLElement} el @param {any} avatar */
 function draw(el, avatar) {
-  // The drawing is made from a fixed set of shapes by the server's own code. A photo's address is escaped there.
+  // The drawing is made from a fixed set of shapes. A photo's address is escaped there.
   el.innerHTML = renderBotFaceSvg(avatar, 100, el.dataset.state ?? 'idle')
 }
 
 /** @param {number} size @param {any} [avatar] another look than hers, for the pickers */
 export function face(size, avatar) {
   const el = h('span.face', { 'aria-hidden': 'true', data: { state: 'idle', ...(avatar === undefined ? { hers: '1' } : {}) } })
-  el.style.setProperty('--size', `${size}px`)
+  el.style.setProperty('--size', `${size / 16}rem`)
+  if (avatar !== undefined) looks.set(el, avatar)
   draw(el, avatar ?? look)
   return el
 }
@@ -35,5 +39,5 @@ export function face(size, avatar) {
 export function setMood(el, state) {
   if (el.dataset.state === state) return
   el.dataset.state = state
-  draw(el, look)
+  draw(el, looks.get(el) ?? look)
 }
