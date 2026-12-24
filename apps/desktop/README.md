@@ -9,7 +9,7 @@ Nyx in a window of her own. It shows the same screens as the browser, from your 
 
 ## Install
 
-You get the files from the "desktop" checks of a pull request on GitHub: `nyx-desktop-linux`, `nyx-desktop-windows` and `nyx-desktop-mac`.
+You get the files from the checks on GitHub: `nyx-desktop-linux` and `nyx-desktop-windows` from a pull request, and `nyx-desktop-mac` from the newest run under Actions, Mac app. You can start that one by hand.
 
 **Windows:** start `nyx-desktop-1.0.0-windows-x64-setup.exe`. It installs for you alone, without administrator rights. Windows warns that it doesn't know the maker, because the app isn't signed: choose "More info", then "Run anyway". The `.zip` runs from any folder without installing.
 
