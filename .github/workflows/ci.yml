@@ -71,7 +71,7 @@ jobs:
           chmod 600 .env
           sed -i 's/^SOVEREIGN_DOMAIN=.*/SOVEREIGN_DOMAIN=localhost/; s/^VNC_PASSWORD=.*/VNC_PASSWORD=check123/; s/^DEEPSEEK_API_KEY=.*/DEEPSEEK_API_KEY=standin-key/; s|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://host.docker.internal:4010/v1|' .env
       # Some of GitHub's computers use port 443 of 127.0.0.2 themselves, and then nobody can have it on all addresses.
-      - run: sed -i 's/- "443:443"/- "127.0.0.1:443:443"/' deploy/vps/docker-compose.yml
+      - run: echo 'NYX_WEB_LISTEN=127.0.0.1:' >> deploy/vps/.env
       - run: ./install.sh --mode docker
         working-directory: deploy/vps
       - name: Use her through her front door
@@ -112,11 +112,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { system: 'ubuntu:26.04', user: ubuntu }
-          - { system: 'ubuntu:24.04', user: root }
-          - { system: 'debian:13', user: root }
-          - { system: 'debian:12', user: debian }
-    name: one line (${{ matrix.system }})
+          - { system: 'ubuntu:26.04', user: ubuntu, kind: new }
+          - { system: 'ubuntu:24.04', user: root, kind: other-ssh-port }
+          - { system: 'debian:13', user: root, kind: own-rules }
+          # A server from the last version that left the firewall alone. It gets this one with "nyx update".
+          - { system: 'debian:12', user: debian, kind: older }
+    name: one line (${{ matrix.system }}, ${{ matrix.kind }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -124,17 +125,35 @@ jobs:
       SOURCE: https://raw.githubusercontent.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/install.sh
       REPO: https://github.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}.git
       BRANCH: ${{ github.head_ref || github.ref_name }}
+      COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      OLDER: 8d6f5e796eb216e14eb85c07be4d572ae0cfa067
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ matrix.kind == 'older' && 0 || 1 }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: scripts/check-one-line/server.sh ${{ matrix.system }} ${{ matrix.user }} /tmp/check-key
-      - run: node scripts/check-one-line/check.mjs ${{ matrix.user }} 10.77.0.2 /tmp/check-key "curl -fsSL $SOURCE | NYX_REPO=$REPO NYX_BRANCH=$BRANCH bash"
+      - run: scripts/check-one-line/server.sh ${{ matrix.system }} ${{ matrix.user }} /tmp/check-key ${{ matrix.kind }}
+      - name: Set her up on it
+        run: |
+          line="curl -fsSL $SOURCE | NYX_REPO=$REPO NYX_BRANCH=$BRANCH bash"
+          if [ "$KIND" = older ]; then
+            # Her code comes from a copy on the server, which gets the new commits only when the check says so.
+            git clone -q --bare . /tmp/nyx.git
+            git --git-dir=/tmp/nyx.git update-ref refs/heads/main "$(git rev-parse "$OLDER")"
+            docker cp /tmp/nyx.git nyx-check-server:/srv/nyx.git
+            docker exec nyx-check-server chown -R root:root /srv/nyx.git
+            docker exec nyx-check-server sh -c 'mkdir /srv/older' && git show "$OLDER:install.sh" | docker exec -i nyx-check-server sh -c 'cat > /srv/older/install.sh'
+            line="cat /srv/older/install.sh | NYX_REPO=/srv/nyx.git NYX_BRANCH=main bash"
+          fi
+          node scripts/check-one-line/check.mjs ${{ matrix.user }} 10.77.0.2 /tmp/check-key "$line" "$KIND"
+        env:
+          KIND: ${{ matrix.kind }}
       - name: What the server said
         if: failure()
         run: |
-          docker exec nyx-check-server sh -c 'journalctl --no-pager -n 40; cd /opt/nyx/deploy/vps && docker compose ps -a && docker compose logs --no-color --tail=80' || true
+          docker exec nyx-check-server sh -c 'journalctl --no-pager -n 40; cd /opt/nyx/deploy/vps && docker compose ps -a && docker compose logs --no-color --tail=80; ufw status verbose; ss -Hltnp; journalctl --no-pager -u nyx-web-ports -n 40' || true
 
   # The app for Linux and Windows has its own packages, and the server never loads them. The Mac is in mac.yml.
   desktop:

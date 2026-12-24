@@ -79,8 +79,9 @@ services:
     environment:
       SOVEREIGN_DOMAIN: ${SOVEREIGN_DOMAIN:-localhost}
     ports:
-      - "80:80"
-      - "443:443"
+      # Open to the internet, past the server's own firewall. sovereignctl puts 127.0.0.1: in front while she has no domain.
+      - "${NYX_WEB_LISTEN-}80:80"
+      - "${NYX_WEB_LISTEN-}443:443"
       # Only for programs on the server itself, such as the owner's own SSH tunnel.
       - "127.0.0.1:3080:3080"
     volumes:
