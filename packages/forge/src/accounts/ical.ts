@@ -64,25 +64,71 @@ export function fromWallTime(wall: number, zone: string): number {
   return guess + wall - wallTime(guess, zone)
 }
 
-function knownZone(name: string | undefined, fallback: string): string {
-  if (name === undefined) return fallback
-  for (const candidate of [name, WINDOWS_ZONES[name], /([A-Za-z]+\/[A-Za-z_+\-/0-9]+)$/.exec(name)?.[1]]) {
-    if (candidate === undefined) continue
-    try {
-      new Intl.DateTimeFormat('en-US', { timeZone: candidate })
-      return candidate
-    } catch { /* Try the next one. */ }
+/** Zones that only a file itself explains. */
+type OwnZones = ReadonlyMap<string, string>
+
+const tried = new Map<string, string | undefined>()
+
+/** The usual name of a zone, or `undefined`. Some programs put something in front, like "/mozilla.org/20050126_1/Europe/Berlin". */
+function usualZone(name: string): string | undefined {
+  if (name.length > 120) return undefined
+  if (tried.has(name)) return tried.get(name)
+  const pieces = name.split('/')
+  const found = [name, WINDOWS_ZONES[name], pieces.slice(-3).join('/'), pieces.slice(-2).join('/')].find((candidate) => {
+    if (candidate === undefined || candidate === '') return false
+    try { new Intl.DateTimeFormat('en-US', { timeZone: candidate }); return true } catch { return false }
+  })
+  if (tried.size > 2000) tried.clear()
+  tried.set(name, found)
+  return found
+}
+
+const knownZone = (name: string | undefined, fallback: string, own: OwnZones): string => name === undefined ? fallback : usualZone(name) ?? own.get(name) ?? fallback
+
+/** A file explains a zone with its hours from UTC in winter and in summer. A usual zone with the same hours stands in for it. */
+function readZones(calendar: Component): [string, string][] {
+  return calendar.children.filter(item => item.name === 'VTIMEZONE').slice(0, 50).flatMap((item): [string, string][] => {
+    const name = find(item, 'TZID')?.value.trim() ?? ''
+    if (name === '' || usualZone(name) !== undefined) return []
+    const said = usualZone(find(item, 'X-LIC-LOCATION')?.value.trim() ?? '')
+    if (said !== undefined) return [[name, said]]
+    const hours = (kind: string): number | undefined => {
+      const match = /^([+-])(\d{2})(\d{2})/.exec(find(item.children.filter(child => child.name === kind).at(-1) ?? item, 'TZOFFSETTO')?.value.trim() ?? '')
+      return match === null ? undefined : (match[1] === '-' ? -1 : 1) * (Number(match[2]) + Number(match[3]) / 60)
+    }
+    const winter = hours('STANDARD') ?? hours('DAYLIGHT')
+    if (winter === undefined) return []
+    const summer = hours('DAYLIGHT') ?? winter
+    const year = new Date().getUTCFullYear()
+    const [january, july] = [Date.UTC(year, 0, 15), Date.UTC(year, 6, 15)]
+    const offset = (moment: number, zone: string): number => (wallTime(moment, zone) - moment) / 3_600_000
+    const fits = Object.values(WINDOWS_ZONES).find((zone) => {
+      const now = [offset(january, zone), offset(july, zone)]
+      return Math.min(...now) === Math.min(winter, summer) && Math.max(...now) === Math.max(winter, summer)
+    })
+    return fits === undefined ? [] : [[name, fits]]
+  })
+}
+
+/** Cut a text at a sign, but not inside quotes. */
+function splitOutside(text: string, sign: string, most: number = Number.POSITIVE_INFINITY): string[] {
+  const pieces: string[] = []
+  let from = 0
+  let isQuoted = false
+  for (let i = 0; i < text.length && pieces.length < most - 1; i += 1) {
+    if (text[i] === '"') isQuoted = !isQuoted
+    else if (text[i] === sign && !isQuoted) { pieces.push(text.slice(from, i)); from = i + 1 }
   }
-  return fallback
+  return [...pieces, text.slice(from)]
 }
 
 function parse(source: string): Component {
   const root: Component = { name: '', properties: [], children: [] }
   const stack = [root]
   for (const line of source.replace(/\r?\n[ \t]/g, '').split(/\r?\n/)) {
-    const match = /^([\w-]+)((?:;[\w-]+=(?:"[^"]*"|[^;:"]*)(?:,(?:"[^"]*"|[^;:",]*))*)*):(.*)$/.exec(line)
-    if (match === null) continue
-    const [, name = '', rest = '', value = ''] = match
+    const [head = '', value] = splitOutside(line, ':', 2)
+    const [name = '', ...rest] = splitOutside(head, ';', 50)
+    if (value === undefined || !/^[\w-]{1,80}$/.test(name)) continue
     const key = name.toUpperCase()
     if (key === 'BEGIN') {
       const child: Component = { name: value.trim().toUpperCase(), properties: [], children: [] }
@@ -91,7 +137,7 @@ function parse(source: string): Component {
     } else if (key === 'END') {
       if (stack.length > 1) stack.pop()
     } else {
-      const parameters = new Map([...rest.matchAll(/;([\w-]+)=("[^"]*"|[^;:]*)/g)].map(item => [(item[1] ?? '').toUpperCase(), (item[2] ?? '').replace(/^"|"$/g, '')]))
+      const parameters = new Map(rest.map((item) => { const at = item.indexOf('='); return [item.slice(0, Math.max(0, at)).toUpperCase(), item.slice(at + 1).replace(/^"|"$/g, '')] }))
       stack.at(-1)?.properties.push({ name: key, parameters, value })
     }
   }
@@ -108,13 +154,13 @@ interface Moment {
   readonly isDay: boolean
 }
 
-function readMoment(property: Property | undefined, value: string | undefined, zone: string): Moment | undefined {
+function readMoment(property: Property | undefined, value: string | undefined, zone: string, own: OwnZones = new Map()): Moment | undefined {
   const match = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/.exec((value ?? '').trim())
   if (match === null) return undefined
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(item => Number(item ?? 0))
   return {
     wall: Date.UTC(year ?? 0, (month ?? 1) - 1, day, hour, minute, second),
-    zone: match[7] === 'Z' ? 'UTC' : knownZone(property?.parameters.get('TZID'), zone),
+    zone: match[7] === 'Z' ? 'UTC' : knownZone(property?.parameters.get('TZID'), zone, own),
     isDay: match[4] === undefined,
   }
 }
@@ -130,20 +176,21 @@ function readDuration(value: string): number {
 
 const WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
 
-/** The days of a repeating event, as times on the wall. It stops at `until`, or after 100,000 steps. */
-export function* repeat(rule: string, start: number, until: number): Generator<number> {
+/** The days of a repeating event, as times on the wall, up to `until`. Days long before `from` are left out where that saves work. `budget` is how many days, weeks, months or years a file may have her look at. */
+export function* repeat(rule: string, start: number, until: number, from: number = start, budget: { left: number } = { left: 100_000 }): Generator<number> {
   const parts = new Map(rule.toUpperCase().split(';').map(item => item.split('=') as [string, string]))
   const every = Math.max(1, Number(parts.get('INTERVAL') ?? 1) || 1)
-  const count = parts.has('COUNT') ? Number(parts.get('COUNT')) : Number.POSITIVE_INFINITY
+  const count = Number(parts.get('COUNT') ?? Number.NaN) || Number.POSITIVE_INFINITY
   const frequency = parts.get('FREQ') ?? ''
-  const numbers = (name: string): number[] => (parts.get(name) ?? '').split(',').filter(item => item !== '').map(Number)
-  const days = (parts.get('BYDAY') ?? '').split(',').flatMap((item) => {
-    const match = /^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/.exec(item)
+  const numbers = (name: string): number[] => (parts.get(name) ?? '').split(',').slice(0, 1000).filter(item => item !== '').map(Number)
+  const days = (parts.get('BYDAY') ?? '').split(',').slice(0, 1000).flatMap((item) => {
+    const match = /^([+-]?\d{1,2})?(SU|MO|TU|WE|TH|FR|SA)$/.exec(item)
     return match === null ? [] : [{ nth: Number(match[1] ?? 0), day: WEEKDAYS.indexOf(match[2] ?? '') }]
   })
   const months = numbers('BYMONTH')
   const monthDays = numbers('BYMONTHDAY')
   const places = numbers('BYSETPOS')
+  const wantedDays = new Set(days.map(item => `${item.nth}${item.day}`))
   const weekStart = Math.max(0, WEEKDAYS.indexOf(parts.get('WKST') ?? 'MO'))
   const first = new Date(start)
   const time = start % DAY
@@ -153,25 +200,28 @@ export function* repeat(rule: string, start: number, until: number): Generator<n
   const inSpan = (from: number, to: number): number[] => {
     const all: number[] = []
     for (let day = from; day < to; day += DAY) all.push(day)
+    const wantedNumbers = new Set(monthDays)
     const byNumber = monthDays.length === 0 ? all : all.filter((day) => {
       const date = new Date(day)
       const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()
-      return monthDays.includes(date.getUTCDate()) || monthDays.includes(date.getUTCDate() - last - 1)
+      return wantedNumbers.has(date.getUTCDate()) || wantedNumbers.has(date.getUTCDate() - last - 1)
     })
     if (days.length === 0) return monthDays.length > 0 ? byNumber : byNumber.filter(day => new Date(day).getUTCDate() === first.getUTCDate())
     return byNumber.filter((day) => {
       const weekday = new Date(day).getUTCDay()
-      return days.some((item) => {
-        if (item.day !== weekday) return false
-        if (item.nth === 0) return true
-        const same = all.filter(other => new Date(other).getUTCDay() === weekday)
-        return same.at(item.nth > 0 ? item.nth - 1 : item.nth) === day
-      })
+      // The second Friday comes in the second week from the start, and the last one in the last week.
+      const nth = Math.floor((day - from) / (7 * DAY)) + 1
+      const nthLast = -Math.ceil((to - day) / (7 * DAY))
+      return [0, nth, nthLast].some(which => wantedDays.has(`${which}${weekday}`))
     })
   }
 
+  // Without a count, nothing depends on the days that are long gone.
+  const longest = { DAILY: 1, WEEKLY: 7, MONTHLY: 31, YEARLY: 366 }[frequency] ?? 1
+  const skip = Number.isFinite(count) ? 0 : Math.max(0, Math.floor((from - start) / (longest * every * DAY)) - 1)
   let given = 0
-  for (let step = 0; step < 100_000; step += 1) {
+  for (let step = skip; budget.left > 0; step += 1) {
+    budget.left -= 1
     const jump = step * every
     let candidates: number[]
     let base: number
@@ -196,7 +246,7 @@ export function* repeat(rule: string, start: number, until: number): Generator<n
       yield start
       return
     }
-    if (base > until + 7 * DAY) return
+    if (!(base <= until + 7 * DAY)) return
     if (months.length > 0) candidates = candidates.filter(day => months.includes(new Date(day).getUTCMonth() + 1))
     candidates.sort((a, b) => a - b)
     if (places.length > 0) candidates = candidates.filter((_day, i) => places.includes(i + 1) || places.includes(i - candidates.length))
@@ -226,11 +276,14 @@ function describe(event: Component, start: number, end: number, isAllDay: boolea
 
 /** Every event between two moments, with each day of a repeating one. `zone` is for times that name none. */
 export function readEvents(source: string, from: number, to: number, zone: string): CalendarEvent[] {
-  const events = parse(source).children.flatMap(calendar => calendar.name === 'VCALENDAR' ? calendar.children : [calendar]).filter(item => item.name === 'VEVENT')
+  const calendars = parse(source).children
+  const own = new Map(calendars.flatMap(readZones))
+  const budget = { left: 300_000 }
+  const events = calendars.flatMap(calendar => calendar.name === 'VCALENDAR' ? calendar.children : [calendar]).filter(item => item.name === 'VEVENT')
   const changed = new Map<string, Set<number>>()
   for (const event of events) {
     const property = find(event, 'RECURRENCE-ID')
-    const moment = readMoment(property, property?.value, zone)
+    const moment = readMoment(property, property?.value, zone, own)
     if (moment === undefined) continue
     const uid = find(event, 'UID')?.value ?? ''
     changed.set(uid, (changed.get(uid) ?? new Set()).add(at(moment)))
@@ -238,10 +291,10 @@ export function readEvents(source: string, from: number, to: number, zone: strin
   const found: CalendarEvent[] = []
   for (const event of events) {
     const startProperty = find(event, 'DTSTART')
-    const first = readMoment(startProperty, startProperty?.value, zone)
+    const first = readMoment(startProperty, startProperty?.value, zone, own)
     if (first === undefined) continue
     const endProperty = find(event, 'DTEND')
-    const last = readMoment(endProperty, endProperty?.value, zone)
+    const last = readMoment(endProperty, endProperty?.value, zone, own)
     const duration = find(event, 'DURATION')
     const length = last !== undefined ? (first.isDay ? last.wall - first.wall : at(last) - at(first)) : duration !== undefined ? readDuration(duration.value) : first.isDay ? DAY : 0
     // A whole day is a day where the owner is.
@@ -253,15 +306,15 @@ export function readEvents(source: string, from: number, to: number, zone: strin
     }
     const rule = find(event, 'RRULE')?.value
     const isChange = find(event, 'RECURRENCE-ID') !== undefined
-    const extra = event.properties.filter(item => item.name === 'RDATE').flatMap(item => item.value.split(',').map(value => readMoment(item, value.split('/')[0], zone))).filter(item => item !== undefined)
+    const extra = event.properties.filter(item => item.name === 'RDATE').flatMap(item => item.value.split(',').map(value => readMoment(item, value.split('/')[0], zone, own))).filter(item => item !== undefined)
     if (isChange || (rule === undefined && extra.length === 0)) { add(first.wall, isChange); continue }
-    const without = new Set(event.properties.filter(item => item.name === 'EXDATE').flatMap(item => item.value.split(',').map(value => readMoment(item, value, zone))).filter(item => item !== undefined).map(item => first.isDay ? item.wall : at(item)))
+    const without = new Set(event.properties.filter(item => item.name === 'EXDATE').flatMap(item => item.value.split(',').map(value => readMoment(item, value, zone, own))).filter(item => item !== undefined).map(item => first.isDay ? item.wall : at(item)))
     const moved = changed.get(find(event, 'UID')?.value ?? '') ?? new Set()
     const untilText = /UNTIL=([^;]+)/i.exec(rule ?? '')?.[1]
     const until = readMoment(undefined, untilText, 'UTC')
     // The end of a rule is a moment in UTC, or a day.
     const stop = until === undefined ? Number.POSITIVE_INFINITY : until.isDay ? until.wall + DAY - 1 : first.isDay ? until.wall : /Z$/i.test(untilText ?? '') ? wallTime(until.wall, zoneOf) : until.wall
-    const walls = new Set([...(rule === undefined ? [first.wall] : repeat(rule, first.wall, Math.min(to + DAY, stop))), ...extra.map(item => first.isDay ? item.wall : wallTime(at(item), zoneOf))])
+    const walls = new Set([...(rule === undefined ? [first.wall] : repeat(rule, first.wall, Math.min(to + DAY, stop), from - length - 3 * DAY, budget)), ...extra.map(item => first.isDay ? item.wall : wallTime(at(item), zoneOf))])
     for (const wall of walls) {
       // Years of old days need no exact time.
       if (wall + length < from - 2 * DAY) continue
@@ -285,6 +338,8 @@ export interface NewEvent {
   readonly repeat?: string
   /** Minutes before the start. */
   readonly remindBefore?: number
+  /** So that the same event can't be added twice. */
+  readonly uid?: string
 }
 
 const escape = (value: string): string => value.replace(/\r\n?/g, '\n').replace(/([\\;,])/g, '\\$1').replaceAll('\n', '\\n')
@@ -302,10 +357,12 @@ function fold(line: string): string {
 
 const REPEAT = /^FREQ=(?:DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[A-Z0-9,+-]+)*$/
 
+export const newEventId = (): string => `${randomUUID()}@nyx`
+
 /** Write one event. Times go out in UTC, except for a repeating one, which follows the owner's clock through summer and winter. */
 export function buildEvent(event: NewEvent, now: number = Date.now()): { readonly uid: string, readonly source: string } {
   if (event.repeat !== undefined && event.repeat !== '' && !REPEAT.test(event.repeat)) throw new Error('Write repeat like FREQ=WEEKLY;BYDAY=MO,WE.')
-  const uid = `${randomUUID()}@nyx`
+  const uid = event.uid ?? newEventId()
   const time = (name: string, moment: number): string => {
     if (event.isAllDay) return `${name};VALUE=DATE:${stamp(wallTime(moment, event.zone)).slice(0, 8)}`
     if (event.repeat !== undefined && event.zone !== 'UTC') return `${name};TZID=${event.zone}:${stamp(wallTime(moment, event.zone)).slice(0, 15)}`

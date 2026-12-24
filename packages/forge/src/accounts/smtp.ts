@@ -3,7 +3,7 @@
  * @module @nyx-os/forge/accounts/smtp
  */
 
-import { Wire, isThisComputer, plainSignIn, xoauth2, type MailSignIn, type ServerAddress } from './wire.ts'
+import { FOR_A_WHOLE_MAIL, Wire, isThisComputer, plainSignIn, xoauth2, type MailSignIn, type ServerAddress } from './wire.ts'
 
 export class SmtpError extends Error {
   readonly code: number
@@ -87,8 +87,11 @@ export async function sendMail(address: ServerAddress, who: MailSignIn, mail: { 
     }
     await ask(wire, 'DATA', 3)
     const body = mail.raw.toString('latin1').replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..').replace(/(?:\r\n)*$/, '')
+    // A wrong "it broke" would make the owner send it twice.
+    wire.timeoutMs = FOR_A_WHOLE_MAIL
     wire.write(Buffer.from(body, 'latin1'))
     await ask(wire, '\r\n.', 2).catch((error: unknown) => { throw error instanceof SmtpError ? error : new MaybeSentError(address.host) })
+    wire.timeoutMs = 5000
     await ask(wire, 'QUIT', 2).catch(() => undefined)
   } finally {
     wire.close()

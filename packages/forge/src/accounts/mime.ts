@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { extractReadableHtml } from '@nyx-os/kernel'
 
 export interface MailAddress {
   readonly name: string
@@ -44,36 +45,54 @@ function decodeCharset(bytes: Buffer, charset: string | undefined): string {
 }
 
 function decodeQuotedPrintable(text: string): Buffer {
-  const joined = text.replace(/[ \t]+(?=\r?\n|$)/g, '').replace(/=\r?\n/g, '')
-  const bytes: number[] = []
+  const lines = text.split(/\r?\n/)
+  const joined = lines.map((line, i) => {
+    // Spaces at the end of a line came on the way.
+    let end = line.length
+    while (line[end - 1] === ' ' || line[end - 1] === '\t') end -= 1
+    return line[end - 1] === '=' ? line.slice(0, end - 1) : line.slice(0, end) + (i === lines.length - 1 ? '' : '\r\n')
+  }).join('')
+  const bytes = Buffer.alloc(joined.length)
+  let size = 0
   for (let i = 0; i < joined.length; i += 1) {
-    const hex = joined.slice(i + 1, i + 3)
-    if (joined[i] === '=' && /^[0-9a-f]{2}$/i.test(hex)) {
-      bytes.push(Number.parseInt(hex, 16))
-      i += 2
-    } else {
-      bytes.push(joined.charCodeAt(i) & 0xff)
-    }
+    const hex = joined[i] === '=' ? joined.slice(i + 1, i + 3) : ''
+    const isHex = /^[0-9a-f]{2}$/i.test(hex)
+    bytes[size] = isHex ? Number.parseInt(hex, 16) : joined.charCodeAt(i) & 0xff
+    size += 1
+    if (isHex) i += 2
   }
-  return Buffer.from(bytes)
+  return bytes.subarray(0, size)
 }
 
 /** `=?utf-8?Q?Gr=C3=BC=C3=9Fe?=` as people read it. */
 export function decodeWords(value: string): string {
-  return value
-    .replace(/(\?=)\s+(?==\?)/g, '$1')
-    .replace(/=\?([^?*]+)(?:\*[^?]*)?\?([bq])\?([^?]*)\?=/gi, (_whole, charset: string, kind: string, data: string) =>
-      decodeCharset(kind.toLowerCase() === 'b' ? Buffer.from(data, 'base64') : decodeQuotedPrintable(data.replaceAll('_', ' ')), charset))
+  return value.replace(/=\?[^?\s]+\?[bq]\?[^?]*\?=(?:\s*=\?[^?\s]+\?[bq]\?[^?]*\?=)*/gi, (run) => {
+    // Some programs cut a letter in half, so words that belong together are put together before they are read.
+    const pieces: { readonly charset: string, readonly bytes: Buffer[] }[] = []
+    for (const [, charset = '', kind = '', data = ''] of run.matchAll(/=\?([^?*\s]+)(?:\*[^?\s]*)?\?([bq])\?([^?]*)\?=/gi)) {
+      const bytes = kind.toLowerCase() === 'b' ? Buffer.from(data, 'base64') : decodeQuotedPrintable(data.replaceAll('_', '=20'))
+      const last = pieces.at(-1)
+      if (last?.charset === charset.toLowerCase()) last.bytes.push(bytes)
+      else pieces.push({ charset: charset.toLowerCase(), bytes: [bytes] })
+    }
+    return pieces.map(piece => decodeCharset(Buffer.concat(piece.bytes), piece.charset)).join('')
+  })
 }
 
-function readHeaders(block: string): Map<string, string> {
+/** No header that means something is longer. */
+const MAX_HEADER = 60_000
+
+function readHeaders(bytes: Buffer): Map<string, string> {
+  let block: string
+  // Newer programs write headers in plain UTF-8.
+  try { block = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { block = decodeCharset(bytes, 'windows-1252') }
   const headers = new Map<string, string>()
   for (const line of block.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
     const colon = line.indexOf(':')
     if (colon <= 0) continue
     const name = line.slice(0, colon).trim().toLowerCase()
     // The first one counts. A second "From" is a trick.
-    if (!headers.has(name)) headers.set(name, line.slice(colon + 1).trim())
+    if (!headers.has(name)) headers.set(name, line.slice(colon + 1, colon + 1 + MAX_HEADER).trim())
   }
   return headers
 }
@@ -101,33 +120,84 @@ function readParameters(value: string): { readonly main: string, readonly parame
   return { main: (value.split(';')[0] ?? '').trim().toLowerCase(), parameters }
 }
 
+interface WrittenAddress {
+  /** What stands outside of `<` and `>`, without comments. */
+  readonly words: string
+  readonly angled: string | undefined
+  /** Something behind the address, or a quote that never ends. */
+  readonly isOdd: boolean
+}
+
+/** Cut a list at its commas, but not at those inside a name. */
+function splitAddresses(value: string): WrittenAddress[] {
+  const found: WrittenAddress[] = []
+  let words = ''
+  let angled: string | undefined
+  let isOdd = false
+  let open = ''
+  const end = (): void => {
+    if (words.trim() !== '' || angled !== undefined) found.push({ words: words.trim(), angled: angled?.trim(), isOdd: isOdd || open !== '' })
+    words = ''
+    angled = undefined
+    isOdd = false
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const char = value[i] ?? ''
+    if (open === '"') {
+      if (char === '\\') { words += char + (value[i + 1] ?? ''); i += 1; continue }
+      if (char === '"') open = ''
+      words += char
+    } else if (open === '(') {
+      if (char === ')') open = ''
+    } else if (open === '<') {
+      if (char === '>') open = ''
+      else angled = (angled ?? '') + char
+    } else if (char === ',' || char === ';') {
+      end()
+    } else if (char === '<' && angled === undefined) {
+      open = char
+      angled = ''
+    } else if (char === '"' || char === '(') {
+      open = char
+      if (char === '"') words += char
+      if (angled !== undefined) isOdd = true
+    } else {
+      if (angled !== undefined && char.trim() !== '') isOdd = true
+      words += char
+    }
+  }
+  end()
+  return found
+}
+
+const nameOf = (words: string): string => decodeWords((words.startsWith('"') && words.endsWith('"') && words.length > 1 ? words.slice(1, -1) : words).replace(/\\(.)/g, '$1')).trim()
+
 export function readAddresses(value: string | undefined): MailAddress[] {
-  if (value === undefined) return []
-  const parts = value.match(/(?:"(?:[^"\\]|\\.)*"|\([^)]*\)|<[^>]*>|[^,;"(<])+/g) ?? []
-  return parts.flatMap((part) => {
+  return splitAddresses(value ?? '').flatMap(({ words, angled }) => {
     // A group name, such as "Friends: a@example.com, b@example.com;".
-    const clean = part.replace(/^\s*[^"<>@:]*:/, '').trim()
-    const angled = /^(.*?)<([^>]*)>/s.exec(clean)
-    const address = (angled?.[2] ?? clean.replace(/\([^)]*\)/g, '')).trim()
-    if (!address.includes('@')) return []
-    const name = decodeWords((angled?.[1] ?? '').trim().replace(/^"(.*)"$/s, '$1').replace(/\\(.)/g, '$1')).trim()
-    return [{ name, address }]
+    const clean = words.replace(/^[^"<>@:]*:/, '').trim()
+    const address = angled ?? clean
+    return address.includes('@') ? [{ name: angled === undefined ? '' : nameOf(clean), address }] : []
   })
 }
 
-export const showAddress = ({ name, address }: MailAddress): string => name === '' || name === address ? address : `${name} <${address}>`
+/** An address with its name, written so that it reads back as the same one. A name such as `boss@example.com, x` can't pass for an address of its own. */
+export const showAddress = ({ name, address }: MailAddress): string => name === '' || name === address ? address
+  : `${/[,;:<>"@()[\]\\]/.test(name) ? `"${name.replace(/(["\\])/g, '\\$1')}"` : name} <${address}>`
 
 interface Found {
   text: string
   html: string
   readonly attachments: MailAttachment[]
+  parts: number
 }
 
 function readPart(raw: Buffer, found: Found, depth: number): ReadonlyMap<string, string> {
   const source = raw.toString('latin1')
+  found.parts += 1
   const end = /\r?\n\r?\n/.exec(source)
   const isBare = /^\r?\n/.test(source)
-  const headers = readHeaders(isBare ? '' : source.slice(0, end?.index ?? source.length))
+  const headers = readHeaders(isBare ? Buffer.alloc(0) : raw.subarray(0, end?.index ?? source.length))
   const bodyAt = isBare ? 0 : end === null ? source.length : end.index + end[0].length
   const { main, parameters } = readParameters(headers.get('content-type') ?? 'text/plain')
   if (main.startsWith('multipart/') && depth < 12) {
@@ -139,6 +209,8 @@ function readPart(raw: Buffer, found: Found, depth: number): ReadonlyMap<string,
       if (at === bodyAt || source[at - 1] === '\n') starts.push(at)
     }
     for (const [i, at] of starts.entries()) {
+      // Nobody writes a mail with so many parts by hand.
+      if (found.parts > 500) break
       if (source.startsWith('--', at + mark.length)) break
       const line = source.indexOf('\n', at)
       if (line === -1) break
@@ -159,9 +231,9 @@ function readPart(raw: Buffer, found: Found, depth: number): ReadonlyMap<string,
     else found.text += (found.text === '' ? '' : '\n') + text
     return headers
   }
-  if (main === 'message/rfc822' && filename === undefined) {
-    const inner = parseMail(bytes)
-    found.text += `\n\n--- Forwarded mail from ${inner.from.map(showAddress).join(', ')}: ${inner.subject} ---\n${inner.text || inner.html.replace(/<[^>]+>/g, ' ')}`
+  if (main === 'message/rfc822' && filename === undefined && depth < 12) {
+    const inner = readMail(bytes, depth + 1)
+    found.text += `\n\n--- Forwarded mail from ${inner.from.map(showAddress).join(', ')}: ${inner.subject} ---\n${readableText(inner)}`
     found.attachments.push(...inner.attachments)
     return headers
   }
@@ -170,10 +242,12 @@ function readPart(raw: Buffer, found: Found, depth: number): ReadonlyMap<string,
 }
 
 /** Read a whole message, or the first part of one. */
-export function parseMail(raw: Buffer): ParsedMail {
-  const found: Found = { text: '', html: '', attachments: [] }
-  const headers = readPart(raw, found, 0)
-  const date = Date.parse((headers.get('date') ?? '').replace(/\([^)]*\)/g, ''))
+export const parseMail = (raw: Buffer): ParsedMail => readMail(raw, 0)
+
+function readMail(raw: Buffer, depth: number): ParsedMail {
+  const found: Found = { text: '', html: '', attachments: [], parts: 0 }
+  const headers = readPart(raw, found, depth)
+  const date = Date.parse((headers.get('date') ?? '').slice(0, 100).replace(/\([^)]*\)/g, ''))
   return {
     headers,
     subject: decodeWords(headers.get('subject') ?? ''),
@@ -188,6 +262,14 @@ export function parseMail(raw: Buffer): ParsedMail {
     html: found.html,
     attachments: found.attachments,
   }
+}
+
+/** What the mail says. Some mails have only a line such as "unsubscribe here" in plain text, and everything else in HTML. */
+export function readableText({ text, html }: Pick<ParsedMail, 'text' | 'html'>): string {
+  if (html === '') return text
+  const rich = extractReadableHtml(html).text
+  if (text === '') return rich
+  return rich.length > 3 * text.length + 200 ? `${rich}${rich.includes(text) ? '' : `\n\n${text}`}` : text
 }
 
 export interface NewMail {
@@ -230,10 +312,10 @@ const lines = (data: Buffer): string => data.toString('base64').replace(/(.{76})
 /** Read the recipients that somebody wrote. Everything that isn't surely an address is an error. */
 export function parseRecipients(value: unknown): MailAddress[] {
   const text = Array.isArray(value) ? value.join(', ') : typeof value === 'string' ? value : ''
-  const parts = text.split(/[,;](?=(?:[^"]*"[^"]*")*[^"]*$)/).map(part => part.trim()).filter(part => part !== '')
-  return parts.map((part) => {
-    const [found] = readAddresses(part)
-    if (found === undefined || (part !== found.address && !part.endsWith(`<${found.address}>`)) || !/^[^\s@<>()[\],;:\\"]+@[^\s@<>()[\],;:\\"]+\.[^\s@<>()[\],;:\\"]+$/.test(found.address)) throw new Error(`"${part.slice(0, 100)}" is no mail address.`)
+  if (text.length > MAX_HEADER) throw new Error('That are too many addresses.')
+  return splitAddresses(text).map(({ words, angled, isOdd }) => {
+    const found = { name: angled === undefined ? '' : nameOf(words), address: angled ?? words }
+    if (isOdd || !/^[^\s@<>()[\],;:\\"]+@[^\s@<>()[\],;:\\"]+\.[^\s@<>()[\],;:\\"]+$/.test(found.address)) throw new Error(`"${(angled === undefined ? words : `${words} <${angled}>`).trim().slice(0, 100)}" is no mail address.`)
     return found
   })
 }

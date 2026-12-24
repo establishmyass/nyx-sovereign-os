@@ -92,7 +92,15 @@ export function createAccountTools(book: AccountBook, zone: () => string, stage:
         if (to <= from || to - from > 400 * DAY) throw new Error('Choose at most a year, with the first day first.')
         const { events, problems } = await book.events(from, to)
         const timed = events.filter(event => !event.isAllDay)
-        const overlaps = timed.flatMap((event, i) => timed.slice(i + 1).filter(other => other.start < event.end && other.uid !== event.uid).map(other => `${event.title} and ${other.title}, ${showTime(other.start, here)}`))
+        const overlaps: string[] = []
+        for (const [i, event] of timed.entries()) {
+          // They come by their start, so the first one that starts later ends the search.
+          for (let j = i + 1; j < timed.length && overlaps.length < 20; j += 1) {
+            const other = timed[j]
+            if (other === undefined || other.start >= event.end) break
+            if (other.uid !== event.uid) overlaps.push(`${event.title} and ${other.title}, ${showTime(other.start, here)}`)
+          }
+        }
         return {
           now: showTime(Date.now(), here),
           events: events.slice(0, 150).map(event => ({
@@ -104,7 +112,7 @@ export function createAccountTools(book: AccountBook, zone: () => string, stage:
             ...(event.repeats ? { repeats: true } : {}),
             ...(event.id === '' ? {} : { id: event.id }),
           })),
-          ...(overlaps.length === 0 ? {} : { overlaps: overlaps.slice(0, 20) }),
+          ...(overlaps.length === 0 ? {} : { overlaps }),
           ...(problems.length === 0 ? {} : { problems }),
         }
       },

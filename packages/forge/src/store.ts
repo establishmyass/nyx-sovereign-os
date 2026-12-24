@@ -414,9 +414,16 @@ export class ForgeStore {
   /** Take a waiting draft for a decision. False if somebody has decided it already. */
   claimDraft(id: string, decidedBy: string): boolean {
     const claimed = this.db.prepare(`
-      UPDATE action_drafts SET status = 'approved', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'
+      UPDATE action_drafts SET status = 'approved', result_output = '', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'
     `).run(Date.now(), decidedBy, id)
     return Number(claimed.changes) === 1
+  }
+
+  /** After a stop in the middle of one, nobody can tell how far it came. An event can't be added twice, but a mail could be sent twice. */
+  freeStuckDrafts(): void {
+    const stuck = "status = 'approved' AND COALESCE(result_output, '') = ''"
+    this.db.prepare(`UPDATE action_drafts SET status = 'pending', result_output = 'Nyx stopped while she did this.' WHERE ${stuck} AND kind LIKE 'calendar:%'`).run()
+    this.db.prepare(`UPDATE action_drafts SET status = 'failed', result_output = 'Nyx stopped while this went out. It may or may not have worked, so look there first.' WHERE ${stuck}`).run()
   }
 
   /** Close the underlying SQLite connection. */

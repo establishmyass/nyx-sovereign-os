@@ -9,11 +9,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
-import { extractReadableHtml, type CredentialsVault, type SettingsStore } from '@nyx-os/kernel'
+import type { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
 import { CalDav } from './caldav.ts'
-import { buildEvent, fromWallTime, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
+import { buildEvent, fromWallTime, newEventId, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
 import { Imap, type MailSearch } from './imap.ts'
-import { buildMail, parseMail, parseRecipients, showAddress, type MailAddress, type ParsedMail } from './mime.ts'
+import { buildMail, parseMail, parseRecipients, readableText, showAddress, type MailAddress, type ParsedMail } from './mime.ts'
 import { sendMail, testSmtp } from './smtp.ts'
 import { isThisComputer, type MailSignIn, type ServerAddress } from './wire.ts'
 
@@ -102,6 +102,9 @@ export interface FoundMail {
   readonly account?: string
 }
 
+/** New mails that a plan gets at once. */
+const MOST_NEW = 20
+const MAX_CALENDAR = 10_000_000
 const MAX_ATTACHED = 15 * 1024 * 1024
 const pad = (value: number): string => String(value).padStart(2, '0')
 
@@ -117,7 +120,7 @@ export function readTime(value: unknown, zone: string): { readonly at: number, r
   const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(String(value ?? '').trim())
   if (match === null) throw new Error(`"${String(value ?? '').slice(0, 40)}" is no time. Write it like 2026-12-24T15:00, or 2026-12-24 for a whole day.`)
   const wall = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4] ?? 0), Number(match[5] ?? 0))
-  if (new Date(wall).getUTCDate() !== Number(match[3])) throw new Error(`${match[0]} is no day.`)
+  if (new Date(wall).toISOString().slice(0, 10) !== `${match[1]}-${match[2]}-${match[3]}` || Number(match[4] ?? 0) > 23 || Number(match[5] ?? 0) > 59) throw new Error(`${match[0]} is no day.`)
   if (match[6] === undefined) return { at: fromWallTime(wall, zone), isDay: match[4] === undefined }
   const offset = match[6] === 'Z' ? 0 : (match[6].startsWith('-') ? -1 : 1) * (Number(match[6].slice(1, 3)) * 60 + Number(match[6].slice(-2)))
   return { at: wall - offset * 60_000, isDay: false }
@@ -322,7 +325,7 @@ export class AccountBook {
           subject: read.subject || '(No subject)',
           when: showTime(mail.receivedAt ?? read.date ?? 0, zone),
           unread: !mail.flags.some(flag => flag.toLowerCase() === '\\seen'),
-          starts: wordsOf(read).replace(/\s+/g, ' ').slice(0, 220),
+          starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220),
           ...(accounts.length > 1 ? { account: account.address } : {}),
         }
       })
@@ -366,7 +369,7 @@ export class AccountBook {
       return { saved: relative(this.options.workspace, target), size: file.size, hint: 'Read it with fs_read. It came from outside.' }
     }
     const checks = mail.headers.get('authentication-results') ?? ''
-    const words = wordsOf(mail)
+    const words = readableText(mail)
     return {
       from: mail.from.map(showAddress).join(', '),
       ...(mail.replyTo.length > 0 && mail.replyTo[0]?.address.toLowerCase() !== mail.from[0]?.address.toLowerCase() ? { answersGoTo: mail.replyTo.map(showAddress).join(', ') } : {}),
@@ -412,7 +415,8 @@ export class AccountBook {
     const original = input.answers === undefined || input.answers === '' ? undefined : await this.open(input.answers)
     const account = input.account === undefined && original !== undefined ? original.account : this.mailAccount(input.account)
     const given = parseRecipients(input.to)
-    const to = given.length > 0 ? given : original === undefined ? [] : original.mail.replyTo.length > 0 ? original.mail.replyTo : original.mail.from
+    // What a mail says about its sender can hold anything, so it is checked like a new address.
+    const to = given.length > 0 ? given : original === undefined ? [] : parseRecipients((original.mail.replyTo.length > 0 ? original.mail.replyTo : original.mail.from).map(showAddress))
     if (to.length === 0) throw new Error('Say who gets the mail.')
     if (input.text.trim() === '') throw new Error('The mail is empty.')
     const subject = input.subject?.trim() || (original === undefined ? '' : /^re:/i.test(original.mail.subject) ? original.mail.subject : `Re: ${original.mail.subject}`)
@@ -474,7 +478,7 @@ export class AccountBook {
   }
 
   /** What came since the last look. Without a mark it only sets one. */
-  async newMail(accountId: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: FoundMail[] }> {
+  async newMail(accountId: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: (FoundMail & { readonly address: string })[] }> {
     const account = this.mailAccount(accountId)
     return this.withMailbox(account, async (imap) => {
       await imap.select('INBOX')
@@ -484,11 +488,13 @@ export class AccountBook {
       const uids = await imap.search({ afterUid: last })
       if (uids.length === 0) return { mark: next, mails: [] }
       const zone = this.options.timeZone()
-      const mails = (await imap.fetch(uids.slice(0, 20), 24_000)).map((mail) => {
+      // The oldest come first. The next look gets the others.
+      const now = uids.slice(-MOST_NEW)
+      const mails = (await imap.fetch(now, 24_000)).map((mail) => {
         const read = parseMail(mail.content)
-        return { id: `${account.id}:INBOX:${mail.uid}`, from: read.from.map(showAddress).join(', '), subject: read.subject || '(No subject)', when: showTime(mail.receivedAt ?? 0, zone), unread: !mail.flags.includes('\\Seen'), starts: wordsOf(read).replace(/\s+/g, ' ').slice(0, 220), account: account.address }
+        return { id: `${account.id}:INBOX:${mail.uid}`, from: read.from.map(showAddress).join(', '), address: read.from[0]?.address ?? '', subject: read.subject || '(No subject)', when: showTime(mail.receivedAt ?? 0, zone), unread: !mail.flags.includes('\\Seen'), starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220), account: account.address }
       })
-      return { mark: `${imap.uidValidity}/${Math.max(uids[0] ?? 0, imap.uidNext - 1)}`, mails }
+      return { mark: `${imap.uidValidity}/${uids.length > now.length ? now[0] ?? last : Math.max(uids[0] ?? 0, imap.uidNext - 1)}`, mails }
     })
   }
 
@@ -497,7 +503,14 @@ export class AccountBook {
   private async readLink(link: string): Promise<string> {
     const response = await (this.options.fetchFn ?? fetch)(link, { signal: AbortSignal.timeout(25_000), headers: { 'user-agent': 'Nyx', accept: 'text/calendar' } })
     if (!response.ok) throw new Error(`The calendar link answered with ${response.status}.`)
-    const source = await response.text()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    for await (const chunk of response.body ?? []) {
+      size += chunk.length
+      if (size > MAX_CALENDAR) throw new Error('This calendar is too large.')
+      chunks.push(chunk)
+    }
+    const source = Buffer.concat(chunks).toString('utf8')
     if (!/BEGIN:VCALENDAR/i.test(source.slice(0, 2000))) throw new Error('There is no calendar behind this link.')
     return source
   }
@@ -546,7 +559,7 @@ export class AccountBook {
         ...(input.location ? { location: input.location } : {}),
         ...(input.notes ? { notes: input.notes } : {}),
         calendar: calendar.name,
-        technical: { start: start.at, end: endAt, isAllDay: start.isDay, zone, account: calendar.account, url: calendar.url, ...(input.remindBefore === undefined ? {} : { remindBefore: input.remindBefore }) },
+        technical: { start: start.at, end: endAt, isAllDay: start.isDay, zone, account: calendar.account, url: calendar.url, uid: newEventId(), ...(input.remindBefore === undefined ? {} : { remindBefore: input.remindBefore }) },
       },
     }
   }
@@ -563,7 +576,7 @@ export class AccountBook {
   }
 
   async addEvent(payload: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
-    const technical = payload.technical as { start: number, end: number, isAllDay: boolean, zone: string, account: string, url: string, remindBefore?: number }
+    const technical = payload.technical as { start: number, end: number, isAllDay: boolean, zone: string, account: string, url: string, uid?: string, remindBefore?: number }
     const account = this.all().find(item => item.id === technical.account && item.caldav !== undefined)
     if (account === undefined) throw new Error('This calendar isn\'t connected any more.')
     const event: NewEvent = {
@@ -572,6 +585,7 @@ export class AccountBook {
       ...(typeof payload.notes === 'string' ? { notes: payload.notes } : {}),
       ...(typeof payload.repeat === 'string' ? { repeat: payload.repeat } : {}),
       ...(technical.remindBefore === undefined ? {} : { remindBefore: technical.remindBefore }),
+      ...(technical.uid === undefined ? {} : { uid: technical.uid }),
     }
     const { uid, source } = buildEvent(event)
     await new CalDav({ url: account.caldav ?? '', user: account.user, password: this.secret(account.id) }, this.options.fetchFn).add(technical.url, uid, source)
@@ -590,8 +604,6 @@ export class AccountBook {
 
 export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Nyx, Mail and calendar.'
 export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Nyx, Mail and calendar.'
-
-const wordsOf = (mail: ParsedMail): string => mail.text !== '' ? mail.text : extractReadableHtml(mail.html).text
 
 async function pickFolder(imap: Imap, wanted: string): Promise<string> {
   if (/^inbox$/i.test(wanted)) return 'INBOX'

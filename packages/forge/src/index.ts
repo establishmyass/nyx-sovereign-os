@@ -306,6 +306,7 @@ export class NyxForgeService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.storeInstance = new ForgeStore(this.opts.dbPath ?? ':memory:')
+    this.storeInstance.freeStuckDrafts()
     const tools = kernel.get<ToolRegistry>('tools')
     this.toolsRegistry = tools
 
