@@ -12,14 +12,14 @@ export default async function ({ page, api, answer, wait, until }) {
     for (const size of ['phone', 'desktop']) {
       for (const account of (await api('/api/nyx')).accounts) await api('/api/nyx/account/remove', { id: account.id })
       await page.size(size)
-      await page.open('/nyx?go=accounts')
-      await page.sees('Nothing connected yet')
-      await page.press('Connect')
+      await page.open('/connections')
+      await page.sees('Gmail, Outlook')
+      await page.press('Connect an account')
       await page.shot('40-ways')
       await page.press('Gmail')
       await page.shot('41-gmail')
       await page.press('Cancel')
-      await page.press('Connect')
+      await page.press('Connect an account')
       await page.press('Another provider')
       await page.fill('Mail address', 'owner@example.com')
       await page.fill('Password', 'wrong')
@@ -35,7 +35,7 @@ export default async function ({ page, api, answer, wait, until }) {
       page.problems.length = 0
       await page.fill('Password', 'app-pass')
       await page.press('Connect')
-      await page.sees(/Mail and calendar\s+Disconnect/)
+      await page.sees(/owner@example\.com\s+Mail and calendar/)
       await page.shot('43-connected')
 
       const { accounts: [account] } = await api('/api/nyx')

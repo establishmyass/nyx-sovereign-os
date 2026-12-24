@@ -35,8 +35,8 @@ export function buildManifestJson(basePath: string, title: string): string {
     description: '100% pure sovereign personal AI agent OS micro-kernel',
     start_url: normalizedBase || '/',
     display: 'standalone',
-    background_color: '#0d0e11',
-    theme_color: '#111318',
+    background_color: '#121214',
+    theme_color: '#121214',
     icons: [
       {
         src: `${normalizedBase}/icon.svg`,
@@ -52,9 +52,42 @@ export type CockpitLanguage = 'en' | 'zh'
 
 export function renderCockpitHtml(options: CockpitOptions, language: CockpitLanguage = 'en'): string {
   const html = renderChineseCockpit(options)
-  return (language === 'zh' ? html.replace('<html lang="en"', '<html lang="zh-CN"').replace(OTHER_LANGUAGE, '<a class="pill-link" href="?lang=en">English</a>') : inEnglish(html))
+  const page = (language === 'zh' ? html.replace('<html lang="en"', '<html lang="zh-CN"').replace(OTHER_LANGUAGE, '<a class="pill-link" href="?lang=en">English</a>') : inEnglish(html))
     .replace(OTHER_LANGUAGE, '<a class="pill-link" href="?lang=zh" lang="zh-CN">中文</a>')
+  return page.replace(PICTURES, '')
 }
+
+/** The advanced view in the shapes of the app: rounded groups without borders, and buttons in the color of the text. */
+const APP_LOOK_CSS = `
+    :root { --sans: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    body { font-size: 14px; }
+    aside.sidebar { border-right: 0; }
+    header.topbar { background: var(--stage-bg); border-bottom: 0; height: 62px; }
+    .topbar-left h1 { font-size: 18px; letter-spacing: -0.02em; }
+    .topbar-left p, .presence-arch, .presence-meta, .sidebar-foot { font-size: 12px; }
+    .presence-card { border: 0; border-radius: 20px; box-shadow: none; }
+    .presence-crest { box-shadow: none; animation: none; }
+    .presence-crest, .presence-crest svg, .presence-crest img { border-radius: 50%; }
+    .nav-ico { display: none; }
+    .nav-group-label { font-size: 12.5px; font-weight: 550; letter-spacing: 0; text-transform: none; }
+    nav.tabs button { font-size: 14px; border-radius: 14px; padding: 9px 12px; border: 0; }
+    nav.tabs button.active { background: var(--surface-3); font-weight: 550; }
+    .pill-link, button { border-color: transparent; border-radius: 999px; padding: 7px 14px; font-weight: 500; }
+    .pill-link:hover, button:hover { border-color: transparent; }
+    button.primary, button.primary:hover { background: var(--text); border-color: transparent; color: var(--bg); font-weight: 600; }
+    .card { border: 0; box-shadow: none; padding: 18px; }
+    .card h2 { font-size: 15px; }
+    .item { border: 0; border-radius: 16px; padding: 12px 14px; }
+    input, textarea, select { border-color: transparent; border-radius: 14px; padding: 9px 12px; font-size: 14px; }
+    .badge { border: 0; font-size: 11.5px; }
+    .bar-fill { background: var(--ok); }
+    .toast { border: 0; border-radius: 20px; background: var(--text); color: var(--bg); }
+    dialog, .modal, .modal-card { border-radius: 26px; }
+    @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
+`
+
+/** Small pictures from a font look different on every computer. The words beside them say the same. */
+const PICTURES = /(?![\u2605\u2606])[\u{1F300}-\u{1FAFF}\u2600-\u26FF\u2708-\u270D\u23F0]\uFE0F? ?/gu
 
 /** Where the link to the other language goes. */
 const OTHER_LANGUAGE = '<!-- other language -->'
@@ -76,67 +109,67 @@ function renderChineseCockpit(options: CockpitOptions): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <meta name="theme-color" content="#0d0e11" />
+  <meta name="theme-color" content="#121214" />
   <title>${safeTitle}</title>
   <link rel="manifest" href="${safeBase}/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="${safeBase}/icon.svg" />
   <style>
     :root, :root[data-theme="dark"] {
       color-scheme: dark;
-      --bg: #0d0e11;
-      --stage-bg: #101217;
-      --sidebar-bg: #111318;
-      --surface: #15181f;
-      --surface-2: #1b1f28;
-      --surface-3: #222732;
-      --surface-elev: #191d26;
-      --code-bg: #0c0e13;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.14);
-      --text: #f2f3f5;
-      --text-soft: #cfd3dc;
-      --muted: #8c93a3;
-      --accent: #e5a93c;
-      --accent-ink: #f6d58e;
-      --accent-soft: rgba(229, 169, 60, 0.14);
-      --accent-line: rgba(229, 169, 60, 0.36);
-      --signal: #38bdf8;
-      --ok: #34d399;
-      --warn: #f0b429;
-      --danger: #f87171;
-      --user-bubble: #1d2330;
-      --user-bubble-border: rgba(229, 169, 60, 0.32);
-      --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.62), 0 2px 10px rgba(0, 0, 0, 0.32);
-      --radius: 14px;
+      --bg: #121214;
+      --stage-bg: #121214;
+      --sidebar-bg: #17171a;
+      --surface: #1d1d20;
+      --surface-2: #29292d;
+      --surface-3: #343439;
+      --surface-elev: #242428;
+      --code-bg: #17171a;
+      --border: rgba(255, 255, 255, 0.075);
+      --border-strong: rgba(255, 255, 255, 0.1);
+      --text: #f4f3f1;
+      --text-soft: #d5d4d8;
+      --muted: #a5a4ab;
+      --accent: #e9bd62;
+      --accent-ink: #f0d08a;
+      --accent-soft: rgba(255, 255, 255, 0.09);
+      --accent-line: rgba(255, 255, 255, 0.2);
+      --signal: #8cc6f0;
+      --ok: #75cf9f;
+      --warn: #e9bd62;
+      --danger: #ff9686;
+      --user-bubble: #2a2a2e;
+      --user-bubble-border: transparent;
+      --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.45);
+      --radius: 22px;
       --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
     }
     :root[data-theme="light"] {
       color-scheme: light;
-      --bg: #f6f5f2;
-      --stage-bg: #f2f0ec;
-      --sidebar-bg: #fbfaf8;
+      --bg: #f4f3f0;
+      --stage-bg: #f4f3f0;
+      --sidebar-bg: #ecebe7;
       --surface: #ffffff;
-      --surface-2: #f4f2ee;
-      --surface-3: #e9e6e0;
+      --surface-2: #f1efeb;
+      --surface-3: #e5e3dd;
       --surface-elev: #ffffff;
-      --code-bg: #f4f2ee;
-      --border: rgba(17, 19, 24, 0.09);
-      --border-strong: rgba(17, 19, 24, 0.16);
-      --text: #14161b;
-      --text-soft: #3a3f4a;
-      --muted: #676e7c;
-      --accent: #b7791f;
-      --accent-ink: #8b5a12;
-      --accent-soft: rgba(183, 121, 31, 0.11);
-      --accent-line: rgba(183, 121, 31, 0.35);
-      --signal: #0284c7;
-      --ok: #059669;
-      --warn: #b45309;
-      --danger: #dc2626;
-      --user-bubble: #fffaf0;
-      --user-bubble-border: rgba(183, 121, 31, 0.32);
-      --shadow-lg: 0 22px 54px rgba(17, 19, 24, 0.16), 0 2px 10px rgba(17, 19, 24, 0.06);
+      --code-bg: #f4f3f0;
+      --border: rgba(30, 25, 15, 0.1);
+      --border-strong: rgba(30, 25, 15, 0.13);
+      --text: #1a1a1d;
+      --text-soft: #3a393f;
+      --muted: #5f5e65;
+      --accent: #86590c;
+      --accent-ink: #7a500a;
+      --accent-soft: rgba(30, 25, 15, 0.08);
+      --accent-line: rgba(30, 25, 15, 0.22);
+      --signal: #1f6fa3;
+      --ok: #18754a;
+      --warn: #86590c;
+      --danger: #b3261e;
+      --user-bubble: #e9e7e2;
+      --user-bubble-border: transparent;
+      --shadow-lg: 0 12px 40px rgba(50, 40, 15, 0.18);
     }
 
     @keyframes nyxBreathe {
@@ -555,6 +588,7 @@ ${AVATAR_CSS}
 ${CHAT_CSS}
 ${MODELS_CSS}
 ${MARKETPLACE_CSS}
+${APP_LOOK_CSS}
       .approval-detail { margin: 8px 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: rgba(0,0,0,.28); border-radius: 8px; }
   </style>
 </head>
@@ -629,6 +663,7 @@ ${MARKETPLACE_CSS}
           <p id="status-line">Connecting to @nyx-os/kernel...</p>
         </div>
         <div class="header-links">
+          <a class="pill-link" href="/">返回应用</a>
           <button type="button" id="push-toggle-btn" title="开启浏览器原生 Web Push 推送">🔔 开启推送</button>
           <button type="button" id="cmd-palette-btn" title="Command Palette (⌘K)">⌘K Commands</button>
           <a class="pill-link" href="${safeVnc}" target="_blank" rel="noopener">Live Browser</a>

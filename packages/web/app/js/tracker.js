@@ -2,17 +2,18 @@
 
 import { call } from './api.js'
 import { ask, h, icon, iconButton, toast } from './dom.js'
+import { locale } from './i18n.js'
 
 /** @typedef {{ name: string, type: string, unit?: string, options?: string[], total?: string, goal?: number }} Column */
 /** @typedef {{ row: number, values: Record<string, any> }} Row */
 
 const problem = (/** @type {unknown} */ error) => toast(error instanceof Error ? error.message : String(error))
 const today = () => { const now = new Date(); return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10) }
-const showDay = (/** @type {string} */ day) => new Date(`${day}T12:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric', ...(day.slice(0, 4) === today().slice(0, 4) ? {} : { year: 'numeric' }) })
+const showDay = (/** @type {string} */ day) => new Date(`${day}T12:00:00`).toLocaleDateString(locale(), { month: 'short', day: 'numeric', ...(day.slice(0, 4) === today().slice(0, 4) ? {} : { year: 'numeric' }) })
 
 /** @param {number} value @param {Column} column */
 function showNumber(value, { unit }) {
-  const shown = value.toLocaleString([], { maximumFractionDigits: 2 })
+  const shown = value.toLocaleString(locale(), { maximumFractionDigits: 2 })
   return unit === undefined ? shown : /^[$€£¥]$/.test(unit) ? `${unit}${shown}` : `${shown} ${unit}`
 }
 

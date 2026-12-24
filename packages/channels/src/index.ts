@@ -390,37 +390,8 @@ export class NyxChannelsService extends BaseNyxService {
       }))
     }
 
-    const tgToken = this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')
-    const tgUsers = parseTelegramAllowlist(
-      this.resolveSecret(this.opts.telegramAllowedUsersRef ?? 'TELEGRAM_ALLOWED_USER_IDS'),
-    )
-    if (tgToken && tgUsers.length > 0) {
-      this.telegramBridge = new TelegramBotBridge({
-        token: tgToken,
-        allowedUserIds: tgUsers,
-        hooks: this.telegramHooks,
-      })
-      if (this.opts.enableTelegramPolling !== false) {
-        this.telegramBridge.start()
-      }
-    }
-
-    const discordBotToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
-    if (discordBotToken && this.opts.enableDiscordGateway !== false) {
-      this.discordGateway = new DiscordGatewayBridge({
-        botToken: discordBotToken,
-        allowedUserIds: [...this.allowedAccounts('discord')],
-        onBlocked: (userId, userName) => { this.blocked.note('discord', userId, userName) },
-        onMessage: async (msg) => {
-          if (!this.claimMessage('discord', msg.id)) return ''
-          this.recordInbox('discord', `Discord ${msg.isDm ? 'DM' : 'mention'} from ${msg.authorName}`, msg.content, 'normal', Buffer.from(JSON.stringify(msg)))
-          if (this.discordHook === undefined) return ''
-          return this.discordHook(msg)
-        },
-        fetchFn: this.opts.fetchFn ?? fetch,
-      })
-      this.discordGateway.start()
-    }
+    this.startTelegram()
+    this.startDiscord()
 
     const feishuAppId = this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID')
     const feishuAppSecret = this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
@@ -486,6 +457,55 @@ export class NyxChannelsService extends BaseNyxService {
           })),
         )
       }
+    }
+  }
+
+  private startTelegram(): void {
+    const tgToken = this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')
+    const tgUsers = parseTelegramAllowlist(
+      this.resolveSecret(this.opts.telegramAllowedUsersRef ?? 'TELEGRAM_ALLOWED_USER_IDS'),
+    )
+    if (tgToken && tgUsers.length > 0) {
+      this.telegramBridge = new TelegramBotBridge({
+        token: tgToken,
+        allowedUserIds: tgUsers,
+        hooks: this.telegramHooks,
+      })
+      if (this.opts.enableTelegramPolling !== false) {
+        this.telegramBridge.start()
+      }
+    }
+  }
+
+  private startDiscord(): void {
+    const discordBotToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
+    if (discordBotToken && this.opts.enableDiscordGateway !== false) {
+      this.discordGateway = new DiscordGatewayBridge({
+        botToken: discordBotToken,
+        allowedUserIds: [...this.allowedAccounts('discord')],
+        onBlocked: (userId, userName) => { this.blocked.note('discord', userId, userName) },
+        onMessage: async (msg) => {
+          if (!this.claimMessage('discord', msg.id)) return ''
+          this.recordInbox('discord', `Discord ${msg.isDm ? 'DM' : 'mention'} from ${msg.authorName}`, msg.content, 'normal', Buffer.from(JSON.stringify(msg)))
+          if (this.discordHook === undefined) return ''
+          return this.discordHook(msg)
+        },
+        fetchFn: this.opts.fetchFn ?? fetch,
+      })
+      this.discordGateway.start()
+    }
+  }
+
+  /** Begin again with the token and the accounts that are stored now. Without a token the app stays disconnected. */
+  async reconnect(channel: 'telegram' | 'discord'): Promise<void> {
+    if (channel === 'telegram') {
+      await this.telegramBridge?.stop()
+      this.telegramBridge = undefined
+      this.startTelegram()
+    } else {
+      this.discordGateway?.stop()
+      this.discordGateway = undefined
+      this.startDiscord()
     }
   }
 
