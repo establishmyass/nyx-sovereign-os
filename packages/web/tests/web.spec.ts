@@ -72,6 +72,9 @@ describe('@nyx-os/web', () => {
     expect(html).toContain('Skydive Live')
     expect(html).toContain('Models &amp; Providers')
     expect(html).toContain('model-picker-modal')
+    expect(html).toContain('avatar-studio-modal')
+    expect(html).toContain('quick-bot-modal')
+    expect(html).toContain('chat-computer-drawer')
     expect(html).toContain('cmd-palette-modal')
     expect(html).toContain('artifact-preview-modal')
     expect(html).toContain('Declarative Model Role Matrix')
@@ -85,9 +88,24 @@ describe('@nyx-os/web', () => {
       headers: { authorization: 'Bearer web-secret-99' },
     })
     expect(ovRes.status).toBe(200)
-    const ovJson = await ovRes.json() as { modelCatalog: unknown[]; routingProfiles: { id: string }[] }
+    const ovJson = await ovRes.json() as { modelCatalog: unknown[]; routingProfiles: { id: string }[]; botAvatars: { botId: string; shape: string }[] }
     expect(ovJson.modelCatalog.length).toBe(29)
     expect(ovJson.routingProfiles.some(p => p.id === 'magpie-pool')).toBe(true)
+    expect(ovJson.botAvatars.length).toBeGreaterThanOrEqual(1)
+    expect(ovJson.botAvatars[0]?.botId).toBe('primary')
+
+    const avRes = await fetch(`${http.baseUrl}/api/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer web-secret-99' },
+      body: JSON.stringify({
+        action: 'avatar.update',
+        payload: { botId: 'primary', shape: 'pebble', color: 'sakura', expression: 'happy', accessory: 'halo', label: '樱花搭档' },
+      }),
+    })
+    expect(avRes.status).toBe(200)
+    const avJson = await avRes.json() as { ok: boolean; result: { shape: string; color: string } }
+    expect(avJson.result.shape).toBe('pebble')
+    expect(avJson.result.color).toBe('sakura')
 
     const applyRes = await fetch(`${http.baseUrl}/api/action`, {
       method: 'POST',

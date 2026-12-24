@@ -7,6 +7,7 @@
  * @module @nyx-os/web/ui-html
  */
 
+import { AVATAR_CSS, AVATAR_MODALS_HTML, AVATAR_SCRIPT } from './avatar-engine.ts'
 import { NYX_CREST_SVG, PROVIDER_ICONS_SCRIPT } from './brand-icons.ts'
 import { CHAT_CSS, CHAT_SCRIPT, CHAT_TAB_HTML } from './chat-ui.ts'
 import { MODELS_CSS, MODELS_SCRIPT, MODELS_TAB_HTML, MODEL_PICKER_MODAL_HTML } from './models-ui.ts'
@@ -445,6 +446,97 @@ export function renderCockpitHtml(options: {
     .toast.show { opacity: 1; transform: translateY(0); }
     .bar-bg { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; margin-top: 8px; }
     .bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+    /* Bot Roster & Collapsible Pro Drawer */
+    .roster-section { display: flex; flex-direction: column; gap: 5px; }
+    .roster-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 6px;
+    }
+    .roster-add-btn {
+      font: inherit;
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--accent-ink);
+      cursor: pointer;
+    }
+    .roster-add-btn:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+    .roster-list { display: flex; flex-direction: column; gap: 3px; max-height: 152px; overflow-y: auto; }
+    .roster-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 7px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s;
+    }
+    .roster-row:hover { background: var(--surface-2); border-color: var(--border); }
+    .roster-row.active { background: var(--accent-soft); border-color: var(--accent-line); }
+    .roster-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+    .roster-meta strong { font-size: 12.2px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .roster-meta span { font-size: 10.6px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .roster-edit-btn {
+      border: 0;
+      background: transparent;
+      font-size: 12px;
+      opacity: 0;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 6px;
+      transition: opacity 0.14s, background 0.14s;
+    }
+    .roster-row:hover .roster-edit-btn, .roster-row.active .roster-edit-btn { opacity: 0.8; }
+    .roster-edit-btn:hover { opacity: 1 !important; background: var(--surface-3); }
+    details.pro-nav-drawer {
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      margin-top: 4px;
+    }
+    details.pro-nav-drawer summary {
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      padding: 4px 10px 6px;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+    }
+    details.pro-nav-drawer summary::-webkit-details-marker { display: none; }
+    details.pro-nav-drawer summary:hover { color: var(--text); }
+    details.pro-nav-drawer[open] .drawer-chev { transform: rotate(90deg); }
+    .drawer-chev { display: inline-block; transition: transform 0.16s ease; }
+    .routine-tpl-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 13px;
+    }
+    @media (max-width: 900px) { .routine-tpl-grid { grid-template-columns: 1fr; } }
+    .routine-tpl-card {
+      text-align: left;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      cursor: pointer;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .routine-tpl-card:hover { border-color: var(--accent-line); background: var(--surface-2); }
+    .routine-tpl-card strong { font-size: 13px; color: var(--text); }
+    .routine-tpl-card span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+${AVATAR_CSS}
 ${CHAT_CSS}
 ${MODELS_CSS}
   </style>
@@ -454,50 +546,59 @@ ${MODELS_CSS}
     <aside class="sidebar">
       <div class="presence-card">
         <div class="presence-top">
-          <div class="presence-crest"><img src="${safeBase}/icon.svg" alt="Nyx OS" /></div>
-          <div style="min-width:0;">
+          <div class="nyx-face-wrap nyx-face-interactive state-idle" id="sidebar-nyx-face" style="width:52px;height:52px;" title="点击定制脸面">${NYX_CREST_SVG}</div>
+          <div style="min-width:0;flex:1;">
             <div class="presence-name"><span class="presence-dot"></span><span id="sidebar-persona-name">Nyx</span></div>
-            <div class="presence-arch" id="sidebar-persona-arch">hacker-girlfriend · balanced</div>
+            <div class="presence-arch" id="sidebar-persona-arch">私人主权搭档 · 在线待命</div>
           </div>
         </div>
         <div class="presence-meta">
-          <span class="intimacy-pips" id="sidebar-intimacy-pips" title="Intimacy Level">★★★★★</span>
-          <span id="sidebar-weapon-count">94 weapons</span>
+          <span class="intimacy-pips" id="sidebar-intimacy-pips" title="默契度">★★★★★</span>
+          <button type="button" id="open-avatar-studio-btn" style="padding:2px 8px;font-size:11px;border-radius:999px;">🎨 换脸</button>
         </div>
+      </div>
+
+      <div class="roster-section" id="sidebar-bot-roster-wrap">
+        <div class="roster-head">
+          <span class="nav-group-label" style="padding:0;">我的搭档 · Bots</span>
+          <button type="button" class="roster-add-btn" id="open-quick-bot-btn">+ 招募分身</button>
+        </div>
+        <div class="roster-list" id="sidebar-bot-roster"></div>
       </div>
 
       <nav class="tabs" role="tablist" aria-label="Nyx OS Navigation">
         <div class="nav-group">
-          <div class="nav-group-label">Companion</div>
-          <button type="button" class="active" data-tab="chat"><span class="nav-btn-left"><span class="nav-ico">◉</span>Nyx Chat · 主权对话中枢</span></button>
-          <button type="button" data-tab="skydive"><span class="nav-btn-left"><span class="nav-ico">◈</span>Skydive Live</span></button>
-          <button type="button" data-tab="soul"><span class="nav-btn-left"><span class="nav-ico">♡</span>Soul &amp; Tuning</span></button>
+          <div class="nav-group-label">常用空间</div>
+          <button type="button" class="active" data-tab="chat"><span class="nav-btn-left"><span class="nav-ico">💬</span>对话与委托 · Nyx Chat</span></button>
+          <button type="button" data-tab="missions"><span class="nav-btn-left"><span class="nav-ico">⏰</span>日常与自驱任务</span></button>
+          <button type="button" data-tab="models"><span class="nav-btn-left"><span class="nav-ico">🔑</span>模型与订阅 · Models &amp; Providers</span></button>
+          <button type="button" data-tab="memory"><span class="nav-btn-left"><span class="nav-ico">🧠</span>记忆与待办承诺</span></button>
         </div>
-        <div class="nav-group">
-          <div class="nav-group-label">Models &amp; Brain</div>
-          <button type="button" data-tab="models"><span class="nav-btn-left"><span class="nav-ico">✦</span>Models &amp; Providers</span></button>
-          <button type="button" data-tab="cortex"><span class="nav-btn-left"><span class="nav-ico">◎</span>Cortex &amp; Research</span></button>
-          <button type="button" data-tab="memory"><span class="nav-btn-left"><span class="nav-ico">◇</span>Memory &amp; Commitments</span></button>
-        </div>
-        <div class="nav-group">
-          <div class="nav-group-label">Autonomy &amp; Studio</div>
-          <button type="button" data-tab="missions"><span class="nav-btn-left"><span class="nav-ico">▸</span>Autonomous Missions</span></button>
-          <button type="button" data-tab="studio"><span class="nav-btn-left"><span class="nav-ico">▣</span>Studio &amp; Team</span></button>
-          <button type="button" data-tab="forge"><span class="nav-btn-left"><span class="nav-ico">⚒</span>Sovereign Forge</span></button>
-        </div>
-        <div class="nav-group">
-          <div class="nav-group-label">System &amp; Shield</div>
-          <button type="button" data-tab="overview"><span class="nav-btn-left"><span class="nav-ico">▤</span>Overview &amp; Pulse</span></button>
-          <button type="button" data-tab="sentinel"><span class="nav-btn-left"><span class="nav-ico">⬡</span>Sentinel Security</span></button>
-          <button type="button" data-tab="mesh"><span class="nav-btn-left"><span class="nav-ico">⌘</span>Mesh &amp; IoT</span></button>
-          <button type="button" data-tab="channels"><span class="nav-btn-left"><span class="nav-ico">⇄</span>Router &amp; Omnichannel</span></button>
-        </div>
+
+        <details class="pro-nav-drawer" id="pro-nav-drawer">
+          <summary><span>⚙️ 专业全控舱 · Pro (9)</span><span class="drawer-chev">▸</span></summary>
+          <div class="nav-group" style="margin-top:4px;">
+            <button type="button" data-tab="skydive"><span class="nav-btn-left"><span class="nav-ico">◈</span>Skydive Live</span></button>
+            <button type="button" data-tab="soul"><span class="nav-btn-left"><span class="nav-ico">♡</span>Soul &amp; Tuning</span></button>
+            <button type="button" data-tab="studio"><span class="nav-btn-left"><span class="nav-ico">▣</span>Studio &amp; Team</span></button>
+            <button type="button" data-tab="cortex"><span class="nav-btn-left"><span class="nav-ico">◎</span>Cortex &amp; Research</span></button>
+            <button type="button" data-tab="forge"><span class="nav-btn-left"><span class="nav-ico">⚒</span>Sovereign Forge</span></button>
+            <button type="button" data-tab="sentinel"><span class="nav-btn-left"><span class="nav-ico">⬡</span>Sentinel Security</span></button>
+            <button type="button" data-tab="overview"><span class="nav-btn-left"><span class="nav-ico">▤</span>Overview &amp; Pulse</span></button>
+            <button type="button" data-tab="mesh"><span class="nav-btn-left"><span class="nav-ico">⌘</span>Mesh &amp; IoT</span></button>
+            <button type="button" data-tab="channels"><span class="nav-btn-left"><span class="nav-ico">⇄</span>Router &amp; Omnichannel</span></button>
+          </div>
+        </details>
       </nav>
 
       <div class="sidebar-foot">
-        <div class="sidebar-stat-row"><span>Spend today</span><strong id="sidebar-spend">$0.0000</strong></div>
-        <div class="sidebar-stat-row"><span>Providers</span><span id="sidebar-provider-count">0/29 providers</span></div>
-        <div style="display:flex;gap:6px;margin-top:4px;">
+        <div class="sidebar-stat-row"><span>今日花费</span><strong id="sidebar-spend">$0.0000</strong></div>
+        <div class="sidebar-stat-row"><span>已接厂商</span><span id="sidebar-provider-count">0/29 providers</span></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;padding:0 2px;">
+          <span class="muted" id="sidebar-weapon-count">94 weapons</span>
+          <span class="muted">⌘K 命令 · ⌘M 模型</span>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:2px;">
           <button type="button" id="theme-toggle-btn" style="flex:1;padding:5px 8px;font-size:11.5px;">☀ Light Porcelain</button>
         </div>
       </div>
@@ -644,6 +745,20 @@ ${MODELS_TAB_HTML}
         </section>
 
         <section id="tab-missions" class="panel">
+          <div class="routine-tpl-grid" id="routine-tpl-grid">
+            <button type="button" class="routine-tpl-card" data-rtpl-title="每日 9:00 服务器与待办早报" data-rtpl-obj="检查 VPS 健康指标、Pulse 队列、未完成承诺与今日模型开销，生成一份简明早报。" data-rtpl-steps="检查内存、磁盘与负载状态|汇总未完成待办承诺|整理昨日开销并发送早报">
+              <strong>☀️ 每日 9:00 服务器与待办早报</strong>
+              <span>一键建立晨间巡检任务，自动汇总健康状态与待办</span>
+            </button>
+            <button type="button" class="routine-tpl-card" data-rtpl-title="每日关注领域情报速递" data-rtpl-obj="联网搜集我最关注的 AI / 技术领域最新动态，去重后输出带来源链接的精简摘要。" data-rtpl-steps="检索最新权威动态|筛选去重并提炼 3 条核心结论|附上可点击来源链接存档">
+              <strong>🌐 每日关注领域情报速递</strong>
+              <span>一键建立自动调研任务，定时追踪并总结关键消息</span>
+            </button>
+            <button type="button" class="routine-tpl-card" data-rtpl-title="夜间记忆巩固与系统自愈" data-rtpl-obj="运行 Cortex 梦境整理，归并重复记忆、排查异常告警并检查工具健康度。" data-rtpl-steps="执行记忆去重与关联巩固|运行自愈巡检并清理失效状态|记录简短复盘日志">
+              <strong>🧹 夜间记忆巩固与系统自愈</strong>
+              <span>一键让她在夜里整理长期记忆、保持状态清爽</span>
+            </button>
+          </div>
           <div class="grid">
             <div class="card">
               <h2>Launch Autonomous Mission</h2>
@@ -981,6 +1096,7 @@ ${MODELS_TAB_HTML}
   </div>
 
 ${MODEL_PICKER_MODAL_HTML}
+${AVATAR_MODALS_HTML}
 
   <div class="modal-backdrop" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-label="Command Palette">
     <div class="modal-box">
@@ -1090,10 +1206,34 @@ ${MODEL_PICKER_MODAL_HTML}
         return data;
       }
 
+      const PRO_TABS = new Set(['skydive', 'soul', 'studio', 'cortex', 'forge', 'sentinel', 'overview', 'mesh', 'channels']);
+      const proDrawerEl = document.getElementById('pro-nav-drawer');
+      if (proDrawerEl) {
+        try {
+          if (localStorage.getItem('nyx-pro-nav') === 'open') proDrawerEl.open = true;
+        } catch {}
+        proDrawerEl.addEventListener('toggle', () => {
+          try { localStorage.setItem('nyx-pro-nav', proDrawerEl.open ? 'open' : 'closed'); } catch {}
+        });
+      }
+
       function setTab(name) {
+        if (proDrawerEl && PRO_TABS.has(name)) proDrawerEl.open = true;
         document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
         document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
       }
+
+      document.getElementById('routine-tpl-grid')?.addEventListener('click', (ev) => {
+        const card = ev.target.closest('button[data-rtpl-title]');
+        if (!card) return;
+        const form = document.getElementById('mission-form');
+        if (!form) return;
+        form.title.value = card.dataset.rtplTitle || '';
+        form.objective.value = card.dataset.rtplObj || '';
+        form.steps.value = String(card.dataset.rtplSteps || '').split('|').join('\\n');
+        form.title.focus();
+        notify('已填入任务模板，点击“Create Mission”即可生效');
+      });
 
       document.querySelectorAll('nav.tabs button').forEach(btn => {
         btn.addEventListener('click', () => setTab(btn.dataset.tab));
@@ -1184,10 +1324,8 @@ ${PROVIDER_ICONS_SCRIPT}
         const el = document.getElementById('soul-status');
         if (persona) {
           const sn = document.getElementById('sidebar-persona-name');
-          const sa = document.getElementById('sidebar-persona-arch');
           const sp = document.getElementById('sidebar-intimacy-pips');
           if (sn) sn.textContent = persona.agentName || 'Nyx';
-          if (sa) sa.textContent = (persona.archetype || 'hacker-girlfriend') + ' · ' + (persona.mood || 'balanced');
           if (sp) {
             const lvl = Math.max(1, Math.min(5, Number(persona.intimacyLevel || 5)));
             sp.textContent = '★'.repeat(lvl) + '☆'.repeat(5 - lvl);
@@ -1495,6 +1633,7 @@ ${PROVIDER_ICONS_SCRIPT}
           ).join('');
       }
 
+${AVATAR_SCRIPT}
 ${MODELS_SCRIPT}
 ${CHAT_SCRIPT}
 ${SKYDIVE_SCRIPT}
@@ -1665,6 +1804,8 @@ ${SKYDIVE_SCRIPT}
       // Command Palette (Cmd+K / Ctrl+K)
       const CMD_ITEMS = [
         { label: 'Go to Nyx Chat', hint: 'chat', run: () => setTab('chat') },
+        { label: 'Open Face & Identity Studio (换脸 / 定制形象)', hint: 'avatar face studio', run: () => window.__nyxOpenAvatarStudio('primary') },
+        { label: 'Create New Bot Teammate (招募专职分身)', hint: 'new bot roster', run: () => window.__nyxOpenQuickBotModal() },
         { label: 'Go to Models & Providers (29+ Presets)', hint: 'models magpie', run: () => setTab('models') },
         { label: 'Open Searchable Model Picker (⌘M)', hint: 'pick model override', run: () => window.__nyxOpenModelPicker({ onSelect: (r) => { window.__nyxSetChatRoute(r); setTab('chat'); } }) },
         { label: 'Go to Skydive Live', hint: 'skydive screen voice', run: () => setTab('skydive') },
@@ -1731,6 +1872,8 @@ ${SKYDIVE_SCRIPT}
           closeModelPicker();
           closeCmdPalette();
           closeArtifactPreview();
+          closeAvatarStudio();
+          closeQuickBotModal();
         }
       });
 
@@ -1741,6 +1884,13 @@ ${SKYDIVE_SCRIPT}
           const data = await res.json();
           renderOverview(data);
           renderSoul(data.persona);
+          if (window.__nyxUpdateAvatarsAndRoster) {
+            window.__nyxUpdateAvatarsAndRoster(data.persona, data.botAvatars, data.teammates);
+          }
+          if (window.__nyxSyncOnboarding) {
+            const cfgCount = Array.isArray(data.modelCatalog) ? data.modelCatalog.filter(p => p.configured).length : 0;
+            window.__nyxSyncOnboarding(cfgCount, data.artifacts);
+          }
           renderMesh(data.mesh);
           renderA2ATasks(data.a2aTasks);
           renderCortex(data);

@@ -34,7 +34,16 @@ import {
   type NyxKernel,
 } from '@nyx-os/kernel'
 import type { LlmAttachment, NyxLlmService, ProviderProtocol, ReasoningEffort } from '@nyx-os/llm'
-import type { MemoryCategory, NyxMemoryService, PersonaArchetype, PersonaMood } from '@nyx-os/memory'
+import type {
+  AvatarAccessoryId,
+  AvatarColorId,
+  AvatarExpressionId,
+  AvatarShapeId,
+  MemoryCategory,
+  NyxMemoryService,
+  PersonaArchetype,
+  PersonaMood,
+} from '@nyx-os/memory'
 import type { MeshNodeKind, MeshPlatform, NyxMeshService } from '@nyx-os/mesh'
 import type { NyxMissionsService } from '@nyx-os/missions'
 import type { NyxPulseService, PulseUrgency } from '@nyx-os/pulse'
@@ -402,6 +411,7 @@ export class NyxWebService extends BaseNyxService {
     return {
       generatedAt: Date.now(),
       persona: memory === undefined ? null : memory.getPersona(),
+      botAvatars: memory === undefined ? [] : memory.listBotAvatars(),
       memory: memory === undefined ? null : {
         stats: memory.stats(),
         recent: memory.listRecent(30),
@@ -774,6 +784,33 @@ export class NyxWebService extends BaseNyxService {
         ...(intimacyLevel === undefined ? {} : { intimacyLevel }),
         ...(customCharter === undefined ? {} : { customCharter }),
       })
+    }
+
+    if (action === 'avatar.update') {
+      const memory = this.kernel.require<NyxMemoryService>('memory')
+      const botId = asString(payload.botId)
+      const shape = asString(payload.shape)
+      const color = asString(payload.color)
+      const expression = asString(payload.expression)
+      const accessory = asString(payload.accessory)
+      const label = typeof payload.label === 'string' ? payload.label : undefined
+      const customImage = typeof payload.customImage === 'string' ? payload.customImage : undefined
+      return memory.upsertBotAvatar({
+        ...(botId === undefined ? {} : { botId }),
+        ...(shape === undefined ? {} : { shape: shape as AvatarShapeId }),
+        ...(color === undefined ? {} : { color: color as AvatarColorId }),
+        ...(expression === undefined ? {} : { expression: expression as AvatarExpressionId }),
+        ...(accessory === undefined ? {} : { accessory: accessory as AvatarAccessoryId }),
+        ...(label === undefined ? {} : { label }),
+        ...(customImage === undefined ? {} : { customImage }),
+      })
+    }
+
+    if (action === 'avatar.delete') {
+      const memory = this.kernel.require<NyxMemoryService>('memory')
+      const botId = asString(payload.botId)
+      if (botId === undefined) throw new Error('Avatar botId is required.')
+      return { botId, deleted: memory.deleteBotAvatar(botId) }
     }
 
     if (action === 'mesh.register') {

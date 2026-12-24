@@ -13,6 +13,10 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import {
+  AVATAR_ACCESSORIES,
+  AVATAR_COLORS,
+  AVATAR_EXPRESSIONS,
+  AVATAR_SHAPES,
   PERSONA_ARCHETYPES,
   PERSONA_MOODS,
   buildAwakeningMemories,
@@ -20,6 +24,12 @@ import {
 } from './persona.ts'
 import { PersonalMemoryStore } from './store.ts'
 import type {
+  AvatarAccessoryId,
+  AvatarColorId,
+  AvatarExpressionId,
+  AvatarShapeId,
+  BotAvatarPatch,
+  BotAvatarProfile,
   CommitmentInput,
   CommitmentRecord,
   CommitmentStatus,
@@ -52,7 +62,12 @@ export {
   type DenseEmbedder,
 } from './embeddings.ts'
 export {
+  AVATAR_ACCESSORIES,
+  AVATAR_COLORS,
+  AVATAR_EXPRESSIONS,
+  AVATAR_SHAPES,
   DEFAULT_PERSONA_PROFILE,
+  DEFAULT_PRIMARY_AVATAR,
   PERSONA_ARCHETYPES,
   PERSONA_MOODS,
   buildAwakeningMemories,
@@ -229,7 +244,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'persona_tune',
-            description: 'Live-tune Nyx persona name, owner pet name, archetype, mood, intimacy (1-5), or standing whispers.',
+            description: 'Live-tune Nyx persona name, owner pet name, archetype, mood, intimacy (1-5), standing whispers, or living visual face (shape, color, expression, accessory, label).',
             parameters: {
               agentName: { type: 'string' },
               ownerTitle: { type: 'string' },
@@ -237,15 +252,38 @@ export class NyxMemoryService extends BaseNyxService {
               mood: { type: 'string', enum: PERSONA_MOODS },
               intimacyLevel: { type: 'integer' },
               customCharter: { type: 'string' },
+              avatarShape: { type: 'string', enum: AVATAR_SHAPES },
+              avatarColor: { type: 'string', enum: AVATAR_COLORS },
+              avatarExpression: { type: 'string', enum: AVATAR_EXPRESSIONS },
+              avatarAccessory: { type: 'string', enum: AVATAR_ACCESSORIES },
+              avatarLabel: { type: 'string' },
             },
-            execute: args => this.updatePersona({
-              ...(typeof args.agentName === 'string' ? { agentName: args.agentName } : {}),
-              ...(typeof args.ownerTitle === 'string' ? { ownerTitle: args.ownerTitle } : {}),
-              ...(typeof args.archetype === 'string' ? { archetype: args.archetype as PersonaArchetype } : {}),
-              ...(typeof args.mood === 'string' ? { mood: args.mood as PersonaMood } : {}),
-              ...(typeof args.intimacyLevel === 'number' ? { intimacyLevel: args.intimacyLevel } : {}),
-              ...(typeof args.customCharter === 'string' ? { customCharter: args.customCharter } : {}),
-            }),
+            execute: (args) => {
+              const persona = this.updatePersona({
+                ...(typeof args.agentName === 'string' ? { agentName: args.agentName } : {}),
+                ...(typeof args.ownerTitle === 'string' ? { ownerTitle: args.ownerTitle } : {}),
+                ...(typeof args.archetype === 'string' ? { archetype: args.archetype as PersonaArchetype } : {}),
+                ...(typeof args.mood === 'string' ? { mood: args.mood as PersonaMood } : {}),
+                ...(typeof args.intimacyLevel === 'number' ? { intimacyLevel: args.intimacyLevel } : {}),
+                ...(typeof args.customCharter === 'string' ? { customCharter: args.customCharter } : {}),
+              })
+              const hasAvatarPatch =
+                typeof args.avatarShape === 'string'
+                || typeof args.avatarColor === 'string'
+                || typeof args.avatarExpression === 'string'
+                || typeof args.avatarAccessory === 'string'
+                || typeof args.avatarLabel === 'string'
+              if (!hasAvatarPatch) return persona
+              const avatar = this.upsertBotAvatar({
+                botId: 'primary',
+                ...(typeof args.avatarShape === 'string' ? { shape: args.avatarShape as AvatarShapeId } : {}),
+                ...(typeof args.avatarColor === 'string' ? { color: args.avatarColor as AvatarColorId } : {}),
+                ...(typeof args.avatarExpression === 'string' ? { expression: args.avatarExpression as AvatarExpressionId } : {}),
+                ...(typeof args.avatarAccessory === 'string' ? { accessory: args.avatarAccessory as AvatarAccessoryId } : {}),
+                ...(typeof args.avatarLabel === 'string' ? { label: args.avatarLabel } : {}),
+              })
+              return { ...persona, avatar }
+            },
           })),
           tools.register(defineTool({
             name: 'memory_entity_link',
@@ -359,6 +397,10 @@ export class NyxMemoryService extends BaseNyxService {
   }
   getPersona(): PersonaProfile { return this.store.getPersona(this.opts.initialPersona) }
   updatePersona(patch: PersonaProfilePatch): PersonaProfile { return this.store.updatePersona(patch) }
+  getBotAvatar(botId: string = 'primary'): BotAvatarProfile { return this.store.getBotAvatar(botId) }
+  listBotAvatars(): BotAvatarProfile[] { return this.store.listBotAvatars() }
+  upsertBotAvatar(patch: BotAvatarPatch): BotAvatarProfile { return this.store.upsertBotAvatar(patch) }
+  deleteBotAvatar(botId: string): boolean { return this.store.deleteBotAvatar(botId) }
 
   renderPinnedContext(): string {
     const pinned = this.store.listPinned()

@@ -1,8 +1,10 @@
 /**
- * Self-contained HTML/CSS/JS module for `Nyx Chat · 主权对话中枢`
- * featuring rich zero-dep Markdown rendering (GFM tables, headings, lists, code copy,
- * inline `/share/` artifact preview cards), Nyx avatar rows, collapsible tool pills,
- * searchable model picker trigger, reasoning effort control, and custom attachment chips.
+ * Self-contained HTML/CSS/JS module for `Nyx Chat · 对话与委托`
+ * featuring an interactive Grok Bot-inspired Living Face welcome stage,
+ * 3-step beginner quick-start strip, inline first-key onboarding card,
+ * 6 plain-Chinese everyday starter cards, pinned `"她的电脑"` split-screen side drawer
+ * (live headless Chrome screen, signed artifacts, live action feed),
+ * progressive-disclosure composer, and rich zero-dep Markdown rendering.
  * @module @nyx-os/web/chat-ui
  */
 
@@ -11,19 +13,37 @@ import { NYX_CREST_SVG, NYX_MINI_AVATAR_SVG } from './brand-icons.ts'
 export const CHAT_CSS = `
     .chat-layout {
       display: grid;
-      grid-template-columns: 264px minmax(0, 1fr);
-      gap: 14px;
-      height: calc(100vh - 112px);
+      grid-template-columns: 224px minmax(0, 1fr);
+      gap: 12px;
+      height: calc(100vh - 102px);
       min-height: 540px;
+      transition: grid-template-columns 0.18s ease;
+    }
+    .chat-layout.with-computer {
+      grid-template-columns: 204px minmax(0, 1fr) 352px;
+    }
+    @media (max-width: 1180px) {
+      .chat-layout.with-computer {
+        grid-template-columns: 204px minmax(0, 1fr);
+      }
+      .chat-layout.with-computer .computer-drawer {
+        position: fixed;
+        right: 14px;
+        top: 66px;
+        bottom: 14px;
+        width: min(360px, calc(100vw - 28px));
+        z-index: 45;
+        box-shadow: 0 18px 46px rgba(0, 0, 0, 0.45);
+      }
     }
     @media (max-width: 900px) {
-      .chat-layout { grid-template-columns: 1fr; height: auto; }
+      .chat-layout, .chat-layout.with-computer { grid-template-columns: 1fr; height: auto; }
     }
     .chat-sessions-card {
       display: flex;
       flex-direction: column;
       min-height: 0;
-      padding: 13px;
+      padding: 12px;
     }
     .chat-sessions {
       flex: 1;
@@ -71,77 +91,236 @@ export const CHAT_CSS = `
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 12px 16px;
+      padding: 10px 14px;
       border-bottom: 1px solid var(--border);
       background: var(--surface);
       flex: none;
     }
-    .chat-topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .chat-topbar-title { font-size: 14px; font-weight: 620; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-topbar-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .chat-topbar-title { font-size: 13.5px; font-weight: 620; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-live-pill { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .computer-toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-soft);
+      cursor: pointer;
+    }
+    .computer-toggle-btn:hover { border-color: var(--accent-line); color: var(--text); }
+    .computer-toggle-btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--text); font-weight: 560; }
+    .comp-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; }
+
     .chat-thread {
       flex: 1;
       overflow-y: auto;
-      padding: 20px 22px;
+      padding: 18px 20px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
       background: var(--stage-bg);
     }
     .chat-empty {
       margin: auto;
-      max-width: 620px;
+      max-width: 680px;
       width: 100%;
       text-align: center;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 14px;
-      padding: 24px 12px;
+      gap: 11px;
+      padding: 14px 8px 18px;
     }
-    .nyx-empty-crest {
-      width: 62px;
-      height: 62px;
+    .hero-face-shell {
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      border-radius: 18px;
-      box-shadow: 0 0 0 1px var(--accent-line), 0 10px 30px rgba(229, 169, 60, 0.14);
-      animation: nyxBreathe 4.2s ease-in-out infinite;
+      padding: 4px;
+      border-radius: 34px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
     }
-    .nyx-empty-crest svg { width: 62px; height: 62px; display: block; }
-    .chat-empty h3 { margin: 0; font-size: 20px; font-weight: 620; letter-spacing: -0.02em; color: var(--text); }
-    .chat-empty p { margin: 0; font-size: 13px; color: var(--muted); max-width: 460px; line-height: 1.55; }
+    .hero-face-shell .nyx-face-wrap { width: 108px; height: 108px; }
+    .hero-status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+    }
+    .chat-empty h3 { margin: 2px 0 0; font-size: 21px; font-weight: 650; letter-spacing: -0.02em; color: var(--text); }
+    .chat-empty p { margin: 0; font-size: 13px; color: var(--muted); max-width: 480px; line-height: 1.5; }
+    .hero-quick-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 7px;
+    }
+    .hero-pill-btn {
+      font: inherit;
+      font-size: 12px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-soft);
+      cursor: pointer;
+      transition: border-color 0.14s, color 0.14s, background 0.14s;
+    }
+    .hero-pill-btn:hover { border-color: var(--accent-line); color: var(--text); background: var(--surface-2); }
+
+    /* Dismissible 3-step onboarding strip */
+    .onboard-strip {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .onboard-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; flex: 1; justify-content: center; }
+    .ob-step {
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-soft);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ob-step:hover { border-color: var(--accent-line); color: var(--text); }
+    .ob-step.done { border-color: rgba(52, 211, 153, 0.36); color: var(--ok); }
+    .ob-dismiss { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 2px 5px; }
+
+    /* Inline First API Key Card (shown only when 0 providers configured) */
+    .first-key-card {
+      width: 100%;
+      text-align: left;
+      background: var(--surface);
+      border: 1px solid var(--accent-line);
+      border-radius: 13px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* 6 Everyday Starter Cards (3x2 on desktop) */
     .starter-grid {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 9px;
       width: 100%;
-      margin-top: 4px;
+      margin-top: 2px;
     }
-    @media (max-width: 640px) { .starter-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 980px) { .starter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 600px) { .starter-grid { grid-template-columns: 1fr; } }
     .starter-card {
       text-align: left;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 12px 13px;
+      padding: 11px 12px;
       cursor: pointer;
       display: flex;
       flex-direction: column;
-      gap: 4px;
-      transition: border-color 0.16s, background 0.16s;
+      gap: 3px;
+      transition: border-color 0.16s, background 0.16s, transform 0.12s;
     }
-    .starter-card:hover { border-color: var(--accent-line); background: var(--surface-2); }
+    .starter-card:hover { border-color: var(--accent-line); background: var(--surface-2); transform: translateY(-1px); }
     .starter-card strong { font-size: 12.5px; color: var(--text); }
-    .starter-card span { font-size: 11.5px; color: var(--muted); line-height: 1.38; }
+    .starter-card span { font-size: 11.2px; color: var(--muted); line-height: 1.38; }
+
+    /* Her Computer Side Drawer */
+    .computer-drawer {
+      display: none;
+      flex-direction: column;
+      min-height: 0;
+      padding: 0;
+      overflow: hidden;
+    }
+    .chat-layout.with-computer .computer-drawer { display: flex; }
+    .comp-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex: none;
+    }
+    .comp-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+      flex: none;
+    }
+    .comp-tab {
+      flex: 1;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 5px 6px;
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .comp-tab.active {
+      background: var(--surface);
+      border-color: var(--accent-line);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .comp-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--stage-bg);
+    }
+    .comp-pane { display: none; flex-direction: column; gap: 9px; }
+    .comp-pane.active { display: flex; }
+    .comp-screen-box {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: #0b0d12;
+      min-height: 170px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+    .comp-screen-box img { width: 100%; height: auto; display: block; cursor: crosshair; }
 
     /* Message rows */
-    .msg-row { display: flex; flex-direction: column; gap: 6px; max-width: 840px; width: 100%; margin: 0 auto; }
+    .msg-row { display: flex; flex-direction: column; gap: 6px; max-width: 820px; width: 100%; margin: 0 auto; }
     .msg-row.user { align-items: flex-end; }
     .msg-row.assistant { align-items: flex-start; }
     .msg-head { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--muted); }
-    .msg-avatar { width: 22px; height: 22px; flex: none; display: inline-flex; }
-    .msg-avatar svg { width: 22px; height: 22px; border-radius: 7px; display: block; }
+    .msg-avatar { width: 24px; height: 24px; flex: none; display: inline-flex; }
+    .msg-avatar svg, .msg-avatar img { width: 24px; height: 24px; border-radius: 7px; display: block; object-fit: cover; }
     .msg {
       border-radius: 14px;
       font-size: 13.5px;
@@ -165,7 +344,7 @@ export const CHAT_CSS = `
       color: var(--text);
     }
     details.tool-pill {
-      max-width: 840px;
+      max-width: 820px;
       width: 100%;
       margin: 0 auto;
       background: var(--surface-2);
@@ -310,11 +489,11 @@ export const CHAT_CSS = `
     .share-card-info { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
     .share-card-path { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-    /* Unified Composer Dock */
+    /* Progressive-Disclosure Composer Dock */
     .composer-dock {
       border-top: 1px solid var(--border);
       background: var(--surface);
-      padding: 11px 16px 13px;
+      padding: 9px 14px 12px;
       flex: none;
     }
     .composer-controls {
@@ -322,27 +501,51 @@ export const CHAT_CSS = `
       flex-wrap: wrap;
       align-items: center;
       gap: 7px;
-      margin-bottom: 8px;
+      margin-bottom: 7px;
     }
-    .composer-controls select {
-      width: auto;
-      padding: 5px 9px;
-      font-size: 12px;
-      border-radius: 8px;
+    .composer-adv-bar {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 10px;
+      margin-bottom: 7px;
+      border-radius: 9px;
       background: var(--surface-2);
+      border: 1px solid var(--border);
     }
+    .composer-adv-bar.open { display: flex; }
+    .composer-adv-bar select {
+      width: auto;
+      padding: 4px 8px;
+      font-size: 12px;
+      border-radius: 7px;
+      background: var(--surface);
+    }
+    .active-bot-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-line);
+      color: var(--accent-ink);
+    }
+    .active-bot-pill.show { display: inline-flex; }
     .model-trigger-btn {
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      padding: 5px 10px;
+      padding: 4px 10px;
       border-radius: 8px;
       font-size: 12px;
       font-family: var(--mono);
       background: var(--surface-2);
       border: 1px solid var(--border);
       color: var(--text);
-      max-width: 300px;
+      max-width: 280px;
       cursor: pointer;
     }
     .model-trigger-btn:hover { border-color: var(--accent-line); }
@@ -392,51 +595,102 @@ export const CHAT_CSS = `
 
 export const CHAT_TAB_HTML = `
     <section id="tab-chat" class="panel active">
-      <div class="chat-layout">
+      <div class="chat-layout" id="chat-layout-grid">
         <div class="card chat-sessions-card">
-          <div class="item-head" style="margin-bottom:9px;">
-            <strong style="font-size:13px;">Conversations</strong>
-            <button type="button" class="primary" id="chat-new-btn" style="padding:4px 10px;font-size:12px;">+ New</button>
+          <div class="item-head" style="margin-bottom:8px;">
+            <strong style="font-size:12.5px;">对话记录</strong>
+            <button type="button" class="primary" id="chat-new-btn" style="padding:3px 9px;font-size:11.5px;">+ 新对话</button>
           </div>
-          <input id="chat-search-input" placeholder="Search chats (FTS5)..." style="margin-bottom:8px;padding:6px 10px;font-size:12px;" />
-          <div id="chat-search-results" class="list" style="margin-bottom:8px;"></div>
+          <input id="chat-search-input" placeholder="搜索历史对话..." style="margin-bottom:7px;padding:5px 9px;font-size:12px;" />
+          <div id="chat-search-results" class="list" style="margin-bottom:6px;"></div>
           <div class="chat-sessions" id="chat-session-list">
-            <div class="muted sub">No conversations yet.</div>
+            <div class="muted sub">还没有历史对话。</div>
           </div>
         </div>
 
         <div class="card chat-main">
           <div class="chat-topbar">
             <div class="chat-topbar-left">
-              <span class="msg-avatar">${NYX_MINI_AVATAR_SVG}</span>
-              <strong class="chat-topbar-title" id="chat-session-title">Nyx Chat · 主权对话中枢</strong>
+              <span class="nyx-face-wrap nyx-face-interactive state-idle" id="chat-header-face" style="width:30px;height:30px;" title="点击定制她的脸面">${NYX_MINI_AVATAR_SVG}</span>
+              <div style="min-width:0;display:flex;flex-direction:column;">
+                <strong class="chat-topbar-title" id="chat-session-title">Nyx Chat · 对话与委托</strong>
+                <span class="chat-live-pill" id="chat-live-activity">在线待命</span>
+              </div>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;flex:none;">
+            <div style="display:flex;align-items:center;gap:6px;flex:none;">
               <span class="badge ok mono" id="chat-route-badge">ready</span>
+              <button type="button" id="chat-face-btn" style="padding:4px 9px;font-size:12px;" title="定制脸面与身份">🎨 换脸</button>
+              <button type="button" class="computer-toggle-btn" id="chat-computer-toggle-btn" title="展开/收起她的电脑工作台">
+                <span class="comp-dot"></span>她的电脑
+              </button>
             </div>
           </div>
 
           <div class="chat-thread" id="chat-thread">
             <div class="chat-empty">
-              <span class="nyx-empty-crest">${NYX_CREST_SVG}</span>
-              <h3>我在，今天想一起拆解什么？</h3>
-              <p>Running sovereignly on your private server with 94 native weapons, live Markdown &amp; artifact preview, and 29+ Magpie-aligned model presets.</p>
+              <div class="hero-face-shell">
+                <div class="nyx-face-wrap nyx-face-interactive state-idle" id="hero-nyx-face" title="点我眨眼，点下方按钮可以给我换脸">${NYX_CREST_SVG}</div>
+              </div>
+              <span class="hero-status-chip" id="hero-readiness-pill">● 在线待命 · 私人主权服务器</span>
+              <h3 id="hero-greeting-title">嗨，我是 Nyx，今天想让我帮你做什么？</h3>
+              <p id="hero-greeting-sub">我有专属面孔、长期记忆和独立浏览器。直接点下面卡片或打字交代就行，复杂参数都帮你藏好了。</p>
+
+              <div class="hero-quick-actions">
+                <button type="button" class="hero-pill-btn" id="hero-customize-face-btn">🎨 定制脸面与性格</button>
+                <button type="button" class="hero-pill-btn" id="hero-pick-model-btn">🔑 切换模型 / 方案</button>
+                <button type="button" class="hero-pill-btn" id="hero-recruit-bot-btn">＋ 招募专职分身</button>
+              </div>
+
+              <div class="first-key-card" id="hero-first-key-card" style="display:none;">
+                <div class="item-head">
+                  <strong style="font-size:12.5px;">⚡ 首次启用：填入任意一个模型钥匙即可开聊</strong>
+                  <button type="button" id="hero-go-models-btn" style="padding:3px 9px;font-size:11.5px;">看全部 29 家</button>
+                </div>
+                <form id="hero-quick-key-form" style="display:flex;gap:7px;flex-wrap:wrap;">
+                  <select name="keyName" style="width:auto;min-width:160px;padding:6px 8px;font-size:12px;">
+                    <option value="DEEPSEEK_API_KEY">DeepSeek (极省钱)</option>
+                    <option value="OPENAI_API_KEY">OpenAI</option>
+                    <option value="ANTHROPIC_API_KEY">Anthropic Claude</option>
+                    <option value="GEMINI_API_KEY">Google Gemini</option>
+                  </select>
+                  <input name="keyVal" type="password" placeholder="粘贴 API Key（加密写入本机 Vault）" style="flex:1;min-width:180px;padding:6px 9px;font-size:12px;" required />
+                  <button type="submit" class="primary" style="padding:6px 12px;font-size:12px;">加密保存并激活</button>
+                </form>
+              </div>
+
+              <div class="onboard-strip" id="hero-onboarding-strip">
+                <div class="onboard-steps">
+                  <button type="button" class="ob-step" id="ob-step-face">① 捏一张喜欢的脸</button>
+                  <button type="button" class="ob-step" id="ob-step-model">② 连接大脑模型</button>
+                  <button type="button" class="ob-step" id="ob-step-task">③ 点卡片交代第一件事</button>
+                </div>
+                <button type="button" class="ob-dismiss" id="ob-dismiss-btn" title="隐藏新手引导">×</button>
+              </div>
+
               <div class="starter-grid">
-                <button type="button" class="starter-card" data-starter="检查一下你的身体状态、内存磁盘、Pulse 队列和已配置的模型厂商。">
-                  <strong>🩺 Sovereign Health Check</strong>
-                  <span>Inspect RAM, disk, Pulse digest, and active providers</span>
+                <button type="button" class="starter-card" data-starter="帮我看看今天服务器运行得健康吗？顺便告诉我现在接入了哪些模型和待办。">
+                  <strong>🩺 帮我体检一下服务器</strong>
+                  <span>看看内存、磁盘、队列状态和当前可用模型</span>
                 </button>
-                <button type="button" class="starter-card" data-starter="帮我用 browser_cdp 打开一个网页并截图分析，再总结关键内容。">
-                  <strong>🌐 Browse &amp; Snapshot</strong>
-                  <span>Drive headless Chrome via CDP with Set-of-Mark vision</span>
+                <button type="button" class="starter-card" data-starter="帮我打开网页 https://example.com 截图看看，并总结页面核心内容。">
+                  <strong>🌐 替我打开网页看看</strong>
+                  <span>使用她自带的浏览器访问页面并带回截图和总结</span>
                 </button>
-                <button type="button" class="starter-card" data-starter="用 data_query 做一段数据 SQL 聚合，并发布一份签名 HTML 看板给我预览。">
-                  <strong>✦ Build Signed Dashboard</strong>
-                  <span>Run zero-dep SQL analytics &amp; preview interactive HTML</span>
+                <button type="button" class="starter-card" data-starter="用一份示例数据做个简单统计分析，并做成一份好看的可交互 HTML 看板给我直接预览。">
+                  <strong>✦ 做一份可交互数据看板</strong>
+                  <span>自动算好数字并生成带签名链接的网页图表</span>
                 </button>
-                <button type="button" class="starter-card" data-starter="对比你当前角色矩阵里的路由方案，给我推荐一个最省钱且最强力的模型组合。">
-                  <strong>🧭 Optimize Model Routing</strong>
-                  <span>Audit 5-Crown, Magpie Pool &amp; DeepSeek routing profiles</span>
+                <button type="button" class="starter-card" data-starter="帮我对比当前已配置的模型方案，给我推荐一个又省钱又好用的搭配。">
+                  <strong>🧭 帮我选最划算的模型</strong>
+                  <span>看看 5 大皇冠、Magpie 池和 DeepSeek 怎么配最省</span>
+                </button>
+                <button type="button" class="starter-card" data-starter="帮我整理今天的工作重点，记下一条待办承诺，明天提醒我跟进。">
+                  <strong>📝 记住我的偏好与待办</strong>
+                  <span>存入长期记忆与承诺清单，下次打开也记得你</span>
+                </button>
+                <button type="button" class="starter-card" data-starter="我们轻松聊会儿天吧，顺便告诉我你现在是什么心情？">
+                  <strong>💬 陪我聊会儿天</strong>
+                  <span>不谈参数与工作，就像老搭档一样说说话</span>
                 </button>
               </div>
             </div>
@@ -444,31 +698,39 @@ export const CHAT_TAB_HTML = `
 
           <div class="composer-dock">
             <div class="composer-controls">
-              <select id="chat-role-select" title="Cognitive Role">
-                <option value="coordinator">coordinator</option>
-                <option value="architect">architect</option>
-                <option value="coder">coder</option>
-                <option value="researcher">researcher</option>
-                <option value="vision-gui">vision-gui</option>
-                <option value="companion">companion</option>
-                <option value="heartbeat-daemon">heartbeat-daemon</option>
-                <option value="private-local">private-local</option>
-              </select>
-              <button type="button" class="model-trigger-btn" id="chat-model-picker-btn" title="Pick model override (⌘M)">
+              <span class="active-bot-pill" id="chat-active-bot-pill">
+                <span id="chat-active-bot-name">Nyx</span>
+                <button type="button" id="chat-reset-bot-btn" style="border:0;background:transparent;color:inherit;cursor:pointer;padding:0 2px;" title="切回主搭档 Nyx">×</button>
+              </span>
+              <button type="button" class="model-trigger-btn" id="chat-model-picker-btn" title="切换模型 (⌘M)">
                 <span id="chat-model-picker-icon"></span>
-                <span class="model-trigger-label" id="chat-model-picker-label">Auto by Role</span>
+                <span class="model-trigger-label" id="chat-model-picker-label">自动选模型</span>
               </button>
-              <button type="button" id="chat-route-clear-btn" title="Clear model override" style="display:none;padding:4px 8px;font-size:11px;">×</button>
+              <button type="button" id="chat-route-clear-btn" title="恢复自动选模型" style="display:none;padding:3px 7px;font-size:11px;">×</button>
               <input id="chat-route-override" type="hidden" value="" />
+              <button type="button" id="chat-adv-toggle-btn" style="padding:4px 9px;font-size:11.5px;margin-left:auto;">⚙️ 高级参数</button>
+            </div>
+
+            <div class="composer-adv-bar" id="chat-adv-bar">
+              <select id="chat-role-select" title="Cognitive Role">
+                <option value="coordinator">coordinator (总控)</option>
+                <option value="architect">architect (架构)</option>
+                <option value="coder">coder (工程)</option>
+                <option value="researcher">researcher (调研)</option>
+                <option value="vision-gui">vision-gui (视觉)</option>
+                <option value="companion">companion (陪伴)</option>
+                <option value="heartbeat-daemon">heartbeat-daemon (巡检)</option>
+                <option value="private-local">private-local (私密本地)</option>
+              </select>
               <select id="chat-effort-select" title="Reasoning Effort">
-                <option value="">Effort: Auto</option>
-                <option value="low">Effort: Low</option>
-                <option value="medium">Effort: Medium</option>
-                <option value="high">Effort: High</option>
-                <option value="max">Effort: Max</option>
+                <option value="">思考强度：自动</option>
+                <option value="low">思考强度：轻度</option>
+                <option value="medium">思考强度：中等</option>
+                <option value="high">思考强度：深度</option>
+                <option value="max">思考强度：极致</option>
               </select>
               <select id="chat-teammate-id" title="Persona / Teammate">
-                <option value="">Persona: Nyx</option>
+                <option value="">搭档：Nyx</option>
               </select>
             </div>
 
@@ -476,34 +738,127 @@ export const CHAT_TAB_HTML = `
             <input type="file" id="chat-attachment" accept="image/*,audio/*,application/pdf" hidden />
 
             <form id="chat-form" class="composer-box">
-              <textarea id="chat-input" placeholder="Message Nyx… (Enter to send, Shift+Enter for newline, ⌘M to pick model)" rows="2"></textarea>
+              <textarea id="chat-input" placeholder="直接告诉她你想做什么…（回车发送，Shift+回车换行，⌘M 切换模型）" rows="2"></textarea>
               <div class="composer-foot">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <button type="button" id="chat-attach-btn" style="padding:4px 10px;font-size:12px;">+ Attach</button>
-                  <button type="button" id="chat-voice-btn" style="padding:4px 10px;font-size:12px;">Voice Turn</button>
+                  <button type="button" id="chat-attach-btn" style="padding:4px 9px;font-size:12px;">📎 附件</button>
+                  <button type="button" id="chat-voice-btn" style="padding:4px 9px;font-size:12px;">🎙️ 语音</button>
                   <span class="sub muted mono" id="chat-status" style="margin:0 4px;">idle</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:7px;">
-                  <button type="button" class="danger" id="chat-stop-btn" style="padding:5px 10px;font-size:12px;">Hard Stop</button>
-                  <button type="submit" class="primary" id="chat-send-btn" style="padding:5px 14px;font-size:12.5px;font-weight:600;">Send ↵</button>
+                  <button type="button" class="danger" id="chat-stop-btn" style="padding:5px 10px;font-size:12px;">⏹ 停止</button>
+                  <button type="submit" class="primary" id="chat-send-btn" style="padding:5px 14px;font-size:12.5px;font-weight:600;">发送 ↵</button>
                 </div>
               </div>
             </form>
           </div>
         </div>
+
+        <aside class="card computer-drawer" id="chat-computer-drawer" aria-label="她的电脑工作台">
+          <div class="comp-head">
+            <div style="display:flex;align-items:center;gap:7px;">
+              <span class="comp-dot"></span>
+              <strong style="font-size:13px;">她的电脑 · Live View</strong>
+            </div>
+            <button type="button" id="comp-close-btn" style="padding:3px 8px;font-size:11.5px;">收起</button>
+          </div>
+          <div class="comp-tabs">
+            <button type="button" class="comp-tab active" data-ctab="screen">实时屏幕</button>
+            <button type="button" class="comp-tab" data-ctab="artifacts">产出作品</button>
+            <button type="button" class="comp-tab" data-ctab="feed">动作流</button>
+          </div>
+          <div class="comp-body">
+            <div class="comp-pane active" id="comp-pane-screen">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span class="sub muted" id="comp-page-label" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">等待抓取浏览器画面…</span>
+                <button type="button" id="comp-refresh-btn" style="padding:3px 8px;font-size:11.5px;flex:none;">刷新</button>
+              </div>
+              <div class="comp-screen-box" id="comp-screen-box">
+                <div class="sub muted" style="padding:18px;text-align:center;">点“刷新”即可看到她当前操控的浏览器画面，也可以直接点屏幕替她点击。</div>
+              </div>
+              <div class="sub muted" style="margin:0;font-size:11px;">提示：在画面上直接单击，可以把点击坐标转发到她的无头浏览器里。</div>
+            </div>
+            <div class="comp-pane" id="comp-pane-artifacts">
+              <div class="list" id="comp-artifact-list">
+                <div class="sub muted">还没有生成看板或网页作品。</div>
+              </div>
+            </div>
+            <div class="comp-pane" id="comp-pane-feed">
+              <div class="list" id="comp-feed-list">
+                <div class="sub muted">本轮对话还没有调用工具。</div>
+              </div>
+            </div>
+          </div>
+        </aside>
       </div>
     </section>
 `
 
 export const CHAT_SCRIPT = `
       const NYX_MINI_SVG = ${JSON.stringify(NYX_MINI_AVATAR_SVG)};
-      const NYX_EMPTY_HTML = document.getElementById('chat-thread')?.innerHTML || '';
+      const NYX_EMPTY_BASE_HTML = document.getElementById('chat-thread')?.innerHTML || '';
       let activeSessionId = null;
+      let activeBotId = 'primary';
       let chatBusy = false;
       let voiceRec = null;
       let voiceChunks = [];
       let voiceSearchTimer = null;
       let pendingAttachment = null;
+      let lastCompFrame = null;
+      let recentActivityItems = [];
+      let latestOverviewArtifacts = [];
+
+      window.__nyxActiveBotId = function() { return activeBotId || 'primary'; };
+
+      function getCurrentBotMiniSvg() {
+        if (window.__nyxRenderBotFace) return window.__nyxRenderBotFace(activeBotId || 'primary', 24, 'idle');
+        return NYX_MINI_SVG;
+      }
+
+      function getCurrentBotDisplayName() {
+        if (!activeBotId || activeBotId === 'primary') {
+          return (document.getElementById('sidebar-persona-name')?.textContent || 'Nyx').trim();
+        }
+        const sel = document.getElementById('chat-teammate-id');
+        if (sel) {
+          const opt = Array.from(sel.options).find(o => o.value === activeBotId);
+          if (opt) return opt.textContent.replace(/\\s*\\([^)]*\\)$/, '').trim();
+        }
+        return activeBotId;
+      }
+
+      function refreshHeroCopy() {
+        const titleEl = document.getElementById('hero-greeting-title');
+        const subEl = document.getElementById('hero-greeting-sub');
+        const name = getCurrentBotDisplayName();
+        if (titleEl) {
+          titleEl.textContent = activeBotId === 'primary'
+            ? ('嗨，我是 ' + name + '，今天想让我帮你做什么？')
+            : ('嗨，我是 ' + name + '，随时可以开始配合你。');
+        }
+        if (subEl) {
+          const av = window.__nyxGetAvatar ? window.__nyxGetAvatar(activeBotId) : null;
+          if (activeBotId !== 'primary' && av && av.label) {
+            subEl.textContent = '专职身份：' + av.label + '。直接交代任务就行，我会用自己的记忆和视角配合你。';
+          } else {
+            subEl.textContent = '我有专属面孔、长期记忆和独立浏览器。直接点下面卡片或打字交代就行，复杂参数都帮你藏好了。';
+          }
+        }
+      }
+
+      window.__nyxSelectBot = function(botId) {
+        activeBotId = botId || 'primary';
+        const sel = document.getElementById('chat-teammate-id');
+        if (sel) sel.value = activeBotId === 'primary' ? '' : activeBotId;
+        const pill = document.getElementById('chat-active-bot-pill');
+        const pillName = document.getElementById('chat-active-bot-name');
+        if (pill && pillName) {
+          pill.classList.toggle('show', activeBotId !== 'primary');
+          pillName.textContent = '当前搭档：' + getCurrentBotDisplayName();
+        }
+        refreshHeroCopy();
+        if (window.__nyxSyncLivingFaces) window.__nyxSyncLivingFaces();
+      };
 
       function updateChatModelTrigger() {
         const val = (document.getElementById('chat-route-override')?.value || '').trim();
@@ -518,7 +873,7 @@ export const CHAT_SCRIPT = `
           if (clr) clr.style.display = 'inline-block';
         } else {
           icon.innerHTML = '<span style="color:var(--accent);font-size:12px;">✦</span>';
-          label.textContent = 'Auto by Role';
+          label.textContent = '自动选模型';
           if (clr) clr.style.display = 'none';
         }
       }
@@ -529,18 +884,148 @@ export const CHAT_SCRIPT = `
       };
       updateChatModelTrigger();
 
+      // Onboarding readiness sync called from renderOverview
+      window.__nyxSyncOnboarding = function(configuredCount, artifacts) {
+        const readyPill = document.getElementById('hero-readiness-pill');
+        const keyCard = document.getElementById('hero-first-key-card');
+        const obModel = document.getElementById('ob-step-model');
+        const obStrip = document.getElementById('hero-onboarding-strip');
+        const dismissed = (() => { try { return localStorage.getItem('nyx-onboard-dismissed') === '1'; } catch { return false; } })();
+        if (obStrip) obStrip.style.display = dismissed ? 'none' : 'flex';
+        if (configuredCount > 0) {
+          if (readyPill) readyPill.textContent = '● 已连接 ' + configuredCount + ' 家模型大脑 · 随时开聊';
+          if (keyCard) keyCard.style.display = 'none';
+          if (obModel) { obModel.classList.add('done'); obModel.textContent = '✓ ② 模型已就绪'; }
+        } else {
+          if (readyPill) readyPill.textContent = '○ 尚未连接模型钥匙 · 填入即可唤醒';
+          if (keyCard) keyCard.style.display = 'flex';
+          if (obModel) { obModel.classList.remove('done'); obModel.textContent = '② 连接大脑模型'; }
+        }
+        if (Array.isArray(artifacts)) {
+          latestOverviewArtifacts = artifacts;
+          renderCompArtifacts();
+        }
+        refreshHeroCopy();
+      };
+
+      function renderCompArtifacts() {
+        const el = document.getElementById('comp-artifact-list');
+        if (!el) return;
+        if (!latestOverviewArtifacts.length) {
+          el.innerHTML = '<div class="sub muted">还没有生成看板或网页作品。</div>';
+          return;
+        }
+        el.innerHTML = latestOverviewArtifacts.slice(0, 12).map(function(a) {
+          return '<div class="item"><div class="item-head"><strong style="font-size:12px;">' + esc(a.title) + '</strong>' +
+            '<span class="badge gold">' + esc(a.kind) + '</span></div>' +
+            (a.sharePath ? '<div class="actions" style="margin-top:6px;">' +
+              '<button type="button" class="primary" data-comp-preview="' + esc(a.sharePath) + '" data-title="' + esc(a.title) + '" style="padding:3px 9px;font-size:11.5px;">页内预览</button>' +
+              '<a class="pill-link" href="' + esc(a.sharePath) + '" target="_blank" rel="noopener" style="padding:3px 8px;font-size:11.5px;">新窗口 ↗</a>' +
+            '</div>' : '') + '</div>';
+        }).join('');
+      }
+
+      function pushActivityFeed(name, statusLabel, detail) {
+        recentActivityItems.unshift({ name, statusLabel, detail: String(detail || '').slice(0, 140), at: new Date().toLocaleTimeString() });
+        if (recentActivityItems.length > 24) recentActivityItems.length = 24;
+        const el = document.getElementById('comp-feed-list');
+        if (!el) return;
+        el.innerHTML = recentActivityItems.map(function(it) {
+          const bCls = it.statusLabel === 'OK' ? 'ok' : (it.statusLabel === 'BLOCKED' || it.statusLabel === 'ERR' ? 'danger' : 'warn');
+          return '<div class="item"><div class="item-head"><span class="mono" style="font-size:11.5px;">' + esc(it.name) + '</span>' +
+            '<span class="badge ' + bCls + '">' + esc(it.statusLabel) + '</span></div>' +
+            '<div class="sub muted" style="margin-top:3px;font-size:11px;">' + esc(it.at) + (it.detail ? ' · ' + esc(it.detail) : '') + '</div></div>';
+        }).join('');
+      }
+
+      async function refreshCompBrowserFrame() {
+        const box = document.getElementById('comp-screen-box');
+        const label = document.getElementById('comp-page-label');
+        if (!box) return;
+        try {
+          const res = await fetch(base + '/api/browser/frame');
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            box.innerHTML = '<div class="sub muted" style="padding:18px;text-align:center;">浏览器暂未连接：' + esc(data.error || ('HTTP ' + res.status)) + '</div>';
+            return;
+          }
+          lastCompFrame = data;
+          if (label) label.textContent = (data.title || 'Live Browser') + (data.url ? ' · ' + data.url : '');
+          box.innerHTML = '<img id="comp-live-img" src="data:' + esc(data.mimeType || 'image/jpeg') + ';base64,' + esc(data.dataBase64) + '" alt="Live Browser Frame" />';
+        } catch (err) {
+          box.innerHTML = '<div class="sub muted" style="padding:18px;text-align:center;">读取画面失败：' + esc(err.message) + '</div>';
+        }
+      }
+
+      function toggleComputerDrawer(forceOpen) {
+        const grid = document.getElementById('chat-layout-grid');
+        const btn = document.getElementById('chat-computer-toggle-btn');
+        if (!grid) return;
+        const willOpen = forceOpen !== undefined ? Boolean(forceOpen) : !grid.classList.contains('with-computer');
+        grid.classList.toggle('with-computer', willOpen);
+        if (btn) btn.classList.toggle('active', willOpen);
+        if (willOpen) refreshCompBrowserFrame();
+      }
+
+      document.getElementById('chat-computer-toggle-btn')?.addEventListener('click', () => toggleComputerDrawer());
+      document.getElementById('comp-close-btn')?.addEventListener('click', () => toggleComputerDrawer(false));
+      document.getElementById('comp-refresh-btn')?.addEventListener('click', refreshCompBrowserFrame);
+      document.querySelectorAll('.comp-tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          const id = tab.dataset.ctab;
+          document.querySelectorAll('.comp-tab').forEach(t => t.classList.toggle('active', t.dataset.ctab === id));
+          document.querySelectorAll('.comp-pane').forEach(p => p.classList.toggle('active', p.id === 'comp-pane-' + id));
+          if (id === 'screen') refreshCompBrowserFrame();
+        });
+      });
+      document.getElementById('comp-screen-box')?.addEventListener('click', async (ev) => {
+        const img = ev.target.closest('img#comp-live-img');
+        if (!img || !lastCompFrame) return;
+        const rect = img.getBoundingClientRect();
+        const x = Math.round(((ev.clientX - rect.left) / rect.width) * (lastCompFrame.width || 1280));
+        const y = Math.round(((ev.clientY - rect.top) / rect.height) * (lastCompFrame.height || 800));
+        try {
+          await fetch(base + '/api/browser/input', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ kind: 'click', x, y }),
+          });
+          notify('已向她的浏览器发送点击 (' + x + ', ' + y + ')');
+          setTimeout(refreshCompBrowserFrame, 350);
+        } catch (err) { notify('转发点击失败: ' + err.message, true); }
+      });
+      document.getElementById('comp-artifact-list')?.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-comp-preview]');
+        if (btn && window.__nyxOpenArtifactPreview) {
+          window.__nyxOpenArtifactPreview(btn.dataset.compPreview, btn.dataset.title);
+        }
+      });
+
+      // Composer controls
       document.getElementById('chat-model-picker-btn')?.addEventListener('click', () => {
         if (window.__nyxOpenModelPicker) {
           window.__nyxOpenModelPicker({
             onSelect: (route) => {
               window.__nyxSetChatRoute(route);
-              notify('Model override set: ' + route);
+              notify('已临时切换模型：' + route);
             },
           });
         }
       });
       document.getElementById('chat-route-clear-btn')?.addEventListener('click', () => {
         window.__nyxSetChatRoute('');
+      });
+      document.getElementById('chat-adv-toggle-btn')?.addEventListener('click', () => {
+        document.getElementById('chat-adv-bar')?.classList.toggle('open');
+      });
+      document.getElementById('chat-reset-bot-btn')?.addEventListener('click', () => {
+        window.__nyxSelectBot('primary');
+      });
+      document.getElementById('chat-face-btn')?.addEventListener('click', () => {
+        if (window.__nyxOpenAvatarStudio) window.__nyxOpenAvatarStudio(activeBotId || 'primary');
+      });
+      document.getElementById('chat-header-face')?.addEventListener('click', () => {
+        if (window.__nyxOpenAvatarStudio) window.__nyxOpenAvatarStudio(activeBotId || 'primary');
       });
 
       function renderInlineMd(escaped) {
@@ -552,8 +1037,8 @@ export const CHAT_SCRIPT = `
           const decoded = match.replace(/&amp;/g, '&');
           return '</span><div class="share-card"><div class="share-card-info"><span style="color:var(--accent);">✦</span><span class="share-card-path">' +
             esc(decoded) + '</span></div><div class="actions" style="margin:0;">' +
-            '<button type="button" class="primary" data-preview-share="' + esc(decoded) + '" style="padding:3px 9px;font-size:11.5px;">Preview Inline</button>' +
-            '<a class="pill-link" href="' + esc(decoded) + '" target="_blank" rel="noopener" style="padding:3px 9px;font-size:11.5px;">Open ↗</a></div></div><span>';
+            '<button type="button" class="primary" data-preview-share="' + esc(decoded) + '" style="padding:3px 9px;font-size:11.5px;">页内预览</button>' +
+            '<a class="pill-link" href="' + esc(decoded) + '" target="_blank" rel="noopener" style="padding:3px 9px;font-size:11.5px;">新窗口 ↗</a></div></div><span>';
         });
         return s;
       }
@@ -668,7 +1153,59 @@ export const CHAT_SCRIPT = `
         return thread;
       }
 
+      function restoreEmptyStage() {
+        const thread = document.getElementById('chat-thread');
+        if (!thread) return;
+        thread.innerHTML = NYX_EMPTY_BASE_HTML;
+        if (window.__nyxSyncLivingFaces) window.__nyxSyncLivingFaces();
+        refreshHeroCopy();
+      }
+
       document.getElementById('chat-thread')?.addEventListener('click', (ev) => {
+        if (ev.target.closest('#hero-nyx-face')) {
+          const hero = document.getElementById('hero-nyx-face');
+          if (hero) {
+            const cur = window.__nyxGetAvatar ? window.__nyxGetAvatar(activeBotId) : {};
+            const winkSpec = Object.assign({}, cur, { expression: 'wink' });
+            hero.classList.add('is-winking');
+            if (window.__nyxRenderBotFace && typeof renderBotFaceSvg === 'function') {
+              hero.innerHTML = renderBotFaceSvg(winkSpec, 108, 'done');
+            }
+            setTimeout(() => {
+              hero.classList.remove('is-winking');
+              if (window.__nyxSyncLivingFaces) window.__nyxSyncLivingFaces();
+            }, 950);
+          }
+          return;
+        }
+        if (ev.target.closest('#hero-customize-face-btn') || ev.target.closest('#ob-step-face')) {
+          if (window.__nyxOpenAvatarStudio) window.__nyxOpenAvatarStudio(activeBotId || 'primary');
+          return;
+        }
+        if (ev.target.closest('#hero-pick-model-btn')) {
+          if (window.__nyxOpenModelPicker) {
+            window.__nyxOpenModelPicker({ onSelect: (r) => window.__nyxSetChatRoute(r) });
+          }
+          return;
+        }
+        if (ev.target.closest('#hero-recruit-bot-btn')) {
+          if (window.__nyxOpenQuickBotModal) window.__nyxOpenQuickBotModal();
+          return;
+        }
+        if (ev.target.closest('#hero-go-models-btn') || ev.target.closest('#ob-step-model')) {
+          setTab('models');
+          return;
+        }
+        if (ev.target.closest('#ob-step-task')) {
+          document.getElementById('chat-input')?.focus();
+          return;
+        }
+        if (ev.target.closest('#ob-dismiss-btn')) {
+          try { localStorage.setItem('nyx-onboard-dismissed', '1'); } catch {}
+          const st = document.getElementById('hero-onboarding-strip');
+          if (st) st.style.display = 'none';
+          return;
+        }
         const starter = ev.target.closest('button[data-starter]');
         if (starter) {
           const inp = document.getElementById('chat-input');
@@ -689,6 +1226,23 @@ export const CHAT_SCRIPT = `
         const prevBtn = ev.target.closest('button[data-preview-share]');
         if (prevBtn && window.__nyxOpenArtifactPreview) {
           window.__nyxOpenArtifactPreview(prevBtn.dataset.previewShare, 'Signed Artifact Preview');
+        }
+      });
+
+      document.getElementById('chat-thread')?.addEventListener('submit', async (ev) => {
+        if (ev.target.id !== 'hero-quick-key-form') return;
+        ev.preventDefault();
+        const fd = new FormData(ev.target);
+        const key = String(fd.get('keyName') || '').trim();
+        const value = String(fd.get('keyVal') || '').trim();
+        if (!key || !value) return;
+        try {
+          await postAction('vault.set', { key, value });
+          notify('已加密保存 ' + key + ' 到 Vault');
+          ev.target.reset();
+          await load();
+        } catch (err) {
+          notify('保存失败: ' + err.message, true);
         }
       });
 
@@ -722,7 +1276,7 @@ export const CHAT_SCRIPT = `
         if (!sel) return;
         const prev = sel.value;
         const items = Array.isArray(list) ? list : [];
-        sel.innerHTML = '<option value="">Persona: Nyx</option>' + items.map(t =>
+        sel.innerHTML = '<option value="">搭档：Nyx</option>' + items.map(t =>
           '<option value="' + esc(t.id) + '">' + esc(t.name) + ' (' + esc(t.role) + ')</option>'
         ).join('');
         if (prev && items.some(t => t.id === prev)) sel.value = prev;
@@ -737,13 +1291,13 @@ export const CHAT_SCRIPT = `
           const el = document.getElementById('chat-session-list');
           if (!el) return;
           if (list.length === 0) {
-            el.innerHTML = '<div class="muted sub" style="padding:6px;">No conversations yet.</div>';
+            el.innerHTML = '<div class="muted sub" style="padding:6px;">还没有历史对话。</div>';
             return;
           }
           el.innerHTML = list.map(s =>
             '<div class="session-item ' + (s.id === activeSessionId ? 'active' : '') + '" data-session-id="' + esc(s.id) + '">' +
               '<span class="session-title">' + esc(s.title) + '</span>' +
-              '<button type="button" class="ghost-del" data-delete-session="' + esc(s.id) + '" title="Delete">×</button>' +
+              '<button type="button" class="ghost-del" data-delete-session="' + esc(s.id) + '" title="删除对话">×</button>' +
             '</div>'
           ).join('');
         } catch {}
@@ -757,24 +1311,33 @@ export const CHAT_SCRIPT = `
           if (!res.ok) return;
           const data = await res.json();
           const msgs = Array.isArray(data.messages) ? data.messages : [];
+          if (!msgs.length) {
+            restoreEmptyStage();
+            await loadSessions();
+            return;
+          }
+          const botName = getCurrentBotDisplayName();
+          const miniSvg = getCurrentBotMiniSvg();
+          recentActivityItems = [];
           thread.innerHTML = msgs.map(m => {
             if (m.role === 'tool') {
               const blocked = String(m.content || '').includes('Sentinel blocked');
+              pushActivityFeed(m.toolName || 'tool', blocked ? 'BLOCKED' : 'OK', m.content || '');
               return createToolPillHtml(m.toolName || 'tool', blocked ? 'BLOCKED' : 'OK', m.content || '', blocked);
             }
             if (m.role === 'user') {
               return '<div class="msg-row user"><div class="msg user">' + esc(m.content || '') + '</div></div>';
             }
-            const thinkHtml = m.thinking ? '<details class="think"><summary>Reasoning trace</summary><div class="think-body">' + esc(m.thinking) + '</div></details>' : '';
+            const thinkHtml = m.thinking ? '<details class="think"><summary>思考过程</summary><div class="think-body">' + esc(m.thinking) + '</div></details>' : '';
             return '<div class="msg-row assistant">' +
-              '<div class="msg-head"><span class="msg-avatar">' + NYX_MINI_SVG + '</span><strong>Nyx</strong>' +
+              '<div class="msg-head"><span class="msg-avatar">' + miniSvg + '</span><strong>' + esc(botName) + '</strong>' +
               (m.routeUsed ? '<span class="badge">' + esc(m.routeUsed) + '</span>' : '') + '</div>' +
               '<div class="msg assistant">' + thinkHtml + formatMsgHtml(m.content || '') + '</div></div>';
-          }).join('') || NYX_EMPTY_HTML;
+          }).join('');
           thread.scrollTop = thread.scrollHeight;
           await loadSessions();
         } catch (err) {
-          notify('Failed to open session: ' + err.message, true);
+          notify('打开对话失败: ' + err.message, true);
         }
       }
 
@@ -792,7 +1355,7 @@ export const CHAT_SCRIPT = `
               const data = await res.json();
               const hits = Array.isArray(data.hits) ? data.hits : [];
               searchResultsEl.innerHTML = hits.length === 0
-                ? '<div class="sub muted">No matches.</div>'
+                ? '<div class="sub muted">没有找到匹配记录。</div>'
                 : hits.slice(0, 8).map(h =>
                   '<div class="session-item" data-search-session="' + esc(h.sessionId) + '">' +
                     '<span class="sub" style="font-size:11.5px;">' + esc(h.snippet || h.sessionId) + '</span>' +
@@ -809,9 +1372,8 @@ export const CHAT_SCRIPT = `
 
       document.getElementById('chat-new-btn')?.addEventListener('click', () => {
         activeSessionId = null;
-        const thread = document.getElementById('chat-thread');
-        if (thread) thread.innerHTML = NYX_EMPTY_HTML;
-        document.getElementById('chat-session-title').textContent = 'Nyx Chat · New Session';
+        restoreEmptyStage();
+        document.getElementById('chat-session-title').textContent = getCurrentBotDisplayName() + ' · 新对话';
         loadSessions();
       });
 
@@ -823,7 +1385,7 @@ export const CHAT_SCRIPT = `
           await fetch(base + '/api/sessions?id=' + encodeURIComponent(id), { method: 'DELETE' });
           if (activeSessionId === id) {
             activeSessionId = null;
-            document.getElementById('chat-thread').innerHTML = NYX_EMPTY_HTML;
+            restoreEmptyStage();
           }
           await loadSessions();
           return;
@@ -843,13 +1405,14 @@ export const CHAT_SCRIPT = `
       });
 
       document.getElementById('chat-stop-btn')?.addEventListener('click', async () => {
-        if (!activeSessionId) { notify('No active session to stop.'); return; }
+        if (!activeSessionId) { notify('当前没有进行中的对话。'); return; }
         await fetch(base + '/api/chat/stop', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ sessionId: activeSessionId }),
         });
         document.getElementById('chat-status').textContent = 'stopped';
+        if (window.__nyxSetLiveState) window.__nyxSetLiveState('idle', '已停止');
         chatBusy = false;
       });
 
@@ -858,12 +1421,13 @@ export const CHAT_SCRIPT = `
         voiceBtn.addEventListener('click', async () => {
           if (voiceRec && voiceRec.state === 'recording') {
             voiceRec.stop();
-            voiceBtn.textContent = 'Voice Turn';
+            voiceBtn.textContent = '🎙️ 语音';
             voiceBtn.classList.remove('warn');
+            if (window.__nyxSetLiveState) window.__nyxSetLiveState('thinking', '正在识别语音…');
             return;
           }
           if (!navigator.mediaDevices || !window.MediaRecorder) {
-            notify('Browser audio recording unavailable.', true);
+            notify('当前浏览器不支持麦克风录音。', true);
             return;
           }
           try {
@@ -898,10 +1462,10 @@ export const CHAT_SCRIPT = `
                 const thread = clearEmptyIfPresent();
                 const uRow = document.createElement('div');
                 uRow.className = 'msg-row user';
-                uRow.innerHTML = '<div class="msg user">[Voice] ' + esc(data.transcript) + '</div>';
+                uRow.innerHTML = '<div class="msg user">[语音] ' + esc(data.transcript) + '</div>';
                 const aRow = document.createElement('div');
                 aRow.className = 'msg-row assistant';
-                aRow.innerHTML = '<div class="msg-head"><span class="msg-avatar">' + NYX_MINI_SVG + '</span><strong>Nyx</strong></div>' +
+                aRow.innerHTML = '<div class="msg-head"><span class="msg-avatar">' + getCurrentBotMiniSvg() + '</span><strong>' + esc(getCurrentBotDisplayName()) + '</strong></div>' +
                   '<div class="msg assistant">' + formatMsgHtml(data.text) + '</div>';
                 thread.appendChild(uRow);
                 thread.appendChild(aRow);
@@ -910,17 +1474,23 @@ export const CHAT_SCRIPT = `
                   new Audio('data:' + data.replyAudio.mimeType + ';base64,' + data.replyAudio.dataBase64).play().catch(() => {});
                 }
                 document.getElementById('chat-status').textContent = 'voice done';
+                if (window.__nyxSetLiveState) {
+                  window.__nyxSetLiveState('done', '刚刚完成');
+                  setTimeout(() => window.__nyxSetLiveState('idle', '在线待命'), 2200);
+                }
                 await loadSessions();
               } catch (err) {
-                notify('Voice turn failed: ' + err.message, true);
+                notify('语音对话失败: ' + err.message, true);
                 document.getElementById('chat-status').textContent = 'error';
+                if (window.__nyxSetLiveState) window.__nyxSetLiveState('idle', '在线待命');
               }
             };
             voiceRec.start();
-            voiceBtn.textContent = 'Stop & Send';
+            voiceBtn.textContent = '停止并发送';
             voiceBtn.classList.add('warn');
+            if (window.__nyxSetLiveState) window.__nyxSetLiveState('speaking', '正在聆听语音…');
           } catch (err) {
-            notify('Mic access denied: ' + err.message, true);
+            notify('无法访问麦克风: ' + err.message, true);
           }
         });
       }
@@ -937,6 +1507,7 @@ export const CHAT_SCRIPT = `
         const statusEl = document.getElementById('chat-status');
         const routeBadge = document.getElementById('chat-route-badge');
         const thread = clearEmptyIfPresent();
+        if (window.__nyxSetLiveState) window.__nyxSetLiveState('thinking', '正在思考…');
 
         const attachments = [];
         if (pendingAttachment) {
@@ -959,20 +1530,20 @@ export const CHAT_SCRIPT = `
         userRow.className = 'msg-row user';
         const userDiv = document.createElement('div');
         userDiv.className = 'msg user';
-        userDiv.textContent = attachments.length ? message + ' [' + attachments[0].kind + ' attached]' : message;
+        userDiv.textContent = attachments.length ? message + ' [已附加 ' + attachments[0].kind + ']' : message;
         userRow.appendChild(userDiv);
         thread.appendChild(userRow);
 
         const asstRow = document.createElement('div');
         asstRow.className = 'msg-row assistant';
-        asstRow.innerHTML = '<div class="msg-head"><span class="msg-avatar">' + NYX_MINI_SVG + '</span><strong>Nyx</strong><span class="badge" data-role-pill>streaming</span></div>';
+        asstRow.innerHTML = '<div class="msg-head"><span class="msg-avatar">' + getCurrentBotMiniSvg() + '</span><strong>' + esc(getCurrentBotDisplayName()) + '</strong><span class="badge" data-role-pill>思考中</span></div>';
         const asstDiv = document.createElement('div');
         asstDiv.className = 'msg assistant';
         const thinkDetails = document.createElement('details');
         thinkDetails.className = 'think';
         thinkDetails.style.display = 'none';
         const thinkSum = document.createElement('summary');
-        thinkSum.textContent = 'Reasoning trace';
+        thinkSum.textContent = '思考过程';
         const thinkBody = document.createElement('div');
         thinkBody.className = 'think-body';
         thinkDetails.appendChild(thinkSum);
@@ -1036,6 +1607,7 @@ export const CHAT_SCRIPT = `
               } else if (curEvent === 'thinking-delta') {
                 thinkDetails.style.display = 'block';
                 thinkBody.textContent += payload.delta;
+                if (window.__nyxSetLiveState) window.__nyxSetLiveState('thinking', '正在深入思考…');
               } else if (curEvent === 'text-delta') {
                 rawAssistantText += payload.delta;
                 textSpan.textContent = rawAssistantText;
@@ -1044,20 +1616,31 @@ export const CHAT_SCRIPT = `
                 holder.id = 'tc-' + payload.call.id;
                 holder.innerHTML = createToolPillHtml(payload.call.name, 'RUNNING', JSON.stringify(payload.call.arguments, null, 2), false);
                 thread.insertBefore(holder, asstRow);
+                pushActivityFeed(payload.call.name, 'RUNNING', '');
+                if (window.__nyxSetLiveState) window.__nyxSetLiveState('working', '正在执行 ' + payload.call.name + '…');
               } else if (curEvent === 'tool-end') {
                 const holder = document.getElementById('tc-' + payload.call.id) || document.createElement('div');
                 const st = payload.blocked ? 'BLOCKED' : (payload.ok ? 'OK' : 'ERR');
                 holder.innerHTML = createToolPillHtml(payload.call.name, st, payload.output || '', payload.blocked || !payload.ok);
                 if (!holder.parentNode) thread.insertBefore(holder, asstRow);
+                pushActivityFeed(payload.call.name, st, payload.output || '');
+                if (payload.call.name === 'browser_cdp' && document.getElementById('chat-layout-grid')?.classList.contains('with-computer')) {
+                  refreshCompBrowserFrame();
+                }
               } else if (curEvent === 'done') {
                 textSpan.innerHTML = formatMsgHtml(rawAssistantText);
                 routeBadge.textContent = payload.routeUsed;
                 const pill = asstRow.querySelector('[data-role-pill]');
                 if (pill) pill.textContent = payload.routeUsed;
                 statusEl.textContent = 'done (' + payload.steps + ' step)';
+                if (window.__nyxSetLiveState) {
+                  window.__nyxSetLiveState('done', '刚刚完成');
+                  setTimeout(() => { if (!chatBusy) window.__nyxSetLiveState('idle', '在线待命'); }, 2400);
+                }
               } else if (curEvent === 'error') {
                 textSpan.textContent += '\\n[Error: ' + payload.error + ']';
                 statusEl.textContent = 'error';
+                if (window.__nyxSetLiveState) window.__nyxSetLiveState('attention', '需要处理异常');
               }
               thread.scrollTop = thread.scrollHeight;
             }
@@ -1066,6 +1649,7 @@ export const CHAT_SCRIPT = `
         } catch (err) {
           textSpan.textContent = '[Stream error: ' + err.message + ']';
           statusEl.textContent = 'error';
+          if (window.__nyxSetLiveState) window.__nyxSetLiveState('attention', '连接异常');
         } finally {
           chatBusy = false;
         }

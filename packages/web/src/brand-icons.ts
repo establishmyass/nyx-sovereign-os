@@ -4,32 +4,11 @@
  * @module @nyx-os/web/brand-icons
  */
 
-export const NYX_CREST_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
-  <defs>
-    <linearGradient id="nyxGold" x1="10" y1="8" x2="38" y2="40" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f6d58e"/>
-      <stop offset="52%" stop-color="#e5a93c"/>
-      <stop offset="100%" stop-color="#b97f1d"/>
-    </linearGradient>
-    <linearGradient id="nyxRim" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3c4252"/>
-      <stop offset="100%" stop-color="#1d2028"/>
-    </linearGradient>
-  </defs>
-  <rect x="1" y="1" width="46" height="46" rx="14" fill="#111318" stroke="url(#nyxRim)" stroke-width="1.2"/>
-  <circle cx="24" cy="24" r="15.5" stroke="#e5a93c" stroke-opacity="0.24" stroke-width="1"/>
-  <path d="M27.8 11.7a12.8 12.8 0 1 0 9.6 18.8 10.6 10.6 0 1 1-9.6-18.8Z" fill="url(#nyxGold)"/>
-  <path d="M31.5 14.2l1.45 4.05L37 19.7l-4.05 1.45-1.45 4.05-1.45-4.05L26 19.7l4.05-1.45 1.45-4.05Z" fill="#f5f6f8"/>
-  <circle cx="17.2" cy="18.2" r="1" fill="#f6d58e" fill-opacity="0.85"/>
-  <circle cx="34.2" cy="32.2" r="0.9" fill="#38bdf8" fill-opacity="0.9"/>
-</svg>
-`
+import { renderServerNyxFaceSvg } from './avatar-engine.ts'
 
-export const NYX_MINI_AVATAR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 48 48" fill="none" aria-hidden="true">
-  <rect x="1" y="1" width="46" height="46" rx="14" fill="#151820" stroke="#e5a93c" stroke-opacity="0.38" stroke-width="1.6"/>
-  <path d="M27.8 11.7a12.8 12.8 0 1 0 9.6 18.8 10.6 10.6 0 1 1-9.6-18.8Z" fill="#e5a93c"/>
-  <path d="M31.5 14.2l1.45 4.05L37 19.7l-4.05 1.45-1.45 4.05-1.45-4.05L26 19.7l4.05-1.45 1.45-4.05Z" fill="#f5f6f8"/>
-</svg>`
+export const NYX_CREST_SVG = renderServerNyxFaceSvg(48)
+
+export const NYX_MINI_AVATAR_SVG = renderServerNyxFaceSvg(24)
 
 export const PROVIDER_ICONS_SCRIPT = `
       const PROVIDER_META_MARKS = {

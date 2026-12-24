@@ -90,4 +90,54 @@ describe('@nyx-os/memory', () => {
     expect(hits[0]?.record.id).toBe(saved.id)
     expect((hits[0]?.semanticScore ?? 0) > 0.9).toBe(true)
   })
+
+  it('persists bot_avatars profiles, validates customImage, and updates primary face via persona_tune', async () => {
+    kernel = new NyxKernel()
+    const tools = new ToolRegistry(kernel)
+    kernel.provide('tools', tools)
+    const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:', seedAwakening: false }))
+
+    expect(tools.list().length).toBe(13)
+    const initial = memory.listBotAvatars()
+    expect(initial.length).toBe(1)
+    expect(initial[0]?.botId).toBe('primary')
+    expect(initial[0]?.shape).toBe('neko')
+
+    const saved = memory.upsertBotAvatar({
+      botId: 'researcher-1',
+      shape: 'circle',
+      color: 'arctic',
+      expression: 'wink',
+      accessory: 'antenna',
+      label: '深度调研员',
+    })
+    expect(saved.botId).toBe('researcher-1')
+    expect(memory.listBotAvatars().length).toBe(2)
+
+    expect(() => memory.upsertBotAvatar({
+      botId: 'primary',
+      customImage: 'javascript:alert(1)',
+    })).toThrow(/customImage/)
+
+    const tuneTool = tools.list().find(t => t.name === 'persona_tune')
+    expect(tuneTool).toBeDefined()
+    const tuned = await tuneTool!.execute({
+      mood: 'focused',
+      avatarShape: 'crystal',
+      avatarColor: 'jade',
+      avatarExpression: 'excited',
+      avatarAccessory: 'visor',
+      avatarLabel: '黑客搭档',
+    }, { sessionId: 'test-session', actor: 'owner', signal: new AbortController().signal, kernel }) as {
+      mood: string
+      avatar?: { shape: string; color: string; expression: string; accessory: string; label: string }
+    }
+    expect(tuned.mood).toBe('focused')
+    expect(tuned.avatar?.shape).toBe('crystal')
+    expect(tuned.avatar?.color).toBe('jade')
+    expect(memory.getBotAvatar('primary').accessory).toBe('visor')
+
+    expect(memory.deleteBotAvatar('primary')).toBe(false)
+    expect(memory.deleteBotAvatar('researcher-1')).toBe(true)
+  })
 })

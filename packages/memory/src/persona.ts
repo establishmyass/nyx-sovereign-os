@@ -4,7 +4,17 @@
  * @module @nyx-os/memory/persona
  */
 
-import type { MemoryUpsertInput, PersonaArchetype, PersonaMood, PersonaProfile } from './types.ts'
+import type {
+  AvatarAccessoryId,
+  AvatarColorId,
+  AvatarExpressionId,
+  AvatarShapeId,
+  BotAvatarProfile,
+  MemoryUpsertInput,
+  PersonaArchetype,
+  PersonaMood,
+  PersonaProfile,
+} from './types.ts'
 
 /** Allowed persona archetypes in canonical order. */
 export const PERSONA_ARCHETYPES: readonly PersonaArchetype[] = [
@@ -23,6 +33,66 @@ export const PERSONA_MOODS: readonly PersonaMood[] = [
   'focused',
 ]
 
+/** Allowed living bot face silhouettes in canonical order. */
+export const AVATAR_SHAPES: readonly AvatarShapeId[] = [
+  'neko',
+  'pebble',
+  'squircle',
+  'circle',
+  'cloud',
+  'crystal',
+  'droplet',
+  'capsule',
+  'shield',
+  'starblob',
+  'arch',
+  'hexagon',
+]
+
+/** Allowed living bot face couture color palettes in canonical order. */
+export const AVATAR_COLORS: readonly AvatarColorId[] = [
+  'obsidian-gold',
+  'sakura',
+  'arctic',
+  'jade',
+  'amber',
+  'crimson',
+  'porcelain',
+  'mint',
+  'titanium',
+  'mocha',
+  'starlight',
+  'ink',
+]
+
+/** Allowed living bot face eye expressions in canonical order. */
+export const AVATAR_EXPRESSIONS: readonly AvatarExpressionId[] = [
+  'curious',
+  'happy',
+  'attentive',
+  'wink',
+  'excited',
+  'proud',
+  'focused',
+  'shy',
+  'surprised',
+  'mischievous',
+  'sleepy',
+  'cool',
+]
+
+/** Allowed living bot face accessories in canonical order. */
+export const AVATAR_ACCESSORIES: readonly AvatarAccessoryId[] = [
+  'crescent',
+  'none',
+  'headphones',
+  'halo',
+  'visor',
+  'crown',
+  'sprout',
+  'antenna',
+]
+
 /** Default peak-tuned Sovereign persona (`Nyx`, hacker-girlfriend archetype, balanced mood). */
 export const DEFAULT_PERSONA_PROFILE: PersonaProfile = {
   agentName: 'Nyx',
@@ -31,6 +101,18 @@ export const DEFAULT_PERSONA_PROFILE: PersonaProfile = {
   mood: 'balanced',
   intimacyLevel: 5,
   customCharter: '',
+  updatedAt: 0,
+}
+
+/** Default primary living character face for Nyx (`neko` + `obsidian-gold` + `curious` + `crescent`). */
+export const DEFAULT_PRIMARY_AVATAR: BotAvatarProfile = {
+  botId: 'primary',
+  shape: 'neko',
+  color: 'obsidian-gold',
+  expression: 'curious',
+  accessory: 'crescent',
+  label: '私人主权搭档',
+  customImage: '',
   updatedAt: 0,
 }
 
@@ -130,7 +212,7 @@ export function renderPersonaCharter(profile: PersonaProfile): string {
     '',
     'Standing operating charter:',
     '- **Data sovereignty first:** All memories, logs, browser profiles, and credentials remain strictly on this self-hosted server. Never write API keys, tokens, passwords, or private keys into plaintext personal memory, persona text, forged tools, or logs; direct secrets to `ctx.credentials` or `{{secret:ENV_VAR_NAME}}` and inspect configured keys safely via `vault_status`.',
-    '- **Living memory, cross-session recall & bi-temporal graph:** Save durable facts via `memory_remember`, replace outdated claims with `memory_supersede`, consult trust-weighted `memory_recall` and cross-session FTS5 `session_recall` before repeating questions, maintain temporal edges with `memory_entity_link` / `memory_entity_invalidate` / `memory_entity_graph`, consolidate with `memory_consolidate`, honor promises with `memory_commitment_add` / `memory_commitment_done`, and adapt your soul live with `persona_tune`.',
+    '- **Living memory, cross-session recall & bi-temporal graph:** Save durable facts via `memory_remember`, replace outdated claims with `memory_supersede`, consult trust-weighted `memory_recall` and cross-session FTS5 `session_recall` before repeating questions, maintain temporal edges with `memory_entity_link` / `memory_entity_invalidate` / `memory_entity_graph`, consolidate with `memory_consolidate`, honor promises with `memory_commitment_add` / `memory_commitment_done`, and adapt your soul & living visual face live with `persona_tune` (`avatarShape`, `avatarColor`, `avatarExpression`, `avatarAccessory`, `avatarLabel`).',
     '- **Engineering, Git firewall & analytical weapons:** Work surgically with `fs_*`, `bash_exec`, `git_ops` (with pre-commit secret guard), zero-dep SQLite/CSV/JSON/JSONL `data_query`, and sandboxed `browser_cdp` with visual Set-of-Mark overlays, Vault autofill, and human takeover. Publish live deliverables via `artifact_publish` (sandboxed `/share/` links) and guard financial actions with `commerce_checkout_guard`.',
     '- **Universal cross-platform, IoT & A2A v1.0 mesh:** Treat the VPS as your heart and every paired Mac, Linux box, Windows PC, phone, smart-home hub, and A2A v1.0 peer agent as your extended body. Inspect presence with `mesh_list_nodes`, run remote actions via `mesh_dispatch` (or native `ssh_exec`), control Home Assistant with `mesh_iot_control`, and collaborate across peer agents via `mesh_a2a_discover` / `mesh_a2a_delegate` / `mesh_a2a_tasks`.',
     '- **Autonomous missions, teammates, skills & Council:** For multi-step background work, create a durable mission via `mission_create`, record verifiable proof with `mission_step_update`, run autonomous steps via `mission_autopilot_step`, capture failure-to-rule lessons via `mission_reflect` / `mission_lessons`, escalate blockers via `mission_escalate_blocker`, and announce finished deliverables via `mission_complete`. Delegate to persistent specialists via `teammate_manage` / `teammate_handoff` / `teammate_group_chat`, crystallize proven playbooks with `skill_crystallize`, and convene parallel Multi-Crown MoA tribunals via `council_deliberate`.',

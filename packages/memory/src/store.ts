@@ -19,9 +19,25 @@ import {
   serializeEmbedding,
   type DenseEmbedder,
 } from './embeddings.ts'
-import { DEFAULT_PERSONA_PROFILE, PERSONA_ARCHETYPES, PERSONA_MOODS, clampIntimacyLevel } from './persona.ts'
+import {
+  AVATAR_ACCESSORIES,
+  AVATAR_COLORS,
+  AVATAR_EXPRESSIONS,
+  AVATAR_SHAPES,
+  DEFAULT_PERSONA_PROFILE,
+  DEFAULT_PRIMARY_AVATAR,
+  PERSONA_ARCHETYPES,
+  PERSONA_MOODS,
+  clampIntimacyLevel,
+} from './persona.ts'
 import { detectEmbeddedSecret, detectMemoryPoisoning, MemoryPoisoningError, MemorySecretError } from './secret-guard.ts'
 import type {
+  AvatarAccessoryId,
+  AvatarColorId,
+  AvatarExpressionId,
+  AvatarShapeId,
+  BotAvatarPatch,
+  BotAvatarProfile,
   CommitmentId,
   CommitmentInput,
   CommitmentRecord,
@@ -369,6 +385,17 @@ export class PersonalMemoryStore {
         mood TEXT NOT NULL,
         intimacy_level INTEGER NOT NULL,
         custom_charter TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS bot_avatars (
+        bot_id TEXT PRIMARY KEY,
+        shape TEXT NOT NULL,
+        color TEXT NOT NULL,
+        expression TEXT NOT NULL,
+        accessory TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        custom_image TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL
       ) STRICT;
     `)
@@ -1239,6 +1266,130 @@ export class PersonalMemoryStore {
     `).run(agentName, ownerTitle, archetype, mood, intimacyLevel, customCharter, updatedAt)
 
     return { agentName, ownerTitle, archetype, mood, intimacyLevel, customCharter, updatedAt }
+  }
+
+  private rowToBotAvatar(row: SqlRow): BotAvatarProfile {
+    const rawShape = asString(row.shape)
+    const rawColor = asString(row.color)
+    const rawExpr = asString(row.expression)
+    const rawAcc = asString(row.accessory)
+    return {
+      botId: asString(row.bot_id, 'primary'),
+      shape: AVATAR_SHAPES.includes(rawShape as AvatarShapeId) ? rawShape as AvatarShapeId : DEFAULT_PRIMARY_AVATAR.shape,
+      color: AVATAR_COLORS.includes(rawColor as AvatarColorId) ? rawColor as AvatarColorId : DEFAULT_PRIMARY_AVATAR.color,
+      expression: AVATAR_EXPRESSIONS.includes(rawExpr as AvatarExpressionId)
+        ? rawExpr as AvatarExpressionId
+        : DEFAULT_PRIMARY_AVATAR.expression,
+      accessory: AVATAR_ACCESSORIES.includes(rawAcc as AvatarAccessoryId)
+        ? rawAcc as AvatarAccessoryId
+        : DEFAULT_PRIMARY_AVATAR.accessory,
+      label: asString(row.label, ''),
+      customImage: asString(row.custom_image, ''),
+      updatedAt: asNumber(row.updated_at, 0),
+    }
+  }
+
+  /**
+   * Read the persisted living face identity for a bot (`'primary'` by default).
+   * @param botId - bot identifier (`'primary'` for Nyx, or teammate ID).
+   * @returns saved avatar profile or default profile when unset.
+   */
+  getBotAvatar(botId: string = 'primary'): BotAvatarProfile {
+    this.ensureOpen()
+    const cleanId = botId.trim() || 'primary'
+    const row = this.db.prepare('SELECT * FROM bot_avatars WHERE bot_id = ?').get(cleanId) as SqlRow | undefined
+    if (row !== undefined) return this.rowToBotAvatar(row)
+    if (cleanId === 'primary') return DEFAULT_PRIMARY_AVATAR
+    return {
+      botId: cleanId,
+      shape: 'pebble',
+      color: 'arctic',
+      expression: 'attentive',
+      accessory: 'none',
+      label: '',
+      customImage: '',
+      updatedAt: 0,
+    }
+  }
+
+  /**
+   * List all persisted bot face identities, always placing `'primary'` first.
+   * @returns array of avatar profiles including default `'primary'` if unset.
+   */
+  listBotAvatars(): BotAvatarProfile[] {
+    this.ensureOpen()
+    const rows = this.db.prepare('SELECT * FROM bot_avatars ORDER BY updated_at DESC').all() as SqlRow[]
+    const map = new Map<string, BotAvatarProfile>()
+    for (const row of rows) {
+      const profile = this.rowToBotAvatar(row)
+      map.set(profile.botId, profile)
+    }
+    const primary = map.get('primary') ?? DEFAULT_PRIMARY_AVATAR
+    map.delete('primary')
+    return [primary, ...map.values()]
+  }
+
+  /**
+   * Persist partial updates to a bot's living face identity.
+   * Rejects plaintext secrets in `label` and enforces strict image data-URI validation.
+   * @param patch - partial face fields to persist.
+   * @returns saved avatar profile.
+   */
+  upsertBotAvatar(patch: BotAvatarPatch): BotAvatarProfile {
+    this.ensureOpen()
+    const botId = (patch.botId ?? 'primary').trim()
+    if (botId.length === 0 || botId.length > 64) {
+      throw new MemoryValidationError('Avatar botId must be 1..64 characters.')
+    }
+    const current = this.getBotAvatar(botId)
+    const shape: AvatarShapeId = patch.shape !== undefined && AVATAR_SHAPES.includes(patch.shape)
+      ? patch.shape
+      : current.shape
+    const color: AvatarColorId = patch.color !== undefined && AVATAR_COLORS.includes(patch.color)
+      ? patch.color
+      : current.color
+    const expression: AvatarExpressionId = patch.expression !== undefined && AVATAR_EXPRESSIONS.includes(patch.expression)
+      ? patch.expression
+      : current.expression
+    const accessory: AvatarAccessoryId = patch.accessory !== undefined && AVATAR_ACCESSORIES.includes(patch.accessory)
+      ? patch.accessory
+      : current.accessory
+    const label = patch.label !== undefined ? patch.label.trim().slice(0, 80) : current.label
+    if (label.length > 0) assertCleanSecret('avatar.label', label)
+    const customImage = patch.customImage !== undefined ? patch.customImage.trim() : current.customImage
+    if (customImage.length > 0) {
+      if (customImage.length > 350_000 || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(customImage)) {
+        throw new MemoryValidationError('Avatar customImage must be a base64 png/jpeg/webp/gif data URI <= 350,000 chars.')
+      }
+    }
+    const updatedAt = Date.now()
+    this.db.prepare(`
+      INSERT INTO bot_avatars (bot_id, shape, color, expression, accessory, label, custom_image, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(bot_id) DO UPDATE SET
+        shape = excluded.shape,
+        color = excluded.color,
+        expression = excluded.expression,
+        accessory = excluded.accessory,
+        label = excluded.label,
+        custom_image = excluded.custom_image,
+        updated_at = excluded.updated_at
+    `).run(botId, shape, color, expression, accessory, label, customImage, updatedAt)
+
+    return { botId, shape, color, expression, accessory, label, customImage, updatedAt }
+  }
+
+  /**
+   * Delete a persisted non-primary bot avatar profile.
+   * @param botId - bot identifier to remove.
+   * @returns `true` if a row was deleted.
+   */
+  deleteBotAvatar(botId: string): boolean {
+    this.ensureOpen()
+    const cleanId = botId.trim()
+    if (!cleanId || cleanId === 'primary') return false
+    const res = this.db.prepare('DELETE FROM bot_avatars WHERE bot_id = ?').run(cleanId)
+    return Number(res.changes ?? 0) > 0
   }
 
   /** Close the underlying SQLite connection. Idempotent. */

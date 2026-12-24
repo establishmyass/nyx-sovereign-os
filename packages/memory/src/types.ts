@@ -182,6 +182,86 @@ export interface PersonaProfilePatch {
   readonly customCharter?: string
 }
 
+/** Sculpted silhouette IDs for the living bot face system. */
+export type AvatarShapeId =
+  | 'neko'
+  | 'pebble'
+  | 'squircle'
+  | 'circle'
+  | 'cloud'
+  | 'crystal'
+  | 'droplet'
+  | 'capsule'
+  | 'shield'
+  | 'starblob'
+  | 'arch'
+  | 'hexagon'
+
+/** Couture color palette IDs for the living bot face system. */
+export type AvatarColorId =
+  | 'obsidian-gold'
+  | 'sakura'
+  | 'arctic'
+  | 'jade'
+  | 'amber'
+  | 'crimson'
+  | 'porcelain'
+  | 'mint'
+  | 'titanium'
+  | 'mocha'
+  | 'starlight'
+  | 'ink'
+
+/** Expressive eye style IDs for the living bot face system. */
+export type AvatarExpressionId =
+  | 'curious'
+  | 'happy'
+  | 'attentive'
+  | 'wink'
+  | 'excited'
+  | 'proud'
+  | 'focused'
+  | 'shy'
+  | 'surprised'
+  | 'mischievous'
+  | 'sleepy'
+  | 'cool'
+
+/** Signature accessory IDs worn by a bot character. */
+export type AvatarAccessoryId =
+  | 'crescent'
+  | 'none'
+  | 'headphones'
+  | 'halo'
+  | 'visor'
+  | 'crown'
+  | 'sprout'
+  | 'antenna'
+
+/** Persistent visual identity & living face profile stored in SQLite (`bot_avatars`). */
+export interface BotAvatarProfile {
+  readonly botId: string
+  readonly shape: AvatarShapeId
+  readonly color: AvatarColorId
+  readonly expression: AvatarExpressionId
+  readonly accessory: AvatarAccessoryId
+  readonly label: string
+  /** Optional sanitized base64 data URI (`<= 350_000` chars) overriding the procedural face. */
+  readonly customImage: string
+  readonly updatedAt: number
+}
+
+/** Partial update accepted when saving or updating a bot's living face profile. */
+export interface BotAvatarPatch {
+  readonly botId?: string
+  readonly shape?: AvatarShapeId
+  readonly color?: AvatarColorId
+  readonly expression?: AvatarExpressionId
+  readonly accessory?: AvatarAccessoryId
+  readonly label?: string
+  readonly customImage?: string
+}
+
 /** Plugin configuration for {@link PersonalMemoryService}. */
 export interface PersonalMemoryConfig {
   /** SQLite file path, or `:memory:` for an ephemeral in-process store. */
