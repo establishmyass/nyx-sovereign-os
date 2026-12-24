@@ -93,7 +93,12 @@ function takeBack(homeDir: string, aside: string): void {
   for (const part of linesOf(join(aside, NOTE))) rmSync(join(homeDir, part), { recursive: true, force: true })
   // From here on, what stands in her home folder is hers again. So a second stop must not remove it.
   writeFileSync(join(aside, NOTE), '')
-  for (const part of readdirSync(aside)) if (part !== NOTE) renameSync(join(aside, part), join(homeDir, part))
+  for (const part of readdirSync(aside)) {
+    if (part === NOTE) continue
+    // The old part stands here, so what has its name there is a new one that the note doesn't list yet.
+    rmSync(join(homeDir, part), { recursive: true, force: true })
+    renameSync(join(aside, part), join(homeDir, part))
+  }
   rmSync(aside, { recursive: true, force: true })
 }
 
@@ -398,8 +403,9 @@ export async function importSovereignBackup(options: { readonly homeDir: string,
     try {
       mkdirSync(aside, { mode: 0o700 })
       writeFileSync(join(aside, NOTE), '')
+      if (process.getuid?.() === 0) giveTo(aside, statSync(homeDir).uid, statSync(homeDir).gid)
       for (const name of oldParts) renameSync(join(homeDir, name), join(aside, name))
-      writeFileSync(join(aside, NOTE), newParts.join('\n'))
+      writeFileSync(join(aside, NOTE), newParts.join('\n'), { flush: true })
       for (const name of newParts) renameSync(join(source, name), join(homeDir, name))
       rmSync(oldParts.length > 0 ? join(aside, NOTE) : aside, { recursive: true, force: true })
     } catch (error) {

@@ -1275,6 +1275,9 @@ export class NyxAgentService extends BaseNyxService {
       const sessionId = event !== undefined ? `event:${task.id}:${now}` : this.sessionTails.has(task.sessionId) ? `job:${task.id}` : task.sessionId
       chat = sessionId
       const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+      // The plan may speak of links that stand in its chat.
+      if (event === undefined && sentinel?.knows(sessionId) === false) this.recallMarks(sessionId, false)
+      if (event === undefined) sentinel?.noteGiven(sessionId, task.prompt)
       sentinel?.startMarked(`plan:${task.id}`, sessionId, task.prompt)
       if (mail !== '') sentinel?.noteOutside(sessionId, 'mail_search', mail)
       if (event !== undefined) { sentinel?.noteOutside(sessionId, 'webhook', event); sentinel?.notePrivateAccess(sessionId) }
@@ -1826,6 +1829,7 @@ export class NyxAgentService extends BaseNyxService {
         } catch (error) {
           // Keep what the owner has already read. After a shutdown the step starts again, so nothing is kept twice.
           if (turnText.trim().length > 0 && !(this.stopping && run.durable)) {
+            sentinel?.noteHerWords(session.id, turnText)
             this.keep(run, {
               role: 'assistant',
               content: turnText,
@@ -1839,6 +1843,8 @@ export class NyxAgentService extends BaseNyxService {
         finalText = turnText
         finalThinking += turnThinking
         const calls = isLastStep ? [] : toolCalls
+        // Another chat can find her answer later, and an address in it isn't one that somebody gave her.
+        sentinel?.noteHerWords(session.id, turnText)
 
         const saved = this.keep(run, {
           role: 'assistant',

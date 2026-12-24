@@ -107,6 +107,7 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
         throw error
       }
       if (columns !== undefined) kernel.get<NyxSentinelService>('sentinel')?.trustItem(id)
+      kernel.get<NyxSentinelService>('sentinel')?.trustAddresses(JSON.stringify([add, change]))
       agent().noteLibraryChange(id)
       return { item: tracker(next), rows: library.rowsOf(id) }
     }),

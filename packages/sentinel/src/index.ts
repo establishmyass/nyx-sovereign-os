@@ -335,7 +335,7 @@ export class NyxSentinelService extends BaseNyxService {
         this.pickUpMarks(event)
         // What her own tools say is no proof that somebody gave her an address: she may have written it herself.
         if (!isUntrustedSourceTool(event.toolName, event.args, event.output)) return next(event)
-        this.addresses.note(event.ctx.sessionId, event.output, true, this.holdOwn(keysIn(event.toolName, event.output)))
+        this.noteOutput(event.ctx.sessionId, event.toolName, event.output)
         const match = detectIndirectPromptInjection(event.output)
         this.taintTracker.markTainted({
           sessionId: event.ctx.sessionId,
@@ -446,12 +446,9 @@ export class NyxSentinelService extends BaseNyxService {
     if (!ok) return
     const id = /"id":\s*"([^"]+)"/.exec(output)?.[1]
     const isMarked = this.taintTracker.inspectSession(ctx.sessionId) !== undefined
-    const holdsOwn = isMarked && this.addresses.in(collectArgumentText(args)).some(address => this.addresses.couldCarry(ctx.sessionId, address, true))
-    const mark = (key: string): void => {
-      this.taintTracker.pass(ctx.sessionId, key)
-      // She could write down an address with private words in it, and open it later as one that she only read.
-      if (toolName === 'fs_edit' || holdsOwn) this.taintTracker.pass(ctx.sessionId, `own:${key}`)
-    }
+    const mark = (key: string): void => { this.taintTracker.pass(ctx.sessionId, key) }
+    // A change of a part of a file or a page answers with what stands there now.
+    if (isMarked && !isUntrustedSourceTool(toolName, args)) this.noteHerWords(ctx.sessionId, `${collectArgumentText(args)}\n${/^(?:fs_edit|artifact_publish)$/.test(toolName) ? output.replaceAll('\\n', '\n') : ''}`)
     if (toolName === 'fs_write' || toolName === 'fs_edit') {
       const key = `file:${pathsIn(output)[0] ?? ''}`
       if (isMarked) mark(key)
@@ -460,7 +457,6 @@ export class NyxSentinelService extends BaseNyxService {
       return
     }
     if (!isMarked) return
-    if (holdsOwn && id !== undefined && /^(?:tracker_|artifact_|library_)/.test(toolName)) this.taintTracker.pass(ctx.sessionId, `own:item:${id}`)
     if (toolName === 'schedule_manage' && (args.op === undefined || args.op === 'create' || args.op === 'update')) {
       const plan = id ?? String(args.id ?? '')
       if (plan !== '') mark(`plan:${plan}`)
@@ -480,12 +476,34 @@ export class NyxSentinelService extends BaseNyxService {
   /** She reads something in one chat that came out of outside text in another. So it is outside text here too. */
   private pickUpMarks({ toolName, output, ok, ctx }: ToolPostExecuteEvent): void {
     if (!ok) return
-    const keys = keysIn(toolName, output)
-    const holdsOwn = this.holdOwn(keys)
-    for (const key of keys) if (this.taintTracker.inspectSession(key) !== undefined) this.startMarked(key, ctx.sessionId, output, holdsOwn)
+    for (const key of keysIn(toolName, output)) if (this.taintTracker.inspectSession(key) !== undefined) this.startMarked(key, ctx.sessionId, output)
   }
 
-  private holdOwn(keys: readonly string[]): boolean { return keys.some(key => this.taintTracker.inspectSession(`own:${key}`) !== undefined) }
+  /**
+   * She could write down an address with private words in it, and open it later as one that she only read. So the shield
+   * remembers each address that she put together in a chat with outside text, wherever she writes it.
+   */
+  noteHerWords(sessionId: string, text: string): void {
+    const mark = this.taintTracker.inspectSession(sessionId)
+    if (mark === undefined) return
+    for (const address of this.addresses.in(text)) if (this.addresses.couldCarry(sessionId, address, mark.suspicious)) this.taintTracker.pass(sessionId, ownKey(address))
+  }
+
+  /** Note the addresses in her own notes as given, but not the ones that she put together. */
+  private noteFromHers(sessionId: string, text: string, isOutside: boolean): void {
+    this.addresses.note(sessionId, text, isOutside, address => this.taintTracker.inspectSession(ownKey(address)) === undefined)
+  }
+
+  /** An unmarked plan is the owner's, or was made without outside text in sight. So are the addresses in it. */
+  noteGiven(sessionId: string, text: string): void { this.noteFromHers(sessionId, text, false) }
+
+  /** The owner saw this and saved it, with the addresses in it. */
+  trustAddresses(text: string): void { for (const address of this.addresses.in(text)) this.taintTracker.clearTaint(ownKey(address)) }
+
+  private noteOutput(sessionId: string, toolName: string, output: string): void {
+    if (/^(?:library_look|session_recall|fs_|data_query)/.test(toolName)) this.noteFromHers(sessionId, output, true)
+    else this.addresses.note(sessionId, output, true)
+  }
 
   /** Whether the words of a memory, tracker, project or promise came out of a chat with outside text. The prompt of other chats leaves such words out. */
   isFromOutside(id: string): boolean { return this.taintTracker.inspectSession(`item:${id}`) !== undefined || this.taintTracker.inspectSession(`project:${id}`) !== undefined }
@@ -513,14 +531,10 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   /** Work on a plan or a project begins. When it came out of outside text, its words count as such text here too. */
-  startMarked(from: string, sessionId: string, words: string, holdsOwn: boolean = false): void {
-    const mark = this.taintTracker.inspectSession(from)
-    if (mark === undefined) return
+  startMarked(from: string, sessionId: string, words: string): void {
+    if (this.taintTracker.inspectSession(from) === undefined) return
     this.passMarks(from, sessionId)
-    const onlySites = mark.suspicious || holdsOwn || this.holdOwn([from])
-    // After a restart these words are read again out of the conversation.
-    if (onlySites) this.taintTracker.pass(sessionId, `own:${sessionId}`)
-    this.addresses.note(sessionId, words, true, onlySites)
+    this.noteFromHers(sessionId, words, true)
   }
 
   /** Hand on what is known about outside text, from one conversation, plan or project to another. */
@@ -556,7 +570,7 @@ export class NyxSentinelService extends BaseNyxService {
     for (const { toolName, output } of results) {
       if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId, true)
       if (!isUntrustedSourceTool(toolName, undefined, output)) continue
-      this.addresses.note(sessionId, output, true, this.holdOwn(keysIn(toolName, output)))
+      this.noteOutput(sessionId, toolName, output)
       const match = detectIndirectPromptInjection(output)
       this.taintTracker.markTainted({
         sessionId,
@@ -697,6 +711,8 @@ function keysIn(toolName: string, output: string): string[] {
   if (/^(?:fs_read|fs_search|data_query)$/.test(toolName)) keys.push(...pathsIn(output).map(path => `file:${path}`))
   return [...new Set(keys)]
 }
+/** The address itself may hold something private, so only its fingerprint is kept. */
+const ownKey = (address: string): string => `own:${createHash('sha256').update(address.replace(/^https?:\/\//i, '').replace(/#.*$|[.,;:!?]+$/g, '')).digest('base64url')}`
 /** The files that a step names in its answer. */
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 
