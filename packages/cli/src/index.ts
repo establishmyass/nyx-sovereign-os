@@ -292,7 +292,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         ? `\nPreventive Reflexion Rules:\n- ${lessons.join('\n- ')}`
         : ''
       const sessionId = `mission:${mission.id}:step:${stepIndex}`
-      const words = `${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
+      const words = `${mission.title}\n${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
       sentinel.startMarked(`project:${mission.id}`, sessionId, words)
       const res = await agent.chat({
         sessionId,

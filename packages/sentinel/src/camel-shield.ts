@@ -347,7 +347,9 @@ export class AddressBook {
   /** All addresses in the arguments of a step, also ones without the "https://". */
   in(text: string): string[] {
     text = unfold(text)
-    return [...text.match(ADDRESS) ?? [], ...(text.replace(ADDRESS, ' ').match(BARE_ADDRESS) ?? []).map(address => `https://${address}`)]
+    // A field of its own can hold an address with spaces, and is saved with %20 in their place.
+    const lines = text.split('\n').map(line => line.trim()).filter(line => line.length < 4000 && /^https?:\/\/\S+\s/i.test(line))
+    return [...lines.map(line => tidy(line)?.href ?? line), ...text.match(ADDRESS) ?? [], ...(text.replace(ADDRESS, ' ').match(BARE_ADDRESS) ?? []).map(address => `https://${address}`)]
   }
 
   /** The links in a message. In "[Story](https://…)", the last sign belongs to the message. */
@@ -362,8 +364,9 @@ export class AddressBook {
       else if (typeof value === 'object' && value !== null) Object.entries(value).forEach(([key, item]) => { visit(key, item, name !== '') })
       else if (typeof value !== 'string' && typeof value !== 'number') return
       else if (/https?:\/\//i.test(String(value))) opens.push(...String(value).match(ADDRESS) ?? [])
-      else if (/(?:(?:ur[il]|link|href|address|website|host|hostname|endpoint)s?|^(?:site|page|domain))$/i.test(name) && /^\/{0,2}[\w-]+(?:\.[\w-]+)+(?:[:/?].*)?$/.test(String(value).trim())) opens.push(`https://${String(value).trim().replace(/^\/+/, '')}`)
-      else if (isInside || !HOW_TO.test(name)) beside.push(String(value))
+      else if (/(?:^|_)(?:ur[il]|link|href|address|website|site|host|hostname|endpoint|page|domain)s?(?:_|$)/i.test(name.replace(/([a-z])([A-Z])/g, '$1_$2')) && !/^(?:include|exclude|allow|block|only)/i.test(name) && /^\/{0,2}[\w-]+(?:\.[\w-]+)+(?:[:/?].*)?$/.test(String(value).trim())) opens.push(`https://${String(value).trim().replace(/^\/+/, '')}`)
+      // What to look for is no secret, but a number in it could be. How long a page may be isn't.
+      else if (isInside || !HOW_TO.test(name) || (typeof value === 'string' && /\d{5}|@/.test(value) && !/^\d+$/.test(value))) beside.push(String(value))
     }
     visit('', args, false)
     const words = beside.join(' ')
@@ -389,7 +392,7 @@ export class AddressBook {
       book.addresses.set(url.href, url)
     }
     // "Read vnexpress.net every night": the owner chose this site. The address of somebody who wrote to them is no such choice.
-    if (!isOutside) for (const site of sitesIn(text.replace(/\S*@\S+/g, ' '))) book.own.add(site.replace(/^www\./, ''))
+    if (!isOutside) for (const site of sitesIn(text.replace(/(?<!\S)\S*@\S+/g, ' '))) book.own.add(site.replace(/^www\./, ''))
     if (isOutside && book.outside.size < 10 * MAX_ADDRESSES) for (const site of sitesIn(text)) book.outside.add(domainOf(site))
   }
 
