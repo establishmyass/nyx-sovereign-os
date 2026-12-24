@@ -8,7 +8,6 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Disposer, NyxHttpServer } from '@nyx-os/kernel'
-import { AVATAR_DRAWING_SCRIPT } from './avatar-engine.ts'
 
 // The same place from `src` and from `dist`.
 const APP_DIR = fileURLToPath(new URL('../app', import.meta.url))
@@ -40,7 +39,7 @@ const APP_CSP = [
 ].join('; ')
 
 /** The addresses of the app's own screens. All of them open the same page. */
-export const APP_SCREENS = ['/', '/activity', '/library', '/nyx', '/devices'] as const
+export const APP_SCREENS = ['/', '/activity', '/plans', '/memory', '/playbooks', '/library', '/helpers', '/connections', '/settings', '/nyx', '/devices'] as const
 
 interface AppFile {
   readonly type: string
@@ -60,12 +59,6 @@ export function loadAppFiles(dir: string = APP_DIR): { readonly files: ReadonlyM
     const full = join(entry.parentPath, entry.name)
     add(full.slice(dir.length).replaceAll('\\', '/'), readFileSync(full))
   }
-  // The app draws the same faces as the cockpit.
-  add('/js/face-drawing.js', Buffer.from(
-    'const esc = value => String(value).replace(/[&<>"\']/g, char => `&#${char.charCodeAt(0)};`)\n'
-    + AVATAR_DRAWING_SCRIPT
-    + '\nexport { AV_SHAPES, AV_EXPRS, AV_PALETTES, AV_ACCS, DEFAULT_NYX_AVATAR, renderBotFaceSvg }\n',
-  ))
   const version = createHash('sha256')
     .update([...files].map(([path, file]) => `${path} ${file.etag}`).sort().join('\n'))
     .digest('hex').slice(0, 12)
@@ -81,7 +74,7 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
 
   const headers = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }
   const offline = [...files.keys()].filter(path => !['/index.html', '/sw.js', '/manifest.webmanifest'].includes(path)).map(path => `/app${path}`)
-  const workerBody = Buffer.from(`const VERSION = '${version}'\nconst FILES = ${JSON.stringify(offline)}\n${worker.body.toString('utf8')}`)
+  const workerBody = Buffer.from(`const VERSION = '${version}'\nconst FILES = ${JSON.stringify(offline)}\nconst SCREENS = ${JSON.stringify(APP_SCREENS)}\n${worker.body.toString('utf8')}`)
 
   return [
     ...APP_SCREENS.map(path => http.register({

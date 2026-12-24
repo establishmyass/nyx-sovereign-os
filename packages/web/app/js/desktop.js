@@ -1,11 +1,12 @@
 /** What the app does only in its desktop window. In a browser all of this stays quiet. */
 
-import { h, toast } from './dom.js'
+import { h, say } from './dom.js'
+import { t } from './i18n.js'
 import * as live from './live.js'
+import { row } from './parts.js'
 
 const desktop = window.nyxDesktop
 
-const say = (/** @type {unknown} */ error) => toast(error instanceof Error ? error.message : String(error))
 
 /** @param {string[] | undefined} tags */
 const chatOf = tags => tags?.filter(tag => tag.startsWith('chat:')).map(tag => `/?chat=${encodeURIComponent(tag.slice(5))}`)[0]
@@ -36,10 +37,11 @@ export function readShortcut(event) {
   return key === undefined || !held.some(name => name !== 'Shift') ? undefined : [...held, key].join('+')
 }
 
-/** The desktop app's own settings, for the Devices screen. */
-export function desktopSection() {
-  if (desktop === undefined) return ''
+/** The desktop app's own settings. In a browser there are none. @returns {any[]} */
+export function desktopRows() {
+  if (desktop === undefined) return []
   const about = h('small')
+  const address = h('small')
   const field = h('input', {
     type: 'text',
     readonly: true,
@@ -52,21 +54,21 @@ export function desktopSection() {
       if (shortcut !== undefined) desktop.change({ shortcut }).then(show, say)
     },
   })
-  const login = h('input', { type: 'checkbox', id: 'open-at-login', onchange: () => { desktop.change({ openAtLogin: login.checked }).then(show, say) } })
+  const login = h('input', { type: 'checkbox', role: 'switch', 'aria-label': 'Start with the computer', onchange: () => { desktop.change({ openAtLogin: login.checked }).then(show, say) } })
   /** @param {{ shortcut: string, shortcutWorks: boolean, openAtLogin: boolean }} state */
   const show = ({ shortcut, shortcutWorks, openAtLogin }) => {
-    field.value = shortcut === '' ? 'Off' : shortcut.replaceAll('+', ' + ').replace('Control', 'Ctrl')
+    field.value = shortcut === '' ? t('Off') : shortcut.replaceAll('+', ' + ').replace('Control', 'Ctrl')
     login.checked = openAtLogin
-    about.textContent = shortcut === ''
+    about.textContent = t(shortcut === ''
       ? 'Click the field and press the keys you want.'
       : shortcutWorks
         ? 'Opens and hides Nyx from any program. Click the field and press other keys to change it, or Delete to turn it off.'
-        : 'Your desktop didn\'t give Nyx these keys. Try others, or set a shortcut in the system settings that runs: nyx-desktop --toggle'
+        : 'Your desktop didn\'t give Nyx these keys. Try others, or set a shortcut in the system settings that runs: nyx-desktop --toggle')
   }
   desktop.settings().then((state) => { show(state); address.textContent = state.server }, say)
-  const address = h('small')
-  return h('section', {}, h('h2', {}, 'This app'), h('div.card', {},
-    h('div.field', {}, h('label', {}, 'Shortcut'), field, about),
-    h('div.item', {}, h('label.main', { for: 'open-at-login' }, 'Start with the computer, in the background'), login),
-    h('div.item', {}, h('div.main', {}, h('b', {}, 'Server'), address), h('button.small', { type: 'button', onclick: () => desktop.disconnect().catch(say) }, 'Use another'))))
+  return [
+    h('div.row.write', {}, h('span.main', {}, h('b', {}, 'Shortcut'), about), field),
+    h('label.row', {}, h('span.main', {}, h('b', {}, 'Start with the computer'), h('small', {}, 'In the background')), h('span.switch', {}, login, h('i'))),
+    row({ title: 'Server', sub: address, value: 'Use another', onclick: () => desktop.disconnect().catch(say) }),
+  ]
 }

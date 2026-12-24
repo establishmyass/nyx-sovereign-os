@@ -119,10 +119,10 @@ async function openTab() {
       if (words instanceof RegExp ? words.test(text) : text.includes(words)) return true
       throw new Error(`There is:\n${text.slice(0, 1500)}`)
     }, seconds),
-    /** Press the button, link or summary with this label. The last one on top counts, so an open dialog wins. */
-    press: label => until(`Pressing "${label}"`, () => run(`(() => {
-      const root = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document
-      const all = [...root.querySelectorAll('button, a, summary, label.check, [role=button]')].filter(item => item.checkVisibility() && !item.disabled)
+    /** Press the button, link or summary with this label. The last one on top counts, so an open dialog wins. `inside` is a selector for one part of the screen. */
+    press: (label, inside) => until(`Pressing "${label}"`, () => run(`(() => {
+      const root = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.querySelector(${JSON.stringify(inside ?? ':root')})
+      const all = [...root.querySelectorAll('button, a, summary, label.check, [role=button]')].filter(item => item.checkVisibility({ visibilityProperty: true }) && !item.disabled)
       const nameOf = item => (item.getAttribute('aria-label') ?? item.innerText).trim()
       const found = all.find(item => nameOf(item) === ${JSON.stringify(label)}) ?? all.find(item => nameOf(item).startsWith(${JSON.stringify(label)}))
       if (found === undefined) throw new Error('There is: ' + all.map(nameOf).join(' | ').slice(0, 900))

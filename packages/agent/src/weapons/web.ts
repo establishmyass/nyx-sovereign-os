@@ -291,7 +291,7 @@ export function createWebTools(options: { readonly secret: (name: string) => str
           problems,
           hint: problems.every(item => item.endsWith('found nothing.'))
             ? 'Try fewer or other words.'
-            : 'The search itself didn\'t work. If it stays that way, tell the owner that they can add a key for Brave or Tavily, or the address of their own SearXNG server, on the Nyx screen under Web search.',
+            : 'The search itself didn\'t work. If it stays that way, tell the owner that they can add a key for Brave or Tavily, or the address of their own SearXNG server, in the app under Connections, Web search.',
         }
       },
     }),

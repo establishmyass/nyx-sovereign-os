@@ -320,7 +320,7 @@ export class NyxRouterService extends BaseNyxService {
     if (shouldBlock) {
       throw new NyxError(
         `Today's limit for the AI model is used up ($${summaryBefore.totalCostUsd.toFixed(2)} of $${this.opts.dailyBudgetUsd.toFixed(2)}). `
-        + 'You can change it on the Nyx screen, under AI model.',
+        + 'You can change it in the app under Settings, AI model.',
         'MODEL_BUDGET_EXCEEDED',
       )
     }

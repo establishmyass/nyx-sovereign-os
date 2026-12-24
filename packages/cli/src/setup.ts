@@ -11,7 +11,7 @@ import { Writable } from 'node:stream'
 import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
 import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
 
-/** The same four as on the Nyx screen of the app. */
+/** The same four as in the settings of the app. */
 const CHARACTERS: readonly (readonly [PersonaArchetype, string])[] = [
   ['warm-companion', 'Warm companion: close, caring and easy to talk with'],
   ['chief-of-staff', 'Chief of staff: organized, direct and one step ahead'],

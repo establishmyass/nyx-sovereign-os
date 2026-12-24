@@ -5,13 +5,13 @@
 
 const escape = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-const STYLE = `:root{color-scheme:light dark;--bg:#fbf9f4;--card:#fff;--text:#22242d;--soft:#5f626d;--line:#ddd6c8;--gold:#8f5f0c}
-@media(prefers-color-scheme:dark){:root{--bg:#0c0e14;--card:#12151e;--text:#eeebe4;--soft:#a3a6b5;--line:#272c3b;--gold:#e8bd6a}}
+const STYLE = `:root{color-scheme:light dark;--bg:#f4f3f0;--card:#fff;--text:#1a1a1d;--soft:#5f5e65;--line:#dedbd3;--gold:#86590c}
+@media(prefers-color-scheme:dark){:root{--bg:#121214;--card:#1d1d20;--text:#f4f3f1;--soft:#a5a4ab;--line:#2e2e32;--gold:#e9bd62}}
 *,::before,::after{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
 body{margin:0 auto;max-width:860px;padding:28px 20px 60px;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;overflow-wrap:break-word}
 h1{font-size:1.75em;line-height:1.2;margin:0 0 .6em}h2{font-size:1.3em;margin:1.7em 0 .5em}h3{font-size:1.1em;margin:1.4em 0 .4em}p,ul,ol,blockquote,pre,table{margin:0 0 1em}li{margin:.25em 0}
 a{color:var(--gold)}img,svg,video,canvas{max-width:100%;height:auto}hr{border:0;border-top:1px solid var(--line);margin:2em 0}
-blockquote{padding-left:16px;border-left:3px solid var(--gold);color:var(--soft)}code{font-size:.92em}pre{overflow:auto;padding:14px;background:var(--card);border:1px solid var(--line);border-radius:10px}
+blockquote{padding-left:16px;border-left:3px solid var(--gold);color:var(--soft)}code{font-size:.92em}pre{overflow:auto;padding:14px;background:var(--card);border:1px solid var(--line);border-radius:16px}
 .table{overflow-x:auto;margin:0 0 1em}table{border-collapse:collapse;min-width:100%;margin:0;font-size:.95em}th,td{padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}th{color:var(--soft);font-weight:600}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}.soft{color:var(--soft)}@media print{body{max-width:none;padding:0;background:none}}`
 

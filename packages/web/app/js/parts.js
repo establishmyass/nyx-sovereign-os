@@ -1,0 +1,87 @@
+/** The few pieces that every screen is made of: the bar on top, groups, and rows. */
+
+import { buzz, h, icon, say, toast } from './dom.js'
+
+/**
+ * The top of a screen. On a phone the left button opens the menu or goes back.
+ * @param {{ title?: unknown, back?: string, right?: unknown }} options `back` is where to go when nothing was open before
+ */
+export function bar({ title = '', back, right = '' }) {
+  return h('header.bar', {},
+    back === undefined
+      ? h('button.icon.round.menu-button', { type: 'button', 'aria-label': 'Menu', title: 'Menu', onclick: () => dispatchEvent(new Event('nyx:menu')) }, icon('menu'))
+      : h(`button.icon.round${back === '/' ? '.to-home' : ''}`, { type: 'button', 'aria-label': 'Back', title: 'Back', onclick: () => dispatchEvent(new CustomEvent('nyx:back', { detail: back })) }, icon('back')),
+    h('div.bar-title', {}, title),
+    h('div.bar-right', {}, right))
+}
+
+/** A screen with a bar, a large title and a column of groups. @param {{ title: string, about?: string, back?: string, right?: unknown }} options @param {...unknown} children */
+export function page({ title, about, back, right }, ...children) {
+  const heading = h('h1', {}, title)
+  const small = h('span.small-title', { 'aria-hidden': 'true' }, title)
+  const body = h('div.page', {}, h('div.head', {}, heading, about === undefined ? '' : h('p', {}, about)), children)
+  const top = bar({ title: small, right, ...(back === undefined ? {} : { back }) })
+  const el = h('div.scroll', { onscroll: () => { top.classList.toggle('scrolled', el.scrollTop > 44) } }, top, body)
+  return { el, body, heading }
+}
+
+/** @param {unknown} title @param {unknown} rows @param {{ note?: unknown, action?: unknown, id?: string }} [options] */
+export function group(title, rows, { note, action, id } = {}) {
+  return h('section.group', { id }, title === '' && action === undefined ? '' : h('div.label', {}, title === '' ? '' : h('h2', {}, title), action ?? ''), h('div.card', {}, rows), note === undefined || note === '' ? '' : h('p.note', {}, note))
+}
+
+/**
+ * One line of a group. With `href` or `onclick` the whole line is the button.
+ * @param {{ title: unknown, sub?: unknown, value?: unknown, href?: string, out?: boolean, onclick?: (event: any) => unknown, lead?: any, end?: any, danger?: boolean, label?: string }} options
+ */
+export function row({ title, sub, value, href, out = false, onclick, lead, end, danger = false, label }) {
+  const isLink = href !== undefined
+  const tag = isLink ? 'a.row' : onclick === undefined ? 'div.row' : 'button.row'
+  const props = isLink
+    ? out ? { href, target: '_blank', rel: 'noopener noreferrer' } : { href, data: { nav: '1' } }
+    : onclick === undefined ? {} : { type: 'button', onclick }
+  return h(`${tag}${danger ? '.danger' : ''}`, { ...props, 'aria-label': label },
+    typeof lead === 'string' ? icon(/** @type {any} */ (lead)) : lead ?? '',
+    h('span.main', {}, h('b', {}, title), sub === undefined || sub === '' ? '' : typeof sub === 'string' ? h('small', {}, sub) : sub),
+    value === undefined || value === '' ? '' : h('span.value', {}, value),
+    end ?? (isLink || (onclick !== undefined && !danger) ? icon(out ? 'out' : 'arrow') : ''))
+}
+
+/** A line with a switch. @param {{ title: string, sub?: string, on: boolean, change: (on: boolean) => unknown }} options */
+export function switchRow({ title, sub, on, change }) {
+  const input = h('input', {
+    type: 'checkbox', role: 'switch', checked: on, 'aria-label': title,
+    onchange: async () => {
+      buzz()
+      try { await change(input.checked) } catch (error) { input.checked = !input.checked; say(error) }
+    },
+  })
+  return h('label.row', {}, h('span.main', {}, h('b', {}, title), sub === undefined ? '' : h('small', {}, sub)), h('span.switch', {}, input, h('i')))
+}
+
+/**
+ * A line whose value is chosen from a list. It uses the phone's own list, which everybody knows how to use.
+ * @param {{ title: string, sub?: string, label?: string, options: [any, string][], value: any, change: (value: string) => unknown, quiet?: boolean }} options
+ */
+export function selectRow({ title, sub, label = title, options, value, change, quiet = false }) {
+  const all = options.some(([id]) => id === value) ? options : [[value, String(value)], ...options]
+  const shown = h('span.value')
+  const select = h('select', { 'aria-label': label, onchange: async () => {
+    buzz()
+    show()
+    try { await change(select.value); before = select.value; if (!quiet) toast('Saved') } catch (error) { select.value = before; show(); say(error) }
+  } }, all.map(([id, name]) => h('option', { value: id, selected: id === value }, name)))
+  const show = () => { shown.textContent = select.selectedOptions[0]?.textContent ?? '' }
+  let before = select.value
+  show()
+  return h('div.row.pick', {}, h('span.main', {}, h('b', {}, title), sub === undefined ? '' : h('small', {}, sub)), shown, icon('sort'), select)
+}
+
+/** A line with a short text to write. It is saved when the owner leaves it. @param {{ title: string, id: string, value: string, maxlength?: number, placeholder?: string, change: (value: string) => unknown }} options */
+export function textRow({ title, id, value, maxlength = 40, placeholder, change }) {
+  const input = h('input', { id, type: 'text', maxlength, placeholder, value, autocomplete: 'off', onchange: async () => { try { await change(input.value.trim()); toast('Saved') } catch (error) { say(error) } } })
+  return h('label.row.write', { for: id }, h('span.main', {}, h('b', {}, title)), input)
+}
+
+/** What stands in a list that has nothing yet. @param {unknown} words */
+export const nothing = words => h('p.none', {}, words)

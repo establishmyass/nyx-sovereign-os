@@ -1,10 +1,10 @@
 /**
- * What the Activity and Nyx screens show and change.
+ * What the activity, settings and connections screens show and change.
  * @module @nyx-os/web/app-routes
  */
 
 import { lookup } from 'node:dns/promises'
-import type { NyxAgentService } from '@nyx-os/agent'
+import type { NyxAgentService, RunRecord } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
@@ -147,6 +147,16 @@ async function inWords<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/** An answer without a step stands in the chat. Here it would only hide what she did. */
+const isWorthShowing = (run: RunRecord): boolean => run.parentId === '' && (run.status !== 'done' || run.toolCalls > 0 || /^\[Scheduled Task|^Execute mission step/.test(run.title))
+
+/** How a finished turn ended, in her own words. */
+function outcomeOf(agent: NyxAgentService, run: RunRecord): string {
+  if (run.status !== 'done') return ''
+  const said = agent.listMessages(run.sessionId, 60).findLast(message => message.role === 'assistant' && message.content.trim() !== '' && message.createdAt >= run.createdAt && message.createdAt <= run.endedAt + 1000)
+  return said === undefined || said.content.trim() === 'NOTHING_TO_TELL' ? '' : said.content.trim().slice(0, 300)
+}
+
 export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
   const memory = (): NyxMemoryService => kernel.require<NyxMemoryService>('memory')
@@ -209,7 +219,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       return {
         approvals: kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals() ?? [],
         drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
-        runs: agent().listRuns({ limit: 60 }).filter(run => run.parentId === ''),
+        runs: agent().listRuns({ limit: 200 }).filter(isWorthShowing).slice(0, 60).map(run => ({ ...run, outcome: outcomeOf(agent(), run) })),
         missions: (missions?.listMissions() ?? []).filter(mission => mission.status !== 'completed' && mission.status !== 'failed').slice(0, 20),
         commitments: memory().listCommitments('open').slice(0, 30),
         spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
@@ -429,7 +439,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/voice/transcribe', async (body) => {
       const llm = kernel.require<NyxLlmService>('llm')
-      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one on the Nyx screen, under Voice.', 409)
+      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one under Settings, Voice.', 409)
       const audio = text(body.audio)
       if (audio === '') throw new RequestError('The recording is empty.')
       try {

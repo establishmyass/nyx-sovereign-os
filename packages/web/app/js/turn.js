@@ -1,6 +1,7 @@
 /** One answer from Nyx: her text, and the steps she took on the way. Built from a stream or from saved messages. */
 
 import { h, icon, iconButton, toast } from './dom.js'
+import { locale } from './i18n.js'
 import { copy, markdown } from './markdown.js'
 import { draftSlot } from './drafts.js'
 import { libraryCard } from './library.js'
@@ -86,6 +87,26 @@ function readable(output) {
   } catch {
     return output
   }
+}
+
+/** Many steps in a row become one line, so that her words stand out. Each can still be opened. @param {HTMLElement} el */
+function foldSteps(el) {
+  /** @type {HTMLElement[]} */
+  let row = []
+  const fold = () => {
+    const steps = row
+    row = []
+    if (steps.length < 3) return
+    const failed = steps.filter(step => step.dataset.state === 'failed').length
+    const all = h('details.step.steps', {}, h('summary', {}, icon('list'), h('span.what', {}, `${steps.length} steps`), h('span.end', {}, failed === 0 ? '' : `${failed} didn't work`, icon('arrow'))))
+    steps[0]?.before(all)
+    all.append(h('div.inner', {}, steps))
+  }
+  for (const child of /** @type {HTMLElement[]} */ (Array.from(el.children))) {
+    if (child.matches('details.step:not(.steps)')) row.push(child)
+    else fold()
+  }
+  fold()
 }
 
 /** @param {{ onRetry?: () => void }} [options] */
@@ -213,6 +234,7 @@ export function createTurn(options = {}) {
     finish() {
       endWords()
       thoughts = undefined
+      foldSteps(el)
       for (const [id, [title, kind]] of made) el.append(libraryCard(id, title, kind))
       for (const [id] of [...drafts].sort((a, b) => a[1] - b[1])) el.append(draftSlot(id))
       if (turn.text === '') return
@@ -264,7 +286,7 @@ export function renderMessages(messages, { onEdit, onAgain } = {}) {
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File')),
       message === last && onEdit !== undefined ? h('div.tools', {}, iconButton('edit', 'Change this message', () => onEdit(message, wordsOf(message.content)))) : undefined))
       if (message.context) {
-        out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What came to her mind')),
+        out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What she remembered')),
           h('ul.in-mind', {}, message.context.split('\n').map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
       }
     } else if (message.role === 'assistant') {
@@ -293,7 +315,7 @@ function dayName(at) {
   yesterday.setDate(yesterday.getDate() - 1)
   if (dayOf(at) === dayOf(Date.now())) return 'Today'
   if (dayOf(at) === dayOf(yesterday.getTime())) return 'Yesterday'
-  return new Date(at).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) })
+  return new Date(at).toLocaleDateString(locale(), { weekday: 'long', month: 'long', day: 'numeric', ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) })
 }
 
 /** @param {string} text @param {string[]} [files] @param {any} [state] */

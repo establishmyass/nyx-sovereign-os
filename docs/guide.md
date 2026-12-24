@@ -1,0 +1,146 @@
+# Guide
+
+How to install Nyx, and how each part of her works. The short version is in the [README](../README.md).
+
+- [Install](#install)
+- [The app](#the-app)
+- [What she asks before doing](#what-she-asks-before-doing)
+- [Memory](#memory)
+- [Plans, playbooks, helpers and projects](#plans-playbooks-helpers-and-projects)
+- [Mail, calendar and web search](#mail-calendar-and-web-search)
+- [Library](#library)
+- [Chat apps](#chat-apps)
+- [AI models](#ai-models)
+- [Voice](#voice)
+- [Sign-in and backups](#sign-in-and-backups)
+- [Your computers](#your-computers)
+- [For developers](#for-developers)
+
+## Install
+
+**On a server** with Ubuntu or Debian, sign in with SSH and paste this:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
+```
+
+It installs what she needs, starts her, asks a few questions, and ends with the link for your password. You can change every answer in the app later. The same line updates her. More is in [deploy/vps](../deploy/vps/README.md).
+
+**On your own computer** you need Node 24 or newer, and pnpm (`npm install -g pnpm`). In her folder:
+
+```bash
+pnpm install
+pnpm run build
+node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
+```
+
+The first start prints a setup link. Open it to choose a password and add your authenticator app. Then add an API key in the app, under **Settings, AI model**.
+
+**On your phone,** open her address and choose **Settings, Install the app**, or "Install app" in the browser's menu. This needs an address with `https`: set a domain under **Settings, Her address**.
+
+**On Linux, Windows and macOS** there is also an [app of its own](../apps/desktop/README.md), with a tray icon, a shortcut from any program and alerts.
+
+## The app
+
+- **Home:** Nyx, what waits for you, and your chats with her and her helpers.
+- **Menu:** Activity, Plans, Memory, Library, Helpers and Connections, all your chats, and the settings.
+- **Her page:** press her face. It shows what she did, day by day, what she plans, what she remembers, and how she does things your way.
+- **Settings:** the look, language and text size of the app, alerts, who she is, her AI model, what she may do, voice, quiet hours, connections, security and backups.
+- **Advanced:** every other setting, plugin and log, at the end of the settings.
+
+Chats that you opened stay readable without a connection. A message that you write there is sent when the connection is back.
+
+An answer belongs to Nyx, not to the page. Close the app, change to another device or restart the server, and the answer goes on. After a crash, a step that had already started is never started again. She is told that it may or may not have finished, and checks first.
+
+In a chat you can change your last message, have her answer again, rename the chat or save it as a file. Steps that she took for the earlier version stay done, and she knows it.
+
+## What she asks before doing
+
+She asks you before she runs a command, makes a Git commit, controls another device, changes a file outside her workspace, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
+
+Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
+
+In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a project, no answer within 5 minutes means no. You can also write yes or no. That counts only for a single question that you can see.
+
+She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
+
+Commands that only show the state of the server, such as `df -h` or `uptime`, run without a question. The list of them is short and strict.
+
+## Memory
+
+She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
+
+**Import memories** takes the memories of another assistant, one on each line, or a document. You see each line before she keeps it.
+
+She reads the whole conversation word for word, also a long one. Only when it is about as long as a novel (less with a small model at home) does she take notes on its oldest part. Your chat keeps every word, and she can find it again.
+
+She knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
+
+## Plans, playbooks, helpers and projects
+
+- **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service. What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
+- **Playbooks:** how you want a kind of job done. Write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
+- **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work.
+- **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under **Activity** and answer it there.
+
+## Mail, calendar and web search
+
+Under **Connections** you connect Gmail, Outlook, iCloud, Yahoo, Fastmail or any provider with IMAP and CalDAV, or add a calendar by its private link. She finds and reads mail, sees where events overlap, and prepares answers and events. Each one shows as a card in the chat, where you send it, change it or say no. Passwords stay encrypted on your server and never reach the AI model. What she reads does go to the model.
+
+She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
+
+## Library
+
+Ask for a report, a dashboard, slides or a diagram, and it stands in the Library, where you can have it changed, bring the version before back, save it or share it.
+
+A tracker is a list that you both keep: habits, spending, workouts, things to do. You tick and add rows in the app, she adds what you mention in a chat, and it draws totals, goals and a chart. A page can show a tracker and is then always up to date. Files in her workspace stand there too.
+
+Only you can open the Library. A link for others is made when you press Share, or when you say yes to her question. It works for up to 30 days, and you can end it at any time.
+
+## Chat apps
+
+Only the accounts that you list can talk to her, on every chat app. An empty list lets nobody in. In rooms that other people can read she has no access to your memory, files or tools.
+
+- **Telegram and Discord:** press them under **Connections**. The app names the steps. They need no address on the internet.
+- **Slack, WhatsApp and Feishu:** they send messages to her address, so she needs a domain, and their keys go into the server's settings. The names are in [deploy/vps](../deploy/vps/README.md#7-omnichannel--native-web-push).
+
+## AI models
+
+Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. All 29 providers, and a model for each kind of work, are in the advanced view.
+
+A model that can't see pictures gives way to one that can.
+
+**Plan sign-in** uses a subscription in place of a key, such as ChatGPT Pro or GitHub Copilot. It is off until you switch it on. Some providers restrict it for programs from others, so read their terms first.
+
+## Voice
+
+Press the phone in a chat. She listens, answers aloud sentence by sentence, and stops when you start to speak. A question still needs your tap on the screen, so a voice from the television can't say yes for you.
+
+For turning speech into text she uses an OpenAI or Gemini key, or your own server with OpenAI's speech addresses, such as whisper.cpp. Without them the app uses the browser's own speech recognition, where there is one. The browser's maker may then hear the recording. Set it up under **Settings, Voice**.
+
+## Sign-in and backups
+
+Every device signs in with your password and a code from your authenticator app, and gets a key of its own that you can take away under **Settings, Signed-in devices**. Lost your phone? Use a recovery code, or run `nyx auth reset --yes` on the server. It gives you a new setup link and keeps her memory.
+
+She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy of everything to keep somewhere else, and `nyx restore <file>` brings it back. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
+
+Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in her folder.
+
+## Your computers
+
+A computer at home can run an AI model for her, or show her your screen. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
+
+## For developers
+
+```bash
+pnpm install
+pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm run build && pnpm test
+```
+
+[How she is built](architecture.md) describes the packages.
+
+**Try her without a key:** `node packages/llm/tests/support/deepseek-standin.ts --queue /tmp/nyx-queue` starts a stand-in for the DeepSeek API on port 4010. Point Nyx at it with `DEEPSEEK_BASE_URL=http://127.0.0.1:4010/v1` and `DEEPSEEK_API_KEY=standin-key`. Each request appears as `000.request.json`, and she answers with what you write to `000.reply.json`, for example `{"content":"Hello"}`.
+
+**Where things stand:** the commands that run without a question are in `packages/sentinel/src/look-only.ts`. Her workspace is the folder in `NYX_WORKSPACE`, or the one you started her in. A plan's secret address takes `POST /hooks/…`.
+
+**The API of the app:** `POST /api/messages` starts a turn, `GET /api/runs/stream?id=…` follows it, and a browser that loses its connection goes on from the last event. A message that is sent twice with the same `clientKey` is answered once.

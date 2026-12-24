@@ -1,0 +1,48 @@
+# How she is built
+
+Nyx is one Node.js program in TypeScript, made of 16 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 106 tools. She sees about 30 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
+
+## The packages
+
+| Package | What it does |
+| --- | --- |
+| `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, the web server with live events, limits on wrong sign-ins, and backups. |
+| `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
+| `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, moves to another model before the first word, and turns speech into text and back. |
+| `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
+| `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also her character and the faces. |
+| `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, playbooks and pages. Reads PDF, Word, Excel and PowerPoint files, the web, a browser over its debugging port, Git and SQLite. |
+| `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
+| `forge` | Mail (IMAP and SMTP) and calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
+| `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
+| `pulse` | Alerts, quiet hours and a look at the server's own health. |
+| `missions` | Projects with several steps, proof for each step, and rules learned from failures. |
+| `mesh` | The owner's other computers: pairing, models that run there, Home Assistant, and the A2A protocol for other agents. |
+| `skydive` | Sees a computer's screen when it is shared, and points things out on it. |
+| `cortex` | Works at night: tidies memory, thinks ahead, and repairs what it finds broken. |
+| `web` | The app, its API, alerts by Web Push, and the advanced view. |
+| `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |
+
+`apps/desktop` is the desktop app, a window around the same pages. It is the only part that uses Electron, and has a folder of its own for it.
+
+## The app
+
+`packages/web/app` holds plain HTML, CSS and JavaScript modules. The server sends the files as they are, under a strict content security policy: scripts and styles only from herself, and no connection to anywhere else. Types are checked through JSDoc comments.
+
+- `main.js` switches between the screens. `parts.js` has the few pieces that every screen is made of: the bar, groups, rows, switches and choices.
+- `app.css` has all colors and sizes at the top. Gold is only for Nyx and for what waits for the owner.
+- `face-drawing.js` draws the characters: a night animal in front of a moon, with eyes that change like the moon. The icons and the advanced view use the same file.
+- `zh.js` has the Chinese words. English is the key, so a missing entry shows in English. A check in `scripts/check-screens` fails when a screen still has some.
+- `sw.js` keeps the app and the last chats on the device, and sends what was written without a connection.
+
+## How a step gets its yes
+
+A tool call passes through `sentinel` before it runs. The rules put it into one of the groups that stand under Settings, Permissions. For "ask", the run stops and is saved. The question goes to the app, as an alert and to Telegram, and any of them can answer. The step runs only if what the owner saw is exactly what would run, and only once.
+
+Text from mail, web pages, files and other services is marked as information. A plan that starts from an outside call runs without the owner's memory, files and accounts.
+
+## Checks
+
+`.github/workflows/ci.yml` runs types, lint, tests, the mail tests against a real mail server, the one-line install on four systems, and the desktop app on Linux and Windows. `screens.yml` uses the app in a real browser with a stand-in for the AI model, on a phone and a computer, and keeps the pictures.

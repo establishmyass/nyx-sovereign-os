@@ -415,7 +415,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
             throw new Error('Say when, with `at` or `delayMinutes`.')
           }
           if (kind === 'interval' && minutes < 1) throw new Error('Say in `intervalMinutes` how often.')
-          if (kind === 'mail' && !ctx.hasMail()) throw new Error('No mail account is connected. The owner connects one in the app under Nyx, Mail and calendar.')
+          if (kind === 'mail' && !ctx.hasMail()) throw new Error('No mail account is connected. The owner connects one in the app under Connections.')
           if (kind === 'cron' && cronExpr === '') throw new Error('Say in `cronExpr` when.')
           const plan = {
             sessionId: callCtx.sessionId,
