@@ -573,7 +573,11 @@ export function chatScreen() {
       if (run.status === 'done') void loadSessions()
     }),
     live.on('online', (online) => {
-      if (online) void flush()
+      if (online) {
+        // What was written while the line was down, or before it stood.
+        if (sessionId !== '') void refresh()
+        void flush()
+      }
       void showWaiting()
       showState()
     }),
