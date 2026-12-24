@@ -34,6 +34,13 @@ describe('addresses that could carry something away', () => {
     for (const address of ['https://en.wikipedia.org/wiki/Hue', 'https://shop.example/p?id=4&a=1']) expect(book.couldCarry('y', address, false), address).toBe(false)
   })
 
+  it('reads a long line without spaces at once', () => {
+    const start = performance.now()
+    book.note('z', 'a'.repeat(300_000), false)
+    book.note('z', `${'a'.repeat(300_000)}@`, false)
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+
   it('leaves alone what she looks up by herself', () => {
     expect(could('https://en.wikipedia.org/wiki/Austin?action=raw')).toBe(false)
     expect(could('https://news.example/today?page=2')).toBe(false)

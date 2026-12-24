@@ -1276,7 +1276,7 @@ export class NyxAgentService extends BaseNyxService {
       chat = sessionId
       const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
       // The plan may speak of links that stand in its chat.
-      if (event === undefined && sentinel?.knows(sessionId) === false) this.recallMarks(sessionId, false)
+      if (event === undefined && sentinel?.knows(sessionId) === false) this.recallMarks(sessionId, this.store.getSession(sessionId)?.audience === 'private')
       sentinel?.startMarked(`plan:${task.id}`, sessionId, task.prompt)
       if (mail !== '') sentinel?.noteOutside(sessionId, 'mail_search', mail)
       if (event !== undefined) { sentinel?.noteOutside(sessionId, 'webhook', event); sentinel?.notePrivateAccess(sessionId) }

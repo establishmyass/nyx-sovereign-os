@@ -487,9 +487,8 @@ export class NyxSentinelService extends BaseNyxService {
     if (!ok) return
     const marked = keysIn(toolName, output).filter(key => this.taintTracker.inspectSession(key) !== undefined)
     for (const key of marked) this.passMarks(key, ctx.sessionId)
-    if (marked.length > 0 && /^(?:fs_search|data_query|session_recall)$/.test(toolName)) this.noteOutput(ctx.sessionId, toolName, output)
     // A file or a memory of the owner's own can hold links, and those are given too.
-    else if ((marked.length > 0 || /^(?:fs_read|memory_recall)$/.test(toolName)) && !isUntrustedSourceTool(toolName, args, output)) this.noteFromHers(ctx.sessionId, output, marked.length > 0)
+    if ((marked.length > 0 || /^(?:fs_read|memory_recall)$/.test(toolName)) && !isUntrustedSourceTool(toolName, args, output)) this.noteFromHers(ctx.sessionId, output, marked.length > 0, toolName)
   }
 
   /**
@@ -502,9 +501,19 @@ export class NyxSentinelService extends BaseNyxService {
     for (const address of this.addresses.in(text)) if (this.addresses.couldCarry(sessionId, address, mark.suspicious)) this.taintTracker.pass(sessionId, ownKey(address))
   }
 
-  /** Note the addresses in her own notes as given, but not the ones that she put together. */
-  private noteFromHers(sessionId: string, text: string, isOutside: boolean): void {
-    this.addresses.note(sessionId, text, isOutside, address => this.taintTracker.inspectSession(ownKey(address)) === undefined)
+  /**
+   * Note the addresses in her own notes as given, but not the ones that she put together. A step that reads files can
+   * show a part of an address, or put one together. So only one that stands whole in the file counts.
+   */
+  private noteFromHers(sessionId: string, text: string, isOutside: boolean, toolName: string = ''): void {
+    let whole: Set<string> | undefined
+    if (toolName === 'session_recall') whole = new Set()
+    else if (/^(?:fs_read|fs_search|data_query)$/.test(toolName)) {
+      const files = pathsIn(text).slice(0, 20).map(textOf)
+      // The text of a PDF or a Word file can't be compared.
+      if (toolName !== 'fs_read' || (files[0] ?? '') !== '') whole = new Set(files.flatMap(file => this.addresses.in(file)))
+    }
+    this.addresses.note(sessionId, text, isOutside, address => whole?.has(address) !== false && this.taintTracker.inspectSession(ownKey(address)) === undefined)
   }
 
   /** An unmarked plan is the owner's, or was made without outside text in sight. So are the addresses in it. */
@@ -514,12 +523,7 @@ export class NyxSentinelService extends BaseNyxService {
   trustAddresses(text: string): void { for (const address of this.addresses.in(text)) this.taintTracker.clearTaint(ownKey(address)) }
 
   private noteOutput(sessionId: string, toolName: string, output: string): void {
-    // These can show a part of an address, or put one together. So only one that stands whole in the file counts.
-    if (/^(?:session_recall|fs_search|data_query)$/.test(toolName)) {
-      const whole = new Set(toolName === 'session_recall' ? [] : pathsIn(output).slice(0, 20).flatMap(path => this.addresses.in(textOf(path))))
-      this.addresses.note(sessionId, output, true, address => whole.has(address) && this.taintTracker.inspectSession(ownKey(address)) === undefined)
-    }
-    else if (/^(?:library_look|fs_read)$/.test(toolName)) this.noteFromHers(sessionId, output, true)
+    if (/^(?:session_recall|library_look|fs_|data_query)/.test(toolName)) this.noteFromHers(sessionId, output, true, toolName)
     else this.addresses.note(sessionId, output, true)
   }
 
@@ -735,7 +739,8 @@ const ownKey = (address: string): string => `own:${createHash('sha256').update((
 function textOf(path: string): string {
   try {
     const about = statSync(path)
-    return about.isFile() && about.size < 2_000_000 ? readFileSync(path, 'utf8') : ''
+    const text = about.isFile() && about.size < 2_000_000 ? readFileSync(path, 'utf8') : ''
+    return text.includes('\0') ? '' : text
   } catch {
     return ''
   }
