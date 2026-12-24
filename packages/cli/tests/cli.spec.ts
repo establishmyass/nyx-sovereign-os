@@ -21,7 +21,7 @@ describe('@nyx-os/cli', () => {
     }
   })
 
-  it('boots full Nyx OS v4.1 micro-kernel with 102 native weapons, live HTTP/A2A routes, and dynamic PC-GPU resolution', async () => {
+  it('boots full Nyx OS v4.1 micro-kernel with 106 native weapons, live HTTP/A2A routes, and dynamic PC-GPU resolution', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-test-'))
     os = await createNyxOs({
       homeDir: tempDir,
@@ -36,7 +36,7 @@ describe('@nyx-os/cli', () => {
     })
     await os.listen()
 
-    expect(os.tools.list().length).toBe(102)
+    expect(os.tools.list().length).toBe(106)
 
     const health = await fetch(`${os.http.baseUrl}/api/health`)
     expect(health.status).toBe(200)

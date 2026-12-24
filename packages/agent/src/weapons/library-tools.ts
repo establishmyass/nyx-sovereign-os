@@ -1,0 +1,141 @@
+/**
+ * How she makes pages, keeps trackers and shares them.
+ * @module @nyx-os/agent/weapons/library-tools
+ */
+
+import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import { COLUMN_TYPES, PAGE_KINDS, type ArtifactKind, type LibraryStore } from '../library.ts'
+
+export interface LibraryToolContext {
+  readonly library: LibraryStore
+  readonly secret: () => string
+  /** The address that others can reach, if there is one. */
+  readonly address: () => string | undefined
+  readonly showTime: (at: number) => string
+  /** Something changed, so an open screen should look again. */
+  readonly changed: (id: string) => void
+}
+
+const list = (value: unknown): readonly unknown[] | undefined => {
+  if (Array.isArray(value)) return value
+  // Some models write a list as text.
+  if (typeof value === 'string' && value.trim().startsWith('[')) return JSON.parse(value) as unknown[]
+  return undefined
+}
+const COLUMNS_HINT = `[{"name", "type": ${COLUMN_TYPES.map(type => `"${type}"`).join('|')}, "unit": "$" or "km", "options": [for choice], "total": "sum"|"average"|"last", "goal": number}]. A date with a number draws a chart.`
+
+export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
+  const { library } = ctx
+  const linkOf = (id: string): string => `/library?open=${id}`
+  const whole = (id: string): Record<string, unknown> => {
+    const tracker = library.getTracker(id)
+    if (tracker !== undefined) return { id, title: tracker.title, columns: tracker.columns, rows: library.rowsOf(id).slice(-500), ...(tracker.rowCount > 500 ? { note: `Only the last 500 of ${tracker.rowCount} rows.` } : {}) }
+    const page = library.getPage(id)
+    if (page === undefined) throw new Error(`There is nothing "${id}" in the library.`)
+    return { id, title: page.title, kind: page.kind, uses: page.uses, content: library.readPage(page).slice(0, 100_000) }
+  }
+  return [
+    defineTool({
+      name: 'artifact_publish',
+      description: 'Make a page in the owner\'s library, or change one: a report, dashboard, slides, diagram or table. Use it for something to look at, print or keep. To change a page give its `id` with either the whole new `content` or `find` and `replace`. For lists and numbers that grow over time use `tracker_make`. Only the owner sees it; `library_share` makes a link for others.',
+      parameters: {
+        title: { type: 'string', description: 'Needed for a new page.' },
+        kind: { type: 'string', enum: PAGE_KINDS, description: 'Needed for a new page. A part of HTML without <html> gets a clean style for phones, light and dark. Nothing loads from the internet, so put all styles, scripts and pictures (data:) inside.' },
+        content: { type: 'string' },
+        id: { type: 'string', description: 'The page to change.' },
+        find: { type: 'string', description: 'Text that stands in the page exactly once.' },
+        replace: { type: 'string' },
+        uses: { type: 'array', items: { type: 'string' }, description: 'Ids of trackers that an HTML page shows. Their rows are always fresh in window.nyx.trackers["Title"].rows, a list of {"Column": value}.' },
+      },
+      execute: (args) => {
+        const id = String(args.id ?? '').trim()
+        const uses = list(args.uses)?.map(String)
+        const title = typeof args.title === 'string' ? args.title : undefined
+        let content = typeof args.content === 'string' && args.content !== '' ? args.content : undefined
+        if (id === '') {
+          const { id: made } = library.addPage({ title: title ?? '', kind: String(args.kind ?? '') as ArtifactKind, content: content ?? '', ...(uses === undefined ? {} : { uses }) })
+          ctx.changed(made)
+          return { id: made, link: linkOf(made), say: 'The owner sees it as a card below your answer, and in the Library. Say in a line what it holds. Don\'t repeat it.' }
+        }
+        const page = library.getPage(id)
+        if (page === undefined) throw new Error(`There is no page "${id}". Look with library_look.`)
+        if (content === undefined && typeof args.find === 'string' && args.find !== '') {
+          const old = library.readPage(page)
+          const parts = old.split(args.find)
+          if (parts.length !== 2) throw new Error(parts.length === 1 ? 'That text isn\'t in the page.' : `That text is in the page ${parts.length - 1} times. Take a longer piece.`)
+          content = parts.join(String(args.replace ?? ''))
+        }
+        const next = library.changePage(id, { ...(title === undefined ? {} : { title }), ...(content === undefined ? {} : { content }), ...(uses === undefined ? {} : { uses }) })
+        ctx.changed(id)
+        return { id, link: linkOf(id), version: next.version }
+      },
+    }),
+    defineTool({
+      name: 'tracker_make',
+      description: 'Start a list that you and the owner keep together, such as habits, spending, workouts, books, a packing list or applications. The owner can tick, add and change rows in the app. Choose few columns.',
+      parameters: {
+        title: { type: 'string', required: true },
+        columns: { type: 'array', required: true, items: { type: 'object' }, description: COLUMNS_HINT },
+        rows: { type: 'array', items: { type: 'object' }, description: 'The first rows, each like {"Column": value}. Days like 2026-12-24.' },
+      },
+      execute: (args) => {
+        const { id, rowCount } = library.addTracker({ title: String(args.title ?? ''), columns: list(args.columns) ?? [], rows: list(args.rows) ?? [] })
+        ctx.changed(id)
+        return { id, link: linkOf(id), rows: rowCount, say: 'The owner sees it as a card below your answer, and in the Library.' }
+      },
+    }),
+    defineTool({
+      name: 'tracker_change',
+      description: 'Add, change or remove rows of a tracker, or change its columns. When the owner mentions something that belongs into one of their trackers, add it there. See the rows with library_look first when you change or remove some.',
+      parameters: {
+        id: { type: 'string', required: true },
+        add: { type: 'array', items: { type: 'object' }, description: 'New rows, each like {"Column": value}.' },
+        change: { type: 'array', items: { type: 'object' }, description: 'Each like {"row": 12, "values": {"Column": value}}. An empty value clears a cell.' },
+        remove: { type: 'array', items: { type: 'integer' }, description: 'Numbers of rows.' },
+        title: { type: 'string' },
+        columns: { type: 'array', items: { type: 'object' }, description: `All columns as they should be. To rename one, add "was" with its old name. A column that is missing goes away with what it holds. ${COLUMNS_HINT}` },
+      },
+      execute: (args) => {
+        const id = String(args.id ?? '')
+        const [columns, add, change, remove] = [args.columns, args.add, args.change, args.remove].map(list)
+        const { tracker, added, changed, removed } = library.changeTracker(id, {
+          ...(typeof args.title === 'string' ? { title: args.title } : {}), ...(columns === undefined ? {} : { columns }),
+          ...(add === undefined ? {} : { add }), ...(change === undefined ? {} : { change }), ...(remove === undefined ? {} : { remove }),
+        })
+        ctx.changed(id)
+        return { id, title: tracker.title, added, changed, removed, rows: tracker.rowCount }
+      },
+    }),
+    defineTool({
+      name: 'library_look',
+      description: 'See the owner\'s pages and trackers, or with an id read one of them.',
+      parameters: { id: { type: 'string' } },
+      execute: (args) => {
+        if (typeof args.id === 'string' && args.id.trim() !== '') return whole(args.id.trim())
+        return {
+          trackers: library.listTrackers().slice(0, 100).map(({ id, title, columns, rowCount }) => ({ id, title, columns: columns.map(column => column.name), rows: rowCount })),
+          pages: library.listPages(100).map(({ id, title, kind, updatedAt }) => ({ id, title, kind, changed: ctx.showTime(updatedAt) })),
+        }
+      },
+    }),
+    defineTool({
+      name: 'library_share',
+      description: 'Make a link to a page or tracker that anybody who has it can open, without a sign-in, until it ends. Only when the owner wants to show it to others.',
+      parameters: { id: { type: 'string', required: true }, hours: { type: 'number', description: 'How long the link works. 72 without it, 720 at most.' } },
+      execute: (args) => {
+        const id = String(args.id ?? '')
+        if (library.getPage(id) === undefined && library.getTracker(id) === undefined) throw new Error(`There is nothing "${id}" in the library.`)
+        const { path, until } = library.share(id, typeof args.hours === 'number' ? args.hours : 72, ctx.secret())
+        ctx.changed(id)
+        const address = ctx.address()
+        return {
+          link: `${address ?? ''}${path}`,
+          worksUntil: ctx.showTime(until * 1000),
+          note: address === undefined
+            ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no address of its own yet. The owner can set one on the Devices screen.'
+            : 'Give the owner the whole link. They can end it early in the Library.',
+        }
+      },
+    }),
+  ]
+}

@@ -52,7 +52,7 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
 ]
 
-const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|browser_|mcp_|custom_)/
+const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser_|mcp_|custom_)/
 const PRIVILEGED_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|'
@@ -60,10 +60,10 @@ const PRIVILEGED_SINK_PATTERN = new RegExp(
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
   + 'persona_tune|mission_reflect)',
 )
-const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look)/
+const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|custom_|forge_create_tool)',
+  + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|library_share|custom_|forge_create_tool)',
 )
 
 /**

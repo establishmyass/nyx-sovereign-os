@@ -69,6 +69,7 @@ import { registerAppFiles } from './app-files.ts'
 import { registerAppRoutes } from './app-routes.ts'
 import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
 import { NYX_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
+import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerPlanRoutes } from './plan-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
 
@@ -103,6 +104,8 @@ export interface NyxWebOptions {
   readonly browserLivePath?: string
   readonly maxBodyBytes?: number
 }
+
+const LINK_IS_OVER = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>This link is over</title><style>:root{color-scheme:light dark}body{display:grid;place-content:center;min-height:90vh;margin:0;padding:20px;font:17px/1.6 system-ui,sans-serif;text-align:center}</style><h1>This link is over</h1><p>Ask the person who sent it for a new one.</p></html>'
 
 /** An alert about something that she wrote leads to the chat where it stands. */
 const chatOf = (tags: readonly string[] | undefined): string | undefined => {
@@ -199,17 +202,15 @@ export class NyxWebService extends BaseNyxService {
           const sig = url.searchParams.get('sig') ?? ''
           const out = agent.verifyAndReadSharedArtifact(id, exp, sig)
           if (!out.ok) {
-            writeJson(res, 403, { ok: false, error: out.reason })
+            writeText(res, 403, 'text/html; charset=utf-8', LINK_IS_OVER, { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" })
             return
           }
-          writeText(res, 200, out.contentType, out.content, {
-            'content-security-policy': "sandbox allow-scripts; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
-          })
+          writePage(res, out.html)
         },
       }),
     )
 
-    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http))
+    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http))
 
     // The app lives at `/`. The cockpit is the advanced view. Its API also answers at `/`, for programs that use it.
     for (const base of ['', '/cockpit', '/sovereign']) {
@@ -577,6 +578,7 @@ export class NyxWebService extends BaseNyxService {
               'pulse:notify',
               'agent:run',
               'agent:answer',
+              'agent:library',
             ].map(name => kernel.on(name, (data) => { sse.send(name, data) }))
             res.on('close', () => {
               for (const off of offs) off()
