@@ -1,6 +1,6 @@
 /** A voice call: she listens, answers aloud, and stops talking when you do. */
 
-import { OfflineError, call, newKey } from './api.js'
+import { OfflineError, call, newKey, timeZone } from './api.js'
 import { h, iconButton, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { SpeechDetector, openMic, toWav } from './mic.js'
@@ -81,7 +81,7 @@ export async function startCall(sessionId) {
       if (!/[\p{L}\p{N}]/u.test(text)) { isWorking = false; show(); return }
       heard.textContent = text
       said.textContent = ''
-      const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true })
+      const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone() })
       if (mine !== turn || isOver) { void call('/api/runs/stop', { runId: run.runId }).catch(() => undefined); return }
       runId = run.runId
       follow(mine)

@@ -95,7 +95,7 @@ export class NyxCortexService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'cortex_dream',
-            description: 'Run a Letta-style sleep-time compute cycle: consolidate memories, audit commitments/missions/forge/mesh/CaMeL taints, persist a dream journal synthesis, and optionally push a digest.',
+            description: 'Tidy up as at night: sort memories, look over missions and plans, and note what stands out.',
             parameters: {
               notifyDigest: { type: 'boolean' },
             },
@@ -106,19 +106,19 @@ export class NyxCortexService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'cortex_anticipate',
-            description: 'Generate proactive predictive-care signals across overdue commitments, blocked missions, drifting tools, CaMeL taints, offline mesh devices, and daily budget runway.',
+            description: 'See what will need attention soon: late promises, stuck missions, failing tools, the budget.',
             parameters: {},
             execute: () => this.anticipateNeeds(),
           })),
           tools.register(defineTool({
             name: 'cortex_status',
-            description: 'Read unified cognitive & frontier-defense telemetry across memory, CaMeL/trifecta taints, Reflexion playbooks, Forge drift health, Semantic Router bandit arms, and dream cycles.',
+            description: 'See the state of your memory, lessons, own tools and protections.',
             parameters: {},
             execute: () => this.cognitiveStatus(),
           })),
           tools.register(defineTool({
             name: 'cortex_self_heal',
-            description: 'Verify the Sentinel SHA-256 audit chain, consolidate personal memory, and auto-resync any failed or empty enabled MCP servers.',
+            description: 'Check the log of your actions, tidy your memory and reconnect plugins that failed.',
             parameters: {},
             execute: async () => this.runSelfHeal(),
           })),

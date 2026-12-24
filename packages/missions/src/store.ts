@@ -258,6 +258,18 @@ export class MissionStore {
     return this.hydrateMission(row)
   }
 
+  /** Go on with a stuck mission. What the owner said stays with its goal, so that every later step knows it. */
+  resume(missionId: string, answer: string): MissionRecord {
+    const mission = this.getMission(missionId)
+    if (mission === undefined) throw new MissionError(`Mission "${missionId}" not found.`, 'MISSION_NOT_FOUND')
+    if (mission.status === 'completed') throw new MissionError('This mission is finished.')
+    if (answer.trim() !== '') {
+      this.db.prepare('UPDATE missions SET objective = ? WHERE id = ?').run(`${mission.objective}\nThe owner added: ${answer.trim()}`, missionId)
+    }
+    this.db.prepare('UPDATE mission_steps SET status = \'pending\' WHERE mission_id = ? AND status = \'blocked\'').run(missionId)
+    return this.setStatus(missionId, 'active')
+  }
+
   /**
    * Set a mission's status directly (`active`, `paused`, `failed`).
    * @param missionId - target mission id.

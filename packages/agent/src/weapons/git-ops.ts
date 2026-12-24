@@ -39,7 +39,7 @@ export function createGitOpsTool(ctx: GitOpsContext): NyxTool {
 
   return defineTool({
     name: 'git_ops',
-    description: 'Safe zero-shell Git operations (`status`, `diff`, `log`, `branch`, `commit`) with an automatic pre-commit secret firewall.',
+    description: 'Look at a Git repository or commit in it: status, diff, log, branch, commit. A commit with a key or password in it is refused.',
     parameters: {
       op: { type: 'string', required: true, enum: ['status', 'diff', 'log', 'branch', 'commit'] },
       cwd: { type: 'string' },

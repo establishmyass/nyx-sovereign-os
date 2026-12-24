@@ -19,7 +19,8 @@ import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
 import { extractDocumentText, isBinaryDocument } from '../doc-extract.ts'
-import type { AgentSessionStore } from '../session-store.ts'
+import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
+import type { AgentSessionStore, ScheduledTaskRecord } from '../session-store.ts'
 import {
   assertSafeFilePath,
   buildSanitizedChildEnv,
@@ -186,6 +187,7 @@ export function extractReadableHtml(html: string): { title: string; text: string
 export interface CoreWeaponsContext {
   readonly workspaceRoot: string
   readonly getSessionStore: () => AgentSessionStore
+  readonly ownerTimeZone: () => string
   readonly resolveVaultSecret: (name: string) => string | undefined
   readonly sandboxMode?: SandboxMode
   readonly confinementMode?: PathConfinementMode
@@ -212,7 +214,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
     defineTool({
       name: 'bash_exec',
       runsCommands: true,
-      description: 'Execute a bash command with bounded timeout, optional sandbox isolation (`none`/`ulimit`/`bwrap`/`docker`), and output capture.',
+      description: 'Run a bash command on the server and get its output. Starts in the workspace folder. For a program that keeps running, use process_manage.',
       parameters: {
         command: { type: 'string', required: true },
         cwd: { type: 'string' },
@@ -249,7 +251,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
     defineTool({
       name: 'process_manage',
       runsCommands: true,
-      description: 'Start, list, inspect logs, or stop background shell processes.',
+      description: 'Start a program in the background on the server, list the running ones, read their output, or stop one.',
       parameters: {
         op: { type: 'string', required: true, enum: ['start', 'list', 'logs', 'kill'] },
         id: { type: 'string' },
@@ -304,7 +306,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'fs_read',
-      description: 'Read a UTF-8 file slice (or automatically extract structured text/tables from `.pdf`, `.docx`, `.xlsx`, `.pptx`) with optional 1-indexed startLine and endLine.',
+      description: 'Read a file. Text comes as it is. PDF, Word, Excel and PowerPoint files come as their text. Use startLine and endLine for a part of a long file.',
       parameters: {
         path: { type: 'string', required: true },
         startLine: { type: 'integer' },
@@ -333,7 +335,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'fs_write',
-      description: 'Write UTF-8 content to a file, creating parent directories if needed.',
+      description: 'Write a whole file, and create its folder if needed. It replaces what was there. For a small change, use fs_edit.',
       parameters: {
         path: { type: 'string', required: true },
         content: { type: 'string', required: true },
@@ -349,7 +351,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'fs_edit',
-      description: 'Replace an exact unique substring inside an existing UTF-8 file.',
+      description: 'Change a part of a text file: oldText must stand in the file exactly once, character for character, and is replaced by newText.',
       parameters: {
         path: { type: 'string', required: true },
         oldText: { type: 'string', required: true },
@@ -378,7 +380,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'fs_list',
-      description: 'List directory entries with type and size.',
+      description: 'List a folder with types and sizes.',
       parameters: { path: { type: 'string' } },
       execute: (args) => {
         const target = resolvePath(typeof args.path === 'string' && args.path.trim().length > 0 ? args.path : '.')
@@ -395,7 +397,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'fs_search',
-      description: 'Recursively search text across files under a directory (skips node_modules/.git/dist).',
+      description: 'Find text in all files under a folder.',
       parameters: {
         query: { type: 'string', required: true },
         path: { type: 'string' },
@@ -410,7 +412,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'web_fetch',
-      description: 'SSRF-hardened HTTP GET/fetch following up to 5 validated redirects (blocking loopback, RFC1918, and cloud metadata IPs on every hop) and extracting readable text from HTML unless rawHtml=true.',
+      description: 'Read a web page as text. For a page that needs a click, a sign-in or scripts, use browser_cdp.',
       parameters: {
         url: { type: 'string', required: true },
         maxBytes: { type: 'integer' },
@@ -479,7 +481,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'web_search',
-      description: 'Search the live web using Brave Search API, Tavily API, or DuckDuckGo HTML fallback.',
+      description: 'Search the web. You get titles, addresses and short extracts. Read a page with web_fetch before you rely on it.',
       parameters: {
         query: { type: 'string', required: true },
         limit: { type: 'integer' },
@@ -550,7 +552,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
     defineTool({
       name: 'ssh_exec',
       runsCommands: true,
-      description: 'Execute a command on a remote host via OpenSSH in non-interactive BatchMode.',
+      description: 'Run a command on another computer over SSH.',
       parameters: {
         host: { type: 'string', required: true },
         command: { type: 'string', required: true },
@@ -576,48 +578,66 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'schedule_manage',
-      description: 'Create, list, or delete recurring interval, timezone-aware cron, or one-shot autonomous agent tasks persisted in SQLite.',
+      description: 'Plan something for later: a reminder or a job that you do at that time. When it is due, you get the prompt as a message and your answer reaches the owner. Use `once` with `at` for one time, `cron` for days and times that repeat, `interval` for every so many minutes. Also lists and deletes plans.',
       parameters: {
         op: { type: 'string', required: true, enum: ['create', 'list', 'delete'] },
-        id: { type: 'string' },
-        prompt: { type: 'string' },
-        scheduleKind: { type: 'string', enum: ['interval', 'cron', 'once'] },
-        cronExpr: { type: 'string' },
-        timezone: { type: 'string' },
-        intervalMinutes: { type: 'integer' },
-        delayMinutes: { type: 'integer' },
-        sessionId: { type: 'string' },
+        id: { type: 'string', description: 'The plan to delete.' },
+        prompt: { type: 'string', description: 'What to do or say then, as a full sentence that makes sense without this conversation.' },
+        scheduleKind: { type: 'string', enum: ['once', 'cron', 'interval'] },
+        at: { type: 'string', description: 'For `once`: date and time on the owner\'s clock, such as 2026-12-25T09:00.' },
+        delayMinutes: { type: 'integer', description: 'For `once`, instead of `at`: minutes from now.' },
+        cronExpr: { type: 'string', description: 'For `cron`: minute hour day month weekday, on the owner\'s clock. `0 8 * * 1-5` is every weekday at 8.' },
+        intervalMinutes: { type: 'integer', description: 'For `interval`.' },
+        timezone: { type: 'string', description: 'Only if the owner means another time zone than their own.' },
       },
       execute: (args, callCtx) => {
         const store = ctx.getSessionStore()
         const op = String(args.op ?? 'list')
+        const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+        const show = ({ nextRunAt, sessionId: _sessionId, intervalMs, createdAt: _createdAt, lastRunAt, timezone, ...task }: ScheduledTaskRecord): object => ({
+          ...task,
+          timezone,
+          next: ownerTime(nextRunAt, ctx.ownerTimeZone()),
+          ...(task.scheduleKind === 'interval' ? { intervalMinutes: intervalMs / 60_000 } : {}),
+          ...(lastRunAt === undefined ? {} : { last: ownerTime(lastRunAt, ctx.ownerTimeZone()) }),
+        })
         if (op === 'create') {
-          const prompt = String(args.prompt ?? '').trim()
-          if (prompt.length === 0) throw new Error('schedule_manage create requires prompt.')
-          const minutes = Math.max(1, Number(args.intervalMinutes ?? 60))
-          const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim().length > 0
-            ? args.sessionId.trim()
-            : callCtx.sessionId
-          const scheduleKind = args.scheduleKind === 'cron' || args.scheduleKind === 'once' || args.scheduleKind === 'interval'
+          const prompt = words(args.prompt)
+          if (prompt === '') throw new Error('Say in `prompt` what should happen then.')
+          const timezone = words(args.timezone) || ctx.ownerTimeZone()
+          if (!isTimeZone(timezone)) throw new Error(`"${timezone}" is no time zone. Use a name such as Europe/Berlin.`)
+          const cronExpr = words(args.cronExpr)
+          const at = words(args.at)
+          const minutes = Number(args.intervalMinutes ?? 0)
+          const delay = Number(args.delayMinutes ?? 0)
+          const kind = args.scheduleKind === 'cron' || args.scheduleKind === 'once' || args.scheduleKind === 'interval'
             ? args.scheduleKind
-            : undefined
-          const cronExpr = typeof args.cronExpr === 'string' && args.cronExpr.trim().length > 0 ? args.cronExpr.trim() : undefined
-          const timezone = typeof args.timezone === 'string' && args.timezone.trim().length > 0 ? args.timezone.trim() : undefined
-          const delayMs = typeof args.delayMinutes === 'number' ? Math.max(1, args.delayMinutes) * 60_000 : undefined
-          return store.scheduleTask({
-            sessionId,
+            : cronExpr !== '' ? 'cron' : at !== '' || delay > 0 ? 'once' : 'interval'
+          let runAt = Date.now() + delay * 60_000
+          if (kind === 'once' && at !== '') {
+            const due = readOwnerTime(at, timezone)
+            if (due === undefined) throw new Error(`"${at}" is no date and time. Write it like 2026-12-25T09:00.`)
+            runAt = due
+            if (due < Date.now() - 60_000) throw new Error(`${ownerTime(due, timezone)} is over. It is ${ownerTime(Date.now(), timezone)} now.`)
+          } else if (kind === 'once' && delay <= 0) {
+            throw new Error('Say when, with `at` or `delayMinutes`.')
+          }
+          if (kind === 'interval' && minutes < 1) throw new Error('Say in `intervalMinutes` how often.')
+          if (kind === 'cron' && cronExpr === '') throw new Error('Say in `cronExpr` when.')
+          return show(store.scheduleTask({
+            sessionId: callCtx.sessionId,
             prompt,
-            intervalMs: minutes * 60_000,
-            ...(scheduleKind === undefined ? {} : { scheduleKind }),
-            ...(cronExpr === undefined ? {} : { cronExpr }),
-            ...(timezone === undefined ? {} : { timezone }),
-            ...(delayMs === undefined ? {} : { delayMs }),
-          })
+            scheduleKind: kind,
+            timezone,
+            ...(kind === 'interval' ? { intervalMs: minutes * 60_000 } : {}),
+            ...(kind === 'cron' ? { cronExpr } : {}),
+            ...(kind === 'once' ? { runAt } : {}),
+          }))
         }
         if (op === 'delete') {
           return { deleted: store.deleteScheduledTask(String(args.id ?? '')) }
         }
-        return { tasks: store.listScheduledTasks() }
+        return { plans: store.listScheduledTasks().filter(task => task.enabled).map(show) }
       },
     }),
   ]

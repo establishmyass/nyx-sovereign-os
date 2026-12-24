@@ -334,7 +334,7 @@ export class NyxMeshService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'mesh_register_node',
-            description: 'Register a Mac, Linux, Windows, iOS, Android, or IoT device node in the Nyx Mesh.',
+            description: 'Add a computer or device of the owner.',
             parameters: {
               id: { type: 'string', required: true },
               name: { type: 'string', required: true },
@@ -356,19 +356,19 @@ export class NyxMeshService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mesh_remove_node',
-            description: 'Remove a paired device node from the Nyx Mesh.',
+            description: 'Remove a computer or device of the owner.',
             parameters: { id: { type: 'string', required: true } },
             execute: args => ({ id: String(args.id), removed: this.removeNode(String(args.id)) }),
           })),
           tools.register(defineTool({
             name: 'mesh_list_nodes',
-            description: 'List paired cross-platform devices and live PC GPU bridge status.',
+            description: 'List the owner\'s other computers and devices, and which are online.',
             parameters: {},
             execute: () => ({ nodes: this.listNodes(), pcGpuNodes: this.listOnlinePcGpuNodes() }),
           })),
           tools.register(defineTool({
             name: 'mesh_dispatch',
-            description: 'Dispatch an SSH command or signed webhook action to a paired mesh node.',
+            description: 'Run a command on one of the owner\'s other computers, or trigger an action of a device.',
             parameters: {
               nodeId: { type: 'string', required: true },
               command: { type: 'string' },
@@ -382,7 +382,7 @@ export class NyxMeshService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mesh_iot_control',
-            description: 'Inspect or control Home Assistant smart-home entities.',
+            description: 'See or switch the smart home through Home Assistant: lights, heating, sensors, locks.',
             parameters: {
               mode: { type: 'string', required: true, enum: ['list_states', 'get_state', 'call_service'] },
               domain: { type: 'string' },
@@ -400,7 +400,7 @@ export class NyxMeshService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mesh_a2a_discover',
-            description: 'Fetch and validate a peer agent A2A v1.0.0 Agent Card.',
+            description: 'Look up another AI agent on the network and what it can do.',
             parameters: { baseUrl: { type: 'string', required: true } },
             execute: async args => discoverA2APeer(String(args.baseUrl), {
               timeoutMs: this.opts.timeoutMs ?? 20_000,
@@ -409,7 +409,7 @@ export class NyxMeshService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mesh_a2a_delegate',
-            description: 'Delegate a task to a remote A2A v1.0.0 peer agent via JSON-RPC 2.0 SendMessage.',
+            description: 'Give a task to another AI agent on the network.',
             parameters: {
               rpcUrl: { type: 'string', required: true },
               messageText: { type: 'string', required: true },
@@ -429,7 +429,7 @@ export class NyxMeshService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mesh_a2a_tasks',
-            description: 'List or cancel inbound A2A Protocol v1.0.0 peer tasks received on POST /a2a/jsonrpc.',
+            description: 'List or cancel tasks that other AI agents gave to you.',
             parameters: {
               op: { type: 'string', required: true, enum: ['list', 'cancel'] },
               taskId: { type: 'string' },

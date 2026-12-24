@@ -5,6 +5,7 @@
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { sendPieces } from './pieces.ts'
 
 export interface FeishuInboundMessage {
   readonly messageId: string
@@ -29,7 +30,7 @@ export function computeFeishuSignature(timestampSec: string, secret: string): st
   return createHmac('sha256', stringToSign).digest('base64')
 }
 
-export async function sendFeishu(input: {
+interface SendFeishuInput {
   readonly text: string
   readonly webhookUrl?: string
   readonly webhookSecret?: string
@@ -39,7 +40,13 @@ export async function sendFeishu(input: {
   readonly receiveIdType?: 'chat_id' | 'open_id'
   readonly timeoutMs?: number
   readonly fetchFn?: typeof fetch
-}): Promise<{ ok: boolean; status: number; error?: string }> {
+}
+
+export async function sendFeishu(input: SendFeishuInput): Promise<{ ok: boolean; status: number; error?: string }> {
+  return sendPieces(input.text, 4000, result => result.ok, text => sendFeishuPiece({ ...input, text }))
+}
+
+async function sendFeishuPiece(input: SendFeishuInput): Promise<{ ok: boolean; status: number; error?: string }> {
   const fetchImpl = input.fetchFn ?? fetch
   const timeoutMs = input.timeoutMs ?? 10_000
 
@@ -47,7 +54,7 @@ export async function sendFeishu(input: {
   if (input.webhookUrl && !input.receiveId) {
     const body: Record<string, unknown> = {
       msg_type: 'text',
-      content: { text: input.text.slice(0, 4000) },
+      content: { text: input.text },
     }
     if (input.webhookSecret) {
       const ts = String(Math.floor(Date.now() / 1000))
@@ -92,7 +99,7 @@ export async function sendFeishu(input: {
         body: JSON.stringify({
           receive_id: input.receiveId,
           msg_type: 'text',
-          content: JSON.stringify({ text: input.text.slice(0, 4000) }),
+          content: JSON.stringify({ text: input.text }),
         }),
         signal: AbortSignal.timeout(timeoutMs),
       },

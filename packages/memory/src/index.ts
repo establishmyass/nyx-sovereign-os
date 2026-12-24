@@ -19,7 +19,7 @@ import {
   AVATAR_SHAPES,
   PERSONA_ARCHETYPES,
   PERSONA_MOODS,
-  buildAwakeningMemories,
+  RETIRED_SEED_KEYS,
   renderPersonaCharter,
 } from './persona.ts'
 import { PersonalMemoryStore } from './store.ts'
@@ -70,7 +70,7 @@ export {
   DEFAULT_PRIMARY_AVATAR,
   PERSONA_ARCHETYPES,
   PERSONA_MOODS,
-  buildAwakeningMemories,
+  RETIRED_SEED_KEYS,
   clampIntimacyLevel,
   renderPersonaCharter,
 } from './persona.ts'
@@ -86,13 +86,13 @@ export interface NyxMemoryOptions {
   readonly path?: string
   readonly maxPinnedBytes?: number
   readonly maxContentBytes?: number
-  readonly seedAwakening?: boolean
   readonly registerTools?: boolean
   readonly injectPrompt?: boolean
   readonly initialPersona?: PersonaProfilePatch
 }
 
 const CATEGORIES = ['identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge'] as const
+const TRUST_HINT = '`owner-verified` if the owner told you, `external-untrusted` if it comes from a page, mail or file. Without it, it counts as your own conclusion.'
 const TRUST_TIERS = ['owner-verified', 'agent-inferred', 'external-untrusted'] as const
 
 export class NyxMemoryService extends BaseNyxService {
@@ -118,11 +118,8 @@ export class NyxMemoryService extends BaseNyxService {
       this.opts.path ?? ':memory:',
       this.opts.maxContentBytes ?? 8192,
     )
-    if (this.opts.seedAwakening !== false && this.store.stats().totalMemories === 0) {
-      const profile = this.getPersona()
-      for (const item of buildAwakeningMemories(profile)) {
-        this.store.remember(item)
-      }
+    for (const item of this.store.listPinned()) {
+      if (item.source === 'awakening' && RETIRED_SEED_KEYS.includes(item.key ?? '')) this.store.forget(item.id)
     }
 
     if (this.opts.injectPrompt !== false) {
@@ -149,7 +146,7 @@ export class NyxMemoryService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'memory_remember',
-            description: 'Persist a durable personal memory (rejects secrets and prompt-poisoning payloads).',
+            description: 'Remember something for all later conversations: who the owner is, what they like, people, plans, decisions. Write one fact as a full sentence that makes sense alone. Set pinned only for what matters in nearly every conversation, such as the owner\'s name. Never store passwords or keys.',
             parameters: {
               key: { type: 'string' },
               category: { type: 'string', required: true, enum: CATEGORIES },
@@ -157,7 +154,7 @@ export class NyxMemoryService extends BaseNyxService {
               tags: { type: 'array', items: { type: 'string' } },
               importance: { type: 'integer' },
               pinned: { type: 'boolean' },
-              trustTier: { type: 'string', enum: TRUST_TIERS },
+              trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
             },
             execute: args => this.remember({
               ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
@@ -166,33 +163,33 @@ export class NyxMemoryService extends BaseNyxService {
               ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
               ...(typeof args.importance === 'number' ? { importance: args.importance } : {}),
               pinned: args.pinned === true,
-              trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'owner-verified',
+              trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'agent-inferred',
               source: 'agent',
             }),
           })),
           tools.register(defineTool({
             name: 'memory_supersede',
-            description: 'Non-destructively replace an outdated memory while preserving audit history via supersededBy.',
+            description: 'Replace a memory that is no longer true with the new fact.',
             parameters: {
               oldIdOrKey: { type: 'string', required: true },
               category: { type: 'string', required: true, enum: CATEGORIES },
               content: { type: 'string', required: true },
               key: { type: 'string' },
               pinned: { type: 'boolean' },
-              trustTier: { type: 'string', enum: TRUST_TIERS },
+              trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
             },
             execute: args => this.supersedeMemory(String(args.oldIdOrKey), {
               ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
               category: args.category as MemoryCategory,
               content: String(args.content ?? ''),
               pinned: args.pinned === true,
-              trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'owner-verified',
+              trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'agent-inferred',
               source: 'agent',
             }),
           })),
           tools.register(defineTool({
             name: 'memory_recall',
-            description: 'Hybrid FTS5 + local vector + HippoRAG 2 spreading recall across living personal memories.',
+            description: 'Look in your long-term memory. Do it before you ask the owner something that they may have told you already.',
             parameters: {
               query: { type: 'string', required: true },
               category: { type: 'string', enum: CATEGORIES },
@@ -210,19 +207,19 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_forget',
-            description: 'Delete a personal memory by id or key.',
+            description: 'Delete a memory, when the owner asks for it or it was wrong.',
             parameters: { idOrKey: { type: 'string', required: true } },
             execute: args => ({ deleted: this.forget(String(args.idOrKey)) }),
           })),
           tools.register(defineTool({
             name: 'memory_profile',
-            description: 'Inspect pinned memories, open commitments, entity count, and memory stats.',
+            description: 'See the memories that are always in mind, open promises and numbers about your memory.',
             parameters: {},
             execute: () => this.profileSnapshot(),
           })),
           tools.register(defineTool({
             name: 'memory_commitment_add',
-            description: 'Track a personal commitment or follow-up check-in.',
+            description: 'Note a promise or something to follow up on, without an alarm. For something that should happen at a time, use schedule_manage.',
             parameters: { title: { type: 'string', required: true }, note: { type: 'string' }, dueAt: { type: 'integer' } },
             execute: args => this.addCommitment({
               title: String(args.title ?? ''),
@@ -232,19 +229,19 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_commitment_done',
-            description: 'Mark an open commitment as completed.',
+            description: 'Mark a promise as kept.',
             parameters: { id: { type: 'string', required: true } },
             execute: args => ({ updated: this.completeCommitment(String(args.id)) }),
           })),
           tools.register(defineTool({
             name: 'memory_commitment_list',
-            description: 'List open or completed commitments.',
+            description: 'List open or kept promises.',
             parameters: { status: { type: 'string', enum: ['open', 'done'] } },
             execute: args => this.listCommitments(args.status as CommitmentStatus | undefined),
           })),
           tools.register(defineTool({
             name: 'persona_tune',
-            description: 'Live-tune Nyx persona name, owner pet name, archetype, mood, intimacy (1-5), standing whispers, or living visual face (shape, color, expression, accessory, label).',
+            description: 'Change your name, what you call the owner, your character, mood, closeness, standing instructions or face, when the owner asks for it.',
             parameters: {
               agentName: { type: 'string' },
               ownerTitle: { type: 'string' },
@@ -287,7 +284,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_entity_link',
-            description: 'Link two knowledge-graph entities with a bi-temporal relation edge.',
+            description: 'Note how two people or things are related, such as "Anna is the sister of Ben".',
             parameters: {
               fromName: { type: 'string', required: true },
               relation: { type: 'string', required: true },
@@ -303,7 +300,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_entity_invalidate',
-            description: 'Close a temporal knowledge-graph relation edge non-destructively (valid_until).',
+            description: 'Mark a relation between two people or things as over.',
             parameters: {
               fromName: { type: 'string', required: true },
               relation: { type: 'string', required: true },
@@ -319,7 +316,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_entity_graph',
-            description: 'Inspect active or historical knowledge-graph edges around an entity.',
+            description: 'See what you know about a person or thing and its relations.',
             parameters: {
               entityName: { type: 'string', required: true },
               includeHistorical: { type: 'boolean' },
@@ -331,7 +328,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_consolidate',
-            description: 'Consolidate duplicate memories and prune low-importance stale episodic items.',
+            description: 'Tidy your memory: merge doubles and drop unimportant old entries.',
             parameters: { staleDays: { type: 'integer' }, similarityThreshold: { type: 'number' } },
             execute: args => this.consolidateMemories({
               ...(typeof args.staleDays === 'number' ? { staleDays: args.staleDays } : {}),
@@ -406,10 +403,10 @@ export class NyxMemoryService extends BaseNyxService {
     const pinned = this.store.listPinned()
     if (pinned.length === 0) return ''
     const maxBytes = this.opts.maxPinnedBytes ?? 4096
-    const lines: string[] = ['Pinned Personal Memories:']
+    const lines: string[] = ['## What you always remember about the owner']
     let used = 0
     for (const item of pinned) {
-      const line = `- [${item.category}${item.key ? `:${item.key}` : ''}] ${item.content}`
+      const line = `- ${item.content}${item.key ? ` (${item.key})` : ''}`
       const bytes = Buffer.byteLength(line, 'utf8')
       if (used + bytes > maxBytes) break
       lines.push(line)

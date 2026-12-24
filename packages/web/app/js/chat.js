@@ -1,6 +1,6 @@
 /** The Chat screen. */
 
-import { OfflineError, call, db, load, newKey } from './api.js'
+import { OfflineError, call, db, load, newKey, timeZone } from './api.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import * as live from './live.js'
@@ -247,7 +247,7 @@ export function chatScreen() {
     const words = text ?? input.value.trim()
     if (words === '' && files.length === 0) return
     if (sessionId === '') open(`app-${newKey().slice(0, 12)}`, false)
-    const message = { clientKey: newKey(), sessionId, text: words, attachments: text === undefined ? files : [], createdAt: Date.now() }
+    const message = { clientKey: newKey(), sessionId, text: words, attachments: text === undefined ? files : [], createdAt: Date.now(), timeZone: timeZone() }
     if (text === undefined) {
       input.value = ''
       files = []

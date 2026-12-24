@@ -5,7 +5,7 @@
  */
 
 import { createHmac } from 'node:crypto'
-import { BaseNyxService, NyxError, defineTool, type Disposer, type NyxKernel } from '@nyx-os/kernel'
+import { BaseNyxService, NyxError, defineTool, type Disposer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
 import { sampleVpsHealth } from './health.ts'
 import { bypassesQuietHours, isWithinQuietHours } from './quiet-hours.ts'
 import type {
@@ -105,13 +105,15 @@ export class NyxPulseService extends BaseNyxService {
 
   override start(kernel: NyxKernel): void {
     super.start(kernel)
+    const waiting = kernel.get<SettingsStore>('settings')?.get('waitingAlerts')
+    if (Array.isArray(waiting)) this.digestBuffer.push(...waiting.filter((item: Partial<PulseMessage> | null): item is PulseMessage => typeof item?.title === 'string' && typeof item.body === 'string'))
     if (this.cfg.registerTools) {
       const tools = kernel.get<import('@nyx-os/kernel').ToolRegistry>('tools')
       if (tools !== undefined) {
         this.disposers.push(
           tools.register(defineTool({
             name: 'pulse_notify',
-            description: 'Send a proactive briefing or alert to the owner (respects quiet hours for low/normal urgency).',
+            description: 'Alert the owner on their phone and computer. Only for something that they would want to know now. `low` and `normal` wait until their quiet hours are over.',
             parameters: {
               title: { type: 'string', required: true },
               body: { type: 'string', required: true },
@@ -127,7 +129,7 @@ export class NyxPulseService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'pulse_status',
-            description: 'Inspect VPS CPU, memory, disk health, buffered quiet-hours digest count, and recent notifications.',
+            description: 'See how the server is doing: processor, memory, disk, and recent alerts.',
             parameters: {},
             execute: () => ({
               health: this.health(),
@@ -188,17 +190,24 @@ export class NyxPulseService extends BaseNyxService {
 
     if (isWithinQuietHours(this.cfg.quietHours, nowDate) && !bypassesQuietHours(urgency)) {
       this.digestBuffer.push(message)
+      this.saveDigest()
       return { delivered: false, deferredToDigest: true, channels: ['digest'] }
     }
     return this.deliverNow(message)
   }
 
+  /** Kept on disk, because the server may restart during the night. */
+  private saveDigest(): void {
+    this.kernelRef?.get<SettingsStore>('settings')?.set('waitingAlerts', this.digestBuffer.slice(-100))
+  }
+
   async flushDigest(): Promise<{ count: number; delivered: boolean }> {
     if (this.digestBuffer.length === 0) return { count: 0, delivered: false }
     const items = this.digestBuffer.splice(0)
-    const body = items.map(item => `• **[${item.source}] ${item.title}**: ${item.body}`).join('\n')
+    this.saveDigest()
+    const body = items.map(item => `• ${item.title}: ${item.body}`).join('\n')
     const res = await this.deliverNow({
-      title: `Quiet-Hours Digest (${items.length})`,
+      title: items.length === 1 ? 'While it was quiet' : `While it was quiet: ${items.length} things`,
       body,
       urgency: 'normal',
       source: 'pulse-digest',

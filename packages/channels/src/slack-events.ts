@@ -5,6 +5,7 @@
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { sendPieces } from './pieces.ts'
 
 export interface SlackInboundEvent {
   readonly channel: string
@@ -67,14 +68,20 @@ export function parseSlackInboundEvent(payload: unknown): SlackInboundEvent | un
   }
 }
 
-export async function postSlackThreadReply(input: {
+interface PostSlackThreadReplyInput {
   readonly botToken?: string | undefined
   readonly channel: string
   readonly threadTs?: string | undefined
   readonly text: string
   readonly fetchFn?: typeof fetch | undefined
   readonly timeoutMs?: number | undefined
-}): Promise<boolean> {
+}
+
+export async function postSlackThreadReply(input: PostSlackThreadReplyInput): Promise<boolean> {
+  return sendPieces(input.text, 3900, sent => sent, text => postSlackThreadReplyPiece({ ...input, text }))
+}
+
+async function postSlackThreadReplyPiece(input: PostSlackThreadReplyInput): Promise<boolean> {
   if (!input.botToken) return false
   const fetchFn = input.fetchFn ?? fetch
   const res = await fetchFn('https://slack.com/api/chat.postMessage', {
@@ -85,7 +92,7 @@ export async function postSlackThreadReply(input: {
     },
     body: JSON.stringify({
       channel: input.channel,
-      text: input.text.slice(0, 3900),
+      text: input.text,
       ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
     }),
     signal: AbortSignal.timeout(input.timeoutMs ?? 15_000),
