@@ -21,15 +21,16 @@ export function h(tag, props = {}, ...children) {
     else if (key === 'value' || key === 'checked' || key === 'disabled') /** @type {any} */ (el)[key] = value
     else el.setAttribute(key, value === true ? '' : TRANSLATED_ATTRS.has(key) ? t(String(value)) : String(value))
   }
-  el.append(...nodes(children))
+  // `dir="auto"` marks what a person wrote, or she did. That stays as it is, in whatever language.
+  el.append(...nodes(children, props.dir !== 'auto'))
   return el
 }
 
-/** @param {unknown} value @returns {(Node | string)[]} */
-function nodes(value) {
-  if (Array.isArray(value)) return value.flatMap(nodes)
+/** @param {unknown} value @param {boolean} isOurs whether it is in the app's own words @returns {(Node | string)[]} */
+function nodes(value, isOurs) {
+  if (Array.isArray(value)) return value.flatMap(item => nodes(item, isOurs))
   if (value === undefined || value === null || value === false || value === '') return []
-  return [value instanceof Node ? value : t(String(value))]
+  return [value instanceof Node ? value : isOurs ? t(String(value)) : String(value)]
 }
 
 const ICONS = {

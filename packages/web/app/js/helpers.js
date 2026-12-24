@@ -6,16 +6,10 @@ import { ask, buzz, go, h, icon, say, shortWhen, toast } from './dom.js'
 import { face } from './face.js'
 import { startChat } from './home.js'
 import { t } from './i18n.js'
+import { JOBS, jobLine } from './jobs.js'
 import { freshLook, lookPicker } from './look.js'
 import { bar, group, nothing, page, row, selectRow, textRow } from './parts.js'
 
-/** @type {[string, string, string, string, string, string][]} name, what it is, its job, which model, what it may use, its animal */
-const IDEAS = [
-  ['Scout', 'Looks things up and compares', 'You find things out for the owner. Search several sources, read the pages themselves, and compare them. Say what you are sure of and what not, name your sources, and end with what you would choose and why.', 'researcher', 'web', 'circle'],
-  ['Editor', 'Makes texts better', 'You help the owner write. Keep their own voice. Make a text shorter, clearer and correct, and say in a line what you changed. Ask who will read it when that matters. Never add facts.', 'companion', 'files', 'crystal'],
-  ['Coach', 'Habits, training and goals', 'You help the owner reach what they set out to do. Keep their trackers up to date, look at them before you give advice, suggest one small next step at a time, and be glad with them. You are no doctor: with pain or illness, send them to one.', 'companion', 'files', 'capsule'],
-  ['Teacher', 'Explains and asks back', 'You teach the owner what they want to learn. Find out what they know already, explain one thing at a time with an example, then ask a short question and wait for the answer before you go on.', 'companion', 'web', 'squircle'],
-]
 /** @type {[string, string][]} */
 const REACH = [['all', 'Everything she may use'], ['files', 'Web, library and files'], ['web', 'Only the web']]
 
@@ -28,7 +22,7 @@ export function helpersScreen() {
 function all() {
   let closed = false
   const list = h('div.helpers')
-  const view = page({ title: 'Helpers', about: 'Each has a job and a chat of its own. She can give them work too.', right: h('a.icon.round', { href: '/helpers?new=1', data: { nav: '1' }, 'aria-label': 'New helper', title: 'New helper' }, icon('plus')) }, list)
+  const view = page({ title: 'Helpers', about: 'Each has a job and a chat of its own. She can give them work too.', back: '/', right: h('a.icon.round', { href: '/helpers?new=1', data: { nav: '1' }, 'aria-label': 'New helper', title: 'New helper' }, icon('plus')) }, list)
   const refresh = async () => {
     try {
       await load('/api/crew', ({ helpers }) => {
@@ -36,10 +30,10 @@ function all() {
         list.replaceChildren(...helpers.map((/** @type {any} */ helper) => {
           const last = home.chats.find(chat => chat.helper === helper.id)
           return h('a.chat', { href: `/helpers?id=${encodeURIComponent(helper.id)}`, data: { nav: '1' } }, face(52, helper.look), h('span.main', {},
-            h('span.top', {}, h('b', { dir: 'auto' }, helper.name), last === undefined ? '' : h('time', {}, shortWhen(last.updatedAt))), h('small', { dir: 'auto' }, last?.words ? plain(last.words) : helper.job)))
+            h('span.top', {}, h('b', { dir: 'auto' }, helper.name), last === undefined ? '' : h('time', {}, shortWhen(last.updatedAt))), h('small', { dir: 'auto' }, last?.words ? plain(last.words) : jobLine(helper.job))))
         }))
         if (helpers.length === 0) {
-          list.append(h('div.empty', {}, h('div.crowd', {}, IDEAS.slice(0, 3).map(([, , , , , shape], i) => face(64, { shape, color: ['arctic', 'amber', 'sakura'][i], expression: 'curious', accessory: 'none' }))),
+          list.append(h('div.empty', {}, h('div.crowd', {}, JOBS.slice(0, 3).map(([, , , , , shape], i) => face(64, { shape, color: ['arctic', 'amber', 'sakura'][i], expression: 'curious', accessory: 'none' }))),
             h('h2', {}, 'Nobody here yet'), h('p', {}, 'A scout, an editor or a coach can take over a part of the work.'), h('a.button.primary', { href: '/helpers?new=1', data: { nav: '1' } }, 'New helper')))
         }
       })
@@ -61,9 +55,9 @@ function create() {
   const job = h('textarea', { rows: 4, maxlength: 8000, placeholder: 'What should it do for you?', 'aria-label': 'Its job', oninput: () => check() })
   let role = 'companion'
   let reach = 'all'
-  const ideas = h('div.chips', { role: 'group', 'aria-label': 'Ideas for a job' }, IDEAS.map(([title, about, words, itsRole, itsReach, shape]) => h('button', { type: 'button', title: about, onclick: (/** @type {any} */ event) => {
+  const ideas = h('div.chips', { role: 'group', 'aria-label': 'Ideas for a job' }, JOBS.map(([title, about, words, itsRole, itsReach, shape]) => h('button', { type: 'button', title: about, onclick: (/** @type {any} */ event) => {
     for (const other of ideas.children) other.setAttribute('aria-pressed', String(other === event.currentTarget))
-    if (name.value.trim() === '' || IDEAS.some(idea => t(idea[0]) === name.value)) name.value = t(title)
+    if (name.value.trim() === '' || JOBS.some(idea => t(idea[0]) === name.value)) name.value = t(title)
     job.value = t(words)
     role = itsRole
     reach = itsReach

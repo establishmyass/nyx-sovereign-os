@@ -3,7 +3,8 @@
 import { OfflineError, call, db, load } from './api.js'
 import { ask, chooseFrom, go, h, icon, iconButton, say, shortWhen, toast } from './dom.js'
 import { face, herName } from './face.js'
-import { locale } from './i18n.js'
+import { locale, t } from './i18n.js'
+import { jobLine } from './jobs.js'
 import * as live from './live.js'
 
 /** @typedef {{ id: string, title: string, updatedAt: number, words: string, isMine: boolean, isBusy: boolean, helper: string }} Chat */
@@ -55,10 +56,10 @@ export const plain = words => words.replace(/```[\s\S]*?(?:```|$)/g, ' ').replac
 export function chatRow(chat, { small = false, current = false } = {}) {
   const helper = helperOf(chat.helper)
   const place = placeOf(chat.id)
-  const words = chat.isBusy ? 'Working on it' : chat.words === '' ? helper?.job ?? '' : plain(chat.words)
-  const title = helper !== undefined && !small ? helper.name : chat.title
+  const words = chat.isBusy ? t('Working on it') : chat.words === '' ? jobLine(helper?.job ?? '') : plain(chat.words)
+  const title = helper === undefined ? chat.title : small ? `${helper.name}: ${chat.title}` : helper.name
   const link = h('a.chat', { href: `/?chat=${encodeURIComponent(chat.id)}`, data: { nav: '1' }, 'aria-current': current ? 'page' : undefined, oncontextmenu: (/** @type {Event} */ event) => { event.preventDefault(); void manageChat(chat) } },
-    face(small ? 30 : 52, helper?.look),
+    small ? '' : face(52, helper?.look),
     h('span.main', {},
       h('span.top', {}, h('b', { dir: 'auto' }, title), small ? '' : h('time', {}, shortWhen(chat.updatedAt))),
       small ? '' : h('small', { dir: 'auto' }, place === '' ? '' : h('span.place', {}, place), chat.isMine && !chat.isBusy ? icon('send') : '', words)))
@@ -67,7 +68,7 @@ export function chatRow(chat, { small = false, current = false } = {}) {
 
 /** A helper that nobody has talked with yet. @param {Helper} helper */
 export const helperRow = helper => h('a.chat', { href: `/helpers?id=${encodeURIComponent(helper.id)}`, data: { nav: '1' } }, face(52, helper.look),
-  h('span.main', {}, h('span.top', {}, h('b', { dir: 'auto' }, helper.name)), h('small', { dir: 'auto' }, helper.job)))
+  h('span.main', {}, h('span.top', {}, h('b', { dir: 'auto' }, helper.name)), h('small', { dir: 'auto' }, jobLine(helper.job))))
 
 /** Chats whose name or text has these words. @param {string} query @returns {Promise<Chat[]>} */
 export async function searchChats(query) {

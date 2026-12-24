@@ -25,7 +25,7 @@ const CHARACTERS = [
 /** @type {[string, string][]} */
 const MOODS = [['balanced', 'Balanced'], ['playful', 'Playful'], ['tender', 'Gentle'], ['passionate', 'Lively'], ['focused', 'Focused']]
 /** @type {[string, string][]} */
-const CLOSENESS = [['1', 'Polite'], ['2', 'Friendly'], ['3', 'Familiar'], ['4', 'Close'], ['5', 'Very close']]
+const CLOSENESS = [['1', 'Polite'], ['2', 'Friendly'], ['3', 'Familiar'], ['4', 'Quite close'], ['5', 'Very close']]
 /** @type {[string, string][]} */
 const THEMES = [['', 'Like this device'], ['dark', 'Dark'], ['light', 'Light']]
 /** @type {[string, string][]} */
@@ -279,7 +279,7 @@ function voicePage({ voice, persona }, refresh) {
       selectRow({ title: 'Speed', options: [['0.85', 'Slow'], ['1', 'Normal'], ['1.2', 'Fast'], ['1.45', 'Very fast']], value: localStorage.getItem('nyx.rate') ?? '1', change: value => keep('nyx.rate', value) }),
       row({ title: 'Hear it', onclick: () => readAloud(t(`Hi, I'm ${persona.agentName}. This is how I sound.`), toast) }),
     ], { note: 'The voice and its speed count for this device only.' }),
-    group('How she understands you', [row({ title: voice.listenUrl ? 'Your own speech server' : voice.canListen ? 'Your AI provider' : hasOwn ? 'This browser' : 'Not set up', lead: h(`span.dotted${voice.canListen || hasOwn ? '.good' : ''}`) }), row({ title: 'Use a speech server of your own', onclick: edit })],
+    group('How she understands you', [row({ title: voice.listenUrl ? 'Your own speech server' : voice.canListen ? 'Your AI provider' : hasOwn ? 'This browser' : 'Not set up', value: voice.canListen || hasOwn ? h('span.dotted.good') : '' }), row({ title: 'Use a speech server of your own', onclick: edit })],
       { note: voice.listenUrl ? 'Your recordings stay on your own computers.' : voice.canListen ? 'The provider whose key you saved. Your recordings go there.' : hasOwn ? 'This browser\'s built-in speech recognition (add an OpenAI or Gemini key, or your own speech server, for private audio)' : 'Needs an OpenAI or Gemini key, or your own speech server. DeepSeek can\'t do it.' }),
   ]
 }
@@ -341,9 +341,11 @@ function browserPage(isClosed) {
       size = { width: shot.width ?? size.width, height: shot.height ?? size.height }
       picture.src = `data:${shot.mimeType ?? 'image/jpeg'};base64,${shot.dataBase64}`
       picture.hidden = false
+      controls.hidden = false
       words.hidden = true
     } catch {
       picture.hidden = true
+      controls.hidden = true
       words.hidden = false
       words.textContent = t('Her browser isn\'t running. It needs a server with at least 4 GB of memory.')
     }
@@ -359,9 +361,10 @@ function browserPage(isClosed) {
   const each = async () => { while (!isClosed()) { if (document.visibilityState === 'visible') await look(); await new Promise(resolve => { setTimeout(resolve, 1500) }) } }
   void each()
   const key = (/** @type {string} */ name, /** @type {object} */ input) => h('button.small', { type: 'button', onclick: () => send(input) }, name)
-  return [h('section.group', {}, frame, h('p.note', {}, 'When a page needs you, like for a sign-in, do it here and tell her to go on.')),
+  const controls = h('div.stack', { hidden: true },
     h('form.inline', { onsubmit: (/** @type {Event} */ event) => { event.preventDefault(); const url = address.value.trim(); if (url !== '') void send({ kind: 'navigate', url: /^https?:/.test(url) ? url : `https://${url}` }) } }, address, h('button', { type: 'submit' }, 'Go')),
     h('form.inline', { onsubmit: async (/** @type {Event} */ event) => { event.preventDefault(); if (type.value !== '') { const text = type.value; type.value = ''; await send({ kind: 'text', text }) } } }, type, h('button', { type: 'submit' }, 'Write')),
-    h('div.buttons', {}, key('Back', { kind: 'navigate', navAction: 'back' }), key('Reload', { kind: 'navigate', navAction: 'reload' }), key('Enter', { kind: 'key', key: 'Enter' }), key('Delete', { kind: 'key', key: 'Backspace' }), key('Tab', { kind: 'key', key: 'Tab' }), key('Up', { kind: 'wheel', x: 640, y: 400, deltaY: -500 }), key('Down', { kind: 'wheel', x: 640, y: 400, deltaY: 500 }))]
+    h('div.buttons', {}, key('Back', { kind: 'navigate', navAction: 'back' }), key('Reload', { kind: 'navigate', navAction: 'reload' }), key('Enter', { kind: 'key', key: 'Enter' }), key('Delete', { kind: 'key', key: 'Backspace' }), key('Tab', { kind: 'key', key: 'Tab' }), key('Up', { kind: 'wheel', x: 640, y: 400, deltaY: -500 }), key('Down', { kind: 'wheel', x: 640, y: 400, deltaY: 500 })))
+  return [h('section.group', {}, frame, h('p.note', {}, 'When a page needs you, like for a sign-in, do it here and tell her to go on.')), controls]
 }
 

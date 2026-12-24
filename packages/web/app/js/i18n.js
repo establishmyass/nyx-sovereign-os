@@ -3,7 +3,7 @@
  * English stays verbatim when active language is `en`, so CI and English browsers see zero change.
  */
 
-import { ZH, ZH_PATTERNS } from './zh.js'
+import { translate } from './zh.js'
 
 /** @typedef {'auto' | 'zh' | 'en'} LangMode */
 /** @typedef {'zh' | 'en'} AppLang */
@@ -85,12 +85,5 @@ export function setLangMode(mode) {
  */
 export function t(input, lang) {
   const active = lang ?? currentLang()
-  if (active !== 'zh' || typeof input !== 'string' || input === '') return input
-  const exact = ZH[input]
-  if (exact !== undefined) return exact
-  for (const [pattern, format] of ZH_PATTERNS) {
-    const match = pattern.exec(input)
-    if (match !== null) return format(...match.slice(1).map(part => part ?? ''))
-  }
-  return input
+  return active !== 'zh' || typeof input !== 'string' || input === '' ? input : translate(input)
 }

@@ -5,6 +5,7 @@ import { helperOf, home, loadHome, manageChat, onHome, placeOf } from './chats.j
 import { buzz, h, icon, iconButton, say, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { currentLang, t } from './i18n.js'
+import { jobLine } from './jobs.js'
 import * as live from './live.js'
 import { BLOCK_MS, browserSpeechCtor, openMic, toWav } from './mic.js'
 import { bar } from './parts.js'
@@ -155,9 +156,9 @@ export function chatScreen() {
 
   function welcome() {
     const look = helperOf(withHelper)
-    const job = look?.job ?? ''
+    const job = jobLine(look?.job ?? '')
     return h('div.empty.waiting', {}, face(120, look?.look), h('h2', {}, `Hi, I'm ${helper || herName()}`),
-      isKeyMissing ? h('p', {}, 'Before I can answer, I need a key for an AI model.') : h('p', { dir: 'auto' }, job === '' ? 'Ask me something, or give me something to do.' : job.length > 160 ? `${job.slice(0, 150).replace(/\s+\S*$/, '')}…` : job),
+      isKeyMissing ? h('p', {}, 'Before I can answer, I need a key for an AI model.') : h('p', { dir: 'auto' }, job === '' ? t('Ask me something, or give me something to do.') : job.length > 160 ? `${job.slice(0, 150).replace(/\s+\S*$/, '')}…` : job),
       isKeyMissing ? h('a.button.primary', { href: '/settings?page=model', data: { nav: '1' } }, 'Add a key')
         : look !== undefined ? '' : h('div.starters', {}, STARTERS.map(text => h('button', { type: 'button', onclick: () => { input.value = t(text); resize(); input.focus() } }, text))))
   }

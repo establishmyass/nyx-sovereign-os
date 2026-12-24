@@ -74,13 +74,13 @@ export function connectionsScreen() {
     body.replaceChildren(
       accountsGroup(data, refresh),
       group('Chat apps', apps.map(app => row({
-        title: APPS[app.channel] ?? app.channel, lead: dot(app.connected ? app.allowedCount > 0 ? '.good' : '.bad' : ''),
-        sub: app.connected && app.allowedCount === 0 ? 'Connected, but she answers nobody yet. Add your account.' : '',
-        value: app.connected ? app.allowedCount === 0 ? '' : `${app.allowedCount} ${app.allowedCount === 1 ? 'account' : 'accounts'}` : 'Connect', onclick: () => openApp(app),
+        title: APPS[app.channel] ?? app.channel,
+        sub: app.connected && app.allowedCount === 0 ? h('small.bad', {}, 'She answers nobody there yet. Add your account.') : '',
+        value: app.connected ? app.allowedCount === 0 ? 'Finish' : [dot('.good'), `${app.allowedCount} ${app.allowedCount === 1 ? 'account' : 'accounts'}`] : 'Connect', onclick: () => openApp(app),
       })), { note: 'There she answers only the accounts that you allow.' }),
       data.turnedAway.length === 0 ? '' : group('Got no answer', data.turnedAway.slice(0, 5).map((/** @type {any} */ item) => row({ title: item.senderName || item.senderId, sub: `Wrote on ${APPS[item.channel] ?? item.channel}. Account ${item.senderId}` })), { note: 'If one of these is you, allow the account above.' }),
       group('Web search', [
-        ...data.search.map((/** @type {any} */ key) => row({ title: key.label, lead: dot(key.configured ? '.good' : ''), sub: key.configured ? '' : SEARCH[key.name], value: key.configured ? 'On' : 'Set up', onclick: () => editKey(key, refresh) })),
+        ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.configured ? '' : SEARCH[key.name], value: key.configured ? [dot('.good'), 'On'] : 'Set up', onclick: () => editKey(key, refresh) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
       ], { note: isSet ? 'She uses the first of these that is set up, and the next one when it fails.' : 'Without one of these she asks DuckDuckGo, which often turns away servers.' }),
       h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your computers')), computers, h('p.note', {}, 'For an AI model at home, or to show her your screen.')),
@@ -93,8 +93,8 @@ export function connectionsScreen() {
     const { computers: all } = await call('/api/computers').catch(() => ({ computers: [] }))
     if (closed) return
     computers.replaceChildren(...all.map((/** @type {any} */ pc) => row({
-      title: pc.name, lead: dot(pc.isOnline ? '.good' : ''),
-      sub: [pc.isOnline ? t('Connected') : t(`Last seen ${when(pc.lastSeenAt)}`), pc.models.length > 0 ? t(`runs ${pc.models.slice(0, 2).join(', ')}`) : '', pc.sharesScreen ? t('shares its screen') : ''].filter(Boolean).join(' · '),
+      title: pc.name, lead: 'devices', value: pc.isOnline ? [dot('.good'), 'On'] : '',
+      sub: [pc.isOnline ? '' : t(`Last seen ${when(pc.lastSeenAt)}`), pc.models.length > 0 ? t(`runs ${pc.models.slice(0, 2).join(', ')}`) : '', pc.sharesScreen ? t('shares its screen') : ''].filter(Boolean).join(' · '),
       label: `More about ${pc.name}`,
       onclick: () => chooseFrom({ title: pc.name, options: [['trash', 'Remove', async () => {
         if (await ask({ title: `Remove ${pc.name}?`, about: 'Nyx forgets its key at once. To use it again, connect it again.', action: 'Remove', danger: true, submit: () => call('/api/computers/remove', { id: pc.id }) })) await showComputers()

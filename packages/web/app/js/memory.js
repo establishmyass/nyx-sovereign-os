@@ -132,7 +132,7 @@ export function memorySide() {
     void (wanted.has('new') ? open() : importMemories(read))
   }
   return {
-    el: h('div.stack', {}, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she remembers'), h('button.small', { type: 'button', onclick: add }, 'Teach her something')), field, list,
+    el: h('div.stack', {}, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she remembers'), h('button.small', { type: 'button', onclick: add }, 'New memory')), field, list,
       h('p.note', {}, 'She thinks of what fits before every answer. Press one to change it, or to let her forget it.'))),
     close() { closed = true; clearTimeout(timer) },
   }

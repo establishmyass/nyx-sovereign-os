@@ -77,6 +77,8 @@ addEventListener('nyx:back', (/** @type {any} */ event) => {
   history.replaceState({ depth: 0 }, '', event.detail)
   show()
 })
+// The bar on top is clear until something lies under it.
+main.addEventListener('scroll', (/** @type {any} */ event) => event.target.querySelector?.(':scope > .bar')?.classList.toggle('over', event.target.scrollTop > 6), { capture: true, passive: true })
 addEventListener('nyx:menu', () => menu.open())
 
 onHome(() => {
