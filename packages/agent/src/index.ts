@@ -396,6 +396,7 @@ export class NyxAgentService extends BaseNyxService {
     this.stopping = false
     this.disposers.push(
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => { this.noteQuestion(question) }),
+      kernel.on<PendingImApproval>('sentinel:approval-waiting-again', (question) => { this.noteQuestion(question) }),
       kernel.on<{ code: string, status: string }>('sentinel:approval-resolved', (answer) => { this.noteAnswer(answer) }),
     )
     this.teammateStoreInstance = new TeammateStore(dbPath)
