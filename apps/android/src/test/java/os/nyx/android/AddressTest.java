@@ -1,0 +1,64 @@
+package os.nyx.android;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public final class AddressTest {
+    private static final String NYX = "https://nyx.example.com";
+
+    @Test
+    public void readsWhatTheOwnerTypes() throws Exception {
+        assertEquals(NYX, Address.read("nyx.example.com"));
+        assertEquals(NYX, Address.read("  HTTPS://Nyx.Example.com/sign-in?next=/#x "));
+        assertEquals(NYX, Address.read("nyx.example.com:443"));
+        assertEquals("https://nyx.example.com:8443", Address.read("nyx.example.com:8443/"));
+        assertEquals("https://192.0.2.7", Address.read("192.0.2.7"));
+        assertEquals("https://[2001:db8::7]:8443", Address.read("https://[2001:DB8::7]:8443"));
+        assertEquals("https://xn--mnchen-3ya.example", Address.read("münchen.example"));
+    }
+
+    @Test
+    public void refusesWhatIsNoSafeAddress() {
+        assertEquals(Address.Problem.EMPTY, problemOf("  "));
+        assertEquals(Address.Problem.NOT_ENCRYPTED, problemOf("http://nyx.example.com"));
+        assertEquals(Address.Problem.NOT_ENCRYPTED, problemOf("HTTP://192.168.1.5:3080"));
+        assertEquals(Address.Problem.HAS_LOGIN, problemOf("https://me:secret@nyx.example.com"));
+        for (String wrong : new String[] {"file:///data/data", "javascript://x", "my server", "https://", "nyx_example!.com", "nyx.example.com:0", "nyx.example.com:99999", "nyx.example.com:abc"}) {
+            assertEquals(wrong, Address.Problem.NO_ADDRESS, problemOf(wrong));
+        }
+    }
+
+    private static Address.Problem problemOf(String typed) {
+        return assertThrows(typed, Address.WrongAddress.class, () -> Address.read(typed)).problem;
+    }
+
+    @Test
+    public void knowsHerServerFromOthers() {
+        assertTrue(Address.isOnServer(NYX, NYX));
+        assertTrue(Address.isOnServer(NYX + "/activity", NYX));
+        for (String other : new String[] {"https://nyx.example.com.evil.test/", "https://nyx.example.com:8443/", "http://nyx.example.com/", "https://nyx.example.com@evil.test/", "https://evil.test/https://nyx.example.com/", "about:blank", "data:text/html,x"}) {
+            assertFalse(other, Address.isOnServer(other, NYX));
+        }
+        assertFalse(Address.isOnServer(NYX, ""));
+        assertFalse(Address.isOnServer(null, NYX));
+        assertTrue(Address.isShareLink(NYX + "/share/abc?exp=1&sig=2", NYX));
+        assertFalse(Address.isShareLink(NYX + "/library", NYX));
+    }
+
+    @Test
+    public void opensOnlyHarmlessKindsOutside() {
+        for (String fine : new String[] {"https://example.com", "http://example.com", "mailto:a@example.com", "tel:123", "otpauth://totp/Nyx?secret=A"}) assertTrue(fine, Address.mayOpenOutside(fine));
+        for (String wrong : new String[] {"intent://x#Intent;scheme=http;end", "file:///sdcard/x", "content://x/y", "javascript:alert(1)", "market://details?id=x", ""}) assertFalse(wrong, Address.mayOpenOutside(wrong));
+        assertFalse(Address.mayOpenOutside(null));
+    }
+
+    @Test
+    public void takesOnlyPathsOnTheServer() {
+        assertEquals("/activity?question=12", Address.path("/activity?question=12"));
+        for (String wrong : new String[] {null, "", "activity", "//evil.test", "/\\evil.test", "https://evil.test", "/a b", "/a\\b", ".evil.test"}) assertEquals("/", Address.path(wrong));
+    }
+}

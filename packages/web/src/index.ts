@@ -159,6 +159,8 @@ export class NyxWebService extends BaseNyxService {
           urgent: true,
         })
       }),
+      kernel.on<{ code: string }>('sentinel:approval-resolved', ({ code }) => { this.pushHub.withdraw(`approval-${code}`) }),
+      kernel.on<{ id: string }>('forge:draft-decided', ({ id }) => { this.pushHub.withdraw(`draft-${id}`) }),
       kernel.on<FinishedAnswer>('agent:answer', (answer) => {
         // Only for a question from the app that nobody is reading along with.
         if (answer.watched || !answer.actor.startsWith('web-app') || answer.text.trim() === '') return
@@ -447,6 +449,26 @@ export class NyxWebService extends BaseNyxService {
             }
             const removed = endpoint ? this.pushHub.unsubscribe(endpoint, this.kernelRef?.get<CredentialsVault>('vault')) : false
             writeJson(res, 200, { ok: true, removed, ...this.pushHub.status(this.kernelRef?.get<CredentialsVault>('vault')) })
+          },
+        }),
+        // The Android app has no push service behind it. It keeps this line open and shows the alerts itself.
+        // Removing the device cuts the line, as it does with every other one.
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/push/stream`,
+          auth: 'required',
+          handler: (req, res) => {
+            const seen = String(req.headers['last-event-id'] ?? '')
+            const sse = openSseStream(res)
+            // Each sign of life wakes the phone's radio, so there are few.
+            keepStreamAlive(res, sse, 120_000)
+            const close = this.pushHub.openAppLine(/^\d{1,16}$/.test(seen) ? Number(seen) : undefined, (alert) => { sse.send(alert.event, alert.data, alert.id) })
+            sse.send('ready', {}, this.pushHub.lastAlertId)
+            res.on('close', () => {
+              close()
+              sse.close()
+            })
           },
         }),
         http.register({

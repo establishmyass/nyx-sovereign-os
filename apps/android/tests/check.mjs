@@ -1,0 +1,250 @@
+/**
+ * Try the finished app on a virtual phone, the way its owner uses it: the first screen, sign-in, chat, alerts, voice,
+ * files. GitHub's checks run this. It starts a server of its own with a stand-in for the AI model, and puts a
+ * certificate for it on the virtual phone, because the app talks only to servers whose certificate Android trusts.
+ *
+ *   node apps/android/tests/check.mjs <app.apk> <test.apk> [<folder for pictures>]
+ *
+ * It needs `adb` with one running emulator that allows `adb root`, and `openssl`.
+ */
+
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { request as ask } from 'node:http'
+import { createServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
+import { startDeepSeekStandin } from '../../../packages/llm/tests/support/deepseek-standin.ts'
+
+const [appFile = '', testFile = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-android-pictures-'))] = process.argv.slice(2)
+const PORT = 3080
+/** The virtual phone finds this computer under the number, and gets the name for it. A web view wants a real name. */
+const NUMBER = '10.0.2.2'
+const HOST = 'nyx.example.com'
+const TOKEN = 'a-token-for-this-check-only'
+const PASSWORD = 'quiet moon over water'
+const APP = 'os.nyx.android'
+const folder = mkdtempSync(join(tmpdir(), 'nyx-android-'))
+const wait = ms => new Promise(done => setTimeout(done, ms))
+mkdirSync(pictures, { recursive: true })
+
+const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64e6, timeout: 60_000 })
+const shell = command => adb('shell', command)
+
+async function until(what, attempt, seconds = 40) {
+  let problem
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(400)) {
+    try {
+      const found = await attempt()
+      if (found) return found
+    } catch (error) {
+      problem = error
+    }
+  }
+  throw new Error(`${what} didn't happen. ${problem ?? ''}`)
+}
+
+// ── Certificates: one that the phone trusts, and one that it doesn't ───────
+const openssl = (...args) => execFileSync('openssl', args, { cwd: folder, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' })
+writeFileSync(join(folder, 'names'), `subjectAltName=DNS:${HOST}\nextendedKeyUsage=serverAuth\n`)
+for (const maker of ['trusted', 'stranger']) {
+  openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=${maker}`, '-keyout', `${maker}.key`, '-out', `${maker}.crt`)
+  openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${HOST}`, '-keyout', `${maker}-server.key`, '-out', `${maker}.csr`)
+  openssl('x509', '-req', '-in', `${maker}.csr`, '-CA', `${maker}.crt`, '-CAkey', `${maker}.key`, '-CAcreateserial', '-days', '2', '-extfile', 'names', '-out', `${maker}-server.crt`)
+}
+const keysOf = maker => ({ key: readFileSync(join(folder, `${maker}-server.key`)), cert: readFileSync(join(folder, `${maker}-server.crt`)) })
+
+/** Put the maker of the certificate among those that Android itself trusts, on this virtual phone only. */
+async function trustOnPhone() {
+  adb('root')
+  await wait(1500)
+  adb('wait-for-device')
+  const name = `${openssl('x509', '-in', 'trusted.crt', '-noout', '-subject_hash_old').trim()}.0`
+  adb('push', join(folder, 'trusted.crt'), `/data/local/tmp/${name}`)
+  const place = '/system/etc/security/cacerts'
+  const store = '/apex/com.android.conscrypt/cacerts'
+  writeFileSync(join(folder, 'trust.sh'), `set -e
+from=${store}; [ -d $from ] || from=${place}
+mkdir -p -m 700 /data/local/tmp/ca && cp $from/* /data/local/tmp/ca/
+mount -t tmpfs tmpfs ${place}
+mv /data/local/tmp/ca/* ${place}/ && mv /data/local/tmp/${name} ${place}/
+chown root:root ${place}/* && chmod 644 ${place}/* && chcon u:object_r:system_file:s0 ${place}/*
+printf '127.0.0.1 localhost\\n${NUMBER} ${HOST}\\n' > /data/local/tmp/hosts
+chmod 644 /data/local/tmp/hosts && chcon u:object_r:system_file:s0 /data/local/tmp/hosts
+for pid in 1 $(pidof netd zygote64 zygote); do
+  nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind /data/local/tmp/hosts /system/etc/hosts || true
+  [ ! -d ${store} ] || nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind ${place} ${store}
+done
+`)
+  adb('push', join(folder, 'trust.sh'), '/data/local/tmp/trust.sh')
+  shell('sh /data/local/tmp/trust.sh')
+}
+
+// ── Her server, with a model that is played from a script ──────────────────
+const asked = []
+const model = await startDeepSeekStandin({
+  replies: (request) => {
+    const at = request.messages.findLastIndex(message => message.role === 'user')
+    const words = String(request.messages[at]?.content ?? '')
+    const step = request.messages.slice(at + 1).filter(message => message.role === 'assistant').length
+    if (step === 0) asked.push(words)
+    if (words.includes('Run a command')) return step === 0 ? { toolCalls: [{ name: 'bash_exec', arguments: { command: 'echo from the phone' } }] } : { content: 'The command ran.' }
+    return { content: words.includes('Good evening') ? 'Good evening! **The moon** is up.' : 'Okay.' }
+  },
+})
+const log = []
+const server = spawn(process.execPath, [join(import.meta.dirname, '../../../packages/cli/dist/bin.js'), 'up', '--port', String(PORT)], {
+  env: { ...process.env, NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, NYX_TRUST_PROXY: 'true', NYX_PUBLIC_URL: `https://${HOST}:8443`, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl },
+})
+for (const stream of [server.stdout, server.stderr]) stream.on('data', data => { log.push(String(data)) })
+
+let cookie = ''
+const api = async (path, body) => {
+  const response = await fetch(`http://127.0.0.1:${PORT}${path}`, { headers: { cookie, 'content-type': 'application/json' }, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) })
+  cookie = /nyx_session=[^;]+/.exec(response.headers.get('set-cookie') ?? '')?.[0] ?? cookie
+  return response.json()
+}
+let secret = ''
+let usedStep = 0
+/** Each code works once. */
+async function nextCode() {
+  while (totpStep() <= usedStep) await wait(300)
+  usedStep = totpStep()
+  return totpCode(secret, usedStep)
+}
+
+/** What the test on the phone may ask of this computer. */
+const helpers = {
+  'sign-in': async () => ({ password: PASSWORD, code: await nextCode() }),
+  asked: () => ({ asked }),
+  devices: async () => ({ names: (await api('/api/auth/devices')).devices.map(device => device.name) }),
+  alert: async () => { await api('/api/push/test', {}); return {} },
+  question: async () => { await api('/api/messages', { text: 'Run a command for me', sessionId: 'app-from-elsewhere', clientKey: String(Date.now()) }); return {} },
+  approve: async () => {
+    const { code } = (await until('Her question', async () => (await api('/api/activity')).approvals?.[0]))
+    return api('/api/approvals/decide', { code, decision: 'approve' })
+  },
+  // The line breaks, and nobody tells the phone.
+  cut: () => { for (const socket of lines) socket.destroy(); return {} },
+  old: () => { isOld = true; for (const socket of lines) socket.destroy(); return {} },
+  new: () => { isOld = false; return {} },
+}
+let isOld = false
+const lines = new Set()
+
+// Stands where Caddy stands on a real server.
+const front = createServer(keysOf('trusted'), (req, res) => {
+  const helper = helpers[req.url?.replace('/.check/', '') ?? '']
+  if (helper !== undefined) {
+    Promise.resolve().then(helper).then(answer => res.end(JSON.stringify(answer)), error => { res.writeHead(500); res.end(String(error)) })
+    return
+  }
+  if (req.url === '/.gone') { res.writeHead(502); res.end(); return }
+  if (req.url === '/api/push/stream') {
+    lines.add(req.socket)
+    req.socket.once('close', () => lines.delete(req.socket))
+    if (isOld) { res.writeHead(404); res.end('{}'); return }
+  }
+  const onward = ask({ host: '127.0.0.1', port: PORT, path: req.url, method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-for': '192.0.2.10' } }, (answer) => {
+    res.writeHead(answer.statusCode ?? 502, answer.headers)
+    answer.pipe(res)
+  })
+  onward.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end() })
+  res.on('close', () => onward.destroy())
+  req.pipe(onward)
+})
+const page = (req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<!doctype html><title>Another site</title><h1>Another site</h1>') }
+const others = [createServer(keysOf('stranger'), page), createServer(keysOf('trusted'), page)]
+
+const TEST = `${APP}.test/androidx.test.runner.AndroidJUnitRunner`
+/** Run a part of the test on the phone, and pass on what it says. */
+async function onPhone(name) {
+  const run = spawn('adb', ['shell', 'am', 'instrument', '-w', '-r', '-e', 'class', `${APP}.${name}`, TEST])
+  let said = ''
+  let test = ''
+  let failed = 0
+  let wasOk = false
+  run.stdout.on('data', (data) => {
+    said += data
+    for (let end = said.indexOf('\n'); end >= 0; end = said.indexOf('\n')) {
+      const line = said.slice(0, end).trimEnd()
+      said = said.slice(end + 1)
+      test = /^INSTRUMENTATION_STATUS: test=(.*)/.exec(line)?.[1] ?? test
+      const code = /^INSTRUMENTATION_STATUS_CODE: (-?\d+)/.exec(line)?.[1]
+      if (code === '0') console.log(`ok      ${test}`)
+      if (code === '-1' || code === '-2') { failed += 1; console.log(`FAILED  ${test}`) }
+      const why = /^INSTRUMENTATION_STATUS: stack=(.*)|^(Caused by: .*)|(INSTRUMENTATION_FAILED.*|INSTRUMENTATION_RESULT: (?:short|long)Msg.*)|^\tat (os\.nyx\.android\.(?!Phone).*)/.exec(line)
+      if (why !== null && !why[0].includes('SyntheticLambda')) console.log(`        ${why.slice(1).find(Boolean) ?? ''}`)
+      if (line.startsWith('OK (')) wasOk = true
+    }
+  })
+  const tooLong = setTimeout(() => { console.log('It takes too long.'); run.kill() }, 8 * 60_000)
+  await new Promise(done => run.on('close', done))
+  clearTimeout(tooLong)
+  if (failed > 0 || !wasOk) throw new Error(`${name} didn't pass on the phone.`)
+}
+const notices = () => shell(`dumpsys notification --noredact | grep -A60 'pkg=${APP}' || true`)
+
+try {
+  await until('The start of the server', async () => (await api('/api/health')).ok)
+  const draft = await api('/api/auth/setup/start', { token: TOKEN })
+  secret = draft.secret
+  usedStep = totpStep()
+  await api('/api/auth/setup/finish', { token: TOKEN, draftId: draft.draftId, password: PASSWORD, code: totpCode(secret, usedStep), deviceName: 'The check' })
+  for (const [each, port] of [[front, 8443], [others[0], 8444], [others[1], 8446]]) await new Promise(done => each.listen(port, '0.0.0.0', done))
+
+  await trustOnPhone()
+  shell('settings put secure show_ime_with_hard_keyboard 1; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put system notification_cooldown_enabled 0; settings put global hide_error_dialogs 1')
+  // A slow start makes Android say that its own start screen doesn't answer. That message would cover the app.
+  await until('A free screen', () => {
+    const slow = /Application Not Responding: ([\w.]+)/.exec(shell('dumpsys window windows'))?.[1]
+    if (slow) shell(`am force-stop ${slow}`)
+    return !slow
+  })
+  shell('mkdir -p /data/local/tmp/pictures && chmod 777 /data/local/tmp/pictures')
+  adb('install', '-r', resolve(appFile))
+  adb('install', '-r', resolve(testFile))
+  console.log(`Android ${shell('getprop ro.build.version.release').trim()}, web view ${/versionName=(\S+)/.exec(shell('dumpsys package com.google.android.webview'))?.[1]}`)
+
+  await onPhone('EverydayTest')
+
+  // Android ends the app, as it does when it needs the memory. The line has to come back without the owner.
+  const pid = () => shell(`pidof ${APP} || true`).trim()
+  shell(`am start -n ${APP}/.MainActivity`)
+  await until('The line', () => lines.size > 0)
+  await wait(2000)
+  shell('input keyevent KEYCODE_HOME')
+  await wait(2000)
+  const old = pid()
+  shell(`kill -9 ${old}`)
+  await until('The end of the app', () => pid() !== old)
+  await until('The line comes back by itself', () => pid() !== '' && lines.size > 0, 90)
+  await helpers.alert()
+  await until('The alert comes to the new app', () => notices().includes('nyx-test'))
+  console.log('ok      alerts come back after Android ended the app')
+
+  // What Android says to the app after a restart of the phone.
+  shell(`am force-stop ${APP}`)
+  await until('The app is closed', () => pid() === '' && lines.size === 0)
+  shell(`am broadcast --include-stopped-packages -a android.intent.action.BOOT_COMPLETED -n ${APP}/.WakeReceiver`)
+  await until('The line is there after a restart', () => lines.size > 0)
+  console.log('ok      the line starts with the phone')
+
+  await onPhone('LeavingTest')
+  const { names } = await helpers.devices()
+  if (names.length !== 1) throw new Error(`The phone should be gone from her devices: ${names}`)
+  console.log('ok      the server knows the phone no more')
+  if (model.refusals.length > 0) throw new Error(`The model would have refused: ${JSON.stringify(model.refusals)}`)
+} catch (error) {
+  console.log(log.join('').slice(-3000))
+  console.log(adb('logcat', '-d', '-t', '4000').split('\n').filter(line => /AndroidRuntime|NyxAlerts|chromium: \[(?:ERROR|INFO)|TestRunner: (?:failed|java)/.test(line)).slice(-80).join('\n'))
+  shell('screencap -p /data/local/tmp/pictures/99-at-the-end.png')
+  console.error(error)
+  process.exitCode = 1
+} finally {
+  try { adb('pull', '/data/local/tmp/pictures/.', pictures) } catch { /* There are none. */ }
+  server.kill()
+  await model.close()
+}
+process.exit()

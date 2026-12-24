@@ -38,6 +38,8 @@ The first start prints a setup link. Open it to choose a password and add your a
 
 **On your phone,** open her address and choose **Settings, Install the app**, or "Install app" in the browser's menu. This needs an address with `https`: set a domain under **Settings, Her address**.
 
+**As an app file for Android:** [Nyx for Android](../apps/android/README.md) is the same app without Chrome. Its alerts come straight from your server and pass nobody else.
+
 **On Linux, Windows and macOS** there is also an [app of its own](../apps/desktop/README.md), with a tray icon, a shortcut from any program and alerts.
 
 ## The app
