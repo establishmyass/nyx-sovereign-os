@@ -67,7 +67,6 @@ public final class MainActivity extends Activity {
     private Shared shared;
     /** Answers the page. It comes with the first message of each page. */
     private JavaScriptReplyProxy page;
-    private boolean isInApp;
     private boolean hasFailed;
     /** Runs after the owner decided about the microphone. */
     private java.util.function.Consumer<Boolean> afterMicrophone;
@@ -109,7 +108,8 @@ public final class MainActivity extends Activity {
         if (saved == null || web.restoreState(saved) == null) open(getIntent());
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    /** {@link #onCreate} looked whether this web view has all of it. */
+    @SuppressLint({"SetJavaScriptEnabled", "RequiresFeature"})
     private void setUpWeb() {
         web.setBackgroundColor(getColor(R.color.ground));
         WebSettings settings = web.getSettings();
@@ -189,6 +189,7 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @SuppressLint("RequiresFeature")
     private void tell(JSONObject message) {
         runOnUiThread(() -> { if (page != null && !isDestroyed()) page.postMessage(message.toString()); });
     }
@@ -198,11 +199,11 @@ public final class MainActivity extends Activity {
         voice.stop();
         ears.stopAll();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        isInApp = !Address.isBeforeSignIn(url, server) && Server.signIn(server) != null;
-        if (!isInApp) return;
+        if (Address.isBeforeSignIn(url, server) || Server.signIn(server) == null) return;
         // Write the sign-in down at once. Android may end the app at any moment.
         CookieManager.getInstance().flush();
-        JSONObject waiting = shared.next();
+        // The advanced view has no messages to put it into.
+        JSONObject waiting = url.equals(server + "/") ? shared.next() : null;
         if (waiting != null) tell(waiting);
         if (prefs.wasAskedAboutAlerts()) AlertService.sync(this);
         else askAboutAlerts();
@@ -351,12 +352,9 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (web == null) return;
-        if (shared.take(intent)) {
-            JSONObject waiting = isInApp ? shared.next() : null;
-            if (waiting != null) tell(waiting);
-        } else if (intent.hasExtra(OPEN)) {
-            open(intent);
-        }
+        // A page that is ready takes it. The one on the screen may be a file of hers, which can't.
+        if (shared.take(intent)) open(null);
+        else if (intent.hasExtra(OPEN)) open(intent);
     }
 
     @Override
@@ -372,10 +370,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        isInFront = true;
-        if (web != null) Alerts.clear(this);
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Only now does the owner really see it. Android also resumes a screen that nobody looks at.
+        isInFront = hasFocus && web != null;
+        if (isInFront) Alerts.clear(this);
     }
 
     @Override

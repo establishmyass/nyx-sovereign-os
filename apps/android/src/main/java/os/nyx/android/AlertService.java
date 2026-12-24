@@ -93,13 +93,21 @@ public final class AlertService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) startForeground(Alerts.LINE_ID, Alerts.line(this, textOf(state)), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        else startForeground(Alerts.LINE_ID, Alerts.line(this, textOf(state)));
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) startForeground(Alerts.LINE_ID, Alerts.line(this, textOf(state)), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            else startForeground(Alerts.LINE_ID, Alerts.line(this, textOf(state)));
+        } catch (IllegalStateException problem) {
+            // Android started it again by itself, and doesn't let it stay without the owner's yes to the background.
+            Log.w(TAG, "Not now", problem);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (!prefs.wantsAlerts() || prefs.server().isEmpty()) {
             stopSelf();
             return START_NOT_STICKY;
         }
         checkLater();
+        stayAwake();
         if (line == null) {
             line = new Thread(this::keepOpen, "nyx-line");
             line.start();
@@ -133,6 +141,11 @@ public final class AlertService extends Service {
         getSystemService(AlarmManager.class).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + CHECK_MS, check());
     }
 
+    /** Long enough for a new line, also over a slow network. The phone could fall asleep in the middle of it. */
+    private void stayAwake() {
+        awake.acquire(40_000);
+    }
+
     /** Leave the line or the pause that the thread is in. */
     private void startAnew() {
         HttpURLConnection old;
@@ -152,6 +165,7 @@ public final class AlertService extends Service {
             synchronized (lock) {
                 isWoken = false;
             }
+            stayAwake();
             long began = SystemClock.elapsedRealtime();
             State next = State.WAITING;
             try {
@@ -163,6 +177,9 @@ public final class AlertService extends Service {
             show(next);
             // A line that held for a while was a good one.
             if (SystemClock.elapsedRealtime() - began > 60_000) pause = 5_000;
+            // A clock in the app stands still while the phone sleeps. A long pause ends with Android's own clock.
+            if (next == State.WAITING && pause <= 20_000) stayAwake();
+            else if (awake.isHeld()) awake.release();
             synchronized (lock) {
                 try {
                     // Signed out or too old: only the owner can change that, and opening the app looks again.
@@ -235,6 +252,8 @@ public final class AlertService extends Service {
     private void show(State next) {
         if (state == next || isOver) return;
         state = next;
+        // The owner may have removed a lost phone. What it shows could be private.
+        if (next == State.SIGNED_OUT) Alerts.clear(this);
         Alerts.manager(this).notify(Alerts.LINE_ID, Alerts.line(this, textOf(next)));
     }
 }

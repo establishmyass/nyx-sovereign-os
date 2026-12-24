@@ -4,6 +4,9 @@
 set -euo pipefail
 image="system-images;android-$1;google_apis;x86_64"
 tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+# The two programs look for it in different places by themselves.
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 
 # Everybody on this computer may use its virtual machines. Without them the phone would be far too slow.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules > /dev/null

@@ -265,7 +265,7 @@ export class WebPushHub {
 
   /** The question or draft behind an alert is decided, so it can leave the screen of the phone. */
   withdraw(tag: string): void {
-    if (this.waiting.some(item => item.tag === tag && item.event === 'alert')) this.tellApps('gone', tag, { tag }, LONGEST_WAIT_MS)
+    this.tellApps('gone', tag, { tag }, LONGEST_WAIT_MS)
   }
 
   async broadcast(

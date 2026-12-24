@@ -7,7 +7,7 @@ Nyx as an app of her own on your phone. It shows the same screens as the browser
 You need a server with a **domain** and https, as in the [setup guide](../../deploy/vps/README.md). If you can open Nyx in your phone's browser at `https://…`, the app works too.
 
 1. Run `nyx update` on your server once, so that it can send alerts to the app.
-2. Download `nyx-android.apk` to your phone. It is on the page of the newest green check **Android app** under Actions, in the file `nyx-android`.
+2. Download `nyx-android.apk` to your phone. It is in the file `nyx-android` on the page of the newest green run of [Android app on `main`](https://github.com/establishmyass/nyx-sovereign-os/actions/workflows/android.yml?query=branch%3Amain+event%3Apush). Never take one from a pull request that isn't yours: anybody can open one.
 3. Open it. Android asks once whether your browser or file app may install apps. Allow it, and press Install. Play Protect may say that it doesn't know the app. That is true, because it isn't from the Play Store.
 4. Open Nyx, type the address of your server, and sign in with your password and a code.
 

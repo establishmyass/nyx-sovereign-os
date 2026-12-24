@@ -5,7 +5,6 @@
     <string name="settings_title">App settings</string>
     <string name="connect_title">Where does Nyx live?</string>
     <string name="connect_about">Type the address of your server. It is the one that you open in your browser.</string>
-    <string name="connect_field">Address of your server</string>
     <string name="connect_example" translatable="false">nyx.example.com</string>
     <string name="connect_button">Connect</string>
     <string name="connect_checking">Looking for her…</string>
@@ -66,5 +65,4 @@
     <string name="not_saved">The file could not be saved.</string>
     <string name="no_app">No app on this phone can open that.</string>
     <string name="mic_denied">Nyx may not use the microphone. You can allow it in Android\'s settings, under Apps, Nyx.</string>
-    <string name="too_large">That is too large to share here.</string>
 </resources>

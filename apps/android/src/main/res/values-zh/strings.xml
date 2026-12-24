@@ -4,7 +4,6 @@
     <string name="settings_title">应用设置</string>
     <string name="connect_title">Nyx 在哪里？</string>
     <string name="connect_about">请输入你的服务器地址，也就是你在浏览器里打开的那个地址。</string>
-    <string name="connect_field">服务器地址</string>
     <string name="connect_button">连接</string>
     <string name="connect_checking">正在寻找她…</string>
     <string name="connect_no_domain">还没有域名？请在电脑上打开她的应用先设置一个。手机只能通过加密地址连接她。</string>
@@ -64,5 +63,4 @@
     <string name="not_saved">无法保存文件。</string>
     <string name="no_app">这部手机上没有可以打开它的应用。</string>
     <string name="mic_denied">Nyx 不能使用麦克风。你可以在 Android 设置的“应用”中允许。</string>
-    <string name="too_large">内容太大，无法在这里分享。</string>
 </resources>

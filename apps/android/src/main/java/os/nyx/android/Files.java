@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
@@ -122,6 +123,8 @@ final class Files {
         if (photo != null) {
             Uri taken = photo;
             photo = null;
+            // Some camera apps also name the photo in their answer.
+            if (picked.contains(taken)) picked.remove(taken);
             boolean isTaken = result == Activity.RESULT_OK && picked.isEmpty() && hasContent(taken);
             if (isTaken) picked.add(taken);
             else activity.getContentResolver().delete(taken, null, null);
@@ -213,8 +216,14 @@ final class Files {
     void onPlaceChosen(int result, Intent data) {
         Source from = source;
         source = null;
-        if (from == null || result != Activity.RESULT_OK || data == null || data.getData() == null) return;
+        if (result != Activity.RESULT_OK || data == null || data.getData() == null) return;
         Uri place = data.getData();
+        if (from == null) {
+            // Android ended the app behind its own window, and the bytes are gone. An empty file would look like a saved one.
+            remove(place);
+            say(R.string.not_saved);
+            return;
+        }
         new Thread(() -> {
             boolean isSaved = false;
             try (InputStream in = from.open(); OutputStream out = activity.getContentResolver().openOutputStream(place, "wt")) {
@@ -223,15 +232,19 @@ final class Files {
                 isSaved = true;
             } catch (IOException | RuntimeException problem) {
                 // Half a file is worse than none.
-                try {
-                    android.provider.DocumentsContract.deleteDocument(activity.getContentResolver(), place);
-                } catch (IOException | RuntimeException ignored) {
-                    // It stays where it is.
-                }
+                remove(place);
             }
             int text = isSaved ? R.string.saved : R.string.not_saved;
             activity.runOnUiThread(() -> say(text));
         }).start();
+    }
+
+    private void remove(Uri place) {
+        try {
+            DocumentsContract.deleteDocument(activity.getContentResolver(), place);
+        } catch (IOException | RuntimeException problem) {
+            // It stays where it is.
+        }
     }
 
     private void say(int text) {

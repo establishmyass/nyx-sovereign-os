@@ -57,7 +57,7 @@
     }
   }
   let away
-  document.addEventListener('visibilitychange', () => {
+  const lookAway = () => {
     clearTimeout(away)
     if (document.visibilityState === 'visible') {
       for (const line of cut) {
@@ -75,7 +75,10 @@
         cut.add(line)
       }
     }, 5000)
-  })
+  }
+  document.addEventListener('visibilitychange', lookAway)
+  // Android may start the page again behind other apps.
+  lookAway()
 
   // ── Files that the page itself makes ─────────────────────────────────────
   const blobs = new Map()

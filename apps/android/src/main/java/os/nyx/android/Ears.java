@@ -42,7 +42,11 @@ final class Ears implements RecognitionListener {
     }
 
     void listen(JSONObject message, boolean isAllowed) {
-        if (id != -1) end();
+        if (id != -1) {
+            // Its last words would come under the new number.
+            if (recognizer != null) recognizer.cancel();
+            end();
+        }
         id = message.optInt("id");
         if (!isAllowed) {
             say("error", "not-allowed");
