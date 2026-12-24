@@ -67,9 +67,9 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   })
 
   const readModelChoice = (): string => {
-    const routes = router().listRoleRoutes().filter(entry => WORKING_ROLES.includes(entry.role))
-    return Object.entries(MODEL_CHOICES)
-      .find(([, choice]) => routes.length > 0 && routes.every(entry => entry.primaryRoute === choice(entry.role)))?.[0] ?? 'custom'
+    // What really answers, because a route without a key gives way to another one.
+    const routes = WORKING_ROLES.map(role => [role, router().resolveRolePlan(role).primaryRoute] as const)
+    return Object.entries(MODEL_CHOICES).find(([, choice]) => routes.every(([role, route]) => route === choice(role)))?.[0] ?? 'custom'
   }
 
   return [
@@ -80,7 +80,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         approvals: kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals() ?? [],
         drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
         runs: agent().listRuns({ limit: 60 }).filter(run => run.parentId === ''),
-        missions: (missions?.listMissions() ?? []).filter(mission => mission.status !== 'completed').slice(0, 20),
+        missions: (missions?.listMissions() ?? []).filter(mission => mission.status !== 'completed' && mission.status !== 'failed').slice(0, 20),
         schedules: agent().listScheduledTasks().filter(task => task.enabled),
         commitments: memory().listCommitments('open').slice(0, 30),
         spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
@@ -88,6 +88,15 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/activity/cancel-schedule', body => ({ removed: agent().deleteScheduledTask(text(body.id)) })),
     post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id)) })),
+
+    post('/api/activity/mission', (body) => {
+      const missions = kernel.require<NyxMissionsService>('missions')
+      const id = text(body.id)
+      if (missions.getMission(id) === undefined) throw new RequestError('That project is gone.', 404)
+      if (body.drop === true) missions.dropMission(id)
+      else missions.resumeMission(id, text(body.answer).slice(0, 4000))
+      return {}
+    }),
 
     get('/api/nyx', () => {
       const choices = readPolicyChoices(settings().get('policy'))

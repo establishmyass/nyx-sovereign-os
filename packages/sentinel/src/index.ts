@@ -341,7 +341,7 @@ export class NyxSentinelService extends BaseNyxService {
       if (tools !== undefined) {
         this.disposers.push(tools.register(defineTool({
           name: 'sentinel_status',
-          description: 'Inspect SHA-256 audit chain integrity, rate breaker, pending approvals, leases, and CaMeL taints.',
+          description: 'See the safety log, open questions to the owner and what they allowed for a while.',
           parameters: {},
           execute: () => ({
             audit: this.verifyAuditChain(),

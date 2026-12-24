@@ -17,6 +17,7 @@ import {
   type CredentialsVault,
   type Disposer,
   type NyxKernel,
+  type SettingsStore,
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
@@ -33,6 +34,7 @@ import {
   type ArtifactRecord,
   type CommerceOrderCheck,
 } from './artifacts.ts'
+import { isTimeZone, ownerTime } from './owner-time.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
 import {
   AudienceMismatchError,
@@ -87,6 +89,7 @@ import {
 } from './weapons/sandbox.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
+export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
 export {
   AgentSessionStore,
   ArtifactAndCommerceStore,
@@ -343,6 +346,8 @@ export class NyxAgentService extends BaseNyxService {
   private readonly hub = new RunHub<AgentChatEvent>()
   private runStoreInstance: RunStore | undefined
   private stopping = false
+  /** Conversations in which a lasting helper works now, to count what it spends. */
+  private readonly workingHelpers = new Map<string, string>()
   private readonly runningTasks = new Set<string>()
   private readonly sessionUnlockedTools = new Map<string, Set<string>>()
   private storeInstance: AgentSessionStore | undefined
@@ -409,6 +414,10 @@ export class NyxAgentService extends BaseNyxService {
     this.stopping = false
     this.disposers.push(
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => { this.noteQuestion(question) }),
+      kernel.on<{ sessionId?: string, costUsd: number }>('router:usage', ({ sessionId, costUsd }) => {
+        const helper = sessionId === undefined ? undefined : this.workingHelpers.get(sessionId)
+        if (helper !== undefined) this.teammates.recordSpend(helper, costUsd)
+      }),
       kernel.on<PendingImApproval>('sentinel:approval-waiting-again', (question) => { this.noteQuestion(question) }),
       kernel.on<{ code: string, status: string }>('sentinel:approval-resolved', (answer) => { this.noteAnswer(answer) }),
     )
@@ -422,6 +431,7 @@ export class NyxAgentService extends BaseNyxService {
         const core = createCoreWeapons({
           workspaceRoot: baseRoot,
           getSessionStore: () => this.store,
+          ownerTimeZone: () => this.ownerTimeZone(),
           resolveVaultSecret: name => this.resolveSecret(name),
           ...(this.opts.sandboxMode === undefined ? {} : { sandboxMode: this.opts.sandboxMode }),
           ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
@@ -458,7 +468,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'subagent_delegate',
-            description: 'Spawn an isolated specialized sub-agent run using a declarative cognitive role.',
+            description: 'Give a clear part of a job to a helper that works on its own and reports back. Say everything it needs, because it doesn\'t see this conversation.',
             parameters: {
               role: { type: 'string', required: true, enum: VALID_ROLES },
               task: { type: 'string', required: true },
@@ -482,7 +492,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'teammate_manage',
-            description: 'Create, list, update, or delete persistent Named Teammates (each with its own persona, isolated workspace dir, browser profile dir, tool allowlist, handoff allowlist, and daily budget cap).',
+            description: 'Create, change, list or remove helpers that stay: each with a name, a role, its own folder, the tools it may use and a daily budget.',
             parameters: {
               op: { type: 'string', required: true, enum: ['create', 'list', 'update', 'delete'] },
               id: { type: 'string' },
@@ -511,7 +521,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'teammate_handoff',
-            description: 'Hand off a task to a persistent Named Teammate enforcing handoff allowlist, hop <= 4 ceiling, isolated workspace, allowedTools, and daily budget.',
+            description: 'Give a task to one of your lasting helpers by name.',
             parameters: {
               fromTeammateId: { type: 'string' },
               toTeammateId: { type: 'string', required: true },
@@ -530,7 +540,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'teammate_group_chat',
-            description: 'Run a structured multi-bot Group Chat where multiple Named Teammates collaborate on a topic across rounds.',
+            description: 'Let several of your lasting helpers discuss a topic, and get a summary.',
             parameters: {
               teammateIds: { type: 'array', required: true, items: { type: 'string' } },
               topic: { type: 'string', required: true },
@@ -545,7 +555,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skill_crystallize',
-            description: 'Save a proven multi-step workflow as a reusable `SKILL.md` playbook. Overwrites by non-owner actors stage a pending diff for owner approval.',
+            description: 'Save how you did a job that worked as a playbook for the next time.',
             parameters: {
               name: { type: 'string', required: true },
               description: { type: 'string', required: true },
@@ -562,19 +572,19 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skill_list',
-            description: 'List crystallized `SKILL.md` playbooks and pending owner diff approvals.',
+            description: 'List your playbooks and changes to them that wait for the owner.',
             parameters: {},
             execute: () => ({ skills: this.listSkills(), pendingDiffs: this.listPendingSkillDiffs() }),
           })),
           tools.register(defineTool({
             name: 'skill_read',
-            description: 'Read a crystallized `SKILL.md` playbook by name or slug.',
+            description: 'Read one of your playbooks: how a kind of job was done well before.',
             parameters: { name: { type: 'string', required: true } },
             execute: args => this.skills.readSkill(String(args.name ?? '')) ?? { found: false },
           })),
           tools.register(defineTool({
             name: 'skill_decide_diff',
-            description: 'Approve or reject a staged `SKILL.md` modification diff.',
+            description: 'Accept or refuse a waiting change to a playbook, as the owner said.',
             parameters: {
               diffId: { type: 'string', required: true },
               decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
@@ -586,14 +596,14 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'tool_search',
-            description: 'Dynamically search and unlock additional native, Forge, or MCP tools into the current session context.',
+            description: 'Find more tools by saying in a few words what you want to do. You see only the everyday tools. There are others for: long jobs in the background (missions), helpers with their own role (teammates), the owner\'s other computers, smart home, Git, screen sharing, plugins and own tools, playbooks (skills), drafts and purchases, models and their cost, and security. You can use the tools it finds from your next step on.',
             parameters: {
               query: { type: 'string', required: true },
               limit: { type: 'integer' },
             },
             execute: (args, callCtx) => {
               const found = searchToolSchemas(
-                tools.toJsonSchemas(),
+                tools.toJsonSchemas().filter(schema => schema.name !== 'tool_search'),
                 String(args.query ?? ''),
                 typeof args.limit === 'number' ? args.limit : 10,
               )
@@ -603,28 +613,39 @@ export class NyxAgentService extends BaseNyxService {
                 this.sessionUnlockedTools.set(callCtx.sessionId, bucket)
               }
               for (const s of found) bucket.add(s.name)
-              return { unlocked: found.map(s => s.name), tools: found }
+              return { found: found.map(({ name, description }) => ({ name, description })), note: found.length === 0 ? 'Nothing fits. Try other words.' : 'You can call these now.' }
             },
           })),
           tools.register(defineTool({
             name: 'artifact_publish',
-            description: 'Publish a rich deliverable (`html-dashboard`, `slide-deck-html`, `svg-diagram`, `markdown-report`, `csv-table`) with an HMAC-SHA256 signed time-limited share link.',
+            description: 'Make a page, report, slides, diagram or table that the owner can open and share through a link. The link works for anybody who has it, until it ends.',
             parameters: {
               title: { type: 'string', required: true },
               kind: { type: 'string', required: true, enum: ARTIFACT_KINDS },
               content: { type: 'string', required: true },
-              ttlHours: { type: 'number' },
+              ttlHours: { type: 'number', description: 'How long the link works. 72 without it, 720 at most.' },
             },
-            execute: args => this.publishArtifact({
-              title: String(args.title ?? ''),
-              kind: args.kind as ArtifactKind,
-              content: String(args.content ?? ''),
-              ...(typeof args.ttlHours === 'number' ? { ttlHours: args.ttlHours } : {}),
-            }),
+            execute: (args) => {
+              const { record, sharePath, expiresAt } = this.publishArtifact({
+                title: String(args.title ?? ''),
+                kind: args.kind as ArtifactKind,
+                content: String(args.content ?? ''),
+                ...(typeof args.ttlHours === 'number' ? { ttlHours: args.ttlHours } : {}),
+              })
+              const base = this.resolveSecret('NYX_PUBLIC_URL')?.trim().replace(/\/+$/, '')
+              return {
+                id: record.id,
+                link: `${base ?? ''}${sharePath}`,
+                worksUntil: ownerTime(expiresAt * 1000, this.ownerTimeZone()),
+                note: base === undefined
+                  ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no public address (NYX_PUBLIC_URL).'
+                  : 'Anybody with the link can open it. Give the owner the whole link.',
+              }
+            },
           })),
           tools.register(defineTool({
             name: 'commerce_checkout_guard',
-            description: 'Validate a proposed purchase against single-transaction and daily spend envelopes, block prohibited categories, and stage mandatory owner approval before checkout.',
+            description: 'Check a purchase against the owner\'s limits and ask for their yes. Always use it before you buy anything.',
             parameters: {
               merchant: { type: 'string', required: true },
               itemSummary: { type: 'string', required: true },
@@ -648,7 +669,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'session_recall',
-            description: 'Search historical conversations across all sessions (Telegram, WhatsApp, Slack, Cockpit, Subagents) using tokenized SQLite FTS5.',
+            description: 'Search the text of earlier conversations, in every app.',
             parameters: {
               query: { type: 'string', required: true },
               limit: { type: 'integer' },
@@ -662,7 +683,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'council_deliberate',
-            description: 'Convene a parallel Multi-Crown Mixture-of-Agents (MoA) tribunal across distinct model routes and synthesize an adversarial consensus verdict.',
+            description: 'Ask several different AI models the same hard question and get one weighed answer. It costs several times a normal answer.',
             parameters: {
               question: { type: 'string', required: true },
               routes: { type: 'array', items: { type: 'string' } },
@@ -677,7 +698,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'vault_status',
-            description: 'Inspect secret configuration status and source (vault | env-file | process-env | missing) without ever exposing plaintext values.',
+            description: 'See which keys and passwords are saved. You never see the values.',
             parameters: {
               keys: { type: 'array', items: { type: 'string' } },
             },
@@ -995,9 +1016,7 @@ export class NyxAgentService extends BaseNyxService {
         throw new Error(`Handoff denied: "${from.id}" is not allowed to delegate to "${target.id}".`)
       }
     }
-    if (target.dailyBudgetUsd > 0 && target.spentTodayUsd >= target.dailyBudgetUsd) {
-      throw new Error(`Teammate "${target.name}" hit its daily budget cap ($${target.dailyBudgetUsd.toFixed(2)}).`)
-    }
+    assertWithinBudget(target)
     const prompt = [
       `[Handoff hop ${hop}${input.fromTeammateId ? ` from ${input.fromTeammateId}` : ''}]`,
       input.context ? `Context:\n${input.context}` : '',
@@ -1056,14 +1075,17 @@ export class NyxAgentService extends BaseNyxService {
         const res = await this.chat({
           sessionId: task.sessionId,
           role: 'heartbeat-daemon',
-          message: `[Scheduled Task ${task.id}] ${task.prompt}`,
+          message: `[Scheduled Task] You planned this with the owner for ${ownerTime(task.nextRunAt, this.ownerTimeZone())}: ${task.prompt}\nDo it now. Then write only what the owner should read. If there is nothing worth telling, write ${NOTHING_TO_TELL} and nothing else.`,
           actor: 'scheduler',
-          maxSteps: 6,
+          maxSteps: 8,
         })
         this.store.markTaskRun(task.id, 'ok', now)
         const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
-        if (pulse !== undefined && res.text.trim().length > 0) {
-          await pulse.notify({ title: `Scheduled task ${task.id}`, body: res.text.slice(0, 600), urgency: 'low', source: 'scheduler' })
+        const words = res.text.trim()
+        if (pulse !== undefined && words !== '' && words !== NOTHING_TO_TELL) {
+          // The owner chose the time, so a reminder for six in the morning also comes in their quiet hours.
+          const hasOwnTime = task.scheduleKind === 'once' || (task.scheduleKind === 'cron' && /^\S+\s+\d/.test(task.cronExpr ?? ''))
+          await pulse.notify({ title: task.prompt.slice(0, 80), body: words.slice(0, 600), urgency: hasOwnTime ? 'high' : 'normal', source: 'scheduler' })
         }
       } catch (error) {
         this.store.markTaskRun(task.id, `error: ${error instanceof Error ? error.message : String(error)}`, now)
@@ -1087,10 +1109,17 @@ export class NyxAgentService extends BaseNyxService {
     return { route: 'deepseek/deepseek-flash' }
   }
 
-  private toLlmMessages(rows: readonly StoredMessageRecord[]): LlmMessage[] {
+  /** The time zone of the owner's device. Until one is known, the one of the quiet hours. */
+  ownerTimeZone(): string {
+    const known = this.kernelRef?.get<SettingsStore>('settings')?.get('timeZone')
+    return isTimeZone(known) ? known : this.kernelRef?.get<NyxPulseService>('pulse')?.quietHours.timeZone ?? 'UTC'
+  }
+
+  /** With a time zone, each of the owner's messages starts with the time it was sent. The start of a conversation stays the same that way, which the models read again for a tenth of the price. */
+  private toLlmMessages(rows: readonly StoredMessageRecord[], timeZone?: string): LlmMessage[] {
     return rows.map(row => ({
       role: row.role,
-      content: row.content,
+      content: timeZone !== undefined && row.role === 'user' ? `[${ownerTime(row.createdAt, timeZone)}]\n${row.content}` : row.content,
       ...(row.attachments !== undefined && row.attachments.length > 0 ? { attachments: row.attachments } : {}),
       ...(row.toolCalls.length > 0 ? { toolCalls: row.toolCalls } : {}),
       ...(row.toolCallId === undefined ? {} : { toolCallId: row.toolCallId }),
@@ -1341,6 +1370,7 @@ export class NyxAgentService extends BaseNyxService {
     const allSchemas = (tools !== undefined ? tools.toJsonSchemas() : [])
       .filter(schema => allowedTools === undefined || allowedTools.has(schema.name))
     const isPrivate = audience === 'private'
+    const timeZone = isPrivate ? this.ownerTimeZone() : undefined
     const matchedSkills = isPrivate ? this.skills.matchSkillsForMessage(req.message, 2) : []
     const assembledPrompt = isPrivate && prompts !== undefined ? prompts.assemble() : undefined
     const promptParts = [
@@ -1350,6 +1380,7 @@ export class NyxAgentService extends BaseNyxService {
       matchedSkills.length > 0
         ? `## Relevant Learned Playbooks (SKILL.md)\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
         : '',
+      timeZone === undefined ? '' : `## Time\nThe owner's time zone is ${timeZone}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
       req.spoken === true ? SPOKEN_NOTE : '',
     ].filter(Boolean)
     const systemPrompt = audience === 'private'
@@ -1440,15 +1471,17 @@ export class NyxAgentService extends BaseNyxService {
           else saveToolResult(call, status === undefined || status === 'started' || status === 'finished' ? RESTARTED_DURING_STEP : 'The owner did not approve this step, so it did not run.')
         }))
       }
+      if (teammate !== undefined) this.workingHelpers.set(session.id, teammate.id)
       while (steps < maxSteps) {
         signal.throwIfAborted()
+        if (teammate !== undefined) assertWithinBudget(this.teammates.get(teammate.id))
         steps += 1
-        const history = this.toLlmMessages(this.store.listMessages(session.id, 300))
+        const history = this.toLlmMessages(this.store.listMessages(session.id, 300), timeZone)
         const compacted = repairToolTranscript(compactMessagesForContext(history))
         const unlocked = this.sessionUnlockedTools.get(session.id) ?? new Set<string>()
         const turnSchemas = selectToolsForTurn(allSchemas, {
           role,
-          mode: this.opts.toolLoadingMode ?? 'all',
+          mode: this.opts.toolLoadingMode ?? 'role-smart',
           sessionUnlocked: unlocked,
           ...(teammate !== undefined && teammate.allowedTools.length > 0 ? { allowedTools: teammate.allowedTools } : {}),
         })
@@ -1519,9 +1552,19 @@ export class NyxAgentService extends BaseNyxService {
         router?.recordFeedback(routeUsed, 0.1, Math.round(performance.now() - startedAt))
       }
       throw error
+    } finally {
+      this.workingHelpers.delete(session.id)
     }
   }
 }
+
+function assertWithinBudget(helper: TeammateRecord | undefined): void {
+  if (helper !== undefined && helper.dailyBudgetUsd > 0 && helper.spentTodayUsd >= helper.dailyBudgetUsd) {
+    throw new Error(`Teammate "${helper.name}" hit its daily budget cap ($${helper.dailyBudgetUsd.toFixed(2)}).`)
+  }
+}
+
+const NOTHING_TO_TELL = 'NOTHING_TO_TELL'
 
 const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was turned from speech into text, so a word may be wrong: go by what makes sense. Your answer is read aloud. Say it in one to three short sentences, the way people talk, without lists, headings, links, code or symbols. If the full answer is longer, say the main point and offer to write the rest in the chat.'
 

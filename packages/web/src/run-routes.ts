@@ -4,15 +4,17 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { AgentChatRequest, NyxAgentService } from '@nyx-os/agent'
+import { isTimeZone, type AgentChatRequest, type NyxAgentService } from '@nyx-os/agent'
 import {
   openSseStream,
   writeJson,
   type Disposer,
   type NyxHttpServer,
   type NyxKernel,
+  type SettingsStore,
 } from '@nyx-os/kernel'
 import type { LlmAttachment } from '@nyx-os/llm'
+import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ApprovalDecisionAction, NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
@@ -51,6 +53,16 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
     handler: async (req, res) => { await sendJson(res, async () => run(await readJson(req, maxBodyBytes), req)) },
   })
 
+  /** Her clock is the one of the device that the owner used last. */
+  const noteTimeZone = (timeZone: string): void => {
+    const settings = kernel.get<SettingsStore>('settings')
+    if (settings === undefined || !isTimeZone(timeZone) || settings.get('timeZone') === timeZone) return
+    settings.set('timeZone', timeZone)
+    const pulse = kernel.get<NyxPulseService>('pulse')
+    // Quiet hours that the owner set themselves keep their zone.
+    if (pulse !== undefined && settings.get('quietHours') === undefined) pulse.setQuietHours({ ...pulse.quietHours, timeZone })
+  }
+
   return [
     // `clientKey` comes from the device. Sending the same message again, for example after a lost connection,
     // joins the first run and never starts a second one.
@@ -61,6 +73,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       const sessionId = text(body.sessionId)
       const clientKey = text(body.clientKey)
       const effort = text(body.reasoningEffort)
+      noteTimeZone(text(body.timeZone))
       const request: AgentChatRequest = {
         message: message || 'Please look at this.',
         ...(sessionId === '' ? {} : { sessionId }),

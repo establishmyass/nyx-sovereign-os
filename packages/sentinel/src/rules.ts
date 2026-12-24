@@ -7,6 +7,7 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { NyxError } from '@nyx-os/kernel'
+import { isLookOnlyCommand } from './look-only.ts'
 import type { SentinelAction, SentinelRule } from './types.ts'
 
 interface PatternCheck {
@@ -48,6 +49,7 @@ export interface CompiledSentinelRule {
   readonly argEquals?: Readonly<Record<string, readonly (string | number | boolean)[]>>
   readonly argPresent?: readonly string[]
   readonly pathOutsideWorkspace?: string
+  readonly looksOnly?: string
   readonly runsCommands?: true
   readonly action: SentinelAction
   readonly reason: string
@@ -91,6 +93,7 @@ export function compileSentinelRules(rules: readonly SentinelRule[]): CompiledSe
       ...(rule.argEquals === undefined ? {} : { argEquals: rule.argEquals }),
       ...(rule.argPresent === undefined ? {} : { argPresent: rule.argPresent }),
       ...(rule.pathOutsideWorkspace === undefined ? {} : { pathOutsideWorkspace: rule.pathOutsideWorkspace }),
+      ...(rule.looksOnly === undefined ? {} : { looksOnly: rule.looksOnly }),
       ...(rule.runsCommands === undefined ? {} : { runsCommands: rule.runsCommands }),
       action: rule.action,
       reason: rule.reason,
@@ -221,6 +224,7 @@ export function evaluatePolicyRules(
       && !Object.entries(rule.argEquals).every(([key, allowed]) => allowed.some(value => value === args[key]))) continue
     if (rule.argPresent !== undefined
       && !rule.argPresent.every(key => args[key] !== undefined && args[key] !== null && String(args[key]).trim() !== '')) continue
+    if (rule.looksOnly !== undefined && !isLookOnlyCommand(args[rule.looksOnly])) continue
     if (rule.pathOutsideWorkspace !== undefined
       && !isPathOutsideWorkspace(args[rule.pathOutsideWorkspace], facts.workspaceRoot)) continue
     return { action: rule.action, reason: rule.reason }

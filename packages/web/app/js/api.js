@@ -72,4 +72,7 @@ export const newKey = () => {
   return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+/** So that "tomorrow at nine" means the owner's nine. */
+export const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
 export { db }

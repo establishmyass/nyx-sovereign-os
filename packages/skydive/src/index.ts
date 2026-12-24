@@ -236,7 +236,7 @@ export class NyxSkydiveService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'skydive_session',
-            description: 'Control the full-duplex Skydive co-pilot session (start, set_mode, pause, resume, stop, status).',
+            description: 'Start, pause or stop working together on the owner\'s screen, and choose how much you may do there.',
             parameters: {
               op: { type: 'string', required: true, enum: ['start', 'set_mode', 'pause', 'resume', 'stop', 'status'] },
               surface: { type: 'string', enum: SURFACES },
@@ -281,7 +281,7 @@ export class NyxSkydiveService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skydive_annotate_hud',
-            description: 'Draw a non-intrusive visual HUD pointer, highlight box, arrow, step badge, or note over the live screen.',
+            description: 'Draw an arrow, a box or a note on the shared screen, to show the owner something.',
             parameters: {
               kind: { type: 'string', required: true, enum: HUD_KINDS },
               label: { type: 'string', required: true },
@@ -310,7 +310,7 @@ export class NyxSkydiveService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skydive_propose_action',
-            description: 'Propose a GUI action guarded by mode rules (guide/dry-run/paced/turbo) and the 2-stage Sentinel safety gate.',
+            description: 'Propose a click or typing on the shared screen. What happens then depends on what the owner allowed.',
             parameters: {
               action: { type: 'string', required: true, enum: ACTION_KINDS },
               targetLabel: { type: 'string', required: true },
@@ -342,7 +342,7 @@ export class NyxSkydiveService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skydive_steer',
-            description: 'Feed a voice or text mid-task steering override, interrupt, or side question into the Skydive duplex stream.',
+            description: 'Pass on what the owner said while you work on the shared screen.',
             parameters: {
               transcript: { type: 'string', required: true },
               isFinal: { type: 'boolean' },
@@ -363,7 +363,7 @@ export class NyxSkydiveService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skydive_confirm_action',
-            description: 'Confirm or veto a previewed/high-risk Skydive GUI action.',
+            description: 'Go on with a proposed step on the shared screen or drop it, as the owner said.',
             parameters: {
               actionId: { type: 'string', required: true },
               decision: { type: 'string', required: true, enum: ['confirm', 'veto'] },
@@ -381,7 +381,7 @@ export class NyxSkydiveService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skydive_vision_step',
-            description: 'Analyze the live Skydive screen frame and 5-slot state arena with the vision-gui co-pilot brain, automatically drawing HUD annotations and staging mode-guarded GUI actions.',
+            description: 'Look at the shared screen now and say or mark what to do next.',
             parameters: {
               prompt: { type: 'string' },
             },

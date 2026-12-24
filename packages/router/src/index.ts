@@ -163,19 +163,19 @@ export class NyxRouterService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'router_status',
-            description: 'Read today’s token usage, estimated cash USD spend, subscription value saved, remaining budget, and per-model breakdown.',
+            description: 'See what the AI models used and cost today, and what is left of the daily limit.',
             parameters: {},
             execute: () => this.dailySummary(),
           })),
           tools.register(defineTool({
             name: 'router_recommend',
-            description: 'Score prompt complexity via vLLM Semantic Router signals and recommend primary + escalation routes.',
+            description: 'Get a suggestion which AI model fits a request.',
             parameters: { task: { type: 'string', required: true } },
             execute: args => this.recommendTier(String(args.task ?? '')),
           })),
           tools.register(defineTool({
             name: 'router_plan_cascade',
-            description: 'Compute a multi-objective semantic cascade plan (balanced, quality, latency, cost, pc-gpu-preferred, or sovereign-local).',
+            description: 'Plan which AI model to try first and which after it, for quality, speed or cost.',
             parameters: {
               task: { type: 'string', required: true },
               priority: { type: 'string', enum: ROUTING_PRIORITIES },
@@ -187,7 +187,7 @@ export class NyxRouterService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'router_record_feedback',
-            description: 'Record quality-per-dollar outcome reward (0..1) for a model route so the UCB1 bandit adapts over time.',
+            description: 'Note how good an AI model\'s answer was, so that the choice gets better.',
             parameters: {
               route: { type: 'string', required: true },
               reward: { type: 'number', required: true },
@@ -201,13 +201,13 @@ export class NyxRouterService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'router_fleet_status',
-            description: 'Inspect active 5-Crown subscriptions, cooldowns, live PC-to-VPS GPU bridges, role matrix, and elastic fallback.',
+            description: 'See which AI accounts and models can be used now, and which are resting after too many requests.',
             parameters: {},
             execute: () => ({ ...this.fleetStatus(), roleMatrix: this.listRoleRoutes() }),
           })),
           tools.register(defineTool({
             name: 'router_role_matrix',
-            description: 'Inspect or update the Declarative Model Role Matrix mapping cognitive roles to primary/fallback routes.',
+            description: 'See or change which AI model does which kind of work.',
             parameters: {
               op: { type: 'string', enum: ['list', 'set'], required: true },
               role: { type: 'string', enum: MODEL_ROLE_IDS },
@@ -229,7 +229,7 @@ export class NyxRouterService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'router_catalog',
-            description: 'Inspect the 29 Magpie-aligned presets, sync live /models lists, switch/save routing profiles ("方案"), or manage custom OpenAI/Anthropic/Gemini providers.',
+            description: 'See AI providers and their models, switch between saved setups, or add a provider.',
             parameters: {
               op: {
                 type: 'string',
@@ -368,6 +368,7 @@ export class NyxRouterService extends BaseNyxService {
           costUsd,
           savedUsd,
         })
+        kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
         if (!zeroCashMarginal && dailyBudgetUsd > 0 && !warnedDays.has(day)) {
           const updated = ledger.dailySummary(dailyBudgetUsd, day)
           const threshold = (dailyBudgetUsd * warnPercent) / 100

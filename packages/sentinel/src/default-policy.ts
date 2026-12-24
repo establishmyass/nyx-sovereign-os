@@ -16,6 +16,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     defaultAction: 'ask',
     rules: [
       { toolPattern: '^process_manage$', argEquals: { op: ['list', 'logs'] }, exempt: true },
+      { toolPattern: '^bash_exec$', looksOnly: 'command', exempt: true },
       { toolPattern: '^(?:bash|bash_exec|bash_persistent|pwsh|pwsh_persistent|process_manage)$' },
       // Any other tool that starts a shell, such as a `custom_*` shell template.
       { toolPattern: '', runsCommands: true },
@@ -99,7 +100,8 @@ export function buildPolicyRules(
   overrides: Readonly<Record<string, SentinelAction>> = {},
   groups: readonly PolicyGroup[] = DEFAULT_POLICY_GROUPS,
 ): SentinelRule[] {
-  return groups.flatMap(group => group.rules.map(({ exempt, ...matcher }) => ({
+  // "Never" also covers the harmless steps that otherwise need no question.
+  return groups.flatMap(group => group.rules.filter(rule => rule.exempt !== true || overrides[group.id] !== 'deny').map(({ exempt, ...matcher }) => ({
     ...matcher,
     action: exempt === true ? 'allow' as const : (overrides[group.id] ?? group.defaultAction),
     reason: group.reason,

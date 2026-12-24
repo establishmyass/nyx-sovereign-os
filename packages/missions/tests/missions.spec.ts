@@ -27,7 +27,7 @@ describe('@nyx-os/missions', () => {
     }))
     pulse.registerPushHook((msg) => { notices.push(msg.title) })
     const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
-    expect(tools.list().length).toBe(10) // 2 pulse + 8 missions
+    expect(tools.list().length).toBe(11) // 2 pulse + 9 missions
 
     const m = missions.createMission({
       title: 'Deploy TLS edge',
@@ -51,11 +51,11 @@ describe('@nyx-os/missions', () => {
     expect(missions.recallReflections('Caddy TLS', 3).length).toBeGreaterThan(0)
 
     await missions.escalateBlocker({ missionId: m.id, reason: 'Waiting for DNS A record' })
-    expect(notices.some(t => t.includes('Mission blocked'))).toBe(true)
+    expect(notices.some(t => t.includes('Stuck'))).toBe(true)
 
     missions.updateStep({ missionId: m.id, stepIndex: 1, status: 'verified', evidence: '200 OK' })
     await missions.completeMission({ missionId: m.id, summary: 'All green!' })
-    expect(notices.some(t => t.includes('Mission completed'))).toBe(true)
+    expect(notices.some(t => t.includes('Done'))).toBe(true)
   })
 
   it('advances and auto-completes active missions via setStepExecutor and mission_autopilot_step', async () => {
