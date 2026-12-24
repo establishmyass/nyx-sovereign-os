@@ -105,7 +105,11 @@ export async function sendFeishu(input: {
   return { ok: false, status: 400, error: 'Feishu webhookUrl or (appId + appSecret + receiveId) required.' }
 }
 
-/** Verify optional Feishu verification token and extract challenge or `im.message.receive_v1` text event. */
+/**
+ * Extract a challenge or `im.message.receive_v1` text event, checking the verification token when one is given.
+ * Public HTTP callers must always pass `expectedVerifyToken`. Only `FeishuWsBridge` may omit it, because its
+ * connection is already authenticated with the app secret.
+ */
 export function handleFeishuWebhookPayload(
   body: Record<string, unknown>,
   expectedVerifyToken?: string,

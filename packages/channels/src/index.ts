@@ -696,7 +696,12 @@ export class NyxChannelsService extends BaseNyxService {
       writeJson(res, 400, { ok: false, error: 'invalid_json' })
       return
     }
-    const verifyToken = this.resolveSecret(this.opts.feishuVerifyTokenRef ?? 'FEISHU_VERIFICATION_TOKEN')
+    // Fail closed: this route is public, and its messages reach the agent as owner instructions.
+    const verifyToken = this.resolveSecret(this.opts.feishuVerifyTokenRef ?? 'FEISHU_VERIFICATION_TOKEN')?.trim()
+    if (!verifyToken) {
+      writeJson(res, 401, { ok: false, error: 'invalid_feishu_token' })
+      return
+    }
     const out: FeishuWebhookOutcome = handleFeishuWebhookPayload(payload, verifyToken)
     if (out.kind === 'unauthorized') {
       writeJson(res, 401, { ok: false, error: 'invalid_feishu_token' })
