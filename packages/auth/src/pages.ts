@@ -21,6 +21,7 @@ const STYLE = `
 body{margin:0;min-height:100dvh;display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1.4fr);justify-items:center;padding:24px 20px calc(16px + env(safe-area-inset-bottom));background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
 main{grid-row:2;width:100%;max-width:380px}
 .face{display:block;width:112px;height:112px;margin:0 auto 18px}
+.face.small{width:64px;height:64px;margin-bottom:10px}
 h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:0 0 6px;text-align:center;text-wrap:balance}
 p{margin:0 0 16px;color:var(--soft)}
 h1+p{text-align:center;text-wrap:pretty;margin-bottom:22px}
@@ -255,7 +256,7 @@ export function renderSetupPage(): AuthPage {
 const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';
 history.replaceState(null,'',location.pathname);
 let draft,codes=[];
-function show(id){for(const el of document.querySelectorAll('main > form, main > section'))el.hidden=el.id!==id;/* Another language loads the page again, and the recovery codes show only once. */$('language').hidden=true;const first=$(id).querySelector('input:not([hidden]),h1');if(first)first.focus()}
+function show(id){for(const el of document.querySelectorAll('main > form, main > section'))el.hidden=el.id!==id;/* Another language loads the page again, and the recovery codes show only once. */$('language').hidden=true;document.querySelector('.face').classList.add('small');const first=$(id).querySelector('input:not([hidden]),h1');if(first)first.focus()}
 show(token?'step-password':'no-key');
 onSubmit($('step-password'),$('password-error'),async()=>{
   if($('password').value.length<${MIN_PASSWORD_LENGTH})throw new Error(t('Use at least ${MIN_PASSWORD_LENGTH} characters.'));
