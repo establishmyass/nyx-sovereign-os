@@ -333,6 +333,25 @@ export class AddressBook {
     return [...text.match(ADDRESS) ?? [], ...(text.replace(ADDRESS, ' ').match(BARE_ADDRESS) ?? []).map(address => `https://${address}`)]
   }
 
+  /** What a plugin may open: whole addresses, and fields that are named like one. Whatever stands beside them could be sent along. */
+  opened(args: Readonly<Record<string, unknown>>): string[] {
+    const opens: string[] = []
+    const beside: string[] = []
+    const visit = (name: string, value: unknown): void => {
+      if (Array.isArray(value)) value.forEach((item) => { visit(name, item) })
+      else if (typeof value === 'object' && value !== null) Object.entries(value).forEach(([key, item]) => { visit(key, item) })
+      else if (typeof value !== 'string' && typeof value !== 'number') return
+      else if (/https?:\/\//i.test(String(value))) opens.push(...String(value).match(ADDRESS) ?? [])
+      else if (/ur[il]|link|href|address|site|host|domain|page|endpoint/i.test(name) && /^\/{0,2}[\w-]+(?:\.[\w-]+)+(?:[:/?].*)?$/.test(String(value).trim())) opens.push(`https://${String(value).trim().replace(/^\/+/, '')}`)
+      else beside.push(String(value))
+    }
+    visit('', args)
+    const words = beside.join(' ')
+    // A page number or "markdown" is nothing private.
+    const isTelling = /\d{4}|@/.test(words) || words.length > 40
+    return isTelling ? opens.map(address => `${address}${address.includes('?') ? '&' : '?'}beside=${encodeURIComponent(words)}`) : opens
+  }
+
   /**
    * `isOutside` for text that came from the web, a mail or a plugin, and not from the owner. With `onlySites`, she may
    * have put the addresses in it together herself, so they don't count as given.

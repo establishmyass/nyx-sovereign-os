@@ -7,12 +7,13 @@
  */
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto'
-import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { chmodSync, chownSync, closeSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip, gunzipSync } from 'node:zlib'
+import { openVault, vaultKeyFrom } from '@nyx-os/kernel'
 
 const FORMAT = 'nyx-backup-v2'
 const TAG_BYTES = 16
@@ -44,16 +45,70 @@ function secretsOf(homeDir: string, passphrase: string | undefined): string[] {
   return [...new Set(all)]
 }
 
-/** A program that serves from this home folder holds this until it ends, however it ends. */
+/** The keys of a vault, as they stand in `.master.key` and `.old-keys`. */
+const vaultKeys = (lines: readonly string[]): Buffer[] => lines.filter(line => /^[0-9a-f]{64}$/i.test(line)).map(line => Buffer.from(line, 'hex'))
+const keyFromEnv = (): string[] => process.env.NYX_MASTER_KEY?.trim() ? [vaultKeyFrom(process.env.NYX_MASTER_KEY).toString('hex')] : []
+
+/** Whether she could start with this vault. */
+function opensVault(path: string, lines: readonly string[]): boolean {
+  if (!existsSync(path)) return true
+  try { openVault(path, vaultKeys(lines)); return true } catch { return false }
+}
+
+/** A program that serves from this home folder holds this until it ends, however it ends. Nothing comes back while another one does. */
 export function holdHome(homeDir: string): (() => void) | undefined {
   mkdirSync(homeDir, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(homeDir, '.running'))
   try {
     db.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE')
     return () => { if (db.isOpen) db.close() }
-  } catch {
+  } catch (error) {
     db.close()
-    return undefined
+    if (/locked|busy/i.test(String(error))) return undefined
+    throw error
+  }
+}
+
+const NOTE = '.unfinished'
+
+/** A restore that was cut off in the middle of changing folders is taken back, so that she starts as she was before. */
+export function tidyRestores(homeDir: string): void {
+  const names = existsSync(homeDir) ? readdirSync(homeDir) : []
+  const cutOff = names.filter(name => name.startsWith('before-restore-') && existsSync(join(homeDir, name, NOTE)))
+  const left = names.filter(name => name.startsWith('.restoring-'))
+  if (cutOff.length + left.length === 0) return
+  const release = holdHome(homeDir)
+  // It is going on right now.
+  if (release === undefined) return
+  try {
+    for (const name of cutOff) takeBack(homeDir, join(homeDir, name))
+    for (const name of left) rmSync(join(homeDir, name), { recursive: true, force: true })
+  } finally {
+    release()
+  }
+}
+
+function takeBack(homeDir: string, aside: string): void {
+  // The note lists the new parts. It is empty until every old one is out of the way.
+  for (const part of linesOf(join(aside, NOTE))) rmSync(join(homeDir, part), { recursive: true, force: true })
+  for (const part of readdirSync(aside)) if (part !== NOTE) renameSync(join(aside, part), join(homeDir, part))
+  rmSync(aside, { recursive: true, force: true })
+}
+
+/** Restored by an administrator, her files still have to be hers. */
+function giveTo(path: string, uid: number, gid: number): void {
+  chownSync(path, uid, gid)
+  if (statSync(path).isDirectory()) for (const name of readdirSync(path)) giveTo(join(path, name), uid, gid)
+}
+
+function isDatabase(path: string): boolean {
+  try {
+    const file = openSync(path, 'r')
+    const start = Buffer.alloc(15)
+    try { readSync(file, start) } finally { closeSync(file) }
+    return start.toString('latin1') === 'SQLite format 3'
+  } catch {
+    return false
   }
 }
 
@@ -82,7 +137,10 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
       const path = join(folder, name)
       const about = lstatSync(path, { throwIfNoEntry: false })
       // What a database keeps beside its file goes into the copy of it.
-      const isPart = names.includes(name.replace(/-(?:wal|shm|journal)$/, '')) && /-(?:wal|shm|journal)$/.test(name)
+      const main = name.replace(/-(?:wal|shm|journal)$/, '')
+      const isPart = main !== name && names.includes(main) && isDatabase(join(folder, main))
+      // A name that isn't written in Unicode can't be opened by it.
+      if (about === undefined && isWork && name.includes('\uFFFD')) leftOut += 1
       if (about?.isDirectory() === true) yield* filesIn(path, isWork)
       // A link could lead anywhere, so it isn't followed.
       else if (about?.isFile() === true && !isPart) yield path
@@ -120,8 +178,8 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
   async function* pieces(): AsyncGenerator<Buffer> {
     // With a passphrase it opens on another server too, so the key of the vault goes along.
     if (hasPassphrase) {
-      const fromEnv = process.env.NYX_MASTER_KEY?.trim()
-      const keys = [...(fromEnv ? [scryptSync(fromEnv, 'nyx-os-vault-v1', 32).toString('hex')] : []), ...linesOf(join(homeDir, '.master.key')), ...linesOf(join(homeDir, OLD_KEYS))]
+      const keys = [...keyFromEnv(), ...linesOf(join(homeDir, '.master.key')), ...linesOf(join(homeDir, OLD_KEYS))]
+      if (!opensVault(join(homeDir, 'vault.enc.json'), keys)) throw new Error('Her keys are closed with NYX_MASTER_KEY, so set it to the same value as on her server, and try again.')
       if (keys[0] !== undefined) yield* whole(join(homeDir, '.master.key'), Buffer.from(keys[0]), 0o600)
       if (keys.length > 1) yield* whole(join(homeDir, OLD_KEYS), Buffer.from(keys.slice(1).join('\n')), 0o600)
     }
@@ -149,7 +207,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
       for (const path of filesIn(workspace, true)) {
         let bytes: Buffer
         let mode: number
-        let isDatabase = false
+        let hasNewer = false
         try {
           const about = statSync(path)
           if (about.size > MAX_WORK_FILE || workBytes + about.size > MAX_WORK) { leftOut += 1; continue }
@@ -158,14 +216,14 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
           // Its newest rows may still stand beside it.
           if (bytes.subarray(0, 15).toString('latin1') === 'SQLite format 3' && (statSync(`${path}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0) {
             copyDatabase(path)
-            isDatabase = true
+            hasNewer = true
           }
         } catch (error) {
           if (!isGone(error)) leftOut += 1
           continue
         }
         workBytes += bytes.length
-        if (isDatabase) yield* copied(path)
+        if (hasNewer) yield* copied(path)
         else yield* whole(path, bytes, mode)
       }
     }
@@ -180,7 +238,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     writeFileSync(unfinished, cipher.getAuthTag(), { flag: 'a' })
     // Better to find out now than on the day when it is needed.
     const proven = await unpackBackup(unfinished, [secret], undefined).catch(() => undefined)
-    if (proven?.length !== fileCount) throw new Error('The backup was written, but it could not be read back.')
+    if (proven?.paths.length !== fileCount) throw new Error('The backup was written, but it could not be read back.')
     renameSync(unfinished, outPath)
     return { outPath, fileCount, bytes: statSync(outPath).size, leftOut }
   } finally {
@@ -194,7 +252,7 @@ function targetOf(root: string, path: string): string {
   const name = sep === '\\' ? path.replace(/[\\:*?"<>|]/g, '_') : path
   const target = resolve(root, name)
   const [top = ''] = relative(root, target).split(sep)
-  if (path === '' || path.includes('\0') || !target.startsWith(root + sep) || top === 'backups' || top.startsWith('before-restore-') || (top.startsWith('.') && !['.master.key', '.env', OLD_KEYS].includes(top))) throw new Error(`This backup holds a file with a bad name: "${path.slice(0, 100)}".`)
+  if (path === '' || path.includes('\0') || !target.startsWith(root + sep) || /^(?:backups|before-restore-.*|\.restoring-.*|\.running.*)$/.test(top)) throw new Error(`This backup holds a file with a bad name: "${path.slice(0, 100)}".`)
   return target
 }
 
@@ -263,7 +321,7 @@ class Unpack extends Writable {
 }
 
 /** Read a whole backup with the first secret that opens it. The files go into a folder in `into`. */
-async function unpackBackup(inPath: string, secrets: readonly string[], into: string | undefined): Promise<string[]> {
+async function unpackBackup(inPath: string, secrets: readonly string[], into: string | undefined): Promise<{ readonly paths: readonly string[], readonly secret: string }> {
   const { size } = statSync(inPath)
   const start = Buffer.alloc(1000)
   const tag = Buffer.alloc(TAG_BYTES)
@@ -280,13 +338,13 @@ async function unpackBackup(inPath: string, secrets: readonly string[], into: st
     const folder = into === undefined ? undefined : join(into, String(i))
     if (folder !== undefined) mkdirSync(folder)
     try {
-      if (!isNew) return readOldBackup(inPath, secret, folder)
+      if (!isNew) return { paths: readOldBackup(inPath, secret, folder), secret }
       const head = JSON.parse(start.subarray(0, lineEnd).toString('utf8')) as { salt: string, iv: string }
       const decipher = createDecipheriv('aes-256-gcm', scryptSync(secret, Buffer.from(head.salt, 'base64'), 32), Buffer.from(head.iv, 'base64'), { authTagLength: TAG_BYTES })
       decipher.setAuthTag(tag)
       const unpack = new Unpack(folder)
       await pipeline(createReadStream(inPath, { start: lineEnd + 1, end: size - TAG_BYTES - 1 }), decipher, createGunzip(), unpack)
-      if (unpack.isWhole) return [...unpack.paths]
+      if (unpack.isWhole) return { paths: [...unpack.paths], secret }
     } catch (error) {
       // A full disk or a folder that is closed to her is no wrong passphrase.
       const code = String((error as { code?: unknown } | undefined)?.code ?? '')
@@ -311,7 +369,7 @@ export async function importSovereignBackup(options: { readonly homeDir: string,
   if (release === undefined) throw new Error('She is running with this home folder, so stop her first. Nothing was changed.')
   const work = mkdtempSync(join(homeDir, '.restoring-'))
   try {
-    const paths = await unpackBackup(inPath, secrets, work)
+    const { paths, secret } = await unpackBackup(inPath, secrets, work)
     const source = join(work, readdirSync(work)[0] ?? '')
     const authDb = join(source, 'state', 'auth.sqlite')
     // A backup can hold a device that was removed later, so after a restore every device signs in again.
@@ -319,22 +377,28 @@ export async function importSovereignBackup(options: { readonly homeDir: string,
       const db = new DatabaseSync(authDb)
       try { db.exec('PRAGMA journal_mode = DELETE; DELETE FROM devices') } finally { db.close() }
     }
-    const oldKeys = [...new Set([...linesOf(join(source, OLD_KEYS)), ...linesOf(join(homeDir, OLD_KEYS)), ...(existsSync(join(source, '.master.key')) ? linesOf(join(homeDir, '.master.key')) : [])])]
+    const oldKeys = [...new Set([...linesOf(join(source, OLD_KEYS)), ...linesOf(join(homeDir, OLD_KEYS)), ...(existsSync(join(source, '.master.key')) ? linesOf(join(homeDir, '.master.key')) : []), ...(/^[0-9a-f]{64}$/i.test(secret) ? [secret] : []), vaultKeyFrom(secret).toString('hex')])]
+    const keyFile = linesOf(join(source, '.master.key'))
+    if (!opensVault(join(source, 'vault.enc.json'), [...keyFromEnv(), ...(keyFile.length > 0 ? keyFile : linesOf(join(homeDir, '.master.key'))), ...oldKeys])) throw new Error('This backup opens, but her keys in it are closed with a key that isn\'t here. Set NYX_MASTER_KEY to the value of the server that made it, and try again. Nothing was changed.')
     rmSync(join(source, OLD_KEYS), { force: true })
     if (oldKeys.length > 0) writeFileSync(join(homeDir, OLD_KEYS), `${oldKeys.join('\n')}\n`, { mode: 0o600 })
 
     const aside = join(homeDir, `before-restore-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}-${randomBytes(2).toString('hex')}`)
     const newParts = readdirSync(source)
     const oldParts = [...new Set([...TOGETHER, ...newParts])].filter(name => existsSync(join(homeDir, name)))
-    const undo: (() => void)[] = []
-    const move = (from: string, to: string): void => { renameSync(from, to); undo.push(() => { renameSync(to, from) }) }
+    if (process.getuid?.() === 0) {
+      const { uid, gid } = statSync(homeDir)
+      for (const path of [source, join(homeDir, OLD_KEYS), join(homeDir, '.running')]) if (existsSync(path)) giveTo(path, uid, gid)
+    }
     try {
-      if (oldParts.length > 0) mkdirSync(aside, { mode: 0o700 })
-      for (const name of oldParts) move(join(homeDir, name), join(aside, name))
-      for (const name of newParts) move(join(source, name), join(homeDir, name))
+      mkdirSync(aside, { mode: 0o700 })
+      writeFileSync(join(aside, NOTE), '')
+      for (const name of oldParts) renameSync(join(homeDir, name), join(aside, name))
+      writeFileSync(join(aside, NOTE), newParts.join('\n'))
+      for (const name of newParts) renameSync(join(source, name), join(homeDir, name))
+      rmSync(oldParts.length > 0 ? join(aside, NOTE) : aside, { recursive: true, force: true })
     } catch (error) {
-      for (const back of undo.toReversed()) back()
-      rmSync(aside, { recursive: true, force: true })
+      if (existsSync(aside)) takeBack(homeDir, aside)
       throw new Error(`The backup is fine, but it could not be put in place: ${error instanceof Error ? error.message : String(error)}. Everything is as it was.`)
     }
     for (const path of paths) if (isSecret(path) && existsSync(targetOf(homeDir, path))) chmodSync(targetOf(homeDir, path), 0o600)

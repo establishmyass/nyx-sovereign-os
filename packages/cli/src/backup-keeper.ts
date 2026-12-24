@@ -42,8 +42,6 @@ export class BackupKeeper {
   constructor(options: BackupKeeperOptions) {
     this.options = options
     this.folder = join(options.homeDir, 'backups')
-    // What a stop in the middle left behind.
-    if (existsSync(this.folder)) for (const name of readdirSync(this.folder)) if (/^(?:\.nyx-backup-|copy-)/.test(name)) rmSync(join(this.folder, name), { recursive: true, force: true })
     const { http } = options
     if (options.intervalMs > 0) {
       const timer = setInterval(() => { void this.look() }, options.intervalMs)
@@ -85,6 +83,12 @@ export class BackupKeeper {
         },
       }),
     )
+  }
+
+  /** Only the program that serves the owner may do this, not another one beside it. */
+  tidy(): void {
+    // What a stop in the middle left behind.
+    if (existsSync(this.folder)) for (const name of readdirSync(this.folder)) if (/^(?:\.nyx-backup-|copy-)/.test(name)) rmSync(join(this.folder, name), { recursive: true, force: true })
   }
 
   private list(): { readonly path: string, readonly at: number, readonly size: number }[] {

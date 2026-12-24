@@ -42,6 +42,25 @@ export interface SecretStatusEntry {
   readonly source: SecretSourceKind
 }
 
+/** The key that a vault gets from `NYX_MASTER_KEY`. */
+export const vaultKeyFrom = (masterKey: string): Buffer => scryptSync(masterKey.trim(), 'nyx-os-vault-v1', 32)
+
+/** Read a vault with the first key that opens it. It throws when none does. */
+export function openVault(path: string, keys: readonly Buffer[]): Record<string, unknown> {
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as VaultEnvelope
+  let problem: unknown = new Error('There is no key for this vault.')
+  for (const key of keys) {
+    try {
+      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(raw.iv, 'base64'))
+      decipher.setAuthTag(Buffer.from(raw.tag, 'base64'))
+      return JSON.parse(Buffer.concat([decipher.update(Buffer.from(raw.ciphertext, 'base64')), decipher.final()]).toString('utf8')) as Record<string, unknown>
+    } catch (error) {
+      problem = error
+    }
+  }
+  throw problem
+}
+
 /**
  * Encrypted local secret store backed by AES-256-GCM.
  * Resolution priority: encrypted vault -> `.env` file -> `process.env`.
@@ -77,7 +96,7 @@ export class CredentialsVault {
 
   private loadOrCreateMasterKey(explicit: string | undefined): Buffer {
     if (explicit !== undefined && explicit.trim().length > 0) {
-      return scryptSync(explicit.trim(), 'nyx-os-vault-v1', 32)
+      return vaultKeyFrom(explicit)
     }
     if (existsSync(this.keyPath)) {
       const hex = readFileSync(this.keyPath, 'utf8').trim()
@@ -94,15 +113,8 @@ export class CredentialsVault {
 
   private loadVault(): void {
     if (!existsSync(this.vaultPath)) return
-    const raw = JSON.parse(readFileSync(this.vaultPath, 'utf8')) as VaultEnvelope
-    const keys = [this.masterKey, ...this.otherKeys]
-    for (const [i, key] of keys.entries()) {
-      try {
-        this.openVault(raw, key)
-        return
-      } catch (error) {
-        if (i === keys.length - 1) throw error
-      }
+    for (const [k, v] of Object.entries(openVault(this.vaultPath, [this.masterKey, ...this.otherKeys]))) {
+      if (typeof v === 'string' && v.length > 0) this.secrets.set(k, v)
     }
   }
 
@@ -110,23 +122,6 @@ export class CredentialsVault {
   private readOtherKeys(): Buffer[] {
     return [this.keyPath, join(this.homeDir, '.old-keys')].flatMap(path => existsSync(path) ? readFileSync(path, 'utf8').split('\n') : [])
       .map(line => line.trim()).filter(line => /^[0-9a-f]{64}$/i.test(line)).map(line => Buffer.from(line, 'hex'))
-  }
-
-  private openVault(raw: VaultEnvelope, key: Buffer): void {
-    const iv = Buffer.from(raw.iv, 'base64')
-    const tag = Buffer.from(raw.tag, 'base64')
-    const decipher = createDecipheriv('aes-256-gcm', key, iv)
-    decipher.setAuthTag(tag)
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(raw.ciphertext, 'base64')),
-      decipher.final(),
-    ]).toString('utf8')
-    const parsed = JSON.parse(decrypted) as Record<string, string>
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'string' && v.length > 0) {
-        this.secrets.set(k, v)
-      }
-    }
   }
 
   private saveVault(): void {
