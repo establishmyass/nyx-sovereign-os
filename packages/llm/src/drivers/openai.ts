@@ -35,7 +35,24 @@ function attachmentToOpenAiPart(att: LlmAttachment): Record<string, unknown> {
   }
 }
 
-export function formatOpenAiMessages(messages: readonly LlmMessage[], systemPrompt?: string): Record<string, unknown>[] {
+/**
+ * DeepSeek refuses a request that carries tools unless every earlier assistant message still has its
+ * `reasoning_content` (https://api-docs.deepseek.com/guides/thinking_mode/).
+ */
+function mustReturnReasoning(endpoint: ResolvedEndpoint): boolean {
+  if (endpoint.provider === 'deepseek') return true
+  try {
+    return new URL(endpoint.baseUrl).hostname === 'api.deepseek.com'
+  } catch {
+    return false
+  }
+}
+
+export function formatOpenAiMessages(
+  messages: readonly LlmMessage[],
+  systemPrompt?: string,
+  options: { readonly returnReasoning?: boolean } = {},
+): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
   const pendingVisualMessages: Record<string, unknown>[] = []
   const flushVisuals = (): void => {
@@ -67,10 +84,14 @@ export function formatOpenAiMessages(messages: readonly LlmMessage[], systemProm
       continue
     }
     flushVisuals()
+    const reasoning = options.returnReasoning === true && msg.role === 'assistant'
+      ? { reasoning_content: msg.thinking ?? '' }
+      : {}
     if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
       out.push({
         role: 'assistant',
         content: msg.content.length > 0 ? msg.content : null,
+        ...reasoning,
         tool_calls: msg.toolCalls.map(call => ({
           id: call.id,
           type: 'function',
@@ -90,7 +111,7 @@ export function formatOpenAiMessages(messages: readonly LlmMessage[], systemProm
       out.push({ role: 'user', content: parts })
       continue
     }
-    out.push({ role: msg.role, content: msg.content })
+    out.push({ role: msg.role, content: msg.content, ...reasoning })
   }
   flushVisuals()
   return out
@@ -118,18 +139,20 @@ export async function* streamOpenAiCompatible(
   const base = endpoint.baseUrl.replace(/\/+$/, '')
   const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
   const supportsReasoningEffort = [
-    'openai', 'openai-codex', 'magpie', 'openrouter', 'github-copilot', 'xai',
+    'openai', 'openai-codex', 'magpie', 'openrouter', 'github-copilot', 'xai', 'deepseek',
   ].includes(endpoint.provider)
+  // DeepSeek takes `max` as it is. The others stop at `high`.
+  const topEffort = endpoint.provider === 'deepseek' ? 'max' : 'high'
 
   const payload: Record<string, unknown> = {
     model: endpoint.model,
     stream: true,
     stream_options: { include_usage: true },
-    messages: formatOpenAiMessages(req.messages, req.systemPrompt),
+    messages: formatOpenAiMessages(req.messages, req.systemPrompt, { returnReasoning: mustReturnReasoning(endpoint) }),
     ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
     ...(req.reasoningEffort !== undefined && supportsReasoningEffort
-      ? { reasoning_effort: req.reasoningEffort === 'max' ? 'high' : req.reasoningEffort }
+      ? { reasoning_effort: req.reasoningEffort === 'max' ? topEffort : req.reasoningEffort }
       : {}),
     ...(req.tools !== undefined && req.tools.length > 0 ? {
       tools: req.tools.map(t => ({
@@ -185,11 +208,15 @@ export async function* streamOpenAiCompatible(
   let inputTokens = 0
   let outputTokens = 0
   let cacheReadTokens = 0
-  let stopReason = 'stop'
+  let stopReason: string | undefined
+  let sawEnd = false
   const toolBufs = new Map<number, { id: string; name: string; args: string }>()
 
   for await (const raw of iterateSseData(res.body, req.signal)) {
-    if (raw === '[DONE]') break
+    if (raw === '[DONE]') {
+      sawEnd = true
+      break
+    }
     let chunk: Record<string, unknown>
     try {
       chunk = JSON.parse(raw) as Record<string, unknown>
@@ -236,20 +263,32 @@ export async function* streamOpenAiCompatible(
     }
   }
 
+  if (!sawEnd && stopReason === undefined) {
+    throw new LlmHttpError(endpoint.provider, endpoint.model, 502, 'The connection closed before the answer was finished.')
+  }
+
   for (const [, slot] of [...toolBufs.entries()].sort((a, b) => a[0] - b[0])) {
     if (slot.name.length === 0) continue
-    let args: Record<string, unknown> = {}
+    let args: Record<string, unknown> | undefined
     try {
       const parsed = slot.args.length > 0 ? JSON.parse(slot.args) as unknown : {}
       if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
         args = parsed as Record<string, unknown>
       }
     } catch {
-      args = {}
+      args = undefined
     }
-    yield { type: 'tool-call', call: { id: slot.id, name: slot.name, arguments: args } }
+    yield {
+      type: 'tool-call',
+      call: {
+        id: slot.id,
+        name: slot.name,
+        arguments: args ?? {},
+        ...(args === undefined ? { argumentsError: 'The arguments were not a complete JSON object.' } : {}),
+      },
+    }
   }
 
   yield { type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens } }
-  yield { type: 'done', stopReason, routeUsed: `${endpoint.provider}/${endpoint.model}` }
+  yield { type: 'done', stopReason: stopReason ?? 'stop', routeUsed: `${endpoint.provider}/${endpoint.model}` }
 }

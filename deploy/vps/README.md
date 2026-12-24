@@ -46,7 +46,11 @@ Open `https://<your-domain>/` (or `/sovereign`) protected by Caddy Basic Auth + 
 - **Skydive Live · 全双工视听共驾** — 1-click screen share + vision co-pilot (`skydive.visionStep`), SVG HUD overlay, 4 trust modes, Double-`Esc` emergency stop, and **6-digit single-use PC pairing code generator**
 - **Soul & Tuning** · **Studio & Team** · **Cortex & Research** · **Sovereign Forge** · **Sentinel Security (Vault)** · **Overview & Pulse** · **Mesh & IoT** · **Router & Omnichannel**
 
-## 4. 5-Crown Fleet, 10 Flat-Rate Plans & OAuth Bridge
+## 4. Models: API keys, and optional plan sign-in
+
+Models use **API keys only** by default. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`.
+
+The rest of this section applies only after you set `NYX_ALLOW_PLAN_SIGN_IN=true`. Without it, Nyx ignores `*_OAUTH_TOKEN` values and hides the plan sign-in buttons. Some providers don't allow a personal plan to be used by other apps, so check their terms first.
 
 Flat-rate subscriptions and coding plans are billed at \$0 marginal cash against `SOVEREIGN_DAILY_BUDGET_USD` while tracking estimated API value saved across 29+ presets:
 

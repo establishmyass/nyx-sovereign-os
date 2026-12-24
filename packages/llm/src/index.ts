@@ -83,7 +83,9 @@ export function resolveLiveProductionModel(
   const p = provider.trim().toLowerCase()
   let candidate: string | undefined
   if (p === 'deepseek' || p === 'deepseek-official') {
-    candidate = 'deepseek-chat'
+    // The current names first, then the old alias for relays that still use it.
+    candidate = /pro|reasoner/i.test(requestedModel) ? 'deepseek-v4-pro' : 'deepseek-flash'
+    if (candidate === requestedModel) candidate = 'deepseek-chat'
   } else if (p === 'anthropic') {
     const dashed = requestedModel.replace(/(\d)\.(\d)/g, '$1-$2')
     if (dashed !== requestedModel) candidate = dashed
@@ -123,6 +125,14 @@ export type SpeechSynthesizer = (input: {
   readonly signal?: AbortSignal
 }) => Promise<{ mimeType: string; dataBase64: string; provider: string }>
 
+/** Credentials that come from signing in to a personal plan instead of from an API key. */
+const PLAN_SIGN_IN_SECRET = /^(?:[A-Z0-9_]+_OAUTH_TOKEN|GOOGLE_OAUTH_ACCESS_TOKEN|GITHUB_COPILOT_TOKEN|COPILOT_GITHUB_TOKEN)$/
+
+export interface NyxLlmOptions {
+  /** Let models use credentials from a personal plan sign-in. When false, only API keys count. Default true. */
+  readonly allowPlanSignIn?: boolean
+}
+
 /** Sovereign LLM service managing native protocol drivers, 29 Magpie-aligned presets, live discovery, and waterfall hooks. */
 export class NyxLlmService extends BaseNyxService {
   readonly oauth = new OAuthSubscriptionBridge()
@@ -134,8 +144,12 @@ export class NyxLlmService extends BaseNyxService {
   private audioTranscriber: AudioTranscriber | undefined
   private speechSynthesizer: SpeechSynthesizer | undefined
 
-  constructor() {
+  /** False when models may only use API keys. */
+  readonly allowPlanSignIn: boolean
+
+  constructor(options: NyxLlmOptions = {}) {
     super('llm')
+    this.allowPlanSignIn = options.allowPlanSignIn ?? true
   }
 
   /** Register a dynamic endpoint resolver (used by Mesh/Router for tunneled home PC GPU). */
@@ -210,6 +224,7 @@ export class NyxLlmService extends BaseNyxService {
   }
 
   private resolveSecret(key: string): string | undefined {
+    if (!this.allowPlanSignIn && PLAN_SIGN_IN_SECRET.test(key)) return undefined
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     return vault !== undefined ? vault.resolve(key) : process.env[key]
   }
@@ -455,7 +470,7 @@ export class NyxLlmService extends BaseNyxService {
   private async* openDriverStream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
     const { provider: rawProvider } = splitRoute(req.route)
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
-    await this.oauth.ensureFreshToken(rawProvider, vault).catch(() => false)
+    if (this.allowPlanSignIn) await this.oauth.ensureFreshToken(rawProvider, vault).catch(() => false)
     const endpoint = await this.resolveEndpoint(req.route)
     const custom = this.customDrivers.get(endpoint.provider)
     if (custom !== undefined) {
