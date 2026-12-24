@@ -155,6 +155,8 @@ nyx_main() {
     nyx_say "  - Docker, if it isn't here yet"
     nyx_say "  - her code in $NYX_DIR, and her data in Docker's own storage"
     nyx_say "  - the command 'nyx', to look after her"
+    nyx_say "  - the firewall of this server (ufw), if it is off: from outside only SSH stays open, and her web address once"
+    nyx_say "    she has a domain. The port that you use for SSH now is let in first, and rules of yours stay."
     nyx_say "It takes a few minutes. Then it asks you six questions."
     if [ -n "$NYX_PROFILES" ] && [ "$memory_mb" -lt 3500 ]; then
       NYX_PROFILES=
@@ -167,6 +169,7 @@ nyx_main() {
     nyx_say ""
   else
     nyx_say "Nyx is already here. This updates her, and keeps her memory, chats and settings."
+    nyx_say "If the firewall of this server is off, it then asks before it turns that on."
   fi
   nyx_ask_yes "Go on?" || nyx_stop "Stopped. Nothing was changed."
 
@@ -201,10 +204,11 @@ nyx_main() {
   fi
 
   nyx_step "Starting her"
-  "$control" start
+  if [ "$is_new" = true ] || [ "${NYX_YES:-}" = 1 ]; then export NYX_FIREWALL_AGREED=1; fi
+  NYX_YES="${NYX_YES:-}" "$control" start
   "$control" link
   nyx_say ""
-  nyx_say "Later on this server: 'nyx link' for a new link, 'nyx update', 'nyx backup', and 'nyx help' for the rest."
+  nyx_say "Later on this server: 'nyx link' for a new link, 'nyx firewall' for what is open, 'nyx update', and 'nyx help' for the rest."
 }
 
 nyx_main
