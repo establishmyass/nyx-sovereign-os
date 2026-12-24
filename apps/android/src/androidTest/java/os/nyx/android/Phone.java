@@ -92,8 +92,10 @@ final class Phone {
         return sees(By.text(Pattern.compile(Pattern.quote(text) + ".*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL)));
     }
 
+    /** The whole text has to be this, or "Leave" would press the question "Leave this server?" above it. */
     void press(String text) throws Exception {
-        until("Pressing " + text, () -> { sees(text).click(); return true; });
+        BySelector button = By.text(Pattern.compile(Pattern.quote(text), Pattern.CASE_INSENSITIVE));
+        until("Pressing " + text, () -> { sees(button).click(); return true; });
     }
 
     String words(int id) {
