@@ -53,6 +53,7 @@ jobs:
       - name: Build it
         working-directory: apps/android
         run: |
+          set -o pipefail
           export JAVA_HOME=$JAVA_HOME_21_X64
           for try in 1 2 3; do
             gradle --no-daemon --console=plain assembleRelease assembleReleaseAndroidTest testReleaseUnitTest lintRelease 2>&1 | tee /tmp/build.txt && break
