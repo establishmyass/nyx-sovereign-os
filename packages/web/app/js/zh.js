@@ -100,8 +100,6 @@ const ZH = {
   'Save as a file': '导出为文件',
   'Save the name': '保存名称',
   'Delete this chat?': '删除这个对话？',
-  'Nyx has no AI model yet. Add a key under Settings, AI model.': '还没配置 AI 模型，请到「设置 → AI 模型」添加密钥。',
-  'The AI model refused the key. Check it under Settings, AI model.': 'AI 模型拒绝了这个密钥，请到「设置 → AI 模型」检查。',
   'The AI account has no money left. Top it up with the provider, then try again.': 'AI 账户余额不足，请充值后再试。',
   'The AI model is getting too many requests. Please try again in a minute.': '请求太频繁，请稍后再试。',
   'Today\'s spending limit is reached.': '今日费用上限已达到。',
