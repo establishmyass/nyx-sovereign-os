@@ -25,6 +25,7 @@
       "@nyx-os/memory": ["./packages/memory/src/index.ts"],
       "@nyx-os/sentinel": ["./packages/sentinel/src/index.ts"],
       "@nyx-os/pulse": ["./packages/pulse/src/index.ts"],
+      "@nyx-os/auth": ["./packages/auth/src/index.ts"],
       "@nyx-os/mesh": ["./packages/mesh/src/index.ts"],
       "@nyx-os/router": ["./packages/router/src/index.ts"],
       "@nyx-os/missions": ["./packages/missions/src/index.ts"],

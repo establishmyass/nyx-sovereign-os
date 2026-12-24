@@ -8,6 +8,7 @@
  * @module @nyx-os/agent
  */
 
+import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -318,12 +319,16 @@ export class NyxAgentService extends BaseNyxService {
     return vault !== undefined ? vault.resolve(name) : process.env[name]
   }
 
+  private generatedShareSecret: string | undefined
+
   private resolveShareSecret(): string {
-    return this.opts.shareSecret
-      ?? this.resolveSecret('NYX_SHARE_SECRET')
-      ?? this.resolveSecret('NYX_AUTH_TOKEN')
-      ?? this.resolveSecret('SOVEREIGN_AUTH_TOKEN')
-      ?? 'nyx-local-share-secret'
+    const configured = this.opts.shareSecret ?? this.resolveSecret('NYX_SHARE_SECRET')
+    if (configured !== undefined) return configured
+    // A random one of its own, so that no other key can make a share link and a share link gives no other key away.
+    const secret = this.generatedShareSecret ?? randomBytes(32).toString('base64url')
+    this.generatedShareSecret = secret
+    this.kernelRef?.get<CredentialsVault>('vault')?.setSecret('NYX_SHARE_SECRET', secret)
+    return secret
   }
 
   get cdpBaseUrl(): string {

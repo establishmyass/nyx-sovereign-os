@@ -30,8 +30,11 @@ case "$cmd" in
   logs)
     compose logs -f --tail=100 "$@"
     ;;
-  token)
-    compose logs --tail=200 sovereign | grep -Eo 'http://[^ ]+\?token=[^ ]+' | tail -n 1 || echo "No launch token URL found in recent logs."
+  setup-link|token)
+    compose exec sovereign node /app/packages/cli/dist/bin.js auth setup-link
+    ;;
+  auth)
+    compose exec sovereign node /app/packages/cli/dist/bin.js auth "$@"
     ;;
   backup)
     mkdir -p "$BACKUP_DIR"
@@ -72,11 +75,10 @@ case "$cmd" in
     if [ -f "$ENV_FILE" ]; then
       perms="$(stat -c '%a' "$ENV_FILE" 2>/dev/null || stat -f '%Lp' "$ENV_FILE" 2>/dev/null || echo unknown)"
       echo "[info] .env permissions: $perms (recommended: 600)"
-      if grep -q 'REPLACE_WITH_CADDY_BCRYPT_HASH' "$ENV_FILE"; then
-        echo "[warn] SOVEREIGN_ADMIN_PASSWORD_HASH still uses placeholder value"
-      else
-        echo "[ok] SOVEREIGN_ADMIN_PASSWORD_HASH customized"
+      if grep -q '^SOVEREIGN_DOMAIN=agent.example.com' "$ENV_FILE"; then
+        echo "[warn] SOVEREIGN_DOMAIN still uses the placeholder value"
       fi
+      compose exec -T sovereign node /app/packages/cli/dist/bin.js auth status 2>/dev/null || echo "[info] Nyx isn't running, so her sign-in can't be checked"
     else
       echo "[warn] $ENV_FILE missing (copy from .env.example)"
     fi
@@ -90,10 +92,11 @@ Commands:
   down                     Stop the Compose stack
   status                   Show container status
   logs [service]           Follow logs
-  token                    Print the latest Web UI launch-token URL
+  setup-link               Print a link to set your password and authenticator app
+  auth <command>           devices, remove-device <id>, reset --yes: your way back in
   backup                   Archive the sovereign_data volume to ./backups/
   restore <archive.tar.gz> Restore the sovereign_data volume from an archive
-  doctor                   Verify host tools, .env permissions, and auth hash
+  doctor                   Verify host tools, .env permissions, and sign-in
 EOF
     ;;
 esac

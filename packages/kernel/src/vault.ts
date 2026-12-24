@@ -3,7 +3,7 @@
  * @module @nyx-os/kernel/vault
  */
 
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, scryptSync } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -157,6 +157,31 @@ export class CredentialsVault {
     const removed = this.secrets.delete(name.trim())
     if (removed) this.saveVault()
     return removed
+  }
+
+  private sealingKey(purpose: string): Buffer {
+    return Buffer.from(hkdfSync('sha256', this.masterKey, 'nyx-seal-v1', purpose, 32))
+  }
+
+  /** Encrypt a value that another store keeps. It opens only with this vault's key and the same purpose. */
+  seal(value: string, purpose: string): string {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', this.sealingKey(purpose), iv)
+    const body = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()])
+    return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64url')
+  }
+
+  /** Open a value from `seal`. Returns `undefined` when the key or the purpose is another one. */
+  unseal(sealed: string, purpose: string): string | undefined {
+    const raw = Buffer.from(sealed, 'base64url')
+    if (raw.length < 28) return undefined
+    try {
+      const decipher = createDecipheriv('aes-256-gcm', this.sealingKey(purpose), raw.subarray(0, 12))
+      decipher.setAuthTag(raw.subarray(12, 28))
+      return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8')
+    } catch {
+      return undefined
+    }
   }
 
   /** Check whether a secret is resolvable from any backing source. */

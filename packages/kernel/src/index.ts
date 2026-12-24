@@ -43,12 +43,15 @@ export {
 } from './tools.ts'
 export {
   NyxHttpServer,
+  SESSION_COOKIE,
   openSseStream,
   readBoundedBody,
   safeEqualString,
   verifyHmacOrBearer,
   writeJson,
   writeText,
+  type HttpAuthenticator,
+  type HttpPrincipal,
   type HttpRouteSpec,
   type RouteHandler,
   type SseStreamHandle,
