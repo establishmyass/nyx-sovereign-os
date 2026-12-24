@@ -83,6 +83,20 @@ const APP_LOOK_CSS = `
     .bar-fill { background: var(--ok); }
     .toast { border: 0; border-radius: 20px; background: var(--text); color: var(--bg); }
     dialog, .modal, .modal-card { border-radius: 26px; }
+    @media (max-width: 960px) {
+      header.topbar { height: auto; flex-wrap: wrap; gap: 10px; padding: 14px 16px; }
+      .topbar-left { flex: 1 1 100%; }
+      .header-links { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+      .shell { display: flex; flex-direction: column; }
+      .stage-wrap { order: -1; overflow: visible; }
+      .shell > aside.sidebar { display: contents; }
+      aside.sidebar > :not(nav.tabs) { display: none; }
+      nav.tabs { order: -2; flex-direction: row !important; overflow-x: auto; padding: 12px 16px 0; gap: 4px; scrollbar-width: none; }
+      nav.tabs .nav-group, .pro-nav-drawer, .pro-nav-drawer[open] { display: flex; flex-direction: row; flex: none; border: 0; margin: 0 !important; padding: 0; gap: 4px; }
+      nav.tabs .nav-group-label, .pro-nav-drawer > summary { display: none; }
+      .pro-nav-drawer::details-content { display: contents; }
+      nav.tabs button { width: auto; white-space: nowrap; flex: none; }
+    }
     @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 `
 
@@ -651,7 +665,7 @@ ${APP_LOOK_CSS}
           <span class="muted">⌘K 命令 · ⌘M 模型</span>
         </div>
         <div style="display:flex;gap:6px;margin-top:2px;">
-          <button type="button" id="theme-toggle-btn" style="flex:1;padding:5px 8px;font-size:11.5px;">☀ Light Porcelain</button>
+          <button type="button" id="theme-toggle-btn" style="flex:1;padding:5px 8px;font-size:11.5px;">☀ Light</button>
         </div>
       </div>
     </aside>
@@ -1219,12 +1233,12 @@ ${AVATAR_MODALS_HTML}
       function applyTheme(theme) {
         const next = theme === 'light' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', next);
-        try { localStorage.setItem('nyx-theme', next); } catch {}
+        try { localStorage.setItem('nyx.theme', next); } catch {}
         const btn = document.getElementById('theme-toggle-btn');
-        if (btn) btn.textContent = next === 'dark' ? '☀ Light Porcelain' : '☾ Dark Obsidian';
+        if (btn) btn.textContent = next === 'dark' ? '☀ Light' : '☾ Dark';
       }
-      const savedTheme = (() => { try { return localStorage.getItem('nyx-theme'); } catch { return null; } })();
-      applyTheme(savedTheme || 'dark');
+      const savedTheme = (() => { try { return localStorage.getItem('nyx.theme'); } catch { return null; } })();
+      applyTheme(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
       document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
         const cur = document.documentElement.getAttribute('data-theme') || 'dark';
         applyTheme(cur === 'dark' ? 'light' : 'dark');
@@ -1265,6 +1279,8 @@ ${AVATAR_MODALS_HTML}
 
       const PRO_TABS = new Set(['skydive', 'soul', 'studio', 'cortex', 'forge', 'sentinel', 'overview', 'mesh', 'channels']);
       const proDrawerEl = document.getElementById('pro-nav-drawer');
+      // On a phone the tabs are one line that scrolls, with everything in it.
+      if (proDrawerEl && matchMedia('(max-width: 960px)').matches) proDrawerEl.open = true;
       if (proDrawerEl) {
         try {
           if (localStorage.getItem('nyx-pro-nav') === 'open') proDrawerEl.open = true;

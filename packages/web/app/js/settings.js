@@ -1,6 +1,6 @@
 /** Settings: one short list, and one level below it. */
 
-import { act, call, load } from './api.js'
+import { OfflineError, act, call, load } from './api.js'
 import { desktopRows } from './desktop.js'
 import { ask, buzz, h, say, toast } from './dom.js'
 import { face, herName, setLook } from './face.js'
@@ -143,7 +143,7 @@ function index() {
       ]),
       group('More', [
         row({ title: 'Advanced', sub: 'Every setting, plugin and log', href: '/cockpit' }),
-        row({ title: 'Guide', href: HOME, out: true }),
+        row({ title: 'Guide', href: `${HOME}/blob/main/docs/guide.md`, out: true }),
         row({ title: 'Report a problem', href: `${HOME}/issues`, out: true }),
         row({ title: 'License', value: 'MIT', href: `${HOME}/blob/main/LICENSE`, out: true }),
       ]),
@@ -307,7 +307,12 @@ function addressPage(isClosed) {
       button.disabled = true
       result.textContent = t('Trying it. The first time takes up to half a minute…')
       try {
-        const answer = await call('/api/address/test', {})
+        // Right after the domain changed, the server opens her ports, and then the connection breaks off for a moment.
+        const again = (/** @type {unknown} */ error) => {
+          if (!(error instanceof OfflineError)) throw error
+          return new Promise((done) => { setTimeout(done, 4000) }).then(() => call('/api/address/test', {}))
+        }
+        const answer = await call('/api/address/test', {}).catch(again).catch(again)
         result.textContent = t(answer.works ? 'It works. Open it on your phone and sign in there.' : answer.reason)
       } catch (error) {
         result.textContent = t(error instanceof Error ? error.message : String(error))

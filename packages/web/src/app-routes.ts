@@ -1,5 +1,5 @@
 /**
- * What the Activity and Nyx screens show and change.
+ * What the activity, settings and connections screens show and change.
  * @module @nyx-os/web/app-routes
  */
 
@@ -124,13 +124,17 @@ async function testDomain(domain: string): Promise<{ works: boolean, reason?: st
   } catch {
     return { works: false, reason: `Nobody knows ${domain} yet. Where you got the domain, add an A record for it with your server's IP address. It can take a while until it counts everywhere.` }
   }
+  // The server opens her ports a moment after she got the domain, so give it a little time.
+  for (const end = Date.now() + 15_000; Date.now() < end; await new Promise((resolve) => { setTimeout(resolve, 2000) })) {
+    if (await fetch(`https://${domain}/api/health`, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10_000) }).then(() => true, () => false)) break
+  }
   try {
-    const answer = await fetch(`https://${domain}/api/address/allowed?domain=${domain}`, { redirect: 'error', signal: AbortSignal.timeout(30_000) })
+    const answer = await fetch(`https://${domain}/api/address/allowed?domain=${domain}`, { redirect: 'error', signal: AbortSignal.timeout(20_000) })
     if (answer.ok && await answer.text() === 'yes') return { works: true }
     return { works: false, reason: `Another server answers at ${domain}. Check that its A record has the IP address of this server.` }
   } catch (error) {
     const why = error instanceof Error && error.cause instanceof Error ? error.cause.message : String(error)
-    return { works: false, reason: `${domain} is known, but Nyx can't be reached there yet. Check that it leads to this server and that ports 80 and 443 are open. (${why.slice(0, 200)})` }
+    return { works: false, reason: `${domain} is known, but Nyx can't be reached there yet. Check that it leads to this server and that ports 80 and 443 are open at your provider too. (${why.slice(0, 200)})` }
   }
 }
 
@@ -425,7 +429,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/voice/transcribe', async (body) => {
       const llm = kernel.require<NyxLlmService>('llm')
-      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one on the Nyx screen, under Voice.', 409)
+      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one under Settings, Voice.', 409)
       const audio = text(body.audio)
       if (audio === '') throw new RequestError('The recording is empty.')
       try {

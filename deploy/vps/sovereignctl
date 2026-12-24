@@ -7,6 +7,9 @@ COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
 ENV_FILE="$SCRIPT_DIR/.env"
 BACKUP_DIR="$SCRIPT_DIR/backups"
 NYX_BIN=/app/packages/cli/dist/bin.js
+# What the owner types to get here, for the hints.
+ME="$0"
+if grep -qs "^exec $SCRIPT_DIR/sovereignctl " /usr/local/bin/nyx; then ME=nyx; fi
 
 # A server from before this setting has the browser.
 if [ -f "$ENV_FILE" ] && ! grep -q '^COMPOSE_PROFILES=' "$ENV_FILE"; then
@@ -21,6 +24,10 @@ compose() {
   fi
 }
 
+# The firewall, and which ports are open to the internet.
+# shellcheck source=firewall.sh
+. "$SCRIPT_DIR/firewall.sh"
+
 is_running() {
   docker ps --format '{{.Names}}' | grep -qx sovereign-agent
 }
@@ -32,14 +39,26 @@ wait_for_her() {
     if curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:3080/api/health 2>/dev/null; then return 0; fi
     sleep 1
   done
-  echo "She doesn't answer yet. This shows why: $0 logs" >&2
+  echo "She doesn't answer yet. This shows why: $ME logs" >&2
   return 1
 }
 
+# One at a time, because the server may open her web ports at the moment when the owner starts her.
+take_turn() {
+  if [ "$(id -u)" -eq 0 ]; then
+    exec 9>/run/nyx-web-ports.lock
+    flock -w 300 9
+  fi
+}
+
 start_her() {
+  take_turn
+  guard_server "${NYX_FIREWALL_AGREED:+install}"
+  set_web_ports || true
   compose up -d "$@"
   # Its settings are a file that an update replaces, and only a new container reads the new one.
   compose up -d --force-recreate --no-deps caddy
+  watch_domain
   wait_for_her
 }
 
@@ -75,7 +94,7 @@ show_link() {
       if [ "$try" != 6 ]; then sleep 5; fi
     done
     if [ "$is_reachable" = false ]; then
-      echo "$address doesn't lead here yet. Its A record needs this server's IP address, and ports 80 and 443 have to be open."
+      echo "$address doesn't lead here yet. Its A record needs this server's IP address. If your provider has a firewall of its own, open ports 80 and 443 there."
       echo "Until then, this way works."
     fi
   fi
@@ -99,7 +118,7 @@ show_link() {
   if [[ "$address" == *://localhost* ]]; then
     echo
     echo "Your phone can't use this way. The app on Android needs a domain of your own, with an A record for this server."
-    echo "You can set it in the app, under Devices."
+    echo "You can set it in the app, under Settings, Her address."
   fi
 }
 
@@ -122,6 +141,35 @@ case "$cmd" in
     ;;
   status)
     compose ps "$@"
+    echo
+    show_open || true
+    ;;
+  firewall)
+    case "${1:-}" in
+      on)
+        [ "$(id -u)" -eq 0 ] || { echo "This needs the rights of root: sudo $0 firewall on" >&2; exit 1; }
+        guard_server on
+        set_web_ports || true
+        echo
+        show_open
+        ;;
+      off)
+        [ "$(id -u)" -eq 0 ] || { echo "This needs the rights of root: sudo $0 firewall off" >&2; exit 1; }
+        if ufw_is_on; then ufw disable; fi
+        set_env NYX_FIREWALL off
+        echo "The firewall is off, and an update leaves it off. Turn it on again with: $ME firewall on"
+        ;;
+      '') show_open ;;
+      *)
+        echo "Usage: $0 firewall [on|off]" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  web-ports)
+    # The server runs this by itself when her domain changes.
+    take_turn
+    if set_web_ports && docker inspect sovereign-caddy >/dev/null 2>&1; then compose up -d --no-deps caddy; fi
     ;;
   logs)
     compose logs -f --tail=100 "$@"
@@ -129,9 +177,11 @@ case "$cmd" in
   setup)
     # The questions run beside her. She reads the answers when she starts again.
     compose --progress quiet run --rm --no-deps sovereign node "$NYX_BIN" setup --no-hint
-    if is_running; then compose restart sovereign; fi
-    if [ "${1:-}" != --before-start ]; then
-      if is_running; then wait_for_her; else start_her; fi
+    if [ "${1:-}" = --before-start ]; then
+      if is_running; then compose restart sovereign; fi
+    else
+      if is_running; then compose restart sovereign; fi
+      start_her
       show_link
     fi
     ;;
@@ -188,7 +238,7 @@ case "$cmd" in
         echo "It didn't work, so she goes on as before." >&2
         exit 1
       fi
-      echo "Start her with: $0 start"
+      echo "Start her with: $ME start"
       exit 0
     fi
     abs_dir="$(cd "$(dirname "$archive")" && pwd)"
@@ -199,7 +249,7 @@ case "$cmd" in
       -v "$abs_dir":/backups:ro \
       debian:trixie-slim \
       sh -c "find /data/sovereign -mindepth 1 -delete && tar -xzf '/backups/${base_name}' -C /data"
-    echo "Restored backup from $archive. Start her with: $0 start"
+    echo "Restored backup from $archive. Start her with: $ME start"
     ;;
   doctor)
     echo "=== Sovereign VPS Doctor ==="
@@ -220,6 +270,8 @@ case "$cmd" in
     else
       echo "[warn] $ENV_FILE missing (copy from .env.example)"
     fi
+    echo
+    show_open || true
     ;;
   help | -h | --help | *)
     cat <<'EOF'
@@ -228,14 +280,15 @@ Looks after Nyx on this server.
   link                     How to open her, with the link for the first sign-in
   setup                    Ask the questions again: name, character, model key, daily limit, domain
   update                   Make a backup, get her newest version and start it
-  status                   What is running
+  status                   What is running, and what the internet can reach
+  firewall [on|off]        What the internet can reach, or turn the firewall on or off
   logs [service]           Follow what she writes down
   start, stop, restart     Start her, stop her, or both
   backup                   Save her memory, chats and settings into the folder deploy/vps/backups
   restore <file>           Go back to a backup, or to a copy that you saved in the app
   auth <command>           status, devices, remove-device <id>, reset --yes: your way back in
   setup-link               Only the link that sets your password and authenticator app
-  doctor                   Check the tools, .env and the sign-in
+  doctor                   Check the tools, .env, the sign-in and the firewall
 EOF
     ;;
 esac

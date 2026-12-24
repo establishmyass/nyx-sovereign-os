@@ -298,7 +298,7 @@ async function sendHeartbeat() {
     })
     if (!res.ok) {
       console.warn(res.status === 401
-        ? '[pc-bridge] Nyx doesn\'t know this computer any more. Pair it again under Devices, Your computers.'
+        ? '[pc-bridge] Nyx doesn\'t know this computer any more. Pair it again under Connections, Your computers.'
         : `[pc-bridge] Heartbeat rejected: HTTP ${res.status}`)
       return
     }

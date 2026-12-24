@@ -12,25 +12,34 @@ curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/mai
 
 Without `curl`, run `apt-get update && apt-get install -y curl` first. The line works as root, and as a user who may use `sudo`.
 
-1. **It says what it will do, and asks once.** Then it installs Docker from Docker's own packages if it isn't there, gets her code into `/opt/nyx`, and builds her. That takes a few minutes.
+1. **It says what it will do, and asks once.** Then it installs Docker from Docker's own packages if it isn't there, gets her code into `/opt/nyx`, and builds her. That takes a few minutes. It also turns on the server's firewall, as below.
 2. **It asks six questions:** her name, what she calls you, her character, your DeepSeek key, the daily limit and your domain. Enter takes the usual answer. The key stays invisible while you paste it, and is kept encrypted in her own storage, not in `.env`. Nothing is saved before the last question.
 3. **It ends with your way in.** With a domain that already leads to the server, that is a link. Without one, it shows the `ssh` command for your own computer and a link to open there.
 
-**Change it later:** all six are in the app. Name, character, key and limit are on the Nyx screen, and the domain is on the Devices screen. `nyx setup` asks the questions again.
+**Change it later:** all six are in the app. They stand under Settings. `nyx setup` asks the questions again.
 
-**Without a domain** nobody on the internet gets to her, not even to the sign-in page. You reach her through SSH, from a computer. **Android needs a domain:** add an A record with the server's IP address where you got the domain, keep ports 80 and 443 open, and set it under Devices. She gets the certificate by herself, without a restart, and only for that domain.
+**Without a domain** nobody on the internet gets to her, not even to the sign-in page. You reach her through SSH, from a computer. **Android needs a domain:** add an A record with the server's IP address where you got the domain, and set it in the app under Settings, Her address. Her web ports then open by themselves. She gets the certificate by herself, without a restart, and only for that domain.
 
 **The same line again**, or `nyx update`, makes a backup, gets her newest version and starts it. Her memory, chats and settings stay, and it asks nothing again. After a restart of the server she comes back by herself.
 
-**Backups:** she makes one every night and keeps the last seven in her own storage. In case the server itself breaks, save a copy to your phone or computer under Devices. `nyx restore <file>` brings a copy back, also on a new server, and asks for its passphrase. `nyx restore` alone lists her nights, and `nyx restore <name>` goes back to one.
+**The firewall:** `nyx firewall` shows what the internet can reach on the server.
+
+- **What stays open:** SSH, on the port that you really use, over IPv4 and IPv6. Ports 80 and 443 are open only while she has a domain, and the server opens and closes them by itself.
+- **How it is turned on:** the setup and every update look whether `ufw` guards the server. If it doesn't, they say what will change, let SSH in first, and then turn it on. An update asks before that. Rules of yours stay, and so does a firewall that is already on. If you say no, updates stop asking. `nyx firewall on` and `nyx firewall off` change it later.
+- **Other programs on the server:** if some can be reached from outside, it lists them and asks whether to close them. Without a terminal to ask in, they stay open.
+- **Docker goes past ufw.** Ports that a container publishes are open to the internet whatever `ufw` says. That is why Nyx publishes hers only when she needs them. `nyx firewall` lists the ports of your other containers too, but only their own settings can close them, for example `127.0.0.1:8080:80` in place of `8080:80`.
+- **What it can't see:** a firewall that your provider has in front of the server. With a domain, ports 80 and 443 have to be open there too.
+- **What it leaves alone:** servers with `firewalld`, or with iptables rules of their own (`netfilter-persistent`).
+
+**Backups:** she makes one every night and keeps the last seven in her own storage. In case the server itself breaks, save a copy to your phone or computer under Settings, Backups. `nyx restore <file>` brings a copy back, also on a new server, and asks for its passphrase. `nyx restore` alone lists her nights, and `nyx restore <name>` goes back to one.
 
 **Memory:** with less than about 4 GB she starts without a browser of her own. She can still search and read the web. After an upgrade of the server, set `COMPOSE_PROFILES=browser` in `/opt/nyx/deploy/vps/.env` and run `nyx build && nyx start`.
 
 **The command `nyx`** on the server is `sovereignctl` below, so `nyx help`, `nyx link`, `nyx logs`, `nyx backup` and the others work from every folder.
 
-**Take her off the server:** `nyx stop`, then delete `/opt/nyx` and `/usr/local/bin/nyx`. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data`, and then it is gone for good.
+**Take her off the server:** `nyx stop` and `systemctl disable --now nyx-web-ports.path`, then delete `/opt/nyx`, `/usr/local/bin/nyx` and `/etc/systemd/system/nyx-web-ports.*`. The firewall stays on. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data`, and then it is gone for good.
 
-GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a restart, an update and a domain added later (`scripts/check-one-line`). Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
+GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a restart, an update and a domain added later (`scripts/check-one-line`). It also looks from outside at what is open: with SSH on another port, with firewall rules of your own, and after an update from the last version without a firewall. Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
 
 ## 2. By hand (Docker Compose)
 
@@ -46,7 +55,7 @@ chmod 600 .env
 ./sovereignctl status
 ```
 
-The domain has to lead to your server, and ports 80 and 443 have to be open. Caddy then gets the certificate by itself.
+The domain has to lead to your server, and ports 80 and 443 have to be open. Caddy then gets the certificate by itself. Run as root, `start` looks after the firewall as in section 1. With `SOVEREIGN_DOMAIN=localhost` these two ports answer on the server itself only.
 
 GitHub starts this setup for every pull request and uses it: sign-in, a page in her browser, a command after a yes, a home PC, a crash, an update and a backup (`scripts/check-server.mjs`).
 
@@ -54,7 +63,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, a page in 
 
 **Her browser** locks every website in, and needs user namespaces on the server for that. Most servers have them. Where they are missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
 
-**A program on the server itself**, such as a local model, is `http://host.docker.internal:<port>` for her.
+**A program on the server itself**, such as a local model, is `http://host.docker.internal:<port>` for her. The firewall lets her containers reach the ports that `.env` names like this. For another one, run `ufw allow from 172.16.0.0/12 to any port <port> proto tcp`.
 
 **Tailscale**, as another way to reach the server: set `TAILSCALE_AUTHKEY` and `COMPOSE_PROFILES=browser,tailnet` in `.env`, then `./sovereignctl start`.
 
@@ -140,7 +149,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
   - Leave the console's Encrypt Key empty. Encrypted event payloads are not supported.
 - **Discord Gateway**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS` for zero-public-IP WebSocket DM/`@mention` replies, or `DISCORD_WEBHOOK_URL` for outbound alerts.
 - **Slack Events & WhatsApp Cloud**: `/webhooks/slack` (`v0=` HMAC) and `/webhooks/whatsapp` (challenge + HMAC).
-- **Web Push**: Click **Turn on alerts** under Devices, or at the top of the advanced view (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
+- **Web Push**: Switch on **Alerts on this device** in the settings (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
 - **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.
 
 ## 8. Operations

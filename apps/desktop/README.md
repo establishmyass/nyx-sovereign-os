@@ -3,7 +3,7 @@
 Nyx in a window of her own. It shows the same screens as the browser, from your own server, and adds:
 
 - a tray icon, and a window that only hides when you close it, so her questions still reach you
-- a shortcut that opens and hides her from any program: `Ctrl + Alt + N`, which you can change under Devices
+- a shortcut that opens and hides her from any program: `Ctrl + Alt + N`, which you can change in the settings
 - alerts of your desktop when she needs your answer or has finished one
 - the microphone for dictation and voice calls
 
@@ -34,7 +34,7 @@ The first start asks for the address of your server. It has to start with `https
 - **Tested by GitHub:** each app is installed there, connects to a server, signs in and shows the chat. The Mac app for Intel is only built.
 - **Wayland:** the desktop may ask whether Nyx may use the shortcut. Where it can't, set a shortcut in the system settings that runs `nyx-desktop --toggle`.
 - **No tray icon in GNOME:** it needs the AppIndicator extension. Without it, the shortcut or starting Nyx again opens the window.
-- **Reading aloud** on Linux uses the voices of `speech-dispatcher`. Without one, choose the voice from your server under Nyx, Voice.
+- **Reading aloud** on Linux uses the voices of `speech-dispatcher`. Without one, choose the voice from your server under Settings, Voice.
 - **Updates:** the screens come from your server, so they are always current. The app itself updates only when you install a newer file.
 
 ## How it stays safe
