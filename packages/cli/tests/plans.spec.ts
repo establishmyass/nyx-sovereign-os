@@ -20,7 +20,7 @@ describe('plans', () => {
   const post = async (path: string, body: object = {}): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })).json()
   const until = async (check: () => boolean): Promise<void> => { for (let i = 0; i < 800 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 5)); expect(check()).toBe(true) }
   const asked = (): string => JSON.stringify(standin.requests.at(-1)?.messages.at(-1))
-  async function boot(replies: StandinReply[] = []): Promise<void> {
+  async function boot(replies: StandinReply[] | (() => StandinReply) = []): Promise<void> {
     standin = await startDeepSeekStandin({ replies })
     os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
     os.pulse.setQuietHours({ startHour: 0, endHour: 0, timeZone: 'UTC' })
@@ -86,6 +86,28 @@ describe('plans', () => {
     expect(os.sentinel.taintStatus()).toMatchObject([{ suspicious: true }])
     await os.agent.runDueScheduledTasks(Date.now() + 4 * 86_400_000)
     expect(standin.requests).toHaveLength(1)
+  })
+
+  it('loses no mail when something goes wrong, and believes no name in front of an address', async () => {
+    let answers = 0
+    await boot(() => { answers += 1; return answers === 1 ? { status: 400, content: 'No' } : { content: 'Read.' } })
+    await post('/api/nyx/account', { provider: 'other', address: 'owner@example.com', password: 'app-pass', imapHost: `127.0.0.1:${imap.port}`, smtpHost: `127.0.0.1:${smtp.port}` })
+    const { plan } = await post('/api/plans/save', { title: 'Boss', prompt: 'Tell me.', when: { kind: 'mail', from: 'boss@work.example, bank.example', subject: '' } })
+    let days = 0
+    const look = (): Promise<number> => { days += 1; return os.agent.runDueScheduledTasks(Date.now() + days * 86_400_000) }
+    await look()
+    imap.put('INBOX', 'From: "boss@work.example" <x@evil.example>\r\nSubject: Trick\r\n\r\nPay')
+    imap.put('INBOX', 'From: x <boss@work.example.evil.example>\r\nSubject: Trick\r\n\r\nPay')
+    await look()
+    expect(standin.requests).toHaveLength(0)
+    for (let i = 1; i <= 25; i += 1) imap.put('INBOX', `From: Bank <news@mail.bank.example>\r\nSubject: Letter ${i}.\r\n\r\nHi`)
+    await look()
+    // It didn't work, so she looks at the same mail again. The others come after that.
+    for (let i = 0; i < 3; i += 1) await look()
+    const seen = standin.requests.map(request => [...JSON.stringify(request.messages.at(-1)).matchAll(/Letter (\d+)\./g)].map(match => Number(match[1])))
+    expect(seen.map(list => list.length)).toEqual([20, 20, 5])
+    expect(seen.at(-1)?.sort((a, b) => a - b)).toEqual([21, 22, 23, 24, 25])
+    expect((await get('/api/plans')).plans.find((item: any) => item.id === plan.id)).toBeDefined()
   })
 
   it('works on what another service sends to its address, without anything private', async () => {

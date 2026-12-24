@@ -3,7 +3,7 @@
  * @module @nyx-os/forge/accounts/imap
  */
 
-import { Wire, isThisComputer, plainSignIn, xoauth2, type MailSignIn, type ServerAddress } from './wire.ts'
+import { FOR_A_WHOLE_MAIL, Wire, isThisComputer, plainSignIn, xoauth2, type MailSignIn, type ServerAddress } from './wire.ts'
 
 /** A piece of an answer: text, bytes, nothing, or a list of these. */
 type Item = string | Buffer | null | Item[]
@@ -52,7 +52,11 @@ export function readItems(parts: readonly (string | Buffer)[]): Item[] {
 
 /** Folder names outside ASCII come in a form of UTF-7. */
 export function decodeFolder(name: string): string {
-  return name.replace(/&([^-]*)-/g, (_whole, code: string) => code === '' ? '&' : Buffer.from(code.replaceAll(',', '/'), 'base64').swap16().toString('utf16le'))
+  return name.replace(/&([^-]*)-/g, (whole, code: string) => {
+    const bytes = Buffer.from(code.replaceAll(',', '/'), 'base64')
+    // Some old folders have a plain "&" in their name.
+    return code === '' ? '&' : bytes.length === 0 || bytes.length % 2 === 1 ? whole : bytes.swap16().toString('utf16le')
+  })
 }
 export function encodeFolder(name: string): string {
   return name.replaceAll('&', '&-').replace(/[^\x20-\x7e]+/g, text => `&${Buffer.from(text, 'utf16le').swap16().toString('base64').replaceAll('/', ',').replace(/=+$/, '')}-`)
@@ -230,6 +234,7 @@ export class Imap {
   }
 
   async append(folder: string, raw: Buffer): Promise<void> {
+    this.wire.timeoutMs = FOR_A_WHOLE_MAIL
     await this.run(['APPEND ', { bytes: encodeFolder(folder) }, ' (\\Seen) ', { bytes: raw }])
   }
 
