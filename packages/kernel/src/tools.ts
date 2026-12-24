@@ -22,6 +22,11 @@ export interface NyxToolCallContext {
   readonly sessionId: string
   readonly actor: string
   readonly signal?: AbortSignal
+  /** The run and the model's tool call behind this. Together they name one step for good. */
+  readonly runId?: string
+  readonly callId?: string
+  /** The run goes on after a restart, so a question to the owner may wait for a long time. */
+  readonly durable?: boolean
   /** When set, only these tools may run in this call, whatever the model asks for. */
   readonly allowedTools?: ReadonlySet<string>
   readonly kernel: NyxKernel

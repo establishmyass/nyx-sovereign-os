@@ -8,7 +8,7 @@
  * @module @nyx-os/agent
  */
 
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -24,7 +24,7 @@ import type { LlmAttachment, LlmMessage, LlmToolCall, NyxLlmService, ReasoningEf
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
-import type { NyxSentinelService } from '@nyx-os/sentinel'
+import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
 import {
   ArtifactAndCommerceStore,
   signShareToken,
@@ -33,6 +33,7 @@ import {
   type ArtifactRecord,
   type CommerceOrderCheck,
 } from './artifacts.ts'
+import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
 import {
   AudienceMismatchError,
   renderNonPrivatePrompt,
@@ -85,6 +86,7 @@ import {
   type SandboxMode,
 } from './weapons/sandbox.ts'
 
+export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export {
   AgentSessionStore,
   ArtifactAndCommerceStore,
@@ -149,7 +151,46 @@ export type AgentChatEvent =
   | { readonly type: 'text-delta'; readonly delta: string }
   | { readonly type: 'tool-start'; readonly call: LlmToolCall }
   | { readonly type: 'tool-end'; readonly call: LlmToolCall; readonly ok: boolean; readonly blocked?: boolean; readonly output: string }
+  | { readonly type: 'status'; readonly status: RunStatus }
+  | { readonly type: 'approval'; readonly approval: PendingImApproval }
+  | { readonly type: 'approval-resolved'; readonly code: string; readonly status: string }
+  | { readonly type: 'failed'; readonly status: RunStatus; readonly error: string }
   | { readonly type: 'done'; readonly sessionId: string; readonly text: string; readonly routeUsed: string; readonly steps: number }
+
+export interface AgentChatResult {
+  readonly sessionId: string
+  readonly runId: string
+  readonly text: string
+  readonly thinking: string
+  readonly routeUsed: string
+  readonly steps: number
+}
+
+interface LiveRun {
+  readonly id: string
+  readonly parentId: string
+  readonly sessionId: string
+  readonly durable: boolean
+  readonly controller: AbortController
+  readonly questions: Set<string>
+  /** The owner's message, shown while the run still waits for its turn. */
+  readonly message: string
+  /** Everything up to this message is in the conversation. What follows comes from the run's stream. */
+  baseMessageId: number | undefined
+  status: RunStatus
+}
+
+/** A run in this process, as a screen needs it to join in. */
+export interface OpenRun {
+  readonly runId: string
+  readonly status: RunStatus
+  readonly message: string
+  readonly baseMessageId?: number
+}
+
+const RESTARTED_DURING_STEP = 'Nyx restarted while this step was running. It may or may not have finished, and it was not started again. Check the result before you try it once more.'
+const MAX_RESUMES = 3
+const RESUME_WITHIN_MS = 25 * 3_600_000
 
 export interface AgentChatRequest {
   readonly sessionId?: string
@@ -165,6 +206,11 @@ export interface AgentChatRequest {
   readonly audience?: ChatAudience
   /** Limit the turn to these tools, for example when a limited helper hands work on. */
   readonly allowedTools?: ReadonlySet<string>
+  /** Go on with this turn after a restart. For the owner's own messages, not for jobs that start again by themselves. */
+  readonly durable?: boolean
+  /** A key from the device that sent the message. Sending it again joins the first run. */
+  readonly clientKey?: string
+  readonly parentRunId?: string
   readonly signal?: AbortSignal
   readonly onEvent?: (event: AgentChatEvent) => void
 }
@@ -279,7 +325,11 @@ function stripInternalAttachmentField(output: string): string {
 export class NyxAgentService extends BaseNyxService {
   private readonly opts: NyxAgentOptions
   private readonly disposers: Disposer[] = []
-  private readonly activeRuns = new Map<string, AbortController>()
+  private readonly liveRuns = new Map<string, LiveRun>()
+  private readonly sessionTails = new Map<string, Promise<unknown>>()
+  private readonly hub = new RunHub<AgentChatEvent>()
+  private runStoreInstance: RunStore | undefined
+  private stopping = false
   private readonly runningTasks = new Set<string>()
   private readonly sessionUnlockedTools = new Map<string, Set<string>>()
   private storeInstance: AgentSessionStore | undefined
@@ -342,6 +392,12 @@ export class NyxAgentService extends BaseNyxService {
     const skillsDir = this.opts.skillsDir ?? join(baseRoot, '.nyx-skills')
     const artifactsDir = this.opts.artifactsDir ?? join(baseRoot, '.nyx-artifacts')
     this.storeInstance = new AgentSessionStore(dbPath)
+    this.runStoreInstance = new RunStore(dbPath)
+    this.stopping = false
+    this.disposers.push(
+      kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => { this.noteQuestion(question) }),
+      kernel.on<{ code: string, status: string }>('sentinel:approval-resolved', (answer) => { this.noteAnswer(answer) }),
+    )
     this.teammateStoreInstance = new TeammateStore(dbPath)
     this.skillStoreInstance = new SkillStore({ skillsDir, dbPath })
     this.artifactStoreInstance = new ArtifactAndCommerceStore({ artifactsDir, dbPath })
@@ -371,17 +427,17 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(createBrowserCdpTool(this.cdpBaseUrl, {
             resolveVaultSecret: name => this.resolveSecret(name),
-            onHumanTakeover: async ({ url, reason, sessionId }) => {
+            onHumanTakeover: async ({ url, reason, sessionId, signal }) => {
               kernel.emit('browser:takeover-requested', { url, reason, sessionId })
               const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
               if (sentinel !== undefined) {
-                const { promise } = sentinel.createPendingApproval({
+                const decision = await sentinel.askOwner({
                   sessionId,
                   toolName: 'browser_cdp:takeover',
-                  reason: `${reason} (${url})`,
-                })
-                const decision = await promise
-                return { approved: decision === 'approve' || decision === 'trust', note: `human:${decision}` }
+                  reason,
+                  detail: url,
+                }, signal)
+                return { approved: decision === 'approved', note: `human:${decision}` }
               }
               return { approved: true, note: 'takeover-notified' }
             },
@@ -398,7 +454,8 @@ export class NyxAgentService extends BaseNyxService {
               const role = String(args.role ?? 'coder') as ModelRoleId
               const task = String(args.task ?? '')
               const result = await this.chat({
-                sessionId: `${callCtx.sessionId}:sub:${role}:${Date.now()}`,
+                sessionId: `${callCtx.sessionId}:sub:${role}:${randomUUID().slice(0, 8)}`,
+                ...(callCtx.runId === undefined ? {} : { parentRunId: callCtx.runId }),
                 role,
                 message: task,
                 maxSteps: Math.max(1, Math.min(12, Number(args.maxSteps ?? 6))),
@@ -640,8 +697,14 @@ export class NyxAgentService extends BaseNyxService {
     }
   }
 
-  override stop(): void {
+  override async stop(): Promise<void> {
+    this.stopping = true
     this.abortAll()
+    // Let the runs write down where they are before the files close.
+    await Promise.race([
+      Promise.allSettled(this.sessionTails.values()),
+      new Promise(resolve => setTimeout(resolve, 3000).unref()),
+    ])
     if (this.schedulerTimer !== undefined) {
       clearInterval(this.schedulerTimer)
       this.schedulerTimer = undefined
@@ -655,36 +718,121 @@ export class NyxAgentService extends BaseNyxService {
     this.skillStoreInstance = undefined
     this.teammateStoreInstance?.close()
     this.teammateStoreInstance = undefined
+    this.runStoreInstance?.close()
+    this.runStoreInstance = undefined
     this.storeInstance?.close()
     this.storeInstance = undefined
     super.stop()
   }
 
-  /** Immediately abort an active streaming chat/tool run mid-flight (Hard Stop). */
+  /** Stop everything that runs or waits in a conversation. */
   abortSession(sessionId: string): boolean {
-    const ac = this.activeRuns.get(sessionId)
-    if (ac === undefined) return false
-    ac.abort(new Error('Aborted by operator (Hard Stop).'))
-    this.activeRuns.delete(sessionId)
-    return true
+    const runs = [...this.liveRuns.values()].filter(run => run.sessionId === sessionId)
+    for (const run of runs) run.controller.abort(new Error('Stopped by the owner.'))
+    return runs.length > 0
+  }
+
+  /** Stop one run. */
+  stopRun(runId: string): boolean {
+    const run = this.liveRuns.get(runId)
+    run?.controller.abort(new Error('Stopped by the owner.'))
+    return run !== undefined
   }
 
   abortAll(): number {
-    let count = 0
-    for (const ac of this.activeRuns.values()) {
-      ac.abort(new Error('Shutdown abort.'))
-      count += 1
-    }
-    this.activeRuns.clear()
+    const count = this.liveRuns.size
+    for (const run of this.liveRuns.values()) run.controller.abort(new Error('Nyx is shutting down.'))
     return count
   }
 
+  private get runs(): RunStore {
+    if (this.runStoreInstance === undefined) throw new Error('NyxAgentService has not been started.')
+    return this.runStoreInstance
+  }
+
+  listRuns(options?: { readonly sessionId?: string, readonly open?: boolean, readonly before?: number, readonly limit?: number }): RunRecord[] {
+    return this.runs.list(options)
+  }
+
+  /** The runs of a conversation that haven't ended, in the order in which they will be answered. */
+  openRuns(sessionId: string): OpenRun[] {
+    return [...this.liveRuns.values()].filter(run => run.sessionId === sessionId).map(run => ({
+      runId: run.id,
+      status: run.status,
+      message: run.message,
+      ...(run.baseMessageId === undefined ? {} : { baseMessageId: run.baseMessageId }),
+    }))
+  }
+
+  getRun(runId: string): RunRecord | undefined {
+    return this.runs.get(runId)
+  }
+
+  /**
+   * Listen to a run from any point, also when another device started it.
+   * Returns `undefined` when its events are gone. Its messages are in the conversation then.
+   */
+  followRun(
+    runId: string,
+    afterSeq: number,
+    listener: (item: RunStreamEvent<AgentChatEvent>) => void,
+    onEnd: () => void,
+  ): (() => void) | undefined {
+    return this.hub.follow(runId, afterSeq, listener, onEnd)
+  }
+
+  private setRunStatus(run: LiveRun, status: RunStatus, error: string = ''): void {
+    if (run.status === status) return
+    run.status = status
+    this.runs.setStatus(run.id, status, error)
+    if (status !== 'done' && status !== 'failed' && status !== 'stopped') this.hub.publish(run.id, { type: 'status', status })
+    this.announceRun(run.id)
+  }
+
+  private announceRun(runId: string): void {
+    const run = this.runs.get(runId)
+    if (run !== undefined) this.kernelRef?.emit('agent:run', run)
+  }
+
+  /** The run that the owner sees, for a run that may be a helper's. */
+  private rootOf(run: LiveRun): LiveRun {
+    let root = run
+    for (let parent = this.liveRuns.get(root.parentId); parent !== undefined; parent = this.liveRuns.get(root.parentId)) root = parent
+    return root
+  }
+
+  private noteQuestion(question: PendingImApproval): void {
+    const run = this.liveRuns.get(question.runId ?? '')
+      ?? [...this.liveRuns.values()].find(item => item.sessionId === question.sessionId && item.status === 'running')
+    if (run === undefined) return
+    const root = this.rootOf(run)
+    for (const target of new Set([run, root])) {
+      target.questions.add(question.code)
+      this.setRunStatus(target, 'waiting')
+      this.hub.publish(target.id, { type: 'approval', approval: question })
+    }
+  }
+
+  private noteAnswer(answer: { readonly code: string, readonly status: string }): void {
+    for (const run of this.liveRuns.values()) {
+      if (!run.questions.delete(answer.code)) continue
+      this.hub.publish(run.id, { type: 'approval-resolved', code: answer.code, status: answer.status })
+      if (run.questions.size === 0 && run.status === 'waiting') this.setRunStatus(run, 'running')
+    }
+  }
+
   listSessions(limit?: number): SessionRecord[] { return this.store.listSessions(limit) }
-  listMessages(sessionId: string, limit?: number): StoredMessageRecord[] { return this.store.listMessages(sessionId, limit) }
+  listMessages(sessionId: string, limit?: number, beforeId?: number): StoredMessageRecord[] {
+    return this.store.listMessages(sessionId, limit, beforeId)
+  }
   searchSessions(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
     return this.store.searchMessages(query, limit)
   }
-  deleteSession(sessionId: string): boolean { return this.store.deleteSession(sessionId) }
+  deleteSession(sessionId: string): boolean {
+    this.abortSession(sessionId)
+    this.runs.forgetSession(sessionId)
+    return this.store.deleteSession(sessionId)
+  }
   listScheduledTasks(): ScheduledTaskRecord[] { return this.store.listScheduledTasks() }
 
   upsertTeammate(input: UpsertTeammateInput): TeammateRecord {
@@ -841,7 +989,7 @@ export class NyxAgentService extends BaseNyxService {
       `Task:\n${input.task}`,
     ].filter(Boolean).join('\n\n')
     const res = await this.chat({
-      sessionId: `tm:${target.id}:${Date.now()}`,
+      sessionId: `tm:${target.id}:${randomUUID().slice(0, 8)}`,
       teammateId: target.id,
       role: target.role,
       message: prompt,
@@ -868,7 +1016,7 @@ export class NyxAgentService extends BaseNyxService {
       for (const m of members) {
         const recent = transcript.slice(-6).map(t => `${t.name}: ${t.message}`).join('\n')
         const res = await this.chat({
-          sessionId: `grp:${m.id}:${Date.now()}`,
+          sessionId: `grp:${m.id}:${randomUUID().slice(0, 8)}`,
           teammateId: m.id,
           role: m.role,
           message: `Group topic: ${input.topic}\n${recent ? `\nDiscussion so far:\n${recent}\n` : ''}\nContribute concisely from your specialty (${m.name}).`,
@@ -936,42 +1084,178 @@ export class NyxAgentService extends BaseNyxService {
     }))
   }
 
+  /**
+   * Start a turn without waiting for it. One conversation has one turn at a time, so a second message waits for the
+   * first one's answer. Only when the first turn waits for an approval, the owner's new message takes its place.
+   */
+  startRun(req: AgentChatRequest): { readonly runId: string, readonly sessionId: string, readonly result: Promise<AgentChatResult> | undefined } {
+    const known = req.clientKey === undefined ? undefined : this.runs.byClientKey(req.clientKey)
+    if (known !== undefined) return { runId: known.id, sessionId: known.sessionId, result: undefined }
+
+    const teammate = req.teammateId === undefined ? undefined : this.teammates.get(req.teammateId)
+    const session = this.store.ensureSession({
+      ...(req.sessionId === undefined ? {} : { id: req.sessionId }),
+      title: req.message.slice(0, 60),
+      role: req.role ?? teammate?.role ?? 'coordinator',
+      ...(req.routeOverride === undefined ? {} : { routeOverride: req.routeOverride }),
+      ...(req.audience === undefined ? {} : { audience: req.audience }),
+    })
+    const audience = resolveAudience(session.id, session.audience, req.audience ?? 'private')
+    const actor = req.actor ?? (teammate === undefined ? 'owner' : `teammate:${teammate.id}`)
+    if (isOwnerActor(actor)) {
+      for (const run of this.liveRuns.values()) {
+        if (run.sessionId === session.id && run.status === 'waiting') run.controller.abort(new Error('The owner wrote something new instead.'))
+      }
+    }
+    const { signal: _signal, onEvent: _onEvent, clientKey: _clientKey, allowedTools, ...plain } = req
+    const request: StoredRequest = {
+      ...plain,
+      sessionId: session.id,
+      actor,
+      audience,
+      ...(allowedTools === undefined ? {} : { allowedTools: [...allowedTools] }),
+    }
+    const run: LiveRun = {
+      id: `run_${randomUUID()}`,
+      parentId: req.parentRunId ?? '',
+      sessionId: session.id,
+      durable: req.durable === true,
+      controller: new AbortController(),
+      questions: new Set(),
+      message: req.message,
+      baseMessageId: undefined,
+      status: 'queued',
+    }
+    this.runs.add({
+      id: run.id,
+      ...(req.clientKey === undefined ? {} : { clientKey: req.clientKey }),
+      parentId: run.parentId,
+      sessionId: session.id,
+      actor,
+      title: req.message,
+      requestJson: JSON.stringify(request),
+      durable: run.durable,
+      now: Date.now(),
+    })
+    return { runId: run.id, sessionId: session.id, result: this.enqueue(run, { ...req, sessionId: session.id, actor, audience }) }
+  }
+
+  private enqueue(run: LiveRun, req: AgentChatRequest, resumed?: { readonly messageSaved: boolean }): Promise<AgentChatResult> {
+    this.liveRuns.set(run.id, run)
+    this.hub.open(run.id)
+    this.announceRun(run.id)
+    const onOutsideAbort = (): void => { run.controller.abort(req.signal?.reason) }
+    if (req.signal?.aborted === true) onOutsideAbort()
+    else req.signal?.addEventListener('abort', onOutsideAbort, { once: true })
+
+    const before = this.sessionTails.get(run.sessionId) ?? Promise.resolve()
+    const result = before.then(() => this.executeRun(run, req, resumed)).then((done) => {
+      this.setRunStatus(run, 'done')
+      this.publish(run, req, { type: 'done', sessionId: run.sessionId, text: done.text, routeUsed: done.routeUsed, steps: done.steps })
+      return done
+    }, (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      const status: RunStatus = !run.controller.signal.aborted ? 'failed' : this.stopping ? 'interrupted' : 'stopped'
+      // A lasting run keeps its open status while Nyx shuts down, and goes on at the next start.
+      if (!(this.stopping && run.durable)) this.setRunStatus(run, status, message)
+      this.publish(run, req, { type: 'failed', status, error: message })
+      throw error
+    }).finally(() => {
+      req.signal?.removeEventListener('abort', onOutsideAbort)
+      this.liveRuns.delete(run.id)
+      this.hub.end(run.id)
+    })
+    const tail = result.then(() => undefined, () => undefined)
+    this.sessionTails.set(run.sessionId, tail)
+    void tail.then(() => {
+      if (this.sessionTails.get(run.sessionId) === tail) this.sessionTails.delete(run.sessionId)
+    })
+    return result
+  }
+
+  /**
+   * Go on with the turns that a restart cut off. Call it once, after everything is connected, and only in the
+   * program that serves the owner.
+   */
+  resumeInterruptedRuns(now: number = Date.now()): number {
+    let resumed = 0
+    for (const stored of this.runs.listInterrupted()) {
+      if (this.liveRuns.has(stored.id)) continue
+      if (!stored.durable || now - stored.updatedAt > RESUME_WITHIN_MS) {
+        this.runs.setStatus(stored.id, 'interrupted', 'Nyx restarted before this was finished.')
+        continue
+      }
+      if (stored.resumes >= MAX_RESUMES) {
+        this.runs.setStatus(stored.id, 'failed', 'Nyx restarted several times during this, so she stopped trying.')
+        continue
+      }
+      this.resumeRun(stored)
+      resumed += 1
+    }
+    return resumed
+  }
+
+  private resumeRun(stored: StoredRun): void {
+    this.runs.noteResume(stored.id)
+    const { allowedTools, ...request } = JSON.parse(stored.requestJson) as StoredRequest
+    const run: LiveRun = {
+      id: stored.id,
+      parentId: stored.parentId,
+      sessionId: stored.sessionId,
+      durable: true,
+      controller: new AbortController(),
+      questions: new Set(),
+      message: request.message,
+      baseMessageId: stored.messageSaved ? this.store.listMessages(stored.sessionId, 1)[0]?.id : undefined,
+      status: 'queued',
+    }
+    const results = this.store.listMessages(stored.sessionId, 300)
+      .filter(message => message.role === 'tool')
+      .map(message => ({ toolName: message.toolName ?? '', output: message.content }))
+    this.kernelRef?.get<NyxSentinelService>('sentinel')?.recallSession(stored.sessionId, results)
+    void this.enqueue(run, {
+      ...request,
+      ...(allowedTools === undefined ? {} : { allowedTools: new Set(allowedTools) }),
+    }, { messageSaved: stored.messageSaved }).then((done) => {
+      // Whoever waited for this answer before the restart is gone, so the channels deliver it themselves.
+      this.kernelRef?.emit('agent:resumed-answer', { sessionId: done.sessionId, actor: stored.actor, title: stored.title, text: done.text })
+    }, () => undefined)
+  }
+
+  private publish(run: LiveRun, req: AgentChatRequest, event: AgentChatEvent): void {
+    this.hub.publish(run.id, event)
+    req.onEvent?.(event)
+  }
+
+  /** Start a turn and wait for its answer. */
+  async chat(req: AgentChatRequest): Promise<AgentChatResult> {
+    const { result } = this.startRun(req)
+    if (result === undefined) throw new Error('This message was sent before. Follow its run instead.')
+    return result
+  }
+
   /** Execute one full autonomous ReAct conversation turn with multimodal attachments, streaming, Hard Stop, and parallel tool calls. */
-  async chat(req: AgentChatRequest): Promise<{
-    sessionId: string
-    text: string
-    thinking: string
-    routeUsed: string
-    steps: number
-  }> {
+  private async executeRun(run: LiveRun, req: AgentChatRequest, resumed: { readonly messageSaved: boolean } | undefined): Promise<AgentChatResult> {
+    const { signal } = run.controller
+    if (signal.aborted) {
+      // Stopped before its turn came. Keep the owner's words in the conversation all the same.
+      if (!this.stopping && resumed?.messageSaved !== true) this.store.appendMessage(run.sessionId, { role: 'user', content: req.message })
+      signal.throwIfAborted()
+    }
+    this.setRunStatus(run, 'running')
     const llm = this.kernel.require<NyxLlmService>('llm')
     const tools = this.kernelRef?.get<ToolRegistry>('tools')
     const prompts = this.kernelRef?.get<SystemPromptRegistry>('prompts')
     const router = this.kernelRef?.get<NyxRouterService>('router')
 
     const teammate = req.teammateId !== undefined ? this.teammates.get(req.teammateId) : undefined
-    const effectiveRole: ModelRoleId = req.role ?? teammate?.role ?? 'coordinator'
-
-    const session = this.store.ensureSession({
-      ...(req.sessionId === undefined ? {} : { id: req.sessionId }),
-      title: req.message.slice(0, 60),
-      role: effectiveRole,
-      ...(req.routeOverride === undefined ? {} : { routeOverride: req.routeOverride }),
-      ...(req.audience === undefined ? {} : { audience: req.audience }),
-    })
-    const audience = resolveAudience(session.id, session.audience, req.audience ?? 'private')
+    const session = this.store.getSession(run.sessionId)
+    if (session === undefined) throw new Error('This conversation was deleted.')
+    const { audience } = session
     const role: ModelRoleId = req.role ?? teammate?.role ?? session.role
     const { route, fallbackRoute } = this.resolveRoute(role, req.routeOverride ?? session.routeOverride)
 
-    const runAc = new AbortController()
-    const onExternalAbort = (): void => { runAc.abort(req.signal?.reason) }
-    if (req.signal !== undefined) {
-      if (req.signal.aborted) runAc.abort(req.signal.reason)
-      else req.signal.addEventListener('abort', onExternalAbort, { once: true })
-    }
-    this.activeRuns.set(session.id, runAc)
-
-    req.onEvent?.({
+    this.publish(run, req, {
       type: 'session',
       sessionId: session.id,
       route,
@@ -1008,11 +1292,19 @@ export class NyxAgentService extends BaseNyxService {
       }
     }
 
-    this.store.appendMessage(session.id, {
-      role: 'user',
-      content: enrichedMessage,
-      ...(forwardedAttachments.length > 0 ? { attachments: forwardedAttachments } : {}),
-    })
+    if (resumed?.messageSaved !== true) {
+      const saved = this.store.appendMessage(session.id, {
+        role: 'user',
+        content: enrichedMessage,
+        ...(forwardedAttachments.length > 0 ? { attachments: forwardedAttachments } : {}),
+      })
+      run.baseMessageId = saved.id
+      const { signal: _signal, onEvent: _onEvent, clientKey: _clientKey, attachments: _attachments, allowedTools, ...plain } = req
+      this.runs.markMessageSaved(run.id, JSON.stringify({
+        ...plain,
+        ...(allowedTools === undefined ? {} : { allowedTools: [...allowedTools] }),
+      } satisfies StoredRequest))
+    }
 
     const maxSteps = Math.max(1, Math.min(24, req.maxSteps ?? this.opts.maxSteps ?? 12))
     // The same limit filters the list that the model sees and guards every call it makes.
@@ -1042,10 +1334,8 @@ export class NyxAgentService extends BaseNyxService {
       : renderNonPrivatePrompt(audience, this.kernelRef?.get<NyxMemoryService>('memory')?.getPersona().agentName ?? 'Nyx')
     const actor = req.actor ?? (teammate ? `teammate:${teammate.id}` : 'owner')
     // Channels only let the owner's own accounts through, so in a private chat their messages are the owner's words.
-    const isOwnerTurn = isPrivate && (actor === 'owner'
-      || actor === 'web-cockpit'
-      || /^(?:telegram|whatsapp|slack|discord|feishu):/.test(actor))
-    if (this.opts.autoCaptureMemory !== false && isOwnerTurn) {
+    const isOwnerTurn = isPrivate && isOwnerActor(actor)
+    if (this.opts.autoCaptureMemory !== false && isOwnerTurn && resumed === undefined) {
       const memory = this.kernelRef?.get<NyxMemoryService>('memory')
       if (memory !== undefined) {
         try {
@@ -1076,11 +1366,59 @@ export class NyxAgentService extends BaseNyxService {
     let routeUsed = route
     const startedAt = performance.now()
 
+    const saveToolResult = (call: LlmToolCall, output: string, attachments: readonly LlmAttachment[] = []): void => {
+      this.store.appendMessage(session.id, {
+        role: 'tool',
+        toolCallId: call.id,
+        toolName: call.name,
+        content: output,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      })
+    }
+    /** `callId` stays the same after a restart, unlike the ids of some models, which repeat within a run. */
+    const runTool = async (call: LlmToolCall, callId: string): Promise<void> => {
+      if (tools === undefined) return
+      this.publish(run, req, { type: 'tool-start', call })
+      const res = call.argumentsError !== undefined
+        ? { ok: false, output: `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
+        : await tools.invoke(call.name, call.arguments, {
+          sessionId: session.id,
+          actor,
+          signal,
+          runId: run.id,
+          callId,
+          durable: run.durable,
+          ...(allowedTools === undefined ? {} : { allowedTools }),
+        })
+      // This step ends after the restart, so leave it open.
+      if (this.stopping && run.durable) return
+      const output = stripInternalAttachmentField(res.output)
+      this.publish(run, req, { type: 'tool-end', call, ok: res.ok, ...(res.blocked === true ? { blocked: true } : {}), output })
+      saveToolResult(call, output, extractAttachmentsFromRaw(res.raw))
+    }
+
     try {
-      while (steps < maxSteps) {
-        if (runAc.signal.aborted) {
-          throw new Error('Run aborted by operator.')
+      if (resumed?.messageSaved === true) {
+        const tail = this.store.listMessages(session.id, 100)
+        const lastAnswer = tail.findLastIndex(message => message.role === 'assistant')
+        const lastQuestion = tail.findLastIndex(message => message.role === 'user')
+        const answer = lastAnswer > lastQuestion ? tail[lastAnswer] : undefined
+        if (answer !== undefined && answer.toolCalls.length === 0) {
+          return { sessionId: session.id, runId: run.id, text: answer.content, thinking: answer.thinking, routeUsed, steps }
         }
+        const finished = new Set(tail.slice(lastAnswer + 1).map(message => message.toolCallId))
+        const approvals = this.kernelRef?.get<NyxSentinelService>('sentinel')
+        await Promise.all((answer?.toolCalls ?? []).map(async (call, index) => {
+          if (finished.has(call.id)) return
+          const callId = `${answer?.id ?? 0}:${index}`
+          const status = approvals?.approvalForCall(run.id, callId)?.status
+          // Only a step that is known not to have started may run now.
+          if (status === 'pending' || status === 'approved') await runTool(call, callId)
+          else saveToolResult(call, status === undefined || status === 'started' || status === 'finished' ? RESTARTED_DURING_STEP : 'The owner did not approve this step, so it did not run.')
+        }))
+      }
+      while (steps < maxSteps) {
+        signal.throwIfAborted()
         steps += 1
         const history = this.toLlmMessages(this.store.listMessages(session.id, 300))
         const compacted = repairToolTranscript(compactMessagesForContext(history))
@@ -1091,94 +1429,83 @@ export class NyxAgentService extends BaseNyxService {
           sessionUnlocked: unlocked,
           ...(teammate !== undefined && teammate.allowedTools.length > 0 ? { allowedTools: teammate.allowedTools } : {}),
         })
+        const isLastStep = steps === maxSteps && maxSteps > 1
 
         let turnText = ''
         let turnThinking = ''
         const toolCalls: LlmToolCall[] = []
 
-        for await (const event of llm.stream({
-          route,
-          ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
-          ...(req.reasoningEffort === undefined ? {} : { reasoningEffort: req.reasoningEffort }),
-          messages: compacted,
-          systemPrompt,
-          ...(turnSchemas.length > 0 ? { tools: turnSchemas } : {}),
-          purpose: role === 'heartbeat-daemon' ? 'auxiliary' : 'interactive',
-          sessionId: session.id,
-          signal: runAc.signal,
-        })) {
-          if (event.type === 'text-delta') {
-            turnText += event.delta
-            req.onEvent?.({ type: 'text-delta', delta: event.delta })
-          } else if (event.type === 'thinking-delta') {
-            turnThinking += event.delta
-            req.onEvent?.({ type: 'thinking-delta', delta: event.delta })
-          } else if (event.type === 'tool-call') {
-            toolCalls.push(event.call)
-          } else if (event.type === 'done') {
-            routeUsed = event.routeUsed
+        try {
+          for await (const event of llm.stream({
+            route,
+            ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
+            ...(req.reasoningEffort === undefined ? {} : { reasoningEffort: req.reasoningEffort }),
+            messages: compacted,
+            systemPrompt: isLastStep ? `${systemPrompt}\n\n${LAST_STEP_NOTE}` : systemPrompt,
+            ...(turnSchemas.length > 0 ? { tools: turnSchemas } : {}),
+            purpose: role === 'heartbeat-daemon' ? 'auxiliary' : 'interactive',
+            sessionId: session.id,
+            signal,
+          })) {
+            if (event.type === 'text-delta') {
+              turnText += event.delta
+              this.publish(run, req, { type: 'text-delta', delta: event.delta })
+            } else if (event.type === 'thinking-delta') {
+              turnThinking += event.delta
+              this.publish(run, req, { type: 'thinking-delta', delta: event.delta })
+            } else if (event.type === 'tool-call') {
+              toolCalls.push(event.call)
+            } else if (event.type === 'done') {
+              routeUsed = event.routeUsed
+            }
           }
+        } catch (error) {
+          // Keep what the owner has already read. After a shutdown the step starts again, so nothing is kept twice.
+          if (turnText.trim().length > 0 && !(this.stopping && run.durable)) {
+            this.store.appendMessage(session.id, {
+              role: 'assistant',
+              content: turnText,
+              ...(turnThinking.length > 0 ? { thinking: turnThinking } : {}),
+              routeUsed,
+            })
+          }
+          throw error
         }
 
         finalText = turnText
         finalThinking += turnThinking
+        const calls = isLastStep ? [] : toolCalls
 
-        this.store.appendMessage(session.id, {
+        const saved = this.store.appendMessage(session.id, {
           role: 'assistant',
           content: turnText,
           ...(turnThinking.length > 0 ? { thinking: turnThinking } : {}),
-          ...(toolCalls.length > 0 ? { toolCalls } : {}),
+          ...(calls.length > 0 ? { toolCalls: calls } : {}),
           routeUsed,
         })
+        this.runs.addStep(run.id, calls.length)
 
-        if (toolCalls.length === 0 || tools === undefined) {
-          break
-        }
-
-        await Promise.all(toolCalls.map(async (call) => {
-          req.onEvent?.({ type: 'tool-start', call })
-          const res = call.argumentsError !== undefined
-            ? { ok: false, output: `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
-            : await tools.invoke(call.name, call.arguments, {
-              sessionId: session.id,
-              actor,
-              signal: runAc.signal,
-              ...(allowedTools === undefined ? {} : { allowedTools }),
-            })
-          const attachments = extractAttachmentsFromRaw(res.raw)
-          const cleanOutput = stripInternalAttachmentField(res.output)
-          req.onEvent?.({
-            type: 'tool-end',
-            call,
-            ok: res.ok,
-            ...(res.blocked === true ? { blocked: true } : {}),
-            output: cleanOutput,
-          })
-          this.store.appendMessage(session.id, {
-            role: 'tool',
-            toolCallId: call.id,
-            toolName: call.name,
-            content: cleanOutput,
-            ...(attachments.length > 0 ? { attachments } : {}),
-          })
-        }))
+        if (calls.length === 0 || tools === undefined) break
+        await Promise.all(calls.map((call, index) => runTool(call, `${saved.id}:${index}`)))
       }
 
       router?.recordFeedback(routeUsed, 0.9, Math.round(performance.now() - startedAt))
-      req.onEvent?.({ type: 'done', sessionId: session.id, text: finalText, routeUsed, steps })
-      return { sessionId: session.id, text: finalText, thinking: finalThinking, routeUsed, steps }
+      return { sessionId: session.id, runId: run.id, text: finalText, thinking: finalThinking, routeUsed, steps }
     } catch (error) {
-      if (!runAc.signal.aborted) {
+      if (!signal.aborted) {
         router?.recordFeedback(routeUsed, 0.1, Math.round(performance.now() - startedAt))
       }
       throw error
-    } finally {
-      if (this.activeRuns.get(session.id) === runAc) {
-        this.activeRuns.delete(session.id)
-      }
-      if (req.signal !== undefined) {
-        req.signal.removeEventListener('abort', onExternalAbort)
-      }
     }
   }
+}
+
+const LAST_STEP_NOTE = 'You have used all your steps for this turn. Don\'t call a tool now. Say what you did, what you found and what is left to do.'
+
+/** A run's request as it is kept on disk. */
+type StoredRequest = Omit<AgentChatRequest, 'signal' | 'onEvent' | 'clientKey' | 'allowedTools'> & { readonly allowedTools?: readonly string[] }
+
+/** The owner, in the app or through one of their own accounts on a chat app. */
+function isOwnerActor(actor: string): boolean {
+  return actor === 'owner' || actor.startsWith('web-') || /^(?:telegram|whatsapp|slack|discord|feishu):/.test(actor)
 }

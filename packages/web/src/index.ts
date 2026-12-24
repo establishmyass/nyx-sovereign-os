@@ -64,6 +64,7 @@ import type {
   SkydiveMode,
   SkydiveSurface,
 } from '@nyx-os/skydive'
+import { registerRunRoutes } from './run-routes.ts'
 import { NYX_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
 import { WebPushHub } from './web-push.ts'
 
@@ -180,6 +181,8 @@ export class NyxWebService extends BaseNyxService {
         },
       }),
     )
+
+    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes))
 
     for (const base of ['', '/sovereign']) {
       const html = renderCockpitHtml({ basePath: base, title, browserLivePath })
@@ -668,33 +671,9 @@ export class NyxWebService extends BaseNyxService {
       : undefined
     const attachments = Array.isArray(body.attachments) ? body.attachments as LlmAttachment[] : undefined
 
-    const ac = new AbortController()
-    req.on('close', () => { ac.abort() })
-    const sse = openSseStream(res)
-    let activeTurnSessionId = sessionId
-    const matchesSession = (ev: unknown): boolean => {
-      const sid = typeof ev === 'object' && ev !== null && 'sessionId' in ev
-        ? (ev as { sessionId?: unknown }).sessionId
-        : undefined
-      if (typeof sid !== 'string' || sid.length === 0) return true
-      if (!activeTurnSessionId) return true
-      // Helpers that this turn started have the turn's id as a prefix, and wait for the same owner.
-      return sid === activeTurnSessionId || sid.startsWith(`${activeTurnSessionId}:sub:`)
-    }
-    const offApproval = this.kernelRef?.on('sentinel:approval-requested', (d) => {
-      if (matchesSession(d)) sse.send('approval-requested', d)
-    })
-    const offDraft = this.kernelRef?.on('forge:draft-staged', (d) => {
-      if (matchesSession(d)) sse.send('draft-staged', d)
-    })
-    const offCommerce = this.kernelRef?.on('commerce:checkout-staged', (d) => {
-      if (matchesSession(d)) sse.send('commerce-staged', d)
-    })
-    const offTakeover = this.kernelRef?.on('browser:takeover-requested', (d) => {
-      if (matchesSession(d)) sse.send('takeover-requested', d)
-    })
+    let run: ReturnType<NyxAgentService['startRun']>
     try {
-      await agent.chat({
+      run = agent.startRun({
         ...(sessionId === undefined ? {} : { sessionId }),
         message,
         ...(role === undefined ? {} : { role }),
@@ -703,21 +682,37 @@ export class NyxWebService extends BaseNyxService {
         ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         ...(attachments === undefined || attachments.length === 0 ? {} : { attachments }),
         actor: 'web-cockpit',
-        signal: ac.signal,
-        onEvent: (event) => {
-          if (event.type === 'session') activeTurnSessionId = event.sessionId
-          sse.send(event.type, event)
-        },
+        durable: true,
       })
     } catch (error) {
-      sse.send('error', { error: error instanceof Error ? error.message : String(error) })
-    } finally {
-      offApproval?.()
-      offDraft?.()
-      offCommerce?.()
-      offTakeover?.()
+      writeJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+      return
+    }
+    // Closing the page ends only this stream. The answer goes on, and any device can join it again.
+    const sse = openSseStream(res)
+    const isThisTurn = (ev: unknown): boolean => {
+      const sid = (ev as { sessionId?: unknown } | null)?.sessionId
+      // Helpers that this turn started have the turn's id as a prefix.
+      return typeof sid !== 'string' || sid === '' || sid === run.sessionId || sid.startsWith(`${run.sessionId}:sub:`)
+    }
+    const offs = ([
+      ['forge:draft-staged', 'draft-staged'],
+      ['commerce:checkout-staged', 'commerce-staged'],
+      ['browser:takeover-requested', 'takeover-requested'],
+    ] as const).map(([source, name]) => this.kernelRef?.on(source, (d) => { if (isThisTurn(d)) sse.send(name, d) }))
+    const finish = (): void => {
+      for (const off of offs) off?.()
       sse.close()
     }
+    const leave = agent.followRun(run.runId, 0, ({ event }) => {
+      if (event.type === 'approval') sse.send('approval-requested', event.approval)
+      else if (event.type === 'failed') sse.send('error', { error: event.error })
+      else sse.send(event.type, event)
+    }, finish)
+    res.on('close', () => {
+      leave?.()
+      finish()
+    })
   }
 
   private async handleVoiceTurn(req: IncomingMessage, res: ServerResponse, maxBodyBytes: number): Promise<void> {

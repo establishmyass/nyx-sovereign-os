@@ -248,7 +248,7 @@ export async function dispatchBrowserRemoteInput(
 
 export interface BrowserCdpHooks {
   readonly resolveVaultSecret?: (name: string) => string | undefined
-  readonly onHumanTakeover?: (info: { readonly url: string; readonly reason: string; readonly sessionId: string }) => Promise<{ approved: boolean; note?: string }>
+  readonly onHumanTakeover?: (info: { readonly url: string; readonly reason: string; readonly sessionId: string; readonly signal?: AbortSignal | undefined }) => Promise<{ approved: boolean; note?: string }>
 }
 
 export async function executeBrowserCdpAction(
@@ -256,6 +256,7 @@ export async function executeBrowserCdpAction(
   cdpBaseUrl: string,
   hooks: BrowserCdpHooks = {},
   sessionId: string = 'browser',
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const op = String(args.op ?? 'status')
   const base = cdpBaseUrl.replace(/\/+$/, '')
@@ -272,7 +273,7 @@ export async function executeBrowserCdpAction(
     const reason = String(args.reason ?? 'Login, 2FA, or manual confirmation required.')
     const url = page?.url ?? ''
     if (hooks.onHumanTakeover !== undefined) {
-      const outcome = await hooks.onHumanTakeover({ url, reason, sessionId })
+      const outcome = await hooks.onHumanTakeover({ url, reason, sessionId, signal })
       return { ok: outcome.approved, op, url, reason, ...(outcome.note ? { note: outcome.note } : {}) }
     }
     return { ok: true, op, status: 'awaiting-takeover', url, reason }
@@ -486,6 +487,7 @@ export function createBrowserCdpTool(
       typeof args.cdpUrl === 'string' && args.cdpUrl.trim().length > 0 ? args.cdpUrl.trim() : defaultCdpUrl,
       hooks,
       callCtx.sessionId,
+      callCtx.signal,
     ),
   })
 }

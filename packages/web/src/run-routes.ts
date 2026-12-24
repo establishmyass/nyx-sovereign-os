@@ -1,0 +1,170 @@
+/**
+ * Routes for sending a message, following its run from any device, and answering what Nyx asks.
+ * @module @nyx-os/web/run-routes
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { AgentChatRequest, NyxAgentService } from '@nyx-os/agent'
+import {
+  openSseStream,
+  readBoundedBody,
+  writeJson,
+  type Disposer,
+  type NyxHttpServer,
+  type NyxKernel,
+} from '@nyx-os/kernel'
+import type { LlmAttachment } from '@nyx-os/llm'
+import type { ApprovalDecisionAction, NyxSentinelService } from '@nyx-os/sentinel'
+
+const HEARTBEAT_MS = 20_000
+const DECISIONS = new Set<ApprovalDecisionAction>(['approve', 'trust', 'deny'])
+
+class RequestError extends Error {
+  readonly status: number
+  constructor(message: string, status: number = 400) {
+    super(message)
+    this.status = status
+  }
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/** Keep only attachments with the fields that the models know. */
+function readAttachments(value: unknown): LlmAttachment[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, 10).flatMap((item: unknown) => {
+    const { kind, mimeType, dataBase64, filename } = (item ?? {}) as Record<string, unknown>
+    if (kind !== 'image' && kind !== 'document' && kind !== 'audio') return []
+    if (typeof mimeType !== 'string' || typeof dataBase64 !== 'string') return []
+    return [{ kind, mimeType, dataBase64, ...(typeof filename === 'string' ? { filename: filename.slice(0, 200) } : {}) }]
+  })
+}
+
+/** Send a comment now and then, so that phones and proxies don't close a quiet stream. */
+export function keepStreamAlive(res: ServerResponse, sse: { comment(text: string): void }): void {
+  const timer = setInterval(() => { sse.comment('still here') }, HEARTBEAT_MS)
+  timer.unref()
+  res.once('close', () => { clearInterval(timer) })
+}
+
+export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBodyBytes: number): Disposer[] {
+  const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
+  const sentinel = (): NyxSentinelService => kernel.require<NyxSentinelService>('sentinel')
+
+  const get = (path: string, handler: (req: IncomingMessage, res: ServerResponse, url: URL) => void): Disposer =>
+    http.register({ kind: 'exact', method: 'GET', path, auth: 'required', handler })
+  const post = (path: string, run: (body: Record<string, unknown>, req: IncomingMessage) => object): Disposer => http.register({
+    kind: 'exact',
+    method: 'POST',
+    path,
+    auth: 'required',
+    handler: async (req, res) => {
+      try {
+        const raw = await readBoundedBody(req, maxBodyBytes)
+        if (raw === undefined) throw new RequestError('That is too large to send.', 413)
+        let body: unknown
+        try {
+          body = JSON.parse(raw.toString('utf8'))
+        } catch {
+          throw new RequestError('That request could not be read.')
+        }
+        writeJson(res, 200, { ok: true, ...run((body ?? {}) as Record<string, unknown>, req) })
+      } catch (error) {
+        if (!(error instanceof RequestError)) throw error
+        writeJson(res, error.status, { ok: false, error: error.message })
+      }
+    },
+  })
+
+  return [
+    // `clientKey` comes from the device. Sending the same message again, for example after a lost connection,
+    // joins the first run and never starts a second one.
+    post('/api/messages', (body, req) => {
+      const message = text(body.text)
+      const attachments = readAttachments(body.attachments)
+      if (message === '' && attachments.length === 0) throw new RequestError('Write something first.')
+      const sessionId = text(body.sessionId)
+      const clientKey = text(body.clientKey)
+      const effort = text(body.reasoningEffort)
+      const request: AgentChatRequest = {
+        message: message || 'Please look at this.',
+        ...(sessionId === '' ? {} : { sessionId }),
+        ...(clientKey === '' ? {} : { clientKey: clientKey.slice(0, 100) }),
+        ...(attachments.length === 0 ? {} : { attachments }),
+        ...(effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'max' ? { reasoningEffort: effort } : {}),
+        actor: `web-app:${http.principalOf(req)?.name ?? 'owner'}`,
+        durable: true,
+      }
+      try {
+        const run = agent().startRun(request)
+        return { runId: run.runId, sessionId: run.sessionId }
+      } catch (error) {
+        throw new RequestError(error instanceof Error ? error.message : String(error), 409)
+      }
+    }),
+    get('/api/runs', (_req, res, url) => {
+      const before = Number(url.searchParams.get('before') ?? '')
+      const sessionId = url.searchParams.get('sessionId')
+      writeJson(res, 200, {
+        ok: true,
+        runs: agent().listRuns({
+          ...(sessionId === null ? {} : { sessionId }),
+          ...(url.searchParams.get('open') === '1' ? { open: true } : {}),
+          ...(before > 0 ? { before } : {}),
+          limit: 50,
+        }),
+      })
+    }),
+    get('/api/runs/stream', (req, res, url) => {
+      const runId = url.searchParams.get('id') ?? ''
+      // A browser that reconnects by itself says where it stopped.
+      const after = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? 0)
+      const record = agent().getRun(runId)
+      if (record === undefined) {
+        writeJson(res, 404, { ok: false, error: 'unknown_run' })
+        return
+      }
+      const sse = openSseStream(res)
+      keepStreamAlive(res, sse)
+      const finish = (): void => {
+        // Without this last event a browser would connect again and again.
+        sse.send('end', { status: agent().getRun(runId)?.status ?? 'done' })
+        sse.close()
+      }
+      const leave = agent().followRun(runId, Number.isFinite(after) ? after : 0, ({ seq, event }) => { sse.send(event.type, event, seq) }, finish)
+      if (leave === undefined) finish()
+      else res.once('close', leave)
+    }),
+    post('/api/runs/stop', body => ({ stopped: agent().stopRun(text(body.runId)) })),
+    get('/api/conversation', (_req, res, url) => {
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const before = Number(url.searchParams.get('before') ?? '')
+      const openRuns = agent().openRuns(sessionId)
+      // The open run's own steps come from its stream, so they are left out here.
+      const base = Math.min(...openRuns.map(run => run.baseMessageId ?? Number.MAX_SAFE_INTEGER))
+      const messages = agent().listMessages(sessionId, 100, before > 0 ? before : undefined)
+      writeJson(res, 200, {
+        ok: true,
+        messages: messages.filter(message => message.id <= base).map(({ attachments, ...message }) => ({
+          ...message,
+          ...(attachments === undefined ? {} : { attachments: attachments.map(({ dataBase64: _data, ...attachment }) => attachment) }),
+        })),
+        hasMore: messages.length === 100,
+        openRuns,
+      })
+    }),
+    get('/api/approvals', (_req, res) => {
+      writeJson(res, 200, { ok: true, pending: sentinel().pendingApprovals(), recent: sentinel().recentApprovals(30) })
+    }),
+    post('/api/approvals/decide', (body, req) => {
+      const decision = text(body.decision) as ApprovalDecisionAction
+      const code = text(body.code).toUpperCase()
+      if (!DECISIONS.has(decision)) throw new RequestError('Choose approve, trust or deny.')
+      const decided = sentinel().decidePending(code, decision, http.principalOf(req)?.name ?? 'owner')
+      // Another device, or the clock, may have been faster.
+      return { decided, status: sentinel().recentApprovals(200).find(item => item.code === code)?.status ?? 'unknown' }
+    }),
+  ]
+}
