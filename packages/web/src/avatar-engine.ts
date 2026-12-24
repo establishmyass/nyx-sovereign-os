@@ -170,11 +170,11 @@ export const AVATAR_CSS = `
     /* Avatar Studio Modal */
     .studio-grid {
       display: grid;
-      grid-template-columns: 270px minmax(0, 1fr);
-      gap: 18px;
-      padding: 18px;
+      grid-template-columns: 248px minmax(0, 1fr);
+      gap: 15px;
+      padding: 14px 16px;
       overflow-y: auto;
-      max-height: 78vh;
+      max-height: 82vh;
     }
     @media (max-width: 780px) {
       .studio-grid { grid-template-columns: 1fr; }
@@ -183,15 +183,15 @@ export const AVATAR_CSS = `
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
       background: var(--surface-2);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 18px 14px;
+      padding: 16px 12px;
     }
     .studio-stage {
-      width: 152px;
-      height: 152px;
+      width: 148px;
+      height: 148px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -209,16 +209,16 @@ export const AVATAR_CSS = `
     .studio-controls-col {
       display: flex;
       flex-direction: column;
-      gap: 13px;
+      gap: 9px;
       min-width: 0;
     }
     .studio-section-label {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 640;
       letter-spacing: 0.06em;
       text-transform: uppercase;
       color: var(--muted);
-      margin-bottom: 6px;
+      margin-bottom: 4px;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -227,7 +227,7 @@ export const AVATAR_CSS = `
     .studio-expr-grid {
       display: grid;
       grid-template-columns: repeat(6, minmax(0, 1fr));
-      gap: 7px;
+      gap: 5px;
     }
     @media (max-width: 640px) {
       .studio-shape-grid,
@@ -236,15 +236,15 @@ export const AVATAR_CSS = `
     .studio-tile {
       border: 1px solid var(--border);
       background: var(--surface-2);
-      border-radius: 11px;
-      padding: 6px 4px;
+      border-radius: 10px;
+      padding: 4px 3px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 3px;
+      gap: 2px;
       cursor: pointer;
       color: var(--muted);
-      font-size: 10.5px;
+      font-size: 10px;
       transition: border-color 0.14s, background 0.14s, color 0.14s;
     }
     .studio-tile:hover { border-color: var(--border-strong); color: var(--text); }
@@ -257,16 +257,20 @@ export const AVATAR_CSS = `
     .studio-color-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 7px;
     }
     .studio-swatch {
-      width: 28px;
-      height: 28px;
+      width: 26px;
+      height: 26px;
       border-radius: 999px;
       border: 2px solid transparent;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
       cursor: pointer;
       position: relative;
       transition: transform 0.14s, border-color 0.14s;
+    }
+    :root[data-theme="light"] .studio-swatch {
+      box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.16);
     }
     .studio-swatch:hover { transform: scale(1.12); }
     .studio-swatch.active {
@@ -532,15 +536,19 @@ export const AVATAR_SCRIPT = `
 
       function avShapeBody(shape, pal, uid) {
         const fill = 'url(#' + uid + 'body)';
-        const strokeAttr = ' stroke="' + pal.stroke + '" stroke-opacity="0.52" stroke-width="1.35"';
+        const isDarkBody = pal.name === '黑金夜曜' || pal.name === '深渊纯墨';
+        const isSpiritShape = shape !== 'neko' && shape !== 'squircle' && shape !== 'arch' && shape !== 'shield' && shape !== 'hexagon';
+        const strokeAttr = (isDarkBody && isSpiritShape)
+          ? ' stroke="' + pal.accent + '" stroke-opacity="0.58" stroke-width="1.6"'
+          : ' stroke="' + pal.stroke + '" stroke-opacity="0.52" stroke-width="1.35"';
         const innerFace = function(cy, rx, ry) {
           if (pal.spirit && pal.bodyA !== '#2a3142' && pal.stroke !== '#444d63') {
             return '<ellipse cx="38" cy="34" rx="16" ry="7" transform="rotate(-18 38 34)" fill="#ffffff" fill-opacity="0.22"/>';
           }
-          if (shape === 'neko' || shape === 'squircle' || shape === 'arch' || shape === 'shield' || shape === 'hexagon') {
+          if (!isSpiritShape) {
             return '<ellipse cx="50" cy="' + cy + '" rx="' + rx + '" ry="' + ry + '" fill="url(#' + uid + 'face)"/>';
           }
-          return '<ellipse cx="39" cy="33" rx="15" ry="6.5" transform="rotate(-18 39 33)" fill="#ffffff" fill-opacity="0.22"/>';
+          return '<ellipse cx="39" cy="33" rx="15" ry="6.5" transform="rotate(-18 39 33)" fill="#ffffff" fill-opacity="0.18"/>';
         };
         if (shape === 'neko') {
           return '<path d="M23 44 L17 17 C16.5 14 19.5 12.2 22.4 13.8 L38.5 23.2 C42.2 21.8 46 21.2 50 21.2 C54 21.2 57.8 21.8 61.5 23.2 L77.6 13.8 C80.5 12.2 83.5 14 83 17 L77 44 C81.6 50.8 83 60 80.2 69.2 C76.6 80.2 64.8 86 50 86 C35.2 86 23.4 80.2 19.8 69.2 C17 60 18.4 50.8 23 44 Z" fill="' + fill + '"' + strokeAttr + '/>' +
@@ -582,12 +590,12 @@ export const AVATAR_SCRIPT = `
       }
 
       function avEyesMarkup(expr, pal, isSpiritBody) {
-        const useDark = !isSpiritBody || (pal.faceA.startsWith('#ff') || pal.faceA.startsWith('#f7') || pal.faceA.startsWith('#fd') || pal.faceA.startsWith('#f5') || pal.faceA.startsWith('#f6'));
-        const eyeCol = (pal.name === '深渊纯墨') ? pal.eye : (useDark ? pal.eye : '#171a22');
-        const hi = (pal.name === '深渊纯墨') ? '#fffdf5' : '#ffffff';
-        const g = pal.glint;
-        const cheek = '<ellipse cx="31.5" cy="64.5" rx="5" ry="2.8" fill="' + pal.blush + '" fill-opacity="' + (expr === 'shy' ? '0.58' : '0.32') + '"/>' +
-          '<ellipse cx="68.5" cy="64.5" rx="5" ry="2.8" fill="' + pal.blush + '" fill-opacity="' + (expr === 'shy' ? '0.58' : '0.32') + '"/>';
+        const isDarkSpirit = (pal.name === '深渊纯墨') || (isSpiritBody && pal.name === '黑金夜曜');
+        const eyeCol = isDarkSpirit ? pal.accent : pal.eye;
+        const hi = isDarkSpirit ? '#fffdf8' : '#ffffff';
+        const g = isDarkSpirit ? '#fffdf8' : pal.glint;
+        const cheek = '<ellipse cx="31.5" cy="64.5" rx="5" ry="2.8" fill="' + pal.blush + '" fill-opacity="' + (expr === 'shy' ? '0.58' : (isDarkSpirit ? '0.42' : '0.32')) + '"/>' +
+          '<ellipse cx="68.5" cy="64.5" rx="5" ry="2.8" fill="' + pal.blush + '" fill-opacity="' + (expr === 'shy' ? '0.58' : (isDarkSpirit ? '0.42' : '0.32')) + '"/>';
         const wrap = function(inner) {
           return cheek + '<g class="nyx-eyes"><g class="' + (expr === 'cool' || expr === 'happy' || expr === 'sleepy' ? '' : 'nyx-eyes-blink') + '">' + inner + '</g></g>';
         };
@@ -872,16 +880,16 @@ export const AVATAR_SCRIPT = `
         if (shGrid) {
           shGrid.innerHTML = AV_SHAPES.map(function(sh) {
             const act = __studioDraft.shape === sh.id ? ' active' : '';
-            const mini = renderBotFaceSvg({ shape: sh.id, color: __studioDraft.color, expression: __studioDraft.expression, accessory: 'none' }, 36, 'idle');
-            return '<button type="button" class="studio-tile' + act + '" data-av-shape="' + sh.id + '"><span style="width:36px;height:36px;display:block;">' + mini + '</span><span>' + sh.label + '</span></button>';
+            const mini = renderBotFaceSvg({ shape: sh.id, color: __studioDraft.color, expression: __studioDraft.expression, accessory: 'none' }, 30, 'idle');
+            return '<button type="button" class="studio-tile' + act + '" data-av-shape="' + sh.id + '"><span style="width:30px;height:30px;display:block;">' + mini + '</span><span>' + sh.label + '</span></button>';
           }).join('');
         }
         const exGrid = document.getElementById('avatar-expr-grid');
         if (exGrid) {
           exGrid.innerHTML = AV_EXPRS.map(function(ex) {
             const act = __studioDraft.expression === ex.id ? ' active' : '';
-            const mini = renderBotFaceSvg({ shape: __studioDraft.shape, color: __studioDraft.color, expression: ex.id, accessory: 'none' }, 36, 'idle');
-            return '<button type="button" class="studio-tile' + act + '" data-av-expr="' + ex.id + '"><span style="width:36px;height:36px;display:block;">' + mini + '</span><span>' + ex.label + '</span></button>';
+            const mini = renderBotFaceSvg({ shape: __studioDraft.shape, color: __studioDraft.color, expression: ex.id, accessory: 'none' }, 30, 'idle');
+            return '<button type="button" class="studio-tile' + act + '" data-av-expr="' + ex.id + '"><span style="width:30px;height:30px;display:block;">' + mini + '</span><span>' + ex.label + '</span></button>';
           }).join('');
         }
         const colRow = document.getElementById('avatar-color-row');

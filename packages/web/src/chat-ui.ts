@@ -807,6 +807,7 @@ export const CHAT_SCRIPT = `
       let lastCompFrame = null;
       let recentActivityItems = [];
       let latestOverviewArtifacts = [];
+      let lastConfiguredCount = 0;
 
       window.__nyxActiveBotId = function() { return activeBotId || 'primary'; };
 
@@ -886,6 +887,7 @@ export const CHAT_SCRIPT = `
 
       // Onboarding readiness sync called from renderOverview
       window.__nyxSyncOnboarding = function(configuredCount, artifacts) {
+        if (typeof configuredCount === 'number') lastConfiguredCount = configuredCount;
         const readyPill = document.getElementById('hero-readiness-pill');
         const keyCard = document.getElementById('hero-first-key-card');
         const obModel = document.getElementById('ob-step-model');
@@ -950,7 +952,8 @@ export const CHAT_SCRIPT = `
             return;
           }
           lastCompFrame = data;
-          if (label) label.textContent = (data.title || 'Live Browser') + (data.url ? ' · ' + data.url : '');
+          const cleanUrl = data.url ? String(data.url).replace(/([?&]token=)[^&#]+/gi, '$1***') : '';
+          if (label) label.textContent = (data.title || 'Live Browser') + (cleanUrl ? ' · ' + cleanUrl : '');
           box.innerHTML = '<img id="comp-live-img" src="data:' + esc(data.mimeType || 'image/jpeg') + ';base64,' + esc(data.dataBase64) + '" alt="Live Browser Frame" />';
         } catch (err) {
           box.innerHTML = '<div class="sub muted" style="padding:18px;text-align:center;">读取画面失败：' + esc(err.message) + '</div>';
@@ -1157,6 +1160,7 @@ export const CHAT_SCRIPT = `
         const thread = document.getElementById('chat-thread');
         if (!thread) return;
         thread.innerHTML = NYX_EMPTY_BASE_HTML;
+        if (window.__nyxSyncOnboarding) window.__nyxSyncOnboarding(lastConfiguredCount);
         if (window.__nyxSyncLivingFaces) window.__nyxSyncLivingFaces();
         refreshHeroCopy();
       }

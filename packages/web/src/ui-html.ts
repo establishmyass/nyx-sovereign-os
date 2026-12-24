@@ -569,10 +569,10 @@ ${MODELS_CSS}
       <nav class="tabs" role="tablist" aria-label="Nyx OS Navigation">
         <div class="nav-group">
           <div class="nav-group-label">常用空间</div>
-          <button type="button" class="active" data-tab="chat"><span class="nav-btn-left"><span class="nav-ico">💬</span>对话与委托 · Nyx Chat</span></button>
-          <button type="button" data-tab="missions"><span class="nav-btn-left"><span class="nav-ico">⏰</span>日常与自驱任务</span></button>
-          <button type="button" data-tab="models"><span class="nav-btn-left"><span class="nav-ico">🔑</span>模型与订阅 · Models &amp; Providers</span></button>
-          <button type="button" data-tab="memory"><span class="nav-btn-left"><span class="nav-ico">🧠</span>记忆与待办承诺</span></button>
+          <button type="button" class="active" data-tab="chat"><span class="nav-btn-left"><span class="nav-ico">💬</span>对话与委托</span></button>
+          <button type="button" data-tab="missions"><span class="nav-btn-left"><span class="nav-ico">⏰</span>日常与自驱</span></button>
+          <button type="button" data-tab="models" title="Models &amp; Providers"><span class="nav-btn-left"><span class="nav-ico">🔑</span>模型与订阅</span></button>
+          <button type="button" data-tab="memory"><span class="nav-btn-left"><span class="nav-ico">🧠</span>记忆与承诺</span></button>
         </div>
 
         <details class="pro-nav-drawer" id="pro-nav-drawer">
