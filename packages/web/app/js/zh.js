@@ -954,7 +954,6 @@ const ZH = {
   'She wants to run a command on another device.': '她想在另一台设备上运行命令。',
   'She wants to run a command on the server.': '她想在服务器上运行命令。',
   'She wants to send a message to someone other than you.': '她想给其他人发消息。',
-  'She needs you in her browser': '她的浏览器需要你操作',
   End: '结束',
   'Skip to the content': '跳到内容',
 }
