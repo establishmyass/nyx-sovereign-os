@@ -26,15 +26,17 @@ Repository: [`https://github.com/establishmyass/nyx-sovereign-os`](https://githu
 
 ## Quick Start
 
+You need Node 24 or newer and pnpm. In her folder:
+
 ```bash
-export PATH="/opt/nvm/current/bin:$PATH"
 pnpm install
-pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm run build && pnpm test
-node packages/cli/dist/bin.js doctor
-node packages/cli/dist/bin.js vault set DEEPSEEK_API_KEY sk-...   # one API key is enough to start
-node packages/cli/dist/bin.js backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"
+pnpm run build
 node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 ```
+
+One API key is enough, for example from DeepSeek. Add it in the app: Nyx, then AI model. It is kept on the server.
+
+Before an update, save her state: `node packages/cli/dist/bin.js backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`. To check the code, run `pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm test`.
 
 The first start prints a setup link. Open it to choose a password and add your authenticator app. After that every device signs in with both, and gets a key of its own that you can take away. Lost your phone? `node packages/cli/dist/bin.js auth reset --yes` on the server gives you a new setup link and keeps her memory.
 
@@ -55,7 +57,7 @@ Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `N
 
 ### What she asks before doing
 
-She asks you before she runs a command, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock or an alarm, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat. Under Nyx you can change each kind of step to always, ask or never. In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a mission, no answer within 5 minutes means no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
+She asks you before she runs a command, makes a Git commit, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat. Under Nyx you can change each kind of step to always, ask or never. In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a mission, no answer within 5 minutes means no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
 
 Commands that only show the state of the server, such as `df -h` or `uptime`, run without a question. The list is short and strict, and stands in `packages/sentinel/src/look-only.ts`.
 
