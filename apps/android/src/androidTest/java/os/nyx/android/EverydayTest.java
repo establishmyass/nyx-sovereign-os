@@ -223,7 +223,7 @@ public final class EverydayTest {
 
     @Test
     public void k_hearsAndSpeaks() throws Exception {
-        phone.js("window.testBlocks = 0; import('/app/js/mic.js').then(({ openMic }) => openMic(() => { window.testBlocks += 1 })).then((close) => { window.testClose = close }, (error) => { window.testBlocks = String(error) })");
+        phone.js("window.testBlocks = 0; import(location.origin + '/app/js/mic.js').then(({ openMic }) => openMic(() => { window.testBlocks += 1 })).then((close) => { window.testClose = close }, (error) => { window.testBlocks = String(error) })");
         BySelector allow = By.res("com.android.permissioncontroller", "permission_allow_foreground_only_button");
         Phone.until("Android asks for the microphone", () -> {
             if (phone.device.hasObject(allow)) return true;
