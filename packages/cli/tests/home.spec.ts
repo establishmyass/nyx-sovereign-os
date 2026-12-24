@@ -1,0 +1,106 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { CredentialsVault } from '@nyx-os/kernel'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { startDeepSeekStandin, type DeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
+import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+
+describe('the first screen, and what the owner brings along', () => {
+  let folder: string
+  let standin: DeepSeekStandin
+  let os: NyxOsInstance
+
+  const headers = { authorization: 'Bearer app-token-0123456789' }
+  const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
+  const post = async (path: string, body: object = {}): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })).json()
+  const talk = async (sessionId: string, text: string): Promise<void> => {
+    const { runId } = await post('/api/messages', { sessionId, text })
+    for (let i = 0; i < 400; i += 1) {
+      const run = (await get(`/api/runs?sessionId=${sessionId}`)).runs.find((item: any) => item.id === runId)
+      if (run?.status === 'done') return
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error('No end.')
+  }
+
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-first-screen-'))
+    standin = await startDeepSeekStandin({ replies: () => ({ content: 'Okay, **done**.' }) })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    await os.listen()
+  })
+  afterEach(async () => {
+    await os.shutdown()
+    await standin.close()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('shows the chats with their last words, the helpers with a face, and what waits', async () => {
+    expect(await get('/api/home')).toEqual({ ok: true, chats: [], helpers: [], waiting: 0 })
+    const { id } = await post('/api/crew/helper', { name: 'Coach', job: 'Help me run more.', reach: 'web', budget: '0' })
+    await talk('app-1', 'Buy flowers')
+    await talk(`app-with-${id}--abc`, 'Shall I run today?')
+    // Her own jobs, and rooms with other people, don't stand among the chats.
+    await talk('job:plan-1', 'A job')
+    const { chats, helpers, waiting } = await get('/api/home')
+    expect(chats.map((chat: any) => [chat.id, chat.words, chat.isMine, chat.isBusy, chat.helper])).toEqual([
+      [`app-with-${id}--abc`, 'Okay, **done**.', false, false, id],
+      ['app-1', 'Okay, **done**.', false, false, ''],
+    ])
+    expect(helpers).toMatchObject([{ id, name: 'Coach', job: 'Help me run more.' }])
+    expect(waiting).toBe(0)
+    expect((await fetch(`${os.http.baseUrl}/api/home`)).status).toBe(401)
+  })
+
+  it('gives a helper the face that the owner chose, and one of its own before', async () => {
+    const { id } = await post('/api/crew/helper', { name: 'Coach', job: 'Run.', reach: 'web', budget: '0' })
+    const look = async (): Promise<any> => (await get('/api/crew')).helpers[0].look
+    const first = await look()
+    expect(await look()).toEqual(first)
+    await post('/api/crew/helper', { id, name: 'Coach', job: 'Run.', reach: 'web', budget: '0', look: { shape: first.shape, color: '#6fcf97' } })
+    expect((await look()).shape).toBe(first.shape)
+    // A change that says nothing about the face keeps it.
+    const chosen = await look()
+    await post('/api/crew/helper', { id, name: 'Coach', job: 'Walk.', reach: 'web', budget: '0' })
+    expect(await look()).toEqual(chosen)
+  })
+
+  it('keeps the memories that the owner looked at, each one once', async () => {
+    expect((await post('/api/memories/import', { lines: [] })).ok).toBe(false)
+    expect((await post('/api/memories/import', { lines: Array.from({ length: 301 }, (_, i) => `Thing ${i}`) })).ok).toBe(false)
+    expect((await post('/api/memories/import', { lines: ['I live in Austin.', ' I live in Austin. ', '', 'My sister is Lan.'] })).count).toBe(2)
+    expect((await post('/api/memories/import', { lines: ['i live in austin.', 'I like tea.'] })).count).toBe(1)
+    await talk('app-1', 'Where do I live, in Austin?')
+    expect(JSON.stringify(standin.requests.at(-1))).toContain('I live in Austin.')
+  })
+
+  it('reads a document into her memory', async () => {
+    const dataBase64 = Buffer.from('The boiler was last checked in May.').toString('base64')
+    expect(await post('/api/memories/document', { filename: 'house.txt', mimeType: 'text/plain', dataBase64 })).toMatchObject({ ok: true, chunksStored: 1 })
+    expect((await post('/api/memories/document', { filename: 'empty.txt', dataBase64: Buffer.from('  ').toString('base64') })).ok).toBe(false)
+  })
+
+  it('connects a chat app only with a token and the accounts that may write', async () => {
+    const vault = os.kernel.require<CredentialsVault>('vault')
+    const token = `123456:${'a'.repeat(35)}`
+    for (const body of [
+      { channel: 'telegram', token, accounts: '' },
+      { channel: 'telegram', token, accounts: 'everyone' },
+      { channel: 'telegram', token: 'no token', accounts: '12345' },
+      { channel: 'telegram', token: '', accounts: '12345' },
+      { channel: 'slack', token, accounts: '12345' },
+      { channel: 'constructor', token, accounts: '12345' },
+    ]) expect((await post('/api/nyx/chat-app', body)).ok, JSON.stringify(body)).toBe(false)
+    expect(vault.has('TELEGRAM_BOT_TOKEN')).toBe(false)
+
+    expect(await post('/api/nyx/chat-app', { channel: 'telegram', token, accounts: '12345, 67890' })).toEqual({ ok: true })
+    expect(vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('12345,67890')
+    // No page of the app ever gets the token back.
+    expect(JSON.stringify(await get('/api/nyx'))).not.toContain(token)
+    expect(await post('/api/nyx/chat-app', { channel: 'telegram', token: '', accounts: '12345' })).toEqual({ ok: true })
+    expect(vault.resolve('TELEGRAM_BOT_TOKEN')).toBe(token)
+    await post('/api/nyx/chat-app', { channel: 'telegram', remove: true })
+    expect(vault.has('TELEGRAM_BOT_TOKEN')).toBe(false)
+  })
+})

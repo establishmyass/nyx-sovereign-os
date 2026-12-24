@@ -510,7 +510,7 @@ export class NyxLlmService extends BaseNyxService {
       return
     }
     const missing = await this.missingKey(req.route, endpoint)
-    if (missing !== undefined) throw new Error(`No API key for an AI model is set. She looked for one from ${missing}. Add one in the app under Nyx, AI model.`)
+    if (missing !== undefined) throw new Error(`No API key for an AI model is set. She looked for one from ${missing}. Add one in the app under Settings, AI model.`)
     const { model: requestedModel } = splitRoute(req.route)
     const aliased = this.verifiedModelAliases.get(`${endpoint.provider}/${requestedModel}`)
     const activeEndpoint: ResolvedEndpoint = aliased !== undefined ? { ...endpoint, model: aliased } : endpoint
