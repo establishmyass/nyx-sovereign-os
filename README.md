@@ -42,9 +42,15 @@ Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `N
 
 ### What she asks before doing
 
-She asks you before she runs a command, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock or an alarm, or approves something she proposed. The question shows the exact command or message. It reaches you in the cockpit and in your private Telegram chat, and if nobody answers in 5 minutes the answer is no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
+She asks you before she runs a command, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock or an alarm, or approves something she proposed. The question shows the exact command or message. It reaches you in the cockpit and in your private Telegram chat. In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a mission, no answer within 5 minutes means no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
 
 Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
+
+### Leaving and coming back
+
+An answer belongs to Nyx, not to the page. Close the app, change to another device or restart the server, and the answer goes on. Any signed-in device can join it from the start: `POST /api/messages` starts a turn, `GET /api/runs/stream?id=…` follows it, and a browser that loses its connection goes on from the last event. A message that is sent twice with the same `clientKey` is answered once.
+
+After a crash, a step that had already started is never started again. She is told that it may or may not have finished, and checks first.
 
 ### Who can talk to her
 

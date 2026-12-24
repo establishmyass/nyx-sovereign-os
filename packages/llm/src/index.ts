@@ -535,7 +535,7 @@ export class NyxLlmService extends BaseNyxService {
       if (req.signal?.aborted) {
         throw error
       }
-      const canFailover = !emitted && req.fallbackRoute !== undefined && req.fallbackRoute !== req.route
+      const canFailover = !emitted && req.signal?.aborted !== true && req.fallbackRoute !== undefined && req.fallbackRoute !== req.route
       if (!canFailover || req.fallbackRoute === undefined) {
         throw error
       }
