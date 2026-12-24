@@ -205,6 +205,10 @@ export function renderMessages(messages) {
         continue
       }
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File'))))
+      if (message.context) {
+        out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What came to her mind')),
+          h('ul.in-mind', {}, message.context.split('\n').map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
+      }
     } else if (message.role === 'assistant') {
       if (message.thinking) turn.addThought(message.thinking)
       if (message.content) turn.addText(message.content)
