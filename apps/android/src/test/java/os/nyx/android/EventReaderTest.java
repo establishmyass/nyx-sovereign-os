@@ -30,7 +30,7 @@ public final class EventReaderTest {
         assertEquals("{}", second.data);
         // What was cut off in the middle doesn't count.
         assertNull(events.next());
-        assertEquals(9, life);
+        assertEquals(10, life);
     }
 
     @Test

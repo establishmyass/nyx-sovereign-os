@@ -38,7 +38,9 @@ let offer
 addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); offer = event; dispatchEvent(new Event('nyx:install')) })
 addEventListener('appinstalled', () => { offer = undefined; dispatchEvent(new Event('nyx:install')) })
 const isDesktopApp = navigator.userAgent.includes('NyxDesktop')
-const isInstalled = () => matchMedia('(display-mode: standalone)').matches || isDesktopApp
+/** The Android app has settings of its own, for what belongs to the phone. */
+const phoneApp = window.nyxAndroid
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || isDesktopApp || phoneApp !== undefined
 const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !isDesktopApp
 
 const showHour = (/** @type {number} */ hour) => new Date(2000, 0, 1, hour).toLocaleTimeString(locale(), { hour: 'numeric' })
@@ -97,6 +99,10 @@ function index() {
     install.replaceChildren(isInstalled() ? '' : row({ title: 'Install the app', sub: offer === undefined ? 'Open your browser\'s menu and choose "Install app" or "Add to Home screen".' : 'It gets its own icon and window, and opens without a connection.', ...offer === undefined ? {} : { onclick: () => offer?.prompt() } }))
   }
   const showAlerts = async () => {
+    if (phoneApp !== undefined) {
+      alerts.replaceChildren(row({ title: 'This app', sub: 'Alerts on this phone, and which server it uses', onclick: () => phoneApp.postMessage('{"do":"settings"}') }))
+      return
+    }
     const { isOn, why } = await pushState()
     if (closed) return
     alerts.replaceChildren(why === undefined
