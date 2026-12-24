@@ -471,8 +471,12 @@ export class NyxSentinelService extends BaseNyxService {
 
   private waitAgain(record: ApprovalRecord): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
     // A step that had started before the restart may have finished, so it never starts again.
-    const promise = record.status === 'pending' ? this.wait(record.code) : Promise.resolve(record.status)
-    return { approval: toPending(record), promise }
+    if (record.status !== 'pending') return { approval: toPending(record), promise: Promise.resolve(record.status) }
+    const approval = toPending(record)
+    const promise = this.wait(record.code)
+    // Not a new question, so nobody gets a second alert. But the turn must show again that it waits.
+    this.kernelRef?.emit('sentinel:approval-waiting-again', approval)
+    return { approval, promise }
   }
 
   createPendingApproval(input: {
