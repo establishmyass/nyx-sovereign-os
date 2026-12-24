@@ -74,11 +74,29 @@ nyx_check_ports() {
   done
 }
 
+# nyx_take_version <commit>: go on to this version of her code. What the owner changed by hand stays, and where the new
+# version needs the same file, this fails and changes nothing.
+nyx_take_version() {
+  local files
+  if ! git -C "$NYX_DIR" merge-base --is-ancestor HEAD "$1"; then
+    # The names in her history were written anew once, on December 24, 2026. That gave every commit a new number, but its
+    # files are the same. So a server from before is known by the files of its commit.
+    files="$(git -C "$NYX_DIR" rev-parse 'HEAD^{tree}')" || return 1
+    case "$(git -C "$NYX_DIR" log --format=%T "$1")" in
+      *"$files"*)
+        git -C "$NYX_DIR" reset -q --keep "$1"
+        return
+        ;;
+    esac
+  fi
+  git -C "$NYX_DIR" merge -q --ff-only "$1"
+}
+
 nyx_get_code() {
   if [ -d "$NYX_DIR/.git" ]; then
     nyx_step "Getting her newest version"
     git -C "$NYX_DIR" fetch -q origin "$NYX_BRANCH"
-    git -C "$NYX_DIR" merge -q --ff-only FETCH_HEAD || nyx_stop "Files in $NYX_DIR were changed by hand, so the update would lose something. Look at 'git -C $NYX_DIR status'."
+    nyx_take_version FETCH_HEAD || nyx_stop "Files in $NYX_DIR were changed by hand, so the update would lose something. Look at 'git -C $NYX_DIR status'."
   else
     if [ -e "$NYX_DIR" ] && [ -n "$(ls -A "$NYX_DIR")" ]; then
       nyx_stop "$NYX_DIR exists and holds something else. Choose another folder with NYX_DIR=/another/folder."
@@ -140,7 +158,7 @@ nyx_main() {
   if [ "$(id -u)" -ne 0 ]; then
     command -v sudo >/dev/null 2>&1 || nyx_stop "This needs the rights of root. Sign in as root, and run it again."
     exec sudo NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
-      bash -c "$(declare -f nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_get_code nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
+      bash -c "$(declare -f nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
   fi
 
   local memory_mb disk_mb is_new=true
