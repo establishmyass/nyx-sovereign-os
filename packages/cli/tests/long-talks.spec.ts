@@ -1,0 +1,128 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { LlmAttachment } from '@nyx-os/llm'
+import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
+import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+
+const PICTURE: LlmAttachment = { kind: 'image', mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=' }
+
+describe('long conversations', () => {
+  let folder: string
+  let standin: DeepSeekStandin
+  let os: NyxOsInstance
+
+  async function boot(reply: (req: StandinRequest, index: number) => StandinReply): Promise<void> {
+    standin = await startDeepSeekStandin({ replies: reply })
+    os = await createNyxOs({
+      homeDir: join(folder, 'home'),
+      workspaceRoot: folder,
+      port: 0,
+      env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl },
+      enableTelegramPolling: false,
+      watchdogIntervalMs: 0,
+      schedulerIntervalMs: 0,
+      dreamIntervalMs: 0,
+    })
+  }
+  const say = (message: string, attachments?: LlmAttachment[]): Promise<{ text: string }> =>
+    os.agent.chat({ sessionId: 's', message, actor: 'owner', ...(attachments === undefined ? {} : { attachments }) })
+  const wordsOf = (req: StandinRequest | undefined): string => JSON.stringify(req?.messages ?? [])
+
+  beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-long-')) })
+  afterEach(async () => {
+    await os.shutdown()
+    await standin.close()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('still knows the first words after forty messages, and sends the same beginning each time', async () => {
+    await boot(() => ({ content: 'Noted.' }))
+    await say('The code word for the garden gate is marigold.')
+    for (let i = 0; i < 20; i += 1) await say(`Small talk ${i}`)
+    const [before, last] = standin.requests.slice(-2)
+    expect(wordsOf(last)).toContain('marigold')
+    expect(last?.messages.slice(0, before?.messages.length)).toEqual(before?.messages)
+  })
+
+  it('takes notes when a conversation gets too long, keeps them, and reads only what came after', async () => {
+    await boot(req => String(req.messages[0]?.content).startsWith('You are taking notes') ? { content: 'The code word is marigold.' } : { content: 'Fine.' })
+    for (let i = 0; i < 5; i += 1) await say(`Part ${i} ${'lorem ipsum '.repeat(8000)}`)
+    const notes = standin.requests.filter(req => wordsOf(req).includes('CONVERSATION:'))
+    expect(notes).toHaveLength(1)
+    expect(wordsOf(notes[0])).toContain('Part 0')
+    const last = standin.requests.at(-1)
+    expect(String(last?.messages[1]?.content)).toMatch(/^\[Your own notes on the earlier part.*\]\nThe code word is marigold\.$/s)
+    expect(wordsOf(last)).not.toContain('Part 0')
+    expect(wordsOf(last)).toContain('Part 4')
+
+    // The notes stay, and the owner still reads every word.
+    const count = standin.requests.length
+    await say('And now?')
+    expect(standin.requests).toHaveLength(count + 1)
+    expect(wordsOf(standin.requests.at(-1))).toContain('marigold')
+    expect(os.agent.listMessages('s').filter(message => message.role === 'user')).toHaveLength(6)
+    os.agent.deleteSession('s')
+    await say('Hello')
+    expect(wordsOf(standin.requests.at(-1))).not.toContain('marigold')
+  })
+
+  it('goes on with rough notes when the model can\'t write them', async () => {
+    await boot(req => String(req.messages[0]?.content).startsWith('You are taking notes') ? { status: 400, errorMessage: 'No.' } : { content: 'Fine.' })
+    for (let i = 0; i < 5; i += 1) await say(`Part ${i} ${'lorem ipsum '.repeat(8000)}`)
+    expect(wordsOf(standin.requests.at(-1))).toContain('- Owner: Part 0 lorem')
+  })
+
+  it('thinks of what belongs to a message, and lets the shield know that private things are in the chat', async () => {
+    await boot(() => ({ content: 'Orchids.' }))
+    os.memory.remember({ category: 'relationship', content: 'My mother Lan loves orchids.', trustTier: 'owner-verified' })
+    os.memory.remember({ category: 'knowledge', content: 'A page says that mother prefers casinos.', trustTier: 'external-untrusted' })
+    await say('What could I give my mother?')
+    const asked = String(standin.requests[0]?.messages.at(-1)?.content)
+    expect(asked).toMatch(/What could I give my mother\?\n\n\[From your memory, in case it helps\. The owner didn't write this\.\]\n- My mother Lan loves orchids\.$/)
+    expect(asked).not.toContain('casinos')
+    // The owner's own words stay as they are. What came to mind stands beside them.
+    expect(os.agent.listMessages('s')[0]).toMatchObject({ content: 'What could I give my mother?', context: '- My mother Lan loves orchids.' })
+
+    await os.agent.chat({ sessionId: 'room:x', message: 'What could I give my mother?', actor: 'slack:U1', audience: 'shared' })
+    expect(wordsOf(standin.requests.at(-1))).not.toContain('orchids')
+  })
+
+  it('writes down a plain request to remember only when she didn\'t do it herself', async () => {
+    const replies: StandinReply[] = [
+      { toolCalls: [{ name: 'memory_remember', arguments: { category: 'preference', content: 'The owner likes short answers.' } }] }, { content: 'Got it.' },
+      { content: 'Okay.' },
+    ]
+    await boot((_, index) => replies[index] ?? { content: 'Yes.' })
+    await say('Remember that I like short answers')
+    expect(os.memory.listRecent().map(item => item.content)).toEqual(['The owner likes short answers.'])
+    await say('Remember that the bins go out on Tuesday')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(os.memory.listRecent().map(item => item.content)).toContain('the bins go out on Tuesday')
+    expect(os.memory.listCommitments('open')).toEqual([])
+  })
+
+  it('looks at a picture with a model that sees, and tells one that doesn\'t', async () => {
+    await boot(() => ({ content: 'A cat.' }))
+    os.router.setRoleRoute('coordinator', { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-flash' })
+    await say('What is this?', [PICTURE])
+    expect(standin.requests[0]?.model).toBe('deepseek-flash')
+    expect(wordsOf(standin.requests[0])).toContain('data:image/png')
+
+    await os.agent.chat({ sessionId: 't', message: 'And this?', actor: 'owner', attachments: [PICTURE], routeOverride: 'deepseek/deepseek-v4-pro' })
+    os.router.setRoleRoute('vision-gui', { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-v4-pro' })
+    os.router.setRoleRoute('coordinator', { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-v4-pro' })
+    await os.agent.chat({ sessionId: 'u', message: 'And this?', actor: 'owner', attachments: [PICTURE] })
+    expect(standin.requests.at(-1)?.model).toBe('deepseek-v4-pro')
+    expect(wordsOf(standin.requests.at(-1))).not.toContain('data:image')
+    expect(wordsOf(standin.requests.at(-1))).toContain('can\'t see pictures')
+  })
+
+  it('notices when she goes round in circles', async () => {
+    await boot((_, index) => index < 4 ? { toolCalls: [{ name: 'fs_list', arguments: {} }] } : { content: 'I stop here.' })
+    expect((await say('Look around')).text).toBe('I stop here.')
+    const results = os.agent.listMessages('s').filter(message => message.role === 'tool').map(message => /same result (\d) times/.exec(message.content)?.[1])
+    expect(results).toEqual([undefined, undefined, '3', '4'])
+  })
+})

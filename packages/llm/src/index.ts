@@ -6,6 +6,7 @@
 
 import { BaseNyxService, type CredentialsVault } from '@nyx-os/kernel'
 import {
+  findCatalogModel,
   PROVIDER_PRESETS,
   enrichRawModelId,
   findProviderPreset,
@@ -467,6 +468,18 @@ export class NyxLlmService extends BaseNyxService {
     yield* streamOpenAiCompatible(endpoint, req)
   }
 
+  /** Whether a model sees pictures. One that isn't in the catalog gets the benefit of the doubt. */
+  seesPictures(route: string): boolean {
+    const { provider, model } = splitRoute(route)
+    return findCatalogModel(provider, model)?.vision ?? true
+  }
+
+  /** How much a model reads at once, in tokens. A model at home that nobody knows usually reads little. */
+  contextWindow(route: string): number {
+    const { provider, model } = splitRoute(route)
+    return findCatalogModel(provider, model)?.contextWindow ?? (provider === 'pc-gpu' ? 32_768 : 128_000)
+  }
+
   private async* openDriverStream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
     const { provider: rawProvider } = splitRoute(req.route)
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
@@ -515,12 +528,12 @@ export class NyxLlmService extends BaseNyxService {
   async* stream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
     const invokeSingle = async (targetReq: LlmStreamRequest): Promise<AsyncIterable<LlmStreamEvent>> => {
       if (this.kernelRef === undefined) {
-        return this.openDriverStream(targetReq)
+        return this.openDriverStream(this.seesPictures(targetReq.route) ? targetReq : withoutPictures(targetReq))
       }
       return this.kernelRef.runWaterfall<LlmStreamRequest, AsyncIterable<LlmStreamEvent>>(
         'llm:stream',
         targetReq,
-        async finalReq => this.openDriverStream(finalReq),
+        async finalReq => this.openDriverStream(this.seesPictures(finalReq.route) ? finalReq : withoutPictures(finalReq)),
       )
     }
 
@@ -693,4 +706,21 @@ export function isQuotaOrRateError(error: unknown): boolean {
   if (error instanceof LlmHttpError && error.status === 429) return true
   const msg = error instanceof Error ? error.message : String(error)
   return /\b429\b|rate[_ -]?limit|quota|too many requests|resource_exhausted/i.test(msg)
+}
+
+/** Tell a model that can't see pictures that there was one. Sending it would make the provider refuse everything. */
+function withoutPictures(req: LlmStreamRequest): LlmStreamRequest {
+  if (!req.messages.some(message => message.attachments?.some(item => item.kind === 'image') === true)) return req
+  return {
+    ...req,
+    messages: req.messages.map((message) => {
+      const pictures = message.attachments?.filter(item => item.kind === 'image').length ?? 0
+      if (pictures === 0) return message
+      return {
+        ...message,
+        content: `${message.content}\n[${pictures === 1 ? 'A picture is' : `${pictures} pictures are`} attached, but this AI model can't see pictures. Say so if it matters, and don't guess what it shows.]`.trim(),
+        attachments: message.attachments?.filter(item => item.kind !== 'image') ?? [],
+      }
+    }),
+  }
 }

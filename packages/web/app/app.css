@@ -155,6 +155,7 @@ details.step summary .what { overflow: hidden; text-overflow: ellipsis; white-sp
 details.step summary .what b { font-weight: 550; color: var(--text); }
 details.step summary .end { margin-left: auto; flex: none; font-size: 13px; }
 details.step[data-state=failed] .end { color: var(--bad); }
+.in-mind { margin: 4px 0; padding-left: 20px; }
 details.step pre { margin: 6px 0; padding: 10px 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code); border: 1px solid var(--line); border-radius: 10px; color: var(--text); }
 .problem { padding: 11px 14px; border-radius: 12px; background: var(--bad-soft); display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; }
 .empty { min-height: 60vh; display: grid; place-content: center; justify-items: center; text-align: center; gap: 8px; color: var(--soft); }

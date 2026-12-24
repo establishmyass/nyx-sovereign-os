@@ -73,6 +73,9 @@ Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
 
 ### What she knows by herself
 
+- **The whole conversation:** she reads all of it word for word, also a long one. Only when it gets longer than about 100,000 tokens (less for a small model at home) does she take notes on its oldest part. Your chat keeps every word, and `session_recall` finds it.
+- **What belongs to your message:** she thinks of fitting memories without looking for them. Under your message you can open "What came to her mind" and see which ones.
+- **Pictures:** a model that can't see them gives way to one that can, for example V4 Pro to Flash.
 - **Your clock:** she knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 - **Reminders and jobs:** ask in your own words. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent.
 - **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under Activity and answer it there.

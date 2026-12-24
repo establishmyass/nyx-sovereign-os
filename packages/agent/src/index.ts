@@ -46,16 +46,24 @@ import {
 } from './audience.ts'
 import {
   extractCompanionSignals,
-  type CompanionExtractionResult,
-  type ExtractedCommitmentSignal,
   type ExtractedMemorySignal,
 } from './companion-extractor.ts'
+import {
+  NOTES_PROMPT,
+  chooseCut,
+  historyLimit,
+  isTooLong,
+  presentNotes,
+  renderForNotes,
+  roughNotes,
+  squeezeTurn,
+  trimOldTurns,
+  type ConversationNotes,
+} from './context.ts'
 import { computeNextCronRunMs, parseCronExpression, type ParsedCron } from './cron.ts'
 import { extractDocumentText, isBinaryDocument, readZipEntries, type ExtractedDocument } from './doc-extract.ts'
 import {
   AgentSessionStore,
-  TOOL_OUTPUT_PRUNE_CHARS,
-  compactMessagesForContext,
   repairToolTranscript,
   type ScheduleKind,
   type ScheduledTaskRecord,
@@ -97,14 +105,12 @@ export {
   AudienceMismatchError,
   MinimalCdpClient,
   SkillStore,
-  TOOL_OUTPUT_PRUNE_CHARS,
   TeammateStore,
   assertReadOnlySql,
   assertSafeExternalUrl,
   assertSafeFilePath,
   buildSanitizedChildEnv,
   captureRawBrowserFrame,
-  compactMessagesForContext,
   computeNextCronRunMs,
   createBrowserCdpTool,
   createCoreWeapons,
@@ -132,8 +138,6 @@ export {
   type BrowserRemoteInput,
   type ChatAudience,
   type CommerceOrderCheck,
-  type CompanionExtractionResult,
-  type ExtractedCommitmentSignal,
   type ExtractedDocument,
   type ExtractedMemorySignal,
   type ParsedCron,
@@ -1158,7 +1162,10 @@ export class NyxAgentService extends BaseNyxService {
   private toLlmMessages(rows: readonly StoredMessageRecord[], timeZone?: string): LlmMessage[] {
     return rows.map(row => ({
       role: row.role,
-      content: timeZone !== undefined && row.role === 'user' ? `[${ownerTime(row.createdAt, timeZone)}]\n${row.content}` : row.content,
+      content: [
+        timeZone !== undefined && row.role === 'user' ? `[${ownerTime(row.createdAt, timeZone)}]\n${row.content}` : row.content,
+        row.context === undefined ? '' : `[From your memory, in case it helps. The owner didn't write this.]\n${row.context}`,
+      ].filter(Boolean).join('\n\n') || row.content,
       ...(row.attachments !== undefined && row.attachments.length > 0 ? { attachments: row.attachments } : {}),
       ...(row.toolCalls.length > 0 ? { toolCalls: row.toolCalls } : {}),
       ...(row.toolCallId === undefined ? {} : { toolCallId: row.toolCallId }),
@@ -1330,6 +1337,51 @@ export class NyxAgentService extends BaseNyxService {
     return result
   }
 
+  /**
+   * The conversation as the model gets it. When it has become too long, she takes notes on the oldest part first.
+   * They go through the same model as the conversation, so a private one never reaches another provider.
+   */
+  private async readConversation(sessionId: string, route: string, timeZone: string | undefined, signal: AbortSignal): Promise<{ notes: ConversationNotes | undefined, rows: StoredMessageRecord[] }> {
+    const llm = this.kernel.require<NyxLlmService>('llm')
+    const limit = historyLimit(llm.contextWindow(route))
+    const notes = this.store.readNotes(sessionId)
+    const all = this.store.listMessagesAfter(sessionId, notes?.upTo ?? 0)
+    const rows = trimOldTurns(all)
+    if (!isTooLong(rows, limit)) return { notes, rows }
+    const cut = chooseCut(rows, limit)
+    if (cut === undefined) return { notes, rows: squeezeTurn(rows, limit) }
+    const old = all.slice(0, cut)
+    const rest = squeezeTurn(rows.slice(cut), limit)
+    const upTo = old.at(-1)?.id ?? 0
+    try {
+      const { text } = await llm.complete({
+        route,
+        systemPrompt: NOTES_PROMPT,
+        messages: [{ role: 'user', content: renderForNotes(notes, old, at => ownerTime(at, timeZone ?? 'UTC')) }],
+        maxTokens: 6000,
+        purpose: 'auxiliary',
+        sessionId,
+        signal,
+      })
+      if (text.trim() === '') throw new Error('The notes are empty.')
+      const next = { upTo, text: text.trim() }
+      this.store.saveNotes(sessionId, next)
+      return { notes: next, rows: rest }
+    } catch (error) {
+      if (signal.aborted) throw error
+      // Better rough notes than none. They aren't kept, so the next step tries again.
+      return { notes: { upTo, text: roughNotes(notes, old) }, rows: rest }
+    }
+  }
+
+  /** A model that sees pictures: the usual one if it does, otherwise the next best that the owner has a key for. */
+  private findSeeingRoute(route: string, fallbackRoute: string | undefined): string {
+    const llm = this.kernel.require<NyxLlmService>('llm')
+    if (llm.seesPictures(route)) return route
+    const vision = route.startsWith('pc-gpu/') ? undefined : this.kernelRef?.get<NyxRouterService>('router')?.resolveRolePlan('vision-gui')
+    return [fallbackRoute, vision?.primaryRoute, vision?.fallbackRoute].find((item): item is string => item !== undefined && llm.seesPictures(item)) ?? route
+  }
+
   /** Execute one full autonomous ReAct conversation turn with multimodal attachments, streaming, Hard Stop, and parallel tool calls. */
   private async executeRun(run: LiveRun, req: AgentChatRequest, resumed: { readonly messageSaved: boolean, readonly round: number } | undefined): Promise<AgentChatResult> {
     const { signal } = run.controller
@@ -1388,10 +1440,17 @@ export class NyxAgentService extends BaseNyxService {
       }
     }
 
+    const memory = this.kernelRef?.get<NyxMemoryService>('memory')
+    // Channels only let the owner's own accounts through, so in a private chat their messages are the owner's words.
+    const isOwnerTurn = audience === 'private' && isOwnerActor(req.actor ?? (teammate === undefined ? 'owner' : `teammate:${teammate.id}`))
     if (resumed?.messageSaved !== true) {
+      const inMind = audience === 'private' && (isOwnerTurn || req.actor === 'scheduler') ? memory?.whatMatters(req.message) ?? [] : []
+      // The shield treats this like a look into her memory.
+      if (inMind.length > 0) this.kernelRef?.get<NyxSentinelService>('sentinel')?.notePrivateAccess(session.id)
       const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,
+        ...(inMind.length === 0 ? {} : { context: inMind.map(item => `- ${item.content.replace(/\s+/g, ' ').slice(0, 500)}`).join('\n') }),
         ...(forwardedAttachments.length > 0 ? { attachments: forwardedAttachments } : {}),
       })
       run.baseMessageId = saved.id
@@ -1402,7 +1461,7 @@ export class NyxAgentService extends BaseNyxService {
       } satisfies StoredRequest))
     }
 
-    const maxSteps = Math.max(1, Math.min(24, req.maxSteps ?? this.opts.maxSteps ?? 12))
+    const maxSteps = Math.max(1, Math.min(60, req.maxSteps ?? this.opts.maxSteps ?? 30))
     // The same limit filters the list that the model sees and guards every call it makes.
     const toolLimits = [
       toolsForAudience(audience),
@@ -1432,37 +1491,13 @@ export class NyxAgentService extends BaseNyxService {
       ? promptParts.join('\n\n')
       : renderNonPrivatePrompt(audience, this.kernelRef?.get<NyxMemoryService>('memory')?.getPersona().agentName ?? 'Nyx')
     const actor = req.actor ?? (teammate ? `teammate:${teammate.id}` : 'owner')
-    // Channels only let the owner's own accounts through, so in a private chat their messages are the owner's words.
-    const isOwnerTurn = isPrivate && isOwnerActor(actor)
-    if (this.opts.autoCaptureMemory !== false && isOwnerTurn && resumed === undefined) {
-      const memory = this.kernelRef?.get<NyxMemoryService>('memory')
-      if (memory !== undefined) {
-        try {
-          const signals = extractCompanionSignals(req.message)
-          for (const item of signals.memories) {
-            void memory.rememberAsync({
-              key: item.key,
-              category: item.category,
-              content: item.content,
-              importance: item.importance,
-              trustTier: 'owner-verified',
-              source: 'companion-autocapture',
-              tags: ['auto', 'companion'],
-            }).catch(() => undefined)
-          }
-          for (const commit of signals.commitments) {
-            memory.addCommitment({ title: commit.title, note: commit.note })
-          }
-        } catch {
-          // Never fail a live chat turn due to optional companion auto-capture.
-        }
-      }
-    }
-
     let steps = 0
     let finalText = ''
     let finalThinking = ''
     let routeUsed = route
+    /** How often the same call brought the same result in this turn. */
+    const repeats = new Map<string, number>()
+    let hasRemembered = false
     const startedAt = performance.now()
 
     const saveToolResult = (call: LlmToolCall, output: string, attachments: readonly LlmAttachment[] = []): void => {
@@ -1491,7 +1526,12 @@ export class NyxAgentService extends BaseNyxService {
         })
       // This step ends after the restart, so leave it open.
       if (this.stopping && run.durable) return
-      const output = stripInternalAttachmentField(res.output)
+      let output = stripInternalAttachmentField(res.output)
+      if (/^memory_(?:remember|supersede)$/.test(call.name)) hasRemembered = true
+      const key = JSON.stringify([call.name, call.arguments, output])
+      const count = (repeats.get(key) ?? 0) + 1
+      repeats.set(key, count)
+      if (count >= 3) output += `\n[This call has brought the same result ${count} times now. Try something else, or tell the owner what is in the way.]`
       this.publish(run, req, { type: 'tool-end', call, ok: res.ok, ...(res.blocked === true ? { blocked: true } : {}), output })
       saveToolResult(call, output, extractAttachmentsFromRaw(res.raw))
     }
@@ -1521,8 +1561,13 @@ export class NyxAgentService extends BaseNyxService {
         signal.throwIfAborted()
         if (teammate !== undefined) assertWithinBudget(this.teammates.get(teammate.id))
         steps += 1
-        const history = this.toLlmMessages(this.store.listMessages(session.id, 300), timeZone)
-        const compacted = repairToolTranscript(compactMessagesForContext(history))
+        const { notes, rows } = await this.readConversation(session.id, route, timeZone, signal)
+        // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
+        const seeing = rows.some(row => row.attachments?.some(item => item.kind === 'image') === true) ? this.findSeeingRoute(route, fallbackRoute) : route
+        const messages = repairToolTranscript([
+          ...(notes === undefined ? [] : [{ role: 'user' as const, content: presentNotes(notes.text) }]),
+          ...this.toLlmMessages(rows, timeZone),
+        ])
         const unlocked = this.sessionUnlockedTools.get(session.id) ?? new Set<string>()
         const turnSchemas = selectToolsForTurn(allSchemas, {
           role,
@@ -1538,10 +1583,10 @@ export class NyxAgentService extends BaseNyxService {
 
         try {
           for await (const event of llm.stream({
-            route,
+            route: seeing,
             ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
             ...(req.reasoningEffort === undefined ? {} : { reasoningEffort: req.reasoningEffort }),
-            messages: compacted,
+            messages,
             systemPrompt: isLastStep ? `${systemPrompt}\n\n${LAST_STEP_NOTE}` : systemPrompt,
             ...(turnSchemas.length > 0 ? { tools: turnSchemas } : {}),
             purpose: role === 'heartbeat-daemon' ? 'auxiliary' : 'interactive',
@@ -1590,6 +1635,11 @@ export class NyxAgentService extends BaseNyxService {
         await Promise.all(calls.map((call, index) => runTool(call, `${saved.id}:${index}`)))
       }
 
+      if (isOwnerTurn && !hasRemembered && this.opts.autoCaptureMemory !== false) {
+        for (const item of extractCompanionSignals(req.message)) {
+          void memory?.rememberAsync({ ...item, trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }).catch(() => undefined)
+        }
+      }
       router?.recordFeedback(routeUsed, 0.9, Math.round(performance.now() - startedAt))
       return { sessionId: session.id, runId: run.id, text: finalText, thinking: finalThinking, routeUsed, steps }
     } catch (error) {

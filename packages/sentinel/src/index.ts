@@ -417,6 +417,9 @@ export class NyxSentinelService extends BaseNyxService {
     }
   }
 
+  /** The conversation holds something private now, so the shield watches what leaves it together with outside content. */
+  notePrivateAccess(sessionId: string): void { this.taintTracker.markPrivateAccess(sessionId) }
+
   taintStatus(): SessionTaintSnapshot[] { return this.taintTracker.listActive() }
   clearTaint(sessionId: string): boolean { return this.taintTracker.clearTaint(sessionId) }
 

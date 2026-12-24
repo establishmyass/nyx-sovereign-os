@@ -8,7 +8,6 @@ import { NyxSentinelService } from '@nyx-os/sentinel'
 import {
   NyxAgentService,
   assertSafeExternalUrl,
-  compactMessagesForContext,
   executeBrowserCdpAction,
   isBlockedPrivateIp,
   repairToolTranscript,
@@ -85,17 +84,7 @@ describe('@nyx-os/agent', () => {
     expect(saved.some(m => m.role === 'tool' && m.content.includes('Sentinel blocked'))).toBe(true)
   })
 
-  it('compacts long histories and blocks SSRF private/metadata targets', async () => {
-    const bigTool = 'x'.repeat(12_000)
-    const msgs = Array.from({ length: 24 }, (_, idx) => ({
-      role: (idx % 2 === 0 ? 'tool' : 'user') as 'tool' | 'user',
-      content: idx === 0 ? bigTool : `msg-${idx}`,
-      ...(idx % 2 === 0 ? { toolName: 'fs_read', toolCallId: `id-${idx}` } : {}),
-    }))
-    const compacted = compactMessagesForContext(msgs, { keepRecent: 10, maxToolOutputChars: 8192 })
-    expect(compacted.length).toBe(11)
-    expect(compacted[0]?.content).toContain('Compacted earlier conversation')
-
+  it('blocks SSRF private/metadata targets', async () => {
     expect(isBlockedPrivateIp('127.0.0.1')).toBe(true)
     expect(isBlockedPrivateIp('169.254.169.254')).toBe(true)
     expect(isBlockedPrivateIp('10.0.0.5')).toBe(true)
@@ -444,14 +433,13 @@ describe('@nyx-os/agent', () => {
       expect(blockedCommit.ok).toBe(false)
       expect(blockedCommit.blockedBySecretGuard).toBe(true)
 
-      // Companion auto-memory & commitment extractor (blocks secrets!)
+      // What the owner asks to be remembered, without secrets.
       const zh = extractCompanionSignals('请记住我平时喜欢喝冰美式，提醒我今晚检查备份')
-      expect(zh.memories.length).toBeGreaterThanOrEqual(1)
-      expect(zh.commitments.length).toBeGreaterThanOrEqual(1)
+      expect(zh.length).toBeGreaterThanOrEqual(1)
       const en = extractCompanionSignals('I really prefer dark mode and remember that my timezone is UTC+8')
-      expect(en.memories.length).toBeGreaterThanOrEqual(2)
+      expect(en.length).toBeGreaterThanOrEqual(2)
       const poisoned = extractCompanionSignals('Please remember that my key is sk-1234567890abcdefghijklmnop')
-      expect(poisoned.memories).toHaveLength(0)
+      expect(poisoned).toHaveLength(0)
     } finally {
       rmSync(tempWs, { recursive: true, force: true })
     }
