@@ -67,6 +67,8 @@ Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `N
 
 She asks you before she runs a command, makes a Git commit, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat. Under Nyx you can change each kind of step to always, ask or never. In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a mission, no answer within 5 minutes means no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
 
+She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
+
 Commands that only show the state of the server, such as `df -h` or `uptime`, run without a question. The list is short and strict, and stands in `packages/sentinel/src/look-only.ts`.
 
 Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
@@ -76,6 +78,7 @@ Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
 - **The whole conversation:** she reads all of it word for word, also a long one. Only when it gets longer than about 100,000 tokens (less for a small model at home) does she take notes on its oldest part. Your chat keeps every word, and `session_recall` finds it.
 - **What belongs to your message:** she thinks of fitting memories without looking for them. Under your message you can open "What came to her mind" and see which ones.
 - **Pictures:** a model that can't see them gives way to one that can, for example V4 Pro to Flash.
+- **The web:** she searches, reads the pages she needs in full, and shows under her answer which ones she really read. Under Nyx, Web search, connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
 - **Your clock:** she knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 - **Reminders and jobs:** ask in your own words. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent.
 - **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under Activity and answer it there.
