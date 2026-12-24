@@ -4,6 +4,7 @@
  * @module @nyx-os/mesh
  */
 
+import type { IncomingHttpHeaders } from 'node:http'
 import { randomBytes, randomInt } from 'node:crypto'
 import {
   BaseNyxService,
@@ -70,6 +71,11 @@ export interface NyxMeshOptions {
   readonly injectContext?: boolean
 }
 
+/** Names the PC that sends a message, so that its own key can be found. */
+const PC_HEADER = 'x-nyx-node'
+/** The vault takes only letters, digits and `_` in a name. */
+const pcKeyName = (id: string): string => `NYX_PC_KEY_${Buffer.from(id).toString('hex')}`
+
 export class NyxMeshService extends BaseNyxService {
   private readonly opts: NyxMeshOptions
   private readonly disposers: Disposer[] = []
@@ -99,19 +105,11 @@ export class NyxMeshService extends BaseNyxService {
     return this.a2aHub.cancelTask(taskId)
   }
 
-  /** Generate a single-use 6-digit PC pairing code and ensure `SOVEREIGN_MESH_SECRET` exists in Vault. */
+  /** Make a 6-digit code that pairs one PC, once. */
   createPairingCode(ttlMs: number = 600_000): MeshPairingCode {
     const now = Date.now()
     for (const [k, v] of this.pairingCodes) {
       if (v.expiresAt <= now || v.used) this.pairingCodes.delete(k)
-    }
-    let meshSecret = this.resolveMeshSecret()
-    if (!meshSecret) {
-      meshSecret = randomBytes(32).toString('base64url')
-      const vault = this.kernelRef?.get<CredentialsVault>('vault')
-      if (vault !== undefined) {
-        vault.setSecret(this.opts.meshSecretRef ?? 'SOVEREIGN_MESH_SECRET', meshSecret)
-      }
     }
     let code = String(randomInt(100_000, 1_000_000))
     while (this.pairingCodes.has(code)) {
@@ -149,6 +147,22 @@ export class NyxMeshService extends BaseNyxService {
     return vault !== undefined ? vault.resolve(ref) : process.env[ref]
   }
 
+  /**
+   * Check a message from the program on a PC. A PC that paired with a code has a key of its own, so that the owner can
+   * remove one PC without touching the others. The shared secret from `.env` works too, for whoever set one.
+   * @returns the id of the PC with a key of its own, `''` for the shared secret, and undefined for everybody else
+   */
+  authorizePc(raw: Buffer, headers: IncomingHttpHeaders): string | undefined {
+    const read = (name: string): string | undefined => { const value = headers[name]; return typeof value === 'string' ? value : undefined }
+    const signature = read('x-nyx-signature') ?? read('x-sovereign-signature')
+    const authorization = read('authorization')
+    const id = read(PC_HEADER)
+    const ownKey = id === undefined ? undefined : this.resolveSecret(pcKeyName(id))
+    if (id !== undefined && ownKey !== undefined) return verifyMeshHeartbeatAuth(ownKey, raw, signature, authorization) ? id : undefined
+    const shared = this.resolveMeshSecret()
+    return verifyHmacOrBearer(shared, raw, signature, authorization) || verifyMeshHeartbeatAuth(shared, raw, signature, authorization) ? '' : undefined
+  }
+
   private resolveMeshSecret(): string | undefined {
     const primary = this.resolveSecret(this.opts.meshSecretRef ?? 'SOVEREIGN_MESH_SECRET')
     if (primary !== undefined && primary.length > 0) return primary
@@ -171,13 +185,8 @@ export class NyxMeshService extends BaseNyxService {
           handler: async (req, res) => {
             const raw = await readBoundedBody(req, this.opts.maxBodyBytes ?? 65_536)
             if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return }
-            const sig = typeof req.headers['x-nyx-signature'] === 'string'
-              ? req.headers['x-nyx-signature']
-              : (typeof req.headers['x-sovereign-signature'] === 'string' ? req.headers['x-sovereign-signature'] : undefined)
-            const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined
-            const ok = verifyHmacOrBearer(this.resolveMeshSecret(), raw, sig, auth)
-              || verifyMeshHeartbeatAuth(this.resolveMeshSecret(), raw, sig, auth)
-            if (!ok) { writeJson(res, 401, { ok: false, error: 'unauthorized' }); return }
+            const pc = this.authorizePc(raw, req.headers)
+            if (pc === undefined) { writeJson(res, 401, { ok: false, error: 'unauthorized' }); return }
             let payload: Record<string, unknown>
             try {
               payload = JSON.parse(raw.toString('utf8')) as Record<string, unknown>
@@ -187,6 +196,8 @@ export class NyxMeshService extends BaseNyxService {
             }
             const id = typeof payload.id === 'string' ? payload.id.trim() : ''
             if (id.length === 0) { writeJson(res, 400, { ok: false, error: 'missing_node_id' }); return }
+            // A PC speaks only for itself.
+            if (pc !== '' && pc !== id) { writeJson(res, 403, { ok: false, error: 'another_node' }); return }
             const node = this.store.recordHeartbeat({
               id,
               ...(typeof payload.name === 'string' ? { name: payload.name } : {}),
@@ -284,17 +295,22 @@ export class NyxMeshService extends BaseNyxService {
           entry.used = true
           this.pairingCodes.delete(code)
           this.pairFailures.delete(ip)
-          const meshSecret = this.resolveMeshSecret()
-          if (!meshSecret) {
-            writeJson(res, 500, { ok: false, error: 'mesh_secret_unavailable' })
+          const vault = this.kernelRef?.get<CredentialsVault>('vault')
+          if (vault === undefined) {
+            writeJson(res, 500, { ok: false, error: 'vault_unavailable' })
             return
           }
-          const rawId = typeof payload.nodeId === 'string' && payload.nodeId.trim().length > 0
+          const wantedId = typeof payload.nodeId === 'string' && payload.nodeId.trim().length > 0
             ? payload.nodeId.trim().slice(0, 64)
             : `pc-${randomBytes(3).toString('hex')}`
           const nodeName = typeof payload.name === 'string' && payload.name.trim().length > 0
             ? payload.name.trim().slice(0, 80)
-            : rawId
+            : wantedId
+          // Every PC suggests the same id by itself. A second one gets another, or it would push the first one out.
+          const sameId = this.store.listNodes().find(node => node.id === wantedId)
+          const rawId = sameId === undefined || sameId.name === nodeName ? wantedId : `${wantedId.slice(0, 58)}-${randomBytes(2).toString('hex')}`
+          const meshSecret = randomBytes(32).toString('base64url')
+          vault.setSecret(pcKeyName(rawId), meshSecret)
           const validPlatforms = new Set<MeshPlatform>(['macos', 'linux', 'windows', 'ios', 'android', 'iot'])
           const platform: MeshPlatform = typeof payload.platform === 'string' && validPlatforms.has(payload.platform as MeshPlatform)
             ? payload.platform as MeshPlatform
@@ -461,6 +477,7 @@ export class NyxMeshService extends BaseNyxService {
   }
 
   removeNode(id: string): boolean {
+    this.kernelRef?.get<CredentialsVault>('vault')?.deleteSecret(pcKeyName(id))
     return this.store.removeNode(id)
   }
 

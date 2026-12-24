@@ -17,7 +17,7 @@ import {
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
-import { verifyMeshHeartbeatAuth } from '@nyx-os/mesh'
+import { verifyMeshHeartbeatAuth, type NyxMeshService } from '@nyx-os/mesh'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { SkydiveEngine } from './engine.ts'
 import type {
@@ -159,7 +159,8 @@ export class NyxSkydiveService extends BaseNyxService {
               ? req.headers['x-nyx-signature']
               : (typeof req.headers['x-sovereign-signature'] === 'string' ? req.headers['x-sovereign-signature'] : undefined)
             const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined
-            const ok = verifyHmacOrBearer(secret, rawBody, sig, auth)
+            const ok = kernel.get<NyxMeshService>('mesh')?.authorizePc(rawBody, req.headers) !== undefined
+              || verifyHmacOrBearer(secret, rawBody, sig, auth)
               || verifyMeshHeartbeatAuth(secret, rawBody, sig, auth)
             if (!ok) {
               writeJson(res, 401, { ok: false, error: 'unauthorized' })

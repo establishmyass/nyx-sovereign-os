@@ -162,7 +162,8 @@ async function main(): Promise<void> {
     }, null, 2), { mode: 0o600 })
     try { chmodSync(cachePath, 0o600) } catch {}
     console.log(`Paired node "${data.nodeId ?? nodeId}" with ${vpsUrl}. Credentials cached at ${cachePath} (0600).`)
-    console.log('Run: node deploy/vps/pc-agent/sovereign-pc-bridge.mjs --vps-url ' + vpsUrl + ' --enable-skydive')
+    console.log('Now start: node deploy/vps/pc-agent/sovereign-pc-bridge.mjs')
+    console.log('Add --enable-skydive only if she may see this screen, and click or type here after your yes.')
     return
   }
 
