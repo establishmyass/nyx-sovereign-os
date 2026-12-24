@@ -288,7 +288,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
           : raw.slice(0, firstIdx) + newText + raw.slice(firstIdx + oldText.length)
         writeFileSync(target, updated, 'utf8')
         const now: string[] = []
-        for (let from = 0, at = raw.indexOf(oldText); at >= 0 && now.length < 50; at = args.allowMultiple === true ? raw.indexOf(oldText, at + oldText.length) : -1, from += 1) now.push(around(updated, at + from * (newText.length - oldText.length), newText.length))
+        for (let from = 0, at = raw.indexOf(oldText); at >= 0 && now.length < 2000; at = args.allowMultiple === true ? raw.indexOf(oldText, at + oldText.length) : -1, from += 1) now.push(around(updated, at + from * (newText.length - oldText.length), newText.length))
         return { ok: true, path: target, replaced: args.allowMultiple === true ? raw.split(oldText).length - 1 : 1, now: [...new Set(now)] }
       },
     }),

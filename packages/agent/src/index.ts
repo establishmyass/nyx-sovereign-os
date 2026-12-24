@@ -1276,7 +1276,7 @@ export class NyxAgentService extends BaseNyxService {
       chat = sessionId
       const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
       // The plan may speak of links that stand in its chat.
-      if (event === undefined && sentinel?.knows(sessionId) === false) this.recallMarks(sessionId, this.store.getSession(sessionId)?.audience === 'private')
+      if (event === undefined && sentinel?.knows(sessionId) === false) this.recallMarks(sessionId, this.store.getSession(sessionId)?.audience === 'private' && !/:sub:|^(?:tm|grp|mission):/.test(sessionId))
       sentinel?.startMarked(`plan:${task.id}`, sessionId, task.prompt)
       if (mail !== '') sentinel?.noteOutside(sessionId, 'mail_search', mail)
       if (event !== undefined) { sentinel?.noteOutside(sessionId, 'webhook', event); sentinel?.notePrivateAccess(sessionId) }
@@ -1484,7 +1484,8 @@ export class NyxAgentService extends BaseNyxService {
     const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
     const messages = this.store.listMessages(sessionId, 300)
     sentinel?.recallSession(sessionId, messages.filter(message => message.role === 'tool').map(message => ({ toolName: message.toolName ?? '', output: message.content })))
-    for (const message of messages) {
+    // What the owner said long ago still counts.
+    for (const message of this.store.listMessagesAfter(sessionId, 0)) {
       if (message.role !== 'user') continue
       const file = message.content.indexOf('\n\n[Attached Document: ')
       if (file !== -1) sentinel?.noteOutside(sessionId, 'attached_document', message.content.slice(file))
