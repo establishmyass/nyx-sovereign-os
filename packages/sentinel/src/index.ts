@@ -19,6 +19,7 @@ import {
 import { ApprovalStore, type ApprovalRecord, type ApprovalStatus } from './approval-store.ts'
 import { SentinelAuditLedger } from './audit.ts'
 import {
+  AddressBook,
   CaMeLTaintTracker,
   detectIndirectPromptInjection,
   isExternalEgressSinkTool,
@@ -98,6 +99,7 @@ export class NyxSentinelService extends BaseNyxService {
   private compiledRules: CompiledSentinelRule[]
   private readonly breaker: RateCircuitBreaker
   private readonly taintTracker = new CaMeLTaintTracker()
+  private readonly addresses = new AddressBook()
   private readonly leases = new Map<string, TrustLease>()
   /** Calls in this process that wait for an answer. */
   private readonly waiting = new Map<string, (status: ApprovalStatus) => void>()
@@ -290,6 +292,16 @@ export class NyxSentinelService extends BaseNyxService {
           return this.handleAskHold(req, 'camel-trifecta-ask', reason, next)
         }
 
+        if (
+          req.toolName === 'web_fetch'
+          && activeTaint !== undefined
+          && this.taintTracker.hasPrivateAccess(req.ctx.sessionId)
+          && this.addresses.couldCarry(req.ctx.sessionId, String((req.args as { url?: unknown }).url ?? ''), activeTaint.suspicious)
+          && !leaseActive
+        ) {
+          return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', next)
+        }
+
         if (ruleMatch?.action === 'ask' && !leaseActive) {
           return this.handleAskHold(req, 'ask', ruleMatch.reason, next)
         }
@@ -311,7 +323,9 @@ export class NyxSentinelService extends BaseNyxService {
           this.startedSteps.delete(step)
           this.approvals.move(code, 'started', 'finished')
         }
-        if (!isUntrustedSourceTool(event.toolName)) return next(event)
+        const isOutside = isUntrustedSourceTool(event.toolName)
+        this.addresses.note(event.ctx.sessionId, event.output, isOutside)
+        if (!isOutside) return next(event)
         const match = detectIndirectPromptInjection(event.output)
         this.taintTracker.markTainted({
           sessionId: event.ctx.sessionId,
@@ -420,6 +434,9 @@ export class NyxSentinelService extends BaseNyxService {
   /** The conversation holds something private now, so the shield watches what leaves it together with outside content. */
   notePrivateAccess(sessionId: string): void { this.taintTracker.markPrivateAccess(sessionId) }
 
+  /** Addresses that the owner wrote themselves are theirs to open. */
+  noteOwnerWords(sessionId: string, text: string): void { this.addresses.note(sessionId, text, false) }
+
   taintStatus(): SessionTaintSnapshot[] { return this.taintTracker.listActive() }
   clearTaint(sessionId: string): boolean { return this.taintTracker.clearTaint(sessionId) }
 
@@ -429,6 +446,7 @@ export class NyxSentinelService extends BaseNyxService {
    */
   recallSession(sessionId: string, results: readonly { readonly toolName: string, readonly output: string }[]): void {
     for (const { toolName, output } of results) {
+      this.addresses.note(sessionId, output, isUntrustedSourceTool(toolName))
       if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId)
       if (!isUntrustedSourceTool(toolName)) continue
       const match = detectIndirectPromptInjection(output)

@@ -6,7 +6,7 @@
 import type { NyxAgentService } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { NyxForgeService } from '@nyx-os/forge'
-import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel, SettingsStore } from '@nyx-os/kernel'
+import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel, SettingsStore, ToolRegistry } from '@nyx-os/kernel'
 import type { NyxLlmService } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
 import type { NyxMeshService } from '@nyx-os/mesh'
@@ -25,6 +25,9 @@ const APP_KEYS: Readonly<Record<string, string>> = {
   XAI_API_KEY: 'xAI',
   OPENROUTER_API_KEY: 'OpenRouter',
 }
+
+/** Where she searches the web. Without any of them she asks DuckDuckGo, which often refuses programs. */
+const SEARCH_KEYS: Readonly<Record<string, string>> = { SEARXNG_URL: 'Your own SearXNG server', BRAVE_API_KEY: 'Brave Search', TAVILY_API_KEY: 'Tavily' }
 
 /** The roles that talk with the owner or work for them. Background jobs always use the cheapest model. */
 const WORKING_ROLES: readonly ModelRoleId[] = ['coordinator', 'architect', 'coder', 'researcher', 'companion']
@@ -113,6 +116,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
+        search: vault.listSecretStatus(Object.keys(SEARCH_KEYS)).map(entry => ({ name: entry.key, label: SEARCH_KEYS[entry.key], configured: entry.configured })),
         voice: {
           canListen: llm?.canTranscribe() ?? false,
           canSpeak: llm?.canSpeak() ?? false,
@@ -155,13 +159,18 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/nyx/key', (body) => {
       const name = text(body.name)
-      if (!Object.hasOwn(APP_KEYS, name)) throw new RequestError('That key can\'t be set here.')
+      if (!Object.hasOwn(APP_KEYS, name) && !Object.hasOwn(SEARCH_KEYS, name)) throw new RequestError('That key can\'t be set here.')
       const vault = kernel.require<CredentialsVault>('vault')
       const value = text(body.value)
       if (value === '') vault.deleteSecret(name)
       else if (/\s/.test(value)) throw new RequestError('A key has no spaces in it. Copy it again.')
+      else if (name.endsWith('_URL') && !/^https?:\/\/[^\s/]+/.test(value)) throw new RequestError('An address starts with http:// or https://.')
       else vault.setSecret(name, value)
       return { configured: vault.has(name) }
+    }),
+    post('/api/nyx/test-search', async () => {
+      const out = await kernel.require<ToolRegistry>('tools').get('web_search')?.execute({ query: 'weather forecast', limit: 1 }, { sessionId: 'test-search', actor: 'owner', kernel }) as { results?: unknown[], searchedWith?: string, problems?: string[] } | undefined
+      return { works: (out?.results?.length ?? 0) > 0, with: out?.searchedWith ?? '', problems: out?.problems ?? [] }
     }),
     // Asks the provider for its list of models, which is free and shows whether the key works.
     post('/api/nyx/test-model', async () => {

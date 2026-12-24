@@ -60,7 +60,7 @@ const PRIVILEGED_SINK_PATTERN = new RegExp(
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
   + 'persona_tune|mission_reflect)',
 )
-const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph)/
+const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|custom_|forge_create_tool)',
@@ -278,5 +278,70 @@ export class CaMeLTaintTracker {
       }
     }
     return live
+  }
+}
+
+const ADDRESS = /\bhttps?:\/\/[^\s<>"'`\\)\]}|]+/gi
+const MAX_ADDRESSES = 4000
+
+/** The part of a host name that one owner controls, roughly: `a.b.example.com` and `example.com` belong together. */
+function domainOf(host: string): string {
+  const labels = host.toLowerCase().split('.')
+  const isDouble = /^(?:co|com|org|net|gov|ac|edu)$/.test(labels.at(-2) ?? '') && (labels.at(-1) ?? '').length === 2
+  return labels.slice(isDouble ? -3 : -2).join('.')
+}
+
+function tidy(address: string): URL | undefined {
+  try {
+    const url = new URL(address.replace(/[.,;:!?]+$/, ''))
+    url.hash = ''
+    return url
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Remembers which web addresses a conversation has really seen.
+ *
+ * Opening a page also tells its server something: the address itself. A page can ask for
+ * `https://bad.example/?data=…` with the owner's private words filled in. Such an address stands nowhere, so it can
+ * be told apart from a link that she only follows.
+ */
+export class AddressBook {
+  private readonly seen = new Map<string, { readonly addresses: Set<string>, readonly outside: Set<string> }>()
+
+  private of(sessionId: string): { readonly addresses: Set<string>, readonly outside: Set<string> } {
+    let book = this.seen.get(sessionId)
+    if (book === undefined) {
+      if (this.seen.size > 500) this.seen.delete(this.seen.keys().next().value ?? '')
+      book = { addresses: new Set(), outside: new Set() }
+      this.seen.set(sessionId, book)
+    }
+    return book
+  }
+
+  /** `isOutside` for text that came from the web, a mail or a plugin, and not from the owner. */
+  note(sessionId: string, text: string, isOutside: boolean): void {
+    const book = this.of(sessionId)
+    for (const [address] of text.matchAll(ADDRESS)) {
+      if (book.addresses.size > MAX_ADDRESSES) return
+      const url = tidy(address)
+      if (url === undefined) continue
+      book.addresses.add(url.href)
+      if (isOutside) book.outside.add(domainOf(url.hostname))
+    }
+  }
+
+  /** Whether an address could carry something away: outside text named its site, but nobody gave her this address. */
+  couldCarry(sessionId: string, address: string, isSuspicious: boolean): boolean {
+    const url = tidy(address)
+    const book = this.seen.get(sessionId)
+    if (url === undefined || book === undefined || book.addresses.has(url.href)) return false
+    if (isSuspicious) return true
+    if (!book.outside.has(domainOf(url.hostname))) return false
+    const isKnownHost = [...book.addresses].some(item => new URL(item).host === url.host)
+    const isOnlyPaging = [...url.searchParams].every(([name, value]) => name.length < 12 && /^\d{0,4}$/.test(value)) && [...url.searchParams].length < 3
+    return !isKnownHost || !isOnlyPaging || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8)
   }
 }

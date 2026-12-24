@@ -75,8 +75,10 @@ export function createTurn(options = {}) {
   let thoughts
   let allText = ''
   let painting = 0
-  /** @type {{ id: string, el: any, done: boolean }[]} */
+  /** @type {{ id: string, name: string, el: any, done: boolean }[]} */
   const steps = []
+  /** Pages that she really read, with their titles. */
+  const pages = new Map()
   /** @type {Map<string, any>} */
   const questions = new Map()
 
@@ -136,7 +138,7 @@ export function createTurn(options = {}) {
         h('summary', {}, icon(image), h('span.what', {}, h('b', {}, stepName(call.name)), about === '' ? '' : ` ${about}`), h('span.end', {}, '…')),
         input === '' ? '' : h('pre', {}, input))
       el.append(step)
-      steps.push({ id: call.id, el: step, done: false })
+      steps.push({ id: call.id, name: call.name, el: step, done: false })
     },
 
     /** @param {string} id @param {string} output @param {boolean} ok @param {boolean} [blocked] */
@@ -147,6 +149,11 @@ export function createTurn(options = {}) {
       step.el.dataset.state = ok ? 'done' : 'failed'
       step.el.querySelector('.end').replaceChildren(ok ? icon('check') : blocked ? 'Not done' : 'Didn\'t work')
       step.el.append(h('pre', {}, readable(output).slice(0, 20_000)))
+      if (ok && step.name === 'web_fetch') {
+        const url = /"finalUrl":\s*"(https?:[^"\\]+)"/.exec(output)?.[1]
+        const title = /"title":\s*"((?:[^"\\]|\\.)*)"/.exec(output)?.[1]
+        if (url !== undefined && /"ok":\s*true/.test(output)) pages.set(url, title === undefined ? '' : JSON.parse(`"${title}"`))
+      }
     },
 
     /** @param {any} question */
@@ -175,6 +182,10 @@ export function createTurn(options = {}) {
       endWords()
       thoughts = undefined
       if (turn.text === '') return
+      if (pages.size > 0) {
+        el.append(h('div.pages', {}, h('span', {}, 'She read'), [...pages].slice(0, 8).map(([url, title]) =>
+          h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: title || url }, new URL(url).hostname.replace(/^www\./, '')))))
+      }
       const tools = h('div.tools', {}, iconButton('copy', 'Copy the answer', () => copy(turn.text)))
       tools.append(iconButton('speaker', 'Read it aloud', () => readAloud(turn.text, toast)))
       el.append(tools)

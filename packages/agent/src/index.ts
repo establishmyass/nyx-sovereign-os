@@ -80,12 +80,7 @@ import {
   executeBrowserCdpAction,
   type BrowserRemoteInput,
 } from './weapons/browser-cdp.ts'
-import {
-  assertSafeExternalUrl,
-  createCoreWeapons,
-  extractReadableHtml,
-  isBlockedPrivateIp,
-} from './weapons/core-weapons.ts'
+import { createCoreWeapons } from './weapons/core-weapons.ts'
 import { assertReadOnlySql, createDataQueryTool, parseCsvRows } from './weapons/data-query.ts'
 import { createGitOpsTool } from './weapons/git-ops.ts'
 import {
@@ -95,6 +90,7 @@ import {
   type PathConfinementMode,
   type SandboxMode,
 } from './weapons/sandbox.ts'
+import { assertSafeExternalUrl, extractReadableHtml, isBlockedPrivateIp } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
@@ -1442,8 +1438,10 @@ export class NyxAgentService extends BaseNyxService {
     const isOwnerTurn = audience === 'private' && isOwnerActor(req.actor ?? (teammate === undefined ? 'owner' : `teammate:${teammate.id}`))
     if (resumed?.messageSaved !== true) {
       const inMind = audience === 'private' && (isOwnerTurn || req.actor === 'scheduler') ? memory?.whatMatters(req.message) ?? [] : []
+      const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+      if (isOwnerTurn) sentinel?.noteOwnerWords(session.id, req.message)
       // The shield treats this like a look into her memory.
-      if (inMind.length > 0) this.kernelRef?.get<NyxSentinelService>('sentinel')?.notePrivateAccess(session.id)
+      if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
       const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,
