@@ -4,6 +4,8 @@
  * @module @nyx-os/sentinel/camel-shield
  */
 
+import { isLookOnlyCommand } from './look-only.ts'
+
 /** Matched indirect prompt-injection rule summary. */
 export interface PromptInjectionMatch {
   readonly ruleLabel: string
@@ -17,7 +19,6 @@ export interface SessionTaintSnapshot {
   readonly suspicious: boolean
   readonly matchedRule?: string
   readonly taintedAt: number
-  readonly expiresAt: number
 }
 
 interface InjectionRule {
@@ -52,7 +53,7 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
 ]
 
-const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser_|mcp_|custom_)/
+const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser_|mcp_|custom_)/
 const PRIVILEGED_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|'
@@ -63,8 +64,14 @@ const PRIVILEGED_SINK_PATTERN = new RegExp(
 const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|library_share|custom_|forge_create_tool)',
+  + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|library_share|custom_|mcp_|forge_create_tool)',
 )
+/** Steps with plugins that only look, or that only manage them. */
+const HARMLESS_PLUGIN_STEP = /^mcp_(?:list_servers|sync_tools|remove_server|connect_server)$|^mcp_.*(?:^|[_-])(?:get|list|search|read|query|find|fetch|look|show|describe|count|view)(?:[_-]|$)/i
+/** What she writes here stands in the prompt of every later conversation, so outside text must not get in unseen. */
+const LASTING_PATTERN = /^(?:skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede)$/
+/** Outside text counts as fresh for this long. */
+const FRESH_MS = 600_000
 
 /**
  * Inspect external tool output text for indirect prompt-injection patterns.
@@ -110,8 +117,17 @@ export function spotlightUntrustedText(
  * @param toolName - invoked tool identifier.
  * @returns `true` if output must be tracked and spotlighted.
  */
-export function isUntrustedSourceTool(toolName: string): boolean {
-  return UNTRUSTED_SOURCE_PATTERN.test(toolName)
+export function isUntrustedSourceTool(toolName: string, args?: Readonly<Record<string, unknown>>, output: string = ''): boolean {
+  if (UNTRUSTED_SOURCE_PATTERN.test(toolName)) return true
+  // Files that came with a mail stay outside text, however she reads them.
+  return /^(?:fs_read|fs_search|data_query)$/.test(toolName) && /(?:^|[\s"'./\\])mail[/\\]/.test(`${JSON.stringify(args ?? {})}\n${output}`)
+}
+
+/** Whether a step writes something that every later conversation starts with. */
+export function writesLastingWords(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
+  if (!LASTING_PATTERN.test(toolName)) return false
+  if (toolName === 'teammate_manage') return args.op === 'create' || args.op === 'update'
+  return !toolName.startsWith('memory_') || args.pinned === true
 }
 
 const BROWSER_READ_ONLY_OPS = new Set([
@@ -162,127 +178,100 @@ export function isPrivateDataSourceTool(toolName: string): boolean {
  * @returns `true` when tool acts as an external egress sink.
  */
 export function isExternalEgressSinkTool(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
-  if (isReadOnlyBrowserOp(toolName, args)) return false
+  if (isReadOnlyBrowserOp(toolName, args) || HARMLESS_PLUGIN_STEP.test(toolName)) return false
   return EXTERNAL_EGRESS_SINK_PATTERN.test(toolName)
 }
 
-/** Rolling per-session capability taint tracker implementing CaMeL + Lethal Trifecta separation. */
+/** Steps that hardly carry anything away. They need a question only while outside text is fresh. */
+export function isMinorStep(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
+  return toolName === 'mesh_iot_control'
+    || (toolName === 'bash_exec' && isLookOnlyCommand(args.command))
+    || (toolName === 'process_manage' && (args.op === 'list' || args.op === 'logs'))
+    || (toolName === 'channel_send' && !args.to && !args.targetId)
+}
+
+/** What the shield knows about outside text in a conversation, or in a plan or project that came from one. */
+export interface OutsideMark {
+  readonly source: string
+  readonly rule: string
+  readonly at: number
+}
+/** Keeps the marks on disk, so that they last as long as the conversation. */
+export interface MarkStore {
+  load(): Iterable<readonly [string, OutsideMark]>
+  save(key: string, mark: OutsideMark): void
+  remove(key: string): void
+}
+
+/**
+ * Per-session capability taint tracker implementing CaMeL + Lethal Trifecta separation.
+ *
+ * Outside text stays in a conversation, so its mark stays too, also after a restart. A plan or a project that was
+ * made in such a conversation carries the mark on into the conversations where it is worked on.
+ */
 export class CaMeLTaintTracker {
-  private readonly windowMs: number
-  private readonly entries = new Map<string, SessionTaintSnapshot>()
-  private readonly privateAccess = new Map<string, number>()
+  private readonly marks = new Map<string, OutsideMark>()
+  private readonly privateAccess = new Set<string>()
+  private readonly store: MarkStore | undefined
 
-  /**
-   * @param windowMs - taint lifetime in milliseconds (defaults to 10 minutes).
-   */
-  constructor(windowMs: number = 600_000) {
-    this.windowMs = Math.max(1000, windowMs)
+  constructor(store?: MarkStore) {
+    this.store = store
+    for (const [key, mark] of store?.load() ?? []) this.marks.set(key, mark)
   }
 
-  /**
-   * Record that `sessionId` read private sovereign data within the rolling taint window.
-   * @param sessionId - target session id.
-   * @param now - reference epoch milliseconds.
-   */
-  markPrivateAccess(sessionId: string, now: number = Date.now()): void {
-    this.privateAccess.set(sessionId, now + this.windowMs)
+  markPrivateAccess(sessionId: string): void { this.privateAccess.add(sessionId) }
+  hasPrivateAccess(sessionId: string): boolean { return this.privateAccess.has(sessionId) }
+
+  /** A mark that looked like an attempt to give her orders is never replaced by a harmless one. */
+  markTainted(input: { readonly sessionId: string, readonly sourceTool: string, readonly suspicious: boolean, readonly matchedRule?: string, readonly now?: number }): SessionTaintSnapshot {
+    const old = this.marks.get(input.sessionId)
+    const at = input.now ?? Date.now()
+    const isKept = old !== undefined && old.rule !== '' && !input.suspicious
+    this.put(input.sessionId, isKept ? { ...old, at } : { source: input.sourceTool, rule: input.suspicious ? input.matchedRule ?? 'suspicious text' : '', at })
+    return this.inspectSession(input.sessionId) as SessionTaintSnapshot
   }
 
-  /**
-   * Check whether `sessionId` has an unexpired private-data access mark.
-   * @param sessionId - target session id.
-   * @param now - reference epoch milliseconds.
-   * @returns `true` if private data was read during the active window.
-   */
-  hasPrivateAccess(sessionId: string, now: number = Date.now()): boolean {
-    const expiresAt = this.privateAccess.get(sessionId)
-    if (expiresAt === undefined) return false
-    if (expiresAt <= now) {
-      this.privateAccess.delete(sessionId)
-      return false
-    }
-    return true
+  private put(key: string, mark: OutsideMark): void {
+    const old = this.marks.get(key)
+    this.marks.set(key, mark)
+    // The time alone isn't worth a write each time.
+    if (old === undefined || old.source !== mark.source || old.rule !== mark.rule || mark.at - old.at > 60_000) this.store?.save(key, mark)
   }
 
-  /**
-   * Record that `sessionId` consumed untrusted output from `sourceTool`.
-   * An unexpired `suspicious: true` flag is sticky and cannot be downgraded by a clean read.
-   * @param input - taint metadata fields.
-   * @returns stored taint snapshot.
-   */
-  markTainted(input: {
-    readonly sessionId: string
-    readonly sourceTool: string
-    readonly suspicious: boolean
-    readonly matchedRule?: string
-    readonly now?: number
-  }): SessionTaintSnapshot {
-    const now = input.now ?? Date.now()
-    const existing = this.inspectSession(input.sessionId, now)
-    const keepSuspicious = existing !== undefined && existing.suspicious && !input.suspicious
-    const suspicious = keepSuspicious ? true : input.suspicious
-    const matchedRule = keepSuspicious ? existing.matchedRule : input.matchedRule
-    const sourceTool = keepSuspicious ? existing.sourceTool : input.sourceTool
-    const taintedAt = keepSuspicious ? Math.max(existing.taintedAt, now) : now
-    const snapshot: SessionTaintSnapshot = {
-      sessionId: input.sessionId,
-      sourceTool,
-      suspicious,
-      ...(matchedRule === undefined ? {} : { matchedRule }),
-      taintedAt,
-      expiresAt: now + this.windowMs,
-    }
-    this.entries.set(input.sessionId, snapshot)
-    return snapshot
+  /** Hand the mark on: to a helper and back, or to a plan and from there to the conversation that works on it. */
+  pass(from: string, to: string): void {
+    const mark = this.marks.get(from)
+    const old = this.marks.get(to)
+    if (mark !== undefined && (old === undefined || old.rule === '')) this.put(to, mark)
+    if (this.privateAccess.has(from)) this.privateAccess.add(to)
   }
 
-  /**
-   * Read the active taint record for `sessionId`, pruning expired entries automatically.
-   * @param sessionId - target session id.
-   * @param now - reference epoch milliseconds.
-   * @returns active snapshot or `undefined`.
-   */
-  inspectSession(sessionId: string, now: number = Date.now()): SessionTaintSnapshot | undefined {
-    const current = this.entries.get(sessionId)
-    if (current === undefined) return undefined
-    if (current.expiresAt <= now) {
-      this.entries.delete(sessionId)
-      return undefined
-    }
-    return current
+  inspectSession(sessionId: string): SessionTaintSnapshot | undefined {
+    const mark = this.marks.get(sessionId)
+    return mark === undefined ? undefined : { sessionId, sourceTool: mark.source, suspicious: mark.rule !== '', ...(mark.rule === '' ? {} : { matchedRule: mark.rule }), taintedAt: mark.at }
   }
 
-  /**
-   * Explicitly clear active taint and private-access state for `sessionId` after operator review.
-   * @param sessionId - target session id.
-   * @returns `true` if a taint record or private-access mark was removed.
-   */
+  isFresh(sessionId: string, now: number = Date.now()): boolean { return now - (this.marks.get(sessionId)?.at ?? 0) < FRESH_MS }
+
   clearTaint(sessionId: string): boolean {
-    const hadTaint = this.entries.delete(sessionId)
-    const hadPrivate = this.privateAccess.delete(sessionId)
-    return hadTaint || hadPrivate
+    const hadMark = this.marks.delete(sessionId)
+    if (hadMark) this.store?.remove(sessionId)
+    return this.privateAccess.delete(sessionId) || hadMark
   }
 
-  /**
-   * List all unexpired taint snapshots across sessions.
-   * @param now - reference epoch milliseconds.
-   * @returns live session taint records.
-   */
-  listActive(now: number = Date.now()): SessionTaintSnapshot[] {
-    const live: SessionTaintSnapshot[] = []
-    for (const [sessionId, entry] of this.entries.entries()) {
-      if (entry.expiresAt <= now) {
-        this.entries.delete(sessionId)
-      } else {
-        live.push(entry)
-      }
-    }
-    return live
+  /** The conversations with outside text, newest first. */
+  listActive(limit: number = 100): SessionTaintSnapshot[] {
+    return [...this.marks.keys()].filter(key => !/^(?:plan|project):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
+      .sort((x, y) => y.taintedAt - x.taintedAt).slice(0, limit)
   }
 }
 
 const ADDRESS = /\bhttps?:\/\/[^\s<>"'`\\)\]}|]+/gi
+/** A site that is only named, such as "open example.com and add …". */
+const SITE = /\b(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.){1,5}[a-z]{2,24}\b/gi
 const MAX_ADDRESSES = 4000
+/** Whoever wrote a text can't see what is opened here, so an address on these sites carries nothing to them. */
+const PUBLIC_SITES = new Set(['wikipedia.org', 'wiktionary.org', 'wikimedia.org', 'openstreetmap.org', 'archive.org', 'mozilla.org', 'python.org', 'pypi.org', 'nodejs.org', 'npmjs.com', 'github.com', 'stackoverflow.com', 'open-meteo.com'])
 
 /** The part of a host name that one owner controls, roughly: `a.b.example.com` and `example.com` belong together. */
 function domainOf(host: string): string {
@@ -325,23 +314,42 @@ export class AddressBook {
   note(sessionId: string, text: string, isOutside: boolean): void {
     const book = this.of(sessionId)
     for (const [address] of text.matchAll(ADDRESS)) {
-      if (book.addresses.size > MAX_ADDRESSES) return
       const url = tidy(address)
       if (url === undefined) continue
-      book.addresses.add(url.href)
       if (isOutside) book.outside.add(domainOf(url.hostname))
+      if (book.addresses.size >= MAX_ADDRESSES) book.addresses.delete(book.addresses.values().next().value ?? '')
+      book.addresses.add(url.href)
     }
+    if (isOutside && book.outside.size < 10 * MAX_ADDRESSES) for (const [site] of text.matchAll(SITE)) book.outside.add(domainOf(site))
   }
 
-  /** Whether an address could carry something away: outside text named its site, but nobody gave her this address. */
+  knows(sessionId: string): boolean { return this.seen.has(sessionId) }
+
+  pass(from: string, to: string): void {
+    const source = this.seen.get(from)
+    if (source === undefined) return
+    const book = this.of(to)
+    for (const address of source.addresses) book.addresses.add(address)
+    for (const site of source.outside) book.outside.add(site)
+  }
+
+  /** Whether an address could carry something away: nobody gave it to her, and it has room for private words. */
   couldCarry(sessionId: string, address: string, isSuspicious: boolean): boolean {
     const url = tidy(address)
-    const book = this.seen.get(sessionId)
-    if (url === undefined || book === undefined || book.addresses.has(url.href)) return false
+    const book = this.of(sessionId)
+    if (url === undefined || book.addresses.has(url.href)) return false
     if (isSuspicious) return true
-    if (!book.outside.has(domainOf(url.hostname))) return false
-    const isKnownHost = [...book.addresses].some(item => new URL(item).host === url.host)
-    const isOnlyPaging = [...url.searchParams].every(([name, value]) => name.length < 12 && /^\d{0,4}$/.test(value)) && [...url.searchParams].length < 3
-    return !isKnownHost || !isOnlyPaging || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8)
+    const site = domainOf(url.hostname)
+    if (book.outside.has(site)) {
+      const isKnownHost = [...book.addresses].some(item => new URL(item).host === url.host)
+      const isOnlyPaging = [...url.searchParams].every(([name, value]) => name.length < 12 && /^\d{0,4}$/.test(value)) && [...url.searchParams].length < 3
+      return !isKnownHost || !isOnlyPaging || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8)
+    }
+    // No outside text named this site, so she knows it by herself. Then only room for private words counts.
+    if (PUBLIC_SITES.has(site)) return false
+    let words = `${url.pathname} ${[...url.searchParams].flat().join(' ')}`
+    try { words = decodeURIComponent(words) } catch { /* as it is */ }
+    return words.length > 90 || /\d{5}|@/.test(words) || words.split(/[\s/_+.,-]+/).some(part => part.length > 28) || words.split(/[\s_+-]+/).length > 9
+      || url.username !== '' || url.hostname.length > 45 || (url.hostname.match(/\d/g)?.length ?? 0) > 5 && !/^[\d.]+$/.test(url.hostname)
   }
 }

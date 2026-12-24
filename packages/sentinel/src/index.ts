@@ -11,6 +11,7 @@ import {
   defineTool,
   type Disposer,
   type NyxKernel,
+  type NyxTool,
   type ToolPostExecuteEvent,
   type ToolPreExecuteDecision,
   type ToolPreExecuteRequest,
@@ -25,8 +26,10 @@ import {
   isExternalEgressSinkTool,
   isPrivateDataSourceTool,
   isPrivilegedSinkTool,
+  isMinorStep,
   isUntrustedSourceTool,
   spotlightUntrustedText,
+  writesLastingWords,
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
 import {
@@ -98,7 +101,7 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly opts: NyxSentinelOptions
   private compiledRules: CompiledSentinelRule[]
   private readonly breaker: RateCircuitBreaker
-  private readonly taintTracker = new CaMeLTaintTracker()
+  private taintTracker = new CaMeLTaintTracker()
   private readonly addresses = new AddressBook()
   private readonly leases = new Map<string, TrustLease>()
   /** Calls in this process that wait for an answer. */
@@ -156,7 +159,7 @@ export class NyxSentinelService extends BaseNyxService {
         sessionId: req.ctx.sessionId,
         toolName: req.toolName,
         reason,
-        detail: describeAction(req.args),
+        detail: describeStep(kernelTool(this.kernelRef, req.toolName), req.args),
         runId,
         callId,
         argsHash,
@@ -224,6 +227,7 @@ export class NyxSentinelService extends BaseNyxService {
     super.start(kernel)
     this.auditLedger = new SentinelAuditLedger(this.opts.auditDbPath ?? ':memory:')
     this.approvalStore = new ApprovalStore(this.opts.approvalsDbPath)
+    this.taintTracker = new CaMeLTaintTracker(this.approvalStore)
     this.shuttingDown = false
 
     this.disposers.push(
@@ -255,9 +259,10 @@ export class NyxSentinelService extends BaseNyxService {
           return { allow: false, reason, args: req.args }
         }
 
+        const tool = kernel.get<ToolRegistry>('tools')?.get(req.toolName)
         const ruleMatch = evaluatePolicyRules(this.compiledRules, req.toolName, argsText, {
           args: req.args,
-          runsCommands: kernel.get<ToolRegistry>('tools')?.get(req.toolName)?.runsCommands === true,
+          runsCommands: tool?.runsCommands === true,
           ...(this.opts.workspaceRoot === undefined ? {} : { workspaceRoot: this.opts.workspaceRoot }),
         })
         if (ruleMatch?.action === 'deny') {
@@ -275,31 +280,32 @@ export class NyxSentinelService extends BaseNyxService {
           this.taintTracker.markPrivateAccess(req.ctx.sessionId)
         }
 
-        const activeTaint = this.taintTracker.inspectSession(req.ctx.sessionId)
-        const leaseActive = this.hasActiveLease(req.ctx.sessionId, req.toolName)
-        if (activeTaint !== undefined && isPrivilegedSinkTool(req.toolName, req.args) && activeTaint.suspicious) {
+        const { sessionId } = req.ctx
+        const activeTaint = this.taintTracker.inspectSession(sessionId)
+        const leaseActive = this.hasActiveLease(sessionId, req.toolName)
+        const isMinor = isMinorStep(req.toolName, req.args) && !this.taintTracker.isFresh(sessionId)
+        if (activeTaint?.suspicious === true && isPrivilegedSinkTool(req.toolName, req.args) && !isMinor) {
           const reason = `Something she read with ${activeTaint.sourceTool} looks like an attempt to give her orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
           return this.handleAskHold(req, 'camel-ask', reason, next)
         }
 
-        if (
-          this.taintTracker.hasPrivateAccess(req.ctx.sessionId)
-          && activeTaint !== undefined
-          && isExternalEgressSinkTool(req.toolName, req.args)
-          && !leaseActive
-        ) {
-          const reason = `She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to send something out. Check that it holds nothing private.`
-          return this.handleAskHold(req, 'camel-trifecta-ask', reason, next)
+        if (activeTaint !== undefined && writesLastingWords(req.toolName, req.args) && !leaseActive) {
+          return this.handleAskHold(req, 'camel-lasting-ask', `She read outside content in this chat (${activeTaint.sourceTool}), and now wants to write something that she will keep in mind in every chat. Check that you want all of it.`, next)
         }
 
-        if (
-          req.toolName === 'web_fetch'
-          && activeTaint !== undefined
-          && this.taintTracker.hasPrivateAccess(req.ctx.sessionId)
-          && this.addresses.couldCarry(req.ctx.sessionId, String((req.args as { url?: unknown }).url ?? ''), activeTaint.suspicious)
-          && !leaseActive
-        ) {
-          return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', next)
+        if (activeTaint !== undefined && !leaseActive && this.taintTracker.hasPrivateAccess(sessionId)) {
+          if (isExternalEgressSinkTool(req.toolName, req.args) && !isMinor) {
+            return this.handleAskHold(req, 'camel-trifecta-ask', `She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to send something out. Check that it holds nothing private.`, next)
+          }
+          const others = tool?.seenByOthers?.(req.args)
+          if (others !== undefined) {
+            return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next)
+          }
+          // A chat app opens the links in a message by itself, to show what is behind them.
+          const opens = req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' ? String(req.args.text ?? '').match(/https?:\/\/\S+/gi) ?? [] : []
+          if (opens.some(address => this.addresses.couldCarry(sessionId, address, activeTaint.suspicious))) {
+            return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', next)
+          }
         }
 
         if (ruleMatch?.action === 'ask' && !leaseActive) {
@@ -323,9 +329,10 @@ export class NyxSentinelService extends BaseNyxService {
           this.startedSteps.delete(step)
           this.approvals.move(code, 'started', 'finished')
         }
-        const isOutside = isUntrustedSourceTool(event.toolName)
-        this.addresses.note(event.ctx.sessionId, event.output, isOutside)
-        if (!isOutside) return next(event)
+        this.carryMark(event)
+        // What her own tools say is no proof that somebody gave her an address: she may have written it herself.
+        if (!isUntrustedSourceTool(event.toolName, event.args, event.output)) return next(event)
+        this.addresses.note(event.ctx.sessionId, event.output, true)
         const match = detectIndirectPromptInjection(event.output)
         this.taintTracker.markTainted({
           sessionId: event.ctx.sessionId,
@@ -431,6 +438,38 @@ export class NyxSentinelService extends BaseNyxService {
     }
   }
 
+  /** A plan or a project that was made after reading outside content stays marked, and so does the work on it. */
+  private carryMark({ toolName, args, output, ok, ctx }: ToolPostExecuteEvent): void {
+    if (!ok || this.taintTracker.inspectSession(ctx.sessionId) === undefined) return
+    if (toolName === 'schedule_manage' && (args.op === undefined || args.op === 'create' || args.op === 'update')) {
+      const id = /"id":\s*"([^"]+)"/.exec(output)?.[1] ?? String(args.id ?? '')
+      if (id !== '') this.taintTracker.pass(ctx.sessionId, `plan:${id}`)
+    } else if (toolName.startsWith('mission_') && toolName !== 'mission_list') {
+      const id = /"id":\s*"([^"]+)"/.exec(output)?.[1] ?? String(args.missionId ?? args.id ?? '')
+      if (id !== '') this.taintTracker.pass(ctx.sessionId, `project:${id}`)
+    }
+  }
+
+  /** Work on a plan or a project begins. When it came out of outside text, its words count as such text here too. */
+  startMarked(from: string, sessionId: string, words: string): void {
+    const mark = this.taintTracker.inspectSession(from)
+    if (mark === undefined) return
+    this.passMarks(from, sessionId)
+    this.addresses.note(sessionId, words, true)
+  }
+
+  /** Hand on what is known about outside text, from one conversation, plan or project to another. */
+  passMarks(from: string, to: string): void {
+    this.taintTracker.pass(from, to)
+    this.addresses.pass(from, to)
+  }
+
+  /** Text that anyone may have written came into a conversation without a tool, such as a file or a call from outside. */
+  noteOutside(sessionId: string, source: string, text: string): void { this.recallSession(sessionId, [{ toolName: source, output: text }]) }
+
+  /** Whether the shield has looked at this conversation since the start of the program. */
+  knows(sessionId: string): boolean { return this.addresses.knows(sessionId) }
+
   /** The conversation holds something private now, so the shield watches what leaves it together with outside content. */
   notePrivateAccess(sessionId: string): void { this.taintTracker.markPrivateAccess(sessionId) }
 
@@ -446,9 +485,9 @@ export class NyxSentinelService extends BaseNyxService {
    */
   recallSession(sessionId: string, results: readonly { readonly toolName: string, readonly output: string }[]): void {
     for (const { toolName, output } of results) {
-      this.addresses.note(sessionId, output, isUntrustedSourceTool(toolName))
       if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId)
-      if (!isUntrustedSourceTool(toolName)) continue
+      if (!isUntrustedSourceTool(toolName, undefined, output)) continue
+      this.addresses.note(sessionId, output, true)
       const match = detectIndirectPromptInjection(output)
       this.taintTracker.markTainted({
         sessionId,
@@ -535,7 +574,7 @@ export class NyxSentinelService extends BaseNyxService {
     const item = this.approvals.get(key)
     const status = action === 'deny' ? 'denied' : 'approved'
     if (item === undefined || !this.approvals.move(key, 'pending', status, actor)) return false
-    if (action === 'trust') {
+    if (action === 'trust' && canTrust(item.toolName)) {
       const now = Date.now()
       this.leases.set(`${item.sessionId}:${item.toolName}`, {
         sessionId: item.sessionId,
@@ -571,5 +610,15 @@ function explainRefusal(status: ApprovalStatus, reason: string): string {
 
 function toPending(record: ApprovalRecord): PendingImApproval {
   const { code, sessionId, runId, toolName, reason, expiresAt, createdAt, detail } = record
-  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName, reason, expiresAt, createdAt, detail }
+  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName, reason, expiresAt, createdAt, detail, canTrust: canTrust(toolName) }
+}
+
+/** Each of these steps is about something else, so a yes never counts for the next one. */
+const canTrust = (toolName: string): boolean => !/^(?:library_share|draft_decide|skill_decide_diff|skydive_confirm_action|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede)$/.test(toolName)
+
+const kernelTool = (kernel: NyxKernel | undefined, name: string): NyxTool<Record<string, unknown>, unknown> | undefined => kernel?.get<ToolRegistry>('tools')?.get(name)
+
+function describeStep(tool: NyxTool<Record<string, unknown>, unknown> | undefined, args: Record<string, unknown>): string {
+  const words = tool?.describe?.(args)
+  return words === undefined ? describeAction(args) : describeAction({ '': words }).replace(/^: /, '')
 }

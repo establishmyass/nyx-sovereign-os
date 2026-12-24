@@ -3,6 +3,7 @@
  * @module @nyx-os/agent/weapons/web
  */
 
+import { guardedGet } from './guarded-fetch.ts'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { decodeEntities, defineTool, extractReadableHtml, plainText, type NyxTool } from '@nyx-os/kernel'
@@ -198,8 +199,8 @@ function searchSources(secret: (name: string) => string | undefined): SearchSour
   ]
 }
 
-export function createWebTools(options: { readonly secret: (name: string) => string | undefined, readonly fetchFn: typeof fetch }): NyxTool[] {
-  const { fetchFn } = options
+export function createWebTools(options: { readonly secret: (name: string) => string | undefined, readonly fetchFn?: typeof fetch }): NyxTool[] {
+  const fetchFn: typeof fetch = options.fetchFn ?? ((...args) => fetch(...args))
   return [
     defineTool({
       name: 'web_fetch',
@@ -216,12 +217,8 @@ export function createWebTools(options: { readonly secret: (name: string) => str
         let hops = 0
         let res: Response
         for (;;) {
-          res = await fetchFn(currentUrl, {
-            method: 'GET',
-            redirect: 'manual',
-            headers: { 'user-agent': USER_AGENT, accept: 'text/html,application/xhtml+xml,application/json,text/plain,application/pdf,*/*;q=0.5', 'accept-language': 'en,*;q=0.5' },
-            signal,
-          })
+          const headers = { 'user-agent': USER_AGENT, accept: 'text/html,application/xhtml+xml,application/json,text/plain,application/pdf,*/*;q=0.5', 'accept-language': 'en,*;q=0.5' }
+          res = options.fetchFn === undefined ? await guardedGet(currentUrl, { headers, signal }, isBlockedPrivateIp) : await fetchFn(currentUrl, { redirect: 'manual', headers, signal })
           if (res.status < 300 || res.status >= 400 || res.status === 304) break
           const location = res.headers.get('location')
           await res.body?.cancel()

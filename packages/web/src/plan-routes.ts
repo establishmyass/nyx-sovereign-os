@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { isTimeZone, readOwnerTime, type NyxAgentService, type ScheduledTaskRecord } from '@nyx-os/agent'
 import type { NyxForgeService } from '@nyx-os/forge'
 import { publicAddress, readBoundedBody, writeJson, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const MAIL_MINUTES = 5
@@ -138,6 +139,8 @@ export function registerPlanRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
         plan = { sessionId, title, prompt, timezone, ...readTimeOf(when, timezone, old) }
         const task = old === undefined ? agent().scheduleTask(plan) : agent().updateScheduledTask(old.id, plan)
         if (task === undefined) throw new RequestError('This plan is gone.', 404)
+        // The owner has read it and saved it as theirs, so it doesn't count as outside text any more.
+        kernel.get<NyxSentinelService>('sentinel')?.clearTaint(`plan:${task.id}`)
         // What she writes for it gets a chat of its own.
         if (old === undefined && task.scheduleKind !== 'hook') agent().openChat(sessionId, title || prompt.slice(0, 60))
         return { plan: show(task) }

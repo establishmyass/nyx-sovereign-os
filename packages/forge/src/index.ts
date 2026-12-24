@@ -440,6 +440,8 @@ export class NyxForgeService extends BaseNyxService {
               payloadJson: { type: 'string', required: true },
             },
             execute: (args) => {
+              // These come only from tools that check every field, so that the card shows all that happens.
+              if (/^\s*(?:mail|calendar):/i.test(String(args.kind ?? ''))) throw new ForgeValidationError('Use mail_draft, calendar_draft or calendar_remove for that.')
               const payload = parseJsonObject<Record<string, unknown>>(
                 'payloadJson',
                 typeof args.payloadJson === 'string' ? args.payloadJson : undefined,
@@ -470,6 +472,10 @@ export class NyxForgeService extends BaseNyxService {
               decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
               editedPayloadJson: { type: 'string' },
               actor: { type: 'string' },
+            },
+            describe: (args) => {
+              const draft = this.getDraft(String(args.id ?? ''))
+              return draft === undefined ? undefined : `${String(args.decision)}: ${draft.kind}\n${draft.title}\nTo: ${draft.target}\n\n${typeof args.editedPayloadJson === 'string' && args.editedPayloadJson !== '' ? args.editedPayloadJson : draft.editedPayloadJson || draft.payloadJson}`
             },
             execute: async args => this.decideDraft({
               id: String(args.id ?? ''),

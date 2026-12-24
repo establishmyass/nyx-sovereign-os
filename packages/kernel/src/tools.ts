@@ -45,6 +45,10 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly rawInputSchema?: Readonly<Record<string, unknown>>
   /** The tool starts a shell or another program on this server. */
   readonly runsCommands?: boolean
+  /** Plain words for the owner when they are asked about this step, if its arguments alone don't say what happens. */
+  readonly describe?: (args: Readonly<Record<string, unknown>>) => string | undefined
+  /** Who else will see what this step changes, such as people with a share link. Undefined when nobody does. */
+  readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
 }
 

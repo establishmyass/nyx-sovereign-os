@@ -314,6 +314,10 @@ export function chatScreen() {
     const open = [...scroller.querySelectorAll('.question:not(.answered)')]
     if (decision === undefined || open.length === 0) return false
     const [card] = open
+    // She may ask something else below an older card, or ask in words while a mail waits. Then the "yes" is for her words.
+    const last = [...scroller.querySelectorAll('.hers')].at(-1)
+    const asksInWords = card.classList.contains('draft') && [...last?.querySelectorAll('.md') ?? []].at(-1)?.textContent?.trim().endsWith('?') === true
+    if (last === undefined || !last.contains(card) || asksInWords) return false
     const place = card.getBoundingClientRect()
     const view = scroller.getBoundingClientRect()
     const isSeen = place.bottom > view.top + 40 && place.top < view.bottom - 40 && Date.now() - card.shownAt > 1500

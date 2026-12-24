@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import type { MarkStore, OutsideMark } from './camel-shield.ts'
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled' | 'started' | 'finished'
 
@@ -41,7 +42,7 @@ function toRecord(row: unknown): ApprovalRecord | undefined {
   return { ...record, durable: record.durable === 1 }
 }
 
-export class ApprovalStore {
+export class ApprovalStore implements MarkStore {
   private readonly db: DatabaseSync
 
   constructor(path: string = ':memory:') {
@@ -66,10 +67,19 @@ export class ApprovalStore {
         decided_at INTEGER NOT NULL DEFAULT 0,
         decided_by TEXT NOT NULL DEFAULT ''
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS outside_marks (key TEXT PRIMARY KEY, source TEXT NOT NULL, rule TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_approvals_call ON approvals(run_id, call_id) WHERE call_id <> '';
       CREATE INDEX IF NOT EXISTS idx_approvals_created ON approvals(created_at DESC);
     `)
   }
+
+  load(): [string, OutsideMark][] {
+    // A conversation that was left for half a year starts with its transcript again.
+    this.db.prepare("DELETE FROM outside_marks WHERE at < ? AND key NOT LIKE 'plan:%' AND key NOT LIKE 'project:%'").run(Date.now() - 180 * 86_400_000)
+    return (this.db.prepare('SELECT key, source, rule, at FROM outside_marks').all() as unknown as ({ key: string } & OutsideMark)[]).map(({ key, source, rule, at }) => [key, { source, rule, at }])
+  }
+  save(key: string, { source, rule, at }: OutsideMark): void { this.db.prepare('INSERT OR REPLACE INTO outside_marks (key, source, rule, at) VALUES (?, ?, ?, ?)').run(key, source, rule, at) }
+  remove(key: string): void { this.db.prepare('DELETE FROM outside_marks WHERE key = ?').run(key) }
 
   close(): void {
     this.db.close()
