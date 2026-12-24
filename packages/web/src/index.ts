@@ -203,7 +203,10 @@ export class NyxWebService extends BaseNyxService {
 
     // The app lives at `/`. The cockpit is the advanced view. Its API also answers at `/`, for programs that use it.
     for (const base of ['', '/cockpit', '/sovereign']) {
-      const html = renderCockpitHtml({ basePath: base, title, browserLivePath })
+      const pages = {
+        en: renderCockpitHtml({ basePath: base, title, browserLivePath }, 'en'),
+        zh: renderCockpitHtml({ basePath: base, title, browserLivePath }, 'zh'),
+      }
       const manifest = buildManifestJson(base, title)
       if (base !== '') {
         this.disposers.push(
@@ -212,8 +215,12 @@ export class NyxWebService extends BaseNyxService {
             method: 'GET',
             path: base,
             auth: 'required',
-            handler: (_req, res) => {
-              writeText(res, 200, 'text/html; charset=utf-8', html)
+            handler: (req, res, url) => {
+              const wanted = url.searchParams.get('lang')
+              const remembered = /(?:^|;\s*)nyx_lang=zh/.test(req.headers.cookie ?? '') ? 'zh' : 'en'
+              const language = wanted === 'zh' || wanted === 'en' ? wanted : remembered
+              if (wanted !== null) res.setHeader('set-cookie', `nyx_lang=${language}; Path=/; Max-Age=31536000; SameSite=Lax`)
+              writeText(res, 200, 'text/html; charset=utf-8', pages[language])
             },
           }),
           http.register({

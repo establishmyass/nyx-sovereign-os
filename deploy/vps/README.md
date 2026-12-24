@@ -65,16 +65,12 @@ The earlier cockpit is the advanced view at `/cockpit` (and `/sovereign`). It ke
 
 **Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working, because they were signed with the start-up token.
 
-### Companion Spaces (日常常用)
-1. **对话与委托 (`Nyx Chat`)** — Living Character Face (`12×12×12×8`), Bot Roster, inline SSE **Approval / Draft / Commerce / Takeover** cards, **Full-Duplex Live Voice Call** (`📞 实时通话` + barge-in + streaming TTS fallback), PDF/Office/MD attachments, and pinned **「她的电脑 · Live View」** remote interactive browser canvas (JPEG stream, URL bar, click/wheel/keyboard/IME)
-2. **日常与自驱 (`Autonomous Missions`)** — One-click daily routine templates, multi-stage verifiable mission board, Reflexion playbooks, and mutex-guarded autopilot
-3. **模型与订阅 (`Models & Providers`)** — 29+ Magpie-aligned Dec-2026 presets, 5 one-click Routing Profiles, **OAuth 2.0 S256 PKCE & GitHub Copilot Device Flow** login modal (`@nyx-os/llm/oauth`), live `/models` sync, and custom OpenAI/Anthropic/Gemini providers
-4. **记忆与承诺 (`Memory & Commitments`)** — Hybrid FTS5 + vector + dense embedding RRF memory, bi-temporal KG, pinned context, open commitments
-5. **插件与工坊 (`Marketplace`)** — 3 one-click MCP server presets, 6 `SKILL.md` playbooks, `.nyxbot.json` bundle export/import, and zero-dep PDF/DOCX/XLSX/PPTX/MD drag-drop Knowledge Base ingestion
+### In the advanced view
 
-### Pro Control Cabin (`专业全控舱 · Pro (9)`)
-- **Skydive Live · 全双工视听共驾** — 1-click screen share + vision co-pilot (`skydive.visionStep`), SVG HUD overlay, 4 trust modes, Double-`Esc` emergency stop, and **6-digit single-use PC pairing code generator**
-- **Soul & Tuning** · **Studio & Team** · **Cortex & Research** · **Sovereign Forge** · **Sentinel Security (Vault)** · **Overview & Pulse** · **Mesh & IoT** · **Router & Omnichannel**
+It opens in English. **中文** at the top changes it to Chinese, and the device remembers that.
+
+- **Everyday:** Chat with helpers and her computer, Projects and routines, Models, Memory and promises, Plugins and skills (also for your own documents).
+- **Everything else:** Skydive Live (she looks at your screen with you, and pairs your PC with six digits), Soul & Tuning, Studio & Team, Cortex & Research, Sovereign Forge, Sentinel Security with the vault, Overview & Pulse, Mesh & IoT, Router & Omnichannel.
 
 ## 4. Models: API keys, and optional plan sign-in
 
@@ -118,7 +114,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
   - Leave the console's Encrypt Key empty. Encrypted event payloads are not supported.
 - **Discord Gateway**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS` for zero-public-IP WebSocket DM/`@mention` replies, or `DISCORD_WEBHOOK_URL` for outbound alerts.
 - **Slack Events & WhatsApp Cloud**: `/webhooks/slack` (`v0=` HMAC) and `/webhooks/whatsapp` (challenge + HMAC).
-- **Web Push**: Click **🔔 开启推送** in the Cockpit topbar (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
+- **Web Push**: Click **Turn on alerts** under Devices, or at the top of the advanced view (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
 - **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.
 
 ## 7. Operations
