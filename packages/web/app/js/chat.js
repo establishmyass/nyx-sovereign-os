@@ -104,7 +104,7 @@ export function chatScreen() {
   sizes.observe(saved)
 
   function showState() {
-    const waiting = now.querySelector('.question:not(.answered)') !== null
+    const waiting = scroller.querySelector('.question:not(.answered)') !== null
     const isBusy = running !== undefined
     setMood(herFace, waiting ? 'attention' : isBusy ? 'thinking' : 'idle')
     status.textContent = !live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : 'Here for you'
@@ -306,7 +306,7 @@ export function chatScreen() {
    */
   async function answered(words) {
     const decision = plainAnswer(words)
-    const open = [...now.querySelectorAll('.question:not(.answered)')]
+    const open = [...scroller.querySelectorAll('.question:not(.answered)')]
     if (decision === undefined || open.length === 0) return false
     const [card] = open
     const place = card.getBoundingClientRect()

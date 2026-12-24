@@ -20,7 +20,7 @@ describe('@nyx-os/forge', () => {
     kernel.provide('tools', tools)
 
     const forge = await kernel.mount(new NyxForgeService({ dbPath: ':memory:' }))
-    expect(tools.list().length).toBe(13) // 5 forge + 4 mcp + 3 drafts + 1 connector
+    expect(tools.list().length).toBe(20) // 7 for mail and calendars + 5 forge + 4 mcp + 3 drafts + 1 connector
 
     expect(() => forge.forgeTool({
       name: 'custom_bad_secret',

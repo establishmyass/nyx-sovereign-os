@@ -2,6 +2,7 @@
 
 import { h, icon, iconButton, toast } from './dom.js'
 import { copy, markdown } from './markdown.js'
+import { draftSlot } from './drafts.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
 
@@ -42,11 +43,20 @@ const STEPS = {
   pulse_notify: ['Send you an alert', 'activity', 'title'],
   connector_execute: ['Use one of your accounts', 'globe', 'connector'],
   email_inbox_triage: ['Read your mail', 'file'],
+  mail_search: ['Look for mail', 'mail', 'words'],
+  mail_read: ['Read a mail', 'mail'],
+  mail_draft: ['Write a mail', 'mail', 'subject'],
+  mail_organize: ['Sort your mail', 'mail', 'action'],
+  calendar_look: ['Look in your calendar', 'calendar', 'from'],
+  calendar_draft: ['Prepare an event', 'calendar', 'title'],
+  calendar_remove: ['Prepare to remove an event', 'calendar'],
   draft_stage: ['Prepare a draft', 'edit', 'title'],
   artifact_publish: ['Make a page', 'file', 'title'],
   persona_tune: ['Change something about herself', 'moon'],
   skill_read: ['Read a playbook', 'file', 'name'],
 }
+
+const MAKES_DRAFTS = new Set(['mail_draft', 'calendar_draft', 'calendar_remove', 'draft_stage', 'connector_execute'])
 
 /** @param {string} name */
 export const stepName = name => STEPS[name]?.[0] ?? (name.charAt(0).toUpperCase() + name.slice(1)).replaceAll('_', ' ')
@@ -79,6 +89,8 @@ export function createTurn(options = {}) {
   const steps = []
   /** Pages that she really read, with their titles. */
   const pages = new Map()
+  /** Things that she prepared and that wait for the owner's yes. */
+  const drafts = new Map()
   /** @type {Map<string, any>} */
   const questions = new Map()
 
@@ -149,6 +161,7 @@ export function createTurn(options = {}) {
       step.el.dataset.state = ok ? 'done' : 'failed'
       step.el.querySelector('.end').replaceChildren(ok ? icon('check') : blocked ? 'Not done' : 'Didn\'t work')
       step.el.append(h('pre', {}, readable(output).slice(0, 20_000)))
+      if (ok && MAKES_DRAFTS.has(step.name)) for (const [, draft] of output.matchAll(/"(?:draftId|id)":\s*"(drf_[0-9a-f]{8})"/g)) drafts.set(draft, steps.indexOf(step))
       if (ok && step.name === 'web_fetch') {
         const url = /"finalUrl":\s*"(https?:[^"\\]+)"/.exec(output)?.[1]
         const title = /"title":\s*"((?:[^"\\]|\\.)*)"/.exec(output)?.[1]
@@ -181,6 +194,7 @@ export function createTurn(options = {}) {
     finish() {
       endWords()
       thoughts = undefined
+      for (const [id] of [...drafts].sort((a, b) => a[1] - b[1])) el.append(draftSlot(id))
       if (turn.text === '') return
       if (pages.size > 0) {
         el.append(h('div.pages', {}, h('span', {}, 'She read'), [...pages].slice(0, 8).map(([url, title]) =>

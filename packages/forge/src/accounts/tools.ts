@@ -1,0 +1,149 @@
+/**
+ * What she can do with the owner's mail and calendars.
+ * @module @nyx-os/forge/accounts/tools
+ */
+
+import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import type { ActionDraftRecord, StageDraftInput } from '../drafts.ts'
+import { readTime, showTime, type AccountBook } from './index.ts'
+
+const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+const DAY = 86_400_000
+
+export function createAccountTools(book: AccountBook, zone: () => string, stage: (draft: StageDraftInput) => ActionDraftRecord): NyxTool[] {
+  const waits = (draft: { readonly title: string, readonly target: string, readonly payload: Record<string, unknown> }, kind: string, what: string): object => {
+    const { id } = stage({ kind, ...draft })
+    return { draftId: id, status: 'waits for the owner', say: `${what} The owner sees it below your answer and can send, change or reject it there. Don't repeat it, and never say that it is done.` }
+  }
+  return [
+    defineTool({
+      name: 'mail_search',
+      description: 'Find mail of the owner, newest first. Without words it lists the newest. Gives ids for mail_read.',
+      parameters: {
+        words: { type: 'string', description: 'Words that stand in the mail.' },
+        from: { type: 'string' },
+        subject: { type: 'string' },
+        unread: { type: 'boolean' },
+        since: { type: 'string', description: 'A day, like 2026-12-24.' },
+        folder: { type: 'string', description: 'inbox (default), sent, archive, all, spam, trash or a name.' },
+        account: { type: 'string' },
+        limit: { type: 'number' },
+      },
+      execute: async (args) => {
+        const since = text(args.since)
+        const [words, from, subject, folder, account] = [args.words, args.from, args.subject, args.folder, args.account].map(text)
+        const { mails, more, problems } = await book.search({
+          ...(words === undefined ? {} : { words }), ...(from === undefined ? {} : { from }), ...(subject === undefined ? {} : { subject }),
+          ...(folder === undefined ? {} : { folder: folder === 'spam' ? 'junk' : folder }), ...(account === undefined ? {} : { account }),
+          ...(typeof args.unread === 'boolean' ? { unread: args.unread } : {}),
+          ...(since === undefined ? {} : { since: new Date(readTime(since, zone()).at) }),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        })
+        return { mails, ...(more > 0 ? { more } : {}), ...(problems.length > 0 ? { problems } : {}), ...(mails.length === 0 ? { hint: 'Nothing fits. Try fewer words, or folder: all.' } : {}) }
+      },
+    }),
+    defineTool({
+      name: 'mail_read',
+      description: 'Read one mail. With `attachment` it saves that file into your workspace.',
+      parameters: { id: { type: 'string', required: true }, attachment: { type: 'number', description: 'The number of the file.' } },
+      execute: async args => book.read(String(args.id ?? ''), typeof args.attachment === 'number' ? args.attachment : undefined),
+    }),
+    defineTool({
+      name: 'mail_draft',
+      description: 'Write a mail in the owner\'s name. It waits until the owner sends it. For an answer give `answers`, and leave out `to` and `subject`.',
+      parameters: {
+        text: { type: 'string', required: true, description: 'The whole mail, with greeting and the owner\'s name, as plain text.' },
+        to: { type: 'string', description: 'One or more addresses. Never guess one.' },
+        cc: { type: 'string' },
+        bcc: { type: 'string' },
+        subject: { type: 'string' },
+        answers: { type: 'string', description: 'The id of the mail that this answers.' },
+        files: { type: 'array', description: 'Files from your workspace.' },
+        account: { type: 'string' },
+      },
+      execute: async (args) => {
+        const [subject, answers, account] = [args.subject, args.answers, args.account].map(text)
+        return waits(await book.prepareMail({
+          to: args.to, cc: args.cc, bcc: args.bcc, text: String(args.text ?? ''),
+          ...(subject === undefined ? {} : { subject }), ...(answers === undefined ? {} : { answers }), ...(account === undefined ? {} : { account }),
+          ...(Array.isArray(args.files) ? { files: args.files.map(String) } : {}),
+        }), 'mail:send', 'The mail is ready.')
+      },
+    }),
+    defineTool({
+      name: 'mail_organize',
+      description: 'Sort mail of the owner: mark it, or move it to another folder. Nothing is deleted for good.',
+      parameters: {
+        ids: { type: 'array', required: true },
+        action: { type: 'string', required: true, enum: ['read', 'unread', 'star', 'unstar', 'archive', 'trash', 'spam', 'move'] },
+        folder: { type: 'string', description: 'For move.' },
+      },
+      execute: async args => book.organize(Array.isArray(args.ids) ? args.ids.map(String) : [], String(args.action ?? ''), text(args.folder)),
+    }),
+    defineTool({
+      name: 'calendar_look',
+      description: 'See the owner\'s events in all calendars, and where two overlap. Without days it shows today and the next seven.',
+      parameters: { from: { type: 'string', description: 'A day or time, like 2026-12-24.' }, to: { type: 'string', description: 'The last day.' } },
+      execute: async (args) => {
+        const here = zone()
+        const from = text(args.from) === undefined ? readTime(showTime(Date.now(), here, true).slice(4), here).at : readTime(args.from, here).at
+        const last = text(args.to) === undefined ? undefined : readTime(args.to, here)
+        const to = last === undefined ? from + (text(args.from) === undefined ? 8 : 1) * DAY : last.isDay ? last.at + DAY : last.at
+        if (to <= from || to - from > 400 * DAY) throw new Error('Choose at most a year, with the first day first.')
+        const { events, problems } = await book.events(from, to)
+        const timed = events.filter(event => !event.isAllDay)
+        const overlaps = timed.flatMap((event, i) => timed.slice(i + 1).filter(other => other.start < event.end && other.uid !== event.uid).map(other => `${event.title} and ${other.title}, ${showTime(other.start, here)}`))
+        return {
+          now: showTime(Date.now(), here),
+          events: events.slice(0, 150).map(event => ({
+            title: event.title,
+            when: event.isAllDay ? `${showTime(event.start, here, true)}${event.end - event.start > 1.5 * DAY ? ` to ${showTime(event.end - DAY / 2, here, true)}` : ''}, all day` : `${showTime(event.start, here)} to ${showTime(event.end, here).slice(showTime(event.start, here, true) === showTime(event.end, here, true) ? -5 : 0)}`,
+            ...(event.location === '' ? {} : { where: event.location }),
+            ...(event.notes === '' ? {} : { notes: event.notes.slice(0, 400) }),
+            calendar: event.calendar,
+            ...(event.repeats ? { repeats: true } : {}),
+            ...(event.id === '' ? {} : { id: event.id }),
+          })),
+          ...(overlaps.length === 0 ? {} : { overlaps: overlaps.slice(0, 20) }),
+          ...(problems.length === 0 ? {} : { problems }),
+        }
+      },
+    }),
+    defineTool({
+      name: 'calendar_draft',
+      description: 'Prepare a new event for the owner\'s calendar. It waits for their yes. Times are on the owner\'s clock.',
+      parameters: {
+        title: { type: 'string', required: true },
+        start: { type: 'string', required: true, description: 'Like 2026-12-24T15:00, or 2026-12-24 for a whole day.' },
+        end: { type: 'string', description: 'Default: an hour later. For whole days, the last day.' },
+        location: { type: 'string' },
+        notes: { type: 'string' },
+        repeat: { type: 'string', description: 'Like FREQ=WEEKLY;BYDAY=MO' },
+        remindBefore: { type: 'number', description: 'Minutes.' },
+        calendar: { type: 'string' },
+      },
+      execute: async (args) => {
+        const [location, notes, repeat, calendar] = [args.location, args.notes, args.repeat, args.calendar].map(text)
+        return waits(await book.prepareEvent({
+          title: String(args.title ?? ''), start: args.start, end: args.end,
+          ...(location === undefined ? {} : { location }), ...(notes === undefined ? {} : { notes }), ...(repeat === undefined ? {} : { repeat }), ...(calendar === undefined ? {} : { calendar }),
+          ...(typeof args.remindBefore === 'number' ? { remindBefore: args.remindBefore } : {}),
+        }), 'calendar:add', 'The event is ready.')
+      },
+    }),
+    defineTool({
+      name: 'calendar_remove',
+      description: 'Prepare to remove an event, with its id from calendar_look. It waits for the owner\'s yes. A repeating event goes with all its days.',
+      parameters: { id: { type: 'string', required: true }, day: { type: 'string', required: true, description: 'The day on which it is.' } },
+      execute: async (args) => {
+        const { at } = readTime(args.day, zone())
+        const event = (await book.events(at - DAY, at + 2 * DAY)).events.find(item => item.id !== '' && item.id === args.id)
+        if (event === undefined) throw new Error('There is no such event on that day.')
+        return waits({
+          title: `Remove "${event.title}"`, target: event.calendar,
+          payload: { event: event.title, when: event.isAllDay ? showTime(event.start, zone(), true) : showTime(event.start, zone()), ...(event.repeats ? { careful: 'This event repeats. All its days go.' } : {}), calendar: event.calendar, technical: { id: event.id, etag: event.etag } },
+        }, 'calendar:remove', 'It is ready to be removed.')
+      },
+    }),
+  ]
+}

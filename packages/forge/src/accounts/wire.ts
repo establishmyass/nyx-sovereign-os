@@ -1,0 +1,147 @@
+/**
+ * One connection to a mail server: encrypted, read line by line or by a number of bytes.
+ * @module @nyx-os/forge/accounts/wire
+ */
+
+import { connect as connectPlain, isIP, type Socket } from 'node:net'
+import { connect as connectTls } from 'node:tls'
+
+export interface ServerAddress {
+  readonly host: string
+  readonly port: number
+  /** `tls` from the first byte, or `starttls`: the same after a first question. `none` works only on this computer. */
+  readonly security: 'tls' | 'starttls' | 'none'
+}
+
+/** How to prove who the owner is: an app password, or a token from a provider's own sign-in. */
+export interface MailSignIn {
+  readonly user: string
+  readonly password?: string
+  readonly token?: string
+}
+
+export const isThisComputer = (host: string): boolean => /^(?:localhost|127(?:\.\d+){3}|::1)$/.test(host)
+
+const MAX_BYTES = 40_000_000
+
+export class Wire {
+  private readonly chunks: Buffer[] = []
+  private size = 0
+  private problem: Error | undefined
+  private wake: (() => void) | undefined
+  private socket: Socket
+  private readonly host: string
+  private readonly timeoutMs: number
+  isSafe: boolean
+
+  private constructor(socket: Socket, address: ServerAddress, timeoutMs: number) {
+    this.socket = socket
+    this.host = address.host
+    this.timeoutMs = timeoutMs
+    this.isSafe = address.security === 'tls' || isThisComputer(address.host)
+    this.listen()
+  }
+
+  static async open(address: ServerAddress, timeoutMs: number = 20_000): Promise<Wire> {
+    if (address.security === 'none' && !isThisComputer(address.host)) throw new Error('A connection without encryption works only on this computer.')
+    const { host, port } = address
+    const socket = address.security === 'tls' ? connectTls({ host, port, ...nameOf(host) }) : connectPlain({ host, port })
+    await ready(socket, address.security === 'tls' ? 'secureConnect' : 'connect', host, timeoutMs)
+    return new Wire(socket, address, timeoutMs)
+  }
+
+  private listen(): void {
+    const { socket } = this
+    // Questions are short, and each one waits for its answer.
+    socket.setNoDelay(true)
+    socket.on('data', (data: Buffer) => {
+      this.chunks.push(data)
+      this.size += data.length
+      if (this.size > MAX_BYTES) this.fail(new Error('The mail server sent too much at once.'))
+      this.wake?.()
+    })
+    socket.on('error', (error) => { this.fail(new Error(`The connection to ${this.host} broke: ${error.message}`)) })
+    socket.on('close', () => { this.fail(new Error(`${this.host} closed the connection.`)) })
+  }
+
+  private fail(error: Error): void {
+    this.problem ??= error
+    this.wake?.()
+  }
+
+  /** Go on encrypted. Whatever came before that doesn't count any more. */
+  async startTls(): Promise<void> {
+    this.socket.removeAllListeners()
+    this.chunks.length = 0
+    this.size = 0
+    this.socket = connectTls({ socket: this.socket, ...nameOf(this.host) })
+    await ready(this.socket, 'secureConnect', this.host, this.timeoutMs)
+    this.isSafe = true
+    this.listen()
+  }
+
+  private async more(): Promise<void> {
+    if (this.problem !== undefined) throw this.problem
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await new Promise<void>((resolve) => {
+      this.wake = resolve
+      timer = setTimeout(() => { this.fail(new Error(`${this.host} didn't answer in time.`)) }, this.timeoutMs)
+    })
+    clearTimeout(timer)
+    this.wake = undefined
+  }
+
+  private all(): Buffer {
+    if (this.chunks.length > 1) this.chunks.splice(0, this.chunks.length, Buffer.concat(this.chunks))
+    return this.chunks[0] ?? Buffer.alloc(0)
+  }
+
+  private take(count: number): Buffer {
+    const data = this.all()
+    const taken = Buffer.from(data.subarray(0, count))
+    const rest = data.subarray(count)
+    this.chunks.splice(0, this.chunks.length, ...(rest.length === 0 ? [] : [rest]))
+    this.size = rest.length
+    return taken
+  }
+
+  async readLine(): Promise<Buffer> {
+    for (;;) {
+      const end = this.all().indexOf('\r\n')
+      if (end !== -1) return this.take(end + 2).subarray(0, end)
+      await this.more()
+    }
+  }
+
+  async readBytes(count: number): Promise<Buffer> {
+    if (count > MAX_BYTES) throw new Error('This mail is too large to read.')
+    while (this.size < count) await this.more()
+    return this.take(count)
+  }
+
+  write(data: string | Buffer): void { this.socket.write(data) }
+
+  close(): void {
+    this.socket.removeAllListeners()
+    this.socket.on('error', () => undefined)
+    this.socket.end()
+    setTimeout(() => { this.socket.destroy() }, 1000).unref()
+  }
+}
+
+/** Whose certificate it has to be. On this computer, as with a mail bridge, a self-made one is fine. */
+const nameOf = (host: string): { servername?: string, rejectUnauthorized: boolean } => ({ ...(isIP(host) === 0 ? { servername: host } : {}), rejectUnauthorized: !isThisComputer(host) })
+
+async function ready(socket: Socket, event: string, host: string, timeoutMs: number): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => { socket.destroy(); reject(new Error(`${host} didn't answer in time.`)) }, timeoutMs)
+    socket.once(event, () => { clearTimeout(timer); socket.removeAllListeners('error'); resolve() })
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer)
+      reject(new Error(error.code === 'ENOTFOUND' ? `Nobody knows the server ${host}.` : `${host} can't be reached: ${error.message}`))
+    })
+  })
+}
+
+export const xoauth2 = ({ user, token = '' }: MailSignIn): string => Buffer.from(`user=${user}\x01auth=Bearer ${token}\x01\x01`).toString('base64')
+export const plainSignIn = ({ user, password = '' }: MailSignIn): string => Buffer.from(`\0${user}\0${password}`).toString('base64')

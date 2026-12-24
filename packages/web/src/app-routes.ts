@@ -6,7 +6,7 @@
 import { lookup } from 'node:dns/promises'
 import type { NyxAgentService } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
-import type { NyxForgeService } from '@nyx-os/forge'
+import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
   DOMAIN_SETTING,
   chosenDomain,
@@ -77,6 +77,15 @@ async function testDomain(domain: string): Promise<{ works: boolean, reason?: st
   }
 }
 
+/** What went wrong, for the owner to read. */
+async function inWords<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work()
+  } catch (error) {
+    throw new RequestError(error instanceof Error ? error.message : String(error))
+  }
+}
+
 export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
   const memory = (): NyxMemoryService => kernel.require<NyxMemoryService>('memory')
@@ -105,6 +114,12 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     return Object.entries(MODEL_CHOICES).find(([, choice]) => routes.every(([role, route]) => route === choice(role)))?.[0] ?? 'custom'
   }
 
+  const accounts = (): AccountBook | undefined => kernel.get<NyxForgeService>('forge')?.accounts
+  const needAccounts = (): AccountBook => {
+    const book = accounts()
+    if (book === undefined) throw new RequestError('Accounts are not available here.')
+    return book
+  }
   const environment = (name: string): string | undefined => kernel.require<CredentialsVault>('vault').resolve(name)
   const canSetAddress = (): boolean => environment('NYX_DOMAIN_IN_APP') === 'true'
   const readAddress = (): object => ({
@@ -127,6 +142,16 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
       }
     }),
+    get('/api/drafts', (url) => {
+      const forge = kernel.get<NyxForgeService>('forge')
+      const ids = (url.searchParams.get('ids') ?? '').split(',').slice(0, 50)
+      return { drafts: ids.map(id => forge?.getDraft(id)).filter(draft => draft !== undefined) }
+    }),
+    post('/api/drafts/decide', async (body) => {
+      const edited = typeof body.changes === 'object' && body.changes !== null ? JSON.stringify(body.changes) : undefined
+      const draft = await inWords(() => kernel.require<NyxForgeService>('forge').decideDraft({ id: text(body.id), decision: body.decision === 'approve' ? 'approve' : 'reject', ...(edited === undefined ? {} : { editedPayloadJson: edited }) }))
+      return { draft }
+    }, 1_048_576),
     post('/api/activity/cancel-schedule', body => ({ removed: agent().deleteScheduledTask(text(body.id)) })),
     post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id)) })),
 
@@ -155,6 +180,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           dailyLimitUsd: router().dailySummary().dailyBudgetUsd,
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
+        accounts: accounts()?.list() ?? [],
         search: vault.listSecretStatus(Object.keys(SEARCH_KEYS)).map(entry => ({ name: entry.key, label: SEARCH_KEYS[entry.key], configured: entry.configured })),
         voice: {
           canListen: llm?.canTranscribe() ?? false,
@@ -207,6 +233,14 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       else vault.setSecret(name, value)
       return { configured: vault.has(name) }
     }),
+    post('/api/nyx/account', async (body) => {
+      const optional = (name: string): Record<string, string> => text(body[name]) === '' ? {} : { [name]: text(body[name]) }
+      const account = await inWords(() => needAccounts().add({ provider: text(body.provider), ...optional('address'), ...optional('password'), ...optional('name'), ...optional('label'), ...optional('user'), ...optional('imapHost'), ...optional('smtpHost'), ...optional('caldav'), ...optional('link') }))
+      return { account }
+    }),
+    post('/api/nyx/account/microsoft', async body => inWords(() => needAccounts().startMicrosoft({ client: text(body.client), address: text(body.address), name: text(body.name) }))),
+    post('/api/nyx/account/microsoft/finish', async body => ({ account: await inWords(() => needAccounts().finishMicrosoft(text(body.id))) ?? null })),
+    post('/api/nyx/account/remove', body => ({ removed: needAccounts().remove(text(body.id)) })),
     post('/api/nyx/test-search', async () => {
       const out = await kernel.require<ToolRegistry>('tools').get('web_search')?.execute({ query: 'weather forecast', limit: 1 }, { sessionId: 'test-search', actor: 'owner', kernel }) as { results?: unknown[], searchedWith?: string, problems?: string[] } | undefined
       return { works: (out?.results?.length ?? 0) > 0, with: out?.searchedWith ?? '', problems: out?.problems ?? [] }
