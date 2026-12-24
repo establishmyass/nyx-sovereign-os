@@ -1,0 +1,203 @@
+/**
+ * Use the app in a real browser, on a phone-size and a desktop-size screen, and take pictures of what the owner sees.
+ * GitHub's checks run it with their own Chrome and keep the pictures for two weeks. It starts a server of its own in
+ * a temporary folder, with a stand-in for the AI model, so it needs no key and touches nothing of yours.
+ *
+ *   node scripts/check-screens/check.mjs <Chrome's program> [<folder for pictures>] [<part of a scenario's name>]
+ *
+ * Each file in `scenarios` is one way of using her. It gets the tools below and throws when something is wrong.
+ */
+
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { totpCode, totpStep } from '../../packages/auth/src/totp.ts'
+import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
+
+const [chromeProgram = 'google-chrome', pictures = mkdtempSync(join(tmpdir(), 'nyx-screens-')), only = ''] = process.argv.slice(2)
+const PORT = 3090
+const HOME = `http://localhost:${PORT}`
+const TOKEN = 'a-token-for-this-check-only'
+const PASSWORD = 'quiet moon over water'
+const SIZES = { phone: { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, desktop: { width: 1360, height: 860, deviceScaleFactor: 1, mobile: false } }
+const folder = mkdtempSync(join(tmpdir(), 'nyx-screens-home-'))
+const wait = ms => new Promise(done => setTimeout(done, ms))
+mkdirSync(pictures, { recursive: true })
+
+async function until(what, attempt, seconds = 12) {
+  let problem
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(100)) {
+    try {
+      const found = await attempt()
+      if (found) return found
+    } catch (error) {
+      problem = error
+    }
+  }
+  throw new Error(`${what} didn't happen. ${problem?.message ?? ''}`)
+}
+
+// ── The AI model, played from a script ─────────────────────────────────────
+const parts = []
+const model = await startDeepSeekStandin({
+  replies: (request) => {
+    const asked = request.messages.findLastIndex(message => message.role === 'user')
+    const words = String(request.messages[asked]?.content ?? '')
+    const part = parts.findLast(item => item.pattern.test(words))
+    const step = request.messages.slice(asked + 1).filter(message => message.role === 'assistant').length
+    return part?.replies[Math.min(step, part.replies.length - 1)] ?? { content: 'Okay.' }
+  },
+})
+/** What she answers to a message that fits the pattern: one reply for each step she takes. */
+const answer = (pattern, ...replies) => { parts.push({ pattern, replies }) }
+
+const said = []
+function start(program, args, env = {}) {
+  const child = spawn(program, args, { env: { ...process.env, ...env } })
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said.push(String(data)) })
+  return child
+}
+const server = start(process.execPath, [join(import.meta.dirname, '../../packages/cli/dist/bin.js'), 'up', '--port', String(PORT)], {
+  NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TZ: 'America/Chicago',
+})
+const chrome = start(chromeProgram, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--remote-debugging-port=9334', `--user-data-dir=${join(folder, 'chrome')}`, 'about:blank'], { TZ: 'America/Chicago' })
+
+/** One tab, driven the way a person uses it: by what stands on the screen. */
+async function openTab() {
+  const target = await until('Chrome\'s start', async () => (await (await fetch('http://127.0.0.1:9334/json/list')).json()).find(item => item.type === 'page'), 30)
+  const socket = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail })
+  const waiting = new Map()
+  const problems = []
+  let id = 0
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data)
+    if (message.id !== undefined) {
+      const { done, fail } = waiting.get(message.id)
+      waiting.delete(message.id)
+      if (message.error) fail(new Error(message.error.message))
+      else done(message.result)
+    } else if (message.method === 'Runtime.exceptionThrown') {
+      const { exception, text } = message.params.exceptionDetails
+      problems.push(exception?.description ?? text)
+    } else if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error' && !/40[19]|favicon/.test(message.params.entry.text)) {
+      problems.push(`${message.params.entry.text} ${message.params.entry.url ?? ''}`)
+    }
+  }
+  const send = (method, params = {}) => new Promise((done, fail) => { id += 1; waiting.set(id, { done, fail }); socket.send(JSON.stringify({ id, method, params })) })
+  await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable')
+  const run = async (expression) => {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true })
+    if (exceptionDetails !== undefined) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    return result.value
+  }
+  const tab = {
+    problems, run, send,
+    async size(name) {
+      await send('Emulation.setDeviceMetricsOverride', SIZES[name])
+      await send('Emulation.setTouchEmulationEnabled', { enabled: SIZES[name].mobile })
+      tab.sizeName = name
+    },
+    async open(path) {
+      await send('Page.navigate', { url: `${HOME}${path}` })
+      await until(`The page ${path}`, () => run('document.readyState === "complete" && document.body.innerText.trim() !== ""'))
+      await wait(250)
+    },
+    text: () => run('document.body.innerText'),
+    /** Wait until these words stand on the screen. */
+    sees: (words, seconds) => until(`"${words}" on the screen`, async () => {
+      const text = await tab.text()
+      if (words instanceof RegExp ? words.test(text) : text.includes(words)) return true
+      throw new Error(`There is:\n${text.slice(0, 1500)}`)
+    }, seconds),
+    /** Press the button, link or summary with this label. The last one on top counts, so an open dialog wins. */
+    press: label => until(`Pressing "${label}"`, () => run(`(() => {
+      const root = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document
+      const all = [...root.querySelectorAll('button, a, summary, label.check, [role=button]')].filter(item => item.checkVisibility() && !item.disabled)
+      const nameOf = item => (item.getAttribute('aria-label') ?? item.innerText).trim()
+      const found = all.find(item => nameOf(item) === ${JSON.stringify(label)}) ?? all.find(item => nameOf(item).startsWith(${JSON.stringify(label)}))
+      if (found === undefined) throw new Error('There is: ' + all.map(nameOf).join(' | ').slice(0, 900))
+      found.scrollIntoView({ block: 'center' })
+      found.click()
+      return true
+    })()`)),
+    /** Fill in the field with this label or name. */
+    fill: (label, value) => until(`Filling in "${label}"`, () => run(`(() => {
+      const root = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document
+      const field = [...root.querySelectorAll('input, textarea, select')].find(item => [item.getAttribute('aria-label'), item.name, item.labels?.[0]?.innerText.trim(), item.placeholder].includes(${JSON.stringify(label)}))
+      if (field === undefined) throw new Error('No such field.')
+      field.scrollIntoView({ block: 'center' })
+      field.focus()
+      field.value = ${JSON.stringify(value)}
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    })()`)),
+    async write(message) {
+      await until('The field for a message', () => run('document.querySelector(".composer textarea") !== null'))
+      await run(`(() => { const field = document.querySelector('.composer textarea'); field.value = ${JSON.stringify(message)}; field.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.composer .send').click() })()`)
+    },
+    /** A picture of the screen. It also checks that nothing is wider than the screen. */
+    async shot(name) {
+      await wait(350)
+      const wide = await run(`(() => {
+        const width = document.documentElement.clientWidth
+        const isInScroller = item => { for (let el = item.parentElement; el; el = el.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(el).overflowX)) return true; return false }
+        return [...document.querySelectorAll('body *')].filter(item => item.checkVisibility() && item.getBoundingClientRect().right > width + 1 && !isInScroller(item)).slice(0, 3).map(item => item.outerHTML.slice(0, 160))
+      })()`)
+      const { data } = await send('Page.captureScreenshot')
+      writeFileSync(join(pictures, `${name}-${tab.sizeName}.png`), Buffer.from(data, 'base64'))
+      if (wide.length > 0) throw new Error(`${name} is wider than the ${tab.sizeName}: ${wide.join('\n')}`)
+    },
+  }
+  return tab
+}
+
+let cookie = ''
+const api = async (path, body) => {
+  const response = await fetch(`${HOME}${path}`, { headers: { cookie, origin: HOME, 'content-type': 'application/json' }, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) })
+  const data = await response.json()
+  if (!response.ok || data.ok === false) throw new Error(`${path}: ${JSON.stringify(data)}`)
+  const found = /nyx_session=[^;]+/.exec(response.headers.get('set-cookie') ?? '')?.[0]
+  if (found !== undefined) cookie = found
+  return data
+}
+
+let failed = 0
+let page
+try {
+  await until('The start of the server', async () => (await fetch(`${HOME}/api/health`)).ok, 30)
+  const draft = await api('/api/auth/setup/start', { token: TOKEN })
+  const usedStep = totpStep()
+  await api('/api/auth/setup/finish', { token: TOKEN, draftId: draft.draftId, password: PASSWORD, code: totpCode(draft.secret, usedStep), deviceName: 'The check' })
+  page = await openTab()
+  await page.size('phone')
+  await page.open('/')
+  // The browser takes over the sign-in of the check. The sign-in page itself is tried with the desktop app.
+  await page.send('Network.setCookie', { url: HOME, name: 'nyx_session', value: cookie.slice(cookie.indexOf('=') + 1), httpOnly: true, sameSite: 'Strict' })
+
+  for (const file of readdirSync(join(import.meta.dirname, 'scenarios')).filter(name => name.endsWith('.mjs') && name.includes(only)).sort()) {
+    const { default: scenario, title } = await import(`./scenarios/${file}`)
+    page.problems.length = 0
+    try {
+      await scenario({ page, api, answer, model, until, wait, folder, home: HOME })
+      if (page.problems.length > 0) throw new Error(`The page reported: ${page.problems.join('\n')}`)
+      console.log(`ok      ${title}`)
+    } catch (error) {
+      failed += 1
+      console.log(`FAILED  ${title}\n        ${String(error.message).replaceAll('\n', '\n        ')}`)
+      await page.shot(`failed-${file.replace('.mjs', '')}`).catch(() => undefined)
+    }
+  }
+  if (model.refusals.length > 0) throw new Error(`The model would have refused: ${JSON.stringify(model.refusals)}`)
+} catch (error) {
+  console.log(said.join('').slice(-3000))
+  throw error
+} finally {
+  chrome.kill()
+  server.kill()
+  await model.close()
+}
+console.log(failed === 0 ? `\nEverything works. Pictures: ${pictures}` : `\n${failed} didn't work.`)
+process.exit(failed === 0 ? 0 : 1)

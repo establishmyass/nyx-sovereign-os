@@ -6,7 +6,7 @@ import type { LlmAttachment } from '@nyx-os/llm'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
-const PICTURE: LlmAttachment = { kind: 'image', mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=', filename: 'cat.png' }
+const PICTURE: LlmAttachment = { kind: 'image', mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=' }
 
 describe('long conversations', () => {
   let folder: string
