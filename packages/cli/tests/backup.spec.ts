@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { totpCode, totpStep } from '@nyx-os/auth'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
@@ -68,7 +69,43 @@ describe('backups', () => {
       await expect(importSovereignBackup({ homeDir: home, inPath: copy, passphrase })).rejects.toThrow('Nothing was changed')
     }
     expect(readFileSync(join(home, 'skills', 'a', 'SKILL.md'), 'utf8')).toBe('Newer')
-    expect(readdirSync(home)).toEqual(['skills'])
+    expect(readdirSync(home).filter(name => name !== '.running')).toEqual(['skills'])
+  })
+
+  it('keeps odd names, the newest rows and a folder that replaced a file, and sets aside what was there', async () => {
+    const work = join(home, 'workspace')
+    mkdirSync(join(work, 'docs'), { recursive: true })
+    const names = ['..\\..\\notes.txt', 'docs\\a.txt', 'travel-journal', 'notes']
+    for (const name of names) writeFileSync(join(work, name), name)
+    writeFileSync(join(home, '.master.key'), 'a'.repeat(64))
+    const db = new DatabaseSync(join(work, 'own.db'))
+    db.exec('PRAGMA journal_mode = WAL; CREATE TABLE a (b); INSERT INTO a VALUES (7)')
+    const night = join(folder, 'night.nyxbak')
+    const copy = join(folder, 'copy.nyxbak')
+    await exportSovereignBackup({ homeDir: home, outPath: night })
+    await exportSovereignBackup({ homeDir: home, outPath: copy, passphrase: PHRASE })
+    db.close()
+
+    // Another server, with a vault, a key and files of its own.
+    const other = join(folder, 'other')
+    const first = await boot(other)
+    first.vault.setSecret('BRAVE_API_KEY', 'standin-key')
+    const sealed = first.vault.seal('hush', 'test')
+    await stop()
+    mkdirSync(join(other, 'workspace', 'notes'))
+    const ownNight = join(folder, 'own-night.nyxbak')
+    await exportSovereignBackup({ homeDir: other, outPath: ownNight })
+    const { before = '' } = await importSovereignBackup({ homeDir: other, inPath: copy, passphrase: PHRASE })
+    for (const name of names) expect(readFileSync(join(other, 'workspace', name), 'utf8')).toBe(name)
+    const read = new DatabaseSync(join(other, 'workspace', 'own.db'))
+    expect(read.prepare('SELECT b FROM a').get()).toEqual({ b: 7 })
+    read.close()
+    expect(existsSync(join(before, 'vault.enc.json'))).toBe(true)
+    // She starts, and what was closed with the key from before still opens.
+    expect((await boot(other)).vault.unseal(sealed, 'test')).toBe('hush')
+    await stop()
+    await importSovereignBackup({ homeDir: other, inPath: ownNight })
+    expect((await boot(other)).vault.resolve('BRAVE_API_KEY')).toBe('standin-key')
   })
 
   it('makes one every night, keeps seven, and makes up for a night when it was off', async () => {
@@ -85,8 +122,10 @@ describe('backups', () => {
     for (let day = 0; day < 8; day += 1) await backups.make(at + day * 24 * HOUR + 1000)
     expect(readdirSync(join(home, 'backups'))).toHaveLength(7)
     expect(backups.status()).toMatchObject({ count: 7, problem: '' })
-    // It opens with the key of this server.
+    // It opens with the key of this server, but not under her feet.
     const file = join(home, 'backups', readdirSync(join(home, 'backups'))[0] ?? '')
+    await expect(importSovereignBackup({ homeDir: home, inPath: file })).rejects.toThrow('stop her first')
+    await stop()
     expect((await importSovereignBackup({ homeDir: home, inPath: file })).restoredFiles).toBeGreaterThan(5)
   })
 
@@ -101,7 +140,8 @@ describe('backups', () => {
     const { data: { recoveryCodes: [recovery] }, cookie } = await post('/api/auth/setup/finish', { token: 'start-token-0123456789', draftId: offer.draftId, password, code: totpCode(offer.secret, totpStep()) })
     expect((await post('/api/backup/copy', { passphrase: PHRASE })).status).toBe(401)
     expect((await post('/api/backup/copy', { passphrase: 'short', password, code: recovery }, cookie)).data.error).toContain('12 characters')
-    expect((await post('/api/backup/copy', { passphrase: PHRASE, password: 'wrong', code: recovery }, cookie)).data).toMatchObject({ ok: false })
+    // 401 would tell the app that it is signed out.
+    expect(await post('/api/backup/copy', { passphrase: PHRASE, password: 'wrong', code: recovery }, cookie)).toMatchObject({ status: 403, data: { ok: false } })
     expect(readdirSync(home).includes('backups') ? readdirSync(join(home, 'backups')) : []).toEqual([])
     const { data: { id } } = await post('/api/backup/copy', { passphrase: PHRASE, password, code: recovery }, cookie)
     expect((await fetch(`${nyx.http.baseUrl}/api/backup/copy?id=${id}`)).status).toBe(401)

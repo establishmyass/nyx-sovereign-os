@@ -229,7 +229,7 @@ export function devicesScreen() {
     })
     if (!done) return
     const link = h('a.button', { href: `/api/backup/copy?id=${encodeURIComponent(made.id)}`, download: '' }, `Save the file, ${showSize(made.size)}`)
-    await ask({ title: 'Your copy is ready', about: 'To bring it back on a server: nyx restore, and the name of the file.', fields: [link, made.leftOut === 0 ? '' : h('small', {}, `${made.leftOut} very large files from her workspace are not in it.`)], action: 'Done', cancel: null, submit: () => undefined })
+    await ask({ title: 'Your copy is ready', about: 'To bring it back on a server: nyx restore, and the name of the file.', fields: [link, made.leftOut === 0 ? '' : h('small', {}, `${made.leftOut} files in her workspace were too large or could not be read, so they are not in it.`)], action: 'Done', cancel: null, submit: () => undefined })
   }
 
   async function signOut() {

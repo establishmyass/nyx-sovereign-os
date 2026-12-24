@@ -10,7 +10,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync }
 import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Readable, Transform, type TransformCallback } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip, gunzipSync } from 'node:zlib'
 
@@ -19,100 +19,155 @@ const TAG_BYTES = 16
 /** Files in her workspace beyond these are left out: they can be made or fetched again. */
 const MAX_WORK_FILE = 50_000_000
 const MAX_WORK = 1_000_000_000
-const NOT_KEPT = new Set(['node_modules', '.git', '.venv', '__pycache__', '.cache'])
+const NOT_KEPT = new Set(['node_modules', '.venv', '__pycache__', '.cache'])
+/** These belong together, so a restore never leaves an old one beside new ones. */
+const TOGETHER = ['vault.enc.json', 'state', 'skills', 'artifacts']
+/** Keys from before a restore. Backups and sealed values from back then still open with them. */
+const OLD_KEYS = '.old-keys'
+const WRONG = 'This backup doesn\'t open. The passphrase is wrong, or the file is damaged. Nothing was changed.'
 
 export interface BackupResult {
   readonly outPath: string
   readonly fileCount: number
   readonly bytes: number
-  /** Files in the workspace that were too large. */
+  /** Files in the workspace that were too large or couldn't be read. */
   readonly leftOut: number
 }
 
-/** A backup without a passphrase opens only with the key of the server that made it. */
-function keyMaterialOf(homeDir: string, passphrase: string | undefined): string {
-  if (passphrase !== undefined && passphrase.trim() !== '') return passphrase.trim()
-  const path = join(homeDir, '.master.key')
-  if (existsSync(path)) return readFileSync(path, 'utf8').trim()
-  const fromEnv = process.env.NYX_MASTER_KEY?.trim()
-  if (fromEnv) return fromEnv
-  throw new Error('A backup needs --passphrase, or the file .master.key in her home folder.')
+const linesOf = (path: string): string[] => existsSync(path) ? readFileSync(path, 'utf8').split('\n').map(line => line.trim()).filter(Boolean) : []
+
+/** What opens a backup: the passphrase, or else a key that this server has or had. The first one also closes a new backup. */
+function secretsOf(homeDir: string, passphrase: string | undefined): string[] {
+  if (passphrase !== undefined && passphrase.trim() !== '') return [passphrase.trim()]
+  const all = [...linesOf(join(homeDir, '.master.key')), process.env.NYX_MASTER_KEY?.trim() ?? '', ...linesOf(join(homeDir, OLD_KEYS))].filter(Boolean)
+  if (all.length === 0) throw new Error('A backup needs --passphrase, or the file .master.key in her home folder.')
+  return [...new Set(all)]
 }
 
-function* filesIn(folder: string, isKept: (name: string) => boolean = () => true): Generator<string> {
-  if (!existsSync(folder)) return
-  for (const name of readdirSync(folder)) {
-    if (!isKept(name)) continue
-    const path = join(folder, name)
-    const about = lstatSync(path, { throwIfNoEntry: false })
-    if (about?.isDirectory() === true) yield* filesIn(path, isKept)
-    // A link could lead anywhere, so it isn't followed.
-    else if (about?.isFile() === true && !/-(?:wal|shm|journal)$/.test(name)) yield path
+/** A program that serves from this home folder holds this until it ends, however it ends. */
+export function holdHome(homeDir: string): (() => void) | undefined {
+  mkdirSync(homeDir, { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(join(homeDir, '.running'))
+  try {
+    db.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE')
+    return () => { if (db.isOpen) db.close() }
+  } catch {
+    db.close()
+    return undefined
   }
 }
 
-/** Write everything into one file. It gets its name only when it is whole. */
+const isGone = (error: unknown): boolean => (error as { code?: unknown } | undefined)?.code === 'ENOENT'
+
+/** Write everything into one file. It gets its name only when it is whole, and was read back to prove it. */
 export async function exportSovereignBackup(options: { readonly homeDir: string, readonly outPath: string, readonly passphrase?: string | undefined, readonly workspace?: string | undefined }): Promise<BackupResult> {
   const homeDir = resolve(options.homeDir)
   const outPath = resolve(options.outPath)
   const hasPassphrase = options.passphrase !== undefined && options.passphrase.trim() !== ''
-  const secret = keyMaterialOf(homeDir, options.passphrase)
-  const files = ['vault.enc.json', 'settings.json', '.env'].map(name => join(homeDir, name)).filter(path => existsSync(path))
-  for (const name of ['state', 'skills', 'artifacts']) files.push(...filesIn(join(homeDir, name)))
-  let leftOut = 0
-  let workBytes = 0
+  const [secret = ''] = secretsOf(homeDir, options.passphrase)
   const workspace = resolve(options.workspace ?? join(homeDir, 'workspace'))
-  if (workspace.startsWith(homeDir + sep)) {
-    for (const path of filesIn(workspace, name => !NOT_KEPT.has(name))) {
-      const { size } = statSync(path)
-      if (size > MAX_WORK_FILE || workBytes + size > MAX_WORK) { leftOut += 1; continue }
-      workBytes += size
-      files.push(path)
+  let leftOut = 0
+
+  function* filesIn(folder: string, isWork: boolean): Generator<string> {
+    let names: string[] = []
+    try {
+      names = readdirSync(folder)
+    } catch (error) {
+      if (isGone(error)) return
+      if (!isWork) throw error
+      leftOut += 1
+    }
+    for (const name of names) {
+      if (isWork && NOT_KEPT.has(name)) continue
+      const path = join(folder, name)
+      const about = lstatSync(path, { throwIfNoEntry: false })
+      // What a database keeps beside its file goes into the copy of it.
+      const isPart = names.includes(name.replace(/-(?:wal|shm|journal)$/, '')) && /-(?:wal|shm|journal)$/.test(name)
+      if (about?.isDirectory() === true) yield* filesIn(path, isWork)
+      // A link could lead anywhere, so it isn't followed.
+      else if (about?.isFile() === true && !isPart) yield path
     }
   }
 
   mkdirSync(dirname(outPath), { recursive: true })
   const work = mkdtempSync(join(dirname(outPath), '.nyx-backup-'))
   const unfinished = join(work, 'unfinished')
+  const copy = join(work, 'copy')
   let fileCount = 0
-  async function* one(path: string, source: string): AsyncGenerator<Buffer> {
-    const about = statSync(source, { throwIfNoEntry: false })
-    // It may be gone since it was listed.
-    if (about === undefined) return
-    const head = Buffer.from(JSON.stringify({ path, mode: about.mode, size: about.size }))
+  const headOf = (path: string, mode: number, size: number): Buffer => {
+    const head = Buffer.from(JSON.stringify({ path: relative(homeDir, path).split(sep).join('/'), mode, size }))
     const length = Buffer.alloc(4)
     length.writeUInt32BE(head.length)
-    yield Buffer.concat([length, head])
-    let size = 0
-    if (about.size > 0) for await (const chunk of createReadStream(source, { end: about.size - 1 }) as AsyncIterable<Buffer>) { size += chunk.length; yield chunk }
-    if (size !== about.size) throw new Error(`"${basename(path)}" got shorter while it was copied.`)
     fileCount += 1
+    return Buffer.concat([length, head])
+  }
+  // A file is read at once. So one that is replaced meanwhile is the old or the new one, never half of both.
+  function* whole(path: string, bytes: Buffer, mode: number): Generator<Buffer> { yield headOf(path, mode, bytes.length); yield bytes }
+  const copyDatabase = (path: string): void => {
+    rmSync(copy, { force: true })
+    const db = new DatabaseSync(path)
+    try {
+      db.exec('PRAGMA busy_timeout = 10000')
+      db.exec(`VACUUM INTO '${copy.replaceAll('\'', '\'\'')}'`)
+    } finally {
+      db.close()
+    }
+  }
+  async function* copied(path: string): AsyncGenerator<Buffer> {
+    yield headOf(path, 0o600, statSync(copy).size)
+    yield* createReadStream(copy) as AsyncIterable<Buffer>
   }
   async function* pieces(): AsyncGenerator<Buffer> {
+    // With a passphrase it opens on another server too, so the key of the vault goes along.
     if (hasPassphrase) {
-      // With a passphrase it opens on another server too, so the key of the vault goes along.
-      const key = join(homeDir, '.master.key')
-      const copy = join(work, 'key')
-      if (existsSync(key)) yield* one('.master.key', key)
-      else if (process.env.NYX_MASTER_KEY?.trim()) {
-        writeFileSync(copy, scryptSync(process.env.NYX_MASTER_KEY.trim(), 'nyx-os-vault-v1', 32).toString('hex'), { mode: 0o600 })
-        yield* one('.master.key', copy)
-      }
+      const fromEnv = process.env.NYX_MASTER_KEY?.trim()
+      const keys = [...(fromEnv ? [scryptSync(fromEnv, 'nyx-os-vault-v1', 32).toString('hex')] : []), ...linesOf(join(homeDir, '.master.key')), ...linesOf(join(homeDir, OLD_KEYS))]
+      if (keys[0] !== undefined) yield* whole(join(homeDir, '.master.key'), Buffer.from(keys[0]), 0o600)
+      if (keys.length > 1) yield* whole(join(homeDir, OLD_KEYS), Buffer.from(keys.slice(1).join('\n')), 0o600)
     }
-    for (const path of files) {
-      let source = path
-      if (path.endsWith('.sqlite') && !path.startsWith(workspace + sep)) {
-        source = join(work, 'copy.sqlite')
-        rmSync(source, { force: true })
-        const db = new DatabaseSync(path)
-        try {
-          db.exec('PRAGMA busy_timeout = 10000')
-          db.exec(`VACUUM INTO '${source.replaceAll('\'', '\'\'')}'`)
-        } finally {
-          db.close()
-        }
+    const own = function* (): Generator<string> {
+      yield* ['vault.enc.json', 'settings.json', '.env'].map(name => join(homeDir, name)).filter(path => existsSync(path))
+      for (const name of ['state', 'skills', 'artifacts']) yield* filesIn(join(homeDir, name), false)
+    }
+    for (const path of own()) {
+      if (path.endsWith('.sqlite')) {
+        copyDatabase(path)
+        yield* copied(path)
+        continue
       }
-      yield* one(relative(homeDir, path).replaceAll('\\', '/'), source)
+      let bytes: Buffer
+      try {
+        bytes = readFileSync(path)
+      } catch (error) {
+        if (isGone(error)) continue
+        throw error
+      }
+      yield* whole(path, bytes, 0o600)
+    }
+    let workBytes = 0
+    if (workspace.startsWith(homeDir + sep)) {
+      for (const path of filesIn(workspace, true)) {
+        let bytes: Buffer
+        let mode: number
+        let isDatabase = false
+        try {
+          const about = statSync(path)
+          if (about.size > MAX_WORK_FILE || workBytes + about.size > MAX_WORK) { leftOut += 1; continue }
+          ;({ mode } = about)
+          bytes = readFileSync(path)
+          // Its newest rows may still stand beside it.
+          if (bytes.subarray(0, 15).toString('latin1') === 'SQLite format 3' && (statSync(`${path}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0) {
+            copyDatabase(path)
+            isDatabase = true
+          }
+        } catch (error) {
+          if (!isGone(error)) leftOut += 1
+          continue
+        }
+        workBytes += bytes.length
+        if (isDatabase) yield* copied(path)
+        else yield* whole(path, bytes, mode)
+      }
     }
     yield Buffer.alloc(4)
   }
@@ -123,6 +178,9 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     writeFileSync(unfinished, `${JSON.stringify({ format: FORMAT, createdAt: Date.now(), salt: salt.toString('base64'), iv: iv.toString('base64') })}\n`, { mode: 0o600, flag: 'wx' })
     await pipeline(Readable.from(pieces()), createGzip(), cipher, createWriteStream(unfinished, { flags: 'a' }))
     writeFileSync(unfinished, cipher.getAuthTag(), { flag: 'a' })
+    // Better to find out now than on the day when it is needed.
+    const proven = await unpackBackup(unfinished, [secret], undefined).catch(() => undefined)
+    if (proven?.length !== fileCount) throw new Error('The backup was written, but it could not be read back.')
     renameSync(unfinished, outPath)
     return { outPath, fileCount, bytes: statSync(outPath).size, leftOut }
   } finally {
@@ -130,42 +188,45 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
   }
 }
 
-/** Where a file of a backup belongs. Nothing in a backup may leave her home folder. */
+/** Where a file of a backup belongs. Nothing in a backup may leave her home folder, or stand among what isn't part of one. */
 function targetOf(root: string, path: string): string {
-  const target = resolve(root, path)
-  if (path === '' || path.includes('\0') || !target.startsWith(root + sep)) throw new Error(`This backup holds a file with a bad name: "${path.slice(0, 100)}".`)
+  // Windows allows fewer signs in names than Linux.
+  const name = sep === '\\' ? path.replace(/[\\:*?"<>|]/g, '_') : path
+  const target = resolve(root, name)
+  const [top = ''] = relative(root, target).split(sep)
+  if (path === '' || path.includes('\0') || !target.startsWith(root + sep) || top === 'backups' || top.startsWith('before-restore-') || (top.startsWith('.') && !['.master.key', '.env', OLD_KEYS].includes(top))) throw new Error(`This backup holds a file with a bad name: "${path.slice(0, 100)}".`)
   return target
 }
 
-const isSecret = (path: string): boolean => /(?:^|\/)(?:\.master\.key|\.env|vault\.enc\.json|settings\.json|[^/]+\.sqlite)$/.test(path)
+const isSecret = (path: string): boolean => /(?:^|\/)(?:\.master\.key|\.old-keys|\.env|vault\.enc\.json|settings\.json|[^/]+\.sqlite)$/.test(path)
 
-/** Takes the files out of the stream again. */
-class Unpack extends Transform {
-  readonly paths: string[] = []
+/** Takes the files out of the stream again, into `root`, or only to see whether it could. */
+class Unpack extends Writable {
+  readonly paths = new Set<string>()
   isWhole = false
-  private readonly root: string
+  private readonly root: string | undefined
   private waiting: Buffer = Buffer.alloc(0)
   private headSize: number | undefined
   private left = 0
+  private isInFile = false
   private file: number | undefined
 
-  constructor(root: string) { super(); this.root = root }
+  constructor(root: string | undefined) { super(); this.root = root }
 
-  override _transform(chunk: Buffer, _encoding: BufferEncoding, done: TransformCallback): void {
+  override _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
     try { this.unpack(chunk); done() } catch (error) { done(error instanceof Error ? error : new Error(String(error))) }
   }
 
   private unpack(chunk: Buffer): void {
     let data = this.waiting.length === 0 ? chunk : Buffer.concat([this.waiting, chunk])
     while (!this.isWhole) {
-      if (this.file !== undefined) {
+      if (this.isInFile) {
         const part = data.subarray(0, this.left)
-        if (part.length > 0) writeSync(this.file, part)
+        for (let at = 0; this.file !== undefined && at < part.length;) at += writeSync(this.file, part, at)
         this.left -= part.length
         data = data.subarray(part.length)
         if (this.left > 0) break
-        closeSync(this.file)
-        this.file = undefined
+        this.endFile()
       }
       if (this.headSize === undefined) {
         if (data.length < 4) break
@@ -179,91 +240,126 @@ class Unpack extends Transform {
       const { path, mode, size } = JSON.parse(data.subarray(0, this.headSize).toString('utf8')) as { path: string, mode: number, size: number }
       data = data.subarray(this.headSize)
       this.headSize = undefined
-      const target = targetOf(this.root, path)
-      mkdirSync(dirname(target), { recursive: true })
-      this.file = openSync(target, 'wx', isSecret(path) ? 0o600 : mode & 0o755)
+      const target = targetOf(this.root ?? resolve('/nyx'), path)
+      if (this.paths.has(path)) throw new Error('This backup holds a file twice.')
+      this.paths.add(path)
+      if (this.root !== undefined) {
+        mkdirSync(dirname(target), { recursive: true })
+        this.file = openSync(target, 'wx', isSecret(path) ? 0o600 : mode & 0o755)
+      }
+      this.isInFile = true
       this.left = size
-      this.paths.push(path)
     }
     this.waiting = Buffer.from(data)
   }
 
-  override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
+  private endFile(): void {
     if (this.file !== undefined) closeSync(this.file)
     this.file = undefined
-    done(error)
+    this.isInFile = false
   }
+
+  override _destroy(error: Error | null, done: (error?: Error | null) => void): void { this.endFile(); done(error) }
 }
 
-const WRONG = 'This backup doesn\'t open. The passphrase is wrong, or the file is damaged. Nothing was changed.'
-
-/** Bring a backup back. Nothing in the home folder changes before all of it is read and proven to be whole. */
-export async function importSovereignBackup(options: { readonly homeDir: string, readonly inPath: string, readonly passphrase?: string | undefined }): Promise<{ homeDir: string, restoredFiles: number }> {
-  const homeDir = resolve(options.homeDir)
-  const inPath = resolve(options.inPath)
-  const secret = keyMaterialOf(homeDir, options.passphrase)
-  mkdirSync(homeDir, { recursive: true, mode: 0o700 })
-  const work = mkdtempSync(join(homeDir, '.restoring-'))
+/** Read a whole backup with the first secret that opens it. The files go into a folder in `into`. */
+async function unpackBackup(inPath: string, secrets: readonly string[], into: string | undefined): Promise<string[]> {
+  const { size } = statSync(inPath)
+  const start = Buffer.alloc(1000)
+  const tag = Buffer.alloc(TAG_BYTES)
+  const file = openSync(inPath, 'r')
   try {
-    const { size } = statSync(inPath)
-    const start = Buffer.alloc(1000)
-    const tag = Buffer.alloc(TAG_BYTES)
-    const file = openSync(inPath, 'r')
     readSync(file, start)
     if (size > TAG_BYTES) readSync(file, tag, 0, TAG_BYTES, size - TAG_BYTES)
+  } finally {
     closeSync(file)
-    const lineEnd = start.indexOf('\n')
-    let paths: readonly string[]
-    if (start.subarray(0, Math.max(0, lineEnd)).includes(`"format":"${FORMAT}"`)) {
+  }
+  const lineEnd = start.indexOf('\n')
+  const isNew = start.subarray(0, Math.max(0, lineEnd)).includes(`"format":"${FORMAT}"`)
+  for (const [i, secret] of secrets.entries()) {
+    const folder = into === undefined ? undefined : join(into, String(i))
+    if (folder !== undefined) mkdirSync(folder)
+    try {
+      if (!isNew) return readOldBackup(inPath, secret, folder)
       const head = JSON.parse(start.subarray(0, lineEnd).toString('utf8')) as { salt: string, iv: string }
       const decipher = createDecipheriv('aes-256-gcm', scryptSync(secret, Buffer.from(head.salt, 'base64'), 32), Buffer.from(head.iv, 'base64'), { authTagLength: TAG_BYTES })
       decipher.setAuthTag(tag)
-      const unpack = new Unpack(work)
-      unpack.resume()
-      await pipeline(createReadStream(inPath, { start: lineEnd + 1, end: size - TAG_BYTES - 1 }), decipher, createGunzip(), unpack).catch(() => { throw new Error(WRONG) })
-      if (!unpack.isWhole) throw new Error(WRONG)
-      ;({ paths } = unpack)
-    } else {
-      paths = readOldBackup(inPath, secret, work)
+      const unpack = new Unpack(folder)
+      await pipeline(createReadStream(inPath, { start: lineEnd + 1, end: size - TAG_BYTES - 1 }), decipher, createGunzip(), unpack)
+      if (unpack.isWhole) return [...unpack.paths]
+    } catch (error) {
+      // A full disk or a folder that is closed to her is no wrong passphrase.
+      const code = String((error as { code?: unknown } | undefined)?.code ?? '')
+      if (code === 'ENOSPC' || code === 'EDQUOT') throw new Error('There is too little free space to bring this backup back. Nothing was changed.')
+      if (/^E(?:ACCES|PERM|IO|ROFS|MFILE|NFILE|NAMETOOLONG)$/.test(code)) throw new Error(`This backup could not be brought back: ${error instanceof Error ? error.message : code}. Nothing was changed.`)
     }
-    for (const path of paths) {
-      const target = targetOf(homeDir, path)
-      mkdirSync(dirname(target), { recursive: true })
-      // What a database had written beside its file belongs to the old one, and would damage this one.
-      if (path.endsWith('.sqlite')) for (const ending of ['-wal', '-shm', '-journal']) rmSync(target + ending, { force: true })
-      renameSync(join(work, path), target)
-      if (isSecret(path)) chmodSync(target, 0o600)
-    }
+    if (folder !== undefined) rmSync(folder, { recursive: true, force: true })
+  }
+  throw new Error(WRONG)
+}
+
+/**
+ * Bring a backup back. Nothing changes before all of it is read and proven to be whole. What was there before goes into a
+ * folder beside it, and comes back by itself when something goes wrong.
+ */
+export async function importSovereignBackup(options: { readonly homeDir: string, readonly inPath: string, readonly passphrase?: string | undefined }): Promise<{ homeDir: string, restoredFiles: number, before: string | undefined }> {
+  const homeDir = resolve(options.homeDir)
+  const inPath = resolve(options.inPath)
+  const secrets = secretsOf(homeDir, options.passphrase)
+  if (statSync(inPath, { throwIfNoEntry: false })?.isFile() !== true) throw new Error(`There is no file ${inPath}. Nothing was changed.`)
+  const release = holdHome(homeDir)
+  if (release === undefined) throw new Error('She is running with this home folder, so stop her first. Nothing was changed.')
+  const work = mkdtempSync(join(homeDir, '.restoring-'))
+  try {
+    const paths = await unpackBackup(inPath, secrets, work)
+    const source = join(work, readdirSync(work)[0] ?? '')
+    const authDb = join(source, 'state', 'auth.sqlite')
     // A backup can hold a device that was removed later, so after a restore every device signs in again.
-    const authDb = join(homeDir, 'state', 'auth.sqlite')
     if (existsSync(authDb)) {
       const db = new DatabaseSync(authDb)
-      try { db.exec('DELETE FROM devices') } finally { db.close() }
+      try { db.exec('PRAGMA journal_mode = DELETE; DELETE FROM devices') } finally { db.close() }
     }
-    return { homeDir, restoredFiles: paths.length }
+    const oldKeys = [...new Set([...linesOf(join(source, OLD_KEYS)), ...linesOf(join(homeDir, OLD_KEYS)), ...(existsSync(join(source, '.master.key')) ? linesOf(join(homeDir, '.master.key')) : [])])]
+    rmSync(join(source, OLD_KEYS), { force: true })
+    if (oldKeys.length > 0) writeFileSync(join(homeDir, OLD_KEYS), `${oldKeys.join('\n')}\n`, { mode: 0o600 })
+
+    const aside = join(homeDir, `before-restore-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}-${randomBytes(2).toString('hex')}`)
+    const newParts = readdirSync(source)
+    const oldParts = [...new Set([...TOGETHER, ...newParts])].filter(name => existsSync(join(homeDir, name)))
+    const undo: (() => void)[] = []
+    const move = (from: string, to: string): void => { renameSync(from, to); undo.push(() => { renameSync(to, from) }) }
+    try {
+      if (oldParts.length > 0) mkdirSync(aside, { mode: 0o700 })
+      for (const name of oldParts) move(join(homeDir, name), join(aside, name))
+      for (const name of newParts) move(join(source, name), join(homeDir, name))
+    } catch (error) {
+      for (const back of undo.toReversed()) back()
+      rmSync(aside, { recursive: true, force: true })
+      throw new Error(`The backup is fine, but it could not be put in place: ${error instanceof Error ? error.message : String(error)}. Everything is as it was.`)
+    }
+    for (const path of paths) if (isSecret(path) && existsSync(targetOf(homeDir, path))) chmodSync(targetOf(homeDir, path), 0o600)
+    return { homeDir, restoredFiles: paths.length, before: oldParts.length > 0 ? aside : undefined }
   } finally {
     rmSync(work, { recursive: true, force: true })
+    release()
   }
 }
 
 /** The backups from before December 25, 2026: one piece of JSON. */
-function readOldBackup(inPath: string, secret: string, work: string): string[] {
-  let files: readonly { readonly relPath: string, readonly mode: number, readonly dataBase64: string, readonly sha256: string }[]
-  try {
-    const head = JSON.parse(readFileSync(inPath, 'utf8')) as Record<'format' | 'salt' | 'iv' | 'tag' | 'ciphertext', string>
-    if (head.format !== 'nyx-backup-v1') throw new Error('An unknown format.')
-    const decipher = createDecipheriv('aes-256-gcm', scryptSync(secret, Buffer.from(head.salt, 'base64'), 32), Buffer.from(head.iv, 'base64'), { authTagLength: TAG_BYTES })
-    decipher.setAuthTag(Buffer.from(head.tag, 'base64'))
-    ;({ files } = JSON.parse(gunzipSync(Buffer.concat([decipher.update(Buffer.from(head.ciphertext, 'base64')), decipher.final()])).toString('utf8')) as { files: typeof files })
-  } catch {
-    throw new Error(WRONG)
-  }
+function readOldBackup(inPath: string, secret: string, into: string | undefined): string[] {
+  const head = JSON.parse(readFileSync(inPath, 'utf8')) as Record<'format' | 'salt' | 'iv' | 'tag' | 'ciphertext', string>
+  if (head.format !== 'nyx-backup-v1') throw new Error('An unknown format.')
+  const decipher = createDecipheriv('aes-256-gcm', scryptSync(secret, Buffer.from(head.salt, 'base64'), 32), Buffer.from(head.iv, 'base64'), { authTagLength: TAG_BYTES })
+  decipher.setAuthTag(Buffer.from(head.tag, 'base64'))
+  const { files } = JSON.parse(gunzipSync(Buffer.concat([decipher.update(Buffer.from(head.ciphertext, 'base64')), decipher.final()])).toString('utf8')) as { files: readonly { readonly relPath: string, readonly mode: number, readonly dataBase64: string, readonly sha256: string }[] }
   return files.map(({ relPath, mode, dataBase64, sha256 }) => {
-    const target = targetOf(work, relPath)
     const bytes = Buffer.from(dataBase64, 'base64')
-    if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error(WRONG)
-    mkdirSync(dirname(target), { recursive: true })
-    writeFileSync(target, bytes, { mode: isSecret(relPath) ? 0o600 : mode & 0o755, flag: 'wx' })
+    if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error(`"${basename(relPath)}" is damaged.`)
+    const target = targetOf(into ?? resolve('/nyx'), relPath)
+    if (into !== undefined) {
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, bytes, { mode: isSecret(relPath) ? 0o600 : mode & 0o755, flag: 'wx' })
+    }
     return relPath
   })
 }

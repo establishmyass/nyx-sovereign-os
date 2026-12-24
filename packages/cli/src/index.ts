@@ -30,6 +30,7 @@ import { NyxSentinelService, buildPolicyRules, readPolicyChoices, type PendingIm
 import { NyxSkydiveService, type SkydiveCopilotDecision } from '@nyx-os/skydive'
 import { NyxWebService } from '@nyx-os/web'
 
+import { holdHome } from './backup.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
@@ -540,6 +541,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     tell: (problem) => { void pulse.notify({ title: 'No backup last night', body: problem, urgency: 'high', source: 'backup' }).catch(() => undefined) },
   })
 
+  let release: (() => void) | undefined
   return {
     homeDir,
     kernel,
@@ -564,6 +566,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     web,
     listen: async () => {
       await http.listen()
+      // So that nobody puts a backup in place under her feet.
+      release = holdHome(homeDir)
       // Only the program that serves the owner goes on with their turns, not `nyx ask` beside it.
       agent.resumeInterruptedRuns()
     },
@@ -576,6 +580,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       await backups.stop()
       await http.close()
       await kernel.shutdown()
+      release?.()
     },
   }
 }

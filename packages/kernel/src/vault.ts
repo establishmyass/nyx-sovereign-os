@@ -52,7 +52,8 @@ export class CredentialsVault {
   private readonly keyPath: string
   private readonly envValues: Record<string, string>
   private readonly processEnv: NodeJS.ProcessEnv
-  private masterKey: Buffer
+  private readonly masterKey: Buffer
+  private readonly otherKeys: readonly Buffer[]
   private readonly secrets = new Map<string, string>()
 
   constructor(options: {
@@ -66,6 +67,7 @@ export class CredentialsVault {
     this.vaultPath = join(this.homeDir, 'vault.enc.json')
     this.keyPath = join(this.homeDir, '.master.key')
     this.masterKey = this.loadOrCreateMasterKey(options.masterKey ?? this.processEnv.NYX_MASTER_KEY)
+    this.otherKeys = this.readOtherKeys()
     const envPath = options.envFilePath ?? join(this.homeDir, '.env')
     this.envValues = existsSync(envPath)
       ? parseEnvFile(readFileSync(envPath, 'utf8'))
@@ -92,23 +94,28 @@ export class CredentialsVault {
 
   private loadVault(): void {
     if (!existsSync(this.vaultPath)) return
-    try {
-      this.openVault()
-    } catch (error) {
-      // After a restore on another server, the vault still has the key that came with the backup.
-      const own = this.masterKey
-      const hex = existsSync(this.keyPath) ? readFileSync(this.keyPath, 'utf8').trim() : ''
-      if (!/^[0-9a-f]{64}$/i.test(hex) || own.toString('hex') === hex.toLowerCase()) throw error
-      this.masterKey = Buffer.from(hex, 'hex')
-      this.openVault()
+    const raw = JSON.parse(readFileSync(this.vaultPath, 'utf8')) as VaultEnvelope
+    const keys = [this.masterKey, ...this.otherKeys]
+    for (const [i, key] of keys.entries()) {
+      try {
+        this.openVault(raw, key)
+        return
+      } catch (error) {
+        if (i === keys.length - 1) throw error
+      }
     }
   }
 
-  private openVault(): void {
-    const raw = JSON.parse(readFileSync(this.vaultPath, 'utf8')) as VaultEnvelope
+  /** After a restore, things can still be closed with the key that came with the backup, or with one from before. New things get the usual key. */
+  private readOtherKeys(): Buffer[] {
+    return [this.keyPath, join(this.homeDir, '.old-keys')].flatMap(path => existsSync(path) ? readFileSync(path, 'utf8').split('\n') : [])
+      .map(line => line.trim()).filter(line => /^[0-9a-f]{64}$/i.test(line)).map(line => Buffer.from(line, 'hex'))
+  }
+
+  private openVault(raw: VaultEnvelope, key: Buffer): void {
     const iv = Buffer.from(raw.iv, 'base64')
     const tag = Buffer.from(raw.tag, 'base64')
-    const decipher = createDecipheriv('aes-256-gcm', this.masterKey, iv)
+    const decipher = createDecipheriv('aes-256-gcm', key, iv)
     decipher.setAuthTag(tag)
     const decrypted = Buffer.concat([
       decipher.update(Buffer.from(raw.ciphertext, 'base64')),
@@ -172,8 +179,8 @@ export class CredentialsVault {
     return removed
   }
 
-  private sealingKey(purpose: string): Buffer {
-    return Buffer.from(hkdfSync('sha256', this.masterKey, 'nyx-seal-v1', purpose, 32))
+  private sealingKey(purpose: string, key: Buffer = this.masterKey): Buffer {
+    return Buffer.from(hkdfSync('sha256', key, 'nyx-seal-v1', purpose, 32))
   }
 
   /** Encrypt a value that another store keeps. It opens only with this vault's key and the same purpose. */
@@ -188,13 +195,14 @@ export class CredentialsVault {
   unseal(sealed: string, purpose: string): string | undefined {
     const raw = Buffer.from(sealed, 'base64url')
     if (raw.length < 28) return undefined
-    try {
-      const decipher = createDecipheriv('aes-256-gcm', this.sealingKey(purpose), raw.subarray(0, 12))
-      decipher.setAuthTag(raw.subarray(12, 28))
-      return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8')
-    } catch {
-      return undefined
+    for (const key of [this.masterKey, ...this.otherKeys]) {
+      try {
+        const decipher = createDecipheriv('aes-256-gcm', this.sealingKey(purpose, key), raw.subarray(0, 12))
+        decipher.setAuthTag(raw.subarray(12, 28))
+        return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8')
+      } catch { /* Maybe another key opens it. */ }
     }
+    return undefined
   }
 
   /** Check whether a secret is resolvable from any backing source. */
