@@ -311,4 +311,41 @@ describe('the app', () => {
     await stream.text()
     expect(sent).toHaveLength(1)
   })
+
+  it('toggles OAuth plan sign-in at runtime and persists the choice across restarts', async () => {
+    await boot([], { ANTHROPIC_OAUTH_TOKEN: 'oauth-token-123' })
+    expect(os.llm.allowPlanSignIn).toBe(false)
+    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(false)
+    expect((await post('/api/nyx/key', { name: 'ANTHROPIC_OAUTH_TOKEN', value: 'new-token' })).ok).toBe(false)
+
+    expect(await post('/api/nyx/plan-sign-in', { enabled: true })).toMatchObject({ ok: true, enabled: true })
+    expect(os.llm.allowPlanSignIn).toBe(true)
+    expect(os.router.fleetStatus().subscriptions.length).toBeGreaterThan(0)
+    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(true)
+    expect(await post('/api/nyx/key', { name: 'ANTHROPIC_OAUTH_TOKEN', value: 'updated-token' })).toMatchObject({ ok: true, configured: true })
+
+    await os.shutdown()
+    await boot()
+    expect(os.llm.allowPlanSignIn).toBe(true)
+    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(true)
+  })
+
+  it('adapts /api/nyx/model choices across configured providers', async () => {
+    await boot([], { ANTHROPIC_API_KEY: 'ant-test-key' })
+    const initial = await get('/api/nyx')
+    expect(initial.models.providers.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(['deepseek', 'anthropic']))
+    expect(await post('/api/nyx/model', { provider: 'anthropic', choice: 'best' })).toMatchObject({ ok: true, provider: 'anthropic', choice: 'best' })
+    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-opus-5-5')
+    expect(await post('/api/nyx/model', { provider: 'anthropic', choice: 'fast' })).toMatchObject({ ok: true, provider: 'anthropic', choice: 'fast' })
+    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-sonnet-5-5')
+    expect((await get('/api/nyx')).models).toMatchObject({ activeProvider: 'anthropic', choice: 'fast' })
+  })
+
+  it('serves /cockpit in Chinese for zh Accept-Language and English otherwise', async () => {
+    await boot()
+    const zhHtml = await (await fetch(`${os.http.baseUrl}/cockpit`, { headers: { ...headers, 'accept-language': 'zh-CN,zh;q=0.9' } })).text()
+    expect(zhHtml).toContain('对话与委托')
+    const enHtml = await (await fetch(`${os.http.baseUrl}/cockpit`, { headers: { ...headers, 'accept-language': 'en-US,en;q=0.9' } })).text()
+    expect(enHtml).toContain('Models &amp; Providers')
+  })
 })

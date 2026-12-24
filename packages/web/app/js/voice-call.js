@@ -3,14 +3,16 @@
 import { OfflineError, call, newKey, timeZone } from './api.js'
 import { h, iconButton, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
-import { SpeechDetector, openMic, toWav } from './mic.js'
+import { currentLang, t } from './i18n.js'
+import { SpeechDetector, browserSpeechCtor, openMic, toWav } from './mic.js'
 import { questionCard } from './questions.js'
 import { Speaker } from './speaker.js'
 
 /** @param {string} sessionId */
 export async function startCall(sessionId) {
   const { voice } = await call('/api/nyx')
-  if (!voice.canListen) {
+  const SpeechCtor = browserSpeechCtor()
+  if (!voice.canListen && SpeechCtor === undefined) {
     toast('A call needs a way to turn speech into text. Add one on the Nyx screen, under Voice.')
     return
   }
@@ -27,6 +29,8 @@ export async function startCall(sessionId) {
   let isWorking = false
   /** The owner began to speak, so she stays silent until it is clear whether it was speech. */
   let isSilenced = false
+  /** @type {any} */
+  let rec
 
   const herFace = face(170)
   const status = h('p.call-status', { role: 'status' }, 'Connecting')
@@ -36,8 +40,12 @@ export async function startCall(sessionId) {
   const mute = iconButton('mic', 'Mute', () => {
     isMuted = !isMuted
     detector.reset()
+    if (rec !== undefined) {
+      if (isMuted) try { rec.abort() } catch { /* ignore */ }
+      else if (!isOver) try { rec.start() } catch { /* ignore */ }
+    }
     mute.setAttribute('aria-pressed', String(isMuted))
-    mute.setAttribute('aria-label', isMuted ? 'Unmute' : 'Mute')
+    mute.setAttribute('aria-label', t(isMuted ? 'Unmute' : 'Mute'))
     show()
   })
   const dialog = h('dialog.call', { 'aria-label': `Call with ${herName()}`, onclose: () => { hangUp() } },
@@ -48,11 +56,11 @@ export async function startCall(sessionId) {
     const waits = questions.querySelector('.question:not(.answered)') !== null
     setMood(herFace, waits ? 'attention' : isWorking && !speaker.isSpeaking ? 'thinking' : 'idle')
     herFace.classList.toggle('talking', speaker.isSpeaking)
-    status.textContent = waits ? 'She needs your answer on the screen'
+    status.textContent = t(waits ? 'She needs your answer on the screen'
       : speaker.isSpeaking ? 'Speaking'
         : detector.isSpeech ? 'Listening'
           : isWorking ? 'Thinking'
-            : isMuted ? 'Muted' : 'Listening'
+            : isMuted ? 'Muted' : 'Listening')
   }
   speaker.onIdle = show
   speaker.onProblem = (message) => { toast(message) }
@@ -68,6 +76,17 @@ export async function startCall(sessionId) {
     }
   }
 
+  /** @param {string} text @param {number} mine */
+  async function sendHeardText(text, mine) {
+    if (!/[\p{L}\p{N}]/u.test(text)) { isWorking = false; show(); return }
+    heard.textContent = text
+    said.textContent = ''
+    const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone() })
+    if (mine !== turn || isOver) { void call('/api/runs/stop', { runId: run.runId }).catch(() => undefined); return }
+    runId = run.runId
+    follow(mine)
+  }
+
   /** @param {any[]} blocks */
   async function answer(blocks) {
     interrupt()
@@ -78,13 +97,7 @@ export async function startCall(sessionId) {
     try {
       const { text } = await call('/api/voice/transcribe', { audio: toWav(blocks), mimeType: 'audio/wav' })
       if (mine !== turn || isOver) return
-      if (!/[\p{L}\p{N}]/u.test(text)) { isWorking = false; show(); return }
-      heard.textContent = text
-      said.textContent = ''
-      const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone() })
-      if (mine !== turn || isOver) { void call('/api/runs/stop', { runId: run.runId }).catch(() => undefined); return }
-      runId = run.runId
-      follow(mine)
+      await sendHeardText(text, mine)
     } catch (error) {
       if (mine !== turn) return
       isWorking = false
@@ -118,7 +131,7 @@ export async function startCall(sessionId) {
       speaker.say(`${approval.reason} Is that okay? Please answer on the screen.`)
     })
     on('approval-resolved', () => { questions.replaceChildren() })
-    on('failed', ({ status: why }) => { if (why !== 'stopped') speaker.say('Sorry, that didn\'t work. You can see why in the chat.') })
+    on('failed', ({ status: why }) => { if (why !== 'stopped') speaker.say(t('Sorry, that didn\'t work. You can see why in the chat.')) })
     on('end', () => {
       sayUpTo(unsaid.length)
       events.close()
@@ -146,16 +159,63 @@ export async function startCall(sessionId) {
   document.body.append(dialog)
   dialog.showModal()
   try {
-    closeMic = await openMic((block, loudness) => {
-      if (isMuted || isOver) return
-      herFace.style.setProperty('--loud', String(Math.min(1, loudness * 8)))
-      const event = detector.add(block, loudness, speaker.isSpeaking)
-      if (event === undefined) return
-      if (event.type === 'start') { isSilenced = true; speaker.stop() }
-      if (event.type === 'end') void answer(event.blocks)
-      if (event.type === 'dropped') isSilenced = false
-      show()
-    })
+    if (voice.canListen) {
+      closeMic = await openMic((block, loudness) => {
+        if (isMuted || isOver) return
+        herFace.style.setProperty('--loud', String(Math.min(1, loudness * 8)))
+        const event = detector.add(block, loudness, speaker.isSpeaking)
+        if (event === undefined) return
+        if (event.type === 'start') { isSilenced = true; speaker.stop() }
+        if (event.type === 'end') void answer(event.blocks)
+        if (event.type === 'dropped') isSilenced = false
+        show()
+      })
+    } else {
+      rec = new SpeechCtor()
+      rec.continuous = true
+      rec.interimResults = true
+      rec.lang = currentLang() === 'zh' ? 'zh-CN' : (navigator.language || 'en-US')
+      rec.onresult = (/** @type {any} */ event) => {
+        if (isMuted || isOver) return
+        let interim = ''
+        let finalText = ''
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const item = event.results[i]
+          const part = item?.[0]?.transcript ?? ''
+          if (item?.isFinal) finalText += part
+          else interim += part
+        }
+        if ((interim.trim() !== '' || finalText.trim() !== '') && speaker.isSpeaking) {
+          isSilenced = true
+          speaker.stop()
+        }
+        if (interim.trim() !== '') heard.textContent = interim.trim()
+        if (/[\p{L}\p{N}]/u.test(finalText)) {
+          interrupt()
+          const mine = turn += 1
+          isSilenced = false
+          isWorking = true
+          show()
+          void sendHeardText(finalText.trim(), mine).catch((error) => {
+            if (mine !== turn) return
+            isWorking = false
+            toast(error instanceof OfflineError ? 'Nyx can\'t be reached right now.' : error instanceof Error ? error.message : String(error))
+            show()
+          })
+        }
+      }
+      rec.onend = () => {
+        if (!isOver && !isMuted) {
+          try { rec.start() } catch { /* ignore restart errors */ }
+        }
+      }
+      rec.start()
+      closeMic = () => {
+        const instance = rec
+        rec = undefined
+        try { instance?.abort() } catch { /* ignore */ }
+      }
+    }
     if (isOver) closeMic()
     // Keep the phone's screen on during the call.
     wakeLock = await /** @type {any} */ (navigator).wakeLock?.request('screen').catch(() => undefined)

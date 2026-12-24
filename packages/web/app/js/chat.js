@@ -3,8 +3,9 @@
 import { OfflineError, SignedOutError, call, db, load, newKey, timeZone } from './api.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import { face, herName, setMood } from './face.js'
+import { currentLang, t } from './i18n.js'
 import * as live from './live.js'
-import { BLOCK_MS, openMic, toWav } from './mic.js'
+import { BLOCK_MS, browserSpeechCtor, openMic, toWav } from './mic.js'
 import { plainAnswer } from './plain-answer.js'
 import { createTurn, ownerBubble, renderMessages } from './turn.js'
 import { startCall } from './voice-call.js'
@@ -109,13 +110,13 @@ export function chatScreen() {
     const waiting = scroller.querySelector('.question:not(.answered)') !== null
     const isBusy = running !== undefined
     setMood(herFace, waiting ? 'attention' : isBusy ? 'thinking' : 'idle')
-    status.textContent = !live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : helper !== '' ? `${helper}, a helper` : 'Here for you'
+    status.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : helper !== '' ? `${helper}, a helper` : 'Here for you')
     const canSend = input.value.trim() !== '' || files.length > 0
     const showStop = isBusy && !canSend
     sendButton.classList.toggle('stop', showStop)
     sendButton.replaceChildren(icon(showStop ? 'stop' : 'send'))
-    sendButton.setAttribute('aria-label', showStop ? 'Stop' : 'Send')
-    sendButton.title = showStop ? 'Stop' : 'Send'
+    sendButton.setAttribute('aria-label', t(showStop ? 'Stop' : 'Send'))
+    sendButton.title = t(showStop ? 'Stop' : 'Send')
     sendButton.disabled = !isBusy && !canSend
   }
 
@@ -407,6 +408,55 @@ export function chatScreen() {
   let stopDictation
   async function dictate() {
     if (stopDictation !== undefined) { stopDictation(); return }
+    const SpeechCtor = browserSpeechCtor()
+    const voiceState = await call('/api/nyx').then(data => data.voice).catch(() => ({ canListen: true }))
+    if (!voiceState?.canListen) {
+      if (SpeechCtor === undefined) {
+        toast('Dictation needs an OpenAI or Gemini key, your own speech server, or a browser with built-in speech recognition.')
+        return
+      }
+      const rec = new SpeechCtor()
+      rec.continuous = true
+      rec.interimResults = true
+      rec.lang = currentLang() === 'zh' ? 'zh-CN' : (navigator.language || 'en-US')
+      const base = input.value.trim()
+      let committed = ''
+      mic.classList.add('recording')
+      mic.setAttribute('aria-label', t('Stop dictating'))
+      const finish = () => {
+        if (stopDictation === undefined) return
+        stopDictation = undefined
+        try { rec.stop() } catch { /* ignore */ }
+        mic.classList.remove('recording')
+        mic.setAttribute('aria-label', t('Dictate'))
+        resize()
+        input.focus()
+      }
+      stopDictation = finish
+      rec.onresult = (/** @type {any} */ event) => {
+        let interim = ''
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const item = event.results[i]
+          const part = item?.[0]?.transcript ?? ''
+          if (item?.isFinal) committed += part
+          else interim += part
+        }
+        input.value = [base, (committed + interim).trim()].filter(Boolean).join(' ')
+        resize()
+      }
+      rec.onerror = () => finish()
+      rec.onend = () => finish()
+      try {
+        rec.start()
+      } catch (error) {
+        stopDictation = undefined
+        mic.classList.remove('recording')
+        mic.setAttribute('aria-label', t('Dictate'))
+        toast(error instanceof Error ? error.message : String(error))
+      }
+      if (closed) finish()
+      return
+    }
     /** @type {Float32Array[]} */
     const blocks = []
     let closeMic
@@ -423,12 +473,12 @@ export function chatScreen() {
       return
     }
     mic.classList.add('recording')
-    mic.setAttribute('aria-label', 'Stop dictating')
+    mic.setAttribute('aria-label', t('Stop dictating'))
     stopDictation = async () => {
       stopDictation = undefined
       closeMic()
       mic.classList.remove('recording')
-      mic.setAttribute('aria-label', 'Dictate')
+      mic.setAttribute('aria-label', t('Dictate'))
       if (closed || blocks.length * BLOCK_MS < 300) return
       mic.disabled = true
       try {

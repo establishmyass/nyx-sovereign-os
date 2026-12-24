@@ -105,7 +105,7 @@ export class NyxRouterService extends BaseNyxService {
     readonly customPricing: readonly ModelPricingRule[]
     readonly tiers: ModelTierRoutes
     readonly localRoute: string
-    readonly subscriptions: readonly SubscriptionPlanId[]
+    subscriptions: readonly SubscriptionPlanId[]
     readonly cooldownDefaultMs: number
     readonly registerTools: boolean
   }
@@ -132,6 +132,10 @@ export class NyxRouterService extends BaseNyxService {
       cooldownDefaultMs: options.cooldownDefaultMs ?? DEFAULT_COOLDOWN_MS,
       registerTools: options.registerTools ?? true,
     }
+  }
+
+  setSubscriptions(subscriptions: readonly SubscriptionPlanId[]): void {
+    this.opts.subscriptions = [...subscriptions]
   }
 
   private get ledger(): ModelUsageLedger {

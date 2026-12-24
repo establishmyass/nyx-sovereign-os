@@ -3,6 +3,7 @@
 import { OfflineError, act, call, leave, load } from './api.js'
 import { desktopSection } from './desktop.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
+import { getLangMode, setLangMode, t } from './i18n.js'
 import { copy } from './markdown.js'
 
 const showSize = (/** @type {number} */ size) => size < 1e6 ? `${Math.max(1, Math.round(size / 1000))} KB` : `${(size / 1e6).toFixed(1)} MB`
@@ -37,7 +38,7 @@ export function devicesScreen() {
 
   /** @param {any} data */
   function show(data) {
-    codes.textContent = `${data.recoveryCodesLeft} left`
+    codes.textContent = t(`${data.recoveryCodesLeft} left`)
     const sorted = [...data.devices].sort((a, b) => Number(b.id === data.currentId) - Number(a.id === data.currentId) || b.lastSeenAt - a.lastSeenAt)
     list.replaceChildren(...sorted.map(device => h('div.item', {}, icon('devices'), h('div.main', {}, h('b', {}, device.name),
       h('small', {}, device.id === data.currentId ? 'This device' : `Last used ${when(device.lastSeenAt)}${device.lastIp ? ` from ${device.lastIp}` : ''}`)),
@@ -257,10 +258,15 @@ export function devicesScreen() {
     } catch (error) { say(error) }
   }
 
+  const langMode = getLangMode()
+  const languages = h('div.choice', { role: 'group', 'aria-label': 'Language' }, [['auto', 'Auto'], ['zh', '中文'], ['en', 'English']].map(([value = 'auto', label]) => h('button', { type: 'button', data: { value }, 'aria-pressed': String(langMode === value), onclick: () => setLangMode(/** @type {'auto' | 'zh' | 'en'} */ (value)) }, label)))
+
   const row = (/** @type {string} */ title, /** @type {unknown} */ about, /** @type {string} */ action, /** @type {() => unknown} */ run) => h('div.item', {}, h('div.main', {}, h('b', {}, title), typeof about === 'string' ? h('small', {}, about) : about), h('button.small', { type: 'button', onclick: run }, action))
   const el = h('div.scroll', {}, h('div.page', {},
     h('header', {}, h('h1', {}, 'Devices')),
-    h('section', {}, h('h2', {}, 'This device'), h('div.card', {}, install, alerts, h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'Colors')), themes))),
+    h('section', {}, h('h2', {}, 'This device'), h('div.card', {}, install, alerts,
+      h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'Colors')), themes),
+      h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'Language')), languages))),
     desktopSection(),
     h('section', {}, h('h2', {}, 'Signed in'), h('p.about', {}, 'Remove a device that you lost or no longer use.'), list),
     h('section', {}, h('h2', {}, 'Sign-in'), h('div.card', {},
@@ -270,6 +276,8 @@ export function devicesScreen() {
     h('section', {}, h('h2', {}, 'Backups'), backup),
     h('section', {}, h('h2', {}, 'Your computers'), computers),
     address,
+    h('section', {}, h('h2', {}, 'More'), h('div.card', {},
+      h('a.item', { href: '/cockpit' }, h('div.main', {}, h('b', {}, 'Open the advanced view'), h('small', {}, 'View full cockpit with all 29 providers, plugins and logs')), icon('arrow')))),
     h('div', {}, h('button.danger', { type: 'button', onclick: signOut }, 'Sign out')),
   ))
   addEventListener('nyx:install', showInstall)

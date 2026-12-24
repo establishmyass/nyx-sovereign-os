@@ -6,6 +6,8 @@ import { crewSections } from './crew.js'
 import { ask, h, icon, iconButton, toast } from './dom.js'
 import { face, setLook } from './face.js'
 import { AV_ACCS, AV_EXPRS, AV_PALETTES, AV_SHAPES } from './face-drawing.js'
+import { t } from './i18n.js'
+import { browserSpeechCtor } from './mic.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
 
 const CHARACTERS = [
@@ -67,7 +69,7 @@ export function nyxScreen() {
     setLook(data.avatar, persona.agentName)
     const name = h('h1', {}, persona.agentName)
     const about = h('p')
-    const describe = () => { about.textContent = CHARACTERS.find(([id]) => id === persona.archetype)?.[2] ?? '' }
+    const describe = () => { about.textContent = t(CHARACTERS.find(([id]) => id === persona.archetype)?.[2] ?? '') }
     describe()
     const save = async (/** @type {object} */ patch) => {
       const { result } = await act('persona.update', patch)
@@ -173,11 +175,66 @@ export function nyxScreen() {
   /** @param {any} data */
   function modelSection({ models }) {
     const result = h('small', { role: 'status' })
+    const providers = /** @type {{ id: string, label: string }[]} */ (models.providers ?? [])
+    const activeProvider = models.activeProvider ?? 'deepseek'
+    const activeLabel = providers.find(item => item.id === activeProvider)?.label ?? (activeProvider === 'deepseek' ? 'DeepSeek' : activeProvider)
+    const planSignIn = models.planSignIn ?? { enabled: false, keys: [] }
+
+    async function copilotLogin() {
+      let isOpen = true
+      const state = h('p', { role: 'status' }, t('Waiting for GitHub…'))
+      /** @type {any} */
+      let start
+      try {
+        const res = await call('/api/models/manage', { action: 'oauth.copilotStart' })
+        start = res.result
+      } catch (error) {
+        say(error)
+        return
+      }
+      const done = ask({
+        title: 'Sign in with GitHub Copilot',
+        about: h('div', {},
+          h('p', {}, 'Open ', h('a', { href: start.verificationUri, target: '_blank', rel: 'noopener noreferrer' }, start.verificationUri), ' and enter:'),
+          h('p.big-code', {}, start.userCode),
+          state),
+        action: 'Close',
+        cancel: null,
+        submit: () => undefined,
+      }).then(() => { isOpen = false })
+      const poll = async () => {
+        const waitMs = Math.max(2000, Number(start.intervalSec ?? 5) * 1000)
+        while (isOpen) {
+          await new Promise((resolve) => { setTimeout(resolve, waitMs) })
+          if (!isOpen) return
+          const res = await call('/api/models/manage', { action: 'oauth.copilotPoll', deviceCode: start.deviceCode })
+          if (res.result?.status === 'ok') {
+            state.textContent = t('Signed in.')
+            await refresh()
+            return
+          }
+          if (res.result?.status === 'error') {
+            state.textContent = t(res.result.error ?? 'Failed')
+            return
+          }
+        }
+      }
+      poll().catch((error) => { state.textContent = t(error instanceof Error ? error.message : String(error)) })
+      await done
+    }
+
     return h('section', { id: 'ai-model' }, h('h2', {}, 'AI model'), h('p.about', {}, 'She thinks with a model from a provider, using your own key. What you write goes to that provider.'), h('div.card', {},
+      providers.length > 1 ? h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'Provider')),
+        select('Provider', providers.map(item => [item.id, item.label]), activeProvider, async (value) => { await call('/api/nyx/model', { provider: value }); await refresh() })) : '',
       h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'How she thinks'), h('small', {}, models.choice === 'custom' ? 'Set in the advanced view' : 'Fast is the cheapest. Mixed uses the stronger model for research and design. Best uses it for everything and costs more.')),
-        choice('How she thinks', [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best']], models.choice, value => call('/api/nyx/model', { choice: value }))),
+        choice('How she thinks', [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best']], models.choice, value => call('/api/nyx/model', { choice: value, provider: activeProvider }))),
       models.keys.map((/** @type {any} */ key) => h('div.item', {}, h(`span.dotted${key.configured ? '.good' : ''}`), h('div.main', {}, h('b', {}, key.label), h('small', {}, key.configured ? 'Key saved' : 'No key')),
         h('button.small', { type: 'button', onclick: () => editKey(key) }, key.configured ? 'Change' : 'Add key'))),
+      h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'Plan sign-in (OAuth)'), h('small', {}, 'Use personal subscriptions like Claude Max, ChatGPT Pro, Gemini Ultra or GitHub Copilot. Some providers restrict third-party apps; check their terms first.')),
+        choice('Plan sign-in (OAuth)', [[false, 'Off'], [true, 'On']], Boolean(planSignIn.enabled), async (value) => { await call('/api/nyx/plan-sign-in', { enabled: value }); await refresh() })),
+      planSignIn.enabled ? planSignIn.keys.map((/** @type {any} */ key) => h('div.item', {}, h(`span.dotted${key.configured ? '.good' : ''}`), h('div.main', {}, h('b', {}, key.label), h('small', {}, key.configured ? 'Token saved' : 'No token')),
+        key.name === 'COPILOT_GITHUB_TOKEN' ? h('button.small', { type: 'button', onclick: () => { void copilotLogin() } }, 'Sign in') : '',
+        h('button.small', { type: 'button', onclick: () => editKey(key) }, key.configured ? 'Change' : 'Add token'))) : '',
       h('div.item', {}, h('div.main', {}, h('b', {}, 'Daily limit'), h('small', {}, models.dailyLimitUsd > 0 ? `She stops using paid models at $${models.dailyLimitUsd.toFixed(2)} a day.` : 'None. She can spend as much as the work takes.')),
         h('button.small', { type: 'button', onclick: () => editLimit(models.dailyLimitUsd) }, 'Change')),
       h('div.item', {}, h('div.main', {}, h('b', {}, 'Test the connection'), result),
@@ -186,16 +243,17 @@ export function nyxScreen() {
           onclick: async (/** @type {any} */ event) => {
             const button = event.currentTarget
             button.disabled = true
-            result.textContent = 'Asking DeepSeek…'
+            result.textContent = t(`Asking ${activeLabel}…`)
             try {
-              const answer = await call('/api/nyx/test-model', {})
-              result.textContent = answer.works ? 'DeepSeek answers, and your key works.' : `It didn't work: ${answer.reason}`
+              const answer = await call('/api/nyx/test-model', { provider: activeProvider })
+              result.textContent = t(answer.works ? `${activeLabel} answers, and your key works.` : `It didn't work: ${answer.reason}`)
             } catch (error) {
-              result.textContent = error instanceof Error ? error.message : String(error)
+              result.textContent = t(error instanceof Error ? error.message : String(error))
             }
             button.disabled = false
           },
-        }, 'Test'))))
+        }, 'Test')),
+      h('a.item', { href: '/cockpit' }, h('div.main', {}, h('b', {}, 'Advanced cockpit'), h('small', {}, 'Full 29-provider routing, OAuth PKCE & studio tools')), icon('arrow'))))
   }
 
   /** @param {any} data */
@@ -211,12 +269,12 @@ export function nyxScreen() {
         onclick: async (/** @type {any} */ event) => {
           const button = event.currentTarget
           button.disabled = true
-          result.textContent = 'Searching…'
+          result.textContent = t('Searching…')
           try {
             const answer = await call('/api/nyx/test-search', {})
-            result.textContent = answer.works ? `It works, with ${answer.with}.` : `It didn't work. ${answer.problems.join(' ')}`
+            result.textContent = t(answer.works ? `It works, with ${answer.with}.` : `It didn't work. ${answer.problems.join(' ')}`)
           } catch (error) {
-            result.textContent = error instanceof Error ? error.message : String(error)
+            result.textContent = t(error instanceof Error ? error.message : String(error))
           }
           button.disabled = false
         },
@@ -250,6 +308,7 @@ export function nyxScreen() {
 
   /** @param {any} data */
   function voiceSection({ voice, persona }) {
+    const hasBrowserStt = browserSpeechCtor() !== undefined
     const voices = h('select', { 'aria-label': 'Voice', onchange: () => { localStorage.setItem('nyx.voice', voices.value); toast('Saved') } })
     const fill = () => {
       const chosen = localStorage.getItem('nyx.voice')
@@ -267,7 +326,7 @@ export function nyxScreen() {
       h('div.field.two', {}, h('div', {}, h('label', {}, 'Voice'), voices),
         h('div', {}, h('label', {}, 'Speed'), select('Speed', [['0.85', 'Slow'], ['1', 'Normal'], ['1.2', 'Fast'], ['1.45', 'Very fast']], localStorage.getItem('nyx.rate') ?? '1', async (value) => { localStorage.setItem('nyx.rate', value) }))),
       h('div.item', {}, h('div.main', {}, h('b', {}, 'Hear it')), h('button.small', { type: 'button', onclick: () => readAloud(`Hi, I'm ${persona.agentName}. This is how I sound.`, toast) }, 'Listen')),
-      h('div.item', {}, h(`span.dotted${voice.canListen ? '.good' : ''}`), h('div.main', {}, h('b', {}, 'Understanding you'), h('small', {}, voice.listenUrl ? 'Your own speech server' : voice.canListen ? 'The provider whose key you saved. Your recordings go there.' : 'Needs an OpenAI or Gemini key, or your own speech server. DeepSeek can\'t do it.')),
+      h('div.item', {}, h(`span.dotted${voice.canListen || hasBrowserStt ? '.good' : ''}`), h('div.main', {}, h('b', {}, 'Understanding you'), h('small', {}, voice.listenUrl ? 'Your own speech server' : voice.canListen ? 'The provider whose key you saved. Your recordings go there.' : hasBrowserStt ? 'This browser\'s built-in speech recognition (add an OpenAI or Gemini key, or your own speech server, for private audio)' : 'Needs an OpenAI or Gemini key, or your own speech server. DeepSeek can\'t do it.')),
         h('button.small', { type: 'button', onclick: () => editSpeech(voice) }, 'Set up'))))
   }
 

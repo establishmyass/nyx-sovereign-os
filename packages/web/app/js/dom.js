@@ -1,5 +1,9 @@
 /** Small helpers for building the page. Text always goes in as text, never as HTML. */
 
+import { isZh, t } from './i18n.js'
+
+const TRANSLATED_ATTRS = new Set(['placeholder', 'aria-label', 'title'])
+
 /**
  * @param {string} tag a tag name, with classes after dots: `div.card.wide`
  * @param {Record<string, unknown>} [props] attributes. `on…` adds a listener, `data` sets data attributes.
@@ -15,7 +19,7 @@ export function h(tag, props = {}, ...children) {
     if (key.startsWith('on')) el.addEventListener(key.slice(2), /** @type {EventListener} */ (value))
     else if (key === 'data') Object.assign(el.dataset, value)
     else if (key === 'value' || key === 'checked' || key === 'disabled') /** @type {any} */ (el)[key] = value
-    else el.setAttribute(key, value === true ? '' : String(value))
+    else el.setAttribute(key, value === true ? '' : TRANSLATED_ATTRS.has(key) ? t(String(value)) : String(value))
   }
   el.append(...nodes(children))
   return el
@@ -25,7 +29,7 @@ export function h(tag, props = {}, ...children) {
 function nodes(value) {
   if (Array.isArray(value)) return value.flatMap(nodes)
   if (value === undefined || value === null || value === false || value === '') return []
-  return [value instanceof Node ? value : String(value)]
+  return [value instanceof Node ? value : t(String(value))]
 }
 
 const ICONS = {
@@ -82,7 +86,7 @@ export function iconButton(name, label, onclick, classes = '') {
 
 /** @param {string} message */
 export function toast(message) {
-  const el = h('div', {}, message)
+  const el = h('div', {}, t(message))
   document.getElementById('toasts')?.append(el)
   setTimeout(() => el.remove(), 4000)
 }
@@ -95,7 +99,7 @@ export function toast(message) {
 export function ask({ title, about, fields = [], action, danger = false, cancel = 'Cancel', submit }) {
   return new Promise((resolve) => {
     const error = h('p.error', { role: 'alert' })
-    const button = h(`button${danger ? '.danger' : '.primary'}`, { type: 'submit' }, action)
+    const button = h(`button${danger ? '.danger' : '.primary'}`, { type: 'submit' }, t(action))
     const form = h('form', {
       method: 'dialog',
       onsubmit: async (/** @type {Event} */ event) => {
@@ -107,12 +111,12 @@ export function ask({ title, about, fields = [], action, danger = false, cancel 
           dialog.returnValue = 'done'
           dialog.close('done')
         } catch (problem) {
-          error.textContent = problem instanceof Error ? problem.message : String(problem)
+          error.textContent = t(problem instanceof Error ? problem.message : String(problem))
           button.disabled = false
         }
       },
-    }, h('h2', {}, title), typeof about === 'string' ? h('p', {}, about) : about, fields, error,
-    h('div.buttons', {}, cancel === null ? null : h('button', { type: 'button', onclick: () => dialog.close() }, cancel), button))
+    }, h('h2', {}, t(title)), typeof about === 'string' ? h('p', {}, t(about)) : about, fields, error,
+    h('div.buttons', {}, cancel === null ? null : h('button', { type: 'button', onclick: () => dialog.close() }, t(cancel)), button))
     const dialog = h('dialog', { onclose: () => { resolve(dialog.returnValue === 'done'); dialog.remove() } }, form)
     document.body.append(dialog)
     dialog.showModal()
@@ -124,10 +128,11 @@ const DAY = 86_400_000
 /** "3:04 PM", "Yesterday, 3:04 PM" or "Dec 24, 3:04 PM". @param {number} at */
 export function when(at) {
   const date = new Date(at)
-  const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const locale = isZh() ? 'zh-CN' : []
+  const time = date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })
   const midnight = new Date().setHours(0, 0, 0, 0)
   if (at >= midnight && at < midnight + DAY) return time
-  if (at >= midnight - DAY && at < midnight) return `Yesterday, ${time}`
-  if (at >= midnight + DAY && at < midnight + 2 * DAY) return `Tomorrow, ${time}`
-  return `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`
+  if (at >= midnight - DAY && at < midnight) return isZh() ? `昨天 ${time}` : `Yesterday, ${time}`
+  if (at >= midnight + DAY && at < midnight + 2 * DAY) return isZh() ? `明天 ${time}` : `Tomorrow, ${time}`
+  return `${date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })}${isZh() ? ' ' : ', '}${time}`
 }

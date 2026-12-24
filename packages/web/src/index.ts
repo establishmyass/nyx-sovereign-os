@@ -229,9 +229,11 @@ export class NyxWebService extends BaseNyxService {
             auth: 'required',
             handler: (req, res, url) => {
               const wanted = url.searchParams.get('lang')
-              const remembered = /(?:^|;\s*)nyx_lang=zh/.test(req.headers.cookie ?? '') ? 'zh' : 'en'
+              const cookieLang = /(?:^|;\s*)nyx_lang=(zh|en)\b/.exec(req.headers.cookie ?? '')?.[1] as 'zh' | 'en' | undefined
+              const acceptZh = /^\s*zh\b/i.test(req.headers['accept-language'] ?? '')
+              const remembered = cookieLang ?? (acceptZh ? 'zh' : 'en')
               const language = wanted === 'zh' || wanted === 'en' ? wanted : remembered
-              if (wanted !== null) res.setHeader('set-cookie', `nyx_lang=${language}; Path=/; Max-Age=31536000; SameSite=Lax`)
+              if (wanted === 'zh' || wanted === 'en') res.setHeader('set-cookie', `nyx_lang=${language}; Path=/; Max-Age=31536000; SameSite=Lax`)
               writeText(res, 200, 'text/html; charset=utf-8', pages[language])
             },
           }),
