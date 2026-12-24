@@ -46,11 +46,20 @@ jobs:
           (umask 077 && base64 -d <<< "$KEY" > "$RUNNER_TEMP/nyx.p12")
           echo "NYX_ANDROID_KEY_FILE=$RUNNER_TEMP/nyx.p12" >> "$GITHUB_ENV"
           echo "NYX_ANDROID_KEY_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: android-${{ hashFiles('apps/android/build.gradle') }}
       - name: Build it
         working-directory: apps/android
         run: |
           export JAVA_HOME=$JAVA_HOME_21_X64
-          gradle --no-daemon --console=plain assembleRelease assembleReleaseAndroidTest testReleaseUnitTest lintRelease
+          for try in 1 2 3; do
+            gradle --no-daemon --console=plain assembleRelease assembleReleaseAndroidTest testReleaseUnitTest lintRelease 2>&1 | tee /tmp/build.txt && break
+            # The servers with the libraries sometimes turn GitHub's computers away for a moment. Everything else is a real problem.
+            grep -q 'Could not \(resolve\|GET\|download\)' /tmp/build.txt && [ $try -lt 3 ] || exit 1
+            sleep 40
+          done
           cp build/outputs/apk/release/*.apk nyx-android.apk
           "$ANDROID_HOME"/build-tools/36.0.0/apksigner verify --print-certs nyx-android.apk
       - run: rm -f "$RUNNER_TEMP/nyx.p12"
