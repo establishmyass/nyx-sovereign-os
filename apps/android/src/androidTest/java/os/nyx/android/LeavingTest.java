@@ -23,7 +23,7 @@ public final class LeavingTest {
         phone.picture("12-settings");
         phone.press(phone.words(R.string.server_change));
         phone.sees(phone.words(R.string.server_change_ask));
-        phone.press(phone.words(R.string.leave));
+        phone.answer(Phone.exactly(phone.words(R.string.leave)));
         phone.sees(phone.words(R.string.connect_title));
         assertEquals("", new Prefs(phone.app).server());
         assertNull(Server.signIn(Phone.SERVER));

@@ -92,10 +92,23 @@ final class Phone {
         return sees(By.text(Pattern.compile(Pattern.quote(text) + ".*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL)));
     }
 
-    /** The whole text has to be this, or "Leave" would press the question "Leave this server?" above it. */
     void press(String text) throws Exception {
-        BySelector button = By.text(Pattern.compile(Pattern.quote(text), Pattern.CASE_INSENSITIVE));
-        until("Pressing " + text, () -> { sees(button).click(); return true; });
+        until("Pressing " + text, () -> { sees(exactly(text)).click(); return true; });
+    }
+
+    /** The whole text, or "Leave" would press the question "Leave this server?" above it. */
+    static BySelector exactly(String text) {
+        return By.text(Pattern.compile(Pattern.quote(text), Pattern.CASE_INSENSITIVE));
+    }
+
+    /** Press a button that closes its question. Android ignores a press on a question that is still opening. */
+    void answer(BySelector button) throws Exception {
+        sees(button);
+        until("Answering with " + button, () -> {
+            UiObject2 found = device.findObject(button);
+            if (found != null) found.click();
+            return device.wait(Until.gone(button), 2_000);
+        });
     }
 
     String words(int id) {
