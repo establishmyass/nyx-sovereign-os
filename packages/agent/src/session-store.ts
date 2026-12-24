@@ -542,6 +542,11 @@ export class AgentSessionStore {
     `).run(now, status.slice(0, 200), nextRunAt, id)
   }
 
+  /** Try a task again at a later time. */
+  retryTask(id: string, at: number, status: string): void {
+    this.db.prepare('UPDATE scheduled_tasks SET next_run_at = ?, last_status = ? WHERE id = ?').run(at, status.slice(0, 200), id)
+  }
+
   deleteScheduledTask(id: string): boolean {
     const info = this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id)
     return Number(info.changes) > 0

@@ -12,7 +12,11 @@ self.NyxDb = (() => {
         request.result.createObjectStore('outbox', { keyPath: 'clientKey' })
         request.result.createObjectStore('shared', { autoIncrement: true })
       }
-      request.onsuccess = () => resolve(request.result)
+      request.onsuccess = () => {
+        // The sign-in page deletes everything. An open connection would hold that up.
+        request.result.onversionchange = () => { request.result.close(); opening = undefined }
+        resolve(request.result)
+      }
       request.onerror = () => { opening = undefined; reject(request.error) }
     })
     return opening

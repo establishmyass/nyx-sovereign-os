@@ -8,7 +8,7 @@ import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
 import { detectEmbeddedSecret } from '@nyx-os/memory'
-import { assertSafeFilePath, type PathConfinementMode } from './sandbox.ts'
+import { assertSafeFilePath, buildSanitizedChildEnv, type PathConfinementMode } from './sandbox.ts'
 
 const execFileAsync = promisify(execFile)
 const BRANCH_NAME_RE = /^[A-Za-z0-9._/-]{1,80}$/
@@ -19,8 +19,11 @@ export interface GitOpsContext {
 }
 
 async function runGit(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<string> {
-  const { stdout } = await execFileAsync('git', [...args], {
+  // Git also takes a plain folder with the right files in it for a repository, and starts the programs that its config
+  // names. She can write such a folder without a question, so only a real `.git` counts.
+  const { stdout } = await execFileAsync('git', ['-c', 'safe.bareRepository=explicit', ...args], {
     cwd,
+    env: buildSanitizedChildEnv(process.env),
     timeout: 20_000,
     maxBuffer: 1_048_576,
     ...(signal === undefined ? {} : { signal }),

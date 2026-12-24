@@ -6,8 +6,8 @@
 
 import type { PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
 
-/** Home Assistant domains where a wrong call is harmless and easy to undo. */
-const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player', 'scene', 'input_boolean', 'input_number', 'input_select']
+/** Home Assistant domains where a wrong call is harmless and easy to undo. A scene isn't one, because it can open a lock. */
+const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player', 'input_boolean', 'input_number', 'input_select']
 
 export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   {
@@ -18,6 +18,9 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
       { toolPattern: '^process_manage$', argEquals: { op: ['list', 'logs'] }, exempt: true },
       { toolPattern: '^bash_exec$', looksOnly: 'command', exempt: true },
       { toolPattern: '^(?:bash|bash_exec|bash_persistent|pwsh|pwsh_persistent|process_manage)$' },
+      // A project's own hooks run with a commit, and with a change of branch.
+      { toolPattern: '^git_ops$', argEquals: { op: ['commit'] } },
+      { toolPattern: '^git_ops$', argEquals: { op: ['branch'] }, argPresent: ['branch'] },
       // Any other tool that starts a shell, such as a `custom_*` shell template.
       { toolPattern: '', runsCommands: true },
     ],

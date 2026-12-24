@@ -5,7 +5,7 @@
  */
 
 /** Programs that can't change anything, whatever their options are, and don't print what is in a file. */
-const STATE = new Set(['df', 'du', 'free', 'uptime', 'uname', 'nproc', 'whoami', 'id', 'lscpu', 'lsblk', 'ls', 'pwd', 'arch'])
+const STATE = new Set(['df', 'du', 'free', 'uptime', 'uname', 'nproc', 'whoami', 'id', 'lscpu', 'lsblk', 'ls', 'pwd'])
 /** Filters for the output of the programs above. Without a file name they read only that. */
 const FILTERS = new Set(['sort', 'head', 'tail', 'wc'])
 /** Options of a filter: `-n 5`, `-20`, `-rh`, `-k2`. `sort -o` writes a file, so letters are named one by one. */

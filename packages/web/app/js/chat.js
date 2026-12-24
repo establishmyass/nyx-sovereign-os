@@ -1,6 +1,6 @@
 /** The Chat screen. */
 
-import { OfflineError, call, db, load, newKey, timeZone } from './api.js'
+import { OfflineError, SignedOutError, call, db, load, newKey, timeZone } from './api.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import * as live from './live.js'
@@ -284,6 +284,7 @@ export function chatScreen() {
           await call('/api/messages', message)
           await db.dropFromOutbox(message.clientKey)
         } catch (error) {
+          if (error instanceof SignedOutError) return
           if (error instanceof OfflineError) {
             const worker = /** @type {any} */ (await navigator.serviceWorker?.getRegistration())
             await worker?.sync?.register('nyx-outbox').catch(() => undefined)

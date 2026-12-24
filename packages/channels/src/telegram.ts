@@ -8,6 +8,19 @@ import type { ApprovalDecisionAction, PendingImApproval } from '@nyx-os/sentinel
 import { splitMessage } from './pieces.ts'
 import { toTelegramHtml } from './telegram-html.ts'
 
+/** What a draft would really send, one line for each part. The owner decides on these words. */
+function describePayload(payloadJson: string): string[] {
+  let parts: string[]
+  try {
+    parts = Object.entries(JSON.parse(payloadJson) as Record<string, unknown>)
+      .map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+  } catch {
+    parts = [payloadJson]
+  }
+  const whole = parts.join('\n')
+  return whole.length <= 3000 ? [whole] : [whole.slice(0, 3000), '', 'This is only the start. Read the whole text in the app, under Activity, before you decide.']
+}
+
 export interface TelegramMediaItem {
   readonly kind: 'image' | 'audio' | 'document'
   readonly mimeType: string
@@ -63,6 +76,8 @@ export interface TelegramBridgeOptions {
   readonly allowedUserIds: readonly string[]
   readonly apiBaseUrl?: string
   readonly pollTimeoutSec?: number
+  /** How long to wait after a poll that failed. */
+  readonly retryDelayMs?: number
   readonly fetchFn?: typeof fetch
   readonly hooks?: TelegramBridgeHooks
 }
@@ -88,6 +103,7 @@ export class TelegramBotBridge {
   private readonly allowedUsers: Set<string>
   private readonly apiBase: string
   private readonly pollTimeoutSec: number
+  private readonly retryDelayMs: number
   private readonly fetchImpl: typeof fetch
   private hooks: TelegramBridgeHooks
   private readonly knownChatIds = new Set<string>()
@@ -101,6 +117,7 @@ export class TelegramBotBridge {
     this.allowedUsers = new Set(options.allowedUserIds.map(id => id.trim()).filter(Boolean))
     this.apiBase = (options.apiBaseUrl ?? 'https://api.telegram.org').replace(/\/+$/, '')
     this.pollTimeoutSec = options.pollTimeoutSec ?? 25
+    this.retryDelayMs = options.retryDelayMs ?? 5000
     this.fetchImpl = options.fetchFn ?? fetch
     this.hooks = options.hooks ?? {}
     for (const id of this.allowedUsers) {
@@ -264,8 +281,7 @@ export class TelegramBotBridge {
     const text = [
       `Draft approval required [${draft.id}]`,
       `Action: ${draft.kind} — ${draft.title}`,
-      `Target: ${draft.target}`,
-      `Preview: ${draft.payloadJson.slice(0, 800)}`,
+      ...describePayload(draft.payloadJson),
     ].join('\n')
     const markup = {
       inline_keyboard: [[
@@ -319,17 +335,21 @@ export class TelegramBotBridge {
         const decision = draftMatch[1] as 'approve' | 'reject'
         const draftId = draftMatch[2] as string
         const actor = cb.from.username ? `telegram:${cb.from.username}` : `telegram:${userId}`
-        const ok = await this.hooks.onDraftDecision?.(draftId, decision, actor) ?? false
+        let problem = 'It didn\'t work. Look at it in the app, under Activity.'
+        const ok = await Promise.resolve(this.hooks.onDraftDecision?.(draftId, decision, actor) ?? false).catch((error: unknown) => {
+          problem = error instanceof Error ? error.message : String(error)
+          return false
+        })
         await this.callApi('answerCallbackQuery', {
           callback_query_id: cb.id,
-          text: ok ? `Draft ${draftId}: ${decision}` : `Draft ${draftId}: failed`,
+          text: (ok ? decision === 'approve' ? 'Done.' : 'Dropped.' : problem).slice(0, 190),
         }).catch(() => {})
         if (cb.message !== undefined) {
           await this.sendMessage(
             String(cb.message.chat.id),
             ok
               ? `Draft [${draftId}] ${decision === 'approve' ? 'approved & executed' : 'rejected'} by ${actor}.`
-              : `Draft [${draftId}] could not be updated.`,
+              : `Draft [${draftId}]: ${problem}`,
           ).catch(() => {})
         }
       }
@@ -421,15 +441,21 @@ export class TelegramBotBridge {
     if (this.hooks.onMessage !== undefined) {
       let placeholderId: number | undefined
       let lastEditAt = 0
-      const onProgressDelta = async (fullTextSoFar: string): Promise<void> => {
-        const now = Date.now()
-        if (now - lastEditAt < 900 || fullTextSoFar.trim().length === 0) return
-        lastEditAt = now
+      /** The half answer that is on its way. The whole one waits for it, or both would stay in the chat. */
+      let sending: Promise<void> | undefined
+      const showProgress = async (fullTextSoFar: string): Promise<void> => {
         if (placeholderId === undefined) {
           placeholderId = await this.sendMessageReturningId(chatId, fullTextSoFar)
         } else if (placeholderId > 0) {
           await this.editMessageText(chatId, placeholderId, fullTextSoFar)
         }
+      }
+      const onProgressDelta = async (fullTextSoFar: string): Promise<void> => {
+        const now = Date.now()
+        if (sending !== undefined || now - lastEditAt < 900 || fullTextSoFar.trim().length === 0) return
+        lastEditAt = now
+        sending = showProgress(fullTextSoFar).catch(() => undefined).finally(() => { sending = undefined })
+        await sending
       }
       let reply: string
       try {
@@ -448,6 +474,7 @@ export class TelegramBotBridge {
         await this.sendMessage(chatId, isPrivate ? `I couldn't finish this. ${reason.slice(0, 300)}` : 'I couldn\'t finish this. Please try again later.')
         return
       }
+      await sending
       const [first, ...others] = splitMessage(reply, TELEGRAM_LIMIT)
       if (first === undefined) return
       if (placeholderId !== undefined && placeholderId > 0) await this.sendFormatted('editMessageText', { chat_id: chatId, message_id: placeholderId }, first)
@@ -469,10 +496,13 @@ export class TelegramBotBridge {
             // Don't wait for the answer. Her question to the owner is answered by a later update.
             void this.handleUpdate(raw as TelegramUpdate).catch(() => undefined)
           }
+        } else {
+          // Telegram refuses at once, for example while a second copy of Nyx asks too. Don't ask again right away.
+          await new Promise<void>(resolve => setTimeout(resolve, this.retryDelayMs))
         }
       } catch {
         if (!this.running || signal.aborted) break
-        await new Promise<void>(resolve => setTimeout(resolve, 2000))
+        await new Promise<void>(resolve => setTimeout(resolve, this.retryDelayMs))
       }
     }
   }
