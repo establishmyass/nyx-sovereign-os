@@ -33,8 +33,8 @@ function readAttachments(value: unknown): LlmAttachment[] {
 }
 
 /** Send a comment now and then, so that phones and proxies don't close a quiet stream. */
-export function keepStreamAlive(res: ServerResponse, sse: { comment(text: string): void }): void {
-  const timer = setInterval(() => { sse.comment('still here') }, HEARTBEAT_MS)
+export function keepStreamAlive(res: ServerResponse, sse: { comment(text: string): void }, everyMs: number = HEARTBEAT_MS): void {
+  const timer = setInterval(() => { sse.comment('still here') }, everyMs)
   timer.unref()
   res.once('close', () => { clearInterval(timer) })
 }

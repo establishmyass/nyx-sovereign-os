@@ -104,7 +104,7 @@ export function describeUserAgent(userAgent: string): string {
           : /Mac OS X/.test(userAgent) ? 'Mac'
             : /CrOS/.test(userAgent) ? 'Chromebook'
               : /Linux/.test(userAgent) ? 'Linux' : 'an unknown system'
-  const app = /NyxDesktop/.test(userAgent) ? 'Nyx app'
+  const app = /Nyx(Desktop|Android)\//.test(userAgent) ? 'Nyx app'
     : /Edg\//.test(userAgent) ? 'Edge'
       : /Firefox\//.test(userAgent) ? 'Firefox'
         : /Chrome\//.test(userAgent) ? 'Chrome'

@@ -312,6 +312,58 @@ describe('the app', () => {
     expect(sent).toHaveLength(1)
   })
 
+  it('sends alerts over the line of the Android app, catches up after a gap, and takes back what is decided', async () => {
+    const ask = { toolCalls: [{ name: 'bash_exec', arguments: { command: 'echo hi' } }] }
+    await boot([ask, { content: 'Done.' }])
+    expect((await fetch(`${os.http.baseUrl}/api/push/stream`)).status).toBe(401)
+    /** The app's line: what came in, and the number of the last one. */
+    const openLine = async (after?: string): Promise<{ got: { event: string, id: string, data: any }[], close: () => void }> => {
+      const line = new AbortController()
+      const got: { event: string, id: string, data: any }[] = []
+      const response = await fetch(`${os.http.baseUrl}/api/push/stream`, { headers: { ...headers, ...(after === undefined ? {} : { 'last-event-id': after }) }, signal: line.signal })
+      void (async () => {
+        let unread = ''
+        for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
+          unread += chunk
+          for (let end = unread.indexOf('\n\n'); end >= 0; end = unread.indexOf('\n\n')) {
+            const [, id = '', event = '', data = ''] = /^id: (\d+)\nevent: (\w+)\ndata: (.+)$/.exec(unread.slice(0, end)) ?? []
+            if (event !== '') got.push({ id, event, data: JSON.parse(data) })
+            unread = unread.slice(end + 2)
+          }
+        }
+      })().catch(() => undefined)
+      await until('the line is open', () => got.some(item => item.event === 'ready'))
+      return { got, close: () => { line.abort() } }
+    }
+
+    const first = await openLine()
+    expect(await post('/api/push/test')).toMatchObject({ sent: 1 })
+    await until('the test alert', () => first.got.length === 2)
+    expect(first.got[1]).toMatchObject({ event: 'alert', data: { title: 'Alerts are on', tag: 'nyx-test' } })
+    first.close()
+    await until('the server notices', () => (os.web as any).pushHub.appLines.size === 0)
+
+    await post('/api/messages', { text: 'Say hi', sessionId: 's' })
+    await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
+    const code = os.sentinel.pendingApprovals()[0]?.code ?? ''
+    const second = await openLine(first.got[1]?.id)
+    expect(second.got.map(item => item.event)).toEqual(['alert', 'ready'])
+    expect(second.got[0]?.data).toMatchObject({ title: 'Nyx needs your answer', tag: `approval-${code}`, approvalCode: code, url: `/activity?question=${code}` })
+    await post('/api/approvals/decide', { code, decision: 'approve' })
+    await until('the alert is taken back', () => second.got.some(item => item.event === 'gone'))
+    expect(second.got.find(item => item.event === 'gone')?.data).toEqual({ tag: `approval-${code}` })
+    await until('her answer', () => second.got.some(item => item.data.title === 'Nyx answered'))
+    second.close()
+
+    // Somebody who starts now hears nothing of before, and one who comes back late gets no question that is decided.
+    const third = await openLine()
+    expect(third.got.map(item => item.event)).toEqual(['ready'])
+    third.close()
+    const late = await openLine(first.got[1]?.id)
+    expect(late.got.filter(item => item.event === 'alert' && item.data.tag === `approval-${code}`)).toEqual([])
+    late.close()
+  })
+
   it('toggles OAuth plan sign-in at runtime and persists the choice across restarts', async () => {
     await boot([], { ANTHROPIC_OAUTH_TOKEN: 'oauth-token-123' })
     expect(os.llm.allowPlanSignIn).toBe(false)
