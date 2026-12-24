@@ -145,12 +145,20 @@ export class NyxLlmService extends BaseNyxService {
   private audioTranscriber: AudioTranscriber | undefined
   private speechSynthesizer: SpeechSynthesizer | undefined
 
+  private planSignInAllowed: boolean
+
   /** False when models may only use API keys. */
-  readonly allowPlanSignIn: boolean
+  get allowPlanSignIn(): boolean {
+    return this.planSignInAllowed
+  }
+
+  setAllowPlanSignIn(allowed: boolean): void {
+    this.planSignInAllowed = allowed
+  }
 
   constructor(options: NyxLlmOptions = {}) {
     super('llm')
-    this.allowPlanSignIn = options.allowPlanSignIn ?? true
+    this.planSignInAllowed = options.allowPlanSignIn ?? true
   }
 
   /** Register a dynamic endpoint resolver (used by Mesh/Router for tunneled home PC GPU). */

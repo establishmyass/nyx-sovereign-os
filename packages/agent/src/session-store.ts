@@ -177,7 +177,7 @@ export class AgentSessionStore {
       mkdirSync(dirname(dbPath), { recursive: true })
     }
     this.db = new DatabaseSync(dbPath)
-    this.db.exec('PRAGMA journal_mode = WAL')
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 3000;')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
@@ -345,12 +345,26 @@ export class AgentSessionStore {
     return this.getSession(id)
   }
 
+  private inTransaction<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const out = work()
+      this.db.exec('COMMIT')
+      return out
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch { /* already rolled back */ }
+      throw error
+    }
+  }
+
   deleteSession(id: string): boolean {
-    const info = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
-    this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
-    this.db.prepare('DELETE FROM messages_fts WHERE session_id = ?').run(id)
-    this.db.prepare('DELETE FROM conversation_notes WHERE session_id = ?').run(id)
-    return Number(info.changes) > 0
+    return this.inTransaction(() => {
+      const info = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
+      this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM messages_fts WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM conversation_notes WHERE session_id = ?').run(id)
+      return Number(info.changes) > 0
+    })
   }
 
   renameSession(id: string, title: string): boolean {
@@ -362,12 +376,14 @@ export class AgentSessionStore {
    * Returns what it took, or undefined when that message isn't the last one that the owner wrote.
    */
   takeBackFrom(sessionId: string, messageId: number): StoredMessageRecord[] | undefined {
-    const [first, ...others] = this.listMessagesAfter(sessionId, messageId - 1)
-    if (first?.id !== messageId || first.role !== 'user' || others.some(message => message.role === 'user')) return undefined
-    if ((this.readNotes(sessionId)?.upTo ?? 0) >= messageId) return undefined
-    this.db.prepare('DELETE FROM messages_fts WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
-    this.db.prepare('DELETE FROM messages WHERE session_id = ? AND id >= ?').run(sessionId, messageId)
-    return [first, ...others]
+    return this.inTransaction(() => {
+      const [first, ...others] = this.listMessagesAfter(sessionId, messageId - 1)
+      if (first?.id !== messageId || first.role !== 'user' || others.some(message => message.role === 'user')) return undefined
+      if ((this.readNotes(sessionId)?.upTo ?? 0) >= messageId) return undefined
+      this.db.prepare('DELETE FROM messages_fts WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
+      this.db.prepare('DELETE FROM messages WHERE session_id = ? AND id >= ?').run(sessionId, messageId)
+      return [first, ...others]
+    })
   }
 
   readNotes(sessionId: string): ConversationNotes | undefined {
@@ -384,31 +400,34 @@ export class AgentSessionStore {
 
   appendMessage(sessionId: string, msg: LlmMessage & { readonly routeUsed?: string, readonly context?: string }): StoredMessageRecord {
     const now = Date.now()
-    const info = this.db.prepare(`
-      INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      sessionId,
-      msg.role,
-      msg.content,
-      JSON.stringify(msg.attachments ?? []),
-      msg.thinking ?? '',
-      JSON.stringify(msg.toolCalls ?? []),
-      msg.toolCallId ?? null,
-      msg.toolName ?? null,
-      msg.routeUsed ?? null,
-      msg.context ?? '',
-      now,
-    )
-    const id = Number(info.lastInsertRowid)
-    if (msg.content.trim().length > 0) {
-      this.db.prepare('INSERT INTO messages_fts (content, session_id, message_id) VALUES (?, ?, ?)').run(
-        msg.content,
+    const id = this.inTransaction(() => {
+      const info = this.db.prepare(`
+        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
         sessionId,
-        id,
+        msg.role,
+        msg.content,
+        JSON.stringify(msg.attachments ?? []),
+        msg.thinking ?? '',
+        JSON.stringify(msg.toolCalls ?? []),
+        msg.toolCallId ?? null,
+        msg.toolName ?? null,
+        msg.routeUsed ?? null,
+        msg.context ?? '',
+        now,
       )
-    }
-    this.db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(now, sessionId)
+      const insertedId = Number(info.lastInsertRowid)
+      if (msg.content.trim().length > 0) {
+        this.db.prepare('INSERT INTO messages_fts (content, session_id, message_id) VALUES (?, ?, ?)').run(
+          msg.content,
+          sessionId,
+          insertedId,
+        )
+      }
+      this.db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(now, sessionId)
+      return insertedId
+    })
     return {
       id,
       sessionId,

@@ -7,6 +7,7 @@ import { startDesktopAlerts } from './desktop.js'
 import { devicesScreen } from './devices.js'
 import { h, icon } from './dom.js'
 import { face, herName, setLook } from './face.js'
+import { t } from './i18n.js'
 import { libraryScreen } from './library.js'
 import * as live from './live.js'
 import { nyxScreen } from './nyx.js'
@@ -37,7 +38,7 @@ function show() {
   screen?.close()
   const next = screen = create()
   main.replaceChildren(next.el)
-  document.title = label === 'Chat' ? herName() : `${label} · ${herName()}`
+  document.title = label === 'Chat' ? herName() : `${t(label)} · ${herName()}`
   for (const link of links) {
     if (link.pathname === path) link.setAttribute('aria-current', 'page')
     else link.removeAttribute('aria-current')
@@ -65,7 +66,7 @@ async function countWaiting() {
     await load('/api/activity', ({ approvals, drafts }) => { count = approvals.length + drafts.length })
     badge.textContent = String(count)
     badge.hidden = count === 0
-    badge.setAttribute('aria-label', `${count} waiting for you`)
+    badge.setAttribute('aria-label', t(`${count} waiting for you`))
     await (count === 0 ? navigator.clearAppBadge?.() : navigator.setAppBadge?.(count))
   } catch {
     // Offline, or not allowed. The number stays.

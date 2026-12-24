@@ -4,6 +4,11 @@ const RATE = 16_000
 /** One block of sound, in milliseconds. */
 export const BLOCK_MS = 512 / RATE * 1000
 
+/** @returns {any} */
+export function browserSpeechCtor() {
+  return typeof window === 'undefined' ? undefined : (/** @type {any} */ (window).SpeechRecognition ?? /** @type {any} */ (window).webkitSpeechRecognition)
+}
+
 /**
  * @param {(block: Float32Array, loudness: number) => void} onBlock
  * @returns {Promise<() => void>} closes the microphone

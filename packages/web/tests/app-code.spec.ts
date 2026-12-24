@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 // The app's own files, as the browser gets them.
-import { BLOCK_MS, SpeechDetector, toWav } from '../app/js/mic.js'
+import { browserSpeechCtor, BLOCK_MS, SpeechDetector, toWav } from '../app/js/mic.js'
+import { t } from '../app/js/i18n.js'
 
 const block = new Float32Array(512).fill(0.5)
 
@@ -53,5 +54,21 @@ describe('voice', () => {
     expect(wav.readUInt32LE(24)).toBe(16_000)
     expect(wav.readUInt32LE(40)).toBe(2048)
     expect(wav.readInt16LE(44)).toBe(16_383)
+  })
+
+  it('returns undefined for browser speech recognition outside a browser', () => {
+    expect(browserSpeechCtor()).toBeUndefined()
+  })
+})
+
+describe('i18n', () => {
+  it('keeps English verbatim in en mode and translates labels and dynamic patterns in zh mode', () => {
+    expect(t('Chat', 'en')).toBe('Chat')
+    expect(t('Plan sign-in (OAuth)', 'en')).toBe('Plan sign-in (OAuth)')
+    expect(t('Chat', 'zh')).toBe('对话')
+    expect(t('Plan sign-in (OAuth)', 'zh')).toBe('订阅计划 OAuth 登录')
+    expect(t('Message Nyx', 'zh')).toBe('给 Nyx 发消息')
+    expect(t('Asking Anthropic…', 'zh')).toBe('正在测试 Anthropic…')
+    expect(t('3 waiting for you', 'zh')).toBe('3 项等待处理')
   })
 })
