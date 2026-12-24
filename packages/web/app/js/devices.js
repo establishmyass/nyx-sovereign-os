@@ -30,6 +30,7 @@ export function devicesScreen() {
   const alerts = h('div.item')
   const install = h('div.item')
   const codes = h('small')
+  const computers = h('div.card')
 
   /** @param {any} data */
   function show(data) {
@@ -55,6 +56,17 @@ export function devicesScreen() {
       if (error instanceof OfflineError) list.replaceChildren(h('p.none', {}, 'Your devices need a connection the first time.'))
       else await leave()
     }
+  }
+
+  async function showComputers() {
+    const { computers: all } = await call('/api/computers').catch(() => ({ computers: [] }))
+    if (closed) return
+    computers.replaceChildren(...all.map((/** @type {any} */ pc) => h('div.item', {}, icon('devices'), h('div.main', {}, h('b', {}, pc.name),
+      h('small', {}, [pc.isOnline ? 'Connected' : `Last seen ${when(pc.lastSeenAt)}`, pc.models.length > 0 ? `runs ${pc.models.slice(0, 2).join(', ')}` : '', pc.sharesScreen ? 'shares its screen' : ''].filter(Boolean).join(' · '))),
+    iconButton('trash', `Remove ${pc.name}`, async () => {
+      const done = await ask({ title: `Remove ${pc.name}?`, about: 'Nyx forgets its key at once. To use it again, connect it again.', action: 'Remove', danger: true, submit: () => call('/api/computers/remove', { id: pc.id }) })
+      if (done) await showComputers()
+    }))), row('Connect a computer', 'For an AI model at home, or to show her your screen', 'Connect', connectComputer))
   }
 
   async function showAlerts() {
@@ -170,12 +182,13 @@ export function devicesScreen() {
       const { result } = await act('mesh.createPairCode', {})
       await ask({
         title: 'Connect a computer',
-        about: 'Then she can work on that computer too, after she asks you. Run this there within 10 minutes, in the folder with her code. It then says how to start the bridge.',
+        about: 'Then she can use an AI model that runs there and, if you start it that way, see the screen. Run this on that computer within 10 minutes, in the folder with her code. It then says how to go on.',
         fields: [h('div.code', {}, h('pre', {}, h('code', {}, `pnpm nyx pair ${location.origin} ${result.code}`)))],
         action: 'Done',
         cancel: null,
         submit: () => undefined,
       })
+      await showComputers()
     } catch (error) { say(error) }
   }
 
@@ -189,12 +202,13 @@ export function devicesScreen() {
       row('Password', 'Changing it signs out your other devices', 'Change', changePassword),
       row('Authenticator app', 'Move the codes to a new phone', 'Move', newAuthenticator),
       row('Recovery codes', codes, 'New codes', newCodes))),
-    h('section', {}, h('h2', {}, 'Your computers'), h('div.card', {}, row('Connect a computer', 'So she can run programs and read files there', 'Connect', connectComputer))),
+    h('section', {}, h('h2', {}, 'Your computers'), computers),
     h('div', {}, h('button.danger', { type: 'button', onclick: signOut }, 'Sign out')),
   ))
   addEventListener('nyx:install', showInstall)
   showInstall()
   void showAlerts()
   void refresh()
+  void showComputers()
   return { el, close() { closed = true; removeEventListener('nyx:install', showInstall) } }
 }
