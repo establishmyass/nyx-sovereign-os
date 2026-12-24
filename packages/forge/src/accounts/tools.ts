@@ -5,6 +5,7 @@
 
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
 import type { ActionDraftRecord, StageDraftInput } from '../drafts.ts'
+import { wallTime } from './ical.ts'
 import { readTime, showTime, type AccountBook } from './index.ts'
 
 const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
@@ -36,7 +37,7 @@ export function createAccountTools(book: AccountBook, zone: () => string, stage:
           ...(words === undefined ? {} : { words }), ...(from === undefined ? {} : { from }), ...(subject === undefined ? {} : { subject }),
           ...(folder === undefined ? {} : { folder: folder === 'spam' ? 'junk' : folder }), ...(account === undefined ? {} : { account }),
           ...(typeof args.unread === 'boolean' ? { unread: args.unread } : {}),
-          ...(since === undefined ? {} : { since: new Date(readTime(since, zone()).at) }),
+          ...(since === undefined ? {} : { since: new Date(wallTime(readTime(since, zone()).at, zone())) }),
           ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
         })
         return { mails, ...(more > 0 ? { more } : {}), ...(problems.length > 0 ? { problems } : {}), ...(mails.length === 0 ? { hint: 'Nothing fits. Try fewer words, or folder: all.' } : {}) }

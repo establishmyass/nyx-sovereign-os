@@ -103,6 +103,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         remove: { type: 'array', items: { type: 'integer' }, description: 'Numbers of rows.' },
         title: { type: 'string' },
         columns: { type: 'array', items: { type: 'object' }, description: `All columns as they should be. To rename one, add "was" with its old name. A column that is missing goes away with what it holds. ${COLUMNS_HINT}` },
+        loseCells: { type: 'boolean', description: 'Only after the owner said that what stands in a column may go.' },
       },
       seenByOthers,
       execute: (args) => {
@@ -110,7 +111,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         const [columns, add, change, remove] = [args.columns, args.add, args.change, args.remove].map(list)
         const { tracker, added, changed, removed } = library.changeTracker(id, {
           ...(typeof args.title === 'string' ? { title: args.title } : {}), ...(columns === undefined ? {} : { columns }),
-          ...(add === undefined ? {} : { add }), ...(change === undefined ? {} : { change }), ...(remove === undefined ? {} : { remove }),
+          ...(add === undefined ? {} : { add }), ...(change === undefined ? {} : { change }), ...(remove === undefined ? {} : { remove }), ...(args.loseCells === true ? { loseCells: true } : {}),
         })
         ctx.changed(id)
         return { id, title: tracker.title, added, changed, removed, rows: tracker.rowCount }

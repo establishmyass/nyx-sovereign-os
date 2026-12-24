@@ -110,6 +110,18 @@ describe('plans', () => {
     expect((await get('/api/plans')).plans.find((item: any) => item.id === plan.id)).toBeDefined()
   })
 
+  it('keeps a paused reminder, and gives a new chat the name of the plan', async () => {
+    await boot([{ content: 'Call her.' }])
+    const { plan } = await post('/api/plans/save', { title: 'Call Lan', prompt: 'Remind me.', when: { kind: 'once', at: '2090-05-01T09:00' } })
+    await post('/api/plans/pause', { id: plan.id, paused: true })
+    expect((await get('/api/plans')).plans).toMatchObject([{ id: plan.id, enabled: false }])
+    await post('/api/plans/pause', { id: plan.id, paused: false })
+    expect(os.agent.deleteSession(plan.chat)).toBe(true)
+    await os.agent.runDueScheduledTasks(plan.nextRunAt + 1000)
+    expect((await get('/api/plans')).plans).toEqual([])
+    expect((await get('/api/sessions')).sessions).toMatchObject([{ id: plan.chat, title: 'Call Lan' }])
+  })
+
   it('works on what another service sends to its address, without anything private', async () => {
     await boot([{ content: 'The build failed.' }, { content: 'Again.' }])
     os.memory.remember({ key: 'secret', category: 'identity', content: 'Lives on Main Street', pinned: true } as never)

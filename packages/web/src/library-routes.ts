@@ -7,12 +7,12 @@ import { createReadStream } from 'node:fs'
 import type { ServerResponse } from 'node:http'
 import { basename, extname } from 'node:path'
 import { pipeline } from 'node:stream'
-import type { ArtifactRecord, NyxAgentService, TrackerRecord } from '@nyx-os/agent'
+import { LostCellsError, type ArtifactRecord, type NyxAgentService, type TrackerRecord } from '@nyx-os/agent'
 import { writeJson, writeText, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 /** Whatever she wrote runs in a box of its own: no sign-in, nothing from the internet, nothing out. */
-const PAGE_CSP = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+const PAGE_CSP = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; webrtc 'block'; form-action 'none'; base-uri 'none'"
 
 export function writePage(res: ServerResponse, html: string): void {
   writeText(res, 200, 'text/html; charset=utf-8', html, { 'content-security-policy': PAGE_CSP })
@@ -63,7 +63,7 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const id = url.searchParams.get('id') ?? ''
       const [foundTracker, foundPage] = [library.getTracker(id), library.getPage(id)]
       if (foundTracker !== undefined) writeJson(res, 200, { ok: true, item: tracker(foundTracker), rows: library.rowsOf(id) })
-      else if (foundPage !== undefined) writeJson(res, 200, { ok: true, item: page(foundPage), hasOlder: library.hasOlder(foundPage), uses: foundPage.uses.map(used => library.getTracker(used)?.title).filter(Boolean) })
+      else if (foundPage !== undefined) writeJson(res, 200, { ok: true, item: page(foundPage), shownAt: Math.max(foundPage.updatedAt, ...foundPage.uses.map(used => library.getTracker(used)?.updatedAt ?? 0)), hasOlder: library.hasOlder(foundPage), uses: foundPage.uses.map(used => library.getTracker(used)?.title).filter(Boolean) })
       else writeJson(res, 404, { ok: false, error: 'This is gone.' })
     }),
     get('/api/library/view', (url, res) => {
@@ -97,7 +97,14 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
         return { item: tracker(made) }
       }
       const [columns, add, change, remove] = [body.columns, body.add, body.change, body.remove].map(value => list(value)?.value)
-      const { tracker: next } = library.changeTracker(id, { title: text(body.title), ...(columns === undefined ? {} : { columns }), ...(add === undefined ? {} : { add }), ...(change === undefined ? {} : { change }), ...(remove === undefined ? {} : { remove }) })
+      let next: TrackerRecord
+      try {
+        ({ tracker: next } = library.changeTracker(id, { title: text(body.title), ...(columns === undefined ? {} : { columns }), ...(add === undefined ? {} : { add }), ...(change === undefined ? {} : { change }), ...(remove === undefined ? {} : { remove }), ...(body.loseCells === true ? { loseCells: true } : {}) }))
+      } catch (error) {
+        // The app asks the owner, and comes back with their yes.
+        if (error instanceof LostCellsError) return { losesCells: error.cells }
+        throw error
+      }
       agent().noteLibraryChange(id)
       return { item: tracker(next), rows: library.rowsOf(id) }
     }),

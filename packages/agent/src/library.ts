@@ -90,6 +90,16 @@ export function showCell(value: CellValue | undefined, column: TrackerColumn): s
   return column.unit === undefined ? shown : /^[$€£¥]$/.test(column.unit) ? `${column.unit}${shown}` : `${shown} ${column.unit}`
 }
 
+/** A change of the columns would take something away. It happens only when the owner knows. */
+export class LostCellsError extends Error {
+  readonly cells: number
+  constructor(cells: number) {
+    super(`This would take away what stands in ${cells} ${cells === 1 ? 'cell' : 'cells'}, because a column goes or gets another kind. Nothing changed yet.`)
+    this.name = 'LostCellsError'
+    this.cells = cells
+  }
+}
+
 export class LibraryStore {
   private readonly dir: string
   private readonly db: DatabaseSync
@@ -230,7 +240,7 @@ export class LibraryStore {
   }
 
   /** All of it happens, or nothing. */
-  changeTracker(id: string, input: { readonly title?: string, readonly columns?: readonly unknown[], readonly add?: readonly unknown[], readonly change?: readonly unknown[], readonly remove?: readonly unknown[] }): { readonly tracker: TrackerRecord, readonly added: number[], readonly changed: number, readonly removed: number } {
+  changeTracker(id: string, input: { readonly title?: string, readonly columns?: readonly unknown[], readonly add?: readonly unknown[], readonly change?: readonly unknown[], readonly remove?: readonly unknown[], readonly loseCells?: boolean }): { readonly tracker: TrackerRecord, readonly added: number[], readonly changed: number, readonly removed: number } {
     const old = this.getTracker(id)
     if (old === undefined) throw new Error('This tracker is gone.')
     let { columns } = old
@@ -241,17 +251,25 @@ export class LibraryStore {
       if (input.columns !== undefined) {
         const wanted = input.columns
         columns = readColumns(wanted)
-        const names = wanted.map((item, i) => ({ name: columns[i]?.name ?? '', was: String((item as { was?: unknown }).was ?? columns[i]?.name ?? '') }))
+        const names = wanted.map((item, i) => {
+          const name = columns[i]?.name ?? ''
+          const said = (item as { was?: unknown }).was
+          const was = old.columns.find(column => column.name.toLowerCase() === String(said ?? name).trim().toLowerCase())?.name
+          if (was === undefined && typeof said === 'string' && said.trim() !== '') throw new Error(`There is no column "${said.slice(0, 60)}" that could become "${name}".`)
+          return { name, was }
+        })
+        let lost = 0
         for (const { row, values } of this.rowsOf(id)) {
           const next: Record<string, CellValue> = {}
           for (const [i, { name, was }] of names.entries()) {
             const column = columns[i]
-            if (values[was] === undefined || column === undefined) continue
-            // What doesn't fit the new kind of column any more is left out, but never the whole row.
+            if (was === undefined || values[was] === undefined || column === undefined) continue
             try { const value = readCell(values[was], column); if (value !== undefined) next[name] = value } catch { /* left out */ }
           }
+          lost += Object.keys(values).length - Object.keys(next).length
           this.db.prepare('UPDATE tracker_rows SET values_json = ? WHERE id = ?').run(JSON.stringify(next), row)
         }
+        if (lost > 0 && input.loseCells !== true) throw new LostCellsError(lost)
       }
       for (const item of input.change ?? []) {
         const { row, values } = (typeof item === 'object' && item !== null ? item : {}) as { row?: unknown, values?: unknown }
@@ -383,15 +401,33 @@ function readColumns(input: readonly unknown[]): TrackerColumn[] {
     if (type === undefined) throw new Error(`"${name}" can't be a ${String(given.type)}. There are: ${COLUMN_TYPES.join(', ')}.`)
     const unit = typeof given.unit === 'string' ? given.unit.trim().slice(0, 12) : ''
     const options = Array.isArray(given.options) ? [...new Set(given.options.map(option => String(option).trim().slice(0, 60)).filter(Boolean))].slice(0, 50) : []
-    const goal = Number(given.goal)
+    const goal = typeof given.goal === 'number' ? given.goal : readNumber(String(given.goal ?? '')) ?? Number.NaN
+    if (type === 'number' && String(given.goal ?? '').trim() !== '' && !(goal > 0)) throw new Error(`"${String(given.goal).slice(0, 40)}" is no goal for "${name}". Write a number above 0.`)
     return {
       name, type,
       ...(type === 'number' && unit !== '' ? { unit } : {}),
       ...(type === 'choice' ? { options } : {}),
       ...(type === 'number' && (given.total === 'sum' || given.total === 'average' || given.total === 'last') ? { total: given.total } : {}),
-      ...(type === 'number' && given.goal !== undefined && given.goal !== '' && Number.isFinite(goal) && goal > 0 ? { goal } : {}),
+      ...(type === 'number' && Number.isFinite(goal) ? { goal } : {}),
     }
   })
+}
+
+/** Read a number the way people write one: "$1,250.50", "0,125", "1.250,5 kg" or "12 000". */
+export function readNumber(words: string): number | undefined {
+  const joined = words.replace(/\u2212/g, '-').replace(/(\d)[\s'\u00A0\u202F](?=\d{3}(?:\D|$))/g, '$1')
+  const [found, ...more] = joined.match(/[-+]?(?:\d[\d.,]*|[.,]\d+)(?:e[-+]?\d+)?/gi) ?? []
+  if (found === undefined || more.length > 0) return undefined
+  const isNegative = /-\s*[^\d\s]{0,3}\s*$/.test(joined.slice(0, joined.indexOf(found)))
+  let digits = found.replace(/[.,]+$/, '')
+  const [comma, dot] = [digits.lastIndexOf(','), digits.lastIndexOf('.')]
+  if (comma !== -1 && dot !== -1) digits = comma > dot ? digits.replaceAll('.', '').replace(',', '.') : digits.replaceAll(',', '')
+  // A comma before three digits groups them, but nobody writes "0,125" for 125.
+  else if (/^[-+]?[1-9]\d{0,2}(?:,\d{3})+$/.test(digits)) digits = digits.replaceAll(',', '')
+  else if (/^[-+]?[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(digits)) digits = digits.replaceAll('.', '')
+  else digits = digits.replace(',', '.')
+  const read = Number(digits)
+  return Number.isFinite(read) ? isNegative ? -read : read : undefined
 }
 
 /** What stands in a cell, or undefined for an empty one. */
@@ -401,8 +437,8 @@ function readCell(value: unknown, column: TrackerColumn): CellValue | undefined 
   if (words === '') return undefined
   switch (column.type) {
     case 'number': {
-      const read = typeof value === 'number' ? value : Number(words.replace(/[^\d.,eE+-]/g, '').replace(/,(?=\d{3}(?:\D|$))/g, '').replace(',', '.'))
-      if (!Number.isFinite(read) || !/\d/.test(words)) throw new Error(`"${words.slice(0, 40)}" is no number for "${column.name}".`)
+      const read = typeof value === 'number' ? value : readNumber(words)
+      if (read === undefined || !Number.isFinite(read)) throw new Error(`"${words.slice(0, 40)}" is no number for "${column.name}".`)
       return read
     }
     case 'date': {

@@ -130,7 +130,7 @@ export class SkillStore {
     readonly actor: string
     readonly requireDiffApproval?: boolean
   }): { status: 'saved'; skill: SkillEntry } | { status: 'diff-pending'; diff: PendingSkillDiff } {
-    const slug = this.readSkill(input.name)?.slug ?? slugify(input.name)
+    const slug = this.called(input.name)?.slug ?? this.freeSlug(input.name)
     const dir = join(this.skillsDir, slug)
     const filePath = join(dir, 'SKILL.md')
     const rendered = renderSkillMd(input)
@@ -172,8 +172,10 @@ export class SkillStore {
     if (decision === 'approve') {
       const slug = asStr(row.slug)
       const dir = join(this.skillsDir, slug)
+      const path = join(dir, 'SKILL.md')
+      if ((existsSync(path) ? readFileSync(path, 'utf8') : '') !== asStr(row.previous_md)) throw new Error('This playbook changed after she wrote this, so nothing was replaced. Say no to it, and ask her again.')
       mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, 'SKILL.md'), asStr(row.proposed_md), 'utf8')
+      writeFileSync(path, asStr(row.proposed_md), 'utf8')
     }
     this.db.prepare('UPDATE skill_diffs SET status = ? WHERE id = ?').run(status, diffId)
     return {
@@ -211,14 +213,24 @@ export class SkillStore {
     if (input.name.trim() === '' || input.stepsMarkdown.trim() === '') throw new Error('A playbook needs a name and its steps.')
     const known = slug === undefined ? undefined : this.listSkills().find(skill => skill.slug === slug)
     if (slug !== undefined && known === undefined) throw new Error('This playbook is gone.')
-    const other = this.readSkill(input.name)
+    const other = this.called(input.name)
     if (other !== undefined && other.slug !== known?.slug) throw new Error(`There is a playbook "${other.name}" already.`)
-    const folder = known?.slug ?? slugify(input.name)
+    const folder = known?.slug ?? this.freeSlug(input.name)
     const path = join(this.skillsDir, folder, 'SKILL.md')
     const rendered = renderSkillMd(input)
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, rendered, 'utf8')
     return parseSkillMd(folder, rendered, path)
+  }
+
+  /** The playbook with this name. Its folder may still have an older name. */
+  private called(name: string): SkillEntry | undefined { return this.listSkills().find(skill => slugify(skill.name) === slugify(name)) }
+
+  private freeSlug(name: string): string {
+    const slug = slugify(name)
+    let free = slug
+    for (let i = 2; existsSync(join(this.skillsDir, free, 'SKILL.md')); i += 1) free = `${slug.slice(0, 44)}-${i}`
+    return free
   }
 
   remove(slug: string): boolean {

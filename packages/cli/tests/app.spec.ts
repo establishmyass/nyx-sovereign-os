@@ -151,6 +151,7 @@ describe('the app', () => {
       { toolCalls: [{ name: 'web_search', arguments: { query: 'x' } }, { name: 'memory_remember', arguments: { content: 'Lunch is at noon', category: 'fact' } }] },
       { content: 'Noted: noon.' },
       { content: 'Noted: one.' },
+      { content: 'Noted: two.' },
     ])
     const finished = async (runId: string): Promise<void> => { await until('the answer', () => ['done', 'failed'].includes(os.agent.getRun(runId)?.status ?? '')) }
     const first = await post('/api/messages', { sessionId: 'app-1', text: 'Lunch is at noon', attachments: [{ kind: 'document', mimeType: 'text/plain', filename: 'menu.txt', dataBase64: Buffer.from('Soup').toString('base64') }] })
@@ -164,10 +165,10 @@ describe('the app', () => {
     expect(messages[0].context).toContain('you already used memory_remember')
     expect(messages[0].context).not.toContain('web_search')
     expect((await get('/api/sessions/search?q=noon')).hits).toEqual([])
-    // Only the last message can be changed.
+    // That one is gone, so the new words count as a message of their own. None of them get lost.
     const late = await post('/api/messages', { sessionId: 'app-1', text: 'No, two', replaces: question.id })
     await finished(late.runId)
-    expect(os.agent.getRun(late.runId)?.error).toContain('can\'t be changed any more')
+    expect((await get('/api/conversation?sessionId=app-1')).messages.map((message: { content: string }) => message.content.split('\n')[0])).toEqual(['Lunch is at one', 'Noted: one.', 'No, two', 'Noted: two.'])
 
     expect(await post('/api/sessions/rename', { id: 'app-1', title: '  Lunch  plans ' })).toMatchObject({ title: 'Lunch plans' })
     expect((await get('/api/sessions')).sessions[0].title).toBe('Lunch plans')

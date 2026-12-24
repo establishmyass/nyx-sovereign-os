@@ -21,7 +21,7 @@ describe('when a plan runs', () => {
   })
 
   it('refuses times that make no sense', () => {
-    for (const when of [{ kind: 'days', time: '25:00', days: [1] }, { kind: 'days', time: '08:00', days: [] }, { kind: 'hours', from: 18, to: 9, every: 1, days: [1] }, { kind: 'month', time: '08:00', day: 31 }, { kind: 'every', minutes: 1 }, { kind: 'once', at: '2020-01-01T09:00' }, { kind: 'once', at: 'soon' }, {}]) {
+    for (const when of [{ kind: 'days', time: '25:00', days: [1] }, { kind: 'days', time: '08:00', days: [] }, { kind: 'hours', from: 18, to: 9, every: 1, days: [1] }, { kind: 'month', time: '08:00', day: 32 }, { kind: 'every', minutes: 1 }, { kind: 'once', at: '2020-01-01T09:00' }, { kind: 'once', at: 'soon' }, {}]) {
       expect(() => readTimeOf(when, zone, undefined)).toThrow()
     }
   })
