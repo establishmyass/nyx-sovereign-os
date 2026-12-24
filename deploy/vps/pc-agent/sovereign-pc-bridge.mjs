@@ -220,7 +220,7 @@ async function skydiveTick() {
     const payload = JSON.stringify(body)
     const res = await fetch(`${vpsUrl}/nyx/skydive/bridge`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-nyx-signature': signPayload(payload) },
+      headers: { 'content-type': 'application/json', 'x-nyx-node': nodeId, 'x-nyx-signature': signPayload(payload) },
       body: payload,
     }).catch(() => undefined)
     if (res?.ok) {
@@ -231,7 +231,7 @@ async function skydiveTick() {
         const ackStr = JSON.stringify({ op: 'ack', actionId: act.id, outcome })
         await fetch(`${vpsUrl}/nyx/skydive/bridge`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-nyx-signature': signPayload(ackStr) },
+          headers: { 'content-type': 'application/json', 'x-nyx-node': nodeId, 'x-nyx-signature': signPayload(ackStr) },
           body: ackStr,
         }).catch(() => undefined)
       }
@@ -240,7 +240,7 @@ async function skydiveTick() {
   const pullStr = JSON.stringify({ op: 'pull' })
   const pullRes = await fetch(`${vpsUrl}/nyx/skydive/bridge`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-nyx-signature': signPayload(pullStr) },
+    headers: { 'content-type': 'application/json', 'x-nyx-node': nodeId, 'x-nyx-signature': signPayload(pullStr) },
     body: pullStr,
   }).catch(() => undefined)
   if (pullRes?.ok) {
@@ -291,13 +291,15 @@ async function sendHeartbeat() {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-nyx-signature': sig,
+        'x-nyx-node': nodeId, 'x-nyx-signature': sig,
         'x-sovereign-signature': sig,
       },
       body: payload,
     })
     if (!res.ok) {
-      console.warn(`[pc-bridge] Heartbeat rejected: HTTP ${res.status}`)
+      console.warn(res.status === 401
+        ? '[pc-bridge] Nyx doesn\'t know this computer any more. Pair it again under Devices, Your computers.'
+        : `[pc-bridge] Heartbeat rejected: HTTP ${res.status}`)
       return
     }
     const label = probe.gpuAvailable ? probe.llmModels.join(', ') : 'no local GPU models loaded'

@@ -174,6 +174,14 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       }
     }),
 
+    get('/api/computers', () => ({
+      computers: (kernel.get<NyxMeshService>('mesh')?.listNodes() ?? []).map(({ id, name, platform, lastSeenAt, telemetryJson }) => {
+        const { gpuAvailable, skydiveReady, llmModels } = JSON.parse(telemetryJson || '{}') as { gpuAvailable?: boolean, skydiveReady?: boolean, llmModels?: string[] }
+        return { id, name, platform, lastSeenAt, isOnline: Date.now() - lastSeenAt < 90_000, models: gpuAvailable === true ? llmModels ?? [] : [], sharesScreen: skydiveReady === true }
+      }),
+    })),
+    post('/api/computers/remove', body => ({ removed: kernel.get<NyxMeshService>('mesh')?.removeNode(text(body.id)) ?? false })),
+
     get('/api/memories', (url) => {
       const query = url.searchParams.get('q')?.trim() ?? ''
       return { memories: query === '' ? memory().listRecent(100) : memory().recall({ query, limit: 50 }).map(hit => hit.record) }
