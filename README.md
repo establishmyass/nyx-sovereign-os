@@ -38,11 +38,20 @@ node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 
 The first start prints a setup link. Open it to choose a password and add your authenticator app. After that every device signs in with both, and gets a key of its own that you can take away. Lost your phone? `node packages/cli/dist/bin.js auth reset --yes` on the server gives you a new setup link and keeps her memory.
 
+Then open the app on any device:
+
+- **Chat:** her answers appear as she writes them, with each step she takes. Questions show the exact step with Approve and Deny.
+- **Activity:** what waits for you, what she is doing, what is planned, and what the AI model cost today.
+- **Nyx:** her name, face, character and standing instructions, what she may do, what she remembers, the AI model and quiet hours.
+- **Devices:** who is signed in, alerts, password, authenticator app and recovery codes.
+
+On Android, open it in Chrome and choose "Install app" under Devices or in the browser's menu. Chats you opened stay readable without a connection, and a message you write there is sent when the connection is back. Installing needs `https`, so use the server setup in [deploy/vps](deploy/vps/README.md) for your phone. The earlier cockpit with every setting is still there under `/cockpit`.
+
 Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `NYX_ALLOW_PLAN_SIGN_IN=true`.
 
 ### What she asks before doing
 
-She asks you before she runs a command, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock or an alarm, or approves something she proposed. The question shows the exact command or message. It reaches you in the cockpit and in your private Telegram chat. In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a mission, no answer within 5 minutes means no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
+She asks you before she runs a command, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock or an alarm, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat. Under Nyx you can change each kind of step to always, ask or never. In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a mission, no answer within 5 minutes means no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
 
 Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
 

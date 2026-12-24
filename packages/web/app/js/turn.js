@@ -1,0 +1,224 @@
+/** One answer from Nyx: her text, and the steps she took on the way. Built from a stream or from saved messages. */
+
+import { h, icon, iconButton } from './dom.js'
+import { copy, markdown } from './markdown.js'
+import { questionCard } from './questions.js'
+
+/** What a step is called, its icon, and which argument says the most about it. */
+/** @type {Record<string, [string, any, string?]>} */
+const STEPS = {
+  bash_exec: ['Run a command', 'terminal', 'command'],
+  process_manage: ['Manage a program', 'terminal', 'command'],
+  ssh_exec: ['Run a command on another computer', 'terminal', 'command'],
+  mesh_dispatch: ['Run a command on your device', 'terminal', 'command'],
+  fs_read: ['Read a file', 'file', 'path'],
+  fs_write: ['Write a file', 'file', 'path'],
+  fs_edit: ['Change a file', 'file', 'path'],
+  fs_grep: ['Search in files', 'file', 'pattern'],
+  fs_glob: ['Look for files', 'file', 'pattern'],
+  web_search: ['Search the web', 'globe', 'query'],
+  web_fetch: ['Read a page', 'globe', 'url'],
+  browser_cdp: ['Use the browser', 'globe', 'url'],
+  memory_remember: ['Remember something', 'spark', 'content'],
+  memory_recall: ['Look in her memory', 'spark', 'query'],
+  memory_forget: ['Forget something', 'spark', 'idOrKey'],
+  session_recall: ['Look in earlier chats', 'spark', 'query'],
+  schedule_task: ['Plan something', 'activity', 'prompt'],
+  subagent_delegate: ['Give a task to a helper', 'spark', 'task'],
+  channel_send: ['Send a message', 'send', 'text'],
+  pulse_notify: ['Send you an alert', 'activity', 'title'],
+  data_query: ['Look something up in data', 'file', 'sql'],
+  git_ops: ['Work with Git', 'terminal', 'op'],
+  artifact_publish: ['Make a page', 'file', 'title'],
+}
+
+/** @param {string} name */
+export const stepName = name => STEPS[name]?.[0] ?? (name.charAt(0).toUpperCase() + name.slice(1)).replaceAll('_', ' ')
+
+/** @param {string} output Show JSON in a readable way. */
+function readable(output) {
+  if (!/^\s*[[{]/.test(output)) return output
+  try {
+    const data = JSON.parse(output)
+    // A command's result reads best as what it printed.
+    if (typeof data?.stdout === 'string' && 'exitCode' in data) {
+      return [data.stdout, data.stderr, data.exitCode === 0 ? '' : `Exit code ${data.exitCode}`].filter(Boolean).join('\n').trim() || 'No output'
+    }
+    return JSON.stringify(data, null, 2)
+  } catch {
+    return output
+  }
+}
+
+/** @param {{ onRetry?: () => void }} [options] */
+export function createTurn(options = {}) {
+  const el = h('article.hers', { 'aria-label': 'Nyx' })
+  /** @type {{ el: HTMLElement, source: string, live: boolean } | undefined} */
+  let words
+  /** @type {any} */
+  let thoughts
+  let allText = ''
+  let painting = 0
+  /** @type {{ id: string, el: any, done: boolean }[]} */
+  const steps = []
+  /** @type {Map<string, any>} */
+  const questions = new Map()
+
+  const paint = () => {
+    painting = 0
+    if (words === undefined) return
+    const next = markdown(words.source)
+    if (words.live) next.classList.add('live')
+    words.el.replaceWith(next)
+    words.el = next
+  }
+  const endWords = () => {
+    if (words !== undefined) {
+      words.live = false
+      if (painting !== 0) { cancelAnimationFrame(painting); paint() }
+    }
+    words = undefined
+  }
+
+  const turn = {
+    el,
+    get isEmpty() { return el.childElementCount === 0 },
+    get text() { return allText.trim() },
+
+    /** @param {string} delta */
+    addText(delta) {
+      if (words === undefined) {
+        if (delta.trim() === '') return
+        words = { el: h('div.md'), source: '', live: true }
+        el.append(words.el)
+        if (allText !== '') allText += '\n\n'
+      }
+      words.source += delta
+      allText += delta
+      if (painting === 0) painting = requestAnimationFrame(paint)
+    },
+
+    /** @param {string} delta */
+    addThought(delta) {
+      if (thoughts === undefined || !thoughts.el.isConnected || el.lastElementChild !== thoughts.el) {
+        endWords()
+        const pre = h('pre')
+        thoughts = { pre, el: h('details.step', {}, h('summary', {}, icon('moon'), h('span.what', {}, 'Her thoughts')), pre) }
+        el.append(thoughts.el)
+      }
+      thoughts.pre.append(delta)
+    },
+
+    /** @param {any} call */
+    startStep(call) {
+      endWords()
+      const [, image = 'spark', key] = STEPS[call.name] ?? []
+      const args = call.arguments ?? {}
+      const about = key === undefined ? '' : String(args[key] ?? '')
+      const input = Object.entries(args).map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}`).join('\n')
+      const step = h('details.step', { data: { state: 'running' } },
+        h('summary', {}, icon(image), h('span.what', {}, h('b', {}, stepName(call.name)), about === '' ? '' : ` ${about}`), h('span.end', {}, '…')),
+        input === '' ? '' : h('pre', {}, input))
+      el.append(step)
+      steps.push({ id: call.id, el: step, done: false })
+    },
+
+    /** @param {string} id @param {string} output @param {boolean} ok @param {boolean} [blocked] */
+    endStep(id, output, ok, blocked = false) {
+      const step = steps.find(item => item.id === id && !item.done)
+      if (step === undefined) return
+      step.done = true
+      step.el.dataset.state = ok ? 'done' : 'failed'
+      step.el.querySelector('.end').replaceChildren(ok ? icon('check') : blocked ? 'Not done' : 'Didn\'t work')
+      step.el.append(h('pre', {}, readable(output).slice(0, 20_000)))
+    },
+
+    /** @param {any} question */
+    ask(question) {
+      if (questions.has(question.code)) return
+      endWords()
+      const card = questionCard(question)
+      questions.set(question.code, card)
+      el.append(card)
+    },
+
+    /** @param {string} code @param {string} status */
+    answered(code, status) {
+      questions.get(code)?.close(status)
+    },
+
+    /** @param {string} message */
+    fail(message) {
+      endWords()
+      el.append(h('div.problem', { role: 'alert' }, h('span', {}, message),
+        options.onRetry === undefined ? '' : h('button.small', { type: 'button', onclick: options.onRetry }, 'Try again')))
+    },
+
+    /** The answer is complete. */
+    finish() {
+      endWords()
+      thoughts = undefined
+      if (turn.text === '') return
+      const tools = h('div.tools', {}, iconButton('copy', 'Copy the answer', () => copy(turn.text)))
+      if ('speechSynthesis' in window) {
+        tools.append(iconButton('speaker', 'Read it aloud', () => readAloud(turn.text)))
+      }
+      el.append(tools)
+    },
+  }
+  return turn
+}
+
+/** Uses the device's own voice, so the text goes nowhere. Pressing again stops it. @param {string} text */
+export function readAloud(text) {
+  const wasSpeaking = speechSynthesis.speaking
+  speechSynthesis.cancel()
+  if (wasSpeaking) return
+  const plain = text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*_`#>|]/g, '')
+  const speech = new SpeechSynthesisUtterance(plain)
+  const voice = speechSynthesis.getVoices().find(item => item.voiceURI === localStorage.getItem('nyx.voice'))
+  if (voice !== undefined) speech.voice = voice
+  speech.rate = Number(localStorage.getItem('nyx.rate') ?? 1) || 1
+  speechSynthesis.speak(speech)
+}
+
+/**
+ * Build the thread from saved messages.
+ * @param {any[]} messages
+ * @returns {HTMLElement[]}
+ */
+export function renderMessages(messages) {
+  const out = []
+  let turn = createTurn()
+  const close = () => {
+    turn.finish()
+    if (!turn.isEmpty) out.push(turn.el)
+    turn = createTurn()
+  }
+  for (const message of messages) {
+    if (message.role === 'user') {
+      close()
+      out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File'))))
+    } else if (message.role === 'assistant') {
+      if (message.thinking) turn.addThought(message.thinking)
+      if (message.content) turn.addText(message.content)
+      for (const call of message.toolCalls ?? []) turn.startStep(call)
+    } else if (message.role === 'tool') {
+      const failed = /^(Error|Sentinel|The owner said no|Nobody answered|This step did not run|Nyx restarted|Tool ")/.test(message.content)
+      turn.endStep(message.toolCallId, message.content, !failed, failed)
+    }
+  }
+  close()
+  return out
+}
+
+/** @param {string} text @param {string[]} [files] @param {any} [state] */
+export function ownerBubble(text, files = [], state) {
+  // Documents are saved as text behind the message. Show only their names.
+  const [words, ...documents] = text.split('\n\n[Attached Document: ')
+  const names = [...files, ...documents.map(item => item.slice(0, item.indexOf(' (')))]
+  return h('div.mine', {},
+    names.length === 0 ? '' : h('div.files', {}, names.map(name => h('span.file', {}, icon('file'), h('span', {}, name)))),
+    words?.trim() ? h('div.bubble', { dir: 'auto' }, words.trim()) : '',
+    state)
+}

@@ -574,6 +574,12 @@ export class NyxLlmService extends BaseNyxService {
    * Transcribe audio via custom hook, OpenAI/PC-GPU Whisper `/audio/transcriptions`,
    * or Gemini multimodal fallback.
    */
+  /** Whether something is set up that turns speech into text. */
+  canTranscribe(): boolean {
+    return this.audioTranscriber !== undefined
+      || ['SOVEREIGN_PC_STT_URL', 'OPENAI_API_KEY', 'OPENAI_OAUTH_TOKEN'].some(name => this.resolveSecret(name) !== undefined)
+  }
+
   async transcribeAudio(input: {
     readonly dataBase64: string
     readonly mimeType: string
@@ -588,7 +594,7 @@ export class NyxLlmService extends BaseNyxService {
     const sttBase = pcSttUrl ?? (openaiToken !== undefined ? (this.resolveSecret('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1') : undefined)
     if (sttBase !== undefined) {
       const form = new FormData()
-      const ext = input.mimeType.includes('ogg') ? 'ogg' : (input.mimeType.includes('wav') ? 'wav' : 'mp3')
+      const ext = ['webm', 'ogg', 'wav', 'mp4'].find(kind => input.mimeType.includes(kind)) ?? 'mp3'
       const bytes = Buffer.from(input.dataBase64, 'base64')
       form.append('file', new Blob([bytes], { type: input.mimeType }), `voice.${ext}`)
       form.append('model', this.resolveSecret('SOVEREIGN_STT_MODEL') ?? 'gpt-4o-mini-transcribe')

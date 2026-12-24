@@ -62,7 +62,7 @@ export {
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
 export type { ApprovalRecord, ApprovalStatus } from './approval-store.ts'
-export { DEFAULT_POLICY_GROUPS, buildPolicyRules } from './default-policy.ts'
+export { DEFAULT_POLICY_GROUPS, buildPolicyRules, readPolicyChoices } from './default-policy.ts'
 export {
   RateCircuitBreaker,
   SentinelConfigError,
@@ -95,7 +95,7 @@ export interface NyxSentinelOptions {
 
 export class NyxSentinelService extends BaseNyxService {
   private readonly opts: NyxSentinelOptions
-  private readonly compiledRules: CompiledSentinelRule[]
+  private compiledRules: CompiledSentinelRule[]
   private readonly breaker: RateCircuitBreaker
   private readonly taintTracker = new CaMeLTaintTracker()
   private readonly leases = new Map<string, TrustLease>()
@@ -381,6 +381,11 @@ export class NyxSentinelService extends BaseNyxService {
       actor: entry.actor ?? 'nyx',
       reason: combinedReason,
     })
+  }
+
+  /** Replace the policy rules, for example after the owner changed what needs approval. */
+  setRules(rules: readonly SentinelRule[]): void {
+    this.compiledRules = compileSentinelRules(rules)
   }
 
   verifyAuditChain(): AuditVerifyResult { return this.audit.verifyChain() }

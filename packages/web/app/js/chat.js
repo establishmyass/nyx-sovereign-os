@@ -1,0 +1,517 @@
+/** The Chat screen. */
+
+import { OfflineError, call, db, load, newKey } from './api.js'
+import { ask, h, icon, iconButton, toast, when } from './dom.js'
+import { face, herName, setMood } from './face.js'
+import * as live from './live.js'
+import { createTurn, ownerBubble, renderMessages } from './turn.js'
+
+const MAX_FILE = 6_000_000
+const STARTERS = [
+  'What can you do for me?',
+  'Remember that I like short answers',
+  'Every weekday at 8, tell me what I planned for the day',
+]
+
+/** Conversations that belong to her own jobs. They show on the Activity screen. */
+const isOwnTalk = (/** @type {any} */ session) => session.audience === 'private' && !/^(mission|event|a2a|tm|grp|job):|:sub:/.test(session.id)
+
+/** @param {string} id */
+export function placeOf(id) {
+  if (id.startsWith('tg:') || id.startsWith('room:tg:')) return 'Telegram'
+  const app = /^(?:room:)?(slack|discord|feishu|wa):/.exec(id)?.[1]
+  return app === 'wa' ? 'WhatsApp' : app === undefined ? '' : app.charAt(0).toUpperCase() + app.slice(1)
+}
+
+export function chatScreen() {
+  const params = new URLSearchParams(location.search)
+  let sessionId = params.get('new') ? `app-${newKey().slice(0, 12)}` : params.get('chat') ?? sessionStorage.getItem('nyx.chat') ?? ''
+  /** @type {any[]} */
+  let sessions = []
+  /** @type {any[]} */
+  let messages = []
+  let hasMore = false
+  /** @type {{ runId: string, turn: any, bubble: any, stream: EventSource } | undefined} */
+  let running
+  /** @type {any[]} */
+  let queued = []
+  /** @type {any[]} */
+  let files = []
+  let closed = false
+  let loadCount = 0
+  const offs = /** @type {(() => void)[]} */ ([])
+
+  // ── Parts of the screen ──────────────────────────────────────────────────
+  const title = h('h1', {}, herName())
+  const status = h('p', { role: 'status' }, '')
+  const herFace = face(38)
+  const saved = h('div.thread.saved')
+  const now = h('div.thread.now')
+  const scroller = h('div.messages', { tabindex: -1 }, saved, now)
+  const list = h('nav.list', { 'aria-label': 'Chats' })
+  const drawer = h('div.chats', {},
+    h('button.shade', { type: 'button', 'aria-label': 'Close the list', onclick: () => drawer.classList.remove('open') }),
+    h('div.drawer', {},
+      h('div.top', {},
+        h('button', { type: 'button', onclick: startNew }, 'New chat'),
+        h('input', { type: 'search', placeholder: 'Search your chats', 'aria-label': 'Search your chats', oninput: search })),
+      list))
+  const input = h('textarea', {
+    rows: 1,
+    placeholder: `Message ${herName()}`,
+    'aria-label': `Message ${herName()}`,
+    oninput: resize,
+    onkeydown: (/** @type {KeyboardEvent} */ event) => {
+      // On a phone, Enter makes a new line and the button sends.
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !matchMedia('(pointer: fine)').matches) return
+      event.preventDefault()
+      void send()
+    },
+    onpaste: (/** @type {ClipboardEvent} */ event) => {
+      const pasted = [...event.clipboardData?.files ?? []]
+      if (pasted.length === 0) return
+      event.preventDefault()
+      void addFiles(pasted)
+    },
+  })
+  const picker = h('input', { type: 'file', multiple: true, hidden: true, accept: 'image/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json', onchange: () => { void addFiles([...picker.files]); picker.value = '' } })
+  const fileRow = h('div.files', { hidden: true })
+  const mic = iconButton('mic', 'Dictate', () => { void dictate() })
+  const sendButton = h('button.icon.send', { type: 'button', 'aria-label': 'Send', title: 'Send', onclick: () => { if (sendButton.classList.contains('stop')) void stop(); else void send() } }, icon('send'))
+  const talk = h('div.talk', {
+    ondragover: (/** @type {DragEvent} */ event) => event.preventDefault(),
+    ondrop: (/** @type {DragEvent} */ event) => { event.preventDefault(); void addFiles([...event.dataTransfer?.files ?? []]) },
+  },
+  h('header', {}, herFace, h('div.who', {}, title, status), iconButton('plus', 'New chat', startNew), iconButton('menu', 'Your chats', () => { drawer.classList.add('open') }, '.menu-button')),
+  scroller,
+  h('div.composer', {}, h('div.box', {}, fileRow, input, h('div.row', {}, iconButton('clip', 'Add a file', () => picker.click()), mic, h('span.grow'), sendButton)), picker))
+  const el = h('div.chat', {}, drawer, talk)
+
+  // ── Following the conversation ───────────────────────────────────────────
+  const isAtEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
+  let stick = true
+  scroller.addEventListener('scroll', () => { stick = isAtEnd() })
+  const sizes = new ResizeObserver(() => { if (stick) scroller.scrollTop = scroller.scrollHeight })
+  sizes.observe(now)
+  sizes.observe(saved)
+
+  function showState() {
+    const waiting = now.querySelector('.question:not(.answered)') !== null
+    const isBusy = running !== undefined
+    setMood(herFace, waiting ? 'attention' : isBusy ? 'thinking' : 'idle')
+    status.textContent = !live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : 'Here for you'
+    const canSend = input.value.trim() !== '' || files.length > 0
+    const showStop = isBusy && !canSend
+    sendButton.classList.toggle('stop', showStop)
+    sendButton.replaceChildren(icon(showStop ? 'stop' : 'send'))
+    sendButton.setAttribute('aria-label', showStop ? 'Stop' : 'Send')
+    sendButton.title = showStop ? 'Stop' : 'Send'
+    sendButton.disabled = !isBusy && !canSend
+  }
+
+  function resize() {
+    input.style.height = 'auto'
+    input.style.height = `${Math.min(input.scrollHeight, innerHeight * 0.38)}px`
+    if (sessionId !== '') sessionStorage.setItem(`nyx.draft.${sessionId}`, input.value)
+    showState()
+  }
+
+  function showMessages() {
+    saved.replaceChildren(
+      ...(hasMore ? [h('button.small.older', { type: 'button', onclick: loadOlder }, 'Show earlier messages')] : []),
+      ...renderMessages(messages),
+    )
+  }
+
+  async function showWaiting() {
+    const mine = (await db.outbox()).filter((/** @type {any} */ message) => message.sessionId === sessionId)
+    if (closed) return
+    for (const old of now.querySelectorAll('.waiting')) old.remove()
+    for (const run of queued) now.append(Object.assign(ownerBubble(run.message, [], h('div.state', {}, 'Next')), { className: 'mine waiting' }))
+    for (const message of mine) {
+      const label = message.problem ?? (live.isOnline ? 'Sending' : 'Will send when you\'re back online')
+      now.append(Object.assign(ownerBubble(message.text, message.attachments.map((/** @type {any} */ file) => file.filename), h('div.state', {}, label,
+        message.problem === undefined ? '' : h('button.small', { type: 'button', onclick: () => { void retry(message) } }, 'Try again'),
+        h('button.small.plain', { type: 'button', onclick: async () => { await db.dropFromOutbox(message.clientKey); await showWaiting() } }, 'Remove'))), { className: 'mine waiting' }))
+    }
+    if (messages.length === 0 && now.childElementCount === 0) now.append(welcome())
+    else now.querySelector('.empty')?.remove()
+  }
+
+  function welcome() {
+    return h('div.empty.waiting', {}, face(92), h('h2', {}, `Hi, I'm ${herName()}`), h('p', {}, 'Ask me something, or give me something to do.'),
+      h('div.starters', {}, STARTERS.map(text => h('button', { type: 'button', onclick: () => { input.value = text; resize(); input.focus() } }, text))))
+  }
+
+  /** Read the conversation again and join the answer that is being written. */
+  async function refresh() {
+    const count = loadCount += 1
+    const id = sessionId
+    if (id === '') { messages = []; hasMore = false; showMessages(); await showWaiting(); showState(); return }
+    try {
+      await load(`/api/conversation?sessionId=${encodeURIComponent(id)}`, (data, fresh) => {
+        if (closed || count !== loadCount || id !== sessionId) return
+        messages = data.messages
+        hasMore = data.hasMore
+        if (!fresh) { showMessages(); return }
+        const [first, ...others] = data.openRuns
+        queued = others.filter((/** @type {any} */ run) => run.status === 'queued')
+        if (running !== undefined && running.runId === first?.runId) {
+          // The stream shows this turn already. Its message is the last saved one.
+          showMessages()
+          return
+        }
+        leaveRun()
+        now.replaceChildren()
+        showMessages()
+        if (first !== undefined) join(first)
+      })
+    } catch (error) {
+      if (!(error instanceof OfflineError)) toast(error instanceof Error ? error.message : String(error))
+    }
+    if (count !== loadCount) return
+    await showWaiting()
+    showState()
+  }
+
+  function leaveRun() {
+    running?.stream.close()
+    running = undefined
+  }
+
+  /** @param {any} run */
+  function join(run) {
+    const turn = createTurn({ onRetry: () => { void send('Please try again.') } })
+    const bubble = run.baseMessageId === undefined ? ownerBubble(run.message) : undefined
+    const pulse = h('span.writing', { 'aria-label': 'Nyx is working' })
+    if (bubble !== undefined) now.append(bubble)
+    now.append(turn.el, pulse)
+    const stream = new EventSource(`/api/runs/stream?id=${encodeURIComponent(run.runId)}`)
+    const mine = running = { runId: run.runId, turn, bubble, stream }
+    const listen = (/** @type {string} */ name, /** @type {(data: any) => void} */ handle) => {
+      stream.addEventListener(name, (/** @type {any} */ event) => {
+        if (running !== mine) return
+        handle(JSON.parse(event.data))
+        showState()
+      })
+    }
+    listen('text-delta', event => turn.addText(event.delta))
+    listen('thinking-delta', event => turn.addThought(event.delta))
+    listen('tool-start', event => turn.startStep(event.call))
+    listen('tool-end', event => turn.endStep(event.call.id, event.output, event.ok, event.blocked))
+    listen('approval', event => { turn.ask(event.approval); stick = true })
+    listen('approval-resolved', event => turn.answered(event.code, event.status))
+    // She was started again in the middle of the answer. What came before is saved, or will be written again.
+    listen('resumed', () => { if (!turn.isEmpty) { leaveRun(); void refresh() } })
+    let problem = ''
+    listen('failed', event => {
+      if (event.status === 'interrupted') return
+      problem = event.status === 'stopped' ? '' : describeProblem(event.error)
+    })
+    listen('end', () => {
+      stream.close()
+      running = undefined
+      pulse.remove()
+      turn.finish()
+      if (problem !== '') turn.fail(problem)
+      if (problem === '') void refresh()
+      else { void showWaiting(); showState() }
+      void loadSessions()
+    })
+    stream.onerror = () => {
+      // The browser connects again by itself and goes on from the last event. Only a refusal ends the stream.
+      if (stream.readyState === EventSource.CLOSED && running === mine) { leaveRun(); setTimeout(() => { if (!closed) void refresh() }, 1500) }
+    }
+    showState()
+  }
+
+  async function loadOlder() {
+    const top = scroller.scrollHeight - scroller.scrollTop
+    try {
+      const older = await call(`/api/conversation?sessionId=${encodeURIComponent(sessionId)}&before=${messages[0].id}`)
+      messages = [...older.messages, ...messages]
+      hasMore = older.hasMore
+      stick = false
+      showMessages()
+      scroller.scrollTop = scroller.scrollHeight - top
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  // ── Sending ──────────────────────────────────────────────────────────────
+  /** @param {string} [text] */
+  async function send(text) {
+    const words = text ?? input.value.trim()
+    if (words === '' && files.length === 0) return
+    if (sessionId === '') open(`app-${newKey().slice(0, 12)}`, false)
+    const message = { clientKey: newKey(), sessionId, text: words, attachments: text === undefined ? files : [], createdAt: Date.now() }
+    if (text === undefined) {
+      input.value = ''
+      files = []
+      showFiles()
+    }
+    stick = true
+    try {
+      await db.addToOutbox(message)
+    } catch {
+      toast('This device has no room left, so the message was not kept.')
+      return
+    }
+    resize()
+    await showWaiting()
+    void flush()
+  }
+
+  /** @param {any} message */
+  async function retry(message) {
+    const { problem: _problem, ...clean } = message
+    await db.addToOutbox(clean)
+    await flush()
+  }
+
+  let flushing = false
+  /** Send what waits, in the order in which it was written. */
+  async function flush() {
+    if (flushing) return
+    flushing = true
+    try {
+      for (const message of await db.outbox()) {
+        if (message.problem !== undefined) continue
+        try {
+          await call('/api/messages', message)
+          await db.dropFromOutbox(message.clientKey)
+        } catch (error) {
+          if (error instanceof OfflineError) {
+            const worker = /** @type {any} */ (await navigator.serviceWorker?.getRegistration())
+            await worker?.sync?.register('nyx-outbox').catch(() => undefined)
+            break
+          }
+          await db.addToOutbox({ ...message, problem: error instanceof Error ? error.message : String(error) })
+        }
+      }
+    } finally {
+      flushing = false
+    }
+    if (!closed) await refresh()
+  }
+
+  async function stop() {
+    if (running === undefined) return
+    try {
+      await call('/api/runs/stop', { runId: running.runId })
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  /** @param {File[]} added */
+  async function addFiles(added) {
+    for (const file of added.slice(0, 10 - files.length)) {
+      try {
+        files.push(await readFile(file))
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error))
+      }
+    }
+    showFiles()
+    showState()
+  }
+
+  function showFiles() {
+    fileRow.hidden = files.length === 0
+    fileRow.replaceChildren(...files.map(file => h('span.file', {}, icon('file'), h('span', {}, file.filename),
+      h('button.icon', { type: 'button', 'aria-label': `Remove ${file.filename}`, onclick: () => { files = files.filter(item => item !== file); showFiles(); showState() } }, icon('close')))))
+  }
+
+  // ── Dictation ────────────────────────────────────────────────────────────
+  /** @type {MediaRecorder | undefined} */
+  let recorder
+  async function dictate() {
+    if (recorder !== undefined) { recorder.stop(); return }
+    let sound
+    try {
+      sound = await navigator.mediaDevices.getUserMedia({ audio: true })
+    } catch {
+      toast('Nyx may not use the microphone. You can allow it in the browser\'s site settings.')
+      return
+    }
+    /** @type {Blob[]} */
+    const parts = []
+    const mine = recorder = new MediaRecorder(sound)
+    mic.classList.add('recording')
+    mic.setAttribute('aria-label', 'Stop dictating')
+    mine.ondataavailable = event => { parts.push(event.data) }
+    mine.onstop = async () => {
+      recorder = undefined
+      mic.classList.remove('recording')
+      mic.setAttribute('aria-label', 'Dictate')
+      for (const track of sound.getTracks()) track.stop()
+      if (closed) return
+      try {
+        const { text } = await call('/api/voice/transcribe', { audio: await toBase64(new Blob(parts)), mimeType: mine.mimeType })
+        input.value = [input.value.trim(), text].filter(Boolean).join(' ')
+        resize()
+        input.focus()
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error))
+      }
+    }
+    mine.start()
+  }
+
+  // ── The list of chats ────────────────────────────────────────────────────
+  async function loadSessions() {
+    try {
+      await load('/api/sessions', (data) => {
+        if (closed) return
+        sessions = data.sessions.filter(isOwnTalk)
+        if (sessionId === '' && sessions[0] !== undefined) open(sessions[0].id)
+        showSessions(sessions)
+      })
+    } catch {
+      // The list stays as it is.
+    }
+  }
+
+  /** @param {any[]} items */
+  function showSessions(items) {
+    const current = sessions.find(item => item.id === sessionId)
+    title.textContent = current?.title && messages.length > 0 ? current.title : herName()
+    list.replaceChildren(...items.map(item => h(`div.chat-row${item.id === sessionId ? '.current' : ''}`, {},
+      h('button.open', { type: 'button', 'aria-current': item.id === sessionId ? 'true' : undefined, onclick: () => { drawer.classList.remove('open'); open(item.id) } },
+        h('b', {}, item.title), h('small', {}, [placeOf(item.id), when(item.updatedAt)].filter(Boolean).join(' · '))),
+      iconButton('trash', `Delete "${item.title}"`, () => { void remove(item) }))))
+    if (items.length === 0) list.append(h('p.none', {}, 'Nothing here yet.'))
+  }
+
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let searching
+  function search(/** @type {any} */ event) {
+    const query = event.target.value.trim()
+    clearTimeout(searching)
+    if (query === '') { showSessions(sessions); return }
+    searching = setTimeout(async () => {
+      const inTitle = sessions.filter(item => item.title.toLowerCase().includes(query.toLowerCase()))
+      const { hits } = await call(`/api/sessions/search?q=${encodeURIComponent(query)}`).catch(() => ({ hits: [] }))
+      const ids = new Set(hits.map((/** @type {any} */ hit) => hit.sessionId))
+      showSessions([...inTitle, ...sessions.filter(item => ids.has(item.id) && !inTitle.includes(item))])
+    }, 200)
+  }
+
+  /** @param {any} item */
+  async function remove(item) {
+    const done = await ask({
+      title: 'Delete this chat?',
+      about: `"${item.title}" will be gone from all your devices. What she remembered from it stays in her memory.`,
+      action: 'Delete',
+      danger: true,
+      submit: async () => {
+        const response = await fetch(`/api/sessions?id=${encodeURIComponent(item.id)}`, { method: 'DELETE' })
+        if (!response.ok) throw new Error('That didn\'t work. Please try again.')
+        await db.dropCache(`/api/conversation?sessionId=${encodeURIComponent(item.id)}`)
+      },
+    })
+    if (!done) return
+    sessions = sessions.filter(other => other.id !== item.id)
+    if (item.id === sessionId) open(sessions[0]?.id ?? '')
+    showSessions(sessions)
+  }
+
+  /** @param {string} id @param {boolean} [read] */
+  function open(id, read = true) {
+    sessionId = id
+    if (id === '') sessionStorage.removeItem('nyx.chat')
+    else sessionStorage.setItem('nyx.chat', id)
+    history.replaceState(null, '', '/')
+    input.value = sessionStorage.getItem(`nyx.draft.${id}`) ?? input.value
+    if (!read) return
+    leaveRun()
+    queued = []
+    messages = []
+    now.replaceChildren()
+    saved.replaceChildren()
+    stick = true
+    void refresh().then(() => showSessions(sessions))
+    resize()
+  }
+
+  function startNew() {
+    drawer.classList.remove('open')
+    input.value = ''
+    open(`app-${newKey().slice(0, 12)}`)
+    showSessions(sessions)
+    if (matchMedia('(pointer: fine)').matches) input.focus()
+  }
+
+  // ── Start ────────────────────────────────────────────────────────────────
+  offs.push(
+    live.on('agent:run', (run) => {
+      // Another device wrote something, or the next message has its turn.
+      if (run.sessionId === sessionId && run.parentId === '' && run.id !== running?.runId && run.status !== 'queued') void refresh()
+      if (run.status === 'done') void loadSessions()
+    }),
+    live.on('online', (online) => {
+      if (online) void flush()
+      void showWaiting()
+      showState()
+    }),
+  )
+  if (sessionId !== '') open(sessionId)
+  void loadSessions().then(() => { if (sessionId === '') void refresh() })
+  if (params.get('shared')) {
+    void db.takeShared().then(async (/** @type {any[]} */ items) => {
+      input.value = items.map(item => item.text).filter(Boolean).join('\n')
+      await addFiles(items.flatMap(item => item.files))
+      resize()
+    })
+  }
+  showState()
+
+  return {
+    el,
+    close() {
+      closed = true
+      leaveRun()
+      recorder?.stop()
+      sizes.disconnect()
+      for (const off of offs) off()
+    },
+  }
+}
+
+/** @param {string} error */
+function describeProblem(error) {
+  if (/\b401\b|api key|apikey|unauthorized/i.test(error)) return 'The AI model refused the key. Check it under Nyx, AI model.'
+  if (/\b402\b|insufficient balance/i.test(error)) return 'The AI account has no money left. Top it up with the provider, then try again.'
+  if (/\b429\b/.test(error)) return 'The AI model is getting too many requests. Please try again in a minute.'
+  if (/budget/i.test(error)) return 'Today\'s spending limit is reached.'
+  if (/No (?:credential|api key|configured)|not configured|missing.*key/i.test(error)) return 'Nyx has no AI model yet. Add a key under Nyx, AI model.'
+  return `She couldn't finish this. ${error.slice(0, 200)}`
+}
+
+/** @param {Blob} blob @returns {Promise<string>} */
+const toBase64 = blob => new Promise((resolve, reject) => {
+  const reader = new FileReader()
+  reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
+  reader.onerror = () => reject(reader.error)
+  reader.readAsDataURL(blob)
+})
+
+/** @param {File} file */
+async function readFile(file) {
+  if (file.type.startsWith('image/')) {
+    // Photos from a phone are far larger than a model needs. This also drops the place where they were taken.
+    const picture = await createImageBitmap(file).catch(() => undefined)
+    if (picture === undefined) throw new Error(`"${file.name}" can't be read as a picture.`)
+    const scale = Math.min(1, 1600 / Math.max(picture.width, picture.height))
+    const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(picture.width * scale), height: Math.round(picture.height * scale) })
+    canvas.getContext('2d')?.drawImage(picture, 0, 0, canvas.width, canvas.height)
+    const kind = file.type === 'image/png' ? 'image/png' : 'image/jpeg'
+    const small = await new Promise((/** @type {(value: Blob | null) => void} */ resolve) => { canvas.toBlob(resolve, kind, 0.85) })
+    if (small === null) throw new Error(`"${file.name}" can't be read as a picture.`)
+    return { kind: 'image', mimeType: kind, dataBase64: await toBase64(small), filename: file.name || 'Picture' }
+  }
+  if (file.size > MAX_FILE) throw new Error(`"${file.name}" is too large. Files can have up to 6 MB.`)
+  return { kind: 'document', mimeType: file.type || 'application/octet-stream', dataBase64: await toBase64(file), filename: file.name }
+}
