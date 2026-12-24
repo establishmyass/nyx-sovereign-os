@@ -18,11 +18,14 @@ services:
       NYX_PUBLIC_URL: ${NYX_PUBLIC_URL:-https://${SOVEREIGN_DOMAIN:-localhost}}
       # Caddy asks Nyx which domain is hers, so the owner can set it in the app.
       NYX_DOMAIN_IN_APP: "true"
+      # The door to the program that looks after the server. There is none until "nyx server-care on".
+      NYX_SERVER_CARE_SOCKET: /run/nyx-server-care/care.sock
     # The server itself, for example for a model or a speech program that runs there without Docker.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - sovereign_data:/data/sovereign
+      - ${NYX_SERVER_CARE_DOOR:-./server-care/closed}:/run/nyx-server-care:ro
     networks:
       - sovereign_internal
       - sovereign_edge

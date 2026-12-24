@@ -27,6 +27,9 @@ compose() {
 # The firewall, and which ports are open to the internet.
 # shellcheck source=firewall.sh
 . "$SCRIPT_DIR/firewall.sh"
+# What she may see and do on the server itself. Nothing, unless the owner turned it on.
+# shellcheck source=server-care.sh
+. "$SCRIPT_DIR/server-care.sh"
 
 is_running() {
   docker ps --format '{{.Names}}' | grep -qx sovereign-agent
@@ -53,8 +56,12 @@ take_turn() {
 
 start_her() {
   take_turn
-  guard_server "${NYX_FIREWALL_AGREED:+install}"
-  set_web_ports || true
+  # Server care may update her, but it never touches the firewall.
+  if [ "${NYX_KEEP_FIREWALL:-}" != 1 ]; then
+    guard_server "${NYX_FIREWALL_AGREED:+install}"
+    set_web_ports || true
+  fi
+  if [ "$(id -u)" -eq 0 ] && care_is_on; then care_start; fi
   compose up -d "$@"
   # Its settings are a file that an update replaces, and only a new container reads the new one.
   compose up -d --force-recreate --no-deps caddy
@@ -165,6 +172,9 @@ case "$cmd" in
         exit 2
         ;;
     esac
+    ;;
+  server-care)
+    server_care "$@"
     ;;
   web-ports)
     # The server runs this by itself when her domain changes.
@@ -282,6 +292,7 @@ Looks after Nyx on this server.
   update                   Make a backup, get her newest version and start it
   status                   What is running, and what the internet can reach
   firewall [on|off]        What the internet can reach, or turn the firewall on or off
+  server-care [on|off]     Let her look after this server, with your yes to every change. Off unless you turn it on
   logs [service]           Follow what she writes down
   start, stop, restart     Start her, stop her, or both
   backup                   Save her memory, chats and settings into the folder deploy/vps/backups

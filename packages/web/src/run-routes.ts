@@ -170,7 +170,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       const decision = text(body.decision) as ApprovalDecisionAction
       const code = text(body.code).toUpperCase()
       if (!DECISIONS.has(decision)) throw new RequestError('Choose approve, trust or deny.')
-      const decided = sentinel().decidePending(code, decision, http.principalOf(req)?.name ?? 'owner')
+      const decided = sentinel().decidePending(code, decision, http.principalOf(req)?.name ?? 'owner', text(body.proof).slice(0, 1000))
       // Another device, or the clock, may have been faster.
       return { decided, status: sentinel().recentApprovals(200).find(item => item.code === code)?.status ?? 'unknown' }
     }),

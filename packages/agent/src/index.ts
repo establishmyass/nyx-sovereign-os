@@ -81,6 +81,7 @@ import {
 } from './weapons/browser-cdp.ts'
 import { createLibraryTools } from './weapons/library-tools.ts'
 import { createCoreWeapons } from './weapons/core-weapons.ts'
+import { createServerCareTools } from './weapons/server-care.ts'
 import { assertReadOnlySql, createDataQueryTool, parseCsvRows } from './weapons/data-query.ts'
 import { createGitOpsTool } from './weapons/git-ops.ts'
 import {
@@ -94,6 +95,7 @@ import { assertSafeExternalUrl, isBlockedPrivateIp } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
+export { SERVER_CARE_OFF, askServerCare, createServerCareTools } from './weapons/server-care.ts'
 export {
   AgentSessionStore,
   CommerceStore,
@@ -515,6 +517,11 @@ export class NyxAgentService extends BaseNyxService {
         this.weaponDisposer = core.dispose
         for (const tool of core.tools) {
           this.disposers.push(tools.register(tool))
+        }
+        // Only the setup for a server names this door. On other computers she has no such tools.
+        const socketPath = this.resolveSecret('NYX_SERVER_CARE_SOCKET')
+        if (socketPath !== undefined && socketPath !== '') {
+          for (const tool of createServerCareTools({ socketPath, sentinel: () => this.kernelRef?.get<NyxSentinelService>('sentinel'), ownerTimeZone: () => this.ownerTimeZone() })) this.disposers.push(tools.register(tool))
         }
         this.disposers.push(
           tools.register(createGitOpsTool({

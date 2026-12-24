@@ -65,8 +65,8 @@ her_domain() {
   local folder domain=''
   folder="$(docker volume inspect -f '{{.Mountpoint}}' "$DATA_VOLUME" 2>/dev/null || true)"
   if [ -n "$folder" ] && [ -r "$folder/settings.json" ]; then
-    # Only a plain name counts, because Nyx herself writes this file.
-    domain="$(sed -n 's/^  "domain": "\([a-z0-9.-]\{1,253\}\)",\{0,1\}$/\1/p' "$folder/settings.json" | head -n 1)"
+    # Only a plain name counts, because Nyx herself writes this file. It could also be endless or never answer.
+    domain="$(timeout 5 head -c 1000000 "$folder/settings.json" 2>/dev/null | tr -d '\0' | sed -n 's/^  "domain": "\([a-z0-9.-]\{1,253\}\)",\{0,1\}$/\1/p' | sed -n 1p || true)"
   elif [ "$(id -u)" -ne 0 ] && is_running; then
     domain="$(compose exec -T sovereign node "$NYX_BIN" address 2>/dev/null </dev/null | sed -n 's|^https://||p')"
   fi
