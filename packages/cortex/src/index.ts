@@ -131,7 +131,7 @@ export class NyxCortexService extends BaseNyxService {
       this.timer = setInterval(() => {
         void this.runDreamCycle({
           trigger: 'scheduled',
-          notifyDigest: this.opts.notifyOnScheduledDream ?? true,
+          notifyDigest: this.opts.notifyOnScheduledDream ?? false,
         })
       }, intervalMs)
       this.timer.unref?.()
@@ -333,7 +333,8 @@ export class NyxCortexService extends BaseNyxService {
       bullets.push('All subsystems serene and aligned; zero urgent issues detected.')
     }
     let synthesis = bullets.join(' ')
-    if (this.dreamSynthesizer !== undefined) {
+    // Nobody reads the diary of a quiet night, so a scheduled one costs nothing.
+    if (this.dreamSynthesizer !== undefined && trigger !== 'scheduled') {
       try {
         const pinnedMemoriesContext = memory !== undefined ? memory.renderPinnedContext() : ''
         const reflected = (await this.dreamSynthesizer({
@@ -367,7 +368,7 @@ export class NyxCortexService extends BaseNyxService {
       const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
       if (pulse !== undefined) {
         await pulse.notify({
-          title: 'Cortex Sleep-Time Dream Digest',
+          title: 'A look at how I\'m doing',
           body: synthesis,
           urgency: overdueCommitments > 0 || blockedMissions > 0 ? 'high' : 'low',
           source: 'cortex',

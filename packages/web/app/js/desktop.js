@@ -7,6 +7,9 @@ const desktop = window.nyxDesktop
 
 const say = (/** @type {unknown} */ error) => toast(error instanceof Error ? error.message : String(error))
 
+/** @param {string[] | undefined} tags */
+const chatOf = tags => tags?.filter(tag => tag.startsWith('chat:')).map(tag => `/?chat=${encodeURIComponent(tag.slice(5))}`)[0]
+
 /** Show alerts of the computer while the window is hidden or behind another one. */
 export function startDesktopAlerts() {
   if (desktop === undefined) return
@@ -16,7 +19,7 @@ export function startDesktopAlerts() {
   }
   live.on('sentinel:approval-requested', question => alert('Nyx needs your answer', [question.reason, question.detail].filter(Boolean).join('\n'), '/activity'))
   live.on('forge:draft-staged', draft => alert('Nyx prepared something for you', draft.title ?? '', '/activity'))
-  live.on('pulse:notify', message => alert(message.title ?? 'Nyx', message.body ?? '', '/activity'))
+  live.on('pulse:notify', message => alert(message.title ?? 'Nyx', message.body ?? '', chatOf(message.tags) ?? '/activity'))
   live.on('agent:answer', (answer) => {
     if (answer.actor.startsWith('web-app')) alert('Nyx answered', answer.text.slice(0, 300), `/?chat=${encodeURIComponent(answer.sessionId)}`)
   })

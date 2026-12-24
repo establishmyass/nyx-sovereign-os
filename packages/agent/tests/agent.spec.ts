@@ -373,7 +373,7 @@ describe('@nyx-os/agent', () => {
       const coreOk = createCoreWeapons({
         workspaceRoot: tempWs,
         getSessionStore: () => { throw new Error('unused') },
-        ownerTimeZone: () => 'UTC',
+        ownerTimeZone: () => 'UTC', startPlan: () => false, hasMail: () => false,
         resolveVaultSecret: () => undefined,
         fetchFn: async (input) => {
           const url = String(input)

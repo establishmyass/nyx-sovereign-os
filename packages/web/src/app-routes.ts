@@ -137,7 +137,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
         runs: agent().listRuns({ limit: 60 }).filter(run => run.parentId === ''),
         missions: (missions?.listMissions() ?? []).filter(mission => mission.status !== 'completed' && mission.status !== 'failed').slice(0, 20),
-        schedules: agent().listScheduledTasks().filter(task => task.enabled),
         commitments: memory().listCommitments('open').slice(0, 30),
         spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
       }
@@ -152,7 +151,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const draft = await inWords(() => kernel.require<NyxForgeService>('forge').decideDraft({ id: text(body.id), decision: body.decision === 'approve' ? 'approve' : 'reject', ...(edited === undefined ? {} : { editedPayloadJson: edited }) }))
       return { draft }
     }, 1_048_576),
-    post('/api/activity/cancel-schedule', body => ({ removed: agent().deleteScheduledTask(text(body.id)) })),
     post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id)) })),
 
     post('/api/activity/mission', (body) => {
