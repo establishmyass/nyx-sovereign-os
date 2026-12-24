@@ -285,7 +285,15 @@ export class CaMeLTaintTracker {
 
 const ADDRESS = /\bhttps?:\/\/[^\s<>"'`\\)\]}|]+/gi
 /** A site that is only named, such as "open example.com and add …". */
-const SITE = /\b(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.){1,5}[a-z]{2,24}\b/gi
+const SITE = /(?<![\p{L}\d-])(?:(?:[\p{L}\d](?:[\p{L}\d-]{0,61}[\p{L}\d])?\.){1,5}(?:xn--[a-z\d-]{2,59}|\p{L}{2,24})|\d{1,3}(?:\.\d{1,3}){3})(?![\p{L}\d])/giu
+/** The sites that a text names, also ones written like "bad[.]example" or "bad (dot) example". */
+function sitesIn(text: string): string[] {
+  return [...text.replace(/\s?[[({]\s?(?:\.|dot)\s?[\])}]\s?/gi, '.').matchAll(SITE)].map(([site]) => {
+    const name = site.toLowerCase()
+    // The address of a name with other letters is written in plain ones.
+    return /^[\x20-\x7e]+$/.test(name) ? name : tidy(`http://${name}`)?.hostname ?? name
+  })
+}
 const BARE_ADDRESS = /(?<![\w@./-])(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.){1,5}[a-z]{2,24}(?::\d+)?[/?][^\s<>"'`\\)\]}|]*/gi
 const USUAL_PAGE = /\/(?:about|about-us|contact|menu|hours|opening-hours|prices|pricing|faq|help|news|blog|products|shop|events|schedule|team|jobs|careers|archive|feed|rss|(?:index|about|contact)\.html?|(?:sitemap|feed|rss)\.xml|robots\.txt)\/?$/i
 const MAX_ADDRESSES = 4000
@@ -317,13 +325,13 @@ function tidy(address: string): URL | undefined {
  * be told apart from a link that she only follows.
  */
 export class AddressBook {
-  private readonly seen = new Map<string, { readonly addresses: Set<string>, readonly outside: Set<string>, readonly own: Set<string> }>()
+  private readonly seen = new Map<string, { readonly addresses: Map<string, URL>, readonly outside: Set<string>, readonly own: Set<string> }>()
 
-  private of(sessionId: string): { readonly addresses: Set<string>, readonly outside: Set<string>, readonly own: Set<string> } {
+  private of(sessionId: string): { readonly addresses: Map<string, URL>, readonly outside: Set<string>, readonly own: Set<string> } {
     let book = this.seen.get(sessionId)
     if (book === undefined) {
       if (this.seen.size > 500) this.seen.delete(this.seen.keys().next().value ?? '')
-      book = { addresses: new Set(), outside: new Set(), own: new Set() }
+      book = { addresses: new Map(), outside: new Set(), own: new Set() }
       this.seen.set(sessionId, book)
     }
     return book
@@ -333,6 +341,9 @@ export class AddressBook {
   in(text: string): string[] {
     return [...text.match(ADDRESS) ?? [], ...(text.replace(ADDRESS, ' ').match(BARE_ADDRESS) ?? []).map(address => `https://${address}`)]
   }
+
+  /** The links in a message. In "[Story](https://…)", the last sign belongs to the message. */
+  links(text: string): string[] { return (text.match(/https?:\/\/[^\s<>"']+/gi) ?? []).map(link => link.replace(/[)\]}.,;:!?*_~|]+$/, '')) }
 
   /** What a plugin may open: whole addresses, and fields that are named like one. Whatever stands beside them could be sent along. */
   opened(args: Readonly<Record<string, unknown>>): string[] {
@@ -368,12 +379,12 @@ export class AddressBook {
       if (url === undefined) continue
       if (isOutside) book.outside.add(domainOf(url.hostname))
       if (isGiven?.(address) === false) continue
-      if (book.addresses.size >= MAX_ADDRESSES) book.addresses.delete(book.addresses.values().next().value ?? '')
-      book.addresses.add(url.href)
+      if (book.addresses.size >= MAX_ADDRESSES) book.addresses.delete(book.addresses.keys().next().value ?? '')
+      book.addresses.set(url.href, url)
     }
     // "Read vnexpress.net every night": the owner chose this site.
-    if (!isOutside) for (const [site] of text.matchAll(SITE)) book.own.add(site.toLowerCase().replace(/^www\./, ''))
-    if (isOutside && book.outside.size < 10 * MAX_ADDRESSES) for (const [site] of text.matchAll(SITE)) book.outside.add(domainOf(site))
+    if (!isOutside) for (const site of sitesIn(text)) book.own.add(site.replace(/^www\./, ''))
+    if (isOutside && book.outside.size < 10 * MAX_ADDRESSES) for (const site of sitesIn(text)) book.outside.add(domainOf(site))
   }
 
   knows(sessionId: string): boolean { return this.seen.has(sessionId) }
@@ -382,7 +393,7 @@ export class AddressBook {
     const source = this.seen.get(from)
     if (source === undefined) return
     const book = this.of(to)
-    for (const address of source.addresses) book.addresses.add(address)
+    for (const [address, url] of source.addresses) book.addresses.set(address, url)
     for (const site of source.outside) book.outside.add(site)
     for (const site of source.own) book.own.add(site)
   }
@@ -397,7 +408,7 @@ export class AddressBook {
     // A link that she was given, without the part that only counts visits, or with https in place of http.
     const words = [...url.searchParams].map(String)
     const isPart = (all: string[]): boolean => { let at = 0; return words.every((word) => { at = all.indexOf(word, at) + 1; return at > 0 }) }
-    const given = [...book.addresses].map(item => new URL(item)).filter(item => item.host === url.host)
+    const given = [...book.addresses.values()].filter(item => item.host === url.host)
     if (url.username === '' && given.some(item => item.pathname === url.pathname && isPart([...item.searchParams].map(String)))) return false
     if (book.outside.has(site)) {
       const isOwners = book.own.has(url.host.replace(/^www\./, ''))
@@ -405,8 +416,9 @@ export class AddressBook {
       // given link and what most sites have can't.
       const folder = url.pathname.replace(USUAL_PAGE, '/').replace(/\/*$/, '/')
       const isKnownHost = url.username === '' && (isOwners || given.some(item => `${item.pathname}/`.startsWith(folder)))
-      const isOnlyPaging = [...url.searchParams].every(([name, value]) => /^(?:p|pg|page|paged|pagenum|start|offset|from|skip|limit|size|per_?page|n|count)$/i.test(name) && /^\d{0,4}$/.test(value)) && [...url.searchParams].length < 3
-      return !isKnownHost || !isOnlyPaging || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8 || part.includes('@'))
+      const isOnlyPaging = [...url.searchParams].every(([name, value]) => /^(?:p|pg|page|paged|pagenum|start|offset|from|skip|limit|size|per_?page|n|count)$/i.test(name) && /^\d{0,2}$/.test(value)) && words.length < 2
+      const isPlain = isOwners && words.length < 4 && [...url.searchParams].every(([name, value]) => (name.length < 16 && /^\d{0,4}$/.test(value)) || (/date|day|from|to|when|start|end/i.test(name) && Math.abs(Date.parse(value) - Date.now()) < 400 * 86_400_000 && /^\d{4}-\d{2}-\d{2}$/.test(value)))
+      return !isKnownHost || !(isOnlyPaging || isPlain) || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8 || part.includes('@'))
     }
     // No outside text named this site, so she knows it by herself. Then only room for private words counts.
     if (PUBLIC_SITES.has(site)) return false

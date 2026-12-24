@@ -304,7 +304,7 @@ export class NyxSentinelService extends BaseNyxService {
             return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next)
           }
           // A chat app opens the links in a message by itself, to show what is behind them.
-          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? `${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`.match(/https?:\/\/\S+/gi) ?? [] : []
+          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
           if (opens.some(address => this.addresses.couldCarry(sessionId, address, activeTaint.suspicious))) {
             return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', (approved) => {
               // The owner saw this very address, so a plan that opens it again tomorrow needn't ask again.
@@ -484,9 +484,9 @@ export class NyxSentinelService extends BaseNyxService {
     if (!ok) return
     const marked = keysIn(toolName, output).filter(key => this.taintTracker.inspectSession(key) !== undefined)
     for (const key of marked) this.passMarks(key, ctx.sessionId)
-    if (marked.length > 0 && !/^(?:fs_read|memory_recall|library_look)$/.test(toolName)) this.noteOutput(ctx.sessionId, toolName, output)
+    if (marked.length > 0 && /^(?:fs_search|data_query|session_recall)$/.test(toolName)) this.noteOutput(ctx.sessionId, toolName, output)
     // A file or a memory of the owner's own can hold links, and those are given too.
-    else if (/^(?:fs_read|memory_recall)$/.test(toolName) && !isUntrustedSourceTool(toolName, args, output)) this.noteFromHers(ctx.sessionId, output, marked.length > 0)
+    else if ((marked.length > 0 || /^(?:fs_read|memory_recall)$/.test(toolName)) && !isUntrustedSourceTool(toolName, args, output)) this.noteFromHers(ctx.sessionId, output, marked.length > 0)
   }
 
   /**
@@ -542,9 +542,9 @@ export class NyxSentinelService extends BaseNyxService {
     return words.length > 0 && words.filter(word => known.has(word) || beginnings.has(word.slice(0, 4))).length / words.length >= 0.8
   }
 
-  /** Work on a plan or a project begins. When it came out of outside text, its words count as such text here too. */
+  /** Work on a plan or a project begins. When it came out of outside text, its words count as such text here too. Otherwise they are the owner's. */
   startMarked(from: string, sessionId: string, words: string): void {
-    if (this.taintTracker.inspectSession(from) === undefined) return
+    if (this.taintTracker.inspectSession(from) === undefined) { this.noteGiven(sessionId, words); return }
     this.passMarks(from, sessionId)
     this.noteFromHers(sessionId, words, true)
   }
