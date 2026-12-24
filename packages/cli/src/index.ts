@@ -293,8 +293,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         : ''
       const sessionId = `mission:${mission.id}:step:${stepIndex}`
       const words = `${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
-      if (sentinel.isFromOutside(mission.id)) sentinel.startMarked(`project:${mission.id}`, sessionId, words)
-      else sentinel.noteGiven(sessionId, words)
+      sentinel.startMarked(`project:${mission.id}`, sessionId, words)
       const res = await agent.chat({
         sessionId,
         role: 'coder',
