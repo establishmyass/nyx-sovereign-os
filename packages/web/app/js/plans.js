@@ -58,7 +58,7 @@ function timeFields(start, { hasMail, isNew }) {
     box.replaceChildren(...{
       once: () => [field('Day and time', h('input', { id: 'plan-at', type: 'datetime-local', name: 'at', required: true, value: time.at || local(at) }))],
       days: () => [field('Time', h('input', { id: 'plan-time', type: 'time', name: 'time', required: true, value: time.time ?? '09:00' })), days(daysNow)],
-      hours: () => [h('div.three', {}, field('From', hours('from', time.from ?? 9)), field('To', hours('to', time.to ?? 18)), field('Every', h('select', { id: 'plan-every', name: 'every' }, [...new Set([1, 2, 3, 4, 6, time.every ?? 3])].sort((a, b) => a - b).map(count => h('option', { value: count, selected: count === (time.every ?? 3) }, count === 1 ? 'hour' : `${count} hours`))))), days(daysNow)],
+      hours: () => [h('div.three', {}, field('Start', hours('from', time.from ?? 9)), field('End', hours('to', time.to ?? 18)), field('Every', h('select', { id: 'plan-every', name: 'every' }, [...new Set([1, 2, 3, 4, 6, time.every ?? 3])].sort((a, b) => a - b).map(count => h('option', { value: count, selected: count === (time.every ?? 3) }, count === 1 ? 'hour' : `${count} hours`))))), days(daysNow)],
       month: () => [h('div.three', {}, field('Day', h('input', { id: 'plan-day', type: 'number', name: 'day', min: 1, max: 31, required: true, value: time.day ?? 1 })), field('Time', h('input', { id: 'plan-time', type: 'time', name: 'time', required: true, value: time.time ?? '09:00' }))), h('small', {}, 'A month that doesn\'t have this day is left out.')],
       every: () => [field('Minutes', h('input', { id: 'plan-minutes', type: 'number', name: 'minutes', min: 5, required: true, value: time.minutes ?? 60 }))],
       mail: () => [

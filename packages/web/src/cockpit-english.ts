@@ -275,6 +275,7 @@ export const ENGLISH: Readonly<Record<string, string>> = {
   '圆眼镜': 'Glasses',
   '小皇冠': 'Crown',
   '围巾': 'Scarf',
+  '返回应用': 'Back to the app',
   '猫耳': 'Cat ears',
   '鹅卵石': 'Pebble',
   '方圆': 'Square',

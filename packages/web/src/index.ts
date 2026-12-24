@@ -105,7 +105,7 @@ export interface NyxWebOptions {
   readonly maxBodyBytes?: number
 }
 
-const LINK_IS_OVER = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>This link is over</title><style>:root{color-scheme:light dark}body{display:grid;place-content:center;min-height:90vh;margin:0;padding:20px;font:17px/1.6 system-ui,sans-serif;text-align:center}</style><h1>This link is over</h1><p>Ask the person who sent it for a new one.</p></html>'
+const LINK_IS_OVER = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>This link is over</title><style>:root{color-scheme:light dark}body{display:grid;place-content:center;min-height:90vh;margin:0;padding:20px;font:16px/1.6 system-ui,sans-serif;text-align:center;background:light-dark(#f4f3f0,#121214);color:light-dark(#1a1a1d,#f4f3f1)}h1{font-size:28px;letter-spacing:-.02em;margin:0 0 4px}p{margin:0;color:light-dark(#5f5e65,#a5a4ab)}</style><h1>This link is over</h1><p>Ask the person who sent it for a new one.</p></html>'
 
 /** An alert about something that she wrote leads to the chat where it stands. */
 const chatOf = (tags: readonly string[] | undefined): string | undefined => {
@@ -501,7 +501,8 @@ export class NyxWebService extends BaseNyxService {
               const frame = await captureRawBrowserFrame(agent.cdpBaseUrl, { format, quality: 68 })
               writeJson(res, 200, frame)
             } catch (error) {
-              writeJson(res, 502, { ok: false, error: error instanceof Error ? error.message : String(error) })
+              // Many servers run without a browser. That is no fault, so it is an ordinary answer.
+              writeJson(res, 200, { ok: false, error: error instanceof Error ? error.message : String(error) })
             }
           },
         }),

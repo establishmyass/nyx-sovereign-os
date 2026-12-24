@@ -507,7 +507,7 @@ export const AVATAR_SCRIPT = `${AVATAR_DRAWING_SCRIPT}
           return '<div class="roster-row' + activeCls + '" data-roster-bot="' + esc(item.id) + '">' +
             '<span class="nyx-face-wrap state-' + st + '" style="width:30px;height:30px;">' + renderBotFaceSvg(av, 30, st) + '</span>' +
             '<div class="roster-meta"><strong>' + esc(item.name) + '</strong><span>' + esc(item.sub) + '</span></div>' +
-            '<button type="button" class="roster-edit-btn" data-edit-bot="' + esc(item.id) + '" title="定制脸面">🎨</button>' +
+            '<button type="button" class="roster-edit-btn" data-edit-bot="' + esc(item.id) + '" title="定制脸面">…</button>' +
           '</div>';
         }).join('');
       }
