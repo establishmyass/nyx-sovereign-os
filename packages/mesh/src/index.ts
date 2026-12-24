@@ -75,6 +75,7 @@ export class NyxMeshService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private readonly a2aHub = new A2ATaskHub()
   private readonly pairingCodes = new Map<string, { createdAt: number; expiresAt: number; used: boolean }>()
+  private wrongPairCodes = 0
   private readonly pairFailures = new Map<string, { count: number; resetAt: number }>()
   private storeInstance: MeshStore | undefined
 
@@ -118,6 +119,7 @@ export class NyxMeshService extends BaseNyxService {
     }
     const entry = { createdAt: now, expiresAt: now + Math.max(30_000, ttlMs), used: false }
     this.pairingCodes.set(code, entry)
+    this.wrongPairCodes = 0
     return { code, ...entry }
   }
 
@@ -222,7 +224,7 @@ export class NyxMeshService extends BaseNyxService {
             : (typeof req.headers['x-sovereign-signature'] === 'string' ? req.headers['x-sovereign-signature'] : undefined)
           const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined
           const meshOk = verifyHmacOrBearer(this.resolveMeshSecret(), raw, sig, auth)
-          const adminOk = verifyHmacOrBearer(http.authToken, raw, sig, auth)
+          const adminOk = auth !== undefined && http.authenticate(req) !== undefined
           if (!meshOk && !adminOk) {
             writeJson(res, 401, { ok: false, error: 'unauthorized' })
             return
@@ -249,7 +251,7 @@ export class NyxMeshService extends BaseNyxService {
         path: '/nyx/mesh/pair',
         auth: 'anonymous',
         handler: async (req, res) => {
-          const ip = req.socket.remoteAddress ?? 'unknown'
+          const ip = http.clientIp(req)
           const now = Date.now()
           const failState = this.pairFailures.get(ip)
           if (failState !== undefined && failState.resetAt > now && failState.count >= 8) {
@@ -270,6 +272,12 @@ export class NyxMeshService extends BaseNyxService {
           if (entry === undefined || entry.used || entry.expiresAt <= now) {
             const nextCount = (failState !== undefined && failState.resetAt > now ? failState.count : 0) + 1
             this.pairFailures.set(ip, { count: nextCount, resetAt: now + 60_000 })
+            // Six digits can be guessed from many addresses at once, so after a few wrong tries every open code ends.
+            this.wrongPairCodes += 1
+            if (this.wrongPairCodes >= 25) {
+              this.pairingCodes.clear()
+              this.wrongPairCodes = 0
+            }
             writeJson(res, 401, { ok: false, error: 'invalid_or_expired_pair_code' })
             return
           }

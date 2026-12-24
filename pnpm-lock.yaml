@@ -45,6 +45,12 @@ importers:
         specifier: workspace:*
         version: link:../sentinel
 
+  packages/auth:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/channels:
     dependencies:
       '@nyx-os/kernel':
@@ -62,6 +68,9 @@ importers:
       '@nyx-os/agent':
         specifier: workspace:*
         version: link:../agent
+      '@nyx-os/auth':
+        specifier: workspace:*
+        version: link:../auth
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels

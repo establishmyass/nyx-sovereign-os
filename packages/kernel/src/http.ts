@@ -24,6 +24,24 @@ export interface SseStreamHandle {
   close(): void
 }
 
+/** Who is behind a request that passed the sign-in check. */
+export interface HttpPrincipal {
+  readonly id: string
+  readonly name: string
+}
+
+/** Decides who may use the `auth: 'required'` routes. Without one, the server's own token is the key. */
+export interface HttpAuthenticator {
+  /** Return who is asking, or `undefined` when nobody is signed in. `cookie` is the session cookie's value. */
+  authenticate(credentials: { readonly cookie?: string, readonly bearer?: string }, req: IncomingMessage): HttpPrincipal | undefined
+  /** Whether a principal from earlier may still go on. Long-lived answers are cut when it may not. */
+  isCurrent(principal: HttpPrincipal): boolean
+  /** Answer a page visit without a sign-in. Return false to send the usual 401. */
+  onSignedOutVisit?(req: IncomingMessage, res: ServerResponse, url: URL): boolean
+}
+
+export const SESSION_COOKIE = 'nyx_session'
+
 /** Constant-time string comparison guarding against timing attacks. */
 export function safeEqualString(a: string, b: string): boolean {
   const ab = Buffer.from(a, 'utf8')
@@ -81,6 +99,7 @@ export function writeText(
     'content-length': buf.byteLength,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    'x-frame-options': 'SAMEORIGIN',
     'referrer-policy': 'no-referrer',
     ...extraHeaders,
   })
@@ -129,7 +148,11 @@ function parseCookieHeader(header: string | undefined): Record<string, string> {
     if (idx <= 0) continue
     const key = part.slice(0, idx).trim()
     const val = part.slice(idx + 1).trim()
-    out[key] = decodeURIComponent(val)
+    try {
+      out[key] = decodeURIComponent(val)
+    } catch {
+      // A malformed cookie counts as no cookie.
+    }
   }
   return out
 }
@@ -142,6 +165,11 @@ export class NyxHttpServer {
   private readonly maxFailedAuthPerMinute: number
   private readonly failedAuth = new Map<string, { count: number; windowStart: number }>()
   private readonly routes: HttpRouteSpec[] = []
+  private readonly trustProxy: boolean
+  private readonly principals = new WeakMap<IncomingMessage, HttpPrincipal>()
+  private readonly openAnswers = new Map<ServerResponse, HttpPrincipal>()
+  private authenticator: HttpAuthenticator | undefined
+  private watchTimer: NodeJS.Timeout | undefined
   private server: Server | undefined
   private actualPort: number | undefined
 
@@ -150,10 +178,13 @@ export class NyxHttpServer {
     readonly port?: number
     readonly authToken?: string
     readonly maxFailedAuthPerMinute?: number
+    /** Believe the last `X-Forwarded-For` address and `X-Forwarded-Proto`. Only for a server that nothing but your own proxy can reach. */
+    readonly trustProxy?: boolean
   } = {}) {
     this.host = options.host ?? '127.0.0.1'
     this.requestedPort = options.port ?? 3080
     this.maxFailedAuthPerMinute = Math.max(1, Math.floor(options.maxFailedAuthPerMinute ?? 25))
+    this.trustProxy = options.trustProxy ?? false
     const provided = options.authToken ?? process.env.NYX_AUTH_TOKEN ?? process.env.SOVEREIGN_AUTH_TOKEN
     this.authTokenValue = provided !== undefined && provided.trim().length > 0
       ? provided.trim()
@@ -172,6 +203,45 @@ export class NyxHttpServer {
     return `http://${this.host}:${this.actualPort ?? this.requestedPort}`
   }
 
+  /** Replace the static token as the key to every `auth: 'required'` route. */
+  setAuthenticator(authenticator: HttpAuthenticator | undefined): void {
+    this.authenticator = authenticator
+  }
+
+  /** The signed-in principal of a request, once the server has checked it. */
+  principalOf(req: IncomingMessage): HttpPrincipal | undefined {
+    return this.principals.get(req)
+  }
+
+  /** The address a request came from, as seen by the outermost machine that you trust. */
+  clientIp(req: IncomingMessage): string {
+    const forwarded = this.trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)?.trim() : undefined
+    return (forwarded || req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '')
+  }
+
+  isHttps(req: IncomingMessage): boolean {
+    return this.trustProxy && String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)?.trim() === 'https'
+  }
+
+  /** False when another website's page sent the request. */
+  isSameOrigin(req: IncomingMessage): boolean {
+    if (req.headers['sec-fetch-site'] === 'cross-site') return false
+    const origin = req.headers.origin
+    if (origin === undefined) return true
+    try {
+      return new URL(origin).host === req.headers.host
+    } catch {
+      return false
+    }
+  }
+
+  /** Cut every open answer of a principal, such as a live stream on a device that was removed. */
+  disconnect(principalId: string): void {
+    for (const [res, principal] of this.openAnswers) {
+      if (principal.id === principalId) res.destroy()
+    }
+  }
+
   /** Register an exact or prefix HTTP route. */
   register(spec: HttpRouteSpec): Disposer {
     this.routes.push(spec)
@@ -185,7 +255,7 @@ export class NyxHttpServer {
   async listen(): Promise<void> {
     if (this.server !== undefined) return
     const srv = createServer((req, res) => {
-      void this.handleIncoming(req, res)
+      void this.handleIncoming(req, res).catch(() => { res.destroy() })
     })
     await new Promise<void>((resolve, reject) => {
       srv.once('error', reject)
@@ -205,41 +275,90 @@ export class NyxHttpServer {
     this.server = undefined
     this.actualPort = undefined
     if (srv === undefined) return
+    if (this.watchTimer !== undefined) clearInterval(this.watchTimer)
+    this.watchTimer = undefined
+    // Live streams never end by themselves, so give the others a moment and then cut what is left.
+    const cut = setTimeout(() => { srv.closeAllConnections() }, 1000)
+    cut.unref()
     await new Promise<void>((resolve, reject) => {
       srv.close((err) => {
+        clearTimeout(cut)
         if (err !== undefined && err !== null) reject(err)
         else resolve()
       })
     })
   }
 
-  private isAuthorized(req: IncomingMessage, url: URL, res: ServerResponse): boolean {
-    const qToken = url.searchParams.get('token')
-    if (qToken !== null && safeEqualString(qToken, this.authTokenValue)) {
-      res.setHeader(
-        'set-cookie',
-        `nyx_session=${encodeURIComponent(this.authTokenValue)}; HttpOnly; SameSite=Strict; Path=/`,
-      )
-      return true
+  /** Who is asking, by the authenticator that is in charge. */
+  authenticate(req: IncomingMessage): HttpPrincipal | undefined {
+    const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization?.trim() ?? '')?.[1]?.trim()
+    const cookie = parseCookieHeader(req.headers.cookie)[SESSION_COOKIE]
+    if (this.authenticator !== undefined) {
+      return this.authenticator.authenticate({
+        ...(cookie === undefined ? {} : { cookie }),
+        ...(bearer === undefined ? {} : { bearer }),
+      }, req)
     }
-    const auth = req.headers.authorization
-    if (typeof auth === 'string') {
-      const match = /^Bearer\s+(.+)$/i.exec(auth.trim())
-      if (match?.[1] !== undefined && safeEqualString(match[1].trim(), this.authTokenValue)) {
-        return true
+    const known = [bearer, cookie].some(value => value !== undefined && safeEqualString(value, this.authTokenValue))
+    return known ? { id: 'launch-token', name: 'launch token' } : undefined
+  }
+
+  /** The static token, for a server without an authenticator. Guessing it is slowed down per address. */
+  private checkLaunchToken(req: IncomingMessage, res: ServerResponse, url: URL): HttpPrincipal | undefined {
+    const ip = this.clientIp(req)
+    const now = Date.now()
+    const failures = this.failedAuth.get(ip)
+    if (failures !== undefined && now - failures.windowStart < 60_000 && failures.count >= this.maxFailedAuthPerMinute) {
+      writeJson(res, 429, { ok: false, error: 'too_many_failed_auth_attempts' }, { 'retry-after': '60' })
+      return undefined
+    }
+    const queryToken = url.searchParams.get('token')
+    if (queryToken !== null && safeEqualString(queryToken, this.authTokenValue)) {
+      res.setHeader('set-cookie', `${SESSION_COOKIE}=${encodeURIComponent(this.authTokenValue)}; HttpOnly; SameSite=Strict; Path=/`)
+      return { id: 'launch-token', name: 'launch token' }
+    }
+    const principal = this.authenticate(req)
+    if (principal !== undefined) {
+      this.failedAuth.delete(ip)
+      return principal
+    }
+    if (failures === undefined || now - failures.windowStart >= 60_000) {
+      if (this.failedAuth.size >= 1024) {
+        const oldest = this.failedAuth.keys().next().value
+        if (oldest !== undefined) this.failedAuth.delete(oldest)
       }
+      this.failedAuth.set(ip, { count: 1, windowStart: now })
+    } else {
+      failures.count += 1
     }
-    const cookies = parseCookieHeader(req.headers.cookie)
-    const cookieTok = cookies.nyx_session
-    if (cookieTok !== undefined && safeEqualString(cookieTok, this.authTokenValue)) {
-      return true
-    }
-    return false
+    return undefined
+  }
+
+  /** Keep track of a signed-in request until its answer ends, so that it can be cut. */
+  private follow(req: IncomingMessage, res: ServerResponse, principal: HttpPrincipal): void {
+    this.principals.set(req, principal)
+    this.openAnswers.set(res, principal)
+    res.once('close', () => { this.openAnswers.delete(res) })
+    const { authenticator } = this
+    if (authenticator === undefined || this.watchTimer !== undefined) return
+    // A device can also be removed from the command line, which is another process.
+    this.watchTimer = setInterval(() => {
+      for (const [open, owner] of this.openAnswers) {
+        if (!authenticator.isCurrent(owner)) open.destroy()
+      }
+    }, 5000)
+    this.watchTimer.unref()
   }
 
   private async handleIncoming(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const rawUrl = req.url ?? '/'
-    const url = new URL(rawUrl, this.baseUrl)
+    let url: URL
+    try {
+      url = new URL(rawUrl, this.baseUrl)
+    } catch {
+      writeJson(res, 400, { ok: false, error: 'invalid_url' })
+      return
+    }
     const pathname = url.pathname
     const method = (req.method ?? 'GET').toUpperCase()
 
@@ -256,30 +375,23 @@ export class NyxHttpServer {
       writeJson(res, 404, { ok: false, error: 'not_found', path: pathname })
       return
     }
-    const clientIp = req.socket.remoteAddress ?? 'unknown'
     if (matched.auth === 'required') {
-      const now = Date.now()
-      const rec = this.failedAuth.get(clientIp)
-      if (rec !== undefined && now - rec.windowStart < 60_000 && rec.count >= this.maxFailedAuthPerMinute) {
-        writeJson(res, 429, { ok: false, error: 'too_many_failed_auth_attempts' }, { 'retry-after': '60' })
-        return
-      }
-      if (!this.isAuthorized(req, url, res)) {
-        if (rec === undefined || now - rec.windowStart >= 60_000) {
-          if (this.failedAuth.size >= 1024) {
-            const firstKey = this.failedAuth.keys().next().value
-            if (firstKey !== undefined) this.failedAuth.delete(firstKey)
-          }
-          this.failedAuth.set(clientIp, { count: 1, windowStart: now })
-        } else {
-          rec.count += 1
-        }
+      const principal = this.authenticator === undefined
+        ? this.checkLaunchToken(req, res, url)
+        : this.authenticate(req)
+      if (principal === undefined) {
+        if (res.writableEnded) return
+        const isVisit = method === 'GET' && String(req.headers.accept ?? '').includes('text/html')
+        if (isVisit && this.authenticator?.onSignedOutVisit?.(req, res, url) === true) return
         writeJson(res, 401, { ok: false, error: 'unauthorized' })
         return
       }
-      if (rec !== undefined) {
-        this.failedAuth.delete(clientIp)
+      const changesSomething = method !== 'GET' && method !== 'HEAD'
+      if (changesSomething && req.headers.authorization === undefined && !this.isSameOrigin(req)) {
+        writeJson(res, 403, { ok: false, error: 'other_website' })
+        return
       }
+      this.follow(req, res, principal)
     }
     try {
       await matched.handler(req, res, url)

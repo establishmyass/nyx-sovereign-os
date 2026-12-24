@@ -12,6 +12,8 @@ export type PathConfinementMode = 'open' | 'workspace'
 const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /\.master\.key$/i,
   /vault\.enc\.json$/i,
+  // Her owner's sign-in: password hash, recovery codes and device keys.
+  /\/auth\.sqlite(?:-wal|-shm|-journal)?$/i,
   /^\/etc\/shadow$/i,
   /\/\.ssh\/id_(?:rsa|ed25519|ecdsa|dsa)$/i,
 ]

@@ -34,12 +34,12 @@ install_docker_mode() {
   if [ ! -f "$SCRIPT_DIR/.env" ]; then
     cp "$SCRIPT_DIR/.env.example" "$SCRIPT_DIR/.env"
     chmod 600 "$SCRIPT_DIR/.env"
-    echo "Created $SCRIPT_DIR/.env from .env.example — fill in domain, password hash, and at least one model API key."
+    echo "Created $SCRIPT_DIR/.env from .env.example — fill in the domain and at least one model API key."
   fi
   mkdir -p "$SCRIPT_DIR/backups"
   echo "Building and starting Sovereign Agent OS stack..."
   docker compose -f "$SCRIPT_DIR/docker-compose.yml" --env-file "$SCRIPT_DIR/.env" up -d --build
-  echo "Done. Inspect health with: $SCRIPT_DIR/sovereignctl status"
+  echo "Done. Set your password and authenticator app with: $SCRIPT_DIR/sovereignctl setup-link"
 }
 
 install_systemd_mode() {
