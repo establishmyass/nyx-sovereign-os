@@ -19,7 +19,6 @@ export default async function ({ page, api, answer, until }) {
     await page.press('Do it now')
     const { plans: [plan] } = await api('/api/plans')
     await until('She wrote the brief', async () => (await api('/api/activity')).runs.some(run => run.status === 'done' && run.sessionId === plan.chat))
-    const { plans: [plan] } = await api('/api/plans')
     await page.open(`/?chat=${encodeURIComponent(plan.chat)}`)
     await page.sees('right after your run')
     await page.shot('53-the-brief')
