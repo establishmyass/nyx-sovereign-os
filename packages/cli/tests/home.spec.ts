@@ -3,13 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { CredentialsVault } from '@nyx-os/kernel'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { startDeepSeekStandin, type DeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
+import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 describe('the first screen, and what the owner brings along', () => {
   let folder: string
   let standin: DeepSeekStandin
   let os: NyxOsInstance
+  let answers: StandinReply[]
 
   const headers = { authorization: 'Bearer app-token-0123456789' }
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
@@ -25,8 +26,9 @@ describe('the first screen, and what the owner brings along', () => {
   }
 
   beforeEach(async () => {
+    answers = [{ content: 'Okay, **done**.' }]
     folder = mkdtempSync(join(tmpdir(), 'nyx-first-screen-'))
-    standin = await startDeepSeekStandin({ replies: () => ({ content: 'Okay, **done**.' }) })
+    standin = await startDeepSeekStandin({ replies: () => answers.length > 1 ? answers.shift()! : answers[0]! })
     os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
     await os.listen()
   })
@@ -51,6 +53,15 @@ describe('the first screen, and what the owner brings along', () => {
     expect(helpers).toMatchObject([{ id, name: 'Coach', job: 'Help me run more.' }])
     expect(waiting).toBe(0)
     expect((await fetch(`${os.http.baseUrl}/api/home`)).status).toBe(401)
+  })
+
+  it('says under Activity what came out, and leaves plain answers in the chat', async () => {
+    answers = [{ content: 'Paris.' }]
+    await talk('app-1', 'What is the capital of France?')
+    expect((await get('/api/activity')).runs).toEqual([])
+    answers = [{ toolCalls: [{ name: 'fs_list', arguments: { path: '.' } }] }, { content: 'The folder is **empty**.\n\nShall I fill it?' }]
+    await talk('app-1', 'Look into the folder')
+    expect((await get('/api/activity')).runs).toMatchObject([{ title: 'Look into the folder', toolCalls: 1, outcome: 'The folder is **empty**.\n\nShall I fill it?' }])
   })
 
   it('gives a helper the face that the owner chose, and one of its own before', async () => {

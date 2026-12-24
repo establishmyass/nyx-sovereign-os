@@ -64,21 +64,21 @@ In a conversation with you the question waits for up to a day, also through a re
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
 
-Commands that only show the state of the server, such as `df -h` or `uptime`, run without a question. The list is short and strict, and stands in `packages/sentinel/src/look-only.ts`. Her workspace is the folder in `NYX_WORKSPACE`, or the one you started her in.
+Commands that only show the state of the server, such as `df -h` or `uptime`, run without a question. The list of them is short and strict.
 
 ## Memory
 
-She thinks of fitting memories without looking for them. Under your message you can open "What came to her mind" and see which ones. Under **Memory** you read, change, add and delete them.
+She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
 
-**Bring memories along** takes the memories of another assistant, one on each line, or a document. You see each line before she keeps it.
+**Import memories** takes the memories of another assistant, one on each line, or a document. You see each line before she keeps it.
 
-She reads the whole conversation word for word, also a long one. Only when it gets longer than about 100,000 tokens (less for a small model at home) does she take notes on its oldest part. Your chat keeps every word, and she can find it again.
+She reads the whole conversation word for word, also a long one. Only when it is about as long as a novel (less with a small model at home) does she take notes on its oldest part. Your chat keeps every word, and she can find it again.
 
 She knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 
 ## Plans, playbooks, helpers and projects
 
-- **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service (`POST /hooks/…`). What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
+- **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service. What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
 - **Playbooks:** how you want a kind of job done. Write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
 - **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work.
 - **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under **Activity** and answer it there.
@@ -110,7 +110,7 @@ Under **Settings, AI model** you add a key, choose the provider and how she thin
 
 A model that can't see pictures gives way to one that can.
 
-Plan sign-in uses a subscription in place of a key, such as ChatGPT Pro or GitHub Copilot. It is off until you switch it on. Some providers restrict it for programs from others, so read their terms first.
+**Plan sign-in** uses a subscription in place of a key, such as ChatGPT Pro or GitHub Copilot. It is off until you switch it on. Some providers restrict it for programs from others, so read their terms first.
 
 ## Voice
 
@@ -140,5 +140,7 @@ pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm run build &&
 [How she is built](architecture.md) describes the packages.
 
 **Try her without a key:** `node packages/llm/tests/support/deepseek-standin.ts --queue /tmp/nyx-queue` starts a stand-in for the DeepSeek API on port 4010. Point Nyx at it with `DEEPSEEK_BASE_URL=http://127.0.0.1:4010/v1` and `DEEPSEEK_API_KEY=standin-key`. Each request appears as `000.request.json`, and she answers with what you write to `000.reply.json`, for example `{"content":"Hello"}`.
+
+**Where things stand:** the commands that run without a question are in `packages/sentinel/src/look-only.ts`. Her workspace is the folder in `NYX_WORKSPACE`, or the one you started her in. A plan's secret address takes `POST /hooks/…`.
 
 **The API of the app:** `POST /api/messages` starts a turn, `GET /api/runs/stream?id=…` follows it, and a browser that loses its connection goes on from the last event. A message that is sent twice with the same `clientKey` is answered once.

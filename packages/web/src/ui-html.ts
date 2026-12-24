@@ -96,6 +96,9 @@ const APP_LOOK_CSS = `
       nav.tabs .nav-group-label, .pro-nav-drawer > summary { display: none; }
       .pro-nav-drawer::details-content { display: contents; }
       nav.tabs button { width: auto; white-space: nowrap; flex: none; }
+      .chat-layout, .chat-layout.with-computer { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
+      .chat-sessions { max-height: 190px; overflow-y: auto; }
+      .chat-main { height: 80vh; }
     }
     @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 `

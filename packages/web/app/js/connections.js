@@ -76,7 +76,7 @@ export function connectionsScreen() {
       group('Chat apps', apps.map(app => row({
         title: APPS[app.channel] ?? app.channel,
         sub: app.connected && app.allowedCount === 0 ? h('small.bad', {}, 'She answers nobody there yet. Add your account.') : '',
-        value: app.connected ? app.allowedCount === 0 ? 'Finish' : [dot('.good'), `${app.allowedCount} ${app.allowedCount === 1 ? 'account' : 'accounts'}`] : 'Connect', onclick: () => openApp(app),
+        value: app.connected ? app.allowedCount === 0 ? 'Finish' : [dot('.good'), `${app.allowedCount} ${app.allowedCount === 1 ? 'account' : 'accounts'}`] : STEPS[app.channel] === undefined ? 'On the server' : 'Connect', onclick: () => openApp(app),
       })), { note: 'There she answers only the accounts that you allow.' }),
       data.turnedAway.length === 0 ? '' : group('Got no answer', data.turnedAway.slice(0, 5).map((/** @type {any} */ item) => row({ title: item.senderName || item.senderId, sub: `Wrote on ${APPS[item.channel] ?? item.channel}. Account ${item.senderId}` })), { note: 'If one of these is you, allow the account above.' }),
       group('Web search', [

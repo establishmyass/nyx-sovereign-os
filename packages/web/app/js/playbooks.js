@@ -28,7 +28,7 @@ export function playbooksSide() {
       fields: [
         h('div', {}, h('label', { for: 'playbook-name' }, 'Name'), h('input', { id: 'playbook-name', name: 'name', type: 'text', maxlength: 80, required: true, value: playbook.name ?? '' })),
         h('div', {}, h('label', { for: 'playbook-description' }, 'What it is for'), h('textarea', { id: 'playbook-description', name: 'description', rows: 2, maxlength: 1000, placeholder: 'So that she knows when to use it', value: playbook.description ?? '' })),
-        h('div', {}, h('label', { for: 'playbook-words' }, 'Words that call it'), h('input', { id: 'playbook-words', name: 'words', type: 'text', placeholder: 'Like: trip, packing', value: (playbook.words ?? []).join(', ') })),
+        h('div', {}, h('label', { for: 'playbook-words' }, 'Use it when I mention'), h('input', { id: 'playbook-words', name: 'words', type: 'text', placeholder: 'Like: trip, packing', value: (playbook.words ?? []).join(', ') })),
         h('div', {}, h('label', { for: 'playbook-steps' }, 'How it is done'), h('textarea', { id: 'playbook-steps', name: 'steps', rows: 10, required: true, value: playbook.steps ?? '' })),
         isNew ? '' : h('button.plain.danger', { type: 'button', onclick: (/** @type {any} */ event) => { next = () => ask({ title: `Delete "${playbook.name}"?`, about: 'She won\'t know this way of doing it any more.', action: 'Delete', danger: true, submit: () => call('/api/crew/playbook/forget', { id: playbook.id }) }); leaveDialog(event) } }, 'Delete this playbook'),
       ],

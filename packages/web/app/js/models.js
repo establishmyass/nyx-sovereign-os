@@ -94,7 +94,7 @@ export function modelPage({ models }, refresh) {
       others.length === 0 ? '' : row({ title: 'Add a key', onclick: addKey }),
       saved.length === 0 && !plan.enabled ? '' : row({ title: 'Test the connection', sub: result, onclick: test }),
     ], { note: 'What you write goes to the provider whose model she uses.' }),
-    group('Plan', [
+    group('Subscription', [
       switchRow({ title: 'Plan sign-in (OAuth)', on: Boolean(plan.enabled), change: async (value) => { await call('/api/nyx/plan-sign-in', { enabled: value }); await refresh() } }),
       ...plan.enabled ? plan.keys.map((/** @type {any} */ key) => row({ title: key.label, value: key.configured ? 'Saved' : '', onclick: () => key.name !== 'COPILOT_GITHUB_TOKEN' ? editKey(key, refresh) : chooseFrom({ title: key.label, options: [
         ['out', 'Sign in', () => copilotLogin(refresh)], ['edit', key.configured ? 'Change the token' : 'Add a token', () => editKey(key, refresh)],

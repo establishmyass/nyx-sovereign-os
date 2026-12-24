@@ -135,7 +135,7 @@ export function trackerView(id, refresh) {
   const cell = (row, column) => {
     const value = row.values[column.name]
     switch (column.type) {
-      case 'check': return h('td.tick', {}, h('input', { type: 'checkbox', checked: value === true, 'aria-label': `${column.name}, ${row.values[item.columns.find((/** @type {Column} */ other) => other.type === 'text')?.name] ?? ''}`, onclick: (/** @type {Event} */ event) => event.stopPropagation(), onchange: (/** @type {any} */ event) => change({ change: [{ row: row.row, values: { [column.name]: event.target.checked } }] }).catch((error) => { problem(error); void refresh() }) }))
+      case 'check': return h('td.tick', {}, h('label', { onclick: (/** @type {Event} */ event) => event.stopPropagation() }, h('input', { type: 'checkbox', checked: value === true, 'aria-label': `${column.name}, ${row.values[item.columns.find((/** @type {Column} */ other) => other.type === 'text')?.name] ?? ''}`, onchange: (/** @type {any} */ event) => change({ change: [{ row: row.row, values: { [column.name]: event.target.checked } }] }).catch((error) => { problem(error); void refresh() }) })))
       case 'number': return h('td.n', {}, value === undefined ? '' : showNumber(value, column))
       case 'date': return h('td.day', {}, value === undefined ? '' : showDay(value))
       case 'choice': return h('td', {}, value === undefined ? '' : h('span.pill', {}, value))
