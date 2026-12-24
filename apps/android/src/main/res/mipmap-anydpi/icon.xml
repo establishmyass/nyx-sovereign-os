@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Her face from packages/web/app/js/face-drawing.js: the cat in front of the moon. -->
+<!-- Her face from packages/web/app/js/face-drawing.js, placed as in packages/web/app/icons/maskable-512.png. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/icon_sky" />
-    <foreground android:drawable="@drawable/icon_cat" />
+    <background android:drawable="@color/night" />
+    <foreground>
+        <inset android:drawable="@drawable/face" android:inset="18%" />
+    </foreground>
     <monochrome android:drawable="@drawable/icon_one_color" />
 </adaptive-icon>
