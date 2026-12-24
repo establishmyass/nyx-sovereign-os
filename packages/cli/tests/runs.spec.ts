@@ -161,7 +161,11 @@ describe('runs', () => {
     }
     const after = await boot(next)
     expect(after.sentinel.pendingApprovals()).toEqual([asked])
-    await until('she waits again', () => after.agent.getRun(String(sent.runId))?.status === 'running' || after.agent.getRun(String(sent.runId))?.status === 'waiting')
+    await until('she waits again', () => after.agent.getRun(String(sent.runId))?.status === 'waiting')
+    // A device that joins now sees the question in the conversation.
+    const shown: string[] = []
+    after.agent.followRun(String(sent.runId), 0, ({ event }) => { if (event.type === 'approval') shown.push(event.approval.code) }, () => undefined)?.()
+    expect(shown).toEqual([asked?.code])
     expect(standin.requests).toHaveLength(1)
     expect(lines('ran.txt')).toBe(0)
 
@@ -170,6 +174,21 @@ describe('runs', () => {
     expect(lines('ran.txt')).toBe(1)
     expect(after.agent.listMessages('s').map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant'])
     expect(after.agent.listMessages('s').at(-1)?.content).toBe('It is done.')
+  })
+
+  it('lets a new message take the place of a question from before a restart', async () => {
+    await script([command('echo a >> ran.txt'), { content: 'Something else, then.' }])
+    const before = await boot()
+    const { runId } = await post(before, '/api/messages', { text: 'Do it', sessionId: 's' })
+    await until('she asks', () => before.sentinel.pendingApprovals().length === 1)
+    await before.shutdown()
+    const after = await boot()
+    await until('she waits again', () => after.agent.getRun(String(runId))?.status === 'waiting')
+    const next = await post(after, '/api/messages', { text: 'Leave it', sessionId: 's' })
+    await until('she answers', () => after.agent.getRun(String(next.runId))?.status === 'done')
+    expect(after.agent.getRun(String(runId))?.status).toBe('stopped')
+    expect(after.sentinel.pendingApprovals()).toEqual([])
+    expect(lines('ran.txt')).toBe(0)
   })
 
   it('never starts a step again that a crash cut off', async () => {
