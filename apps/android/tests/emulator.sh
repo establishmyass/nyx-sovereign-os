@@ -24,4 +24,4 @@ for _ in $(seq 180); do
   sleep 1
 done
 [ "${ready:-}" = 1 ] || { echo 'The virtual phone did not start.'; tail -n 30 /tmp/emulator.log; exit 1; }
-"$ANDROID_HOME/platform-tools/adb" shell 'input keyevent 82; svc power stayon true'
+"$ANDROID_HOME/platform-tools/adb" shell 'settings put global hide_error_dialogs 1; input keyevent 82; svc power stayon true'
