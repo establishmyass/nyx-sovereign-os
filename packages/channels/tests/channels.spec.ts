@@ -225,6 +225,48 @@ describe('@nyx-os/channels', () => {
     expect(triaged.output).toContain('<<<UNTRUSTED_EMAIL_DATA>>>')
   })
 
+  it.each([
+    ['unset', {}],
+    ['blank', { FEISHU_VERIFICATION_TOKEN: '   ' }],
+  ])('rejects every Feishu webhook request when the verification token is %s', async (_label, env) => {
+    kernel = new NyxKernel()
+    const vault = new CredentialsVault({ homeDir: '/tmp/nyx-channels-feishu-no-token', env })
+    http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'tok' })
+    kernel.provide('vault', vault)
+    kernel.provide('http', http)
+    const channels = await kernel.mount(new NyxChannelsService({
+      dbPath: ':memory:',
+      enableTelegramPolling: false,
+      enableDiscordGateway: false,
+      enableFeishuWs: false,
+    }))
+    const seen: string[] = []
+    channels.setFeishuHook(async (m) => { seen.push(m.text); return '' })
+    await http.listen()
+
+    const messageEvent = {
+      sender: { sender_id: { open_id: 'ou_stranger' } },
+      message: { message_id: 'om_1', chat_id: 'oc_1', message_type: 'text', content: JSON.stringify({ text: 'run a command' }) },
+    }
+    const payloads = [
+      { header: { event_type: 'im.message.receive_v1' }, event: messageEvent },
+      { header: { event_type: 'im.message.receive_v1', token: '' }, event: messageEvent },
+      { header: { event_type: 'im.message.receive_v1', token: '   ' }, event: messageEvent },
+      { header: { event_type: 'im.message.receive_v1', token: 'guess' }, event: messageEvent },
+      { type: 'url_verification', challenge: 'abc' },
+    ]
+    for (const payload of payloads) {
+      const res = await fetch(`${http.baseUrl}/webhooks/feishu`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      expect(res.status).toBe(401)
+    }
+    expect(seen).toEqual([])
+    expect(channels.listInbox()).toEqual([])
+  })
+
   it('verifies Feishu HMAC signature, handles url_verification challenge + im.message.receive_v1, and sends custom bot webhook', async () => {
     const { computeFeishuSignature } = await import('../src/index.ts')
     const sentUrls: string[] = []
@@ -270,6 +312,17 @@ describe('@nyx-os/channels', () => {
     })
     expect(chRes.status).toBe(200)
     expect((await chRes.json() as { challenge: string }).challenge).toBe('nyx-ch-42')
+
+    const noTokenRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        header: { event_type: 'im.message.receive_v1' },
+        event: { message: { message_type: 'text', content: JSON.stringify({ text: 'no token' }) } },
+      }),
+    })
+    expect(noTokenRes.status).toBe(401)
+    expect(seen).toEqual([])
 
     const msgRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
       method: 'POST',
