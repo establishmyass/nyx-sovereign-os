@@ -57,7 +57,7 @@ The earlier cockpit is the advanced view at `/cockpit` (and `/sovereign`). It ke
 2. **日常与自驱 (`Autonomous Missions`)** — One-click daily routine templates, multi-stage verifiable mission board, Reflexion playbooks, and mutex-guarded autopilot
 3. **模型与订阅 (`Models & Providers`)** — 29+ Magpie-aligned Dec-2026 presets, 5 one-click Routing Profiles, **OAuth 2.0 S256 PKCE & GitHub Copilot Device Flow** login modal (`@nyx-os/llm/oauth`), live `/models` sync, and custom OpenAI/Anthropic/Gemini providers
 4. **记忆与承诺 (`Memory & Commitments`)** — Hybrid FTS5 + vector + dense embedding RRF memory, bi-temporal KG, pinned context, open commitments
-5. **插件与工坊 (`Marketplace`)** — 8 one-click MCP server presets, 6 `SKILL.md` playbooks, `.nyxbot.json` bundle export/import, and zero-dep PDF/DOCX/XLSX/PPTX/MD drag-drop Knowledge Base ingestion
+5. **插件与工坊 (`Marketplace`)** — 3 one-click MCP server presets, 6 `SKILL.md` playbooks, `.nyxbot.json` bundle export/import, and zero-dep PDF/DOCX/XLSX/PPTX/MD drag-drop Knowledge Base ingestion
 
 ### Pro Control Cabin (`专业全控舱 · Pro (9)`)
 - **Skydive Live · 全双工视听共驾** — 1-click screen share + vision co-pilot (`skydive.visionStep`), SVG HUD overlay, 4 trust modes, Double-`Esc` emergency stop, and **6-digit single-use PC pairing code generator**
