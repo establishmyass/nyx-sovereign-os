@@ -1,7 +1,7 @@
 /** What waits for the owner, what she is doing, and what she did, day by day. */
 
 import { OfflineError, call, load } from './api.js'
-import { placeOf } from './chats.js'
+import { placeOf, plain } from './chats.js'
 import { draftCard } from './drafts.js'
 import { ask, h, icon, iconButton, say, when } from './dom.js'
 import { locale, t } from './i18n.js'
@@ -53,10 +53,13 @@ export function activitySide() {
     const isOpen = OPEN.includes(run.status)
     const place = placeOf(run.sessionId)
     const isPlan = planOf(run.title) !== undefined
-    const about = [run.status === 'done' ? '' : t(label), place === '' ? '' : t(`from ${place}`), isPlan ? t('Planned') : '', run.toolCalls > 0 ? t(`${run.toolCalls} ${run.toolCalls === 1 ? 'step' : 'steps'}`) : ''].filter(Boolean).join(' · ')
+    const asked = runTitle(run.title)
+    // The first line of her answer says what came out. A heading or a list has none.
+    const outcome = plain((run.outcome ?? '').split(/\n\s*\n/)[0]).replace(/:$/, '')
+    const about = [outcome === '' || isPlan ? '' : asked, run.status === 'done' ? '' : t(label), place === '' ? '' : t(`from ${place}`), isPlan ? outcome === '' ? t('Planned') : asked : '', run.toolCalls > 0 ? t(`${run.toolCalls} ${run.toolCalls === 1 ? 'step' : 'steps'}`) : ''].filter(Boolean).join(' · ')
     const link = h('a.row.run', { href: `/?chat=${encodeURIComponent(run.sessionId)}`, data: { nav: '1' } },
       h(`span.mark${tone === '' ? '' : `.${tone}`}`, {}, icon(isPlan && run.status === 'done' ? 'clock' : image)),
-      h('span.main', {}, h('b.short', { dir: 'auto' }, runTitle(run.title)), about === '' ? '' : h('small', {}, about)),
+      h('span.main', {}, h('b.short', { dir: 'auto' }, outcome || asked), about === '' ? '' : h('small.one-line', { dir: 'auto' }, about)),
       h('span.value', {}, new Date(run.updatedAt).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' })))
     return isOpen ? h('div.with-end', {}, link, iconButton('stop', 'Stop this', async () => { try { await call('/api/runs/stop', { runId: run.id }); await refresh() } catch (error) { say(error) } })) : link
   }

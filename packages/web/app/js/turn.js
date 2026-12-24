@@ -286,7 +286,7 @@ export function renderMessages(messages, { onEdit, onAgain } = {}) {
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File')),
       message === last && onEdit !== undefined ? h('div.tools', {}, iconButton('edit', 'Change this message', () => onEdit(message, wordsOf(message.content)))) : undefined))
       if (message.context) {
-        out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What came to her mind')),
+        out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What she remembered')),
           h('ul.in-mind', {}, message.context.split('\n').map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
       }
     } else if (message.role === 'assistant') {

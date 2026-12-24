@@ -27,11 +27,11 @@ const MOODS = [['balanced', 'Balanced'], ['playful', 'Playful'], ['tender', 'Gen
 /** @type {[string, string][]} */
 const CLOSENESS = [['1', 'Polite'], ['2', 'Friendly'], ['3', 'Familiar'], ['4', 'Quite close'], ['5', 'Very close']]
 /** @type {[string, string][]} */
-const THEMES = [['', 'Like this device'], ['dark', 'Dark'], ['light', 'Light']]
+const THEMES = [['', 'Same as device'], ['dark', 'Dark'], ['light', 'Light']]
 /** @type {[string, string][]} */
 const SIZES = [['small', 'Small'], ['', 'Normal'], ['large', 'Large'], ['huge', 'Very large']]
 /** @type {[string, string][]} */
-const LANGUAGES = [['auto', 'Like this device'], ['en', 'English'], ['zh', '中文']]
+const LANGUAGES = [['auto', 'Same as device'], ['en', 'English'], ['zh', '中文']]
 
 /** The browser offers the installation once, maybe before this screen is open. @type {any} */
 let offer
@@ -124,12 +124,12 @@ function index() {
         install,
         ...desktopRows(),
       ]),
-      group('Her', [
+      group(persona.agentName, [
         row({ title: 'AI model', value: provider ?? 'No key yet', href: '/settings?page=model' }),
-        row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : `Asks for ${asks} of ${policy.length}`, href: '/settings?page=permissions' }),
+        row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Voice', href: '/settings?page=voice' }),
         row({ title: 'Quiet hours', value: `${showHour(quietHours.startHour)} – ${showHour(quietHours.endHour)}`, href: '/settings?page=quiet' }),
-        row({ title: 'Bring memories along', href: '/memory?import=1' }),
+        row({ title: 'Import memories', href: '/memory?import=1' }),
       ]),
       group('Apps', [
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
@@ -280,7 +280,7 @@ function voicePage({ voice, persona }, refresh) {
       row({ title: 'Hear it', onclick: () => readAloud(t(`Hi, I'm ${persona.agentName}. This is how I sound.`), toast) }),
     ], { note: 'The voice and its speed count for this device only.' }),
     group('How she understands you', [row({ title: voice.listenUrl ? 'Your own speech server' : voice.canListen ? 'Your AI provider' : hasOwn ? 'This browser' : 'Not set up', value: voice.canListen || hasOwn ? h('span.dotted.good') : '' }), row({ title: 'Use a speech server of your own', onclick: edit })],
-      { note: voice.listenUrl ? 'Your recordings stay on your own computers.' : voice.canListen ? 'The provider whose key you saved. Your recordings go there.' : hasOwn ? 'This browser\'s built-in speech recognition (add an OpenAI or Gemini key, or your own speech server, for private audio)' : 'Needs an OpenAI or Gemini key, or your own speech server. DeepSeek can\'t do it.' }),
+      { note: voice.listenUrl ? 'Your recordings stay on your own computers.' : voice.canListen ? 'The provider whose key you saved. Your recordings go there.' : hasOwn ? 'Your browser turns speech into text, and its maker may hear it. An OpenAI or Gemini key, or a speech server of your own, changes that.' : 'Needs an OpenAI or Gemini key, or your own speech server. DeepSeek can\'t do it.' }),
   ]
 }
 

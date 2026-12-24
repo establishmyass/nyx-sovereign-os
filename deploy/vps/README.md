@@ -1,6 +1,6 @@
-# Nyx OS v4.1 VPS Deployment Guide
+# Nyx on a server
 
-Turn any Ubuntu/Debian VPS (2 vCPU / 4 GB RAM recommended with the Browser Vault; 1 vCPU / 1 GB RAM works in lightweight `systemd` mode) into an always-on **Nyx OS v4.1** sovereign personal AI agent OS. Zero GPU on the VPS is required.
+Nyx runs on any server with Ubuntu or Debian. 2 processors and 4 GB of memory are a good size, with a browser of her own. 1 processor and 1 GB are enough without it, in the small setup with `systemd`. She needs no graphics card.
 
 ## 1. One line
 

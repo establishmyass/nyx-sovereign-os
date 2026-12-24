@@ -23,7 +23,7 @@ const SIDES = {
 /** @param {keyof typeof SIDES} side */
 export function herScreen(side) {
   let closed = false
-  const herFace = face(104)
+  const herFace = face(88)
   const name = h('h1', {}, herName())
   const state = h('p', { role: 'status' })
   const show = () => {

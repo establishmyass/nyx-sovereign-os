@@ -14,7 +14,7 @@ export default async function ({ page, api, answer }) {
     await page.press('Write it yourself')
     await page.fill('Name', 'Packing for a trip')
     await page.fill('What it is for', 'Before every trip longer than a day')
-    await page.fill('Words that call it', 'trip, packing')
+    await page.fill('Use it when I mention', 'trip, packing')
     await page.fill('How it is done', '1. Look up the weather there.\n2. Start from my last packing list.\n3. Make a tracker that I can tick.')
     await page.shot('72-playbook')
     await page.press('Save')
