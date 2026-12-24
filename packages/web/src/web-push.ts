@@ -23,6 +23,8 @@ export interface PushSubscriptionRecord {
     readonly p256dh: string
     readonly auth: string
   }
+  /** The signed-in device that gets the alerts. */
+  readonly deviceId?: string
   readonly createdAt: number
 }
 
@@ -134,6 +136,18 @@ export function encryptWebPushPayload(
   return Buffer.concat([salt, rs, idlen, asPublic, ciphertext])
 }
 
+export interface PushMessage {
+  readonly title: string
+  readonly body: string
+  readonly url?: string
+  /** A new alert with the same tag replaces the old one. */
+  readonly tag?: string
+  /** Shows Approve and Deny on the alert. Only for a question whose whole text fits on it. */
+  readonly approvalCode?: string
+  readonly ttlSec?: number
+  readonly urgent?: boolean
+}
+
 export class WebPushHub {
   private readonly subscriptions = new Map<string, PushSubscriptionRecord>()
   private keys: VapidKeyPair | undefined
@@ -178,11 +192,12 @@ export class WebPushHub {
     return { publicKey: keys.publicKeyBase64Url, subscriberCount: this.subscriptions.size }
   }
 
-  subscribe(input: { endpoint: string; keys: { p256dh: string; auth: string } }, vault: CredentialsVault | undefined): PushSubscriptionRecord {
+  subscribe(input: { endpoint: string; keys: { p256dh: string; auth: string }; deviceId?: string }, vault: CredentialsVault | undefined): PushSubscriptionRecord {
     this.ensureLoaded(vault)
     const rec: PushSubscriptionRecord = {
       endpoint: input.endpoint,
       keys: { p256dh: input.keys.p256dh, auth: input.keys.auth },
+      ...(input.deviceId === undefined ? {} : { deviceId: input.deviceId }),
       createdAt: Date.now(),
     }
     this.subscriptions.set(rec.endpoint, rec)
@@ -197,8 +212,16 @@ export class WebPushHub {
     return removed
   }
 
+  /** Forget the devices that are no longer signed in, so that a lost phone gets no more alerts. */
+  keepDevices(isSignedIn: (deviceId: string) => boolean, vault: CredentialsVault | undefined): void {
+    this.ensureLoaded(vault)
+    const gone = [...this.subscriptions.values()].filter(sub => sub.deviceId !== undefined && !isSignedIn(sub.deviceId))
+    for (const sub of gone) this.subscriptions.delete(sub.endpoint)
+    if (gone.length > 0) this.persist(vault)
+  }
+
   async broadcast(
-    message: { readonly title: string; readonly body: string; readonly url?: string; readonly tag?: string },
+    message: PushMessage,
     vault: CredentialsVault | undefined,
     fetchFn: typeof fetch = fetch,
   ): Promise<{ sent: number; failed: number; pruned: number }> {
@@ -209,6 +232,7 @@ export class WebPushHub {
       body: message.body,
       url: message.url ?? '/',
       tag: message.tag ?? 'nyx-os',
+      ...(message.approvalCode === undefined ? {} : { approvalCode: message.approvalCode }),
     })
     let sent = 0
     let failed = 0
@@ -224,7 +248,9 @@ export class WebPushHub {
             authorization: authHeader,
             'content-encoding': 'aes128gcm',
             'content-type': 'application/octet-stream',
-            ttl: '60',
+            // How long the push service keeps an alert for a phone that is offline.
+            ttl: String(message.ttlSec ?? 14_400),
+            urgency: message.urgent === true ? 'high' : 'normal',
           },
           body: new Uint8Array(encrypted),
           signal: AbortSignal.timeout(8_000),

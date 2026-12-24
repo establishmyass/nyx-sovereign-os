@@ -5,7 +5,7 @@
  */
 
 import { createHmac } from 'node:crypto'
-import { BaseNyxService, defineTool, type Disposer, type NyxKernel } from '@nyx-os/kernel'
+import { BaseNyxService, NyxError, defineTool, type Disposer, type NyxKernel } from '@nyx-os/kernel'
 import { sampleVpsHealth } from './health.ts'
 import { bypassesQuietHours, isWithinQuietHours } from './quiet-hours.ts'
 import type {
@@ -52,7 +52,7 @@ export interface NyxPulseOptions {
 const URGENCIES = new Set<PulseUrgency>(['low', 'normal', 'high', 'critical'])
 
 export class NyxPulseService extends BaseNyxService {
-  private readonly cfg: ProactivePulseConfig
+  private cfg: ProactivePulseConfig
   private readonly digestBuffer: PulseMessage[] = []
   private readonly recentHistory: PulseMessage[] = []
   private readonly lastWatchdogAlerts = new Map<string, number>()
@@ -78,6 +78,24 @@ export class NyxPulseService extends BaseNyxService {
   registerPushHook(hook: PulseChannelPushHook): Disposer {
     this.pushHooks.add(hook)
     return () => { this.pushHooks.delete(hook) }
+  }
+
+  get quietHours(): QuietHoursWindow {
+    return this.cfg.quietHours
+  }
+
+  /** Change the hours in which only urgent alerts come through. Equal hours turn them off. */
+  setQuietHours(quietHours: QuietHoursWindow): void {
+    const { startHour, endHour, timeZone } = quietHours
+    if (![startHour, endHour].every(hour => Number.isInteger(hour) && hour >= 0 && hour <= 23)) {
+      throw new NyxError('Quiet hours need whole hours from 0 to 23.', 'PULSE_QUIET_HOURS')
+    }
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone })
+    } catch {
+      throw new NyxError(`Unknown time zone "${timeZone}".`, 'PULSE_QUIET_HOURS')
+    }
+    this.cfg = { ...this.cfg, quietHours: { startHour, endHour, timeZone } }
   }
 
   recentPulses(limit: number = 20): PulseMessage[] {

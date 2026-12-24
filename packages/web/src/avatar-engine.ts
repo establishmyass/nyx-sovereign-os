@@ -452,7 +452,8 @@ export const AVATAR_MODALS_HTML = `
   </div>
 `
 
-export const AVATAR_SCRIPT = `
+/** Her faces: shapes, colors, expressions and accessories, and the function that draws them. */
+export const AVATAR_DRAWING_SCRIPT = `
       const AV_SHAPES = [
         { id: 'neko', label: '猫耳' },
         { id: 'pebble', label: '鹅卵石' },
@@ -515,24 +516,7 @@ export const AVATAR_SCRIPT = `
         label: '私人主权搭档',
         customImage: '',
       };
-      const BOT_TEMPLATES = [
-        { id: 'researcher', icon: '🔍', name: '阿研', label: '深度情报研究员', role: 'researcher', face: { shape: 'circle', color: 'arctic', expression: 'curious', accessory: 'antenna' }, prompt: '负责帮我联网查证资料、对比多个来源、整理成清晰简明的结构化简报，并附上关键引用。' },
-        { id: 'coder', icon: '💻', name: '阿码', label: '全栈工程搭档', role: 'coder', face: { shape: 'squircle', color: 'jade', expression: 'focused', accessory: 'visor' }, prompt: '负责写代码、排查 Bug、运行测试并验证结果。尽量先看真实文件，交付干净精炼的改动。' },
-        { id: 'analyst', icon: '📊', name: '阿析', label: '数据与看板分析师', role: 'architect', face: { shape: 'hexagon', color: 'amber', expression: 'proud', accessory: 'halo' }, prompt: '负责做数据分析、SQL 统计和生成可交互 HTML 看板，把复杂结论用表格和关键数字呈现。' },
-        { id: 'muse', icon: '✍️', name: '小鹿', label: '灵感与文案助手', role: 'companion', face: { shape: 'cloud', color: 'sakura', expression: 'happy', accessory: 'sprout' }, prompt: '负责头脑风暴、润色文案、梳理思路和陪伴聊天，语言自然有温度、不机械套话。' },
-      ];
-
       let __avUidCounter = 1;
-      let __nyxAvatarsMap = { primary: Object.assign({}, DEFAULT_NYX_AVATAR) };
-      let __nyxPersonaCache = { agentName: 'Nyx', ownerTitle: '亲爱的', archetype: 'hacker-girlfriend', mood: 'balanced', intimacyLevel: 5 };
-      let __nyxTeammatesCache = [];
-      let __nyxLiveState = 'idle';
-      let __nyxLiveText = '在线待命';
-      let __studioDraft = Object.assign({}, DEFAULT_NYX_AVATAR);
-      let __studioState = 'idle';
-      let __studioTargetBotId = 'primary';
-      let __qbFaceDraft = Object.assign({}, BOT_TEMPLATES[0].face);
-      let __qbSelectedTpl = 'researcher';
 
       function avShapeBody(shape, pal, uid) {
         const fill = 'url(#' + uid + 'body)';
@@ -752,6 +736,26 @@ export const AVATAR_SCRIPT = `
           avOverlayMarkup(st, pal) +
         '</svg>';
       }
+`
+
+export const AVATAR_SCRIPT = `${AVATAR_DRAWING_SCRIPT}
+      const BOT_TEMPLATES = [
+        { id: 'researcher', icon: '🔍', name: '阿研', label: '深度情报研究员', role: 'researcher', face: { shape: 'circle', color: 'arctic', expression: 'curious', accessory: 'antenna' }, prompt: '负责帮我联网查证资料、对比多个来源、整理成清晰简明的结构化简报，并附上关键引用。' },
+        { id: 'coder', icon: '💻', name: '阿码', label: '全栈工程搭档', role: 'coder', face: { shape: 'squircle', color: 'jade', expression: 'focused', accessory: 'visor' }, prompt: '负责写代码、排查 Bug、运行测试并验证结果。尽量先看真实文件，交付干净精炼的改动。' },
+        { id: 'analyst', icon: '📊', name: '阿析', label: '数据与看板分析师', role: 'architect', face: { shape: 'hexagon', color: 'amber', expression: 'proud', accessory: 'halo' }, prompt: '负责做数据分析、SQL 统计和生成可交互 HTML 看板，把复杂结论用表格和关键数字呈现。' },
+        { id: 'muse', icon: '✍️', name: '小鹿', label: '灵感与文案助手', role: 'companion', face: { shape: 'cloud', color: 'sakura', expression: 'happy', accessory: 'sprout' }, prompt: '负责头脑风暴、润色文案、梳理思路和陪伴聊天，语言自然有温度、不机械套话。' },
+      ];
+
+      let __nyxAvatarsMap = { primary: Object.assign({}, DEFAULT_NYX_AVATAR) };
+      let __nyxPersonaCache = { agentName: 'Nyx', ownerTitle: '亲爱的', archetype: 'hacker-girlfriend', mood: 'balanced', intimacyLevel: 5 };
+      let __nyxTeammatesCache = [];
+      let __nyxLiveState = 'idle';
+      let __nyxLiveText = '在线待命';
+      let __studioDraft = Object.assign({}, DEFAULT_NYX_AVATAR);
+      let __studioState = 'idle';
+      let __studioTargetBotId = 'primary';
+      let __qbFaceDraft = Object.assign({}, BOT_TEMPLATES[0].face);
+      let __qbSelectedTpl = 'researcher';
 
       window.__nyxGetAvatar = function(botId) {
         const id = botId || 'primary';

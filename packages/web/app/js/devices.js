@@ -1,0 +1,198 @@
+/** The Devices screen: this device, the others, alerts and the sign-in. */
+
+import { OfflineError, act, call, leave, load } from './api.js'
+import { ask, h, icon, iconButton, toast, when } from './dom.js'
+import { copy } from './markdown.js'
+
+const say = (/** @type {unknown} */ error) => toast(error instanceof Error ? error.message : String(error))
+
+/** The browser offers the installation once, maybe before this screen is open. @type {any} */
+let offer
+addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); offer = event; dispatchEvent(new Event('nyx:install')) })
+addEventListener('appinstalled', () => { offer = undefined; dispatchEvent(new Event('nyx:install')) })
+
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.userAgent.includes('NyxDesktop')
+const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !navigator.userAgent.includes('NyxDesktop')
+
+const passwordFields = () => [
+  h('input', { type: 'text', name: 'username', value: 'owner', autocomplete: 'username', hidden: true }),
+  h('label', { for: 'ask-password' }, 'Your password'),
+  h('input', { id: 'ask-password', type: 'password', name: 'password', autocomplete: 'current-password', required: true }),
+  h('label', { for: 'ask-code' }, 'Code from your authenticator app'),
+  h('input', { id: 'ask-code', type: 'text', name: 'code', autocomplete: 'one-time-code', inputmode: 'numeric', required: true }),
+]
+const proof = (/** @type {FormData} */ form) => ({ password: form.get('password'), code: form.get('code') })
+
+export function devicesScreen() {
+  let closed = false
+  const list = h('div.card')
+  const alerts = h('div.item')
+  const install = h('div.item')
+  const codes = h('small')
+
+  /** @param {any} data */
+  function show(data) {
+    codes.textContent = `${data.recoveryCodesLeft} left`
+    const sorted = [...data.devices].sort((a, b) => Number(b.id === data.currentId) - Number(a.id === data.currentId) || b.lastSeenAt - a.lastSeenAt)
+    list.replaceChildren(...sorted.map(device => h('div.item', {}, icon('devices'), h('div.main', {}, h('b', {}, device.name),
+      h('small', {}, device.id === data.currentId ? 'This device' : `Last used ${when(device.lastSeenAt)}${device.lastIp ? ` from ${device.lastIp}` : ''}`)),
+    iconButton('edit', `Rename ${device.name}`, async () => {
+      const done = await ask({ title: 'Rename this device', fields: [h('input', { type: 'text', name: 'name', value: device.name, maxlength: 60, 'aria-label': 'Name' })], action: 'Save', submit: form => call('/api/auth/devices/rename', { id: device.id, name: form.get('name') }) })
+      if (done) await refresh()
+    }),
+    device.id === data.currentId ? '' : iconButton('trash', `Remove ${device.name}`, async () => {
+      const done = await ask({ title: `Remove ${device.name}?`, about: 'It is signed out right away. To use Nyx there again, you sign in again.', action: 'Remove', danger: true, submit: () => call('/api/auth/devices/remove', { id: device.id }) })
+      if (done) await refresh()
+    }))))
+  }
+
+  async function refresh() {
+    try {
+      await load('/api/auth/devices', data => { if (!closed) show(data) })
+    } catch (error) {
+      if (closed) return
+      if (error instanceof OfflineError) list.replaceChildren(h('p.none', {}, 'Your devices need a connection the first time.'))
+      else await leave()
+    }
+  }
+
+  async function showAlerts() {
+    const text = (/** @type {string} */ about) => h('div.main', {}, h('b', {}, 'Alerts on this device'), h('small', {}, about))
+    if (!canPush()) {
+      alerts.replaceChildren(text(navigator.userAgent.includes('NyxDesktop') ? 'The desktop app shows them while it runs.' : 'This browser has none. On an iPhone, add Nyx to the Home Screen first.'))
+      return
+    }
+    const registration = await navigator.serviceWorker.getRegistration()
+    const current = await registration?.pushManager.getSubscription()
+    if (Notification.permission === 'denied') {
+      alerts.replaceChildren(text('Blocked in the browser\'s site settings. Allow notifications there first.'))
+    } else if (current) {
+      alerts.replaceChildren(text('On. She asks you here when something needs your yes.'),
+        h('button.small', { type: 'button', onclick: () => call('/api/push/test', {}).then(({ sent }) => toast(sent === 0 ? 'The alert could not be sent.' : 'An alert is on its way.'), say) }, 'Test'),
+        h('button.small', { type: 'button', onclick: async () => {
+          try {
+            await fetch(`/api/push/subscribe?endpoint=${encodeURIComponent(current.endpoint)}`, { method: 'DELETE' })
+            await current.unsubscribe()
+          } catch (error) { say(error) }
+          await showAlerts()
+        } }, 'Turn off'))
+    } else {
+      alerts.replaceChildren(text('Off. Turn them on to approve steps from anywhere.'), h('button.small.primary', { type: 'button', onclick: async () => {
+        try {
+          if (await Notification.requestPermission() !== 'granted') { await showAlerts(); return }
+          const { publicKey } = await call('/api/push/vapid-public-key')
+          const ready = await navigator.serviceWorker.ready
+          const subscription = await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })
+          await call('/api/push/subscribe', subscription.toJSON())
+        } catch (error) { say(error) }
+        await showAlerts()
+      } }, 'Turn on'))
+    }
+  }
+
+  function showInstall() {
+    install.hidden = isInstalled()
+    install.replaceChildren(h('div.main', {}, h('b', {}, 'Install the app'), h('small', {}, offer === undefined ? 'Open your browser\'s menu and choose "Install app" or "Add to Home screen".' : 'It gets its own icon and window, and opens without a connection.')),
+      offer === undefined ? '' : h('button.small.primary', { type: 'button', onclick: () => offer?.prompt() }, 'Install'))
+  }
+
+  const setTheme = (/** @type {string} */ theme) => {
+    if (theme === '') { localStorage.removeItem('nyx.theme'); delete document.documentElement.dataset.theme }
+    else { localStorage.setItem('nyx.theme', theme); document.documentElement.dataset.theme = theme }
+    for (const button of themes.children) button.setAttribute('aria-pressed', String(button.dataset.value === theme))
+  }
+  const themes = h('div.choice', { role: 'group', 'aria-label': 'Colors' }, [['', 'Device'], ['dark', 'Dark'], ['light', 'Light']].map(([value = '', label]) => h('button', { type: 'button', data: { value }, 'aria-pressed': String((localStorage.getItem('nyx.theme') ?? '') === value), onclick: () => setTheme(value) }, label)))
+
+  const showCodes = (/** @type {string[]} */ recoveryCodes) => ask({
+    title: 'Your new recovery codes',
+    about: 'Each one works once, when you don\'t have your phone. The old ones no longer work. Keep these somewhere safe.',
+    fields: [h('ul.codes', {}, recoveryCodes.map(code => h('li', {}, code))), h('button', { type: 'button', onclick: () => copy(recoveryCodes.join('\n')) }, 'Copy')],
+    action: 'I saved them',
+    cancel: null,
+    submit: () => undefined,
+  })
+
+  async function changePassword() {
+    let removed = 0
+    const done = await ask({
+      title: 'Change your password',
+      about: 'All your other devices are signed out.',
+      fields: [...passwordFields(), h('label', { for: 'ask-new' }, 'New password, at least 12 characters'), h('input', { id: 'ask-new', type: 'password', name: 'newPassword', autocomplete: 'new-password', required: true })],
+      action: 'Change it',
+      submit: async form => { removed = (await call('/api/auth/password', { ...proof(form), newPassword: form.get('newPassword') })).otherDevicesRemoved },
+    })
+    if (!done) return
+    toast(removed === 0 ? 'Your password is changed.' : `Your password is changed, and ${removed} other ${removed === 1 ? 'device is' : 'devices are'} signed out.`)
+    await refresh()
+  }
+
+  async function newCodes() {
+    /** @type {string[]} */
+    let recoveryCodes = []
+    const done = await ask({ title: 'Make new recovery codes', about: 'The old ones stop working.', fields: passwordFields(), action: 'Make new ones', submit: async (form) => { ({ recoveryCodes } = await call('/api/auth/recovery-codes', proof(form))) } })
+    if (!done) return
+    await showCodes(recoveryCodes)
+    await refresh()
+  }
+
+  async function newAuthenticator() {
+    /** @type {any} */
+    let next
+    const started = await ask({ title: 'Move to another authenticator app', about: 'You can use a recovery code if you no longer have the old app.', fields: passwordFields(), action: 'Continue', submit: async (form) => { next = await call('/api/auth/authenticator/start', proof(form)) } })
+    if (!started) return
+    const done = await ask({
+      title: 'Scan this with the new app',
+      fields: [
+        h('img.qr', { src: `data:image/svg+xml,${encodeURIComponent(next.qrSvg)}`, alt: 'QR code for your authenticator app' }),
+        h('p', {}, 'Or type this key: ', h('code', {}, next.secret.match(/.{1,4}/g).join(' '))),
+        h('label', { for: 'ask-first' }, 'The code that the new app shows'),
+        h('input', { id: 'ask-first', type: 'text', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', required: true }),
+      ],
+      action: 'Finish',
+      submit: form => call('/api/auth/authenticator/finish', { draftId: next.draftId, code: form.get('code') }),
+    })
+    if (done) toast('The new app is set. The old one no longer works.')
+  }
+
+  async function signOut() {
+    const done = await ask({ title: 'Sign out here?', about: 'The chats kept on this device for reading offline are deleted. Everything stays on your server.', action: 'Sign out', submit: async () => {
+      const registration = await navigator.serviceWorker?.getRegistration()
+      const subscription = await registration?.pushManager?.getSubscription()
+      await subscription?.unsubscribe()
+      await call('/api/auth/sign-out', {})
+    } })
+    if (done) { sessionStorage.clear(); await leave() }
+  }
+
+  async function connectComputer() {
+    try {
+      const { result } = await act('mesh.createPairCode', {})
+      await ask({
+        title: 'Connect a computer',
+        about: 'Then she can work on that computer too, after she asks you. Run this there within 10 minutes, in the folder with her code. It then says how to start the bridge.',
+        fields: [h('div.code', {}, h('pre', {}, h('code', {}, `pnpm nyx pair ${location.origin} ${result.code}`)))],
+        action: 'Done',
+        cancel: null,
+        submit: () => undefined,
+      })
+    } catch (error) { say(error) }
+  }
+
+  const row = (/** @type {string} */ title, /** @type {unknown} */ about, /** @type {string} */ action, /** @type {() => unknown} */ run) => h('div.item', {}, h('div.main', {}, h('b', {}, title), typeof about === 'string' ? h('small', {}, about) : about), h('button.small', { type: 'button', onclick: run }, action))
+  const el = h('div.scroll', {}, h('div.page', {},
+    h('header', {}, h('h1', {}, 'Devices')),
+    h('section', {}, h('h2', {}, 'This device'), h('div.card', {}, install, alerts, h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'Colors')), themes))),
+    h('section', {}, h('h2', {}, 'Signed in'), h('p.about', {}, 'Remove a device that you lost or no longer use.'), list),
+    h('section', {}, h('h2', {}, 'Sign-in'), h('div.card', {},
+      row('Password', 'Changing it signs out your other devices', 'Change', changePassword),
+      row('Authenticator app', 'Move the codes to a new phone', 'Move', newAuthenticator),
+      row('Recovery codes', codes, 'New codes', newCodes))),
+    h('section', {}, h('h2', {}, 'Your computers'), h('div.card', {}, row('Connect a computer', 'So she can run programs and read files there', 'Connect', connectComputer))),
+    h('div', {}, h('button.danger', { type: 'button', onclick: signOut }, 'Sign out')),
+  ))
+  addEventListener('nyx:install', showInstall)
+  showInstall()
+  void showAlerts()
+  void refresh()
+  return { el, close() { closed = true; removeEventListener('nyx:install', showInstall) } }
+}

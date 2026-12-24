@@ -1,0 +1,185 @@
+/**
+ * What the Activity and Nyx screens show and change.
+ * @module @nyx-os/web/app-routes
+ */
+
+import type { NyxAgentService } from '@nyx-os/agent'
+import type { NyxChannelsService } from '@nyx-os/channels'
+import type { NyxForgeService } from '@nyx-os/forge'
+import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel, SettingsStore } from '@nyx-os/kernel'
+import type { NyxLlmService } from '@nyx-os/llm'
+import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
+import type { NyxMeshService } from '@nyx-os/mesh'
+import type { NyxMissionsService } from '@nyx-os/missions'
+import type { NyxPulseService } from '@nyx-os/pulse'
+import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
+import { DEFAULT_POLICY_GROUPS, buildPolicyRules, readPolicyChoices, type NyxSentinelService } from '@nyx-os/sentinel'
+import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+
+/** Keys that the app may set. Everything else stays in the advanced view. */
+const APP_KEYS: Readonly<Record<string, string>> = {
+  DEEPSEEK_API_KEY: 'DeepSeek',
+  OPENAI_API_KEY: 'OpenAI',
+  ANTHROPIC_API_KEY: 'Anthropic',
+  GEMINI_API_KEY: 'Google Gemini',
+  XAI_API_KEY: 'xAI',
+  OPENROUTER_API_KEY: 'OpenRouter',
+}
+
+/** The roles that talk with the owner or work for them. Background jobs always use the cheapest model. */
+const WORKING_ROLES: readonly ModelRoleId[] = ['coordinator', 'architect', 'coder', 'researcher', 'companion']
+
+const FLASH = 'deepseek/deepseek-flash'
+const PRO = 'deepseek/deepseek-v4-pro'
+
+/** Which model answers first for each role. The other one steps in when it fails. */
+const MODEL_CHOICES = {
+  fast: () => FLASH,
+  mixed: (role: ModelRoleId) => role === 'architect' || role === 'researcher' ? PRO : FLASH,
+  best: () => PRO,
+} as const
+
+const MEMORY_CATEGORIES = new Set(['identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge'])
+
+export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
+  const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
+  const memory = (): NyxMemoryService => kernel.require<NyxMemoryService>('memory')
+  const router = (): NyxRouterService => kernel.require<NyxRouterService>('router')
+  const pulse = (): NyxPulseService => kernel.require<NyxPulseService>('pulse')
+  const settings = (): SettingsStore => kernel.require<SettingsStore>('settings')
+
+  const get = (path: string, read: (url: URL) => object | Promise<object>): Disposer => http.register({
+    kind: 'exact',
+    method: 'GET',
+    path,
+    auth: 'required',
+    handler: async (_req, res, url) => { await sendJson(res, () => read(url)) },
+  })
+  const post = (path: string, run: (body: JsonBody) => object | Promise<object>): Disposer => http.register({
+    kind: 'exact',
+    method: 'POST',
+    path,
+    auth: 'required',
+    handler: async (req, res) => { await sendJson(res, async () => run(await readJson(req, 262_144))) },
+  })
+
+  const readModelChoice = (): string => {
+    const routes = router().listRoleRoutes().filter(entry => WORKING_ROLES.includes(entry.role))
+    return Object.entries(MODEL_CHOICES)
+      .find(([, choice]) => routes.length > 0 && routes.every(entry => entry.primaryRoute === choice(entry.role)))?.[0] ?? 'custom'
+  }
+
+  return [
+    get('/api/activity', () => {
+      const today = router().dailySummary()
+      const missions = kernel.get<NyxMissionsService>('missions')
+      return {
+        approvals: kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals() ?? [],
+        drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
+        runs: agent().listRuns({ limit: 60 }).filter(run => run.parentId === ''),
+        missions: (missions?.listMissions() ?? []).filter(mission => mission.status !== 'completed').slice(0, 20),
+        schedules: agent().listScheduledTasks().filter(task => task.enabled),
+        commitments: memory().listCommitments('open').slice(0, 30),
+        spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
+      }
+    }),
+    post('/api/activity/cancel-schedule', body => ({ removed: agent().deleteScheduledTask(text(body.id)) })),
+    post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id)) })),
+
+    get('/api/nyx', () => {
+      const choices = readPolicyChoices(settings().get('policy'))
+      const vault = kernel.require<CredentialsVault>('vault')
+      const channels = kernel.get<NyxChannelsService>('channels')
+      const llm = kernel.get<NyxLlmService>('llm')
+      return {
+        persona: memory().getPersona(),
+        avatar: memory().getBotAvatar('primary'),
+        policy: DEFAULT_POLICY_GROUPS.map(group => ({ id: group.id, label: group.label, choice: choices[group.id] ?? group.defaultAction })),
+        quietHours: pulse().quietHours,
+        models: {
+          choice: readModelChoice(),
+          keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
+          privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
+        },
+        voice: { canListen: llm?.canTranscribe() ?? false },
+        connections: channels?.listAccess() ?? [],
+        turnedAway: channels?.listBlockedSenders() ?? [],
+        memoryCount: memory().stats().totalMemories,
+      }
+    }),
+    post('/api/nyx/policy', (body) => {
+      const id = text(body.id)
+      const choice = text(body.choice)
+      const next = readPolicyChoices({ ...readPolicyChoices(settings().get('policy')), [id]: choice })
+      if (next[id] !== choice) throw new RequestError('Choose always, ask or never for one of the groups.')
+      settings().set('policy', next)
+      kernel.require<NyxSentinelService>('sentinel').setRules(buildPolicyRules(next))
+      return {}
+    }),
+    post('/api/nyx/quiet-hours', (body) => {
+      const quietHours = { startHour: Number(body.startHour), endHour: Number(body.endHour), timeZone: text(body.timeZone) }
+      try {
+        pulse().setQuietHours(quietHours)
+      } catch (error) {
+        throw new RequestError(error instanceof Error ? error.message : String(error))
+      }
+      settings().set('quietHours', quietHours)
+      return {}
+    }),
+    post('/api/nyx/model', (body) => {
+      const name = text(body.choice)
+      const choice = Object.hasOwn(MODEL_CHOICES, name) ? MODEL_CHOICES[name as keyof typeof MODEL_CHOICES] : undefined
+      if (choice === undefined) throw new RequestError('Choose fast, mixed or best.')
+      for (const role of WORKING_ROLES) {
+        const primaryRoute = choice(role)
+        router().setRoleRoute(role, { primaryRoute, fallbackRoute: primaryRoute === FLASH ? PRO : FLASH })
+      }
+      return {}
+    }),
+    post('/api/nyx/key', (body) => {
+      const name = text(body.name)
+      if (!Object.hasOwn(APP_KEYS, name)) throw new RequestError('That key can\'t be set here.')
+      const vault = kernel.require<CredentialsVault>('vault')
+      const value = text(body.value)
+      if (value === '') vault.deleteSecret(name)
+      else if (/\s/.test(value)) throw new RequestError('A key has no spaces in it. Copy it again.')
+      else vault.setSecret(name, value)
+      return { configured: vault.has(name) }
+    }),
+    // Asks the provider for its list of models, which is free and shows whether the key works.
+    post('/api/nyx/test-model', async () => {
+      const llm = kernel.require<NyxLlmService>('llm')
+      try {
+        const { models } = await llm.discoverProviderModels('deepseek', { force: true })
+        return { works: true, models: models.length }
+      } catch (error) {
+        return { works: false, reason: error instanceof Error ? error.message.slice(0, 300) : String(error) }
+      }
+    }),
+
+    get('/api/memories', (url) => {
+      const query = url.searchParams.get('q')?.trim() ?? ''
+      return { memories: query === '' ? memory().listRecent(100) : memory().recall({ query, limit: 50 }).map(hit => hit.record) }
+    }),
+    post('/api/memories/save', (body) => {
+      const content = text(body.content)
+      if (content === '') throw new RequestError('Write what she should remember.')
+      const category = MEMORY_CATEGORIES.has(text(body.category)) ? text(body.category) as MemoryCategory : 'knowledge'
+      const input = { category, content, pinned: body.pinned === true, source: 'app', trustTier: 'owner-verified' as const }
+      const id = text(body.id)
+      // A correction replaces the old entry, so she can't recall both.
+      if (id !== '' && !memory().forget(id)) throw new RequestError('That memory is gone already.', 404)
+      return { memory: memory().remember({ ...input, ...(text(body.key) === '' ? {} : { key: text(body.key) }) }) }
+    }),
+    post('/api/memories/forget', body => ({ forgotten: memory().forget(text(body.id)) })),
+
+    post('/api/voice/transcribe', async (body) => {
+      const llm = kernel.require<NyxLlmService>('llm')
+      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet.', 409)
+      const audio = text(body.audio)
+      if (audio === '') throw new RequestError('The recording is empty.')
+      const heard = await llm.transcribeAudio({ dataBase64: audio, mimeType: text(body.mimeType) || 'audio/webm' })
+      return { text: heard.text }
+    }),
+  ]
+}

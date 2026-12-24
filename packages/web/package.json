@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/web",
   "version": "4.1.0",
-  "description": "Unified zero-CDN Nyx OS Cockpit PWA with live SSE Chat, Skydive Live, Model Role Matrix, and 11 sovereign tabs.",
+  "description": "The Nyx app (Chat, Activity, Nyx, Devices), its API, and the advanced cockpit.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

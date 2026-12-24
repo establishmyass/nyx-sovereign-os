@@ -7,7 +7,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AgentChatRequest, NyxAgentService } from '@nyx-os/agent'
 import {
   openSseStream,
-  readBoundedBody,
   writeJson,
   type Disposer,
   type NyxHttpServer,
@@ -15,21 +14,10 @@ import {
 } from '@nyx-os/kernel'
 import type { LlmAttachment } from '@nyx-os/llm'
 import type { ApprovalDecisionAction, NyxSentinelService } from '@nyx-os/sentinel'
+import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const HEARTBEAT_MS = 20_000
 const DECISIONS = new Set<ApprovalDecisionAction>(['approve', 'trust', 'deny'])
-
-class RequestError extends Error {
-  readonly status: number
-  constructor(message: string, status: number = 400) {
-    super(message)
-    this.status = status
-  }
-}
-
-function text(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
-}
 
 /** Keep only attachments with the fields that the models know. */
 function readAttachments(value: unknown): LlmAttachment[] {
@@ -55,27 +43,12 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
 
   const get = (path: string, handler: (req: IncomingMessage, res: ServerResponse, url: URL) => void): Disposer =>
     http.register({ kind: 'exact', method: 'GET', path, auth: 'required', handler })
-  const post = (path: string, run: (body: Record<string, unknown>, req: IncomingMessage) => object): Disposer => http.register({
+  const post = (path: string, run: (body: JsonBody, req: IncomingMessage) => object): Disposer => http.register({
     kind: 'exact',
     method: 'POST',
     path,
     auth: 'required',
-    handler: async (req, res) => {
-      try {
-        const raw = await readBoundedBody(req, maxBodyBytes)
-        if (raw === undefined) throw new RequestError('That is too large to send.', 413)
-        let body: unknown
-        try {
-          body = JSON.parse(raw.toString('utf8'))
-        } catch {
-          throw new RequestError('That request could not be read.')
-        }
-        writeJson(res, 200, { ok: true, ...run((body ?? {}) as Record<string, unknown>, req) })
-      } catch (error) {
-        if (!(error instanceof RequestError)) throw error
-        writeJson(res, error.status, { ok: false, error: error.message })
-      }
-    },
+    handler: async (req, res) => { await sendJson(res, async () => run(await readJson(req, maxBodyBytes), req)) },
   })
 
   return [
