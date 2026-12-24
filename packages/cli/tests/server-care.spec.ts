@@ -75,8 +75,10 @@ is-enabled) [ "$2" = ssh.service ] && echo enabled || echo disabled;;
 show) for last; do :; done; case "$last" in
   nginx.service) printf 'Id=nginx.service\\nNames=nginx.service\\nLoadState=loaded\\nActiveState=active\\nType=forking\\nDescription=A web server\\n';;
   door.service) printf 'Id=ssh.service\\nNames=ssh.service door.service\\nLoadState=loaded\\nActiveState=active\\nType=notify\\n';;
-  takes-ssh.service) printf 'Id=takes-ssh.service\\nNames=takes-ssh.service\\nLoadState=loaded\\nActiveState=active\\nType=simple\\nRequiredBy=ssh.service\\n';;
-  ssh.service|ufw.service|docker.service|systemd-logind.service) printf "Id=$last\\nNames=$last\\nLoadState=loaded\\nActiveState=active\\nType=simple\\n";;
+  takes-ssh.service) printf 'Id=takes-ssh.service\\nNames=takes-ssh.service\\nLoadState=loaded\\nActiveState=active\\nType=simple\\nRequiredBy=middle.service\\n';;
+  middle.service) printf 'Id=middle.service\\nLoadState=loaded\\nActiveState=active\\nBoundBy=ssh.socket\\n';;
+  takes-a-target.service) printf 'Id=takes-a-target.service\\nLoadState=loaded\\nActiveState=active\\nType=simple\\nRequiredBy=multi-user.target\\n';;
+  ssh.service|ufw.service|docker.service|autossh.service|csf.service|systemd-logind.service) printf "Id=$last\\nNames=$last\\nLoadState=loaded\\nActiveState=active\\nType=simple\\n";;
   *) printf 'LoadState=not-found\\n';; esac;;
 list-units) echo 'nginx.service loaded active running A web server'; echo 'cron.service loaded failed failed Cron';;
 *) echo "systemctl $*" >> "$D/done";; esac`)
@@ -130,6 +132,8 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     const { output } = await use('server_look', { what: 'logs', name: 'nyx' })
     expect(output).toContain('SPOTLIGHT_UNTRUSTED_DATA')
     expect(output).not.toContain('abcdef123456')
+    // Every look is written down, beside the changes.
+    expect(readFileSync(at('care.log.looks'), 'utf8')).toContain('Looked at logs of nyx.')
     void use('server_change', { action: 'backup' }).catch(() => undefined)
     expect((await nextQuestion()).reason).toContain('looks like an attempt to give her orders')
   })
@@ -152,10 +156,22 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     expect(log()).toMatch(/Yes from "Android phone": Restart the service nginx\.service[\s\S]*Done: Restart the service/)
 
     // The same signature again.
-    const { device, signature } = JSON.parse(await app.signYes(question.detail))
     const plan = /number (\w+)$/.exec(question.detail)?.[1]
-    expect(await raw({ do: 'start', plan, device, signature })).toMatchObject({ ok: false })
+    expect(await raw({ do: 'start', plan, ...JSON.parse(await app.signYes(question.detail)) })).toMatchObject({ ok: false })
     expect(done()).toHaveLength(1)
+  })
+
+  it('hides what looks like a key in a log, also when somebody writes a log to slow it down', async () => {
+    const lines = ['DB_PASS=hunter22', 'smtp_pass=hunter22', 'run --password hunter22 now', 'AWS_SECRET_ACCESS_KEY=hunter22', '{"password":"hunter,22 hunter22"}', 'redis://:hunter22@db', 'https://hunter22@example.com', 'Cookie: a=1; session=hunter22', 'GET /reset/hunter22abc HTTP', 'GET /cb?code=hunter22&x=1', 'nginx exited with code 1']
+    writeFileSync(at('lines'), `${lines.join('\n')}\n`)
+    stub('docker', 'cat "$D/lines"')
+    const { found } = await raw({ do: 'look', what: 'logs', name: 'nyx' })
+    expect(found.log).not.toContain('hunter22')
+    expect(found.log).toContain('exited with code 1')
+    writeFileSync(at('lines'), ['eyJaaaaaaaaaaa-', 'secret-', '/reset-', '://a', 'cookie=', '-----BEGIN A PRIVATE KEY-----', 'password "'].map(part => part.repeat(20_000)).join('\n'))
+    const start = Date.now()
+    await raw({ do: 'look', what: 'logs', name: 'nyx' })
+    expect(Date.now() - start).toBeLessThan(5000)
   })
 
   it('takes a no for a no', async () => {
@@ -171,15 +187,19 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     const one = await raw({ do: 'plan', action: 'restart_service', with: { name: 'nginx' } })
     const two = await raw({ do: 'plan', action: 'backup' })
     const right = JSON.parse(await app.signYes(one.text))
+    const now: number = right.at
+    const signedAt = async (time: number, text: string): Promise<any> => { const clock = vi.spyOn(Date, 'now').mockReturnValue(time * 1000); try { return JSON.parse(await app.signYes(text)) } finally { clock.mockRestore() } }
     const stranger = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
-    const forged = Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, stranger.privateKey, new TextEncoder().encode(`nyx-server-care yes v1\n${two.text}`))).toString('base64')
+    const forged = Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, stranger.privateKey, new TextEncoder().encode(`nyx-server-care yes v1\n${now}\n${two.text}`))).toString('base64')
     const strangerId = 'ab'.repeat(8)
     const zero = Buffer.alloc(64).toString('base64')
     for (const attempt of [
-      {}, { device: right.device }, { signature: right.signature }, { device: strangerId, signature: forged }, { device: right.device, signature: forged },
+      {}, { device: right.device }, { signature: right.signature }, { device: strangerId, at: now, signature: forged }, { device: right.device, at: now, signature: forged },
+      // A yes that somebody kept for later, one from the future, and one with another time written on it.
+      await signedAt(now - 400, two.text), await signedAt(now + 400, two.text), { ...await signedAt(now - 400, two.text), at: now }, { ...right, at: String(now) }, { ...right, at: true },
       // The yes to one step doesn't count for another.
-      right, { device: right.device, signature: zero }, { device: right.device, signature: Buffer.alloc(64, 255).toString('base64') }, { device: right.device, signature: '' },
-      { device: '__proto__', signature: forged }, { device: ['x'], signature: forged }, { device: right.device, signature: { a: 1 } },
+      right, { ...right, signature: zero }, { ...right, signature: Buffer.alloc(64, 255).toString('base64') }, { ...right, signature: '' },
+      { ...right, device: '__proto__' }, { ...right, device: ['x'] }, { ...right, signature: { a: 1 } },
       // A signature over other words with the same number.
       JSON.parse(await app.signYes(two.text.replace('Make a backup', 'Say hello'))),
     ]) expect(await raw({ do: 'start', plan: two.id, ...attempt })).toMatchObject({ ok: false })
@@ -212,7 +232,7 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
 
   it('never touches what decides who gets in, and takes no odd words', async () => {
     const wrong: [string, unknown][] = [
-      ...['ssh', 'ssh.service', 'door', 'takes-ssh', 'ufw', 'docker', 'systemd-logind', 'nothing-here'].map(name => ['restart_service', { name }] as [string, unknown]),
+      ...['ssh', 'ssh.service', 'door', 'takes-ssh', 'takes-a-target', 'autossh', 'csf', 'ufw', 'docker', 'systemd-logind', 'nothing-here'].map(name => ['restart_service', { name }] as [string, unknown]),
       ...['nginx; reboot', '--help', '-H root@evil', '../ssh', 'nginx ssh', 'nginx\nssh', '$(reboot)', '', 7, null, ['nginx'], { a: 1 }, 'a'.repeat(5000)].map(name => ['restart_service', { name }] as [string, unknown]),
       ...['blog', 'sovereign-agent', 'nyx blog', ''].map(name => ['restart_container', { name }] as [string, unknown]),
       ['restart_service', { name: 'nginx', then: 'reboot' }], ['backup', { path: '/etc' }], ['install_updates', { packages: ['evil'] }],
@@ -254,6 +274,13 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     expect(question.detail).toMatch(/^Restart the server on \w+, \d+ \w+ \d{4}, 04:00 \(America\/Chicago\)/)
     await sayYes(question)
     expect((await result).output).toContain('The server restarts on')
+    // A yes to calling off this restart doesn't call off another one.
+    stub('systemctl', 'case "$*" in *nyx-care-reboot.timer) [ "$1" = is-active ] && echo active || echo "systemctl $*" >> "$D/done";; is-enabled*) echo enabled;; *) echo inactive;; esac')
+    const off = use('server_change', { action: 'cancel_restart' })
+    const callOff = await nextQuestion()
+    writeFileSync(at('state/reboot.json'), JSON.stringify({ when: 'another day' }))
+    await sayYes(callOff)
+    expect((await off).output).toContain('Another restart is planned now')
     expect(done()).toEqual(['systemctl stop nyx-care-reboot.timer', expect.stringMatching(/^plan --on-calendar=\d{4}-\d\d-\d\d (?:09|10):00:00 UTC$/)])
   })
 

@@ -130,7 +130,7 @@ export function spotlightUntrustedText(
 export function isUntrustedSourceTool(toolName: string, args?: Readonly<Record<string, unknown>>, output: string = ''): boolean {
   if (UNTRUSTED_SOURCE_PATTERN.test(toolName)) return true
   // Strangers can write into the logs of a server, for example as the name that they sign in with.
-  if (toolName === 'server_look') return /"what":"(?:logs|changes)"/.test(output)
+  if (toolName === 'server_look' || toolName === 'server_change') return !/^(?:Server care is off|The owner said no|Nobody answered in time)|"what":"(?:overview|updates|disk|services|sign_ins)"/.test(output)
   // Files that came with a mail stay outside text, however she reads them.
   return /^(?:fs_read|fs_search|data_query)$/.test(toolName) && /(?:^|[\s"'./\\])mail[/\\]/.test(`${JSON.stringify(args ?? {})}\n${output}`)
 }
