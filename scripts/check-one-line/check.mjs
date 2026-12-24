@@ -15,6 +15,7 @@ import { connect as open } from 'node:net'
 import { connect } from 'node:tls'
 import { totpCode, totpStep } from '../../packages/auth/src/totp.ts'
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
+import { checkServerCare, replyWithStep } from './server-care.mjs'
 
 const [user = '', server = '', keyFile = '', line = '', kind = 'new'] = process.argv.slice(2)
 const HOME = 'http://localhost:3080'
@@ -115,7 +116,7 @@ async function call(path, body) {
   return { status: response.status, headers: response.headers, text, data }
 }
 
-const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', apiKey: KEY, replies: () => ({ content: 'Hello from her.' }) })
+const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', apiKey: KEY, replies: request => replyWithStep(request) ?? { content: 'Hello from her.' } })
 async function say(text) {
   const sent = await call('/api/messages', { text, sessionId: 'check' })
   if (!sent.data.ok) throw new Error(`The message was refused: ${sent.text}`)
@@ -239,6 +240,21 @@ try {
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')
   check(await remembers() && kept.persona.agentName === 'Nyx' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)
+
+  await checkServerCare({
+    run, talk, call, until, check,
+    // Building her takes minutes, so one Ubuntu and one Debian do it.
+    isLong: kind === 'new' || kind === 'own-rules',
+    restartServer: async () => {
+      // This server is a container, so its end is the end of the container.
+      await until('The end of the server', () => execFileSync('docker', ['inspect', '-f', '{{.State.Running}}', 'nyx-check-server'], { encoding: 'utf8' }).trim() === 'false', 90)
+      tunnel.kill()
+      execFileSync('docker', ['start', 'nyx-check-server'])
+      await until('The server', () => run('echo ready').includes('ready'), 60)
+      await openTunnel()
+    },
+  })
+  await checkPorts('after server care')
 
   // ── A domain, added in the app. It leads to the server's address, as a real one does. A second Caddy takes the place
   // of the one who gives out certificates. ──
