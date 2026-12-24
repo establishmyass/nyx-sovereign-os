@@ -36,6 +36,8 @@ export class BackupKeeper {
   private readonly disposers: Disposer[] = []
   private readonly copies = new Map<string, { readonly path: string, readonly timer: ReturnType<typeof setTimeout> }>()
   private working: Promise<BackupResult> | undefined
+  private worker: Worker | undefined
+  private isStopped = false
 
   constructor(options: BackupKeeperOptions) {
     this.options = options
@@ -63,7 +65,8 @@ export class BackupKeeper {
             if (options.auth.isSetUp) await options.auth.confirmOwner(req, password ?? '', code ?? '')
             writeJson(res, 200, { ok: true, ...await this.makeCopy(passphrase ?? '') })
           } catch (error) {
-            const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : 400
+            // Never 401: the app would take that for "signed out" and forget what it keeps.
+            const status = error instanceof Error && 'status' in error && typeof error.status === 'number' && error.status !== 401 ? error.status : 403
             writeJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) })
           }
         },
@@ -105,6 +108,7 @@ export class BackupKeeper {
       this.options.settings.set('backupProblem', '')
       return true
     } catch (error) {
+      if (this.isStopped) return false
       const problem = error instanceof Error ? error.message : String(error)
       // Once is enough. The app shows it for as long as it lasts.
       if (this.options.settings.get('backupProblem') !== problem) this.options.tell(problem)
@@ -147,6 +151,7 @@ export class BackupKeeper {
     const work = new Promise<BackupResult>((resolve, reject) => {
       const file = import.meta.url.endsWith('.ts') ? './backup-worker.ts' : './backup-worker.js'
       const worker = new Worker(new URL(file, import.meta.url), { workerData: { homeDir: this.options.homeDir, workspace: this.options.workspace, ...input } })
+      this.worker = worker
       worker.once('message', ({ result, problem }: { result?: BackupResult, problem?: string }) => { if (result === undefined) reject(new Error(problem)); else resolve(result) })
       worker.once('error', reject)
       worker.once('exit', () => { reject(new Error('The backup stopped in the middle.')) })
@@ -156,7 +161,10 @@ export class BackupKeeper {
   }
 
   async stop(): Promise<void> {
+    this.isStopped = true
     for (const dispose of this.disposers.splice(0)) dispose()
+    // A server that has to stop has only seconds. What is unfinished has no name yet, and goes away at the next start.
+    await this.worker?.terminate()
     await this.working?.catch(() => undefined)
     for (const id of this.copies.keys()) this.drop(id)
   }

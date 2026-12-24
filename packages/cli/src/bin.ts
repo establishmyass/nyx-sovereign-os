@@ -232,7 +232,7 @@ async function main(): Promise<void> {
     const outPath = readFlag(argv, '--out') ?? join(process.cwd(), `nyx-backup-${stamp}.nyxbak`)
     const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
     const res = await exportSovereignBackup({ homeDir, outPath, passphrase, workspace: process.env.NYX_WORKSPACE })
-    console.log(`Backup written: ${res.outPath} (${res.fileCount} files, ${res.bytes} bytes${res.leftOut === 0 ? '' : `, without ${res.leftOut} very large files of her workspace`})`)
+    console.log(`Backup written: ${res.outPath} (${res.fileCount} files, ${res.bytes} bytes${res.leftOut === 0 ? '' : `, without ${res.leftOut} files that were too large or could not be read`})`)
     return
   }
 
@@ -247,7 +247,7 @@ async function main(): Promise<void> {
     const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
     const res = await importSovereignBackup({ homeDir, inPath, passphrase }).catch((error: unknown) => { console.error(error instanceof Error ? error.message : String(error)) })
     if (res === undefined) return
-    console.log(`Restored ${res.restoredFiles} file(s) into ${res.homeDir}. Every device signs in again.`)
+    console.log(`Restored ${res.restoredFiles} file(s) into ${res.homeDir}. Every device signs in again.${res.before === undefined ? '' : `\nWhat was there before is in ${res.before}. Take out what you still need, and delete it when everything is right.`}`)
     process.exitCode = 0
     return
   }

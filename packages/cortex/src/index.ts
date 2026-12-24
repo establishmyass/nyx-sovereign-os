@@ -205,20 +205,21 @@ export class NyxCortexService extends BaseNyxService {
 
     if (memory !== undefined) {
       for (const item of memory.listCommitments('open')) {
-        if (this.kernelRef?.get<NyxSentinelService>('sentinel')?.isFromOutside(item.id) === true) continue
         if (item.dueAt === undefined) continue
+        // Its words came out of a mail or a page, so they stay out of the prompt. That it is due does not.
+        const name = this.kernelRef?.get<NyxSentinelService>('sentinel')?.isFromOutside(item.id) === true ? `${item.id}, look it up with memory_commitment_list` : `"${item.title}"`
         if (item.dueAt < now) {
           signals.push({
             severity: 'urgent',
             category: 'commitment',
-            summary: `Overdue commitment: "${item.title}"`,
+            summary: `Overdue commitment: ${name}`,
             recommendedAction: `Remind owner or mark ${item.id} complete via memory_commitment_done.`,
           })
         } else if (item.dueAt - now <= UPCOMING_COMMITMENT_WINDOW_MS) {
           signals.push({
             severity: 'attention',
             category: 'commitment',
-            summary: `Upcoming commitment (<12h): "${item.title}"`,
+            summary: `Upcoming commitment (<12h): ${name}`,
             recommendedAction: `Prepare check-in ahead of ${new Date(item.dueAt).toISOString()}.`,
           })
         }

@@ -10,7 +10,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { totpCode, totpStep } from '../packages/auth/src/totp.ts'
 import { startDeepSeekStandin } from '../packages/llm/tests/support/deepseek-standin.ts'
 
@@ -183,8 +183,14 @@ try {
   const saved = await fetch(`${HOME}/api/backup/copy?id=${made.id}`, { headers: { cookie } })
   const copy = join(mkdtempSync(join(tmpdir(), 'nyx-copy-')), 'my copy.nyxbak')
   writeFileSync(copy, Buffer.from(await saved.arrayBuffer()))
-  chmodSync(dirname(copy), 0o755)
+  // As a careful owner keeps it: nobody else on this computer may read it.
+  chmodSync(copy, 0o600)
   await fetch(`${HOME}/api/sessions?id=check`, { method: 'DELETE', headers: { cookie, origin: HOME } })
+  process.env.NYX_BACKUP_PASSPHRASE = 'something else'
+  let refused = false
+  try { sovereignctl('restore', copy) } catch { refused = true }
+  await until('Her return', async () => (await call('/api/nyx')).status === 200)
+  check(refused, 'with a wrong passphrase she goes on as before')
   process.env.NYX_BACKUP_PASSPHRASE = 'seven quiet moons'
   sovereignctl('restore', copy)
   sovereignctl('up')

@@ -278,7 +278,7 @@ export class CaMeLTaintTracker {
 
   /** The conversations with outside text, newest first. */
   listActive(limit: number = 100): SessionTaintSnapshot[] {
-    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
+    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item|file|own):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
       .sort((x, y) => y.taintedAt - x.taintedAt).slice(0, limit)
   }
 }
@@ -286,6 +286,7 @@ export class CaMeLTaintTracker {
 const ADDRESS = /\bhttps?:\/\/[^\s<>"'`\\)\]}|]+/gi
 /** A site that is only named, such as "open example.com and add …". */
 const SITE = /\b(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.){1,5}[a-z]{2,24}\b/gi
+const BARE_ADDRESS = /(?<![\w@./-])(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.){1,5}[a-z]{2,24}(?::\d+)?[/?][^\s<>"'`\\)\]}|]*/gi
 const MAX_ADDRESSES = 4000
 /** Whoever wrote a text can't see what is opened here, so an address on these sites carries nothing to them. */
 const PUBLIC_SITES = new Set(['wikipedia.org', 'wiktionary.org', 'wikimedia.org', 'openstreetmap.org', 'archive.org', 'mozilla.org', 'python.org', 'pypi.org', 'nodejs.org', 'npmjs.com', 'github.com', 'stackoverflow.com', 'open-meteo.com'])
@@ -327,13 +328,22 @@ export class AddressBook {
     return book
   }
 
-  /** `isOutside` for text that came from the web, a mail or a plugin, and not from the owner. */
-  note(sessionId: string, text: string, isOutside: boolean): void {
+  /** All addresses in the arguments of a step, also ones without the "https://". */
+  in(text: string): string[] {
+    return [...text.match(ADDRESS) ?? [], ...(text.replace(ADDRESS, ' ').match(BARE_ADDRESS) ?? []).map(address => `https://${address}`)]
+  }
+
+  /**
+   * `isOutside` for text that came from the web, a mail or a plugin, and not from the owner. With `onlySites`, she may
+   * have put the addresses in it together herself, so they don't count as given.
+   */
+  note(sessionId: string, text: string, isOutside: boolean, onlySites: boolean = false): void {
     const book = this.of(sessionId)
     for (const [address] of text.matchAll(ADDRESS)) {
       const url = tidy(address)
       if (url === undefined) continue
       if (isOutside) book.outside.add(domainOf(url.hostname))
+      if (onlySites) continue
       if (book.addresses.size >= MAX_ADDRESSES) book.addresses.delete(book.addresses.values().next().value ?? '')
       book.addresses.add(url.href)
     }
