@@ -186,7 +186,10 @@ public final class EverydayTest {
         phone.sees("Nyx answered");
         // The list is still sliding.
         Thread.sleep(1_500);
+        phone.picture("14-answered");
         phone.press("Nyx answered");
+        Intent opened = phone.onScreen(MainActivity.class).getIntent();
+        assertEquals(String.valueOf(opened), "/?chat=app-from-elsewhere", opened.getStringExtra(MainActivity.OPEN));
         phone.untilPage("The chat of the alert", "location.search.includes('app-from-elsewhere') && document.body.innerText.includes('The command ran.')");
         Phone.until("The alerts go when the app is open", () -> !phone.hasAlert("Nyx answered"));
     }
