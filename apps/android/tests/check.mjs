@@ -196,6 +196,12 @@ try {
 
   await trustOnPhone()
   shell('settings put secure show_ime_with_hard_keyboard 1; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put system notification_cooldown_enabled 0; settings put global hide_error_dialogs 1')
+  // A slow start makes Android say that its own start screen doesn't answer. That message would cover the app.
+  await until('A free screen', () => {
+    const slow = /Application Not Responding: ([\w.]+)/.exec(shell('dumpsys window windows'))?.[1]
+    if (slow) shell(`am force-stop ${slow}`)
+    return !slow
+  })
   shell('mkdir -p /data/local/tmp/pictures && chmod 777 /data/local/tmp/pictures')
   adb('install', '-r', resolve(appFile))
   adb('install', '-r', resolve(testFile))
