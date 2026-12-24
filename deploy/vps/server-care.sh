@@ -45,8 +45,9 @@ UNIT
 }
 
 # Put the program in place, or its newer version after an update.
-care_start() {
+care_start() (
   local new
+  umask 077
   mkdir -p "$CARE_STATE/door"
   chown root:root "$CARE_STATE"
   chmod 700 "$CARE_STATE"
@@ -57,11 +58,12 @@ care_start() {
   new="$(care_unit)"
   if [ "$new" != "$(cat "$CARE_UNIT" 2>/dev/null)" ]; then
     printf '%s\n' "$new" >"$CARE_UNIT"
+    chmod 644 "$CARE_UNIT"
     systemctl daemon-reload
   fi
   systemctl enable -q nyx-server-care.service
   systemctl restart nyx-server-care.service
-}
+)
 
 # Whoever may change these files would be root through the program.
 care_files_are_safe() {
@@ -148,7 +150,7 @@ care_off() {
   if [ "$was_on" = true ]; then
     care note "The owner turned server care off."
     set_env NYX_SERVER_CARE_DOOR ./server-care/closed
-    compose up -d --no-deps sovereign
+    compose up -d --no-deps sovereign || echo "Nyx couldn't be started again. Try: $ME start" >&2
   fi
   # The connected devices, open steps and codes. A step that runs now is brought to its end.
   rm -rf /var/lib/nyx-server-care

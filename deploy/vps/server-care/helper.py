@@ -84,7 +84,7 @@ class Refused(Exception):
 
 def clean(text, limit=200):
     """One line of plain letters. Nothing from outside can break a line, turn it around or hide in it."""
-    text = ''.join(c if c.isprintable() and not 0x2000 <= ord(c) < 0x2070 and c not in '\ufeff\u00ad' else ' ' for c in str(text))
+    text = ''.join(c if c.isprintable() else ' ' for c in str(text))
     text = ' '.join(text.split())
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
@@ -231,7 +231,7 @@ def disks():
     with open('/proc/mounts', encoding='utf-8') as file:
         for line in file:
             device, place, kind = line.split()[:3]
-            if kind not in ('ext4', 'ext3', 'xfs', 'btrfs', 'zfs', 'f2fs', 'vfat') and place != '/':
+            if (kind not in ('ext4', 'ext3', 'xfs', 'btrfs', 'zfs', 'f2fs', 'vfat') and place != '/') or not os.path.isdir(place):
                 continue
             try:
                 facts = os.statvfs(place)
@@ -564,7 +564,9 @@ def plan_nyx(args):
     only(args)
     folder = home()
     now, new = newest_version(folder)
-    if now == new:
+    # Her code is there already when the building failed. Then the same version gets another try.
+    was_cut_off = read_json('update.json', {}).get('to') == new
+    if now == new and not was_cut_off:
         raise Refused('Nyx has her newest version already.')
     if run(git(folder, 'merge-base', '--is-ancestor', now, new))[0] != 0:
         raise Refused('Her code on this server was changed by hand, so this update needs you: nyx update')
@@ -575,6 +577,8 @@ def plan_nyx(args):
     _, origin = run(git(folder, 'remote', 'get-url', 'origin'))
     _, titles = run(git(folder, 'log', '--no-merges', '--format=%s', '-n', '100', f'{now}..{new}'))
     titles = titles.splitlines()
+    if was_cut_off and now == new:
+        return 'Update Nyx once more', [f'The update to {new[:10]} didn\'t come to its end last time. This builds and starts it again, after a backup.'], {'from': now, 'to': new}
     return 'Update Nyx', [
         f'From {now[:10]} to {new[:10]}, out of {clean(hide(origin), 120)}:', *[f'- {clean(title, 110)}' for title in titles[:10]],
         *([f'and {len(titles) - 10} more'] if len(titles) > 10 else []),
@@ -790,7 +794,8 @@ def jobs():
 
 
 def is_alive(name):
-    return run(['systemctl', 'is-active', job_unit(name)])[1].strip() in ('active', 'activating', 'deactivating', 'reloading')
+    # While systemd updates itself it gives no answer for a moment. That is no sign of an end.
+    return run(['systemctl', 'is-active', job_unit(name)])[1].strip() not in ('inactive', 'failed', 'unknown')
 
 
 def running_job():
@@ -804,8 +809,10 @@ def show_job(name):
     state = job['state']
     # A job writes its end before it goes, so look again after the unit is gone.
     if state in ('waiting', 'running') and not is_alive(name):
-        state = read_json(f'jobs/{name}.json', job)['state']
-        if state in ('waiting', 'running') and time.time() - job['started'] > 5:
+        time.sleep(1)
+        job = read_json(f'jobs/{name}.json', job)
+        state = job['state']
+        if state in ('waiting', 'running') and time.time() - job['started'] > 5 and not is_alive(name):
             state = 'cut off'
     return {'what': job['title'], 'state': state, 'yesFrom': job['device'], 'at': f'{datetime.fromtimestamp(job["started"], timezone.utc):%Y-%m-%d %H:%M} UTC',
             'said': clean_lines(job.get('output', ''), 3000)}
@@ -817,13 +824,13 @@ def finish(job, state, output):
         write_json(f'jobs/{job["id"]}.json', job)
     except OSError:
         pass  # The owner turned server care off meanwhile. The log stays.
-    log(f'{"Done" if state == "done" else "Didn\u2019t work"}: {job["title"]} ({job["id"][:8]})')
+    log(f'{"Done" if state == "done" else "Did not work"}: {job["title"]} ({job["id"][:8]})')
 
 
 def must(argv, seconds=600, **more):
     code, out = run(argv, seconds, **more)
     if code != 0:
-        raise Refused(f'{out[-6000:]}\n{" ".join(argv[:3])} ended with {code}.')
+        raise Refused(f'{out[-6000:]}\n{" ".join(argv[:2])} ended with {code}.')
     return out
 
 
@@ -864,8 +871,11 @@ def do_clean(_):
 
 def do_nyx(facts):
     folder = home()
-    return must([os.path.join(folder, 'deploy/vps/sovereignctl'), 'update'], 5000,
-                NYX_DIR=folder, NYX_BRANCH=config().get('branch', 'main'), NYX_COMMIT=facts['to'], NYX_KEEP_FIREWALL='1')
+    write_json('update.json', {'to': facts['to']})
+    out = must([os.path.join(folder, 'deploy/vps/sovereignctl'), 'update'], 5000,
+               NYX_DIR=folder, NYX_BRANCH=config().get('branch', 'main'), NYX_COMMIT=facts['to'], NYX_KEEP_FIREWALL='1')
+    os.unlink(os.path.join(STATE, 'update.json'))
+    return out
 
 
 def do_backup(_):
