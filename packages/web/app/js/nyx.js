@@ -171,6 +171,8 @@ export function nyxScreen() {
         choice('How she thinks', [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best']], models.choice, value => call('/api/nyx/model', { choice: value }))),
       models.keys.map((/** @type {any} */ key) => h('div.item', {}, h(`span.dotted${key.configured ? '.good' : ''}`), h('div.main', {}, h('b', {}, key.label), h('small', {}, key.configured ? 'Key saved' : 'No key')),
         h('button.small', { type: 'button', onclick: () => editKey(key) }, key.configured ? 'Change' : 'Add key'))),
+      h('div.item', {}, h('div.main', {}, h('b', {}, 'Daily limit'), h('small', {}, models.dailyLimitUsd > 0 ? `She stops using paid models at $${models.dailyLimitUsd.toFixed(2)} a day.` : 'None. She can spend as much as the work takes.')),
+        h('button.small', { type: 'button', onclick: () => editLimit(models.dailyLimitUsd) }, 'Change')),
       h('div.item', {}, h('div.main', {}, h('b', {}, 'Test the connection'), result),
         h('button.small', {
           type: 'button',
@@ -197,6 +199,18 @@ export function nyxScreen() {
       fields: [h('input', { type: 'password', name: 'value', autocomplete: 'off', 'aria-label': 'Key' })],
       action: 'Save',
       submit: form => call('/api/nyx/key', { name: key.name, value: form.get('value') }),
+    })
+    if (done) await refresh()
+  }
+
+  /** @param {number} current */
+  async function editLimit(current) {
+    const done = await ask({
+      title: 'Daily limit',
+      about: 'In US dollars, by the prices of the providers. When it is used up, she waits until the next day (UTC). 0 means no limit.',
+      fields: [h('input', { type: 'text', name: 'usd', inputmode: 'decimal', required: true, value: String(current), 'aria-label': 'Dollars per day' })],
+      action: 'Save',
+      submit: form => call('/api/nyx/daily-limit', { usd: String(form.get('usd')).trim().replace(',', '.') }),
     })
     if (done) await refresh()
   }

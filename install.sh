@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+#
+# Sets up Nyx on your own server, with Ubuntu or Debian:
+#
+#   curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
+#
+# It installs Docker if it is missing, gets her code into /opt/nyx, builds and starts her, and asks a few questions.
+# Run it again at any time to update her. Her memory, chats and settings stay.
+#
+# For special cases, set these before "bash": NYX_DIR (/opt/nyx), NYX_REPO, NYX_BRANCH (main), NYX_BROWSER=no (leaves
+# out her own browser), NYX_YES=1 (doesn't ask before it starts).
+
+# Everything is in functions, so that a download that breaks off in the middle does nothing.
+
+nyx_say() { printf '%s\n' "$*"; }
+nyx_step() { printf '\n==> %s\n' "$*"; }
+nyx_stop() {
+  printf '\n%s\n' "$*" >&2
+  exit 1
+}
+
+# The script itself may come through a pipe, so answers come from the terminal.
+nyx_has_terminal() { (: </dev/tty) 2>/dev/null; }
+
+nyx_ask_yes() {
+  local answer
+  if [ "${NYX_YES:-}" = 1 ] || ! nyx_has_terminal; then return 0; fi
+  while true; do
+    printf '%s [Y/n] ' "$1" >/dev/tty
+    read -r answer </dev/tty || return 1
+    case "${answer,,}" in
+      '' | y | yes) return 0 ;;
+      n | no) return 1 ;;
+      *) printf 'Please type y or n.\n' >/dev/tty ;;
+    esac
+  done
+}
+
+nyx_apt() {
+  # A new server often still updates itself, so wait for that instead of failing.
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 -qq "$@" >/dev/null </dev/null
+}
+
+nyx_install_docker() {
+  if command -v docker >/dev/null 2>&1; then
+    if ! docker compose version >/dev/null 2>&1; then
+      nyx_stop "Docker is here, but not its Compose part (version 2). Install it, for example with 'apt-get install docker-compose-plugin' or 'apt-get install docker-compose-v2', and run this again."
+    fi
+  else
+    nyx_step "Installing Docker"
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL "https://download.docker.com/linux/$NYX_OS/gpg" -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
+      "$(dpkg --print-architecture)" "$NYX_OS" "$NYX_OS_CODENAME" >/etc/apt/sources.list.d/docker.list
+    nyx_apt update
+    nyx_apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  fi
+  # Nyx comes back by herself after a restart of the server, as long as Docker does.
+  if [ -d /run/systemd/system ]; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
+  docker info >/dev/null 2>&1 || nyx_stop "Docker is installed but doesn't run. Look at 'systemctl status docker', and run this again."
+}
+
+# Caddy needs these ports. Another web server would keep her from starting, with a message that is hard to read.
+nyx_check_ports() {
+  local port program
+  command -v ss >/dev/null 2>&1 || return 0
+  if docker ps --format '{{.Names}}' | grep -qx sovereign-caddy; then return 0; fi
+  for port in 80 443 3080; do
+    program="$(ss -Hltnp "sport = :$port" 2>/dev/null | head -n 1)"
+    if [ -n "$program" ]; then
+      nyx_stop "Another program already uses port $port of this server: $(printf '%s' "$program" | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | grep . || echo 'an unknown one'). Stop it, and run this again."
+    fi
+  done
+}
+
+nyx_get_code() {
+  if [ -d "$NYX_DIR/.git" ]; then
+    nyx_step "Getting her newest version"
+    git -C "$NYX_DIR" fetch -q origin "$NYX_BRANCH"
+    git -C "$NYX_DIR" merge -q --ff-only FETCH_HEAD || nyx_stop "Files in $NYX_DIR were changed by hand, so the update would lose something. Look at 'git -C $NYX_DIR status'."
+  else
+    if [ -e "$NYX_DIR" ] && [ -n "$(ls -A "$NYX_DIR")" ]; then
+      nyx_stop "$NYX_DIR exists and holds something else. Choose another folder with NYX_DIR=/another/folder."
+    fi
+    nyx_step "Getting her code"
+    git clone -q --branch "$NYX_BRANCH" "$NYX_REPO" "$NYX_DIR"
+  fi
+}
+
+nyx_set() {
+  # nyx_set <file> <name> <value>: change one line of .env, or add it.
+  if grep -q "^$2=" "$1"; then
+    sed -i "s|^$2=.*|$2=$3|" "$1"
+  else
+    printf '%s=%s\n' "$2" "$3" >>"$1"
+  fi
+}
+
+nyx_make_env() {
+  local env_file="$NYX_DIR/deploy/vps/.env" new_file
+  if [ -f "$env_file" ]; then return 0; fi
+  # Finish it under another name first, so that a stop in the middle leaves no half-filled file.
+  new_file="$env_file.new"
+  (umask 077 && cp "$NYX_DIR/deploy/vps/.env.example" "$new_file")
+  chmod 600 "$new_file"
+  # Her domain comes from the questions or the app. This one leads nowhere, because Docker doesn't open its port.
+  nyx_set "$new_file" SOVEREIGN_DOMAIN http://localhost:8443
+  nyx_set "$new_file" NYX_PUBLIC_URL http://localhost:3080
+  nyx_set "$new_file" COMPOSE_PROFILES "$NYX_PROFILES"
+  # Only a signed-in device gets to the screen of her browser, so it needs no password of its own.
+  nyx_set "$new_file" VNC_PASSWORD ''
+  mv "$new_file" "$env_file"
+}
+
+nyx_make_command() {
+  local command_file=/usr/local/bin/nyx
+  if [ -e "$command_file" ] && ! grep -q 'deploy/vps/sovereignctl' "$command_file"; then
+    nyx_say "$command_file is another program, so I left it alone. Use $NYX_DIR/deploy/vps/sovereignctl instead of 'nyx'."
+    return 0
+  fi
+  printf '#!/bin/sh\n# Looks after Nyx on this server. "nyx help" shows what it can do.\n[ "$(id -u)" -eq 0 ] || exec sudo SSH_CONNECTION="$SSH_CONNECTION" "$0" "$@"\nexec %s/deploy/vps/sovereignctl "$@"\n' "$NYX_DIR" >"$command_file"
+  chmod 755 "$command_file"
+}
+
+nyx_main() {
+  set -euo pipefail
+  NYX_DIR="${NYX_DIR:-/opt/nyx}"
+  NYX_REPO="${NYX_REPO:-https://github.com/establishmyass/nyx-sovereign-os.git}"
+  NYX_BRANCH="${NYX_BRANCH:-main}"
+
+  # ── Can she live here? ──
+  [ "$(uname -s)" = Linux ] && [ -r /etc/os-release ] || nyx_stop "This sets up a server with Ubuntu or Debian. For other computers see the README."
+  NYX_OS="$(. /etc/os-release && echo "${ID:-}")"
+  NYX_OS_CODENAME="$(. /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")"
+  case "$NYX_OS" in
+    ubuntu | debian) ;;
+    *) nyx_stop "This server runs '$NYX_OS'. The setup knows Ubuntu and Debian only. With Docker installed, the steps in deploy/vps/README.md work here too." ;;
+  esac
+  if [ "$(id -u)" -ne 0 ]; then
+    command -v sudo >/dev/null 2>&1 || nyx_stop "This needs the rights of root. Sign in as root, and run it again."
+    exec sudo NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
+      bash -c "$(declare -f nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_get_code nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
+  fi
+
+  local memory_mb disk_mb is_new=true
+  memory_mb=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024))
+  disk_mb=$(($(df -Pk /var | awk 'NR == 2 { print $4 }') / 1024))
+  NYX_PROFILES=browser
+  if [ "${NYX_BROWSER:-}" = no ]; then NYX_PROFILES=; fi
+  if [ -f "$NYX_DIR/deploy/vps/.env" ]; then is_new=false; fi
+
+  if [ "$is_new" = true ]; then
+    nyx_say "This sets up Nyx on this server:"
+    nyx_say "  - Docker, if it isn't here yet"
+    nyx_say "  - her code in $NYX_DIR, and her data in Docker's own storage"
+    nyx_say "  - the command 'nyx', to look after her"
+    nyx_say "It takes a few minutes. Then it asks you six questions."
+    if [ -n "$NYX_PROFILES" ] && [ "$memory_mb" -lt 3500 ]; then
+      NYX_PROFILES=
+      nyx_say ""
+      nyx_say "This server has $memory_mb MB of memory. That is too little for a browser of her own, so she starts without one."
+      nyx_say "She can still search and read the web. With 4 GB she gets the browser too."
+    fi
+    if [ "$memory_mb" -lt 1700 ]; then nyx_say "Below 2 GB the build may run out of memory."; fi
+    if [ "$disk_mb" -lt 10000 ]; then nyx_say "Only $disk_mb MB of the disk are free. She needs about 10 GB."; fi
+    nyx_say ""
+  else
+    nyx_say "Nyx is already here. This updates her, and keeps her memory, chats and settings."
+  fi
+  nyx_ask_yes "Go on?" || nyx_stop "Stopped. Nothing was changed."
+
+  # ── What she needs ──
+  if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
+    nyx_step "Installing git and curl"
+    nyx_apt update
+    nyx_apt install -y git curl ca-certificates
+  fi
+  nyx_install_docker
+  nyx_check_ports
+
+  # ── Her ──
+  local control="$NYX_DIR/deploy/vps/sovereignctl"
+  if [ "$is_new" = false ] && docker ps --format '{{.Names}}' | grep -qx sovereign-agent; then
+    nyx_step "Making a backup first"
+    "$control" backup
+  fi
+  nyx_get_code
+  nyx_make_env
+  nyx_make_command
+  nyx_step "Building her. This is the longest step, about 2 to 10 minutes"
+  "$control" build
+
+  if ! "$control" is-configured; then
+    if nyx_has_terminal; then
+      nyx_step "Now your questions"
+      "$control" setup --before-start </dev/tty || nyx_say "She starts with the usual settings. Answer the questions later with: nyx setup"
+    else
+      nyx_say "No terminal to ask in, so she starts with the usual settings. Answer the questions later with: nyx setup"
+    fi
+  fi
+
+  nyx_step "Starting her"
+  "$control" start
+  "$control" link
+  nyx_say ""
+  nyx_say "Later on this server: 'nyx link' for a new link, 'nyx update', 'nyx backup', and 'nyx help' for the rest."
+}
+
+nyx_main
