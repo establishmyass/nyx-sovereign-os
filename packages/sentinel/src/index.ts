@@ -13,6 +13,7 @@ import {
   type Disposer,
   type NyxKernel,
   type NyxTool,
+  type NyxToolCallContext,
   type ToolPostExecuteEvent,
   type ToolPreExecuteDecision,
   type ToolPreExecuteRequest,
@@ -171,14 +172,53 @@ export class NyxSentinelService extends BaseNyxService {
       : this.waitAgain(earlier)
     const status = await this.waitForDecision(approval, promise, req.ctx.signal)
     if (status === 'approved') {
-      // Only one attempt gets past this line, also when two processes try.
-      if (this.approvals.move(approval.code, 'approved', 'started')) {
-        this.startedSteps.set(`${runId}:${callId}`, approval.code)
-        return next(req)
-      }
+      if (this.takeStep(approval.code, runId, callId)) return next(req)
       return { allow: false, reason: UNCLEAR_AFTER_RESTART, args: req.args }
     }
     return { allow: false, reason: explainRefusal(status, reason), args: req.args }
+  }
+
+  /** Only one attempt gets past this, also when two processes try. */
+  private takeStep(code: string, runId: string, callId: string): boolean {
+    if (!this.approvals.move(code, 'approved', 'started')) return false
+    this.startedSteps.set(`${runId}:${callId}`, code)
+    return true
+  }
+
+  /**
+   * Ask about a step from inside its tool, because only the tool knows what will happen. `prepare` gives the exact words
+   * and the name of what stands behind them. After a restart the question on file goes on, with the same words.
+   * It always asks, whatever the owner allowed for other steps.
+   */
+  async askAboutStep(
+    toolName: string,
+    ctx: Pick<NyxToolCallContext, 'sessionId' | 'actor' | 'runId' | 'callId' | 'durable' | 'signal'>,
+    reason: string,
+    prepare: () => Promise<{ readonly id: string, readonly detail: string }>,
+  ): Promise<{ readonly id: string, readonly proof: string }> {
+    const { runId = '', callId = '' } = ctx
+    const earlier = this.approvals.forCall(runId, callId)
+    let asked: { approval: PendingImApproval, promise: Promise<ApprovalStatus> }
+    let id = earlier?.argsHash ?? ''
+    if (earlier !== undefined) {
+      asked = this.waitAgain(earlier)
+    } else {
+      const step = await prepare()
+      id = step.id
+      const mark = this.taintTracker.inspectSession(ctx.sessionId)
+      const warning = mark === undefined ? '' : mark.suspicious
+        ? ` Something she read with ${mark.sourceTool} looks like an attempt to give her orders. Say yes only if you asked for this yourself.`
+        : ` She read outside content in this chat (${mark.sourceTool}), so check that you want this.`
+      this.recordAudit({ sessionId: ctx.sessionId, toolName, decision: 'ask', actor: ctx.actor, reason: `${reason}${warning}`, argsPreview: step.detail.slice(0, 200) })
+      asked = this.createPendingApproval({
+        sessionId: ctx.sessionId, toolName, reason: `${reason}${warning}`, detail: step.detail, runId, callId, argsHash: step.id,
+        durable: ctx.durable === true, waitMs: 43_200_000,
+      })
+    }
+    const status = await this.waitForDecision(asked.approval, asked.promise, ctx.signal)
+    if (status !== 'approved') throw new Error(explainRefusal(status, reason))
+    if (!this.takeStep(asked.approval.code, runId, callId)) throw new Error(UNCLEAR_AFTER_RESTART)
+    return { id, proof: this.approvals.get(asked.approval.code)?.proof ?? '' }
   }
 
   /** Ask the owner and wait until they answer, the time is up or the signal stops it. */
@@ -654,6 +694,8 @@ export class NyxSentinelService extends BaseNyxService {
     callId?: string
     argsHash?: string
     durable?: boolean
+    /** How long to wait in this process, when the question isn't durable. */
+    waitMs?: number
   }): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
     const now = Date.now()
     const durable = input.durable === true
@@ -667,18 +709,25 @@ export class NyxSentinelService extends BaseNyxService {
       detail: input.detail ?? '',
       durable,
       createdAt: now,
-      expiresAt: now + (durable ? this.opts.durableApprovalTimeoutMs ?? 86_400_000 : this.opts.approvalTimeoutMs ?? 300_000),
+      expiresAt: now + (durable ? this.opts.durableApprovalTimeoutMs ?? 86_400_000 : this.opts.approvalTimeoutMs ?? input.waitMs ?? 300_000),
     }))
     const promise = this.wait(approval.code)
     this.kernelRef?.emit('sentinel:approval-requested', approval)
     return { approval, promise }
   }
 
-  /** Answer a question. Returns false when it was answered already, ran out of time or doesn't exist. */
-  decidePending(code: string, action: ApprovalDecisionAction, actor: string = 'owner'): boolean {
+  /**
+   * Answer a question. Returns false when it was answered already, ran out of time or doesn't exist, and when a yes
+   * needs the owner's device and comes without its signature.
+   */
+  decidePending(code: string, action: ApprovalDecisionAction, actor: string = 'owner', proof: string = ''): boolean {
     const key = code.trim().toUpperCase()
     const item = this.approvals.get(key)
     const status = action === 'deny' ? 'denied' : 'approved'
+    if (item !== undefined && action !== 'deny' && needsDevice(item.toolName)) {
+      if (proof === '') return false
+      this.approvals.keepProof(key, proof)
+    }
     if (item === undefined || !this.approvals.move(key, 'pending', status, actor)) return false
     if (action === 'trust' && canTrust(item.toolName)) {
       const now = Date.now()
@@ -716,7 +765,7 @@ function explainRefusal(status: ApprovalStatus, reason: string): string {
 
 function toPending(record: ApprovalRecord): PendingImApproval {
   const { code, sessionId, runId, toolName, reason, expiresAt, createdAt, detail } = record
-  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName, reason, expiresAt, createdAt, detail, canTrust: canTrust(toolName) }
+  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName, reason, expiresAt, createdAt, detail, canTrust: canTrust(toolName), ...(needsDevice(toolName) ? { needsDevice: true } : {}) }
 }
 
 /** What these write comes back in other chats. */
@@ -749,7 +798,9 @@ function textOf(path: string): string {
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !/^(?:library_share|draft_decide|skill_decide_diff|skydive_confirm_action|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede)$/.test(toolName)
+const canTrust = (toolName: string): boolean => !/^(?:library_share|draft_decide|skill_decide_diff|skydive_confirm_action|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change)$/.test(toolName)
+/** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
+const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 
 const kernelTool = (kernel: NyxKernel | undefined, name: string): NyxTool<Record<string, unknown>, unknown> | undefined => kernel?.get<ToolRegistry>('tools')?.get(name)
 
