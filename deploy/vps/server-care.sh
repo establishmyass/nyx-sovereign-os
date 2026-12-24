@@ -56,7 +56,8 @@ care_start() (
   chown "root:$CARE_USER" "$CARE_STATE/door"
   chmod 750 "$CARE_STATE/door"
   printf '{"dir": "%s", "branch": "%s", "uid": %s, "container": "sovereign-agent"}\n' \
-    "$(cd "$SCRIPT_DIR/../.." && pwd)" "${NYX_BRANCH:-main}" "$CARE_USER" >"$CARE_STATE/config.json"
+    "$(cd "$SCRIPT_DIR/../.." && pwd)" "${NYX_BRANCH:-main}" "$CARE_USER" >"$CARE_STATE/config.json.new"
+  mv "$CARE_STATE/config.json.new" "$CARE_STATE/config.json"
   new="$(care_unit)"
   if [ "$new" != "$(cat "$CARE_UNIT" 2>/dev/null)" ]; then
     printf '%s\n' "$new" >"$CARE_UNIT"
@@ -152,7 +153,7 @@ WORDS
 care_off() {
   local was_on=false
   if care_is_on; then was_on=true; fi
-  systemctl stop nyx-care-reboot.timer 2>/dev/null || true
+  systemctl stop nyx-care-reboot.timer nyx-care-reboot.service 2>/dev/null || true
   systemctl disable -q --now nyx-server-care.service 2>/dev/null || true
   rm -f "$CARE_UNIT"
   systemctl daemon-reload

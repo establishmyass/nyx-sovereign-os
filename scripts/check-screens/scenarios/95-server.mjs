@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 export const title = 'The owner connects a device with the server, and only its yes makes a backup there'
 
-export default async function ({ page, answer, until, folder }) {
+export default async function ({ page, api, answer, until, folder }) {
   // The real program from the server, with a stand-in for systemd.
   const care = join(folder, 'care')
   const bin = join(care, 'bin')
@@ -46,8 +46,7 @@ export default async function ({ page, answer, until, folder }) {
     await page.open('/settings?page=server')
     await page.sees('This device can say yes')
     await page.shot('97-connected')
-    await page.open('/')
-    await until('The backup', () => page.sees('The backup is made.', 1), 20)
+    await until('The backup', async () => (await api('/api/home')).chats.some(chat => chat.words.includes('The backup is made.')), 20)
   } finally {
     server.kill()
   }

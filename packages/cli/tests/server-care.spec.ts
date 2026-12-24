@@ -1,5 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { connect as openSocket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -153,6 +153,8 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     expect(ok).toBe(true)
     expect(output).toContain('It runs again.')
     expect(done()).toEqual(['systemctl restart -- nginx.service'])
+    // What a step writes, such as her new code, others may read as usual.
+    expect(statSync(at('done')).mode & 0o777).toBe(0o644)
     expect(log()).toMatch(/Yes from "Android phone": Restart the service nginx\.service[\s\S]*Done: Restart the service/)
 
     // The same signature again.
@@ -275,13 +277,13 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     await sayYes(question)
     expect((await result).output).toContain('The server restarts on')
     // A yes to calling off this restart doesn't call off another one.
-    stub('systemctl', 'case "$*" in *nyx-care-reboot.timer) [ "$1" = is-active ] && echo active || echo "systemctl $*" >> "$D/done";; is-enabled*) echo enabled;; *) echo inactive;; esac')
+    stub('systemctl', 'case "$*" in *nyx-care-reboot.*) [ "$1" = is-active ] && echo active || echo "systemctl $*" >> "$D/done";; is-enabled*) echo enabled;; *) echo inactive;; esac')
     const off = use('server_change', { action: 'cancel_restart' })
     const callOff = await nextQuestion()
     writeFileSync(at('state/reboot.json'), JSON.stringify({ when: 'another day' }))
     await sayYes(callOff)
     expect((await off).output).toContain('Another restart is planned now')
-    expect(done()).toEqual(['systemctl stop nyx-care-reboot.timer', expect.stringMatching(/^plan --on-calendar=\d{4}-\d\d-\d\d (?:09|10):00:00 UTC$/)])
+    expect(done()).toEqual(['systemctl stop nyx-care-reboot.timer nyx-care-reboot.service', expect.stringMatching(/^plan --on-calendar=\d{4}-\d\d-\d\d (?:09|10):00:00 UTC$/)])
   })
 
   it('does nothing because a mail or a page says so', async () => {
