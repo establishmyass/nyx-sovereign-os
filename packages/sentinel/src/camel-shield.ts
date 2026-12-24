@@ -340,13 +340,13 @@ export class AddressBook {
     if (url === undefined || book.addresses.has(url.href)) return false
     if (isSuspicious) return true
     const site = domainOf(url.hostname)
-    if (PUBLIC_SITES.has(site)) return false
     if (book.outside.has(site)) {
       const isKnownHost = [...book.addresses].some(item => new URL(item).host === url.host)
       const isOnlyPaging = [...url.searchParams].every(([name, value]) => name.length < 12 && /^\d{0,4}$/.test(value)) && [...url.searchParams].length < 3
       return !isKnownHost || !isOnlyPaging || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8)
     }
     // No outside text named this site, so she knows it by herself. Then only room for private words counts.
+    if (PUBLIC_SITES.has(site)) return false
     let words = `${url.pathname} ${[...url.searchParams].flat().join(' ')}`
     try { words = decodeURIComponent(words) } catch { /* as it is */ }
     return words.length > 90 || /\d{5}|@/.test(words) || words.split(/[\s/_+.,-]+/).some(part => part.length > 28) || words.split(/[\s_+-]+/).length > 9
