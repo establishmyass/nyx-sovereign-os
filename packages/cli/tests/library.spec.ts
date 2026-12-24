@@ -117,7 +117,7 @@ describe('the library', () => {
     await boot()
     const { id } = await use('tracker_make', { title: 'Runs', columns: [{ name: 'Day', type: 'date' }, { name: 'Km', type: 'number', goal: '1.250,5 km' }, 'Note'] })
     const shown = async (): Promise<any[]> => (await get(`/api/library/item?id=${id}`)).rows.map((row: any) => row.values)
-    for (const [written, read] of [['0,125', 0.125], ['1,250', 1250], ['$1,250.50', 1250.5], ['1.250.000 đ', 1_250_000], ['12 000', 12_000], ['5 euro', 5], ['-$3', -3], ['3,5 km', 3.5], ['1e3', 1000]] as const) {
+    for (const [written, read] of [['0,125', 0.125], ['1,250', 1250], ['$1,250.50', 1250.5], ['1.250.000 đ', 1_250_000], ['12 000', 12_000], ['5 euro', 5], ['50.000 đ', 50_000], ['1’250', 1250], ['-$3', -3], ['3,5 km', 3.5], ['1e3', 1000]] as const) {
       const { rows } = await post('/api/library/tracker', { id, add: [{ Km: written }] })
       expect(rows.at(-1).values.Km, written).toBe(read)
     }

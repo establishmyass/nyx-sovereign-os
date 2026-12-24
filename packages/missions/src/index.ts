@@ -9,6 +9,7 @@ import {
   defineTool,
   type Disposer,
   type NyxKernel,
+  type NyxService,
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
@@ -431,7 +432,9 @@ export class NyxMissionsService extends BaseNyxService {
   renderActiveContext(): string {
     const open = this.store.listMissions().filter(m => m.status === 'active' || m.status === 'blocked').slice(0, 5)
     if (open.length === 0) return ''
+    const isFromOutside = (id: string): boolean => this.kernelRef?.get<NyxService & { isFromOutside?(id: string): boolean }>('sentinel')?.isFromOutside?.(id) === true
     const lines = open.map((mission) => {
+      if (isFromOutside(mission.id)) return `- [${mission.id}] (${mission.status}): see mission_list for what it is about`
       const done = mission.steps.filter(s => s.status === 'verified').length
       const nextStep = mission.steps.find(s => s.status !== 'verified')
       const nextText = nextStep !== undefined ? `next: #${nextStep.stepIndex} ${nextStep.title}` : 'all steps verified'
@@ -439,7 +442,7 @@ export class NyxMissionsService extends BaseNyxService {
       return `- [${mission.id}] (${mission.status}, P${mission.priority}, ${done}/${mission.steps.length}) ${mission.title} — ${nextText}${blocker}`
     })
     const queryText = open.map(m => `${m.title} ${m.objective}`).join(' ')
-    const matchingLessons = this.store.recallReflections(queryText, 3).filter(hit => hit.score >= 0.22)
+    const matchingLessons = this.store.recallReflections(queryText, 3).filter(hit => hit.score >= 0.22 && !isFromOutside(hit.reflection.id))
     const parts = [`## Active autonomous missions\n${lines.join('\n')}`]
     if (matchingLessons.length > 0) {
       const ruleLines = matchingLessons.map(hit => `- [${hit.reflection.id}] ${hit.reflection.preventiveRule}`)

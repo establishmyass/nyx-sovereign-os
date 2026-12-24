@@ -75,7 +75,7 @@ export class ApprovalStore implements MarkStore {
 
   load(): [string, OutsideMark][] {
     // A conversation that was left for half a year starts with its transcript again.
-    this.db.prepare("DELETE FROM outside_marks WHERE at < ? AND key NOT LIKE 'plan:%' AND key NOT LIKE 'project:%'").run(Date.now() - 180 * 86_400_000)
+    this.db.prepare("DELETE FROM outside_marks WHERE at < ? AND key NOT LIKE 'plan:%' AND key NOT LIKE 'project:%' AND key NOT LIKE 'item:%'").run(Date.now() - 180 * 86_400_000)
     return (this.db.prepare('SELECT key, source, rule, at FROM outside_marks').all() as unknown as ({ key: string } & OutsideMark)[]).map(({ key, source, rule, at }) => [key, { source, rule, at }])
   }
   save(key: string, { source, rule, at }: OutsideMark): void { this.db.prepare('INSERT OR REPLACE INTO outside_marks (key, source, rule, at) VALUES (?, ?, ?, ?)').run(key, source, rule, at) }

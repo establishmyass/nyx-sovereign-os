@@ -19,8 +19,18 @@ describe('odd and hostile input', () => {
   }
 
   it('reads hostile HTML quickly', () => {
-    for (const piece of ['<', '<a', '<!--', '<script>', '<nav>', '<title>', '<a href="', '<img alt=\'', '<main>', '<a href="x">', '&#', '<p> \n', '<title><svg>']) quick(() => extractReadableHtml(piece.repeat(long / piece.length)))
+    for (const piece of ['<', '<a', '<!--', '<script>', '<nav>', '<title>', '<a href="', '<img alt=\'', '<main>', '<a href="x">', '&#', '<p> \n', '<title><svg>', '<a b="', '<a b=">', '<!-- >']) quick(() => extractReadableHtml(piece.repeat(long / piece.length)))
     quick(() => plainText('<'.repeat(long)))
+    quick(() => extractReadableHtml(`${'<'.repeat(4_000_000)}>`))
+  })
+
+  it('reads the HTML that people really write', () => {
+    const read = (html: string): string => extractReadableHtml(html, 'https://a.example/').text
+    expect(read('<p>İyi</p><script>document.write("<script src=x.js><\\/script>")</script><p>günler</p>')).toBe('İyi\ngünler')
+    expect(read('<img alt="a > b"> <a href="/x?a>b">Go</a> 1 < 2')).toBe('[Picture: a > b] Go (https://a.example/x?a%3Eb) 1 < 2')
+    expect(read('<a title="see href=foo" href="https://yes.example/">Yes</a>')).toBe('Yes (https://yes.example/)')
+    expect(read('<p title="forgotten>One</p><p>Two</p>')).toContain('Two')
+    expect(read("<p>it's <b class='x'>5\" wide</b></p>")).toBe('it\'s 5" wide')
   })
 
   it('reads hostile mail quickly', () => {
@@ -56,6 +66,8 @@ describe('odd and hostile input', () => {
     expect(parseMail(mail('Subject: Chúc mừng', 'From: Mẹ <me@example.com>', '', 'x'))).toMatchObject({ subject: 'Chúc mừng', from: [{ name: 'Mẹ' }] })
     expect(decodeWords('=?utf-8?B?4bs=?= =?UTF-8?B?qw==?= a')).toBe('ừ a')
     expect(decodeWords('=?utf-8?Q?a_?= =?utf-8?Q?b?=')).toBe('a b')
+    expect(decodeWords('=?ISO-2022-JP?B?GyRCJCIbKEI=?= =?ISO-2022-JP?B?GyRCJCIbKEI=?=')).toBe('ああ')
+    expect(readAddresses('Sad :( <a@b.example>, 5" Pipe Co <c@b.example>').map(item => item.address)).toEqual(['a@b.example', 'c@b.example'])
   })
 
   it('reads the HTML when the plain part has only a line about it', () => {

@@ -9,6 +9,7 @@ import { basename, extname } from 'node:path'
 import { pipeline } from 'node:stream'
 import { LostCellsError, type ArtifactRecord, type NyxAgentService, type TrackerRecord } from '@nyx-os/agent'
 import { writeJson, writeText, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
+import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 /** Whatever she wrote runs in a box of its own: no sign-in, nothing from the internet, nothing out. */
@@ -105,6 +106,7 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
         if (error instanceof LostCellsError) return { losesCells: error.cells }
         throw error
       }
+      if (columns !== undefined) kernel.get<NyxSentinelService>('sentinel')?.trustItem(id)
       agent().noteLibraryChange(id)
       return { item: tracker(next), rows: library.rowsOf(id) }
     }),
