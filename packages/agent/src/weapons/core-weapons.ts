@@ -211,6 +211,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
   const tools: NyxTool[] = [
     defineTool({
       name: 'bash_exec',
+      runsCommands: true,
       description: 'Execute a bash command with bounded timeout, optional sandbox isolation (`none`/`ulimit`/`bwrap`/`docker`), and output capture.',
       parameters: {
         command: { type: 'string', required: true },
@@ -247,6 +248,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'process_manage',
+      runsCommands: true,
       description: 'Start, list, inspect logs, or stop background shell processes.',
       parameters: {
         op: { type: 'string', required: true, enum: ['start', 'list', 'logs', 'kill'] },
@@ -547,6 +549,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'ssh_exec',
+      runsCommands: true,
       description: 'Execute a command on a remote host via OpenSSH in non-interactive BatchMode.',
       parameters: {
         host: { type: 'string', required: true },

@@ -23,6 +23,13 @@ import {
 } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import {
+  BlockedSenderLog,
+  parseAllowlist,
+  type BlockedSender,
+  type ChannelAccessStatus,
+  type InboundChatChannel,
+} from './access.ts'
+import {
   DiscordGatewayBridge,
   type DiscordInboundMessage,
 } from './discord-gateway.ts'
@@ -58,6 +65,12 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
+export {
+  parseAllowlist,
+  type BlockedSender,
+  type ChannelAccessStatus,
+  type InboundChatChannel,
+} from './access.ts'
 export { DiscordGatewayBridge, type DiscordInboundMessage } from './discord-gateway.ts'
 export {
   FeishuWsBridge,
@@ -141,12 +154,14 @@ export interface NyxChannelsOptions {
   readonly slackWebhookRef?: string
   readonly slackBotTokenRef?: string
   readonly slackDefaultChannel?: string
+  readonly slackAllowedUsersRef?: string
   readonly feishuWebhookRef?: string
   readonly feishuWebhookSecretRef?: string
   readonly feishuAppIdRef?: string
   readonly feishuAppSecretRef?: string
   readonly feishuVerifyTokenRef?: string
   readonly feishuDefaultChatId?: string
+  readonly feishuAllowedUsersRef?: string
   readonly emailApiUrlRef?: string
   readonly emailApiKeyRef?: string
   readonly emailFromAddress?: string
@@ -163,6 +178,8 @@ export interface NyxChannelsOptions {
 export class NyxChannelsService extends BaseNyxService {
   private readonly opts: NyxChannelsOptions
   private readonly disposers: Disposer[] = []
+  private readonly blocked = new BlockedSenderLog()
+  private readonly inFlight = new Set<Promise<void>>()
   private dbInstance: DatabaseSync | undefined
   private telegramBridge: TelegramBotBridge | undefined
   private discordGateway: DiscordGatewayBridge | undefined
@@ -238,6 +255,12 @@ export class NyxChannelsService extends BaseNyxService {
         received_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_inbound_inbox_received ON inbound_inbox(received_at DESC);
+      CREATE TABLE IF NOT EXISTS inbound_seen (
+        source TEXT NOT NULL,
+        message_key TEXT NOT NULL,
+        seen_at INTEGER NOT NULL,
+        PRIMARY KEY (source, message_key)
+      ) WITHOUT ROWID;
     `)
     this.dbInstance = db
 
@@ -384,14 +407,12 @@ export class NyxChannelsService extends BaseNyxService {
 
     const discordBotToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
     if (discordBotToken && this.opts.enableDiscordGateway !== false) {
-      const allowedDiscord = (this.resolveSecret(this.opts.discordAllowedUsersRef ?? 'DISCORD_ALLOWED_USER_IDS') ?? '')
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean)
       this.discordGateway = new DiscordGatewayBridge({
         botToken: discordBotToken,
-        allowedUserIds: allowedDiscord,
+        allowedUserIds: [...this.allowedAccounts('discord')],
+        onBlocked: (userId, userName) => { this.blocked.note('discord', userId, userName) },
         onMessage: async (msg) => {
+          if (!this.claimMessage('discord', msg.id)) return ''
           this.recordInbox('discord', `Discord ${msg.isDm ? 'DM' : 'mention'} from ${msg.authorName}`, msg.content, 'normal', Buffer.from(JSON.stringify(msg)))
           if (this.discordHook === undefined) return ''
           return this.discordHook(msg)
@@ -408,6 +429,7 @@ export class NyxChannelsService extends BaseNyxService {
         appId: feishuAppId,
         appSecret: feishuAppSecret,
         onMessage: async (msg) => {
+          if (!this.admitFeishu(msg) || !this.claimMessage('feishu', msg.messageId)) return ''
           this.recordInbox('feishu', `Feishu message from ${msg.senderId}`, msg.text, 'normal', Buffer.from(JSON.stringify(msg)))
           if (this.feishuHook === undefined) return ''
           return this.feishuHook(msg)
@@ -484,6 +506,77 @@ export class NyxChannelsService extends BaseNyxService {
     this.dbInstance?.close()
     this.dbInstance = undefined
     await super.stop()
+  }
+
+  private accessSetting(channel: InboundChatChannel): string {
+    switch (channel) {
+      case 'telegram': return this.opts.telegramAllowedUsersRef ?? 'TELEGRAM_ALLOWED_USER_IDS'
+      case 'discord': return this.opts.discordAllowedUsersRef ?? 'DISCORD_ALLOWED_USER_IDS'
+      case 'slack': return this.opts.slackAllowedUsersRef ?? 'SLACK_ALLOWED_USER_IDS'
+      case 'feishu': return this.opts.feishuAllowedUsersRef ?? 'FEISHU_ALLOWED_USER_IDS'
+      case 'whatsapp': return 'WHATSAPP_ALLOWED_PHONES'
+    }
+  }
+
+  private allowedAccounts(channel: InboundChatChannel): Set<string> {
+    const raw = this.resolveSecret(this.accessSetting(channel))
+    return channel === 'whatsapp' ? parseWhatsAppAllowlist(raw) : parseAllowlist(raw)
+  }
+
+  /** Let an account in only when it is on the owner's list. An empty list lets nobody in. */
+  private admit(channel: InboundChatChannel, accountIds: readonly string[], name?: string): boolean {
+    const allowed = this.allowedAccounts(channel)
+    if (accountIds.some(id => allowed.has(id))) return true
+    this.blocked.note(channel, accountIds[0] ?? 'unknown', name)
+    return false
+  }
+
+  private admitFeishu(msg: FeishuInboundMessage): boolean {
+    return this.admit('feishu', msg.senderIds)
+  }
+
+  /** Whether each chat app is connected and whose accounts it listens to. */
+  listAccess(): ChannelAccessStatus[] {
+    const has = (...names: string[]): boolean => names.every(name => Boolean(this.resolveSecret(name)?.trim()))
+    const connected: Record<InboundChatChannel, boolean> = {
+      telegram: has(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN'),
+      discord: has(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN'),
+      slack: has('SLACK_SIGNING_SECRET'),
+      whatsapp: has('WHATSAPP_APP_SECRET'),
+      feishu: has(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID', this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
+        || has(this.opts.feishuVerifyTokenRef ?? 'FEISHU_VERIFICATION_TOKEN'),
+    }
+    return (Object.keys(connected) as InboundChatChannel[]).map(channel => ({
+      channel,
+      connected: connected[channel],
+      allowedCount: this.allowedAccounts(channel).size,
+      setting: this.accessSetting(channel),
+    }))
+  }
+
+  /** Accounts that wrote recently and got no answer. */
+  listBlockedSenders(): BlockedSender[] {
+    return this.blocked.list()
+  }
+
+  /** Return true the first time a message is seen, and false for every repeated delivery of it. */
+  private claimMessage(source: string, messageKey: string, now: number = Date.now()): boolean {
+    if (messageKey.length === 0) return true
+    this.db.prepare('DELETE FROM inbound_seen WHERE seen_at < ?').run(now - 7 * 86_400_000)
+    const info = this.db.prepare('INSERT OR IGNORE INTO inbound_seen (source, message_key, seen_at) VALUES (?, ?, ?)')
+      .run(source, messageKey, now)
+    return Number(info.changes) > 0
+  }
+
+  /** Work on a message after the sender's server has its reply, so that it doesn't deliver the message again. */
+  private runAfterReply(work: () => Promise<void>): void {
+    const task = work().catch(() => undefined).finally(() => { this.inFlight.delete(task) })
+    this.inFlight.add(task)
+  }
+
+  /** Wait until every accepted message has been answered. */
+  async whenIdle(): Promise<void> {
+    while (this.inFlight.size > 0) await Promise.all(this.inFlight)
   }
 
   private recordInbox(source: string, title: string, body: string, urgency: InboundUrgency, rawBody: Buffer): number {
@@ -617,15 +710,17 @@ export class NyxChannelsService extends BaseNyxService {
       writeJson(res, 400, { ok: false, error: 'invalid_json' })
       return
     }
-    const allowlist = parseWhatsAppAllowlist(this.resolveSecret('WHATSAPP_ALLOWED_PHONES'))
-    const messages = extractWhatsAppMessages(payload)
-    let handled = 0
-    for (const msg of messages) {
-      if (allowlist.size > 0 && !allowlist.has(msg.from)) continue
-      this.recordInbox('whatsapp', `WhatsApp from ${msg.from}`, msg.text, 'normal', rawBody)
-      handled += 1
-      if (this.whatsappHook !== undefined) {
-        const reply = await this.whatsappHook(msg)
+    // One delivery can hold messages from several people, so only the accepted ones are kept.
+    const accepted = extractWhatsAppMessages(payload)
+      .filter(msg => this.admit('whatsapp', [msg.from]) && this.claimMessage('whatsapp', msg.messageId))
+    for (const msg of accepted) {
+      this.recordInbox('whatsapp', `WhatsApp from ${msg.from}`, msg.text, 'normal', Buffer.from(JSON.stringify(msg)))
+    }
+    writeJson(res, 200, { ok: true, handled: accepted.length })
+    this.runAfterReply(async () => {
+      for (const msg of accepted) {
+        if (this.whatsappHook === undefined) return
+        const reply = await this.whatsappHook(msg).catch(() => 'Sorry, I could not finish that. Please try again.')
         if (reply.trim().length > 0) {
           await sendWhatsAppText({
             phoneNumberId: this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID'),
@@ -636,8 +731,7 @@ export class NyxChannelsService extends BaseNyxService {
           }).catch(() => {})
         }
       }
-    }
-    writeJson(res, 200, { ok: true, handled })
+    })
   }
 
   private async handleSlackWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -665,22 +759,24 @@ export class NyxChannelsService extends BaseNyxService {
       return
     }
     const ev = parseSlackInboundEvent(payload)
-    if (ev !== undefined) {
-      this.recordInbox('slack', `Slack ${ev.type} in ${ev.channel}`, ev.text, 'normal', rawBody)
-      if (this.slackHook !== undefined) {
-        const reply = await this.slackHook(ev)
-        if (reply.trim().length > 0) {
-          await postSlackThreadReply({
-            botToken: this.resolveSecret(this.opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN'),
-            channel: ev.channel,
-            threadTs: ev.threadTs,
-            text: reply,
-            fetchFn: this.opts.fetchFn ?? fetch,
-          }).catch(() => false)
-        }
-      }
-    }
-    writeJson(res, 200, { ok: true, handled: ev !== undefined })
+    const handled = ev !== undefined && this.admit('slack', [ev.user]) && this.claimMessage('slack', ev.messageKey)
+    // Slack delivers an event again when it has no answer within three seconds.
+    writeJson(res, 200, { ok: true, handled })
+    if (ev === undefined || !handled) return
+    this.recordInbox('slack', `Slack ${ev.type} in ${ev.channel}`, ev.text, 'normal', rawBody)
+    this.runAfterReply(async () => {
+      if (this.slackHook === undefined) return
+      const reply = await this.slackHook(ev).catch(() => 'Sorry, I could not finish that. Please try again.')
+      if (reply.trim().length === 0) return
+      await postSlackThreadReply({
+        botToken: this.resolveSecret(this.opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN'),
+        channel: ev.channel,
+        // In a direct message, answer in the conversation itself unless the owner started a thread.
+        threadTs: ev.isDm && !ev.inThread ? undefined : ev.threadTs,
+        text: reply,
+        fetchFn: this.opts.fetchFn ?? fetch,
+      })
+    })
   }
 
   private async handleFeishuWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -711,24 +807,24 @@ export class NyxChannelsService extends BaseNyxService {
       writeJson(res, 200, { challenge: out.challenge })
       return
     }
-    if (out.kind === 'message' && out.message !== undefined) {
-      const msg = out.message
-      this.recordInbox('feishu', `Feishu message from ${msg.senderId}`, msg.text, 'normal', rawBody)
-      if (this.feishuHook !== undefined) {
-        const reply = await this.feishuHook(msg).catch(() => '')
-        if (reply.trim().length > 0 && msg.chatId) {
-          await sendFeishu({
-            appId: this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID') ?? '',
-            appSecret: this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET') ?? '',
-            receiveId: msg.chatId,
-            receiveIdType: 'chat_id',
-            text: reply,
-            fetchFn: this.opts.fetchFn ?? fetch,
-          }).catch(() => undefined)
-        }
-      }
-    }
-    writeJson(res, 200, { ok: true, handled: out.kind === 'message' })
+    const msg = out.message
+    const handled = msg !== undefined && this.admitFeishu(msg) && this.claimMessage('feishu', msg.messageId)
+    writeJson(res, 200, { ok: true, handled })
+    if (msg === undefined || !handled) return
+    this.recordInbox('feishu', `Feishu message from ${msg.senderId}`, msg.text, 'normal', rawBody)
+    this.runAfterReply(async () => {
+      if (this.feishuHook === undefined) return
+      const reply = await this.feishuHook(msg).catch(() => 'Sorry, I could not finish that. Please try again.')
+      if (reply.trim().length === 0 || !msg.chatId) return
+      await sendFeishu({
+        appId: this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID') ?? '',
+        appSecret: this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET') ?? '',
+        receiveId: msg.chatId,
+        receiveIdType: 'chat_id',
+        text: reply,
+        fetchFn: this.opts.fetchFn ?? fetch,
+      })
+    })
   }
 
   async triageEmailInbox(input: { readonly limit?: number; readonly query?: string } = {}): Promise<{

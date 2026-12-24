@@ -10,6 +10,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { LlmAttachment, LlmMessage, LlmToolCall } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
+import type { ChatAudience } from './audience.ts'
 import { computeNextCronRunMs } from './cron.ts'
 
 type SqlRow = Record<string, SQLOutputValue>
@@ -19,6 +20,8 @@ export interface SessionRecord {
   readonly title: string
   readonly role: ModelRoleId
   readonly routeOverride?: string
+  /** Who can read this conversation. Set when it starts, and never changed. */
+  readonly audience: ChatAudience
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -56,6 +59,10 @@ export interface ScheduledTaskRecord {
 
 function asStr(v: SQLOutputValue | undefined): string {
   return typeof v === 'string' ? v : ''
+}
+
+function asAudience(v: SQLOutputValue | undefined): ChatAudience {
+  return v === 'shared' || v === 'event' ? v : 'private'
 }
 
 function asNum(v: SQLOutputValue | undefined): number {
@@ -241,6 +248,10 @@ export class AgentSessionStore {
     if (!msgCols.some(c => c.name === 'attachments_json')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
     }
+    const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[]
+    if (!sessionCols.some(c => c.name === 'audience')) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN audience TEXT NOT NULL DEFAULT 'private'")
+    }
     const taskCols = this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as { name?: string }[]
     const taskNames = new Set(taskCols.map(c => c.name ?? ''))
     if (!taskNames.has('schedule_kind')) {
@@ -259,6 +270,7 @@ export class AgentSessionStore {
     readonly title?: string
     readonly role?: ModelRoleId
     readonly routeOverride?: string
+    readonly audience?: ChatAudience
   } = {}): SessionRecord {
     const id = input.id?.trim() || `ses_${randomUUID().slice(0, 8)}`
     const existing = this.getSession(id)
@@ -266,15 +278,17 @@ export class AgentSessionStore {
     const now = Date.now()
     const title = input.title?.trim() || 'New Nyx Session'
     const role: ModelRoleId = input.role ?? 'coordinator'
+    const audience = input.audience ?? 'private'
     this.db.prepare(`
-      INSERT INTO sessions (id, title, role, route_override, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, title, role, input.routeOverride ?? null, now, now)
+      INSERT INTO sessions (id, title, role, route_override, audience, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, title, role, input.routeOverride ?? null, audience, now, now)
     return {
       id,
       title,
       role,
       ...(input.routeOverride === undefined ? {} : { routeOverride: input.routeOverride }),
+      audience,
       createdAt: now,
       updatedAt: now,
     }
@@ -291,6 +305,7 @@ export class AgentSessionStore {
       title: asStr(row.title),
       role: (asStr(row.role) || 'coordinator') as ModelRoleId,
       ...(routeOverride === undefined ? {} : { routeOverride }),
+      audience: asAudience(row.audience),
       createdAt: asNum(row.created_at),
       updatedAt: asNum(row.updated_at),
     }
@@ -308,6 +323,7 @@ export class AgentSessionStore {
         title: asStr(row.title),
         role: (asStr(row.role) || 'coordinator') as ModelRoleId,
         ...(routeOverride === undefined ? {} : { routeOverride }),
+        audience: asAudience(row.audience),
         createdAt: asNum(row.created_at),
         updatedAt: asNum(row.updated_at),
       }

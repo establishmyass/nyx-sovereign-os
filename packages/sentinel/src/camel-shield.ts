@@ -52,7 +52,7 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
 ]
 
-const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|browser_|mcp_|custom_)/
+const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|email_inbox_triage|connector_execute|browser_|mcp_|custom_)/
 const PRIVILEGED_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|'

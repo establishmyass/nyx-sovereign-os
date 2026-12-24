@@ -29,7 +29,9 @@ import {
 } from './camel-shield.ts'
 import {
   RateCircuitBreaker,
+  collectArgumentText,
   compileSentinelRules,
+  describeAction,
   evaluatePolicyRules,
   matchCatastrophicBlock,
   redactSecrets,
@@ -58,15 +60,19 @@ export {
   type PromptInjectionMatch,
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
+export { DEFAULT_POLICY_GROUPS, buildPolicyRules } from './default-policy.ts'
 export {
   RateCircuitBreaker,
   SentinelConfigError,
+  collectArgumentText,
   compileSentinelRules,
+  describeAction,
   evaluatePolicyRules,
   matchCatastrophicBlock,
   redactSecrets,
   serializeArgs,
   type CompiledSentinelRule,
+  type PolicyCallFacts,
 } from './rules.ts'
 
 export interface NyxSentinelOptions {
@@ -74,6 +80,8 @@ export interface NyxSentinelOptions {
   readonly maxCallsPerWindow?: number
   readonly windowMs?: number
   readonly rules?: readonly SentinelRule[]
+  /** Folder that rules on file paths treat as her own. */
+  readonly workspaceRoot?: string
   readonly approvalTimeoutMs?: number
   readonly trustLeaseDurationMs?: number
   readonly registerTools?: boolean
@@ -124,6 +132,7 @@ export class NyxSentinelService extends BaseNyxService {
       sessionId: req.ctx.sessionId,
       toolName: req.toolName,
       reason,
+      detail: describeAction(req.args),
     })
     const timeoutMs = this.opts.approvalTimeoutMs ?? 300_000
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -170,7 +179,8 @@ export class NyxSentinelService extends BaseNyxService {
     this.disposers.push(
       kernel.intercept<ToolPreExecuteRequest, ToolPreExecuteDecision>('tools:pre-execute', async (req, next) => {
         const argsText = redactSecrets(serializeArgs(req.args))
-        const catastrophic = matchCatastrophicBlock(req.toolName, argsText)
+        // Check the arguments whole and unmasked. `argsText` is cut and redacted for the records.
+        const catastrophic = matchCatastrophicBlock(req.toolName, collectArgumentText(req.args))
         if (catastrophic !== undefined) {
           this.recordAudit({
             sessionId: req.ctx.sessionId,
@@ -195,7 +205,11 @@ export class NyxSentinelService extends BaseNyxService {
           return { allow: false, reason, args: req.args }
         }
 
-        const ruleMatch = evaluatePolicyRules(this.compiledRules, req.toolName, argsText)
+        const ruleMatch = evaluatePolicyRules(this.compiledRules, req.toolName, argsText, {
+          args: req.args,
+          runsCommands: kernel.get<ToolRegistry>('tools')?.get(req.toolName)?.runsCommands === true,
+          ...(this.opts.workspaceRoot === undefined ? {} : { workspaceRoot: this.opts.workspaceRoot }),
+        })
         if (ruleMatch?.action === 'deny') {
           this.recordAudit({
             sessionId: req.ctx.sessionId,
@@ -214,7 +228,7 @@ export class NyxSentinelService extends BaseNyxService {
         const activeTaint = this.taintTracker.inspectSession(req.ctx.sessionId)
         const leaseActive = this.hasActiveLease(req.ctx.sessionId, req.toolName)
         if (activeTaint !== undefined && isPrivilegedSinkTool(req.toolName, req.args) && activeTaint.suspicious) {
-          const reason = `Anti-Zombie-Agent / CaMeL hold: session tainted by "${activeTaint.sourceTool}" (${activeTaint.matchedRule ?? 'suspicious'}).`
+          const reason = `Something she read with ${activeTaint.sourceTool} looks like an attempt to give her orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
           return this.handleAskHold(req, 'camel-ask', reason, next)
         }
 
@@ -224,13 +238,12 @@ export class NyxSentinelService extends BaseNyxService {
           && isExternalEgressSinkTool(req.toolName, req.args)
           && !leaseActive
         ) {
-          const reason = `Lethal Trifecta firewall: private read + untrusted ingress (${activeTaint.sourceTool}) + egress (${req.toolName}).`
+          const reason = `She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to send something out. Check that it holds nothing private.`
           return this.handleAskHold(req, 'camel-trifecta-ask', reason, next)
         }
 
         if (ruleMatch?.action === 'ask' && !leaseActive) {
-          const reason = `Sentinel approval required: ${ruleMatch.reason}`
-          return this.handleAskHold(req, 'ask', reason, next)
+          return this.handleAskHold(req, 'ask', ruleMatch.reason, next)
         }
 
         this.recordAudit({
@@ -349,7 +362,7 @@ export class NyxSentinelService extends BaseNyxService {
     return [...this.pending.values()].map(({ resolve: _r, ...rest }) => rest)
   }
 
-  createPendingApproval(input: { sessionId: string; toolName: string; reason: string }): {
+  createPendingApproval(input: { sessionId: string; toolName: string; reason: string; detail?: string }): {
     approval: PendingImApproval
     promise: Promise<ApprovalDecisionAction>
   } {
@@ -357,7 +370,7 @@ export class NyxSentinelService extends BaseNyxService {
     const expiresAt = Date.now() + (this.opts.approvalTimeoutMs ?? 300_000)
     let resolver!: (d: ApprovalDecisionAction) => void
     const promise = new Promise<ApprovalDecisionAction>((resolve) => { resolver = resolve })
-    const approval: PendingImApproval = { code, sessionId: input.sessionId, toolName: input.toolName, reason: input.reason, expiresAt }
+    const approval: PendingImApproval = { code, sessionId: input.sessionId, toolName: input.toolName, reason: input.reason, expiresAt, detail: input.detail ?? '' }
     this.pending.set(code, { ...approval, resolve: resolver })
     this.kernelRef?.emit('sentinel:approval-requested', approval)
     return { approval, promise }

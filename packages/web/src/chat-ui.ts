@@ -1130,6 +1130,7 @@ export const CHAT_SCRIPT = `
           html = '<div class="inline-act-title"><span>🛡️ 需要你的授权 · ' + esc(d.toolName || 'action') + '</span>' +
             '<span class="badge warn mono">' + esc(d.code) + '</span></div>' +
             '<div class="inline-act-meta">' + esc(d.reason || 'Sentinel 安全策略请求确认') + '</div>' +
+            (d.detail ? '<pre class="approval-detail">' + esc(d.detail) + '</pre>' : '') +
             '<div class="actions">' +
               '<button type="button" class="ok" data-inline-approve="approve" data-code="' + esc(d.code) + '">允许并继续</button>' +
               '<button type="button" data-inline-approve="trust" data-code="' + esc(d.code) + '">信任 30 分钟</button>' +

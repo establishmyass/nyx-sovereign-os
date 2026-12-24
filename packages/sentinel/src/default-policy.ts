@@ -1,0 +1,96 @@
+/**
+ * What Nyx asks about before she acts, grouped the way an owner thinks about it.
+ * `nyx up`, `nyx ask` and every other boot through `createNyxOs` use these rules.
+ * @module @nyx-os/sentinel/default-policy
+ */
+
+import type { PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
+
+/** Home Assistant domains where a wrong call is harmless and easy to undo. */
+const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player', 'scene', 'input_boolean', 'input_number', 'input_select']
+
+export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
+  {
+    id: 'commands',
+    label: 'Run commands on the server',
+    defaultAction: 'ask',
+    rules: [
+      { toolPattern: '^process_manage$', argEquals: { op: ['list', 'logs'] }, exempt: true },
+      { toolPattern: '^(?:bash|bash_exec|bash_persistent|pwsh|pwsh_persistent|process_manage)$' },
+      // Any other tool that starts a shell, such as a `custom_*` shell template.
+      { toolPattern: '', runsCommands: true },
+    ],
+    reason: 'She wants to run a command on the server.',
+  },
+  {
+    id: 'remote',
+    label: 'Run commands on your other devices',
+    defaultAction: 'ask',
+    rules: [{ toolPattern: '^(?:ssh_exec|mesh_dispatch)$' }],
+    reason: 'She wants to run a command on another device.',
+  },
+  {
+    id: 'files',
+    label: 'Change files outside her workspace',
+    defaultAction: 'ask',
+    rules: [{ toolPattern: '^fs_(?:write|edit)$', pathOutsideWorkspace: 'path' }],
+    reason: 'She wants to change a file outside her workspace.',
+  },
+  {
+    id: 'tools',
+    label: 'Add tools and plugins',
+    defaultAction: 'ask',
+    rules: [
+      { toolPattern: '^(?:forge_create_tool|mcp_connect_server)$' },
+      { toolPattern: '^forge_toggle_tool$', argEquals: { enabled: [true] } },
+    ],
+    reason: 'She wants to add a tool or plugin that can act on its own.',
+  },
+  {
+    id: 'messages',
+    label: 'Message other people',
+    defaultAction: 'ask',
+    rules: [
+      { toolPattern: '^channel_send$', argPresent: ['to'] },
+      { toolPattern: '^channel_send$', argPresent: ['targetId'] },
+      { toolPattern: '^mesh_a2a_delegate$' },
+    ],
+    reason: 'She wants to send a message to someone other than you.',
+  },
+  {
+    id: 'home',
+    label: 'Control locks, alarms and other home devices',
+    defaultAction: 'ask',
+    rules: [
+      { toolPattern: '^mesh_iot_control$', argEquals: { mode: ['list_states', 'get_state'] }, exempt: true },
+      { toolPattern: '^mesh_iot_control$', argEquals: { domain: LOW_RISK_HOME_DOMAINS }, exempt: true },
+      { toolPattern: '^mesh_iot_control$' },
+    ],
+    reason: 'She wants to control a device in your home.',
+  },
+  {
+    id: 'own-requests',
+    label: 'Approve something she proposed herself',
+    defaultAction: 'ask',
+    rules: [
+      { toolPattern: '^(?:draft_decide|skill_decide_diff)$', argEquals: { decision: ['approve'] } },
+      { toolPattern: '^skydive_confirm_action$', argEquals: { decision: ['confirm'] } },
+    ],
+    reason: 'She wants to approve something that she proposed.',
+  },
+]
+
+/**
+ * Turn the groups into ordered rules.
+ * @param overrides - the owner's own choice for a group id. Groups without one use their default.
+ */
+export function buildPolicyRules(
+  overrides: Readonly<Record<string, SentinelAction>> = {},
+  groups: readonly PolicyGroup[] = DEFAULT_POLICY_GROUPS,
+): SentinelRule[] {
+  return groups.flatMap(group => group.rules.map(({ exempt, ...matcher }) => ({
+    ...matcher,
+    action: exempt === true ? 'allow' as const : (overrides[group.id] ?? group.defaultAction),
+    reason: group.reason,
+  })))
+}
