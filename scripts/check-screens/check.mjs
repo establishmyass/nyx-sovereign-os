@@ -70,6 +70,8 @@ async function openTab() {
   await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail })
   const waiting = new Map()
   const problems = []
+  /** Requests without an end, for finding out why something hangs. */
+  const requests = new Map()
   let id = 0
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data)
@@ -78,6 +80,12 @@ async function openTab() {
       waiting.delete(message.id)
       if (message.error) fail(new Error(message.error.message))
       else done(message.result)
+    } else if (message.method === 'Network.requestWillBeSent') {
+      requests.set(message.params.requestId, `${message.params.request.method} ${message.params.request.url.replace(HOME, '')}`)
+    } else if (message.method === 'Network.loadingFinished') {
+      requests.delete(message.params.requestId)
+    } else if (message.method === 'Network.loadingFailed') {
+      requests.set(message.params.requestId, `${requests.get(message.params.requestId)}: ${message.params.errorText}`)
     } else if (message.method === 'Runtime.exceptionThrown') {
       const { exception, text } = message.params.exceptionDetails
       problems.push(exception?.description ?? text)
@@ -86,14 +94,14 @@ async function openTab() {
     }
   }
   const send = (method, params = {}) => new Promise((done, fail) => { id += 1; waiting.set(id, { done, fail }); socket.send(JSON.stringify({ id, method, params })) })
-  await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable')
+  await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable'); await send('Network.enable')
   const run = async (expression) => {
     const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true })
     if (exceptionDetails !== undefined) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
     return result.value
   }
   const tab = {
-    problems, run, send,
+    problems, requests, run, send,
     async size(name) {
       await send('Emulation.setDeviceMetricsOverride', SIZES[name])
       await send('Emulation.setTouchEmulationEnabled', { enabled: SIZES[name].mobile })
@@ -186,6 +194,7 @@ try {
       console.log(`ok      ${title}`)
     } catch (error) {
       failed += 1
+      console.log(`Open or failed requests: ${[...page.requests.values()].slice(-15).join(' | ')}`)
       console.log(`FAILED  ${title}\n        ${String(error.message).replaceAll('\n', '\n        ')}`)
       await page.shot(`failed-${file.replace('.mjs', '')}`).catch(() => undefined)
     }
