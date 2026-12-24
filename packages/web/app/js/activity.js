@@ -54,8 +54,10 @@ export function activitySide() {
     const place = placeOf(run.sessionId)
     const isPlan = planOf(run.title) !== undefined
     const asked = runTitle(run.title)
-    // The first line of her answer says what came out. A heading or a list has none.
-    const outcome = plain((run.outcome ?? '').split(/\n\s*\n/)[0]).replace(/:$/, '')
+    // The start of her answer says what came out. One that only leads up to a list needs the list too.
+    const said = run.outcome ?? ''
+    const start = said.split(/\n\s*\n/)[0]
+    const outcome = plain(/:\W*$/.test(start) ? said : start).replace(/:$/, '')
     const about = [outcome === '' || isPlan ? '' : asked, run.status === 'done' ? '' : t(label), place === '' ? '' : t(`from ${place}`), isPlan ? outcome === '' ? t('Planned') : asked : '', run.toolCalls > 0 ? t(`${run.toolCalls} ${run.toolCalls === 1 ? 'step' : 'steps'}`) : ''].filter(Boolean).join(' · ')
     const link = h('a.row.run', { href: `/?chat=${encodeURIComponent(run.sessionId)}`, data: { nav: '1' } },
       h(`span.mark${tone === '' ? '' : `.${tone}`}`, {}, icon(isPlan && run.status === 'done' ? 'clock' : image)),

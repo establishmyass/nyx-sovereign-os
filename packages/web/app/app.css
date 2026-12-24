@@ -441,7 +441,7 @@ dialog .code pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: 
 .question .buttons button { flex: 1 1 7rem; }
 .question .buttons .wide, .draft .buttons .primary { flex-basis: 100%; min-height: 2.75rem; }
 /* The card says that she waits. */
-.hers:has(.question:not(.answered)) .writing::after { display: none; }
+body:has(.question:not(.answered)) .writing::after { display: none; }
 .question small { color: var(--soft); }
 .question .kind { display: flex; align-items: center; gap: .5rem; }
 .question .kind svg.i { width: 1.15rem; height: 1.15rem; }
