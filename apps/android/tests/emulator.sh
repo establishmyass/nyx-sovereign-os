@@ -14,7 +14,8 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 
 # Only what the licenses that this computer comes with already cover. It answers no question.
-"$tools/sdkmanager" --install emulator platform-tools "$image" < /dev/null > /tmp/sdk.log || { tail -n 20 /tmp/sdk.log; exit 1; }
+fetch() { "$tools/sdkmanager" --install emulator platform-tools "$image" < /dev/null > /tmp/sdk.log; }
+fetch || { sleep 20; fetch; } || { tail -n 20 /tmp/sdk.log; exit 1; }
 echo no | "$tools/avdmanager" create avd --force --name nyx --package "$image" --device pixel_6 > /dev/null
 nohup "$ANDROID_HOME/emulator/emulator" -avd nyx -no-window -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -memory 3072 -cores 4 > /tmp/emulator.log 2>&1 &
 timeout 60 "$ANDROID_HOME/platform-tools/adb" wait-for-device || { tail -n 30 /tmp/emulator.log; exit 1; }
