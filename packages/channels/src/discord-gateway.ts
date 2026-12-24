@@ -16,6 +16,7 @@ export interface DiscordInboundMessage {
 export class DiscordGatewayBridge {
   private readonly botToken: string
   private readonly allowedUserIds: ReadonlySet<string>
+  private readonly onBlocked: ((userId: string, userName: string) => void) | undefined
   private readonly onMessage: (msg: DiscordInboundMessage) => Promise<string>
   private readonly fetchFn: typeof fetch
   private ws: WebSocket | undefined
@@ -26,12 +27,15 @@ export class DiscordGatewayBridge {
 
   constructor(options: {
     readonly botToken: string
-    readonly allowedUserIds?: readonly string[]
+    /** The owner's Discord user ids. Nobody else gets an answer, so an empty list lets nobody in. */
+    readonly allowedUserIds: readonly string[]
+    readonly onBlocked?: (userId: string, userName: string) => void
     readonly onMessage: (msg: DiscordInboundMessage) => Promise<string>
     readonly fetchFn?: typeof fetch
   }) {
     this.botToken = options.botToken
-    this.allowedUserIds = new Set(options.allowedUserIds ?? [])
+    this.allowedUserIds = new Set(options.allowedUserIds)
+    this.onBlocked = options.onBlocked
     this.onMessage = options.onMessage
     this.fetchFn = options.fetchFn ?? fetch
   }
@@ -58,7 +62,8 @@ export class DiscordGatewayBridge {
     }
   }
 
-  private async handlePayload(raw: string): Promise<void> {
+  /** Process one gateway payload. Public so tests can use it without a connection. */
+  async handlePayload(raw: string): Promise<void> {
     let payload: { op?: number; t?: string | null; s?: number | null; d?: Record<string, unknown> | null }
     try {
       payload = JSON.parse(raw) as typeof payload
@@ -95,11 +100,14 @@ export class DiscordGatewayBridge {
       const msg = payload.d
       const author = msg.author as { id?: string; username?: string; bot?: boolean } | undefined
       if (!author?.id || author.bot === true) return
-      if (this.allowedUserIds.size > 0 && !this.allowedUserIds.has(author.id)) return
       const isDm = msg.guild_id === undefined || msg.guild_id === null
       const rawContent = typeof msg.content === 'string' ? msg.content : ''
       const mentioned = this.botUserId !== undefined && rawContent.includes(`<@${this.botUserId}>`)
       if (!isDm && !mentioned) return
+      if (!this.allowedUserIds.has(author.id)) {
+        this.onBlocked?.(author.id, author.username ?? author.id)
+        return
+      }
       const cleaned = this.botUserId
         ? rawContent.replaceAll(`<@${this.botUserId}>`, '').replaceAll(`<@!${this.botUserId}>`, '').trim()
         : rawContent.trim()

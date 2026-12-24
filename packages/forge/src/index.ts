@@ -231,6 +231,7 @@ export class NyxForgeService extends BaseNyxService {
       name: record.name,
       description: `${record.description} [forged:${record.kind}:v${record.version}]`,
       parameters,
+      ...(record.kind === 'shell-template' ? { runsCommands: true } : {}),
       execute: async (args, callCtx): Promise<ForgedExecutionResult> => {
         const start = performance.now()
         try {

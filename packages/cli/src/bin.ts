@@ -9,7 +9,14 @@ import type { ModelRoleId } from '@nyx-os/router'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
-import { NYX_OS_VERSION, createNyxOs, exportSovereignBackup, importSovereignBackup } from './index.ts'
+import {
+  NYX_OS_VERSION,
+  createNyxOs,
+  describeClosedChannels,
+  exportSovereignBackup,
+  importSovereignBackup,
+} from './index.ts'
+import { answerApprovalsInTerminal } from './terminal-approvals.ts'
 
 function readFlag(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag)
@@ -31,7 +38,8 @@ async function main(): Promise<void> {
       '',
       'Usage:',
       '  nyx up [--host 127.0.0.1] [--port 3080]       Start Cockpit PWA, APIs, A2A RPC & channels',
-      '  nyx ask [--role R] [--route M] "<prompt>"     Run one autonomous ReAct turn and print reply',
+      '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
+      '                                                Asks here before a risky step. --yes approves them all',
       '  nyx pair <vps-url> <6-digit-code>             Pair this PC with a Nyx OS VPS (saves 0600 cache)',
       '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
       '  nyx vault list | set <KEY> <VALUE> | delete <KEY>',
@@ -178,6 +186,7 @@ async function main(): Promise<void> {
       for (const [label, ok, detail] of checks) {
         console.log(`  ${ok ? '[ok]  ' : '[miss]'} ${label} (${detail})`)
       }
+      for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`  [note] ${line}`)
     } finally {
       await os.shutdown()
     }
@@ -191,13 +200,16 @@ async function main(): Promise<void> {
     for (let i = 1; i < argv.length; i += 1) {
       const tok = argv[i] ?? ''
       if (tok === '--role' || tok === '--route') { i += 1; continue }
+      if (tok === '--yes') continue
       promptParts.push(tok)
     }
     const prompt = promptParts.join(' ').trim()
     if (prompt.length === 0) {
-      console.error('Usage: nyx ask [--role R] [--route M] "<prompt>"')
+      console.error('Usage: nyx ask [--role R] [--route M] [--yes] "<prompt>"')
       process.exit(1)
     }
+    const approveAll = argv.includes('--yes')
+    const canAnswer = approveAll || (process.stdin.isTTY === true && process.stderr.isTTY === true)
     const os = await createNyxOs({
       enableTelegramPolling: false,
       enableDiscordGateway: false,
@@ -205,7 +217,10 @@ async function main(): Promise<void> {
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
       dreamIntervalMs: 0,
+      // With nobody to answer, a risky step is refused at once instead of waiting for an approval.
+      sentinelBlockOnAsk: canAnswer,
     })
+    if (canAnswer) answerApprovalsInTerminal(os, { approveAll })
     try {
       const res = await os.agent.chat({
         message: prompt,
@@ -240,6 +255,7 @@ async function main(): Promise<void> {
     console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} native weapons mounted across ${os.kernel.listServices().length} services.`)
     console.log(`Cockpit URL: http://${displayHost}:${actualPort}/?token=${os.http.authToken}`)
     console.log(`Healthcheck: http://${displayHost}:${actualPort}/api/health`)
+    for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`Note: ${line}`)
 
     const stop = async (): Promise<void> => {
       await os.shutdown()

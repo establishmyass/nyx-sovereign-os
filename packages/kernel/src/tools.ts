@@ -22,6 +22,8 @@ export interface NyxToolCallContext {
   readonly sessionId: string
   readonly actor: string
   readonly signal?: AbortSignal
+  /** When set, only these tools may run in this call, whatever the model asks for. */
+  readonly allowedTools?: ReadonlySet<string>
   readonly kernel: NyxKernel
 }
 
@@ -36,6 +38,8 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly description: string
   readonly parameters: Readonly<Record<string, NyxToolParameter>>
   readonly rawInputSchema?: Readonly<Record<string, unknown>>
+  /** The tool starts a shell or another program on this server. */
+  readonly runsCommands?: boolean
   readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
 }
 
@@ -156,6 +160,9 @@ export class ToolRegistry {
     ctx: Omit<NyxToolCallContext, 'kernel'>,
   ): Promise<{ ok: boolean; output: string; raw?: unknown; blocked?: boolean }> {
     const tool = this.tools.get(name)
+    if (ctx.allowedTools !== undefined && !ctx.allowedTools.has(name)) {
+      return { ok: false, blocked: true, output: `Tool "${name}" is not available in this conversation.` }
+    }
     if (tool === undefined) {
       return { ok: false, output: `Tool "${name}" is not registered.` }
     }

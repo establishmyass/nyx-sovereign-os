@@ -151,6 +151,7 @@ describe('@nyx-os/channels', () => {
         WHATSAPP_APP_SECRET: 'wa-secret',
         WHATSAPP_ALLOWED_PHONES: '15551234567',
         SLACK_SIGNING_SECRET: 'slk-secret',
+        SLACK_ALLOWED_USER_IDS: 'U1',
         EMAIL_INBOX_API_URL: 'https://inbox.example.test/unread',
         SOVEREIGN_INBOUND_SECRET: 'inb-secret',
       },
@@ -278,6 +279,7 @@ describe('@nyx-os/channels', () => {
         FEISHU_VERIFICATION_TOKEN: 'fs-verify-77',
         FEISHU_WEBHOOK_URL: 'https://open.feishu.cn/open-apis/bot/v2/hook/mock-hook',
         FEISHU_WEBHOOK_SECRET: 'fs-hmac-secret',
+        FEISHU_ALLOWED_USER_IDS: 'ou_owner',
       },
     })
     http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'tok' })

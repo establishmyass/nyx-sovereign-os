@@ -38,6 +38,8 @@ export interface TelegramBridgeHooks {
   readonly onMessage?: (ctx: {
     readonly chatId: string
     readonly userId: string
+    /** The owner's own chat with the bot. Anything else is a group that other people read. */
+    readonly isPrivate: boolean
     readonly text: string
     readonly media: readonly TelegramMediaItem[]
     readonly onProgressDelta?: (fullTextSoFar: string) => Promise<void>
@@ -45,6 +47,7 @@ export interface TelegramBridgeHooks {
   readonly onCommand?: (ctx: {
     readonly chatId: string
     readonly userId: string
+    readonly isPrivate: boolean
     readonly command: string
     readonly arg: string
   }) => Promise<string>
@@ -96,7 +99,8 @@ export class TelegramBotBridge {
     this.fetchImpl = options.fetchFn ?? fetch
     this.hooks = options.hooks ?? {}
     for (const id of this.allowedUsers) {
-      if (/^-?\d+$/.test(id)) this.knownChatIds.add(id)
+      // A private chat has the same id as the user. Group ids are negative and never get alerts or approvals.
+      if (/^\d+$/.test(id)) this.knownChatIds.add(id)
     }
   }
 
@@ -220,11 +224,13 @@ export class TelegramBotBridge {
 
   /** Broadcast a Sentinel pending approval card with inline Approve / Trust 30m / Deny buttons. */
   async sendApprovalRequest(approval: PendingImApproval): Promise<number> {
+    const detail = approval.detail
     const text = [
-      `Sentinel approval required [${approval.code}]`,
-      `Tool: ${approval.toolName}`,
-      `Session: ${approval.sessionId}`,
-      `Reason: ${approval.reason}`,
+      `Nyx needs your approval [${approval.code}]`,
+      approval.reason,
+      '',
+      `${approval.toolName} ${detail.slice(0, 3000)}`.trim(),
+      ...(detail.length > 3000 ? ['', `This is shortened. Read all ${detail.length} characters in the app before you approve.`] : []),
     ].join('\n')
     const markup = {
       inline_keyboard: [[
@@ -270,6 +276,10 @@ export class TelegramBotBridge {
       const userId = String(cb.from.id)
       if (!this.isAllowed(userId)) {
         await this.callApi('answerCallbackQuery', { callback_query_id: cb.id, text: 'Unauthorized' }).catch(() => {})
+        return
+      }
+      if (cb.message !== undefined && String(cb.message.chat.id) !== userId) {
+        await this.callApi('answerCallbackQuery', { callback_query_id: cb.id, text: 'Decide this in our private chat.' }).catch(() => {})
         return
       }
       const data = cb.data ?? ''
@@ -321,7 +331,8 @@ export class TelegramBotBridge {
     if (!this.isAllowed(userId)) return
 
     const chatId = String(msg.chat.id)
-    this.knownChatIds.add(chatId)
+    const isPrivate = chatId === userId
+    if (isPrivate) this.knownChatIds.add(chatId)
     const rawText = (msg.text ?? msg.caption ?? '').trim()
 
     if (rawText.length > 0) {
@@ -334,6 +345,10 @@ export class TelegramBotBridge {
           await this.sendMessage(chatId, stopped ? 'Stopped active run.' : 'No active run to stop.')
           return
         }
+        if (!isPrivate && ['approve', 'trust', 'deny'].includes(command)) {
+          await this.sendMessage(chatId, 'Decide this in our private chat.')
+          return
+        }
         if ((command === 'approve' || command === 'trust' || command === 'deny') && arg.length > 0) {
           const actor = msg.from?.username ? `telegram:${msg.from.username}` : `telegram:${userId}`
           const resolved = this.hooks.onApprovalDecision?.(arg.toUpperCase(), command, actor) ?? false
@@ -344,7 +359,7 @@ export class TelegramBotBridge {
           return
         }
         if (this.hooks.onCommand !== undefined) {
-          const reply = await this.hooks.onCommand({ chatId, userId, command, arg })
+          const reply = await this.hooks.onCommand({ chatId, userId, isPrivate, command, arg })
           if (reply.length > 0) await this.sendMessage(chatId, reply)
           return
         }
@@ -408,6 +423,7 @@ export class TelegramBotBridge {
       const reply = await this.hooks.onMessage({
         chatId,
         userId,
+        isPrivate,
         text: rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]'),
         media,
         onProgressDelta,

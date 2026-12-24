@@ -4,6 +4,8 @@
  * @module @nyx-os/sentinel/rules
  */
 
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { NyxError } from '@nyx-os/kernel'
 import type { SentinelAction, SentinelRule } from './types.ts'
 
@@ -43,8 +45,19 @@ export class SentinelConfigError extends NyxError {
 export interface CompiledSentinelRule {
   readonly toolRegex: RegExp
   readonly argRegex?: RegExp
+  readonly argEquals?: Readonly<Record<string, readonly (string | number | boolean)[]>>
+  readonly argPresent?: readonly string[]
+  readonly pathOutsideWorkspace?: string
+  readonly runsCommands?: true
   readonly action: SentinelAction
   readonly reason: string
+}
+
+/** Facts about a call that a rule can use next to the tool name. */
+export interface PolicyCallFacts {
+  readonly args?: Readonly<Record<string, unknown>>
+  readonly runsCommands?: boolean
+  readonly workspaceRoot?: string
 }
 
 /**
@@ -75,6 +88,10 @@ export function compileSentinelRules(rules: readonly SentinelRule[]): CompiledSe
     return {
       toolRegex,
       ...(argRegex === undefined ? {} : { argRegex }),
+      ...(rule.argEquals === undefined ? {} : { argEquals: rule.argEquals }),
+      ...(rule.argPresent === undefined ? {} : { argPresent: rule.argPresent }),
+      ...(rule.pathOutsideWorkspace === undefined ? {} : { pathOutsideWorkspace: rule.pathOutsideWorkspace }),
+      ...(rule.runsCommands === undefined ? {} : { runsCommands: rule.runsCommands }),
       action: rule.action,
       reason: rule.reason,
     }
@@ -115,6 +132,56 @@ export function redactSecrets(text: string): string {
   return out
 }
 
+/** Every string inside the arguments, whole and unescaped, so that nothing hides behind length or JSON quoting. */
+export function collectArgumentText(args: unknown): string {
+  const parts: string[] = []
+  const seen = new Set<object>()
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') {
+      parts.push(value)
+    } else if (typeof value === 'object' && value !== null && !seen.has(value)) {
+      seen.add(value)
+      for (const [key, item] of Object.entries(value)) {
+        parts.push(key)
+        visit(item)
+      }
+    }
+  }
+  visit(args)
+  return parts.join('\n')
+}
+
+const DETAIL_MAX_CHARS = 4000
+
+/** Describe the exact action for the person who approves it. Known secrets are masked, and a cut is always stated. */
+export function describeAction(args: Readonly<Record<string, unknown>>): string {
+  const lines = Object.entries(args)
+    .filter(([, value]) => value !== undefined && value !== '')
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : serializeArgs(value, 100_000)}`)
+  const text = redactSecrets(lines.join('\n'))
+  if (text.length <= DETAIL_MAX_CHARS) return text
+  const half = Math.floor(DETAIL_MAX_CHARS / 2)
+  return `${text.slice(0, half)}\n[... ${text.length - half * 2} characters not shown ...]\n${text.slice(-half)}`
+}
+
+function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefined): boolean {
+  if (typeof rawPath !== 'string' || workspaceRoot === undefined) return true
+  const root = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : resolve(workspaceRoot)
+  // Follow links in the part of the path that exists, so a link can't lead out of the workspace.
+  let existing = resolve(root, rawPath.trim())
+  const rest: string[] = []
+  while (!existsSync(existing) && dirname(existing) !== existing) {
+    // A link to something that doesn't exist yet would be created at the far end.
+    if (lstatSync(existing, { throwIfNoEntry: false }) !== undefined) return true
+    rest.unshift(basename(existing))
+    existing = dirname(existing)
+  }
+  const inside = relative(root, join(realpathSync(existing), ...rest))
+  if (inside === '..' || inside.startsWith(`..${sep}`) || resolve(inside) === inside) return true
+  // Git runs programs that its own folder names.
+  return inside.split(sep).includes('.git')
+}
+
 /**
  * Check non-bypassable catastrophic patterns before any user policy rule runs.
  * @param toolName - invoked tool name.
@@ -136,16 +203,26 @@ export function matchCatastrophicBlock(toolName: string, argsText: string): stri
  * @param rules - compiled policy rules.
  * @param toolName - invoked tool name.
  * @param argsText - serialized tool arguments.
+ * @param facts - the arguments themselves and what is known about the tool.
  * @returns matched action and reason, or `undefined` when no rule matches.
  */
 export function evaluatePolicyRules(
   rules: readonly CompiledSentinelRule[],
   toolName: string,
   argsText: string,
+  facts: PolicyCallFacts = {},
 ): { action: SentinelAction; reason: string } | undefined {
+  const args = facts.args ?? {}
   for (const rule of rules) {
     if (!rule.toolRegex.test(toolName)) continue
     if (rule.argRegex !== undefined && !rule.argRegex.test(argsText)) continue
+    if (rule.runsCommands === true && facts.runsCommands !== true) continue
+    if (rule.argEquals !== undefined
+      && !Object.entries(rule.argEquals).every(([key, allowed]) => allowed.some(value => value === args[key]))) continue
+    if (rule.argPresent !== undefined
+      && !rule.argPresent.every(key => args[key] !== undefined && args[key] !== null && String(args[key]).trim() !== '')) continue
+    if (rule.pathOutsideWorkspace !== undefined
+      && !isPathOutsideWorkspace(args[rule.pathOutsideWorkspace], facts.workspaceRoot)) continue
     return { action: rule.action, reason: rule.reason }
   }
   return undefined
