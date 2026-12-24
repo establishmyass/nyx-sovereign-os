@@ -41,6 +41,8 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 10
 
 A tool call passes through `sentinel` before it runs. The rules put it into one of the groups that stand under Settings, Permissions. For "ask", the run stops and is saved. The question goes to the app, as an alert and to Telegram, and any of them can answer. The step runs only if what the owner saw is exactly what would run, and only once.
 
+Changes on the server itself go one step further. `deploy/vps/server-care/helper.py` runs there as root, with a fixed list of steps and one socket that only her container has. It writes the question itself, and checks a signature over it that only a device of the owner can make. `sentinel` just carries both.
+
 Text from mail, web pages, files and other services is marked as information. A plan that starts from an outside call runs without the owner's memory, files and accounts.
 
 ## Checks

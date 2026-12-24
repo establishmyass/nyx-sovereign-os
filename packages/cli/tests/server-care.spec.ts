@@ -235,7 +235,7 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
       ...['ssh', 'ssh.service', 'door', 'takes-ssh', 'takes-a-target', 'autossh', 'csf', 'ufw', 'docker', 'systemd-logind', 'nothing-here'].map(name => ['restart_service', { name }] as [string, unknown]),
       ...['nginx; reboot', '--help', '-H root@evil', '../ssh', 'nginx ssh', 'nginx\nssh', '$(reboot)', '', 7, null, ['nginx'], { a: 1 }, 'a'.repeat(5000)].map(name => ['restart_service', { name }] as [string, unknown]),
       ...['blog', 'sovereign-agent', 'nyx blog', ''].map(name => ['restart_container', { name }] as [string, unknown]),
-      ['restart_service', { name: 'nginx', then: 'reboot' }], ['backup', { path: '/etc' }], ['install_updates', { packages: ['evil'] }],
+      ['restart_service', { name: 'nginx', also: 'reboot' }], ['backup', { path: '/etc' }], ['install_updates', { packages: ['evil'] }],
       ['restart_server', { at: 'now' }], ['restart_server', { at: 5 }], ['restart_server', { at: Math.floor(Date.now() / 1000) + 9 * 86_400 }], ['restart_server', { at: true }],
       ['run', { command: 'id' }], ['firewall_off', {}], ['__init__', {}], ['cancel_restart', {}], ['backup', 'x'], ['backup', [1]],
     ]
