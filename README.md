@@ -36,6 +36,8 @@ node packages/cli/dist/bin.js backup --out nyx-state.nyxbak --passphrase "your-s
 node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 ```
 
+The first start prints a setup link. Open it to choose a password and add your authenticator app. After that every device signs in with both, and gets a key of its own that you can take away. Lost your phone? `node packages/cli/dist/bin.js auth reset --yes` on the server gives you a new setup link and keeps her memory.
+
 Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `NYX_ALLOW_PLAN_SIGN_IN=true`.
 
 ### What she asks before doing

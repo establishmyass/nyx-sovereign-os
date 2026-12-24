@@ -4,7 +4,8 @@
  * @module @nyx-os/cli/bin
  */
 
-import { CredentialsVault } from '@nyx-os/kernel'
+import { NyxAuthService } from '@nyx-os/auth'
+import { CredentialsVault, NyxKernel } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
@@ -21,6 +22,72 @@ import { answerApprovalsInTerminal } from './terminal-approvals.ts'
 function readFlag(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag)
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined
+}
+
+function resolveHome(argv: readonly string[]): string {
+  return readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+}
+
+/** Where a browser reaches this server. */
+function publicUrl(host: string, port: number): string {
+  const configured = process.env.NYX_PUBLIC_URL?.trim().replace(/\/+$/, '')
+  return configured || `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`
+}
+
+/** The owner's way back in. It works on the server itself, also while Nyx is running. */
+async function runAuthCommand(argv: readonly string[]): Promise<void> {
+  const homeDir = resolveHome(argv)
+  const kernel = new NyxKernel()
+  kernel.provide('vault', new CredentialsVault({ homeDir }))
+  const auth = await kernel.mount(new NyxAuthService({ dbPath: join(homeDir, 'state', 'auth.sqlite') }))
+  const url = publicUrl(process.env.NYX_HOST ?? '127.0.0.1', Number(process.env.NYX_PORT ?? process.env.SOVEREIGN_PORT ?? '3080'))
+  const printSetupLink = (): void => {
+    console.log(`Open this link within an hour to set your password and authenticator app:\n${url}/setup#token=${auth.createSetupKey()}`)
+  }
+  try {
+    switch (argv[1] ?? 'status') {
+      case 'status':
+        console.log(auth.isSetUp
+          ? `Set up. ${auth.listDevices().length} device(s) signed in, ${auth.recoveryCodesLeft()} recovery code(s) left.`
+          : 'Not set up yet. Run "nyx auth setup-link".')
+        return
+      case 'setup-link':
+        printSetupLink()
+        return
+      case 'devices':
+        for (const device of auth.listDevices()) {
+          console.log(`${device.id}  ${device.name}  last used ${new Date(device.lastSeenAt).toISOString()} from ${device.lastIp || 'the server'}`)
+        }
+        return
+      case 'add-device':
+        console.log(`Key (shown once, use it as "Authorization: Bearer <key>"): ${auth.addDevice({ name: argv[2] ?? 'Command line' }).key}`)
+        return
+      case 'remove-device': {
+        const id = argv[2] ?? ''
+        if (id === '--all') console.log(`Removed ${auth.removeOtherDevices(undefined)} device(s).`)
+        else if (auth.removeDevice(id)) console.log('Removed.')
+        else {
+          console.error('No device has that id. "nyx auth devices" lists them.')
+          process.exitCode = 1
+        }
+        return
+      }
+      case 'reset':
+        if (!argv.includes('--yes')) {
+          console.error('This removes your password, authenticator app, recovery codes and every signed-in device. Nyx keeps her memory and files.\nRun "nyx auth reset --yes" to go on.')
+          process.exitCode = 1
+          return
+        }
+        auth.reset()
+        printSetupLink()
+        return
+      default:
+        console.error('Usage: nyx auth status | setup-link | devices | add-device <name> | remove-device <id>|--all | reset --yes')
+        process.exitCode = 1
+    }
+  } finally {
+    await kernel.shutdown()
+  }
 }
 
 async function main(): Promise<void> {
@@ -42,6 +109,8 @@ async function main(): Promise<void> {
       '                                                Asks here before a risky step. --yes approves them all',
       '  nyx pair <vps-url> <6-digit-code>             Pair this PC with a Nyx OS VPS (saves 0600 cache)',
       '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
+      '  nyx auth status | setup-link | devices | remove-device <id> | reset --yes',
+      '                                                Your sign-in, and the way back in if you lose your phone',
       '  nyx vault list | set <KEY> <VALUE> | delete <KEY>',
       '  nyx backup [--out <file.nyxbak>] [--passphrase <pw>]',
       '  nyx restore <file.nyxbak> [--passphrase <pw>]',
@@ -57,7 +126,7 @@ async function main(): Promise<void> {
       console.error('Usage: nyx pair <vps-url> <6-digit-code> [--node-id id] [--name name]')
       process.exit(1)
     }
-    const homeDir = readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+    const homeDir = resolveHome(argv)
     const nodeId = readFlag(argv, '--node-id') ?? process.env.PC_NODE_ID ?? 'home-pc'
     const name = readFlag(argv, '--name') ?? process.env.PC_NODE_NAME ?? hostname()
     const platform = process.platform === 'darwin' ? 'macos' : (process.platform === 'win32' ? 'windows' : 'linux')
@@ -97,8 +166,13 @@ async function main(): Promise<void> {
     return
   }
 
+  if (cmd === 'auth') {
+    await runAuthCommand(argv)
+    return
+  }
+
   if (cmd === 'vault') {
-    const homeDir = readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+    const homeDir = resolveHome(argv)
     const vault = new CredentialsVault({ homeDir })
     const sub = argv[1] ?? 'list'
     if (sub === 'list') {
@@ -132,7 +206,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'backup') {
-    const homeDir = readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+    const homeDir = resolveHome(argv)
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const outPath = readFlag(argv, '--out') ?? join(process.cwd(), `nyx-backup-${stamp}.nyxbak`)
     const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
@@ -147,7 +221,7 @@ async function main(): Promise<void> {
       console.error('Usage: nyx restore <file.nyxbak> [--passphrase <pw>] [--home <dir>]')
       process.exit(1)
     }
-    const homeDir = readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+    const homeDir = resolveHome(argv)
     const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
     const res = importSovereignBackup({ homeDir, inPath, passphrase })
     console.log(`Restored ${res.restoredFiles} file(s) into ${res.homeDir}.`)
@@ -253,7 +327,10 @@ async function main(): Promise<void> {
       : (host ?? process.env.NYX_HOST ?? '127.0.0.1')
     const actualPort = os.http.port ?? 3080
     console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} native weapons mounted across ${os.kernel.listServices().length} services.`)
-    console.log(`Cockpit URL: http://${displayHost}:${actualPort}/?token=${os.http.authToken}`)
+    const url = publicUrl(displayHost, actualPort)
+    console.log(os.auth.isSetUp
+      ? `Open Nyx: ${url}/`
+      : `Set up your sign-in here: ${url}/setup#token=${os.http.authToken}`)
     console.log(`Healthcheck: http://${displayHost}:${actualPort}/api/health`)
     for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`Note: ${line}`)
 

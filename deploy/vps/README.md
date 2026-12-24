@@ -9,9 +9,9 @@ git clone https://github.com/establishmyass/nyx-sovereign-os.git
 cd nyx-sovereign-os/deploy/vps
 cp .env.example .env
 chmod 600 .env
-docker run --rm caddy:2-alpine caddy hash-password --plaintext 'your-strong-password'
-# Fill in domain, bcrypt hash, VNC_PASSWORD, and model/subscription keys in .env
+# Fill in SOVEREIGN_DOMAIN, VNC_PASSWORD and DEEPSEEK_API_KEY in .env
 ./install.sh --mode docker
+./sovereignctl setup-link   # open this link to set your password and authenticator app
 ./sovereignctl doctor
 ./sovereignctl status
 ```
@@ -33,7 +33,17 @@ The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --p
 
 ## 3. Unified Nyx OS v4.1 Cockpit PWA (`/` and `/sovereign`)
 
-Open `https://<your-domain>/` (or `/sovereign`) protected by Caddy Basic Auth + Nyx session token/cookie (`/?token=<NYX_AUTH_TOKEN>`). Install it as a mobile PWA with native **RFC 8291/8292 Web Push** notifications (`🔔 开启推送`) and zero external CDN dependencies:
+Open `https://<your-domain>/` (or `/sovereign`) and sign in (see section 3a). Install it as a mobile PWA with native **RFC 8291/8292 Web Push** notifications (`🔔 开启推送`) and zero external CDN dependencies:
+
+### 3a. Sign-in
+
+- **First setup:** open the link from `./sovereignctl setup-link` (or `nyx auth setup-link`). It works for an hour. Choose a password, scan the QR code with an authenticator app, and save the ten recovery codes.
+- **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days. The start-up token opens nothing once you are set up.
+- **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files.
+- **Guessing is slowed down:** 10 wrong tries per address, or 5 wrong codes with the right password from anywhere, mean a 15 minute wait. Nyx tells you about every new device, and about anyone who has your password but no code.
+- **Behind another proxy than the bundled Caddy:** set `NYX_TRUST_PROXY=true` only if nothing but that proxy can reach port 3080. Otherwise a visitor could fake their address.
+
+**Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working, because they were signed with the start-up token.
 
 ### Companion Spaces (日常常用)
 1. **对话与委托 (`Nyx Chat`)** — Living Character Face (`12×12×12×8`), Bot Roster, inline SSE **Approval / Draft / Commerce / Takeover** cards, **Full-Duplex Live Voice Call** (`📞 实时通话` + barge-in + streaming TTS fallback), PDF/Office/MD attachments, and pinned **「她的电脑 · Live View」** remote interactive browser canvas (JPEG stream, URL bar, click/wheel/keyboard/IME)
@@ -97,6 +107,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ./sovereignctl backup                  # archive sovereign_data volume (0600)
 ./sovereignctl restore <file.tar.gz>   # restore sovereign_data volume
 ./sovereignctl logs sovereign          # tail live logs
-./sovereignctl token                   # print Cockpit launch URL
+./sovereignctl setup-link              # link to set your password and authenticator app
+./sovereignctl auth status             # devices and recovery codes
 curl -fsS http://127.0.0.1:3080/api/health
 ```

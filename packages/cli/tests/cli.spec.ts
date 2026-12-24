@@ -1,3 +1,4 @@
+import { totpCode, totpStep } from '@nyx-os/auth'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -99,6 +100,58 @@ describe('@nyx-os/cli', () => {
     const endpoint = await os.llm.resolveEndpoint('pc-gpu/qwen4-32b')
     expect(endpoint.baseUrl).toBe('http://100.64.0.9:11434/v1')
     expect(endpoint.model).toBe('qwen4-32b')
+  })
+
+  it('opens only for a signed-in device once the owner has set up', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-auth-'))
+    os = await createNyxOs({
+      homeDir: tempDir,
+      workspaceRoot: tempDir,
+      port: 0,
+      authToken: 'cli-test-tok',
+      env: { SOVEREIGN_MESH_SECRET: 'mesh-cli-secret' },
+      enableTelegramPolling: false,
+      watchdogIntervalMs: 0,
+      schedulerIntervalMs: 0,
+      dreamIntervalMs: 0,
+      scryptCost: 1024,
+    })
+    await os.listen()
+    const post = async (path: string, body: object): Promise<{ status: number, data: Record<string, string>, cookie: string }> => {
+      const res = await fetch(`${os!.http.baseUrl}${path}`, { method: 'POST', body: JSON.stringify(body) })
+      return { status: res.status, data: await res.json() as Record<string, string>, cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' }
+    }
+    const offer = await post('/api/auth/setup/start', { token: 'cli-test-tok' })
+    const code = totpCode(offer.data.secret ?? '', totpStep())
+    const done = await post('/api/auth/setup/finish', { token: 'cli-test-tok', draftId: offer.data.draftId, password: 'quiet moon over water', code })
+    expect(done.status).toBe(200)
+
+    const overview = (headers: Record<string, string>): Promise<number> => fetch(`${os!.http.baseUrl}/api/overview`, { headers }).then(res => res.status)
+    expect(await overview({ cookie: done.cookie })).toBe(200)
+    expect(await overview({ authorization: 'Bearer cli-test-tok' })).toBe(401)
+    expect(await overview({ cookie: 'nyx_session=cli-test-tok' })).toBe(401)
+    // The start-up token is no longer a key for other agents either.
+    const rpc = (key: string): Promise<number> => fetch(`${os!.http.baseUrl}/a2a/jsonrpc`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'Nothing' }),
+    }).then(res => res.status)
+    expect(await rpc('cli-test-tok')).toBe(401)
+    expect(await rpc('mesh-cli-secret')).toBe(200)
+
+    // She can't read the sign-in data with her own file tools.
+    const read = await os.tools.invoke('fs_read', { path: join(tempDir, 'state', 'auth.sqlite') }, { sessionId: 's', actor: 'agent' })
+    expect(read.ok).toBe(false)
+
+    // A restored backup signs every device out, so a removed one can't come back.
+    const copy = join(tempDir, 'copy.nyxbak')
+    exportSovereignBackup({ homeDir: tempDir, outPath: copy, passphrase: 'a long passphrase' })
+    const restored = join(tempDir, 'restored')
+    importSovereignBackup({ homeDir: restored, inPath: copy, passphrase: 'a long passphrase' })
+    const again = await createNyxOs({ homeDir: restored, workspaceRoot: tempDir, port: 0, env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    expect(again.auth.isSetUp).toBe(true)
+    expect(again.auth.listDevices()).toEqual([])
+    await again.shutdown()
   })
 
   it('finishes a job with tools on DeepSeek using only an API key', async () => {
