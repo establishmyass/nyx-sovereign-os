@@ -1,0 +1,48 @@
+name: Mac app
+
+# The check "desktop (mac)" in ci.yml starts this when the desktop app changed. You can also start it by hand under
+# Actions, Mac app, Run workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm --dir apps/desktop install --frozen-lockfile
+      - run: pnpm exec tsc -p apps/desktop
+      - run: pnpm --dir apps/desktop test
+      - run: pnpm --dir apps/desktop package
+      - name: Install it and use it
+        run: |
+          hdiutil attach apps/desktop/out/*-apple-silicon.dmg -mountpoint /tmp/nyx-disk
+          cp -R /tmp/nyx-disk/Nyx.app /Applications/
+          hdiutil detach /tmp/nyx-disk
+          node apps/desktop/tests/installed.mjs /Applications/Nyx.app/Contents/MacOS/Nyx pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-mac
+          path: pictures/*
+          if-no-files-found: ignore
+          retention-days: 14
+      # The finished app, to download from the page of this check.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nyx-desktop-mac
+          path: apps/desktop/out/*
+          compression-level: 0
+          retention-days: 14
