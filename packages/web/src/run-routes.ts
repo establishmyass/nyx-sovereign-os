@@ -132,6 +132,9 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       // The open run's own steps come from its stream, so they are left out here.
       const base = Math.min(...openRuns.map(run => run.baseMessageId ?? Number.MAX_SAFE_INTEGER))
       const messages = agent().listMessages(sessionId, 100, before > 0 ? before : undefined)
+      // Whoever wasn't there when the last answer failed should still see why.
+      const lastRun = agent().listRuns({ sessionId, limit: 1 })[0]
+      const problem = openRuns.length === 0 && (lastRun?.status === 'failed' || lastRun?.status === 'interrupted') ? lastRun.error : ''
       writeJson(res, 200, {
         ok: true,
         messages: messages.filter(message => message.id <= base).map(({ attachments, ...message }) => ({
@@ -140,6 +143,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         })),
         hasMore: messages.length === 100,
         openRuns,
+        problem,
       })
     }),
     get('/api/approvals', (_req, res) => {

@@ -26,7 +26,7 @@ Repository: [`https://github.com/establishmyass/nyx-sovereign-os`](https://githu
 
 ## Quick Start
 
-You need Node 24 or newer and pnpm. In her folder:
+You need Node 24 or newer, and pnpm (`npm install -g pnpm`). In her folder:
 
 ```bash
 pnpm install
