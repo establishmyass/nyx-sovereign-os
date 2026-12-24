@@ -231,10 +231,7 @@ public final class EverydayTest {
     public void k_hearsAndSpeaks() throws Exception {
         phone.js("window.testBlocks = 0; import(location.origin + '/app/js/mic.js').then(({ openMic }) => openMic(() => { window.testBlocks += 1 })).then((close) => { window.testClose = close }, (error) => { window.testBlocks = String(error) })");
         BySelector allow = By.res("com.android.permissioncontroller", "permission_allow_foreground_only_button");
-        Phone.until("Android asks for the microphone", () -> {
-            if (phone.device.hasObject(allow)) return true;
-            throw new AssertionError(phone.js("String(window.testBlocks)"));
-        });
+        if (!phone.device.wait(androidx.test.uiautomator.Until.hasObject(allow), 20_000)) throw new AssertionError("Android doesn't ask: " + phone.js("String(window.testBlocks)"));
         phone.sees(allow).click();
         phone.untilPage("Sound from the microphone", "window.testBlocks > 20");
         phone.js("window.testClose()");

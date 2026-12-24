@@ -82,6 +82,8 @@ final class Alerts {
             .setContentTitle(context.getString(text))
             .setContentIntent(open)
             .setOngoing(true)
+            // Alone. Together with an alert, a tap would open the app and not what the alert is about.
+            .setGroup(LINE)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
             .build();
