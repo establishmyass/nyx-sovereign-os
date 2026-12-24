@@ -188,8 +188,11 @@ public final class EverydayTest {
         Thread.sleep(1_500);
         phone.picture("14-answered");
         phone.press("Nyx answered");
-        Intent opened = phone.onScreen(MainActivity.class).getIntent();
-        assertEquals(String.valueOf(opened), "/?chat=app-from-elsewhere", opened.getStringExtra(MainActivity.OPEN));
+        Phone.until("The alert opens its chat", () -> {
+            Intent opened = phone.onScreen(MainActivity.class).getIntent();
+            if ("/?chat=app-from-elsewhere".equals(opened.getStringExtra(MainActivity.OPEN))) return true;
+            throw new AssertionError(opened + " " + phone.js("location.href"));
+        });
         phone.untilPage("The chat of the alert", "location.search.includes('app-from-elsewhere') && document.body.innerText.includes('The command ran.')");
         Phone.until("The alerts go when the app is open", () -> !phone.hasAlert("Nyx answered"));
     }
