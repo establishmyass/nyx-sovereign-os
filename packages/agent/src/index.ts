@@ -151,11 +151,22 @@ export type AgentChatEvent =
   | { readonly type: 'text-delta'; readonly delta: string }
   | { readonly type: 'tool-start'; readonly call: LlmToolCall }
   | { readonly type: 'tool-end'; readonly call: LlmToolCall; readonly ok: boolean; readonly blocked?: boolean; readonly output: string }
+  | { readonly type: 'resumed' }
   | { readonly type: 'status'; readonly status: RunStatus }
   | { readonly type: 'approval'; readonly approval: PendingImApproval }
   | { readonly type: 'approval-resolved'; readonly code: string; readonly status: string }
   | { readonly type: 'failed'; readonly status: RunStatus; readonly error: string }
   | { readonly type: 'done'; readonly sessionId: string; readonly text: string; readonly routeUsed: string; readonly steps: number }
+
+/** Sent when an answer is complete. */
+export interface FinishedAnswer {
+  readonly runId: string
+  readonly sessionId: string
+  readonly actor: string
+  readonly text: string
+  /** A device was reading along. */
+  readonly watched: boolean
+}
 
 export interface AgentChatResult {
   readonly sessionId: string
@@ -834,6 +845,7 @@ export class NyxAgentService extends BaseNyxService {
     return this.store.deleteSession(sessionId)
   }
   listScheduledTasks(): ScheduledTaskRecord[] { return this.store.listScheduledTasks() }
+  deleteScheduledTask(id: string): boolean { return this.store.deleteScheduledTask(id) }
 
   upsertTeammate(input: UpsertTeammateInput): TeammateRecord {
     const rec = this.teammates.upsert(input)
@@ -1140,9 +1152,11 @@ export class NyxAgentService extends BaseNyxService {
     return { runId: run.id, sessionId: session.id, result: this.enqueue(run, { ...req, sessionId: session.id, actor, audience }) }
   }
 
-  private enqueue(run: LiveRun, req: AgentChatRequest, resumed?: { readonly messageSaved: boolean }): Promise<AgentChatResult> {
+  private enqueue(run: LiveRun, req: AgentChatRequest, resumed?: { readonly messageSaved: boolean, readonly round: number }): Promise<AgentChatResult> {
     this.liveRuns.set(run.id, run)
-    this.hub.open(run.id)
+    this.hub.open(run.id, resumed?.round)
+    // A device that was reading along drops the half answer it has and reads again.
+    if (resumed !== undefined) this.hub.publish(run.id, { type: 'resumed' })
     this.announceRun(run.id)
     const onOutsideAbort = (): void => { run.controller.abort(req.signal?.reason) }
     if (req.signal?.aborted === true) onOutsideAbort()
@@ -1151,6 +1165,11 @@ export class NyxAgentService extends BaseNyxService {
     const before = this.sessionTails.get(run.sessionId) ?? Promise.resolve()
     const result = before.then(() => this.executeRun(run, req, resumed)).then((done) => {
       this.setRunStatus(run, 'done')
+      if (run.parentId === '') {
+        this.kernelRef?.emit<FinishedAnswer>('agent:answer', {
+          runId: run.id, sessionId: run.sessionId, actor: req.actor ?? 'owner', text: done.text, watched: this.hub.isWatched(run.id),
+        })
+      }
       this.publish(run, req, { type: 'done', sessionId: run.sessionId, text: done.text, routeUsed: done.routeUsed, steps: done.steps })
       return done
     }, (error: unknown) => {
@@ -1216,7 +1235,7 @@ export class NyxAgentService extends BaseNyxService {
     void this.enqueue(run, {
       ...request,
       ...(allowedTools === undefined ? {} : { allowedTools: new Set(allowedTools) }),
-    }, { messageSaved: stored.messageSaved }).then((done) => {
+    }, { messageSaved: stored.messageSaved, round: stored.resumes + 1 }).then((done) => {
       // Whoever waited for this answer before the restart is gone, so the channels deliver it themselves.
       this.kernelRef?.emit('agent:resumed-answer', { sessionId: done.sessionId, actor: stored.actor, title: stored.title, text: done.text })
     }, () => undefined)
@@ -1235,7 +1254,7 @@ export class NyxAgentService extends BaseNyxService {
   }
 
   /** Execute one full autonomous ReAct conversation turn with multimodal attachments, streaming, Hard Stop, and parallel tool calls. */
-  private async executeRun(run: LiveRun, req: AgentChatRequest, resumed: { readonly messageSaved: boolean } | undefined): Promise<AgentChatResult> {
+  private async executeRun(run: LiveRun, req: AgentChatRequest, resumed: { readonly messageSaved: boolean, readonly round: number } | undefined): Promise<AgentChatResult> {
     const { signal } = run.controller
     if (signal.aborted) {
       // Stopped before its turn came. Keep the owner's words in the conversation all the same.

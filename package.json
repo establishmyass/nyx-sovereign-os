@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "tsc -b tsconfig.build.json",
-    "typecheck": "tsc -b tsconfig.build.json && tsc --noEmit -p tsconfig.tests.json",
+    "typecheck": "tsc -b tsconfig.build.json && tsc --noEmit -p tsconfig.tests.json && tsc -p packages/web/tsconfig.app.json",
     "test": "vitest run",
     "lint": "oxlint --config .oxlintrc.json packages scripts",
     "verify:pure": "node scripts/verify-pure-nyx.mjs",

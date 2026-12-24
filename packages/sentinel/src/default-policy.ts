@@ -80,6 +80,17 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
 ]
 
+/** Read the owner's saved choices. Anything unknown is left out, so its group keeps the careful default. */
+export function readPolicyChoices(saved: unknown): Record<string, SentinelAction> {
+  const choices: Record<string, SentinelAction> = {}
+  if (typeof saved !== 'object' || saved === null) return choices
+  for (const [id, action] of Object.entries(saved)) {
+    const isKnown = DEFAULT_POLICY_GROUPS.some(group => group.id === id)
+    if (isKnown && (action === 'allow' || action === 'ask' || action === 'deny')) choices[id] = action
+  }
+  return choices
+}
+
 /**
  * Turn the groups into ordered rules.
  * @param overrides - the owner's own choice for a group id. Groups without one use their default.

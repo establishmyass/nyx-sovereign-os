@@ -170,21 +170,26 @@ export interface RunStreamEvent<T> {
 
 /** Streams of the runs in this process. */
 export class RunHub<T extends { readonly type: string }> {
-  private readonly streams = new Map<string, { events: RunStreamEvent<T>[], listeners: Set<(item: RunStreamEvent<T>) => void>, onEnd: Set<() => void>, ended: boolean }>()
+  private readonly streams = new Map<string, { firstSeq: number, events: RunStreamEvent<T>[], listeners: Set<(item: RunStreamEvent<T>) => void>, onEnd: Set<() => void>, ended: boolean }>()
   private readonly keepMs: number
 
   constructor(keepMs: number = 10 * 60_000) {
     this.keepMs = keepMs
   }
 
-  open(runId: string): void {
-    this.streams.set(runId, { events: [], listeners: new Set(), onEnd: new Set(), ended: false })
+  /** After a restart a run gets a new `round`, so that its numbers go on above the ones that devices have seen. */
+  open(runId: string, round: number = 0): void {
+    this.streams.set(runId, { firstSeq: round * 1_000_000 + 1, events: [], listeners: new Set(), onEnd: new Set(), ended: false })
+  }
+
+  isWatched(runId: string): boolean {
+    return (this.streams.get(runId)?.listeners.size ?? 0) > 0
   }
 
   publish(runId: string, event: T): void {
     const stream = this.streams.get(runId)
     if (stream === undefined || stream.ended) return
-    const item = { seq: stream.events.length + 1, event }
+    const item = { seq: stream.firstSeq + stream.events.length, event }
     stream.events.push(item)
     for (const listener of stream.listeners) listener(item)
   }
@@ -207,7 +212,7 @@ export class RunHub<T extends { readonly type: string }> {
   follow(runId: string, afterSeq: number, listener: (item: RunStreamEvent<T>) => void, onEnd: () => void): (() => void) | undefined {
     const stream = this.streams.get(runId)
     if (stream === undefined) return undefined
-    for (const item of joinDeltas(stream.events.slice(Math.max(0, afterSeq)))) listener(item)
+    for (const item of joinDeltas(stream.events.filter(item => item.seq > afterSeq))) listener(item)
     if (stream.ended) {
       onEnd()
       return () => {}

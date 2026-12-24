@@ -16,6 +16,7 @@ import {
   CredentialsVault,
   NyxHttpServer,
   NyxKernel,
+  SettingsStore,
   SystemPromptRegistry,
   ToolRegistry,
 } from '@nyx-os/kernel'
@@ -23,9 +24,9 @@ import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
 import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxMissionsService } from '@nyx-os/missions'
-import { NyxPulseService } from '@nyx-os/pulse'
+import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService, type SubscriptionPlanId } from '@nyx-os/router'
-import { NyxSentinelService, buildPolicyRules, type PendingImApproval } from '@nyx-os/sentinel'
+import { NyxSentinelService, buildPolicyRules, readPolicyChoices, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxSkydiveService, type SkydiveCopilotDecision } from '@nyx-os/skydive'
 import { NyxWebService } from '@nyx-os/web'
 
@@ -138,7 +139,9 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     trustProxy: /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_TRUST_PROXY')?.trim() ?? ''),
   })
 
+  const settings = new SettingsStore(join(homeDir, 'settings.json'))
   kernel.provide('vault', vault)
+  kernel.provide('settings', settings)
   kernel.provide('prompts', prompts)
   kernel.provide('tools', tools)
   kernel.provide('http', http)
@@ -166,7 +169,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     auditDbPath: join(dbDir, 'sentinel-audit.sqlite'),
     approvalsDbPath: join(dbDir, 'approvals.sqlite'),
     blockOnAsk: options.sentinelBlockOnAsk ?? true,
-    rules: buildPolicyRules(),
+    rules: buildPolicyRules(readPolicyChoices(settings.get('policy'))),
     workspaceRoot,
   }))
   const webhookUrl = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_URL')
@@ -176,6 +179,14 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(webhookSecret === undefined ? {} : { webhookSecret }),
     watchdogIntervalMs: options.watchdogIntervalMs ?? 300_000,
   }))
+  const quietHours = settings.get('quietHours')
+  if (quietHours !== undefined) {
+    try {
+      pulse.setQuietHours(quietHours as QuietHoursWindow)
+    } catch {
+      // A setting that makes no sense leaves the usual hours in place.
+    }
+  }
   const mesh = await kernel.mount(new NyxMeshService({
     dbPath: join(dbDir, 'mesh.sqlite'),
     a2aPublicCard: true,
@@ -480,8 +491,9 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const offApproval = kernel.on<PendingImApproval>('sentinel:approval-requested', (approval) => {
     void channels.telegram?.sendApprovalRequest(approval)
   })
-  const offResumed = kernel.on<{ sessionId: string, title: string, text: string }>('agent:resumed-answer', ({ sessionId, title, text }) => {
-    if (text.trim().length === 0) return
+  const offResumed = kernel.on<{ sessionId: string, actor: string, title: string, text: string }>('agent:resumed-answer', ({ sessionId, actor, title, text }) => {
+    // The app hears about its own answers by itself.
+    if (text.trim().length === 0 || actor.startsWith('web-')) return
     const telegramChat = /^tg:(\d+)$/.exec(sessionId)?.[1]
     if (telegramChat !== undefined && channels.telegram !== undefined) {
       void channels.telegram.sendMessage(telegramChat, text).catch(() => undefined)

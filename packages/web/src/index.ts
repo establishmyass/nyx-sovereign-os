@@ -12,6 +12,7 @@ import {
   extractDocumentText,
   isBinaryDocument,
   type BrowserRemoteInput,
+  type FinishedAnswer,
   type NyxAgentService,
 } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
@@ -56,7 +57,7 @@ import {
   type NyxRouterService,
   type RoutingPriority,
 } from '@nyx-os/router'
-import type { ApprovalDecisionAction, NyxSentinelService } from '@nyx-os/sentinel'
+import type { ApprovalDecisionAction, NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
 import type {
   NyxSkydiveService,
   SkydiveGuiActionKind,
@@ -64,9 +65,11 @@ import type {
   SkydiveMode,
   SkydiveSurface,
 } from '@nyx-os/skydive'
-import { registerRunRoutes } from './run-routes.ts'
+import { registerAppFiles } from './app-files.ts'
+import { registerAppRoutes } from './app-routes.ts'
+import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
 import { NYX_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
-import { WebPushHub } from './web-push.ts'
+import { WebPushHub, type PushMessage } from './web-push.ts'
 
 export { NYX_ICON_SVG, SOVEREIGN_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
 export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } from './web-push.ts'
@@ -115,23 +118,37 @@ export class NyxWebService extends BaseNyxService {
     const http = kernel.get<NyxHttpServer>('http')
     if (http === undefined) return
 
-    const vaultRef = () => this.kernelRef?.get<CredentialsVault>('vault')
+    const push = (message: PushMessage): void => {
+      const vault = kernel.get<CredentialsVault>('vault')
+      const auth = kernel.get<{ listDevices(): readonly { readonly id: string }[] }>('auth')
+      if (auth !== undefined) {
+        const signedIn = new Set(auth.listDevices().map(device => device.id))
+        this.pushHub.keepDevices(id => signedIn.has(id), vault)
+      }
+      void this.pushHub.broadcast(message, vault).catch(() => undefined)
+    }
     this.disposers.push(
       kernel.on<{ title?: string; body?: string; urgency?: string }>('pulse:notify', (msg) => {
-        if (msg?.urgency === 'high' || msg?.urgency === 'critical' || msg?.title) {
-          void this.pushHub.broadcast({
-            title: msg.title ?? 'Nyx Pulse',
-            body: String(msg.body ?? '').slice(0, 240),
-            tag: `pulse-${msg.urgency ?? 'normal'}`,
-          }, vaultRef())
-        }
+        push({ title: msg.title ?? 'Nyx', body: String(msg.body ?? '').slice(0, 240), tag: `pulse-${Date.now()}`, url: '/activity' })
       }),
-      kernel.on<{ code?: string; toolName?: string; reason?: string }>('sentinel:approval-requested', (ap) => {
-        void this.pushHub.broadcast({
-          title: `Nyx 需要授权 [${ap?.code ?? ''}]`,
-          body: `${ap?.toolName ?? 'action'} — ${String(ap?.reason ?? '').slice(0, 160)}`,
-          tag: `approval-${ap?.code ?? 'pending'}`,
-        }, vaultRef())
+      kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => {
+        // Approve on the alert itself only when the alert shows the whole step.
+        const step = `${question.reason}\n${question.detail}`
+        const fits = question.detail !== '' && step.length <= 220
+        push({
+          title: 'Nyx needs your answer',
+          body: fits ? step : `${question.reason}\nOpen Nyx to read all of it.`,
+          tag: `approval-${question.code}`,
+          url: `/activity?question=${question.code}`,
+          ...(fits ? { approvalCode: question.code } : {}),
+          ttlSec: Math.max(60, Math.round((question.expiresAt - Date.now()) / 1000)),
+          urgent: true,
+        })
+      }),
+      kernel.on<FinishedAnswer>('agent:answer', (answer) => {
+        // Only for a question from the app that nobody is reading along with.
+        if (answer.watched || !answer.actor.startsWith('web-app') || answer.text.trim() === '') return
+        push({ title: 'Nyx answered', body: answer.text.slice(0, 200), tag: `chat-${answer.sessionId}`, url: `/?chat=${encodeURIComponent(answer.sessionId)}` })
       }),
     )
 
@@ -182,41 +199,44 @@ export class NyxWebService extends BaseNyxService {
       }),
     )
 
-    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes))
+    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http))
 
-    for (const base of ['', '/sovereign']) {
+    // The app lives at `/`. The cockpit is the advanced view. Its API also answers at `/`, for programs that use it.
+    for (const base of ['', '/cockpit', '/sovereign']) {
       const html = renderCockpitHtml({ basePath: base, title, browserLivePath })
       const manifest = buildManifestJson(base, title)
-      const rootPath = base === '' ? '/' : base
-
+      if (base !== '') {
+        this.disposers.push(
+          http.register({
+            kind: 'exact',
+            method: 'GET',
+            path: base,
+            auth: 'required',
+            handler: (_req, res) => {
+              writeText(res, 200, 'text/html; charset=utf-8', html)
+            },
+          }),
+          http.register({
+            kind: 'exact',
+            method: 'GET',
+            path: `${base}/manifest.webmanifest`,
+            auth: 'anonymous',
+            handler: (_req, res) => {
+              writeText(res, 200, 'application/manifest+json; charset=utf-8', manifest)
+            },
+          }),
+          http.register({
+            kind: 'exact',
+            method: 'GET',
+            path: `${base}/sw.js`,
+            auth: 'anonymous',
+            handler: (_req, res) => {
+              writeText(res, 200, 'application/javascript; charset=utf-8', SW_JS)
+            },
+          }),
+        )
+      }
       this.disposers.push(
-        http.register({
-          kind: 'exact',
-          method: 'GET',
-          path: rootPath,
-          auth: 'required',
-          handler: (_req, res) => {
-            writeText(res, 200, 'text/html; charset=utf-8', html)
-          },
-        }),
-        http.register({
-          kind: 'exact',
-          method: 'GET',
-          path: `${base}/manifest.webmanifest`,
-          auth: 'anonymous',
-          handler: (_req, res) => {
-            writeText(res, 200, 'application/manifest+json; charset=utf-8', manifest)
-          },
-        }),
-        http.register({
-          kind: 'exact',
-          method: 'GET',
-          path: `${base}/sw.js`,
-          auth: 'anonymous',
-          handler: (_req, res) => {
-            writeText(res, 200, 'application/javascript; charset=utf-8', SW_JS)
-          },
-        }),
         http.register({
           kind: 'exact',
           method: 'GET',
@@ -376,11 +396,15 @@ export class NyxWebService extends BaseNyxService {
               const endpoint = asString(p.endpoint)
               const p256dh = asString(keys.p256dh)
               const auth = asString(keys.auth)
-              if (!endpoint || !p256dh || !auth) {
+              // The server's own token is no device, so its alerts don't end with one.
+              const principalId = http.principalOf(req)?.id
+              const deviceId = this.kernelRef?.get<{ listDevices(): readonly { readonly id: string }[] }>('auth')
+                ?.listDevices().find(device => device.id === principalId)?.id
+              if (!endpoint?.startsWith('https://') || !p256dh || !auth) {
                 writeJson(res, 400, { ok: false, error: 'invalid_subscription' })
                 return
               }
-              this.pushHub.subscribe({ endpoint, keys: { p256dh, auth } }, this.kernelRef?.get<CredentialsVault>('vault'))
+              this.pushHub.subscribe({ endpoint, keys: { p256dh, auth }, ...(deviceId === undefined ? {} : { deviceId }) }, this.kernelRef?.get<CredentialsVault>('vault'))
               writeJson(res, 200, { ok: true, ...this.pushHub.status(this.kernelRef?.get<CredentialsVault>('vault')) })
             } catch (error) {
               writeJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
@@ -411,8 +435,8 @@ export class NyxWebService extends BaseNyxService {
           auth: 'required',
           handler: async (_req, res) => {
             const out = await this.pushHub.broadcast({
-              title: 'Nyx OS 推送已连接',
-              body: '审批请求和重要提醒现在会实时推送到你的设备。',
+              title: 'Alerts are on',
+              body: 'This is how Nyx reaches you when something needs your yes.',
               tag: 'nyx-test',
             }, this.kernelRef?.get<CredentialsVault>('vault'))
             writeJson(res, 200, { ok: true, ...out })
@@ -522,20 +546,21 @@ export class NyxWebService extends BaseNyxService {
           method: 'GET',
           path: `${base}/api/events/stream`,
           auth: 'required',
-          handler: (req, res) => {
+          handler: (_req, res) => {
             const sse = openSseStream(res)
             sse.comment('nyx-events-connected')
-            const off1 = kernel.on('sentinel:approval-requested', d => sse.send('sentinel:approval-requested', d))
-            const off2 = kernel.on('forge:draft-staged', d => sse.send('forge:draft-staged', d))
-            const off3 = kernel.on('browser:takeover-requested', d => sse.send('browser:takeover-requested', d))
-            const off4 = kernel.on('commerce:checkout-staged', d => sse.send('commerce:checkout-staged', d))
-            const off5 = kernel.on('pulse:notify', d => sse.send('pulse:notify', d))
-            req.on('close', () => {
-              off1()
-              off2()
-              off3()
-              off4()
-              off5()
+            keepStreamAlive(res, sse)
+            const offs = [
+              'sentinel:approval-requested',
+              'sentinel:approval-resolved',
+              'forge:draft-staged',
+              'browser:takeover-requested',
+              'commerce:checkout-staged',
+              'pulse:notify',
+              'agent:run',
+            ].map(name => kernel.on(name, (data) => { sse.send(name, data) }))
+            res.on('close', () => {
+              for (const off of offs) off()
               sse.close()
             })
           },

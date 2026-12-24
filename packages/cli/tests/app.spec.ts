@@ -1,0 +1,166 @@
+import { createECDH, randomBytes } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
+import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+
+const until = async (what: string, check: () => boolean): Promise<void> => {
+  const end = Date.now() + 5000
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`Timed out: ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
+describe('the app', () => {
+  let folder: string
+  let standin: DeepSeekStandin | undefined
+  let os: NyxOsInstance
+
+  const headers = { authorization: 'Bearer app-token-0123456789' }
+  async function boot(replies: StandinReply[] = []): Promise<void> {
+    standin ??= await startDeepSeekStandin({ replies })
+    os = await createNyxOs({
+      homeDir: join(folder, 'home'),
+      workspaceRoot: folder,
+      port: 0,
+      authToken: 'app-token-0123456789',
+      env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl },
+      enableTelegramPolling: false,
+      watchdogIntervalMs: 0,
+      schedulerIntervalMs: 0,
+      dreamIntervalMs: 0,
+    })
+    await os.listen()
+  }
+  const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
+  const post = async (path: string, body: object = {}): Promise<any> =>
+    (await fetch(`${os.http.baseUrl}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })).json()
+
+  beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-app-')) })
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    await os.shutdown()
+    await standin?.close()
+    standin = undefined
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('serves every file it names, and allows no code from anywhere else', async () => {
+    await boot()
+    const { baseUrl } = os.http
+    expect((await fetch(`${baseUrl}/`)).status).toBe(401)
+    const page = await fetch(`${baseUrl}/`, { headers })
+    const csp = page.headers.get('content-security-policy') ?? ''
+    expect(csp).toContain('script-src \'self\'')
+    expect(csp).not.toContain('unsafe')
+    expect(await page.text()).not.toMatch(/ style=| on\w+=|<script>/)
+    for (const screen of ['/activity', '/nyx', '/devices']) expect((await fetch(`${baseUrl}${screen}`, { headers })).status).toBe(200)
+
+    // The files hold nothing private, so the service worker can fetch them before the sign-in.
+    const worker = await (await fetch(`${baseUrl}/sw.js`)).text()
+    expect(worker).toMatch(/^const VERSION = '[0-9a-f]{12}'/)
+    const files = JSON.parse(/^const FILES = (.*)$/m.exec(worker)?.[1] ?? '[]') as string[]
+    expect(files.length).toBeGreaterThan(15)
+    const manifest = await (await fetch(`${baseUrl}/manifest.webmanifest`)).json() as { icons: { src: string }[] }
+    for (const path of [...files, ...manifest.icons.map(item => item.src)]) {
+      const file = await fetch(`${baseUrl}${path}`)
+      expect(`${path} ${file.status}`).toBe(`${path} 200`)
+      const body = await file.text()
+      for (const [, target = ''] of path.endsWith('.js') ? body.matchAll(/from '\.\/([\w-]+\.js)'/g) : []) expect(files).toContain(`/app/js/${target}`)
+    }
+    for (const path of ['/app/../package.json', '/app/%2e%2e/package.json', '/app//etc/passwd', '/app/js']) {
+      expect((await fetch(`${baseUrl}${path}`, { headers })).status).toBe(404)
+    }
+    const etag = (await fetch(`${baseUrl}/app/app.css`)).headers.get('etag') ?? ''
+    expect((await fetch(`${baseUrl}/app/app.css`, { headers: { 'if-none-match': etag } })).status).toBe(304)
+    expect(await (await fetch(`${baseUrl}/cockpit`, { headers })).text()).toContain('Models &amp; Providers')
+  })
+
+  it('changes what she may do at once, and keeps the choice after a restart', async () => {
+    await boot([{ toolCalls: [{ name: 'bash_exec', arguments: { command: 'echo hi' } }] }, { content: 'I may not do that.' }])
+    expect((await get('/api/nyx')).policy.find((group: { id: string }) => group.id === 'commands').choice).toBe('ask')
+    expect((await post('/api/nyx/policy', { id: 'commands', choice: 'maybe' })).ok).toBe(false)
+    expect((await post('/api/nyx/policy', { id: 'nothing', choice: 'allow' })).ok).toBe(false)
+    expect((await post('/api/nyx/policy', { id: 'commands', choice: 'deny' })).ok).toBe(true)
+    const { runId } = await post('/api/messages', { text: 'Say hi', sessionId: 's' })
+    await until('the run ends', () => os.agent.getRun(runId)?.status === 'done')
+    expect(os.sentinel.pendingApprovals()).toEqual([])
+    expect(os.agent.listMessages('s').find(message => message.role === 'tool')?.content).not.toContain('hi\n')
+
+    expect((await post('/api/nyx/quiet-hours', { startHour: 22, endHour: 7, timeZone: 'Nowhere/Land' })).ok).toBe(false)
+    expect((await post('/api/nyx/quiet-hours', { startHour: 22, endHour: 7, timeZone: 'America/Chicago' })).ok).toBe(true)
+    expect((await post('/api/nyx/model', { choice: 'best' })).ok).toBe(true)
+    await os.shutdown()
+    await boot()
+    const after = await get('/api/nyx')
+    expect(after.policy.find((group: { id: string }) => group.id === 'commands').choice).toBe('deny')
+    expect(after.quietHours).toEqual({ startHour: 22, endHour: 7, timeZone: 'America/Chicago' })
+    expect(after.models.choice).toBe('best')
+  })
+
+  it('stores a key without ever showing it, and says whether it works', async () => {
+    await boot()
+    expect((await post('/api/nyx/key', { name: 'PATH', value: 'x' })).ok).toBe(false)
+    expect(await post('/api/nyx/key', { name: 'OPENAI_API_KEY', value: 'fake-key-for-a-test' })).toMatchObject({ configured: true })
+    const settings = await get('/api/nyx')
+    expect(settings.models.keys.find((key: { name: string }) => key.name === 'OPENAI_API_KEY').configured).toBe(true)
+    expect(JSON.stringify(settings)).not.toContain('fake-key-for-a-test')
+    expect(await post('/api/nyx/test-model')).toMatchObject({ works: true })
+    expect(await post('/api/nyx/key', { name: 'OPENAI_API_KEY', value: '' })).toMatchObject({ configured: false })
+  })
+
+  it('shows, corrects and forgets what she remembers', async () => {
+    await boot()
+    const { memory } = await post('/api/memories/save', { content: 'Likes green tea', category: 'preference' })
+    await post('/api/memories/save', { id: memory.id, content: 'Likes black tea', category: 'preference', pinned: true })
+    const { memories } = await get('/api/memories?q=tea')
+    expect(memories.map((item: { content: string, pinned: boolean }) => [item.content, item.pinned])).toEqual([['Likes black tea', true]])
+    expect((await post('/api/memories/forget', { id: memories[0].id })).forgotten).toBe(true)
+    expect((await get('/api/memories?q=tea')).memories).toEqual([])
+    expect((await post('/api/memories/save', { content: '  ' })).ok).toBe(false)
+  })
+
+  it('shows what waits, runs and is planned', async () => {
+    await boot([{ toolCalls: [{ name: 'bash_exec', arguments: { command: 'echo hi' } }] }])
+    const { runId } = await post('/api/messages', { text: 'Say hi', sessionId: 's' })
+    await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
+    const now = await get('/api/activity')
+    expect(now.approvals[0]).toMatchObject({ toolName: 'bash_exec' })
+    expect(now.approvals[0].detail).toContain('echo hi')
+    expect(now.runs[0]).toMatchObject({ id: runId, status: 'waiting', title: 'Say hi' })
+    expect(now.spend.todayUsd).toBeGreaterThan(0)
+    await post('/api/runs/stop', { runId })
+    await until('the run stops', () => os.agent.getRun(runId)?.status === 'stopped')
+    expect((await get('/api/activity')).approvals).toEqual([])
+  })
+
+  it('sends an alert with the question to a phone, and none for an answer that is being read', async () => {
+    await boot([{ toolCalls: [{ name: 'bash_exec', arguments: { command: 'echo hi' } }] }, { content: 'Done.' }])
+    const sent: Headers[] = []
+    const realFetch = globalThis.fetch
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (!String(input).startsWith('https://push.example/')) return realFetch(input, init)
+      sent.push(new Headers(init?.headers))
+      return new Response(null, { status: 201 })
+    })
+    const keys = createECDH('prime256v1')
+    expect((await post('/api/push/subscribe', {
+      endpoint: 'https://push.example/phone',
+      keys: { p256dh: keys.generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url') },
+    })).ok).toBe(true)
+    const { runId } = await post('/api/messages', { text: 'Say hi', sessionId: 's' })
+    await until('the alert is sent', () => sent.length === 1)
+    expect(sent[0]?.get('urgency')).toBe('high')
+    // A phone that is off gets the question later, for as long as it can be answered.
+    expect(Number(sent[0]?.get('ttl'))).toBeGreaterThan(80_000)
+
+    const reading = new AbortController()
+    const stream = await fetch(`${os.http.baseUrl}/api/runs/stream?id=${runId}`, { headers, signal: reading.signal })
+    await post('/api/approvals/decide', { code: os.sentinel.pendingApprovals()[0]?.code, decision: 'approve' })
+    await stream.text()
+    expect(sent).toHaveLength(1)
+  })
+})

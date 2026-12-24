@@ -208,6 +208,12 @@ describe('runs', () => {
     await until('the answer comes', () => answers.length === 1)
     expect(answers[0]?.text).toBe('The whole answer.')
     expect(after.agent.listMessages('s').map(message => message.content)).toEqual(['Tell me', 'The whole answer.'])
+    // A phone that saw the start of the first try learns that it was cut off, instead of missing the new one.
+    const seen: string[] = []
+    after.agent.followRun(after.agent.listRuns({ sessionId: 's' })[0]?.id ?? '', 7, ({ event }) => { seen.push(event.type) }, () => { seen.push('end') })
+    expect(seen[0]).toBe('resumed')
+    expect(seen).toContain('text-delta')
+    expect(seen.at(-1)).toBe('end')
   })
 
   it('doesn\'t go on with jobs that start again by themselves', async () => {
