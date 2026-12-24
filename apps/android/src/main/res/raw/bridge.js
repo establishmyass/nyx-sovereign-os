@@ -60,7 +60,7 @@
   document.addEventListener('visibilitychange', () => {
     clearTimeout(away)
     if (document.visibilityState === 'visible') {
-      for (const line of [...cut]) {
+      for (const line of cut) {
         cut.delete(line)
         line.dispatchEvent(new Event('error'))
       }
@@ -69,7 +69,7 @@
     away = setTimeout(() => {
       // A call goes on.
       if (document.querySelector('dialog.call[open]') !== null) return
-      for (const line of [...lines]) {
+      for (const line of lines) {
         if (line.readyState === Line.CLOSED) continue
         line.close()
         cut.add(line)

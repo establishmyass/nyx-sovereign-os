@@ -169,7 +169,7 @@ async function onPhone(name) {
       if (code === '0') console.log(`ok      ${test}`)
       if (code === '-1' || code === '-2') { failed += 1; console.log(`FAILED  ${test}`) }
       if (/^INSTRUMENTATION_STATUS: stack=|^\tat os\.nyx|^Caused|INSTRUMENTATION_FAILED|shortMsg|longMsg/.test(line)) console.log(`        ${line}`)
-      if (/^OK \(/.test(line)) wasOk = true
+      if (line.startsWith('OK (')) wasOk = true
     }
   })
   let wasOk = false
