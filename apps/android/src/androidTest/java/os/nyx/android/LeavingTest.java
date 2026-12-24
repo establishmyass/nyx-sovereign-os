@@ -15,7 +15,7 @@ public final class LeavingTest {
 
     @Test
     public void leavesNothingBehind() throws Exception {
-        phone.open(MainActivity.class);
+        phone.open();
         phone.untilPage("Still signed in", "location.pathname === '/' && document.readyState === 'complete'");
         phone.untilLine(AlertService.State.OPEN);
         phone.open(SettingsActivity.class);

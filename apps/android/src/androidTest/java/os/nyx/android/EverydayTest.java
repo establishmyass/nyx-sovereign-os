@@ -58,7 +58,7 @@ public final class EverydayTest {
     public void openTheApp() throws Exception {
         Assume.assumeTrue("Too much failed before", failed < 3);
         if (new Prefs(phone.app).server().isEmpty()) return;
-        phone.open(MainActivity.class);
+        phone.open();
         phone.untilPage("The app", "document.readyState === 'complete' && location.origin === '" + Phone.SERVER + "'");
     }
 
@@ -74,7 +74,7 @@ public final class EverydayTest {
 
     @Test
     public void a_asksForHerAddressAndRefusesWrongOnes() throws Exception {
-        phone.open(MainActivity.class);
+        phone.open();
         phone.sees(phone.words(R.string.connect_title));
         phone.picture("01-address");
         tryAddress("", R.string.wrong_empty);
@@ -163,7 +163,7 @@ public final class EverydayTest {
         int middle = phone.device.getDisplayWidth() / 2;
         phone.device.swipe(middle, phone.device.getDisplayHeight() * 3 / 4, middle, phone.device.getDisplayHeight() / 5, 20);
         phone.picture("13-icon");
-        phone.open(MainActivity.class);
+        phone.open();
         phone.untilPage("It is still there", "document.readyState === 'complete' && location.origin === '" + Phone.SERVER + "'");
     }
 
@@ -197,7 +197,7 @@ public final class EverydayTest {
         Thread.sleep(8_000);
         phone.ask("approve");
         phone.alert("Nyx answered");
-        phone.open(MainActivity.class);
+        phone.open();
         phone.untilPage("The page catches up", "document.body.innerText.includes('The command ran.')");
     }
 
@@ -211,7 +211,7 @@ public final class EverydayTest {
         phone.ask("old");
         phone.untilLine(AlertService.State.OLD_SERVER);
         phone.ask("new");
-        phone.open(MainActivity.class);
+        phone.open();
         phone.untilPage("The app", "document.readyState === 'complete'");
         phone.js("location.reload()");
         phone.untilLine(AlertService.State.OPEN);
@@ -308,6 +308,8 @@ public final class EverydayTest {
     public void n_takesWhatOtherAppsShare() throws Exception {
         Uri file = make(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "recipe.txt", "text/plain", "Patties");
         phone.home();
+        // For some seconds after the home button, Android lets no app come forward by itself.
+        Thread.sleep(6_000);
         phone.app.startActivity(new Intent(Intent.ACTION_SEND).setClass(phone.app, MainActivity.class).setType("text/plain")
             .putExtra(Intent.EXTRA_TEXT, "What do you think of this?").putExtra(Intent.EXTRA_STREAM, file).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
         phone.untilPage("The shared text", "document.querySelector('.composer textarea')?.value.includes('What do you think of this?')");

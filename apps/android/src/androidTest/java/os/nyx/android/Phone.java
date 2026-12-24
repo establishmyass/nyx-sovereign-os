@@ -64,6 +64,12 @@ final class Phone {
         }
     }
 
+    /** Open the app from the outside, as a tap on its icon does. */
+    void open() throws IOException {
+        device.executeShellCommand("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n " + app.getPackageName() + "/.MainActivity");
+    }
+
+    /** One of the app's own screens, from inside. */
     void open(Class<? extends Activity> screen) {
         app.startActivity(new Intent(app, screen).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
