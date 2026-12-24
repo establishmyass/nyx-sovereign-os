@@ -97,14 +97,9 @@ export function createServerCareTools({ socketPath, sentinel, ownerTimeZone, pol
           const plan = await askServerCare(socketPath, { do: 'plan', action, with: readDetails(action, args, ownerTimeZone()) }, { signal: ctx.signal, seconds: 240 })
           return { id: String(plan.id), detail: String(plan.text) }
         })
-        const { device, signature } = JSON.parse(proof || '{}') as { device?: unknown, signature?: unknown }
+        const { device, at, signature } = JSON.parse(proof || '{}') as { device?: unknown, at?: unknown, signature?: unknown }
+        const started = await askServerCare(socketPath, { do: 'start', plan: id, device, at, signature }, { signal: ctx.signal })
         const until = Date.now() + JOB_MINUTES * 60_000
-        let started = await askServerCare(socketPath, { do: 'start', plan: id, device, signature }, { signal: ctx.signal })
-        while (started.busy === true && Date.now() < until) {
-          await pause(pollMs * 2, ctx.signal)
-          started = await askServerCare(socketPath, { do: 'start', plan: id, device, signature }, { signal: ctx.signal })
-        }
-        if (started.busy === true) throw new Error('Something else is still being done on the server, so this did not run.')
         while (Date.now() < until) {
           // Docker may be away for a moment while it updates itself, and so may the program there.
           const job = await askServerCare(socketPath, { do: 'job', job: started.job }, { signal: ctx.signal }).catch(() => undefined)

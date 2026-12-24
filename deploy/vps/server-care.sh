@@ -8,6 +8,7 @@
 
 CARE_STATE=/var/lib/nyx-server-care
 CARE_LOG=/var/log/nyx-server-care.log
+CARE_LOOKS=/var/log/nyx-server-care-looks.log
 CARE_UNIT=/etc/systemd/system/nyx-server-care.service
 CARE_PROGRAM="$SCRIPT_DIR/server-care/helper.py"
 # The user inside her container, as the Dockerfile sets it.
@@ -37,6 +38,7 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK
 RestrictNamespaces=true
 LockPersonality=true
 MemoryMax=512M
+CPUQuota=100%
 TasksMax=128
 
 [Install]
@@ -67,13 +69,16 @@ care_start() (
 
 # Whoever may change these files would be root through the program.
 care_files_are_safe() {
-  local path
-  for path in "$CARE_PROGRAM" "$SCRIPT_DIR/server-care" "$SCRIPT_DIR/sovereignctl" "$SCRIPT_DIR"; do
-    if [ "$(stat -c %u "$path")" != 0 ] || [ -n "$(find "$path" -maxdepth 0 -perm /022)" ]; then
-      echo "$path can be changed by others than root, so I didn't turn it on. The one line setup puts her code in the right place." >&2
-      return 1
-    fi
+  local open folder
+  folder="$(cd "$SCRIPT_DIR/../.." && pwd)"
+  open="$(find "$folder" ! -type l \( ! -user root -o -perm -002 -o \( -perm -020 ! -group root \) \) -print -quit)"
+  while [ -z "$open" ] && [ "$folder" != / ]; do
+    folder="$(dirname "$folder")"
+    open="$(find "$folder" -maxdepth 0 \( ! -user root -o \( -perm -002 ! -perm -1000 \) -o \( -perm -020 ! -group root \) \) -print)"
   done
+  [ -n "$open" ] || return 0
+  echo "$open can be changed by others than root, so I didn't turn it on. The one line setup puts her code in the right place." >&2
+  return 1
 }
 
 care_code() {
@@ -106,14 +111,18 @@ Server care lets you ask Nyx about this server and have her look after it.
     install updates, restart a service or her own containers, clean up the disk, update herself, make a backup,
     restart the server at a time that you pick
 
-  She can't: run commands here, or change SSH, the firewall, users, keys, or other programs' settings and files.
+  She can't run commands here. Settings of SSH, the firewall, users and keys she can never change.
 
 What it means for you:
-  - Your yes counts only from a phone or computer that you connect with a code from here. She can't say yes herself.
-  - What she looks at goes to the company of the AI model that you chose. Logs can hold names and addresses.
+  - Your yes counts only from a phone or computer that you connect with a code from here. No mail, page or other text
+    can say yes for you, and neither can the AI model.
+  - Somebody who takes over Nyx herself could use this list the next time you open her app, but no more than the list.
+  - What she looks at goes to the company of the AI model that you chose. Logs of your programs can hold names,
+    addresses, and now and then a secret that she doesn't recognize.
+  - A yes to updates trusts the places that this server gets its programs from, and for Nyx her code on GitHub.
   - The program behind this runs as root on this server. It is small and strict, but a mistake in it would weigh more
     than one in Nyx, who is locked in.
-  - Everything is written down here. Read it with: nyx server-care log
+  - Every change and every look is written down here. Read it with: nyx server-care log
 
 WORDS
     if [ "${1:-}" != --yes ]; then
@@ -187,7 +196,12 @@ server_care() {
     on) care_on "${2:-}" ;;
     off) care_off ;;
     status) care_status ;;
-    log) if [ -f "$CARE_LOG" ]; then tail -n "${2:-200}" "$CARE_LOG"; else echo "Nothing has happened yet."; fi ;;
+    log)
+      echo "Changes, yeses and devices, in $CARE_LOG"
+      tail -n 100 "$CARE_LOG" 2>/dev/null | sed 's/^/  /'
+      echo "What she looked at, in $CARE_LOOKS"
+      tail -n 30 "$CARE_LOOKS" 2>/dev/null | sed 's/^/  /'
+      ;;
     device) care_code ;;
     devices) care devices ;;
     remove-device) care remove-device "${2:-}" ;;

@@ -8,12 +8,15 @@ fixed list of things: what to look at, and what to change. It takes no commands.
 Looking needs no question. A change goes like this:
 
 1. She names one of the actions. This program checks every word of it and writes down what exactly will happen.
-2. Her app shows the owner that text. On a yes, the owner's device signs the text with a key that never leaves it.
-3. This program does it only when the signature fits its own text and a device that the owner connected with a code from
-   this server. Each text counts once, for a day.
+2. Her app shows the owner that text. On a yes, the owner's device signs the text and the time with a key that never
+   leaves it.
+3. This program does it only when the signature fits its own text, is a few minutes old at most, and comes from a device
+   that the owner connected with a code from this server. Each text counts once.
 
-So neither the model nor another program in her container can say yes. SSH, the firewall, users and keys can be looked at
-and never changed. Everything is written down in /var/log/nyx-server-care.log.
+So the model can't say yes, and neither can a program that only reaches the socket. What this doesn't stop: somebody who
+takes over Nyx herself also controls the page that the owner says yes on, and could misuse this list of actions the next
+time the owner opens it. SSH, the firewall, users and keys can be looked at and never changed. Changes are written down
+in /var/log/nyx-server-care.log, and looks beside it in /var/log/nyx-server-care-looks.log.
 
 Only what Python brings along is used here.
 """
@@ -39,6 +42,7 @@ from datetime import datetime, timezone
 
 STATE = '/var/lib/nyx-server-care'
 LOG = '/var/log/nyx-server-care.log'
+LOOKS_LOG = '/var/log/nyx-server-care-looks.log'
 PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
 # How a job of the system starts this program again.
@@ -50,6 +54,8 @@ MAX_TEXT = 3_600
 MAX_PLANS = 20
 PLAN_SECONDS = 86_400 + 600
 CODE_SECONDS = 900
+# How old a yes may be, with room for a clock that isn't quite right.
+YES_SECONDS = 300
 CODE_TRIES = 5
 # Letters and digits that nobody mixes up. 16 of them can't be found by trying.
 CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -60,19 +66,26 @@ HERS = {'nyx': 'sovereign-agent', 'browser': 'sovereign-browser-vault', 'web': '
 
 # Services that decide who gets into the server, or that the server can't be without.
 PROTECTED = re.compile(
-    r'^(?:snap\.)?(ssh|dropbear|telnet|ufw|nftables|iptables|ip6tables|netfilter|firewalld|fail2ban|crowdsec|shorewall|'
+    r'^(?:snap\.)?(ssh|autossh|sslh|dropbear|telnet|teleport|cockpit|webmin|ufw|nftables|iptables|ip6tables|netfilter|'
+    r'firewalld|fail2ban|crowdsec|shorewall|csf|lfd|pve-|proxmox|libvirt|virt|lxc|lxd|incus|'
     r'systemd-|dbus|polkit|network|ifup|ifdown|netplan|wpa_supplicant|dhcp|connman|wicked|resolvconf|'
     r'cloud-|getty|serial-getty|console-getty|container-getty|user@|user-runtime-dir@|sssd|nscd|nslcd|winbind|pam|krb5|'
     r'tailscale|wg-quick|wireguard|openvpn|strongswan|zerotier|cloudflared|'
+    r'netbird|nebula|frp|rathole|ngrok|stunnel|ipsec|charon|openconnect|ocserv|headscale|iscsi|open-iscsi|multipath|rc-local|'
+    r'named|bind9|unbound|dnsmasq|pdns|'
     r'auditd|rsyslog|syslog|apparmor|selinux|'
     r'keepalived|corosync|pacemaker|docker|containerd|emergency|rescue|reboot|poweroff|halt|kexec|initrd|plymouth|lvm|dm-|mdadm|cryptsetup|'
     r'qemu-guest|google-|gce-|walinuxagent|waagent|amazon-|hv-|open-vm|vmtoolsd|nyx-)', re.I)
 
 PRIVATE = [
     (re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)', re.S), '[hidden]'),
-    (re.compile(r'\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|xox[baprs]-[\w-]{16,}|AKIA[0-9A-Z]{16}|\d{8,12}:[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]+\.[\w-]+)'), '[hidden]'),
-    (re.compile(r'(://[^\s/:@]{1,100}:)[^\s/@]{1,200}@'), r'\1[hidden]@'),
-    (re.compile(r'((?:password|passwd|passphrase|secret|token|api[_-]?key|authorization|cookie)["\']?\s*[:=]\s*["\']?(?:bearer |basic )?)[^\s"\',;&]+', re.I), r'\1[hidden]'),
+    (re.compile(r'\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|xox[baprs]-[\w-]{16,}|AKIA[0-9A-Z]{16}|\d{8,12}:[\w-]{30,}|eyJ[\w-]{10,3000}\.[\w-]{1,3000}\.[\w-]{1,1000}|github_pat_\w{20,200})'), '[hidden]'),
+    (re.compile(r'(://)[^\s/@]{1,300}@'), r'\1[hidden]@'),
+    (re.compile(r'\b((?:set-)?cookie["\']?\s*[:=]).{1,4000}', re.I), r'\1 [hidden]'),
+    (re.compile(r'(/(?:reset|verify|confirm|activate|invite|magic|login|share)[\w-]{0,40}/)[\w.~-]{8,300}', re.I), r'\1[hidden]'),
+    (re.compile(r'((?:pass(?:wd|word|phrase|code)?|pwd|secret[\w-]{0,30}|credentials?|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|otp)["\']?\s{0,5}[:=]\s{0,5}(?:bearer |basic )?)("[^"\n]{0,4000}"?|\'[^\'\n]{0,4000}\'?|[^\s"\']{1,4000})', re.I), r'\1[hidden]'),
+    (re.compile(r'([?&](?:code|key|sig|signature|auth|session)=)[^\s&"\']{1,2000}', re.I), r'\1[hidden]'),
+    (re.compile(r'(--?(?:pass(?:wd|word|phrase)?|pwd|secret|token|api-?key)\s{1,5})[^\s-]\S{0,300}', re.I), r'\1[hidden]'),
 ]
 
 
@@ -84,13 +97,15 @@ class Refused(Exception):
 
 def clean(text, limit=200):
     """One line of plain letters. Nothing from outside can break a line, turn it around or hide in it."""
-    text = ''.join(c if c.isprintable() else ' ' for c in str(text))
+    text = ''.join(c if c.isprintable() and c not in '\u2800\u3164\u115f\u1160\uffa0' else ' ' for c in str(text))
     text = ' '.join(text.split())
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
 def clean_lines(text, limit):
-    lines = [clean(line, 1000) for line in hide(re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', text)).splitlines()]
+    # Cut first, so that a very long text costs little.
+    text = '\n'.join(line[:4000] for line in text[-200_000:].splitlines())
+    lines = [clean(line, 1000) for line in hide(re.sub(r'\x1b\[[0-9;?]{0,20}[A-Za-z]', '', text)).splitlines()]
     text = '\n'.join(line for line in lines if line)
     return text if len(text) <= limit else '…' + text[1 - limit:]
 
@@ -108,18 +123,30 @@ def environment(**more):
 def run(argv, seconds=30, **more):
     """Start a program without a shell, and give back its exit code and what it printed."""
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=seconds, env=environment(**more), cwd='/', check=False)
+        program = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   env=environment(**more), cwd='/', start_new_session=True)
     except FileNotFoundError:
         return 127, f'{argv[0]} is not installed.'
-    except subprocess.TimeoutExpired as late:
-        return 124, (late.stdout or b'').decode('utf-8', 'replace')
-    return done.returncode, done.stdout.decode('utf-8', 'replace')
+    with program:
+        code = None
+        # A program that takes too long gets the chance to tidy up, and so do those that it started.
+        for sign, wait in ((None, seconds), (signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+            try:
+                if sign is not None:
+                    code = 124
+                    os.killpg(program.pid, sign)
+                out, _ = program.communicate(timeout=wait)
+                break
+            except ProcessLookupError:
+                out = b''
+            except subprocess.TimeoutExpired as late:
+                out = late.stdout or b''
+        return program.returncode if code is None else code, out.decode('utf-8', 'replace')
 
 
 def outside(argv, seconds=120):
     """The same, but as a job of the system. This program itself may not write to the server or use the internet."""
-    return run(['systemd-run', '--quiet', '--wait', '--pipe', '--collect', f'--property=RuntimeMaxSec={seconds}',
+    return run(['systemd-run', '--quiet', '--wait', '--pipe', '--collect', f'--property=RuntimeMaxSec={seconds}', '--property=MemoryMax=1G',
                 f'--setenv=PATH={PATH}', '--setenv=LC_ALL=C.UTF-8', '--setenv=DEBIAN_FRONTEND=noninteractive', '--setenv=HOME=/root',
                 '--', *argv], seconds + 15)
 
@@ -145,18 +172,19 @@ def write_json(name, value):
 LOG_LOCK = threading.Lock()
 
 
-def log(words):
+def log(words, place=None):
+    place = place or LOG
     line = f'{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC  {clean(words, 600)}\n'
     with LOG_LOCK:
         try:
-            if os.path.getsize(LOG) > 5_000_000:
+            if os.path.getsize(place) > 5_000_000:
                 for number in (3, 2, 1, 0):
-                    old = f'{LOG}.{number}' if number else LOG
+                    old = f'{place}.{number}' if number else place
                     if os.path.exists(old):
-                        os.replace(old, f'{LOG}.{number + 1}')
+                        os.replace(old, f'{place}.{number + 1}')
         except OSError:
             pass
-        descriptor = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
+        descriptor = os.open(place, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
         try:
             os.write(descriptor, line.encode())
         finally:
@@ -171,6 +199,25 @@ def log_once(kind, words):
     if time.monotonic() - LAST_LOGGED.get(kind, -60) >= 60:
         LAST_LOGGED[kind] = time.monotonic()
         log(words)
+
+
+LOOKED = {'minute': 0, 'lines': 0}
+
+
+def log_look(words):
+    """Looks have a file of their own, so that many of them can't push a change out of sight."""
+    with LOOKED_LOCK:
+        minute = int(time.monotonic() / 60)
+        if LOOKED['minute'] != minute:
+            LOOKED.update(minute=minute, lines=0)
+        LOOKED['lines'] += 1
+        if LOOKED['lines'] < 60:
+            log(words, LOOKS_LOG)
+        elif LOOKED['lines'] == 60:
+            log('And more looks in this minute.', LOOKS_LOG)
+
+
+LOOKED_LOCK = threading.Lock()
 
 
 def size(amount):
@@ -316,8 +363,12 @@ UPDATES_LOCK = threading.Lock()
 def refresh_lists():
     """Ask where the packages come from what is new, at most every three hours."""
     with UPDATES_LOCK:
-        if time.time() - read_json('lists.json', {}).get('at', 0) < 10_800:
+        last = read_json('lists.json', {})
+        if time.time() - last.get('at', 0) < 10_800:
             return
+        if time.time() - last.get('tried', 0) < 300:
+            raise Refused('The list of updates couldn\'t be fetched a moment ago. Try again in five minutes.')
+        write_json('lists.json', {'tried': time.time()})
         code, out = outside(['apt-get', '-q', '-o', 'DPkg::Lock::Timeout=60', '-o', 'APT::Update::Error-Mode=any', 'update'], 150)
         if code != 0:
             last = [line for line in out.splitlines() if line.startswith(('E:', 'W:'))]
@@ -395,6 +446,8 @@ def look_logs(request):
         code, out = run(['docker', 'logs', '--timestamps', '--tail', str(lines), HERS[name]])
     else:
         unit = service(name)['Id']
+        if unit.startswith('ssh'):
+            raise Refused('Who signed in with SSH stands in sign_ins. The log itself holds names that strangers typed.')
         code, out = run(['journalctl', '--no-pager', '--no-hostname', '-o', 'short-iso', '-n', str(lines), '-u', unit])
     if code != 0:
         raise Refused(f'There is no log of {clean(name, 80)}.')
@@ -408,10 +461,15 @@ def look_firewall(_):
 
 def look_sign_ins(_):
     """Who got in with SSH in the last week, and how many tried. Names that strangers typed stay out."""
-    code, out = run(['journalctl', '--no-pager', '-q', '--since', '-7d', '-n', '50000', '-o', 'json', '--output-fields=MESSAGE', '-t', 'sshd', '-t', 'sshd-session'], 60)
+    read = ['journalctl', '--no-pager', '-q', '--since', '-7d', '-o', 'json', '--output-fields=MESSAGE', '-t', 'sshd', '-t', 'sshd-session']
+    code, out = run([*read, '-n', '50000'], 60)
     if code != 0:
         raise Refused('The log of SSH can\'t be read.')
-    entered, tries, sources = [], 0, {}
+    was_cut = out.count('\n') >= 50_000
+    if was_cut:
+        # Many tries can't push somebody who got in out of this list.
+        out += run([*read, '-n', '500', '-g', '^Accepted '], 60)[1]
+    entered, tries, sources, seen = [], 0, {}, set()
     for line in out.splitlines():
         try:
             entry = json.loads(line)
@@ -422,6 +480,10 @@ def look_sign_ins(_):
             continue
         good = re.match(r'Accepted ([\w/-]{1,40}) for ([\w.@-]{1,64}) from (\S{1,60}) port \d+', message)
         if good:
+            entry_key = (entry['__REALTIME_TIMESTAMP'], message)
+            if entry_key in seen:
+                continue
+            seen.add(entry_key)
             entered.append({'user': good.group(2), 'from': address(good.group(3)), 'with': good.group(1),
                             'at': f'{datetime.fromtimestamp(int(entry["__REALTIME_TIMESTAMP"]) / 1e6, timezone.utc):%Y-%m-%d %H:%M} UTC'})
         elif re.match(r'(Failed \w+ for|Invalid user|Connection closed by (authenticating|invalid) user)', message):
@@ -431,7 +493,8 @@ def look_sign_ins(_):
             if place and address(place[-1]):
                 sources[address(place[-1])] = sources.get(address(place[-1]), 0) + 1
     most = sorted(sources.items(), key=lambda item: -item[1])[:5]
-    return {'days': 7, 'signedIn': entered[-40:], 'failedTries': tries, 'mostTriesFrom': [{'from': place, 'tries': count} for place, count in most]}
+    entered.sort(key=lambda item: item['at'])
+    return {'days': 7, 'signedIn': entered[-40:], 'triesAreOnlyTheNewest': was_cut, 'failedTries': tries, 'mostTriesFrom': [{'from': place, 'tries': count} for place, count in most]}
 
 
 def address(text):
@@ -458,7 +521,7 @@ def service(name):
     if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9@_.:-]{0,120}', name):
         raise Refused('Say the name of a service, such as nginx.')
     unit = name if name.endswith('.service') else f'{name}.service'
-    _, out = run(['systemctl', 'show', '--no-pager', '-p', 'Id,Names,LoadState,ActiveState,SubState,Type,Description,RefuseManualStop,RefuseManualStart,RequiredBy,BoundBy,ConsistsOf,PropagatesStopTo', '--', unit])
+    _, out = run(['systemctl', 'show', '--no-pager', '-p', 'Id,Names,LoadState,ActiveState,SubState,Type,Description,RefuseManualStop,RefuseManualStart', '--', unit])
     facts = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
     if facts.get('LoadState') != 'loaded':
         raise Refused(f'This server has no service {clean(name, 80)}.')
@@ -474,10 +537,24 @@ def check_service(name):
         raise Refused(f'{clean(facts["Id"], 80)} is no program that keeps running, so there is nothing to restart.')
     if facts.get('ActiveState') not in ('active', 'failed', 'activating', 'reloading'):
         raise Refused(f'{clean(facts["Id"], 80)} doesn\'t run now, and she only restarts what was running.')
-    along = sorted({unit for key in ('RequiredBy', 'BoundBy', 'ConsistsOf', 'PropagatesStopTo') for unit in facts.get(key, '').split() if unit.endswith('.service')})
-    if any(PROTECTED.match(unit) for unit in along):
-        raise Refused(f'{clean(facts["Id"], 80)} would take a service with it that decides who gets into this server.')
+    along = restarts_along(facts['Id'])
+    if any(PROTECTED.match(unit) or not unit.endswith(('.service', '.socket', '.timer', '.path')) for unit in along):
+        raise Refused(f'{clean(facts["Id"], 80)} would take a part of the server with it that decides who gets in, or that it needs to run.')
     return facts, along
+
+
+def restarts_along(unit):
+    """Everything that stops when this one does, and what stops with that, to the end."""
+    known, waiting = set(), [unit]
+    while waiting:
+        _, out = run(['systemctl', 'show', '--no-pager', '-p', 'RequiredBy,BoundBy,ConsistsOf,PropagatesStopTo', '--', waiting.pop()])
+        for name in ' '.join(re.findall(r'^(?:RequiredBy|BoundBy|ConsistsOf|PropagatesStopTo)=(.*)$', out, re.M)).split():
+            if name not in known and name != unit:
+                known.add(name)
+                waiting.append(name)
+        if len(known) > 40:
+            raise Refused('Too much of the server depends on this one.')
+    return sorted(known)
 
 
 def only(args, *names):
@@ -548,9 +625,16 @@ def git(folder, *words):
     return ['git', '-c', f'safe.directory={folder}', '-C', folder, *words]
 
 
+FETCH_LOCK = threading.Lock()
+
+
 def newest_version(folder):
     branch = config().get('branch', 'main')
-    code, out = outside(git(folder, 'fetch', '-q', 'origin', branch), 120)
+    with FETCH_LOCK:
+        if time.time() - read_json('fetched.json', {}).get('at', 0) < 20:
+            time.sleep(10)
+        write_json('fetched.json', {'at': time.time()})
+        code, out = outside(git(folder, 'fetch', '-q', 'origin', branch), 120)
     if code != 0:
         raise Refused(f'Her code can\'t be fetched right now. {clean(hide(out), 200)}')
     _, now = run(git(folder, 'rev-parse', 'HEAD'))
@@ -575,13 +659,14 @@ def plan_nyx(args):
     if os.statvfs(folder).f_bavail * os.statvfs(folder).f_frsize < 3_000_000_000:
         raise Refused('Less than 3 GB of the disk are free. Clean it up first.')
     _, origin = run(git(folder, 'remote', 'get-url', 'origin'))
-    _, titles = run(git(folder, 'log', '--no-merges', '--format=%s', '-n', '100', f'{now}..{new}'))
+    _, titles = run(git(folder, 'log', '--no-merges', '--format=%s', '-n', '10', f'{now}..{new}'))
     titles = titles.splitlines()
+    more = int('0' + run(git(folder, 'rev-list', '--count', '--no-merges', f'{now}..{new}'))[1].strip()) - len(titles)
     if was_cut_off and now == new:
         return 'Update Nyx once more', [f'The update to {new[:10]} didn\'t come to its end last time. This builds and starts it again, after a backup.'], {'from': now, 'to': new}
     return 'Update Nyx', [
-        f'From {now[:10]} to {new[:10]}, out of {clean(hide(origin), 120)}:', *[f'- {clean(title, 110)}' for title in titles[:10]],
-        *([f'and {len(titles) - 10} more'] if len(titles) > 10 else []),
+        f'From {now[:10]} to {new[:10]}, from {clean(hide(origin), 120)}, {clean(config().get("branch", "main"), 60)}:', *[f'- {clean(hide(title), 110)}' for title in titles],
+        *([f'and {more} more changes'] if more > 0 else []),
         '', 'It makes a backup first. It takes a few minutes, and she is away for the last one. Her memory, chats and settings stay. This program is updated too.'], {'from': now, 'to': new}
 
 
@@ -638,7 +723,7 @@ def plan_no_restart(args):
     when = planned_restart()
     if not when:
         raise Refused('No restart is planned.')
-    return f'Call off the restart on {when}', ['The server goes on running.'], {}
+    return f'Call off the restart on {when}', ['The server goes on running.'], {'when': when}
 
 
 PLANS = {
@@ -758,12 +843,15 @@ def start(request):
     if device is None:
         log_once('device', f'Refused: {plan["title"]}. The yes came from no device that is connected.')
         raise Refused('The yes didn\'t come from a device that is connected with this server.')
-    if not is_signed(base64.b64decode(device['key']), f'nyx-server-care yes v1\n{plan["text"]}'.encode(), decode(request.get('signature'), 100)):
+    at = request.get('at')
+    if not isinstance(at, int) or isinstance(at, bool) or not is_signed(
+            base64.b64decode(device['key']), f'nyx-server-care yes v1\n{at}\n{plan["text"]}'.encode(), decode(request.get('signature'), 100)):
         log_once('signature', f'Refused: {plan["title"]}. The signature doesn\'t fit.')
         raise Refused('The yes doesn\'t belong to this step.')
+    # Nobody can keep a yes and use it later.
+    if abs(time.time() - at) > YES_SECONDS:
+        raise Refused('This yes came too late, or the clock of the device is wrong. Ask again.')
     with START_LOCK:
-        if running_job() is not None:
-            return {'busy': True}
         plan.update(device=device['name'], state='waiting', started=time.time())
         # From here on it counts as used, whatever happens next.
         try:
@@ -796,10 +884,6 @@ def jobs():
 def is_alive(name):
     # While systemd updates itself it gives no answer for a moment. That is no sign of an end.
     return run(['systemctl', 'is-active', job_unit(name)])[1].strip() not in ('inactive', 'failed', 'unknown')
-
-
-def running_job():
-    return next((name for name in jobs()[:10] if read_json(f'jobs/{name}.json', {}).get('state') in ('waiting', 'running') and is_alive(name)), None)
 
 
 def show_job(name):
@@ -872,14 +956,26 @@ def do_clean(_):
 def do_nyx(facts):
     folder = home()
     write_json('update.json', {'to': facts['to']})
-    out = must([os.path.join(folder, 'deploy/vps/sovereignctl'), 'update'], 5000,
-               NYX_DIR=folder, NYX_BRANCH=config().get('branch', 'main'), NYX_COMMIT=facts['to'], NYX_KEEP_FIREWALL='1')
+    try:
+        out = must([os.path.join(folder, 'deploy/vps/sovereignctl'), 'update'], 5000,
+                   NYX_DIR=folder, NYX_BRANCH=config().get('branch', 'main'), NYX_COMMIT=facts['to'], NYX_KEEP_FIREWALL='1')
+    finally:
+        wake_her()
     os.unlink(os.path.join(STATE, 'update.json'))
     return out
 
 
 def do_backup(_):
-    return must([os.path.join(home(), 'deploy/vps/sovereignctl'), 'backup'], 1800)
+    try:
+        return must([os.path.join(home(), 'deploy/vps/sovereignctl'), 'backup'], 1800)
+    finally:
+        wake_her()
+
+
+def wake_her():
+    """She stands still during a backup, and must never stay like that."""
+    if run(['docker', 'inspect', '-f', '{{.State.Paused}}', HERS['nyx']])[1].strip() == 'true':
+        run(['docker', 'unpause', HERS['nyx']])
 
 
 def do_restart(facts):
@@ -896,7 +992,9 @@ def do_restart(facts):
     return f'The server restarts {"in a few seconds" if at is None else "on " + facts["when"]}.'
 
 
-def do_no_restart(_):
+def do_no_restart(facts):
+    if planned_restart() != facts['when']:
+        raise Refused('Another restart is planned now, so nothing was called off.')
     must(['systemctl', 'stop', 'nyx-care-reboot.timer'])
     return 'No restart is planned any more.'
 
@@ -922,10 +1020,11 @@ def do_job(name):
     job = read_json(f'jobs/{name}.json', None) if re.fullmatch(r'[0-9a-f]{32}', name) else None
     if job is None or job['state'] != 'waiting':
         sys.exit('There is no such job.')
-    job['state'] = 'running'
-    write_json(f'jobs/{name}.json', job)
     try:
-        with one_at_a_time(600):
+        # One step after the other, in the order of the yeses.
+        with one_at_a_time(3600):
+            job['state'] = 'running'
+            write_json(f'jobs/{name}.json', job)
             finish(job, 'done', DOES[job['action']](job['facts']))
     except Refused as problem:
         finish(job, 'failed', str(problem))
@@ -957,8 +1056,9 @@ def answer(request):
         what = request.get('what')
         if what not in LOOKS:
             raise Refused(f'She can look at these: {", ".join(LOOKS)}.')
-        log_once(what, f'Looked at {what}{" of " + clean(request.get("name"), 80) if what == "logs" else ""}.')
-        return {'found': LOOKS[what](request)}
+        found = LOOKS[what](request)
+        log_look(f'Looked at {what}{" of " + found["name"] if what == "logs" else ""}.')
+        return {'found': found}
     if kind == 'plan':
         return make_plan(request.get('action'), request.get('with', {}))
     if kind == 'pair':
@@ -1085,6 +1185,7 @@ if __name__ == '__main__':
     # For the tests, which have no server: another folder, another log and other programs.
     if len(sys.argv) > 4 and sys.argv[1] == '--try':
         STATE, LOG, PATH = sys.argv[2:5]
+        LOOKS_LOG = f'{LOG}.looks'
         SELF += sys.argv[1:5]
         del sys.argv[1:5]
     main(sys.argv[1:])

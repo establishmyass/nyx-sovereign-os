@@ -46,8 +46,10 @@ export async function connect(code, name) {
 export async function signYes(detail) {
   const mine = await db.getCache(KEY)
   if (mine === undefined) throw new Error('This device isn\'t connected with your server yet. Go to Settings, then Her server.')
-  const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, mine.key, words.encode(`nyx-server-care yes v1\n${detail}`))
-  return JSON.stringify({ device: mine.id, signature: base64(signature) })
+  // With the time, so that nobody can keep this yes for later.
+  const at = Math.floor(Date.now() / 1000)
+  const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, mine.key, words.encode(`nyx-server-care yes v1\n${at}\n${detail}`))
+  return JSON.stringify({ device: mine.id, at, signature: base64(signature) })
 }
 
 /** @param {() => boolean} isClosed */

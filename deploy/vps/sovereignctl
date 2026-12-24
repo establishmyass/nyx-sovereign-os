@@ -57,8 +57,10 @@ take_turn() {
 start_her() {
   take_turn
   # Server care may update her, but it never touches the firewall.
-  if [ "${NYX_KEEP_FIREWALL:-}" != 1 ]; then guard_server "${NYX_FIREWALL_AGREED:+install}"; fi
-  set_web_ports || true
+  if [ "${NYX_KEEP_FIREWALL:-}" != 1 ]; then
+    guard_server "${NYX_FIREWALL_AGREED:+install}"
+    set_web_ports || true
+  fi
   if [ "$(id -u)" -eq 0 ] && care_is_on; then care_start; fi
   compose up -d "$@"
   # Its settings are a file that an update replaces, and only a new container reads the new one.
