@@ -1,5 +1,7 @@
 import { createECDH, randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -121,6 +123,40 @@ describe('the app', () => {
     expect((await post('/api/memories/forget', { id: memories[0].id })).forgotten).toBe(true)
     expect((await get('/api/memories?q=tea')).memories).toEqual([])
     expect((await post('/api/memories/save', { content: '  ' })).ok).toBe(false)
+  })
+
+  it('hears and speaks through the owner\'s own speech server, without giving it a key', async () => {
+    await boot([{ content: 'Two things.' }])
+    expect((await post('/api/voice/transcribe', { audio: 'AAAA' })).ok).toBe(false)
+    const heard: { path: string, auth: string | undefined, body: string }[] = []
+    const speech = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+      req.on('end', () => {
+        heard.push({ path: req.url ?? '', auth: req.headers.authorization, body: Buffer.concat(chunks).toString('latin1') })
+        res.end(req.url === '/v1/audio/transcriptions' ? JSON.stringify({ text: ' What is next? ' }) : 'sound')
+      })
+    })
+    await new Promise<void>((resolve) => { speech.listen(0, '127.0.0.1', resolve) })
+    const url = `http://127.0.0.1:${(speech.address() as AddressInfo).port}/v1`
+    try {
+      await post('/api/nyx/key', { name: 'OPENAI_API_KEY', value: 'fake-key-for-a-test' })
+      expect((await post('/api/nyx/voice', { listenUrl: 'file:///etc/passwd', speakUrl: '' })).ok).toBe(false)
+      expect((await post('/api/nyx/voice', { listenUrl: url, speakUrl: url })).ok).toBe(true)
+      expect((await get('/api/nyx')).voice).toEqual({ canListen: true, canSpeak: true, listenUrl: url, speakUrl: url })
+      // More than a minute of sound.
+      const audio = Buffer.alloc(2_500_000, 1).toString('base64')
+      expect(await post('/api/voice/transcribe', { audio, mimeType: 'audio/wav' })).toMatchObject({ text: 'What is next?' })
+      expect(await post('/api/voice/speak', { text: 'Hello.' })).toMatchObject({ audio: Buffer.from('sound').toString('base64') })
+    } finally {
+      speech.close()
+    }
+    expect(heard.map(item => [item.path, item.auth])).toEqual([['/v1/audio/transcriptions', undefined], ['/v1/audio/speech', undefined]])
+    expect(heard[0]?.body).toContain('voice.wav')
+
+    const { runId } = await post('/api/messages', { text: 'What is next?', sessionId: 's', spoken: true })
+    await until('she answers', () => os.agent.getRun(runId)?.status === 'done')
+    expect(String(standin?.requests[0]?.messages[0]?.content)).toContain('Your answer is read aloud')
   })
 
   it('shows what waits, runs and is planned', async () => {

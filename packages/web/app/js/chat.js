@@ -4,7 +4,9 @@ import { OfflineError, call, db, load, newKey } from './api.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import * as live from './live.js'
+import { BLOCK_MS, openMic, toWav } from './mic.js'
 import { createTurn, ownerBubble, renderMessages } from './turn.js'
+import { startCall } from './voice-call.js'
 
 const MAX_FILE = 6_000_000
 const STARTERS = [
@@ -82,7 +84,7 @@ export function chatScreen() {
     ondragover: (/** @type {DragEvent} */ event) => event.preventDefault(),
     ondrop: (/** @type {DragEvent} */ event) => { event.preventDefault(); void addFiles([...event.dataTransfer?.files ?? []]) },
   },
-  h('header', {}, herFace, h('div.who', {}, title, status), iconButton('plus', 'New chat', startNew), iconButton('menu', 'Your chats', () => { drawer.classList.add('open') }, '.menu-button')),
+  h('header', {}, herFace, h('div.who', {}, title, status), iconButton('phone', 'Voice call', talkToHer), iconButton('plus', 'New chat', startNew), iconButton('menu', 'Your chats', () => { drawer.classList.add('open') }, '.menu-button')),
   scroller,
   h('div.composer', {}, h('div.box', {}, fileRow, input, h('div.row', {}, iconButton('clip', 'Add a file', () => picker.click()), mic, h('span.grow'), sendButton)), picker))
   const el = h('div.chat', {}, drawer, talk)
@@ -325,39 +327,50 @@ export function chatScreen() {
   }
 
   // ── Dictation ────────────────────────────────────────────────────────────
-  /** @type {MediaRecorder | undefined} */
-  let recorder
+  /** @type {(() => void) | undefined} */
+  let stopDictation
   async function dictate() {
-    if (recorder !== undefined) { recorder.stop(); return }
-    let sound
+    if (stopDictation !== undefined) { stopDictation(); return }
+    /** @type {Float32Array[]} */
+    const blocks = []
+    let closeMic
+    stopDictation = () => undefined
     try {
-      sound = await navigator.mediaDevices.getUserMedia({ audio: true })
-    } catch {
-      toast('Nyx may not use the microphone. You can allow it in the browser\'s site settings.')
+      closeMic = await openMic((block) => {
+        blocks.push(block)
+        // Longer recordings are too large to send.
+        if (blocks.length * BLOCK_MS > 170_000) stopDictation?.()
+      })
+    } catch (error) {
+      stopDictation = undefined
+      toast(error instanceof Error ? error.message : String(error))
       return
     }
-    /** @type {Blob[]} */
-    const parts = []
-    const mine = recorder = new MediaRecorder(sound)
     mic.classList.add('recording')
     mic.setAttribute('aria-label', 'Stop dictating')
-    mine.ondataavailable = event => { parts.push(event.data) }
-    mine.onstop = async () => {
-      recorder = undefined
+    stopDictation = async () => {
+      stopDictation = undefined
+      closeMic()
       mic.classList.remove('recording')
       mic.setAttribute('aria-label', 'Dictate')
-      for (const track of sound.getTracks()) track.stop()
-      if (closed) return
+      if (closed || blocks.length * BLOCK_MS < 300) return
+      mic.disabled = true
       try {
-        const { text } = await call('/api/voice/transcribe', { audio: await toBase64(new Blob(parts)), mimeType: mine.mimeType })
+        const { text } = await call('/api/voice/transcribe', { audio: toWav(blocks), mimeType: 'audio/wav' })
         input.value = [input.value.trim(), text].filter(Boolean).join(' ')
         resize()
         input.focus()
       } catch (error) {
         toast(error instanceof Error ? error.message : String(error))
       }
+      mic.disabled = false
     }
-    mine.start()
+    if (closed) stopDictation()
+  }
+
+  function talkToHer() {
+    if (sessionId === '') open(`app-${newKey().slice(0, 12)}`)
+    startCall(sessionId).catch(error => toast(error instanceof Error ? error.message : String(error)))
   }
 
   // ── The list of chats ────────────────────────────────────────────────────
@@ -473,7 +486,7 @@ export function chatScreen() {
     close() {
       closed = true
       leaveRun()
-      recorder?.stop()
+      stopDictation?.()
       sizes.disconnect()
       for (const off of offs) off()
     },

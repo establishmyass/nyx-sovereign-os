@@ -577,7 +577,13 @@ export class NyxLlmService extends BaseNyxService {
   /** Whether something is set up that turns speech into text. */
   canTranscribe(): boolean {
     return this.audioTranscriber !== undefined
-      || ['SOVEREIGN_PC_STT_URL', 'OPENAI_API_KEY', 'OPENAI_OAUTH_TOKEN'].some(name => this.resolveSecret(name) !== undefined)
+      || ['SOVEREIGN_PC_STT_URL', 'OPENAI_API_KEY', 'OPENAI_OAUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'].some(name => this.resolveSecret(name) !== undefined)
+  }
+
+  /** Whether the server can make a voice. Without one, each device uses its own. */
+  canSpeak(): boolean {
+    return this.speechSynthesizer !== undefined
+      || ['SOVEREIGN_TTS_URL', 'OPENAI_API_KEY', 'OPENAI_OAUTH_TOKEN'].some(name => this.resolveSecret(name) !== undefined)
   }
 
   async transcribeAudio(input: {
@@ -602,9 +608,8 @@ export class NyxLlmService extends BaseNyxService {
         form.append('language', input.language)
       }
       const headers: Record<string, string> = {}
-      const auth = pcSttUrl !== undefined
-        ? (this.resolveSecret('SOVEREIGN_PC_LLM_API_KEY') ?? openaiToken)
-        : openaiToken
+      // The owner's own speech server never gets the OpenAI key.
+      const auth = pcSttUrl !== undefined ? this.resolveSecret('SOVEREIGN_PC_LLM_API_KEY') : openaiToken
       if (auth !== undefined && auth.length > 0) headers.authorization = `Bearer ${auth}`
       const url = `${sttBase.replace(/\/+$/, '')}/audio/transcriptions`
       const res = await fetch(url, {
@@ -658,9 +663,7 @@ export class NyxLlmService extends BaseNyxService {
       throw new LlmHttpError('tts', 'speech', 401, 'No TTS endpoint configured (SOVEREIGN_TTS_URL or OPENAI_API_KEY).')
     }
     const headers: Record<string, string> = { 'content-type': 'application/json' }
-    const auth = customTtsUrl !== undefined
-      ? (this.resolveSecret('SOVEREIGN_PC_LLM_API_KEY') ?? openaiToken)
-      : openaiToken
+    const auth = customTtsUrl !== undefined ? this.resolveSecret('SOVEREIGN_PC_LLM_API_KEY') : openaiToken
     if (auth !== undefined && auth.length > 0) headers.authorization = `Bearer ${auth}`
     const url = `${ttsBase.replace(/\/+$/, '')}/audio/speech`
     const res = await fetch(url, {

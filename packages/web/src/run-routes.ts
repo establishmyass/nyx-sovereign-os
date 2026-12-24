@@ -67,6 +67,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         ...(clientKey === '' ? {} : { clientKey: clientKey.slice(0, 100) }),
         ...(attachments.length === 0 ? {} : { attachments }),
         ...(effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'max' ? { reasoningEffort: effort } : {}),
+        ...(body.spoken === true ? { spoken: true } : {}),
         actor: `web-app:${http.principalOf(req)?.name ?? 'owner'}`,
         durable: true,
       }

@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest'
+// The app's own files, as the browser gets them.
+import { BLOCK_MS, SpeechDetector, toWav } from '../app/js/mic.js'
+
+const block = new Float32Array(512).fill(0.5)
+
+/** Feed loudness values for a number of milliseconds and collect what the detector says. */
+function hear(detector: SpeechDetector, loudness: number, ms: number, isTalking = false): string[] {
+  const events: string[] = []
+  for (let at = 0; at < ms; at += BLOCK_MS) {
+    const event = detector.add(block, loudness, isTalking)
+    if (event !== undefined) events.push(event.type)
+  }
+  return events
+}
+
+describe('voice', () => {
+  it('hears a sentence with a pause in it as one, and keeps its beginning', () => {
+    const detector = new SpeechDetector()
+    expect(hear(detector, 0.003, 1000)).toEqual([])
+    expect(hear(detector, 0.1, 600)).toEqual(['start'])
+    expect(hear(detector, 0.003, 500)).toEqual([])
+    expect(hear(detector, 0.1, 600)).toEqual([])
+    let end: ReturnType<SpeechDetector['add']>
+    for (let i = 0; i < 40 && end === undefined; i += 1) end = detector.add(block, 0.003)
+    expect(end?.type).toBe('end')
+    const length = (end?.type === 'end' ? end.blocks.length : 0) * BLOCK_MS
+    // The speech and its pause, some sound from before it, and the silence that ended it.
+    expect(length).toBeGreaterThan(1700 + 900 + 200)
+    expect(length).toBeLessThan(1700 + 900 + 600)
+  })
+
+  it('doesn\'t take a click or a steady noise for speech', () => {
+    const detector = new SpeechDetector()
+    hear(detector, 0.003, 500)
+    expect(hear(detector, 0.3, 60)).toEqual([])
+    expect(hear(detector, 0.003, 500)).toEqual([])
+    // A fan that gets louder slowly.
+    for (let loudness = 0.004; loudness < 0.03; loudness *= 1.02) expect(hear(detector, loudness, 200)).toEqual([])
+  })
+
+  it('is harder to interrupt with the echo of her own voice', () => {
+    const detector = new SpeechDetector()
+    hear(detector, 0.003, 500)
+    expect(hear(detector, 0.03, 1000, true)).toEqual([])
+    expect(hear(detector, 0.2, 1000, true)).toEqual(['start'])
+  })
+
+  it('makes a WAV file that every speech service can read', () => {
+    const wav = Buffer.from(toWav([block, block]), 'base64')
+    expect(wav.toString('latin1', 0, 4)).toBe('RIFF')
+    expect(wav.length).toBe(44 + 2048)
+    expect(wav.readUInt32LE(24)).toBe(16_000)
+    expect(wav.readUInt32LE(40)).toBe(2048)
+    expect(wav.readInt16LE(44)).toBe(16_383)
+  })
+})

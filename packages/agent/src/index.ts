@@ -219,6 +219,8 @@ export interface AgentChatRequest {
   readonly allowedTools?: ReadonlySet<string>
   /** Go on with this turn after a restart. For the owner's own messages, not for jobs that start again by themselves. */
   readonly durable?: boolean
+  /** The owner said this in a voice call and will hear the answer. */
+  readonly spoken?: boolean
   /** A key from the device that sent the message. Sending it again joins the first run. */
   readonly clientKey?: string
   readonly parentRunId?: string
@@ -1347,6 +1349,7 @@ export class NyxAgentService extends BaseNyxService {
       matchedSkills.length > 0
         ? `## Relevant Learned Playbooks (SKILL.md)\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
         : '',
+      req.spoken === true ? SPOKEN_NOTE : '',
     ].filter(Boolean)
     const systemPrompt = audience === 'private'
       ? promptParts.join('\n\n')
@@ -1518,6 +1521,8 @@ export class NyxAgentService extends BaseNyxService {
     }
   }
 }
+
+const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was turned from speech into text, so a word may be wrong: go by what makes sense. Your answer is read aloud. Say it in one to three short sentences, the way people talk, without lists, headings, links, code or symbols. If the full answer is longer, say the main point and offer to write the rest in the chat.'
 
 const LAST_STEP_NOTE = 'You have used all your steps for this turn. Don\'t call a tool now. Say what you did, what you found and what is left to do.'
 
