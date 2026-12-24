@@ -2,7 +2,35 @@
 
 Turn any Ubuntu/Debian VPS (2 vCPU / 4 GB RAM recommended with the Browser Vault; 1 vCPU / 1 GB RAM works in lightweight `systemd` mode) into an always-on **Nyx OS v4.1** sovereign personal AI agent OS. Zero GPU on the VPS is required.
 
-## 1. Quick Start (Docker Compose — Full Stack + Browser Vault)
+## 1. One line
+
+Sign in to a server with Ubuntu or Debian, and paste this:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
+```
+
+Without `curl`, run `apt-get update && apt-get install -y curl` first. The line works as root, and as a user who may use `sudo`.
+
+1. **It says what it will do, and asks once.** Then it installs Docker from Docker's own packages if it isn't there, gets her code into `/opt/nyx`, and builds her. That takes a few minutes.
+2. **It asks six questions:** her name, what she calls you, her character, your DeepSeek key, the daily limit and your domain. Enter takes the usual answer. The key stays invisible while you paste it, and is kept encrypted in her own storage, not in `.env`. Nothing is saved before the last question.
+3. **It ends with your way in.** With a domain that already leads to the server, that is a link. Without one, it shows the `ssh` command for your own computer and a link to open there.
+
+**Change it later:** all six are in the app. Name, character, key and limit are on the Nyx screen, and the domain is on the Devices screen. `nyx setup` asks the questions again.
+
+**Without a domain** nobody on the internet gets to her, not even to the sign-in page. You reach her through SSH, from a computer. **Android needs a domain:** add an A record with the server's IP address where you got the domain, keep ports 80 and 443 open, and set it under Devices. She gets the certificate by herself, without a restart, and only for that domain.
+
+**The same line again**, or `nyx update`, makes a backup, gets her newest version and starts it. Her memory, chats and settings stay, and it asks nothing again. After a restart of the server she comes back by herself.
+
+**Memory:** with less than about 4 GB she starts without a browser of her own. She can still search and read the web. After an upgrade of the server, set `COMPOSE_PROFILES=browser` in `/opt/nyx/deploy/vps/.env` and run `nyx build && nyx start`.
+
+**The command `nyx`** on the server is `sovereignctl` below, so `nyx help`, `nyx link`, `nyx logs`, `nyx backup` and the others work from every folder.
+
+**Take her off the server:** `nyx stop`, then delete `/opt/nyx` and `/usr/local/bin/nyx`. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data`, and then it is gone for good.
+
+GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a restart, an update and a domain added later (`scripts/check-one-line`). Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
+
+## 2. By hand (Docker Compose)
 
 ```sh
 git clone https://github.com/establishmyass/nyx-sovereign-os.git
@@ -26,13 +54,9 @@ GitHub starts this setup for every pull request and uses it: sign-in, a page in 
 
 **A program on the server itself**, such as a local model, is `http://host.docker.internal:<port>` for her.
 
-Optional zero-open-port Tailscale mode:
+**Tailscale**, as another way to reach the server: set `TAILSCALE_AUTHKEY` and `COMPOSE_PROFILES=browser,tailnet` in `.env`, then `./sovereignctl start`.
 
-```sh
-./sovereignctl up --profile tailnet
-```
-
-## 2. Lightweight Bare-Metal Mode (`systemd`)
+## 3. Lightweight Bare-Metal Mode (`systemd`)
 
 ```sh
 sudo ./install.sh --mode systemd
@@ -44,9 +68,9 @@ It needs Node 24 or newer in `/usr/local/bin` or `/usr/bin`, and pnpm for the bu
 
 The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080` as unprivileged user `sovereign` with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, and `PrivateTmp=true`.
 
-## 3. The app (`/`) and the advanced view (`/cockpit`)
+## 4. The app (`/`) and the advanced view (`/cockpit`)
 
-Open `https://<your-domain>/` and sign in (see section 3a). The app has four screens: Chat, Activity, Nyx and Devices.
+Open `https://<your-domain>/` and sign in (see section 4a). The app has four screens: Chat, Activity, Nyx and Devices.
 
 - **On Android:** open it in Chrome, go to Devices, and press Install. Then turn on alerts there, so that she can ask you on the lock screen. A short question can be answered on the alert itself. A long one opens the app, because you should see the whole step first.
 - **Without a connection:** the chats you opened last stay readable on the device. Messages you write are kept and sent later. Signing out, or removing the device, deletes that copy the next time the app reaches the server.
@@ -55,7 +79,7 @@ Open `https://<your-domain>/` and sign in (see section 3a). The app has four scr
 
 The earlier cockpit is the advanced view at `/cockpit` (and `/sovereign`). It keeps every setting, and this is what it holds:
 
-### 3a. Sign-in
+### 4a. Sign-in
 
 - **First setup:** open the link from `./sovereignctl setup-link` (or `nyx auth setup-link`). It works for an hour. Choose a password, scan the QR code with an authenticator app, and save the ten recovery codes.
 - **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days. The start-up token opens nothing once you are set up.
@@ -72,7 +96,7 @@ It opens in English. **中文** at the top changes it to Chinese, and the device
 - **Everyday:** Chat with helpers and her computer, Projects and routines, Models, Memory and promises, Plugins and skills (also for your own documents).
 - **Everything else:** Skydive Live (she looks at your screen with you, and pairs your PC with six digits), Soul & Tuning, Studio & Team, Cortex & Research, Sovereign Forge, Sentinel Security with the vault, Overview & Pulse, Mesh & IoT, Router & Omnichannel.
 
-## 4. Models: API keys, and optional plan sign-in
+## 5. Models: API keys, and optional plan sign-in
 
 Models use **API keys only** by default. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`.
 
@@ -87,7 +111,7 @@ Flat-rate subscriptions and coding plans are billed at \$0 marginal cash against
 - **GitHub Copilot**: built-in Device Code flow in `Models & Providers`
 - **DeepSeek API / Magpie Pool / Kimi Code / GLM Coding / Volcengine Ark / Qwen Token Plan**
 
-## 5. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
+## 6. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
 
 Generate a single-use **6-digit pairing code** inside **Skydive Live** (expires in 10 min) and run on your home PC (Windows/macOS/Linux):
 
@@ -98,7 +122,7 @@ node deploy/vps/pc-agent/sovereign-pc-bridge.mjs \
 
 Credentials are exchanged over `POST /nyx/mesh/pair` and cached locally in `~/.nyx-os/pc-pair.json` (`0600`). See [`pc-agent/README.md`](pc-agent/README.md) for Tailscale and SSH reverse tunnel modes.
 
-## 6. Omnichannel & Native Web Push
+## 7. Omnichannel & Native Web Push
 
 **Nyx answers only you.** Every chat app has a list of your own account ids, and an empty list lets nobody in:
 `TELEGRAM_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_USER_IDS`, `SLACK_ALLOWED_USER_IDS`, `FEISHU_ALLOWED_USER_IDS`, `WHATSAPP_ALLOWED_PHONES`.
@@ -117,7 +141,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 - **Web Push**: Click **Turn on alerts** under Devices, or at the top of the advanced view (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
 - **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.
 
-## 7. Operations
+## 8. Operations
 
 ```sh
 ./sovereignctl backup                  # archive sovereign_data volume (0600)

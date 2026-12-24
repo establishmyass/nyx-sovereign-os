@@ -99,7 +99,7 @@ export interface NyxRouterOptions {
 export class NyxRouterService extends BaseNyxService {
   private readonly opts: {
     readonly dbPath: string
-    readonly dailyBudgetUsd: number
+    dailyBudgetUsd: number
     readonly warnPercent: number
     readonly hardStopOverBudget: boolean
     readonly customPricing: readonly ModelPricingRule[]
@@ -315,8 +315,8 @@ export class NyxRouterService extends BaseNyxService {
     const shouldBlock = !zeroCashMarginal && overBudget && (this.opts.hardStopOverBudget || isBackground)
     if (shouldBlock) {
       throw new NyxError(
-        `Daily AI cash budget exceeded ($${summaryBefore.totalCostUsd.toFixed(4)} / $${this.opts.dailyBudgetUsd.toFixed(2)}). `
-        + 'Raise dailyBudgetUsd or route through a subscription / PC GPU.',
+        `Today's limit for the AI model is used up ($${summaryBefore.totalCostUsd.toFixed(2)} of $${this.opts.dailyBudgetUsd.toFixed(2)}). `
+        + 'You can change it on the Nyx screen, under AI model.',
         'MODEL_BUDGET_EXCEEDED',
       )
     }
@@ -391,6 +391,13 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     return tracked()
+  }
+
+  /** Change how much the models may cost per day, from the next call on. `0` means no limit. */
+  setDailyBudget(usd: number): void {
+    if (!Number.isFinite(usd) || usd < 0) throw new RangeError('The daily limit is an amount in dollars, or 0 for no limit.')
+    this.opts.dailyBudgetUsd = usd
+    this.warnedDays.clear()
   }
 
   dailySummary(day?: string): DailySpendSummary {

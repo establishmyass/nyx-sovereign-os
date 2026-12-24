@@ -22,14 +22,14 @@ describe('the app', () => {
   let os: NyxOsInstance
 
   const headers = { authorization: 'Bearer app-token-0123456789' }
-  async function boot(replies: StandinReply[] = []): Promise<void> {
+  async function boot(replies: StandinReply[] = [], env: NodeJS.ProcessEnv = {}): Promise<void> {
     standin ??= await startDeepSeekStandin({ replies })
     os = await createNyxOs({
       homeDir: join(folder, 'home'),
       workspaceRoot: folder,
       port: 0,
       authToken: 'app-token-0123456789',
-      env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl },
+      env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl, ...env },
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
@@ -171,6 +171,47 @@ describe('the app', () => {
     await post('/api/runs/stop', { runId })
     await until('the run stops', () => os.agent.getRun(runId)?.status === 'stopped')
     expect((await get('/api/activity')).approvals).toEqual([])
+  })
+
+  it('changes the daily limit from the next answer on, and keeps it', async () => {
+    await boot([{ content: 'Hello.' }, { content: 'Hello again.' }])
+    expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(10)
+    for (const usd of ['', 'a lot', -1, 1e9]) expect((await post('/api/nyx/daily-limit', { usd })).ok).toBe(false)
+    expect((await post('/api/nyx/daily-limit', { usd: '0.0000001' })).ok).toBe(true)
+    await post('/api/messages', { text: 'Hi', sessionId: 's' })
+    await until('the first answer', () => os.agent.listRuns({ limit: 1 })[0]?.status === 'done')
+    await post('/api/messages', { text: 'Hi again', sessionId: 's' })
+    await until('the second answer', () => os.agent.listRuns({ limit: 2 }).every(run => run.status !== 'running'))
+    expect((await get('/api/conversation?sessionId=s')).problem).toContain('limit for the AI model is used up')
+
+    expect((await post('/api/nyx/daily-limit', { usd: 0 })).ok).toBe(true)
+    await os.shutdown()
+    await boot()
+    expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(0)
+  })
+
+  it('lets the owner choose the domain, and tells the web server which one is hers', async () => {
+    await boot([], { NYX_DOMAIN_IN_APP: 'true', NYX_PUBLIC_URL: 'http://localhost:3080' })
+    const allowed = async (domain: string): Promise<number> => (await fetch(`${os.http.baseUrl}/api/address/allowed?domain=${domain}`)).status
+    expect(await get('/api/address')).toMatchObject({ canChange: true, domain: '', url: 'http://localhost:3080' })
+    expect(await allowed('')).toBe(404)
+    for (const domain of ['nyx', '203.0.113.5', 'nyx example.com', 'nyx.example.com:99', '-a.example.com']) expect((await post('/api/address', { domain })).ok, domain).toBe(false)
+    expect(await post('/api/address', { domain: ' https://Nyx.Example.com/chat ' })).toMatchObject({ domain: 'nyx.example.com', url: 'https://nyx.example.com' })
+    expect(await allowed('nyx.example.com')).toBe(200)
+    expect(await allowed('other.example.com')).toBe(404)
+    expect((await fetch(`${os.http.baseUrl}/api/address`, { method: 'POST', body: '{"domain":"evil.example"}' })).status).toBe(401)
+
+    await os.shutdown()
+    await boot([], { NYX_DOMAIN_IN_APP: 'true', NYX_PUBLIC_URL: 'http://localhost:3080' })
+    expect((await get('/api/address')).domain).toBe('nyx.example.com')
+    expect(await post('/api/address', { domain: '' })).toMatchObject({ domain: '', url: 'http://localhost:3080' })
+    expect(await allowed('nyx.example.com')).toBe(404)
+  })
+
+  it('leaves the address alone on a server whose web server doesn\'t ask her', async () => {
+    await boot()
+    expect((await post('/api/address', { domain: 'nyx.example.com' })).ok).toBe(false)
+    expect(await get('/api/address')).toMatchObject({ canChange: false, domain: '', url: '' })
   })
 
   it('sends an alert with the question to a phone, and none for an answer that is being read', async () => {
