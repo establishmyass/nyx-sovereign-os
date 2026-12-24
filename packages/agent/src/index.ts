@@ -279,10 +279,17 @@ const fits = (words: string | undefined, isFit: (word: string) => boolean): bool
 /** Everybody can write any name in front of their address. So a word that looks like an address counts only for the address. */
 function isFrom(word: string, { from, address }: { readonly from: string, readonly address: string }): boolean {
   const real = address.toLowerCase()
+  // Her own tools show a sender as "Lan <lan@example.com>".
+  word = (/<([^<>]+)>/.exec(word)?.[1] ?? word).replace(/^mailto:/, '').trim()
   if (word.startsWith('@')) return real.endsWith(word)
   if (word.endsWith('@')) return real.startsWith(word)
   if (word.includes('@')) return real === word
-  if (/^\S+\.\S{2,}$/.test(word)) return real.endsWith(`@${word}`) || real.endsWith(`.${word}`)
+  if (/^\S+\.\S{2,}$/.test(word)) {
+    if (real.endsWith(`@${word}`) || real.endsWith(`.${word}`) || real.startsWith(`${word}@`)) return true
+    // "J.Crew" is a name, and "bank.example" a site that somebody could put into their name.
+    const ending = word.split('.').at(-1) ?? ''
+    if (ending.length <= 3 || /^(?:info|shop|store|online|club|site|tech|name|email|cloud|app|example|bank|live|life|world|group|team|news|email|company)$/.test(ending)) return false
+  }
   return from.toLowerCase().includes(word)
 }
 
@@ -486,7 +493,7 @@ export class NyxAgentService extends BaseNyxService {
       order: 140,
       render: () => {
         const trackers = this.library.listTrackers().slice(0, 20)
-        return trackers.length === 0 ? '' : `Trackers that you keep with the owner. When they mention something that belongs into one, add it with tracker_change and say so in a few words.\n${trackers.map(({ id, title, columns }) => `- ${id} "${title.slice(0, 60)}": ${columns.map(column => column.name).join(', ').slice(0, 200)}`).join('\n')}`
+        return trackers.length === 0 ? '' : `Trackers that you keep with the owner. When they mention something that belongs into one, add it with tracker_change and say so in a few words.\n${trackers.map(({ id, title, columns }) => this.kernelRef?.get<NyxSentinelService>('sentinel')?.isFromOutside(id) === true ? `- ${id}: see library_look for what it is about` : `- ${id} "${title.slice(0, 60)}": ${columns.map(column => column.name).join(', ').slice(0, 200)}`).join('\n')}`
       },
     })
     if (context !== undefined) this.disposers.push(context)
@@ -1474,7 +1481,16 @@ export class NyxAgentService extends BaseNyxService {
     const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
     const messages = this.store.listMessages(sessionId, 300)
     sentinel?.recallSession(sessionId, messages.filter(message => message.role === 'tool').map(message => ({ toolName: message.toolName ?? '', output: message.content })))
-    if (isOwners) for (const message of messages) if (message.role === 'user') sentinel?.noteOwnerWords(sessionId, message.content.split('\n\n[Attached Document: ')[0] ?? '')
+    for (const message of messages) {
+      if (message.role !== 'user') continue
+      const file = message.content.indexOf('\n\n[Attached Document: ')
+      if (file !== -1) sentinel?.noteOutside(sessionId, 'attached_document', message.content.slice(file))
+      if (message.context) sentinel?.startMarked(sessionId, sessionId, message.context)
+      // The words of a plan may have come from outside, and the mail that woke her did.
+      if (!message.content.startsWith('[Scheduled Task]')) { if (isOwners) sentinel?.noteOwnerWords(sessionId, file === -1 ? message.content : message.content.slice(0, file)) }
+      else if (message.content.includes('\n<<<\n')) sentinel?.noteOutside(sessionId, 'mail_search', message.content)
+      else sentinel?.startMarked(sessionId, sessionId, message.content)
+    }
   }
 
   private resumeRun(stored: StoredRun): void {
@@ -1627,7 +1643,7 @@ export class NyxAgentService extends BaseNyxService {
     const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
     if (sentinel?.knows(session.id) === false) this.recallMarks(session.id, isOwnerTurn)
     // She has the owner's memory and files here, so what goes out together with outside text gets a second look.
-    if (audience === 'private') sentinel?.notePrivateAccess(session.id)
+    if (audience === 'private') sentinel?.notePrivateAccess(session.id, false)
     if (enrichedMessage.includes('\n\n[Attached Document: ')) sentinel?.noteOutside(session.id, 'attached_document', enrichedMessage.slice(enrichedMessage.indexOf('\n\n[Attached Document: ')))
     if (resumed?.messageSaved !== true) {
       const before = req.replaces === undefined ? undefined : this.store.takeBackFrom(session.id, req.replaces)
@@ -1642,6 +1658,9 @@ export class NyxAgentService extends BaseNyxService {
       }
       const inMind = audience === 'private' && (isOwnerTurn || req.actor === 'scheduler') ? memory?.whatMatters(req.message) ?? [] : []
       if (isOwnerTurn) sentinel?.noteOwnerWords(session.id, req.message)
+      if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
+      // One that she wrote down from a mail or a page is outside text in this chat too.
+      for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
       const context = [...alreadyDone, ...inMind.map(item => `- ${item.content.replace(/\s+/g, ' ').slice(0, 500)}`)].join('\n')
       const saved = this.keep(run, {
         role: 'user',

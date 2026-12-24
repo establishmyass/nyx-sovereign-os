@@ -84,13 +84,16 @@ export async function sendDiscord(params: DiscordSendParams): Promise<ChannelSen
   return sendPieces(params.text, 2000, result => result.ok, text => sendDiscordPiece({ ...params, text }))
 }
 
+/** Discord opens the links in a message by itself, unless this is set (SUPPRESS_EMBEDS). */
+const NO_PREVIEW = 4
+
 async function sendDiscordPiece(params: DiscordSendParams): Promise<ChannelSendResult> {
   try {
     if (params.webhookUrl !== undefined && params.webhookUrl.length > 0) {
       const res = await postJsonWithTimeout(
         params.webhookUrl,
         {},
-        { content: params.text },
+        { content: params.text, flags: NO_PREVIEW },
         params.timeoutMs,
         params.signal,
       )
@@ -102,7 +105,7 @@ async function sendDiscordPiece(params: DiscordSendParams): Promise<ChannelSendR
       const res = await postJsonWithTimeout(
         `https://discord.com/api/v10/channels/${encodeURIComponent(params.channelId)}/messages`,
         { authorization: `Bot ${params.botToken}` },
-        { content: params.text },
+        { content: params.text, flags: NO_PREVIEW },
         params.timeoutMs,
         params.signal,
       )
@@ -137,7 +140,7 @@ export async function sendSlack(params: SlackSendParams): Promise<ChannelSendRes
       const res = await postJsonWithTimeout(
         params.webhookUrl,
         {},
-        { text: params.text },
+        { text: params.text, unfurl_links: false, unfurl_media: false },
         params.timeoutMs,
         params.signal,
       )
@@ -149,7 +152,7 @@ export async function sendSlack(params: SlackSendParams): Promise<ChannelSendRes
       const res = await postJsonWithTimeout(
         'https://slack.com/api/chat.postMessage',
         { authorization: `Bearer ${params.botToken}` },
-        { channel: params.channel, text: params.text },
+        { channel: params.channel, text: params.text, unfurl_links: false, unfurl_media: false },
         params.timeoutMs,
         params.signal,
       )

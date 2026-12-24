@@ -67,7 +67,17 @@ const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|library_share|custom_|mcp_|forge_create_tool)',
 )
 /** Steps with plugins that only look, or that only manage them. */
-const HARMLESS_PLUGIN_STEP = /^mcp_(?:list_servers|sync_tools|remove_server|connect_server)$|^mcp_.*(?:^|[_-])(?:get|list|search|read|query|find|fetch|look|show|describe|count|view)(?:[_-]|$)/i
+const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server|connect_server)$/
+const LOOKS = /(?:^|[_-])(?:get|list|search|read|query|find|fetch|look|show|describe|count|view)(?:[_-]|$)/i
+/** "Add to the list" and "send a read receipt" do something, whatever else stands in their names. */
+const ACTS = /(?:^|[_-])(?:add|send|create|update|delete|remove|post|write|set|put|move|share|invite|reply|forward|publish|upload|edit|change|make|insert|append|archive|mark|run|execute|call|trigger|submit|book|order|pay|buy|cancel|approve|merge|close|push|sync|save|import|export|assign|notify|message|email|comment|react|start|stop|enable|disable)(?:[_-]|$)/i
+function isHarmlessPluginStep(toolName: string): boolean {
+  if (!toolName.startsWith('mcp_')) return false
+  if (PLUGIN_MANAGEMENT.test(toolName)) return true
+  // getFile and get_file are the same.
+  const name = toolName.replace(/([a-z\d])([A-Z])/g, '$1_$2')
+  return LOOKS.test(name) && !ACTS.test(name)
+}
 /** What she writes here stands in the prompt of every later conversation, so outside text must not get in unseen. */
 const LASTING_PATTERN = /^(?:skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede)$/
 /** Outside text counts as fresh for this long. */
@@ -178,11 +188,11 @@ export function isPrivateDataSourceTool(toolName: string): boolean {
  * @returns `true` when tool acts as an external egress sink.
  */
 export function isExternalEgressSinkTool(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
-  if (isReadOnlyBrowserOp(toolName, args) || HARMLESS_PLUGIN_STEP.test(toolName)) return false
+  if (isReadOnlyBrowserOp(toolName, args) || isHarmlessPluginStep(toolName)) return false
   return EXTERNAL_EGRESS_SINK_PATTERN.test(toolName)
 }
 
-/** Steps that hardly carry anything away. They need a question only while outside text is fresh. */
+/** Steps that hardly carry anything away. They need a question only while outside text is fresh, and only when she also read something private. */
 export function isMinorStep(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
   return toolName === 'mesh_iot_control'
     || (toolName === 'bash_exec' && isLookOnlyCommand(args.command))
@@ -212,6 +222,7 @@ export interface MarkStore {
 export class CaMeLTaintTracker {
   private readonly marks = new Map<string, OutsideMark>()
   private readonly privateAccess = new Set<string>()
+  private readonly privateReads = new Set<string>()
   private readonly store: MarkStore | undefined
 
   constructor(store?: MarkStore) {
@@ -219,7 +230,12 @@ export class CaMeLTaintTracker {
     for (const [key, mark] of store?.load() ?? []) this.marks.set(key, mark)
   }
 
-  markPrivateAccess(sessionId: string): void { this.privateAccess.add(sessionId) }
+  /** Every private chat has access to private things. `hasRead` says that something of them really stands in it. */
+  markPrivateAccess(sessionId: string, hasRead: boolean): void {
+    this.privateAccess.add(sessionId)
+    if (hasRead) this.privateReads.add(sessionId)
+  }
+  hasReadPrivate(sessionId: string): boolean { return this.privateReads.has(sessionId) }
   hasPrivateAccess(sessionId: string): boolean { return this.privateAccess.has(sessionId) }
 
   /** A mark that looked like an attempt to give her orders is never replaced by a harmless one. */
@@ -243,7 +259,7 @@ export class CaMeLTaintTracker {
     const mark = this.marks.get(from)
     const old = this.marks.get(to)
     if (mark !== undefined && (old === undefined || old.rule === '')) this.put(to, mark)
-    if (this.privateAccess.has(from)) this.privateAccess.add(to)
+    if (this.privateAccess.has(from)) this.markPrivateAccess(to, this.privateReads.has(from))
   }
 
   inspectSession(sessionId: string): SessionTaintSnapshot | undefined {
@@ -254,6 +270,7 @@ export class CaMeLTaintTracker {
   isFresh(sessionId: string, now: number = Date.now()): boolean { return now - (this.marks.get(sessionId)?.at ?? 0) < FRESH_MS }
 
   clearTaint(sessionId: string): boolean {
+    this.privateReads.delete(sessionId)
     const hadMark = this.marks.delete(sessionId)
     if (hadMark) this.store?.remove(sessionId)
     return this.privateAccess.delete(sessionId) || hadMark
@@ -261,7 +278,7 @@ export class CaMeLTaintTracker {
 
   /** The conversations with outside text, newest first. */
   listActive(limit: number = 100): SessionTaintSnapshot[] {
-    return [...this.marks.keys()].filter(key => !/^(?:plan|project):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
+    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
       .sort((x, y) => y.taintedAt - x.taintedAt).slice(0, limit)
   }
 }
@@ -342,7 +359,7 @@ export class AddressBook {
     const site = domainOf(url.hostname)
     if (book.outside.has(site)) {
       const isKnownHost = [...book.addresses].some(item => new URL(item).host === url.host)
-      const isOnlyPaging = [...url.searchParams].every(([name, value]) => name.length < 12 && /^\d{0,4}$/.test(value)) && [...url.searchParams].length < 3
+      const isOnlyPaging = [...url.searchParams].every(([name, value]) => /^(?:p|pg|page|paged|pagenum|start|offset|from|skip|limit|size|per_?page|n|count)$/i.test(name) && /^\d{0,4}$/.test(value)) && [...url.searchParams].length < 3
       return !isKnownHost || !isOnlyPaging || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8)
     }
     // No outside text named this site, so she knows it by herself. Then only room for private words counts.

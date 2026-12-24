@@ -92,7 +92,7 @@ describe('plans', () => {
     let answers = 0
     await boot(() => { answers += 1; return answers === 1 ? { status: 400, content: 'No' } : { content: 'Read.' } })
     await post('/api/nyx/account', { provider: 'other', address: 'owner@example.com', password: 'app-pass', imapHost: `127.0.0.1:${imap.port}`, smtpHost: `127.0.0.1:${smtp.port}` })
-    const { plan } = await post('/api/plans/save', { title: 'Boss', prompt: 'Tell me.', when: { kind: 'mail', from: 'boss@work.example, bank.example', subject: '' } })
+    const { plan } = await post('/api/plans/save', { title: 'Boss', prompt: 'Tell me.', when: { kind: 'mail', from: 'Boss <boss@work.example>, bank.example', subject: '' } })
     let days = 0
     const look = (): Promise<number> => { days += 1; return os.agent.runDueScheduledTasks(Date.now() + days * 86_400_000) }
     await look()

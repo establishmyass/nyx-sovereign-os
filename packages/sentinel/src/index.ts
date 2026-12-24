@@ -103,6 +103,7 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly breaker: RateCircuitBreaker
   private taintTracker = new CaMeLTaintTracker()
   private readonly addresses = new AddressBook()
+  private readonly ownerWords = new Map<string, string>()
   private readonly leases = new Map<string, TrustLease>()
   /** Calls in this process that wait for an answer. */
   private readonly waiting = new Map<string, (status: ApprovalStatus) => void>()
@@ -277,13 +278,14 @@ export class NyxSentinelService extends BaseNyxService {
         }
 
         if (isPrivateDataSourceTool(req.toolName)) {
-          this.taintTracker.markPrivateAccess(req.ctx.sessionId)
+          this.taintTracker.markPrivateAccess(req.ctx.sessionId, true)
         }
 
         const { sessionId } = req.ctx
         const activeTaint = this.taintTracker.inspectSession(sessionId)
         const leaseActive = this.hasActiveLease(sessionId, req.toolName)
-        const isMinor = isMinorStep(req.toolName, req.args) && !this.taintTracker.isFresh(sessionId)
+        const isFresh = this.taintTracker.isFresh(sessionId)
+        const isMinor = isMinorStep(req.toolName, req.args) && !(isFresh && (activeTaint?.suspicious === true || this.taintTracker.hasReadPrivate(sessionId)))
         if (activeTaint?.suspicious === true && isPrivilegedSinkTool(req.toolName, req.args) && !isMinor) {
           const reason = `Something she read with ${activeTaint.sourceTool} looks like an attempt to give her orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
           return this.handleAskHold(req, 'camel-ask', reason, next)
@@ -302,7 +304,7 @@ export class NyxSentinelService extends BaseNyxService {
             return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next)
           }
           // A chat app opens the links in a message by itself, to show what is behind them.
-          const opens = req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' ? String(req.args.text ?? '').match(/https?:\/\/\S+/gi) ?? [] : []
+          const opens = req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? `${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`.match(/https?:\/\/\S+/gi) ?? [] : []
           if (opens.some(address => this.addresses.couldCarry(sessionId, address, activeTaint.suspicious))) {
             return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', next)
           }
@@ -330,6 +332,7 @@ export class NyxSentinelService extends BaseNyxService {
           this.approvals.move(code, 'started', 'finished')
         }
         this.carryMark(event)
+        this.pickUpMarks(event)
         // What her own tools say is no proof that somebody gave her an address: she may have written it herself.
         if (!isUntrustedSourceTool(event.toolName, event.args, event.output)) return next(event)
         this.addresses.note(event.ctx.sessionId, event.output, true)
@@ -447,7 +450,41 @@ export class NyxSentinelService extends BaseNyxService {
     } else if (toolName.startsWith('mission_') && toolName !== 'mission_list') {
       const id = /"id":\s*"([^"]+)"/.exec(output)?.[1] ?? String(args.missionId ?? args.id ?? '')
       if (id !== '') this.taintTracker.pass(ctx.sessionId, `project:${id}`)
+      if (toolName === 'mission_reflect' && id !== '') this.taintTracker.pass(ctx.sessionId, `item:${id}`)
+    } else if (toolName === 'memory_entity_link') {
+      this.taintTracker.pass(ctx.sessionId, 'item:graph')
+    } else if (KEEPS_WORDS.test(toolName) && args.pinned !== true && !(toolName === 'tracker_change' && args.title === undefined && args.columns === undefined)) {
+      // A pinned memory was shown to the owner as a whole. What they said themselves is no outside text either.
+      if (toolName.startsWith('memory_') && this.isOwnersOwn(ctx.sessionId, String(args.content ?? args.title ?? ''))) return
+      const id = /"id":\s*"([^"]+)"/.exec(output)?.[1]
+      if (id !== undefined) this.taintTracker.pass(ctx.sessionId, `item:${id}`)
     }
+  }
+
+  /** She reads something in one chat that came out of outside text in another. So it is outside text here too. */
+  private pickUpMarks({ toolName, output, ok, ctx }: ToolPostExecuteEvent): void {
+    if (!ok) return
+    const ids = [...output.matchAll(/"(?:id|missionId)":\s*"([^"]+)"/g)].map(match => match[1] ?? '')
+    if (toolName === 'memory_entity_graph') ids.push('graph')
+    const key = ids.flatMap(id => [`item:${id}`, `project:${id}`]).find(item => this.taintTracker.inspectSession(item) !== undefined)
+    if (key !== undefined) this.startMarked(key, ctx.sessionId, output)
+  }
+
+  /** Whether the words of a memory, tracker, project or promise came out of a chat with outside text. The prompt of other chats leaves such words out. */
+  isFromOutside(id: string): boolean { return this.taintTracker.inspectSession(`item:${id}`) !== undefined || this.taintTracker.inspectSession(`project:${id}`) !== undefined }
+
+  /** The owner wrote or changed it themselves. */
+  trustItem(id: string): void {
+    this.taintTracker.clearTaint(`item:${id}`)
+    this.taintTracker.clearTaint(`project:${id}`)
+  }
+
+  private isOwnersOwn(sessionId: string, content: string): boolean {
+    const said = this.ownerWords.get(sessionId) ?? ''
+    const words = wordsIn(content)
+    if (words.length === 0 || /\w\.\w|:\/\//.test(content)) return false
+    const known = new Set(wordsIn(said))
+    return words.filter(word => known.has(word)).length / words.length >= 0.6
   }
 
   /** Work on a plan or a project begins. When it came out of outside text, its words count as such text here too. */
@@ -471,10 +508,14 @@ export class NyxSentinelService extends BaseNyxService {
   knows(sessionId: string): boolean { return this.addresses.knows(sessionId) }
 
   /** The conversation holds something private now, so the shield watches what leaves it together with outside content. */
-  notePrivateAccess(sessionId: string): void { this.taintTracker.markPrivateAccess(sessionId) }
+  notePrivateAccess(sessionId: string, hasRead: boolean = true): void { this.taintTracker.markPrivateAccess(sessionId, hasRead) }
 
   /** Addresses that the owner wrote themselves are theirs to open. */
-  noteOwnerWords(sessionId: string, text: string): void { this.addresses.note(sessionId, text, false) }
+  noteOwnerWords(sessionId: string, text: string): void {
+    this.addresses.note(sessionId, text, false)
+    if (this.ownerWords.size > 500) this.ownerWords.delete(this.ownerWords.keys().next().value ?? '')
+    this.ownerWords.set(sessionId, `${this.ownerWords.get(sessionId) ?? ''}\n${text}`.slice(-20_000))
+  }
 
   taintStatus(): SessionTaintSnapshot[] { return this.taintTracker.listActive() }
   clearTaint(sessionId: string): boolean { return this.taintTracker.clearTaint(sessionId) }
@@ -485,7 +526,7 @@ export class NyxSentinelService extends BaseNyxService {
    */
   recallSession(sessionId: string, results: readonly { readonly toolName: string, readonly output: string }[]): void {
     for (const { toolName, output } of results) {
-      if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId)
+      if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId, true)
       if (!isUntrustedSourceTool(toolName, undefined, output)) continue
       this.addresses.note(sessionId, output, true)
       const match = detectIndirectPromptInjection(output)
@@ -612,6 +653,11 @@ function toPending(record: ApprovalRecord): PendingImApproval {
   const { code, sessionId, runId, toolName, reason, expiresAt, createdAt, detail } = record
   return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName, reason, expiresAt, createdAt, detail, canTrust: canTrust(toolName) }
 }
+
+/** What these write comes back in other chats. */
+const KEEPS_WORDS = /^(?:memory_remember|memory_supersede|memory_commitment_add|tracker_make|tracker_change)$/
+
+const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []
 
 /** Each of these steps is about something else, so a yes never counts for the next one. */
 const canTrust = (toolName: string): boolean => !/^(?:library_share|draft_decide|skill_decide_diff|skydive_confirm_action|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede)$/.test(toolName)
