@@ -47,6 +47,15 @@ function appendBounded(current: string, chunk: Buffer, limit: number = 32_768): 
   return combined.length <= limit ? combined : combined.slice(combined.length - limit)
 }
 
+/** A changed part with the rest of the words that it stands in. So she sees what it says now, and the shield sees a whole address. */
+export function around(text: string, at: number, length: number): string {
+  let [start, end] = [at, at + length]
+  while (start > 0 && at - start < 8000 && !/[\s"'<>]/.test(text[start - 1] ?? ' ')) start -= 1
+  while (end < text.length && end - at - length < 8000 && !/[\s"'<>]/.test(text[end] ?? ' ')) end += 1
+  const part = text.slice(start, end)
+  return part.length > 20_000 ? `${part.slice(0, 9000)} … ${part.slice(-9000)}` : part
+}
+
 function searchDirectory(rootDir: string, query: string, maxHits: number): { file: string; line: number; text: string }[] {
   const hits: { file: string; line: number; text: string }[] = []
   const needle = query.toLowerCase()
@@ -278,7 +287,9 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
           ? raw.replaceAll(oldText, newText)
           : raw.slice(0, firstIdx) + newText + raw.slice(firstIdx + oldText.length)
         writeFileSync(target, updated, 'utf8')
-        return { ok: true, path: target, replaced: args.allowMultiple === true ? raw.split(oldText).length - 1 : 1 }
+        const now: string[] = []
+        for (let from = 0, at = raw.indexOf(oldText); at >= 0 && now.length < 2000; at = args.allowMultiple === true ? raw.indexOf(oldText, at + oldText.length) : -1, from += 1) now.push(around(updated, at + from * (newText.length - oldText.length), newText.length))
+        return { ok: true, path: target, replaced: args.allowMultiple === true ? raw.split(oldText).length - 1 : 1, now: [...new Set(now)] }
       },
     }),
 

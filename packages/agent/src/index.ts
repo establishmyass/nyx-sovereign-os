@@ -30,7 +30,7 @@ import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
 import { CommerceStore, type CommerceOrderCheck } from './commerce.ts'
-import { LibraryStore, LostCellsError, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
+import { LibraryStore, LostCellsError, cutWords, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
 import { findWorkspaceFile, listWorkspaceFiles, type WorkspaceFile } from './workspace-files.ts'
 import { isTimeZone, ownerTime } from './owner-time.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
@@ -1275,6 +1275,8 @@ export class NyxAgentService extends BaseNyxService {
       const sessionId = event !== undefined ? `event:${task.id}:${now}` : this.sessionTails.has(task.sessionId) ? `job:${task.id}` : task.sessionId
       chat = sessionId
       const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+      // The plan may speak of links that stand in its chat.
+      if (event === undefined && sentinel?.knows(sessionId) === false) this.recallMarks(sessionId, this.store.getSession(sessionId)?.audience === 'private' && !/:sub:|^(?:tm|grp|mission):/.test(sessionId))
       sentinel?.startMarked(`plan:${task.id}`, sessionId, task.prompt)
       if (mail !== '') sentinel?.noteOutside(sessionId, 'mail_search', mail)
       if (event !== undefined) { sentinel?.noteOutside(sessionId, 'webhook', event); sentinel?.notePrivateAccess(sessionId) }
@@ -1482,7 +1484,8 @@ export class NyxAgentService extends BaseNyxService {
     const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
     const messages = this.store.listMessages(sessionId, 300)
     sentinel?.recallSession(sessionId, messages.filter(message => message.role === 'tool').map(message => ({ toolName: message.toolName ?? '', output: message.content })))
-    for (const message of messages) {
+    // What the owner said long ago still counts.
+    for (const message of this.store.listMessagesAfter(sessionId, 0)) {
       if (message.role !== 'user') continue
       const file = message.content.indexOf('\n\n[Attached Document: ')
       if (file !== -1) sentinel?.noteOutside(sessionId, 'attached_document', message.content.slice(file))
@@ -1662,7 +1665,7 @@ export class NyxAgentService extends BaseNyxService {
       if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
       // One that she wrote down from a mail or a page is outside text in this chat too.
       for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
-      const context = [...alreadyDone, ...inMind.map(item => `- ${item.content.replace(/\s+/g, ' ').slice(0, 500)}`)].join('\n')
+      const context = [...alreadyDone, ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`)].join('\n')
       const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,
@@ -1826,6 +1829,7 @@ export class NyxAgentService extends BaseNyxService {
         } catch (error) {
           // Keep what the owner has already read. After a shutdown the step starts again, so nothing is kept twice.
           if (turnText.trim().length > 0 && !(this.stopping && run.durable)) {
+            sentinel?.noteHerWords(session.id, turnText)
             this.keep(run, {
               role: 'assistant',
               content: turnText,
@@ -1839,6 +1843,8 @@ export class NyxAgentService extends BaseNyxService {
         finalText = turnText
         finalThinking += turnThinking
         const calls = isLastStep ? [] : toolCalls
+        // Another chat can find her answer later, and an address in it isn't one that somebody gave her.
+        sentinel?.noteHerWords(session.id, turnText)
 
         const saved = this.keep(run, {
           role: 'assistant',
