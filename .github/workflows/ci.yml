@@ -126,7 +126,7 @@ jobs:
       REPO: https://github.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}.git
       BRANCH: ${{ github.head_ref || github.ref_name }}
       COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-      OLDER: 8d6f5e796eb216e14eb85c07be4d572ae0cfa067
+      OLDER: 2ba0595c81ce26d72ce385e43b5a5f24c2bf01ed
     steps:
       - uses: actions/checkout@v4
         with:
