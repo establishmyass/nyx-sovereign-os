@@ -16,10 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
-      - run: node scripts/check-screens/check.mjs google-chrome pictures "$(cat look-only.txt)"
+      - run: bash look-run.sh
       - if: always()
         run: |
           cd pictures && git init -q -b pictures . && git add -A
