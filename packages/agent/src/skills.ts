@@ -4,8 +4,8 @@
  * @module @nyx-os/agent/skills
  */
 
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 
@@ -34,7 +34,9 @@ export interface PendingSkillDiff {
 }
 
 function slugify(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'skill'
+  const slug = name.normalize('NFD').replace(/\p{M}+/gu, '').replace(/[đĐ]/g, 'd').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+  // A name in another script still gets a folder of its own.
+  return slug || `playbook-${createHash('sha256').update(name).digest('hex').slice(0, 8)}`
 }
 
 function renderSkillMd(input: {
@@ -44,10 +46,11 @@ function renderSkillMd(input: {
   readonly stepsMarkdown: string
 }): string {
   const triggerList = input.triggers.map(t => t.trim()).filter(Boolean)
+  const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
   return [
     '---',
-    `name: ${input.name.trim()}`,
-    `description: ${input.description.trim()}`,
+    `name: ${oneLine(input.name)}`,
+    `description: ${oneLine(input.description)}`,
     `triggers: [${triggerList.map(t => JSON.stringify(t)).join(', ')}]`,
     '---',
     '',
@@ -56,26 +59,26 @@ function renderSkillMd(input: {
   ].join('\n')
 }
 
-function parseSkillMd(slug: string, raw: string, path: string): SkillEntry {
+export function parseSkillMd(slug: string, raw: string, path: string): SkillEntry {
   let name = slug
   let description = ''
   let triggers: string[] = []
   let body = raw
-  if (raw.startsWith('---\n')) {
-    const end = raw.indexOf('\n---\n', 4)
-    if (end > 0) {
-      const fm = raw.slice(4, end)
-      body = raw.slice(end + 5).trim()
-      for (const line of fm.split('\n')) {
-        if (line.startsWith('name:')) name = line.slice(5).trim()
-        else if (line.startsWith('description:')) description = line.slice(12).trim()
-        else if (line.startsWith('triggers:')) {
-          try {
-            const parsed: unknown = JSON.parse(line.slice(9).trim())
-            if (Array.isArray(parsed)) triggers = parsed.map(String)
-          } catch {
-            triggers = []
-          }
+  const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw)
+  if (head !== null) {
+    body = raw.slice(head[0].length).trim()
+    // A value can go on over several lines that stand further right.
+    const fm = (head[1] ?? '').replace(/\r/g, '').replace(/:[ \t]*[>|][+-]?[ \t]*\n/g, ': ').replace(/\n[ \t]+(?!-)/g, ' ')
+    const plain = (value: string): string => value.trim().replace(/^(["'])([\s\S]*)\1$/, '$2')
+    for (const line of fm.split('\n')) {
+      if (line.startsWith('name:')) name = plain(line.slice(5)) || slug
+      else if (line.startsWith('description:')) description = plain(line.slice(12))
+      else if (line.startsWith('triggers:')) {
+        try {
+          const parsed: unknown = JSON.parse(line.slice(9).trim())
+          if (Array.isArray(parsed)) triggers = parsed.map(String)
+        } catch {
+          triggers = []
         }
       }
     }
@@ -127,7 +130,7 @@ export class SkillStore {
     readonly actor: string
     readonly requireDiffApproval?: boolean
   }): { status: 'saved'; skill: SkillEntry } | { status: 'diff-pending'; diff: PendingSkillDiff } {
-    const slug = slugify(input.name)
+    const slug = this.readSkill(input.name)?.slug ?? slugify(input.name)
     const dir = join(this.skillsDir, slug)
     const filePath = join(dir, 'SKILL.md')
     const rendered = renderSkillMd(input)
@@ -201,6 +204,29 @@ export class SkillStore {
       requestedBy: asStr(row.requested_by),
       createdAt: asNum(row.created_at),
     }))
+  }
+
+  /** What the owner wrote or changed themselves. */
+  save(slug: string | undefined, input: { readonly name: string, readonly description: string, readonly triggers: readonly string[], readonly stepsMarkdown: string }): SkillEntry {
+    if (input.name.trim() === '' || input.stepsMarkdown.trim() === '') throw new Error('A playbook needs a name and its steps.')
+    const known = slug === undefined ? undefined : this.listSkills().find(skill => skill.slug === slug)
+    if (slug !== undefined && known === undefined) throw new Error('This playbook is gone.')
+    const other = this.readSkill(input.name)
+    if (other !== undefined && other.slug !== known?.slug) throw new Error(`There is a playbook "${other.name}" already.`)
+    const folder = known?.slug ?? slugify(input.name)
+    const path = join(this.skillsDir, folder, 'SKILL.md')
+    const rendered = renderSkillMd(input)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, rendered, 'utf8')
+    return parseSkillMd(folder, rendered, path)
+  }
+
+  remove(slug: string): boolean {
+    const known = this.listSkills().find(skill => skill.slug === slug)
+    if (known === undefined) return false
+    rmSync(dirname(known.path), { recursive: true, force: true })
+    this.db.prepare("UPDATE skill_diffs SET status = 'rejected' WHERE slug = ? AND status = 'pending'").run(slug)
+    return true
   }
 
   listSkills(): SkillEntry[] {
