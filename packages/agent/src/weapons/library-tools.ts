@@ -5,6 +5,7 @@
 
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
 import { COLUMN_TYPES, PAGE_KINDS, type ArtifactKind, type LibraryStore } from '../library.ts'
+import { around } from './core-weapons.ts'
 
 export interface LibraryToolContext {
   readonly library: LibraryStore
@@ -59,6 +60,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
       execute: (args) => {
         const id = String(args.id ?? '').trim()
         const uses = list(args.uses)?.map(String)
+        let now: string | undefined
         const title = typeof args.title === 'string' ? args.title : undefined
         let content = typeof args.content === 'string' && args.content !== '' ? args.content : undefined
         if (id === '') {
@@ -73,10 +75,11 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
           const parts = old.split(args.find)
           if (parts.length !== 2) throw new Error(parts.length === 1 ? 'That text isn\'t in the page.' : `That text is in the page ${parts.length - 1} times. Take a longer piece.`)
           content = parts.join(String(args.replace ?? ''))
+          now = around(content, (parts[0] ?? '').length, String(args.replace ?? '').length)
         }
         const next = library.changePage(id, { ...(title === undefined ? {} : { title }), ...(content === undefined ? {} : { content }), ...(uses === undefined ? {} : { uses }) })
         ctx.changed(id)
-        return { id, link: linkOf(id), version: next.version }
+        return { id, link: linkOf(id), version: next.version, ...(now === undefined ? {} : { now }) }
       },
     }),
     defineTool({
