@@ -1,6 +1,6 @@
 /**
  * Durable SQLite WAL + FTS5 session store, scheduled autonomous tasks,
- * and smart context compaction for `@nyx-os/agent`.
+ * and notes on long conversations for `@nyx-os/agent`.
  * @module @nyx-os/agent/session-store
  */
 
@@ -11,6 +11,7 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { LlmAttachment, LlmMessage, LlmToolCall } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
+import type { ConversationNotes } from './context.ts'
 import { computeNextCronRunMs } from './cron.ts'
 
 type SqlRow = Record<string, SQLOutputValue>
@@ -32,6 +33,8 @@ export interface StoredMessageRecord {
   readonly role: LlmMessage['role']
   readonly content: string
   readonly attachments?: readonly LlmAttachment[]
+  /** What came to her mind from her memory when the owner wrote this. */
+  readonly context?: string
   readonly thinking: string
   readonly toolCalls: readonly LlmToolCall[]
   readonly toolCallId?: string
@@ -89,61 +92,6 @@ function parseAttachments(raw: string): LlmAttachment[] {
   }
 }
 
-export const TOOL_OUTPUT_PRUNE_CHARS = 8_192
-
-/**
- * Compact conversation history without losing recent reasoning fidelity:
- * - Prunes tool outputs exceeding `maxToolOutputChars` and heavy base64 attachments on older messages.
- * - Folds messages older than `keepRecent` into a single concise context digest.
- */
-export function compactMessagesForContext(
-  messages: readonly LlmMessage[],
-  options: {
-    readonly keepRecent?: number
-    readonly maxToolOutputChars?: number
-  } = {},
-): LlmMessage[] {
-  const keepRecent = options.keepRecent ?? 18
-  const maxToolOutputChars = options.maxToolOutputChars ?? TOOL_OUTPUT_PRUNE_CHARS
-
-  const pruned = messages.map((msg, idx) => {
-    const isOlder = idx < messages.length - 6
-    let nextMsg = msg
-    if (isOlder && msg.attachments !== undefined && msg.attachments.length > 0) {
-      const { attachments: _dropped, ...rest } = msg
-      nextMsg = rest
-    }
-    if (isOlder && nextMsg.role === 'tool' && nextMsg.content.length > maxToolOutputChars) {
-      const head = nextMsg.content.slice(0, 1024)
-      const tail = nextMsg.content.slice(-512)
-      nextMsg = {
-        ...nextMsg,
-        content: `${head}\n...[compacted ${nextMsg.content.length - 1536} chars of older tool output]...\n${tail}`,
-      }
-    }
-    return nextMsg
-  })
-
-  if (pruned.length <= keepRecent) return pruned
-
-  const splitIdx = pruned.length - keepRecent
-  const older = pruned.slice(0, splitIdx)
-  const recent = pruned.slice(splitIdx)
-
-  const summaryLines: string[] = []
-  for (const msg of older.slice(-40)) {
-    const label = msg.role === 'tool' ? `tool(${msg.toolName ?? 'call'})` : msg.role
-    const snippet = msg.content.replace(/\s+/g, ' ').trim().slice(0, 180)
-    if (snippet.length > 0) summaryLines.push(`- ${label}: ${snippet}`)
-  }
-
-  const folded: LlmMessage = {
-    role: 'user',
-    content: `[Compacted earlier conversation (${older.length} message(s))]\n${summaryLines.join('\n')}`,
-  }
-  return [folded, ...recent]
-}
-
 /**
  * Repair tool-call/tool-result pairing after context compaction or mid-turn process restarts
  * so OpenAI/DeepSeek/Anthropic/Gemini never reject sessions with orphan `tool` turns.
@@ -184,6 +132,24 @@ export function repairToolTranscript(messages: readonly LlmMessage[]): LlmMessag
   return out
 }
 
+function toMessage(row: SqlRow): StoredMessageRecord {
+  const attachments = parseAttachments(asStr(row.attachments_json))
+  return {
+    id: asNum(row.id),
+    sessionId: asStr(row.session_id),
+    role: asStr(row.role) as LlmMessage['role'],
+    content: asStr(row.content),
+    ...(attachments.length > 0 ? { attachments } : {}),
+    ...(asStr(row.context) === '' ? {} : { context: asStr(row.context) }),
+    thinking: asStr(row.thinking),
+    toolCalls: parseToolCalls(asStr(row.tool_calls_json)),
+    ...(typeof row.tool_call_id === 'string' ? { toolCallId: row.tool_call_id } : {}),
+    ...(typeof row.tool_name === 'string' ? { toolName: row.tool_name } : {}),
+    ...(typeof row.route_used === 'string' ? { routeUsed: row.route_used } : {}),
+    createdAt: asNum(row.created_at),
+  }
+}
+
 export class AgentSessionStore {
   private readonly db: DatabaseSync
   private closed = false
@@ -219,6 +185,13 @@ export class AgentSessionStore {
       );
       CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id ASC);
 
+      CREATE TABLE IF NOT EXISTS conversation_notes (
+        session_id TEXT PRIMARY KEY,
+        up_to INTEGER NOT NULL,
+        notes TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
         content,
         session_id UNINDEXED,
@@ -247,6 +220,9 @@ export class AgentSessionStore {
     const msgCols = this.db.prepare('PRAGMA table_info(messages)').all() as { name?: string }[]
     if (!msgCols.some(c => c.name === 'attachments_json')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+    }
+    if (!msgCols.some(c => c.name === 'context')) {
+      this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT NOT NULL DEFAULT ''")
     }
     const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[]
     if (!sessionCols.some(c => c.name === 'audience')) {
@@ -349,14 +325,27 @@ export class AgentSessionStore {
     const info = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
     this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
     this.db.prepare('DELETE FROM messages_fts WHERE session_id = ?').run(id)
+    this.db.prepare('DELETE FROM conversation_notes WHERE session_id = ?').run(id)
     return Number(info.changes) > 0
   }
 
-  appendMessage(sessionId: string, msg: LlmMessage & { readonly routeUsed?: string }): StoredMessageRecord {
+  readNotes(sessionId: string): ConversationNotes | undefined {
+    const row = this.db.prepare('SELECT up_to, notes FROM conversation_notes WHERE session_id = ?').get(sessionId) as SqlRow | undefined
+    return row === undefined ? undefined : { upTo: asNum(row.up_to), text: asStr(row.notes) }
+  }
+
+  saveNotes(sessionId: string, { upTo, text }: ConversationNotes): void {
+    this.db.prepare(`
+      INSERT INTO conversation_notes (session_id, up_to, notes, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET up_to = excluded.up_to, notes = excluded.notes, updated_at = excluded.updated_at
+    `).run(sessionId, upTo, text, Date.now())
+  }
+
+  appendMessage(sessionId: string, msg: LlmMessage & { readonly routeUsed?: string, readonly context?: string }): StoredMessageRecord {
     const now = Date.now()
     const info = this.db.prepare(`
-      INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sessionId,
       msg.role,
@@ -367,6 +356,7 @@ export class AgentSessionStore {
       msg.toolCallId ?? null,
       msg.toolName ?? null,
       msg.routeUsed ?? null,
+      msg.context ?? '',
       now,
     )
     const id = Number(info.lastInsertRowid)
@@ -384,6 +374,7 @@ export class AgentSessionStore {
       role: msg.role,
       content: msg.content,
       ...(msg.attachments !== undefined && msg.attachments.length > 0 ? { attachments: msg.attachments } : {}),
+      ...(msg.context ? { context: msg.context } : {}),
       thinking: msg.thinking ?? '',
       toolCalls: msg.toolCalls ?? [],
       ...(msg.toolCallId === undefined ? {} : { toolCallId: msg.toolCallId }),
@@ -396,28 +387,14 @@ export class AgentSessionStore {
   /** The newest messages of a conversation, oldest first. `beforeId` reaches further back. */
   listMessages(sessionId: string, limit: number = 200, beforeId: number = Number.MAX_SAFE_INTEGER): StoredMessageRecord[] {
     const clamped = Math.max(1, Math.min(1000, Math.floor(limit)))
-    const rows = (this.db.prepare(
+    return (this.db.prepare(
       'SELECT * FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?',
-    ).all(sessionId, beforeId, clamped) as SqlRow[]).reverse()
-    return rows.map((row) => {
-      const toolCallId = typeof row.tool_call_id === 'string' ? row.tool_call_id : undefined
-      const toolName = typeof row.tool_name === 'string' ? row.tool_name : undefined
-      const routeUsed = typeof row.route_used === 'string' ? row.route_used : undefined
-      const attachments = parseAttachments(asStr(row.attachments_json))
-      return {
-        id: asNum(row.id),
-        sessionId: asStr(row.session_id),
-        role: asStr(row.role) as LlmMessage['role'],
-        content: asStr(row.content),
-        ...(attachments.length > 0 ? { attachments } : {}),
-        thinking: asStr(row.thinking),
-        toolCalls: parseToolCalls(asStr(row.tool_calls_json)),
-        ...(toolCallId === undefined ? {} : { toolCallId }),
-        ...(toolName === undefined ? {} : { toolName }),
-        ...(routeUsed === undefined ? {} : { routeUsed }),
-        createdAt: asNum(row.created_at),
-      }
-    })
+    ).all(sessionId, beforeId, clamped) as SqlRow[]).reverse().map(toMessage)
+  }
+
+  /** Everything after a message, oldest first. */
+  listMessagesAfter(sessionId: string, afterId: number): StoredMessageRecord[] {
+    return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC').all(sessionId, afterId) as SqlRow[]).map(toMessage)
   }
 
   searchMessages(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {

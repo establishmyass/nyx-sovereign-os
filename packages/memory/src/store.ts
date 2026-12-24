@@ -812,7 +812,7 @@ export class PersonalMemoryStore {
   }
 
   /**
-   * List recent memories regardless of pinned state (used by the Control Center console).
+   * List recent memories regardless of pinned state. One that was replaced by a newer one is left out.
    * @param limit - max rows to return (1-100).
    * @returns memory records ordered by most recently updated.
    */
@@ -820,9 +820,17 @@ export class PersonalMemoryStore {
     this.ensureOpen()
     const clamped = Math.max(1, Math.min(100, Math.trunc(limit)))
     const rows = this.db.prepare(
-      'SELECT * FROM memories ORDER BY updated_at DESC LIMIT ?',
+      'SELECT * FROM memories WHERE superseded_by IS NULL ORDER BY updated_at DESC LIMIT ?',
     ).all(clamped) as SqlRow[]
     return rows.map(rowToMemory)
+  }
+
+  /** What isn't always in mind, newest first, without anything that came from outside. */
+  listQuiet(limit: number = 3000): MemoryRecord[] {
+    this.ensureOpen()
+    return (this.db.prepare(
+      "SELECT * FROM memories WHERE superseded_by IS NULL AND pinned = 0 AND trust_tier <> 'external-untrusted' ORDER BY updated_at DESC LIMIT ?",
+    ).all(limit) as SqlRow[]).map(rowToMemory)
   }
 
   /**

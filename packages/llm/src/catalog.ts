@@ -303,8 +303,9 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     keysUrl: 'https://platform.deepseek.com/api_keys',
     note: 'V4.1 Flash 1017 & V4 Pro with 1M context and ultra-cheap cache hits',
     models: [
+      // Flash sees pictures, V4 Pro doesn't: https://api-docs.deepseek.com/guides/vision/
       m('deepseek-flash', 'DeepSeek V4.1 Flash 1017', {
-        releaseDate: '2026-10-17', contextWindow: 1_048_576, maxOutputTokens: 393_216, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
+        releaseDate: '2026-10-17', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
       }),
       m('deepseek-v4-flash', 'DeepSeek V4 Flash', {
         releaseDate: '2026-10-17', contextWindow: 1_048_576, maxOutputTokens: 393_216, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
