@@ -96,6 +96,8 @@ export interface PendingImApproval {
   readonly detail: string
   /** Whether "don't ask again for a while" may be offered. */
   readonly canTrust?: boolean
+  /** Only a device that the owner connected with the server can say yes, by signing `detail` as it stands. */
+  readonly needsDevice?: boolean
 }
 
 /** Plugin configuration for {@link SentinelService}. */

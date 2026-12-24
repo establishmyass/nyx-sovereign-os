@@ -3,6 +3,7 @@
 import { call } from './api.js'
 import { h, icon, toast, when } from './dom.js'
 import { t } from './i18n.js'
+import { signYes } from './server-care.js'
 
 /** @type {Record<string, string>} */
 const ENDINGS = {
@@ -23,7 +24,9 @@ export function questionCard(question) {
   const answer = async (decision) => {
     for (const button of card.querySelectorAll('button')) button.disabled = true
     try {
-      const { decided, status } = await call('/api/approvals/decide', { code: question.code, decision })
+      // Your server checks this yes itself, so this device signs the words that stand here.
+      const proof = question.needsDevice && decision !== 'deny' ? await signYes(question.detail) : undefined
+      const { decided, status } = await call('/api/approvals/decide', { code: question.code, decision, ...(proof === undefined ? {} : { proof }) })
       close(status)
       if (!decided) toast('It was answered already.')
     } catch (error) {
@@ -33,7 +36,7 @@ export function questionCard(question) {
   }
   const close = (/** @type {string} */ status) => {
     card.className = 'question answered'
-    card.replaceChildren(h('small', {}, question.reason, ' ', h('b', {}, ENDINGS[status] ?? 'Answered.')))
+    card.replaceChildren(h('small', {}, question.reason, ' ', h('b', {}, question.needsDevice && status === 'finished' ? 'You said yes.' : ENDINGS[status] ?? 'Answered.')))
   }
   card.append(
     h('h3', {}, icon('shield'), h('span', {}, title)),

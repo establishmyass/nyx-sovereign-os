@@ -68,6 +68,8 @@ She also asks before she opens a web address that could carry something away: wh
 
 Commands that only show the state of the server, such as `df -h` or `uptime`, run without a question. The list of them is short and strict.
 
+On a server, commands run inside her own container, away from the rest. If you want her to look after the server itself, turn on [server care](../deploy/vps/README.md#1a-server-care): she can then see how it is, and install updates, restart services or make backups, each with your yes on a device that you connected.
+
 ## Memory
 
 She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
