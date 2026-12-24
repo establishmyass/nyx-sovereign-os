@@ -194,7 +194,7 @@ try {
   for (const [each, port] of [[front, 8443], [others[0], 8444], [others[1], 8446]]) await new Promise(done => each.listen(port, '0.0.0.0', done))
 
   await trustOnPhone()
-  shell('settings put secure show_ime_with_hard_keyboard 1; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0')
+  shell('settings put secure show_ime_with_hard_keyboard 1; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put system notification_cooldown_enabled 0')
   shell('mkdir -p /data/local/tmp/pictures && chmod 777 /data/local/tmp/pictures')
   adb('install', '-r', resolve(appFile))
   adb('install', '-r', resolve(testFile))

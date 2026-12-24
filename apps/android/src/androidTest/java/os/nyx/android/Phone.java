@@ -149,6 +149,21 @@ final class Phone {
         device.click(corner[0] + (int) at.getDouble(0), corner[1] + (int) at.getDouble(1));
     }
 
+    /** Put a link into the page and tap it. */
+    void link(String address) throws Exception {
+        js("(() => { document.querySelector('#test-link')?.remove(); const link = document.createElement('a'); link.id = 'test-link'; link.href = '" + address + "'; link.target = '_blank'; link.textContent = 'A link'; link.style = 'position:fixed;top:40%;left:30%;padding:2rem;background:gold;z-index:99'; document.body.append(link) })()");
+        tap("#test-link");
+    }
+
+    /** Open the long form of an alert in the list. The answers stand only there. */
+    void unfold(String title) {
+        int line = sees(title).getVisibleCenter().y;
+        device.findObjects(By.res("android", "expand_button")).stream()
+            .min(java.util.Comparator.comparingInt(button -> Math.abs(button.getVisibleCenter().y - line)))
+            .filter(button -> !device.hasObject(By.text(Pattern.compile(Pattern.quote(words(R.string.approve)), Pattern.CASE_INSENSITIVE))))
+            .ifPresent(UiObject2::click);
+    }
+
     StatusBarNotification alert(String title) throws Exception {
         return until("The alert \"" + title + "\"", 40, () -> {
             for (StatusBarNotification shown : app.getSystemService(NotificationManager.class).getActiveNotifications()) {

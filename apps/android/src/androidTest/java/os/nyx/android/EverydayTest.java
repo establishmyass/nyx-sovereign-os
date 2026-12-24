@@ -110,7 +110,7 @@ public final class EverydayTest {
         if (android.os.Build.VERSION.SDK_INT >= 33) phone.sees(By.res("com.android.permissioncontroller", "permission_allow_button")).click();
         phone.sees(By.res("android", "button1")).click();
         phone.untilLine(AlertService.State.OPEN);
-        assertTrue(Alerts.mayRunInBackground(phone.app));
+        Phone.until("The right to run in the background", () -> Alerts.mayRunInBackground(phone.app));
         phone.onScreen(MainActivity.class);
     }
 
@@ -145,7 +145,8 @@ public final class EverydayTest {
 
     @Test
     public void f_goesBackStepByStep() throws Exception {
-        phone.js("location.href = '/activity'");
+        // By a real tap, because Android's back passes over pages that opened by themselves.
+        phone.link("/activity");
         phone.untilPage("Another screen", "location.pathname === '/activity' && document.readyState === 'complete'");
         phone.js("(() => { const box = document.createElement('dialog'); box.id = 'test-box'; box.textContent = 'A box'; document.body.append(box); box.showModal() })()");
         phone.device.pressBack();
@@ -174,8 +175,7 @@ public final class EverydayTest {
         phone.device.openNotification();
         phone.sees("Nyx needs your answer");
         phone.picture("09-question");
-        // A short list shows the answers only when it is opened.
-        if (!phone.device.hasObject(By.text(java.util.regex.Pattern.compile("approve", java.util.regex.Pattern.CASE_INSENSITIVE)))) phone.sees("Nyx needs your answer").getParent().click();
+        phone.unfold("Nyx needs your answer");
         phone.press(phone.words(R.string.approve));
         phone.alert("Nyx answered");
         assertFalse("The question is gone", phone.hasAlert("Nyx needs your answer"));
@@ -321,8 +321,7 @@ public final class EverydayTest {
         Instrumentation.ActivityMonitor browser = answer(Intent.ACTION_VIEW, null);
         for (String[] link : new String[][] {{"https://example.com/page", "https://example.com/page"}, {"/share/x?exp=1&sig=y", Phone.SERVER + "/share/x?exp=1&sig=y"}}) {
             last = null;
-            phone.js("(() => { document.querySelector('#test-link')?.remove(); const link = document.createElement('a'); link.id = 'test-link'; link.href = '" + link[0] + "'; link.target = '_blank'; link.textContent = 'A link'; link.style = 'position:fixed;top:40%;left:30%;padding:2rem;background:gold;z-index:99'; document.body.append(link) })()");
-            phone.tap("#test-link");
+            phone.link(link[0]);
             Phone.until("The browser opens", () -> last != null);
             assertEquals(link[1], last.getDataString());
         }
