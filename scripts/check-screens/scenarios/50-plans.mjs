@@ -1,6 +1,7 @@
 export const title = 'The owner plans a morning brief, changes it, and gives another service an address'
 
 export default async function ({ page, api, answer, until }) {
+  for (const account of (await api('/api/nyx')).accounts) await api('/api/nyx/account/remove', { id: account.id })
   for (const size of ['phone', 'desktop']) {
     for (const plan of (await api('/api/plans')).plans) await api('/api/plans/delete', { id: plan.id })
     await page.size(size)
