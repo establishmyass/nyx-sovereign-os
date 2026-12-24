@@ -172,6 +172,10 @@ describe('@nyx-os/agent', () => {
       // Timezone cron math
       const base = Date.UTC(2026, 0, 1, 10, 0, 0)
       const next = computeNextCronRunMs('30 10 * * *', 'UTC', base)
+      // On the day when the clocks go back, half past one comes twice.
+      const first = computeNextCronRunMs('30 1 * * *', 'America/Chicago', Date.parse('2026-11-01T05:00:00Z'))
+      expect(new Date(first).toISOString()).toBe('2026-11-01T06:30:00.000Z')
+      expect(new Date(computeNextCronRunMs('30 1 * * *', 'America/Chicago', first)).toISOString()).toBe('2026-11-02T07:30:00.000Z')
       expect(new Date(next).toISOString()).toBe('2026-01-01T10:30:00.000Z')
 
       kernel = new NyxKernel()

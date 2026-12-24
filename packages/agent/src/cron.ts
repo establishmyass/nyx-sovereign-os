@@ -135,6 +135,14 @@ export function computeNextCronRunMs(
       candidate += 60_000
       continue
     }
+    // When the clocks go back, one hour comes twice. A plan for half past one still runs once.
+    if (cron.hours.size < 24) {
+      const before = getZonedParts(candidate - 3_600_000, formatter)
+      if (before.hour === p.hour && before.minute === p.minute) {
+        candidate += 60_000
+        continue
+      }
+    }
     return candidate
   }
   throw new Error(`No matching cron run found within 366 days for "${cronExpr}" (${timezone}).`)

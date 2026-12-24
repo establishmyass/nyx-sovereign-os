@@ -84,7 +84,7 @@ export function readTimeOf(when: Record<string, unknown>, timeZone: string, old:
     }
     case 'month': {
       const { hour, minute } = readClock(when.time)
-      return cron(`${minute} ${hour} ${number(when.day, 1, 28, 'Choose a day from 1 to 28, which every month has.')} * *`)
+      return cron(`${minute} ${hour} ${number(when.day, 1, 31, 'Choose a day from 1 to 31.')} * *`)
     }
     case 'every': return { scheduleKind: 'interval', intervalMs: number(when.minutes, 5, 40_320, 'Choose at least 5 minutes.') * 60_000 }
     case 'mail': return { scheduleKind: 'mail', intervalMs: MAIL_MINUTES * 60_000, trigger: { from: text(when.from).slice(0, 300), subject: text(when.subject).slice(0, 300) } }
@@ -121,7 +121,7 @@ export function registerPlanRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
         writeJson(res, 200, {
           ok: true,
           // A reminder that has come is over.
-          plans: agent().listScheduledTasks().filter(task => task.enabled || task.scheduleKind !== 'once').map(show),
+          plans: agent().listScheduledTasks().filter(task => task.enabled || task.scheduleKind !== 'once' || (task.lastRunAt ?? 0) < task.nextRunAt).map(show),
           hasMail: kernel.get<NyxForgeService>('forge')?.accounts.list().some(account => account.hasMail) ?? false,
         })
       },

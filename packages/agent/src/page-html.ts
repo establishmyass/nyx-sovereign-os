@@ -18,7 +18,10 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}.soft{color:var(--s
 /** Links can't leave the frame by themselves. The app asks the owner first, with the whole address. */
 const LINKS = `addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(!a||parent===self)return;const h=a.getAttribute('href');if(h.startsWith('#'))return;e.preventDefault();parent.postMessage({nyx:'open',url:a.href},'*')})`
 
-const scriptOf = (data: unknown): string => `<script>${data === undefined ? '' : `window.nyx=${JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')};`}${LINKS}</script>`
+/** The rules of the frame let nothing out. This is the one way that not every browser counts as going out. */
+const NO_CALLS = 'for(const n of["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel"])try{Object.defineProperty(self,n,{value:undefined})}catch{};'
+
+const scriptOf = (data: unknown): string => `<script>${NO_CALLS}${data === undefined ? '' : `window.nyx=${JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')};`}${LINKS}</script>`
 
 export function wrapPage(title: string, body: string, data?: unknown): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escape(title)}</title><style>${STYLE}</style>${scriptOf(data)}</head><body>${body}</body></html>`
@@ -28,8 +31,8 @@ export function wrapPage(title: string, body: string, data?: unknown): string {
 export function finishHtml(title: string, content: string, data?: unknown): string {
   if (!/<html[\s>]|<!doctype/i.test(content)) return wrapPage(title, content, data)
   const extra = `${/<meta[^>]+viewport/i.test(content) ? '' : '<meta name="viewport" content="width=device-width,initial-scale=1">'}${scriptOf(data)}`
-  const place = /<head(?:\s[^>]*)?>/i.exec(content) ?? /<html(?:\s[^>]*)?>/i.exec(content) ?? /<!doctype[^>]*>/i.exec(content)
-  const at = place === null ? 0 : place.index + place[0].length
+  // Before anything of the page itself, wherever its head is. Browsers move it into the head.
+  const at = /^\s*<!doctype[^>]*>/i.exec(content)?.[0].length ?? 0
   return content.slice(0, at) + extra + content.slice(at)
 }
 
@@ -40,7 +43,7 @@ function inline(source: string): string {
       .replace(/!\[([^\]\n]*)\]\((data:image\/[a-z+]+;base64,[\w+/=]+)\)/g, '<img alt="$1" src="$2">')
       .replace(/\[([^\]\n]+)\]\(((?:https?:|mailto:)[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=[\s).,;:!?]|$)/g, '$1<em>$2</em>')
+      .replace(/(^|[\s(])[*_](?!\s)([^*_\n]*[^*_\s])[*_](?=[\s).,;:!?]|$)/g, '$1<em>$2</em>')
       .replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
       .replace(/(^|\s)(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, '$1<a href="$2" rel="noopener noreferrer">$2</a>')
   }).join('')
@@ -87,7 +90,8 @@ export function markdownToHtml(source: string): string {
         items.push(`<li>${inline((next[3] ?? '').replace(/^\[( |x)\]\s/i, (_all, mark: string) => mark === ' ' ? '☐ ' : '☑ '))}${inner.length === 0 ? '' : markdownToHtml(inner.join('\n'))}</li>`)
         if (at(i).trim() === '' && ITEM.test(at(i + 1))) i += 1
       }
-      out.push(`<${tag}>${items.join('')}</${tag}>`)
+      const first = Number.parseInt(item[2] ?? '1', 10)
+      out.push(`<${tag}${tag === 'ol' && first !== 1 ? ` start="${first}"` : ''}>${items.join('')}</${tag}>`)
       continue
     }
     if (line.includes('|') && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(at(i + 1))) {

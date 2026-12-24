@@ -17,8 +17,10 @@ function showNumber(value, { unit }) {
 }
 
 /** @param {Row[]} rows @param {Column} column */
-function totalOf(rows, column) {
-  const values = rows.map(({ values: cells }) => cells[column.name]).filter(value => typeof value === 'number')
+function totalOf(rows, column, /** @type {Column | undefined} */ day) {
+  // The newest one is the one with the newest day, in whatever order they were written down.
+  const inOrder = column.total !== 'last' || day === undefined ? rows : [...rows].sort((a, b) => String(a.values[day.name] ?? '').localeCompare(String(b.values[day.name] ?? '')) || a.row - b.row)
+  const values = inOrder.map(({ values: cells }) => cells[column.name]).filter(value => typeof value === 'number')
   if (values.length === 0) return 0
   if (column.total === 'last') return values.at(-1) ?? 0
   const sum = values.reduce((all, value) => all + value, 0)
@@ -33,7 +35,7 @@ function summary(columns, rows) {
   const bar = (/** @type {number} */ part, /** @type {string} */ label) => h('progress', { max: 1, value: Math.max(0, Math.min(1, part)), 'aria-label': label })
   const figures = [
     ...sums.map((column) => {
-      const total = totalOf(rows, column) ?? 0
+      const total = totalOf(rows, column, columns.find(other => other.type === 'date'))
       return h('div', {}, h('small', {}, `${column.name}${column.total === 'average' ? ', average' : column.total === 'last' ? ', now' : ''}`), h('b', {}, showNumber(total, column)), column.goal === undefined ? '' : [h('small', {}, `of ${showNumber(column.goal, column)}`), bar(total / column.goal, column.name)])
     }),
     ...checks.map((column) => {
@@ -174,6 +176,8 @@ const TYPES = /** @type {[string, string][]} */ ([['text', 'Words'], ['number', 
 export async function editColumns(item) {
   /** @type {any} */
   let result = {}
+  /** @type {any} */
+  let wanted
   const rows = h('div.columns')
   /** @param {Partial<Column> & { was?: string }} column */
   const line = (column) => {
@@ -191,17 +195,27 @@ export async function editColumns(item) {
   rows.append(...item.columns.map(line))
   const read = () => [...rows.children].map((/** @type {any} */ el) => {
     const part = (/** @type {string} */ name) => el.querySelector(`[data-part=${name}]`)?.value.trim() ?? ''
-    return { name: part('name'), was: el.dataset.was, type: el.querySelector('select').value, unit: part('unit'), total: part('total'), goal: part('goal').replace(/[^\d.]/g, ''), options: part('options').split(',').map((/** @type {string} */ option) => option.trim()).filter(Boolean) }
+    return { name: part('name'), was: el.dataset.was, type: el.querySelector('select').value, unit: part('unit'), total: part('total'), goal: part('goal'), options: part('options').split(',').map((/** @type {string} */ option) => option.trim()).filter(Boolean) }
   }).filter(column => column.name !== '')
   await ask({
     title: item.id === undefined ? 'New tracker' : 'Name and columns',
     fields: [
       h('div', {}, h('label', { for: 'tracker-title' }, 'Name'), h('input', { id: 'tracker-title', name: 'title', type: 'text', maxlength: 160, required: true, value: item.title })),
       h('div.columns-field', {}, h('label', {}, 'Columns'), rows, h('button.small', { type: 'button', onclick: () => { const next = line({}); rows.append(next); next.querySelector('input').focus() } }, 'Add a column')),
-      item.id === undefined ? '' : h('small', {}, 'A column that you remove goes away with everything in it.'),
-    ],
+          ],
     action: item.id === undefined ? 'Create' : 'Save',
-    submit: async (form) => { result = await call('/api/library/tracker', { id: item.id, title: form.get('title'), columns: read() }) },
+    submit: async (form) => {
+      wanted = { id: item.id, title: form.get('title'), columns: read() }
+      result = await call('/api/library/tracker', wanted)
+    },
   })
+  if (result.losesCells > 0) {
+    const cells = `${result.losesCells} ${result.losesCells === 1 ? 'cell' : 'cells'}`
+    result = {}
+    await ask({
+      title: `Take away ${cells}?`, about: `What stands in ${cells} doesn't fit the new columns. It goes away and can't be brought back.`, action: 'Take away', danger: true,
+      submit: async () => { result = await call('/api/library/tracker', { ...wanted, loseCells: true }) },
+    })
+  }
   return result
 }
