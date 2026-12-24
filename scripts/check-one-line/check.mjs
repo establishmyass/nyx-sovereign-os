@@ -251,13 +251,17 @@ try {
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   await checkPorts('before she has a domain')
   check((await call('/api/address', { domain: DOMAIN })).data.url === `https://${DOMAIN}`, 'the app takes a domain')
-  const tested = await call('/api/address/test', {})
+  // The server opens her ports now, and the connection breaks off for a moment. The app tries again then, too.
+  const tested = await until('The test in the app', async () => {
+    const answer = await call('/api/address/test', {})
+    return answer.status === 200 && answer
+  })
   check(tested.data.works === true, 'the test in the app reaches her there, with a certificate that she just got', tested.text)
   check(await visit(DOMAIN, root) === 200, 'a phone gets her sign-in at the domain, with a certificate it can trust')
   check(await visit('other.test.example').then(() => false, () => true), 'any other name still gets no answer')
   await checkPorts('with a domain', 80, 443)
   check(run('nyx firewall').includes(`ports 80 and 443, at https://${DOMAIN}`), 'and "nyx firewall" shows her address')
-  check((await call('/api/address', { domain: '' })).status === 200, 'the app lets the domain go')
+  check((await until('The change', async () => { const answer = await call('/api/address', { domain: '' }); return answer.status === 200 && answer })).data.domain === '', 'the app lets the domain go')
   await untilPorts('The closing of the web ports')
   await checkPorts('without the domain again')
 
