@@ -30,7 +30,7 @@ import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
 import { CommerceStore, type CommerceOrderCheck } from './commerce.ts'
-import { LibraryStore, LostCellsError, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
+import { LibraryStore, LostCellsError, cutWords, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
 import { findWorkspaceFile, listWorkspaceFiles, type WorkspaceFile } from './workspace-files.ts'
 import { isTimeZone, ownerTime } from './owner-time.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
@@ -1665,7 +1665,7 @@ export class NyxAgentService extends BaseNyxService {
       if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
       // One that she wrote down from a mail or a page is outside text in this chat too.
       for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
-      const context = [...alreadyDone, ...inMind.map(item => `- ${item.content.replace(/\s+/g, ' ').slice(0, 500)}`)].join('\n')
+      const context = [...alreadyDone, ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`)].join('\n')
       const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,

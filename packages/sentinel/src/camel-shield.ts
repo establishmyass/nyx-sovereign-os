@@ -286,10 +286,13 @@ export class CaMeLTaintTracker {
 const ADDRESS = /\bhttps?:\/\/[^\s<>"'`\\)\]}|]+/gi
 /** A site that is only named, such as "open example.com and add …". */
 const SITE = /(?<![\p{L}\d-])(?:(?:[\p{L}\d](?:[\p{L}\d-]{0,61}[\p{L}\d])?\.){1,5}(?:xn--[a-z\d-]{2,59}|\p{L}{2,24})|\d{1,3}(?:\.\d{1,3}){3})(?![\p{L}\d])/giu
+const isNearDay = (value: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(value) && Math.abs(Date.parse(value) - Date.now()) < 400 * 86_400_000
+/** The same page for another day is no new address. */
+const withoutDay = ([name, value]: [string, string]): string => `${name},${isNearDay(value) ? 'day' : value}`
 /** In a list with commas, or between stars, a link ends there. */
 function linksIn(text: string): string[] {
   const whole = text.match(ADDRESS) ?? []
-  return [...whole, ...whole.filter(address => /[,;*]/.test(address)).map(address => address.replace(/[,;*].*$/, ''))]
+  return [...new Set([...whole, ...whole.filter(address => /[,;*]/.test(address)).map(address => address.replace(/[,;*].*$/, ''))])]
 }
 /** In the answer of a tool, the end of a line is written as two signs. They belong to no name. */
 const unfold = (text: string): string => text.replace(/\\[nrt]/g, '\n')
@@ -421,18 +424,18 @@ export class AddressBook {
     const site = domainOf(url.hostname)
     // A link that she was given, without the part that only counts visits, or with https in place of http.
     const words = [...url.searchParams].map(String)
-    const isSame = (item: URL): boolean => words.length === 0 || [...item.searchParams].filter(([name]) => !TRACKING.test(name) || url.searchParams.has(name)).map(String).join('&') === words.join('&')
+    const isSame = (item: URL): boolean => words.length === 0 || [...item.searchParams].filter(([name]) => !TRACKING.test(name) || url.searchParams.has(name)).map(withoutDay).join('&') === [...url.searchParams].map(withoutDay).join('&')
     const given = [...book.addresses.values()].filter(item => item.host === url.host)
     if (url.username === '' && given.some(item => item.pathname === url.pathname && isSame(item))) return false
     if (book.outside.has(site)) {
       // The start page of a site that the owner named, and once she was given a link there, the rest of it.
-      const isOwners = book.own.has(url.host.replace(/^(?:www|m|mobile|amp)\./, '')) && (url.pathname === '/' || [...book.addresses.values()].some(item => domainOf(item.hostname) === site))
+      const isOwners = book.own.has(url.host.replace(/^(?:www|m|mobile|amp)\./, '')) && ((url.pathname === '/' && words.length === 0) || [...book.addresses.values()].some(item => domainOf(item.hostname) === site))
       // On a site that only a mail or a page named, a path of her own could spell anything. The start page, a folder of a
       // given link and what most sites have can't.
       const folder = url.pathname.replace(USUAL_PAGE, '/').replace(/\/*$/, '/')
       const isKnownHost = url.username === '' && (isOwners || (PUBLIC_SITES.has(site) && given.length > 0) || given.some(item => `${item.pathname}/`.startsWith(folder)))
       const isOnlyPaging = [...url.searchParams].every(([name, value]) => /^(?:p|pg|page|paged|pagenum|start|offset|from|skip|limit|size|per_?page|n|count)$/i.test(name) && /^\d{0,2}$/.test(value)) && words.length < 2
-      const isPlain = isOwners && words.length < 4 && [...url.searchParams].every(([name, value]) => (name.length < 16 && /^\d{0,4}$/.test(value)) || (/date|day|from|to|when|start|end/i.test(name) && Math.abs(Date.parse(value) - Date.now()) < 400 * 86_400_000 && /^\d{4}-\d{2}-\d{2}$/.test(value)))
+      const isPlain = isOwners && words.length < 4 && [...url.searchParams].every(([name, value]) => (name.length < 16 && /^\d{0,2}$/.test(value)) || (/date|day|from|to|when|start|end/i.test(name) && isNearDay(value)))
       return !isKnownHost || !(isOnlyPaging || isPlain) || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8 || part.includes('@', isOwners ? 1 : 0))
     }
     // No outside text named this site, so she knows it by herself. Then only room for private words counts.
