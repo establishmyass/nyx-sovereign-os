@@ -105,7 +105,7 @@ export function chatScreen() {
     const isBusy = running !== undefined
     status.classList.toggle('waits', waiting)
     setMood(herFace, waiting ? 'attention' : isBusy ? 'thinking' : 'idle')
-    status.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : home.chats.find(chat => chat.id === sessionId)?.title ?? (withHelper !== '' ? 'Your helper' : 'Here for you'))
+    status.textContent = t(!live.isOnline ? 'Offline' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : home.chats.find(chat => chat.id === sessionId)?.title ?? (withHelper !== '' ? 'Your helper' : 'Here for you'))
     const canSend = input.value.trim() !== '' || files.length > 0
     const showStop = isBusy && !canSend
     sendButton.classList.toggle('stop', showStop)

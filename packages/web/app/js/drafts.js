@@ -87,7 +87,7 @@ export function draftCard(draft, onDone) {
       h('div.buttons', {},
         h('button.primary', { type: 'button', onclick: () => answer('approve') }, yes),
         isOwnKind && draft.kind !== 'calendar:remove' ? h('button', { type: 'button', onclick: change }, 'Change') : '',
-        h('button', { type: 'button', onclick: () => answer('reject') }, draft.kind.startsWith('mail:') ? 'Don\'t send' : 'No')),
+        h('button', { type: 'button', onclick: () => answer('reject') }, draft.kind.startsWith('mail:') ? 'Don\'t send' : draft.kind === 'calendar:add' ? 'Don\'t add' : 'No')),
     )
   }
 

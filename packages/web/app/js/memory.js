@@ -46,7 +46,7 @@ export async function importMemories(done) {
   /** @type {string[]} */
   let lines = []
   const read = await ask({
-    title: 'Bring memories along',
+    title: 'Import memories',
     about: h('p', {}, 'Ask your other assistant: ', h('q', {}, QUESTION), ' Then paste the answer here.'),
     fields: [text, h('button.plain', { type: 'button', onclick: () => file.click() }, icon('file'), 'Open a file or a document'), file],
     action: 'Continue',
@@ -119,7 +119,7 @@ export function memorySide() {
     title: 'Teach her something',
     options: [
       ['edit', 'Write it down', () => open(), { sub: 'One thing that she should know' }],
-      ['save', 'Bring memories along', () => importMemories(read), { sub: 'From another assistant, or from a document' }],
+      ['save', 'Import memories', () => importMemories(read), { sub: 'From another assistant, or from a document' }],
     ],
   })
   /** @type {ReturnType<typeof setTimeout> | undefined} */

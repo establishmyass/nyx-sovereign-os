@@ -11,6 +11,7 @@ export const PLACES = [
   ['/activity', 'activity', 'Activity'],
   ['/plans', 'clock', 'Plans'],
   ['/memory', 'memory', 'Memory'],
+  ['/playbooks', 'book', 'Playbooks'],
   ['/library', 'library', 'Library'],
   ['/helpers', 'helpers', 'Helpers'],
   ['/connections', 'plug', 'Connections'],
@@ -82,7 +83,7 @@ export function createMenu(main) {
     mark(path) {
       opener = undefined
       close()
-      const place = path === '/playbooks' || path === '/nyx' ? '/activity' : path
+      const place = path === '/nyx' ? '/activity' : path
       for (const link of links) {
         if (link.pathname === place && !(place === '/' && location.search !== '')) link.setAttribute('aria-current', 'page')
         else link.removeAttribute('aria-current')
