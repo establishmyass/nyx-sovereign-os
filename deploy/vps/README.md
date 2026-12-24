@@ -33,15 +33,55 @@ A server that was set up before December 25, 2026 needs the line itself once. Un
 - **What it can't see:** a firewall that your provider has in front of the server. With a domain, ports 80 and 443 have to be open there too.
 - **What it leaves alone:** servers with `firewalld`, or with iptables rules of their own (`netfilter-persistent`).
 
+**Server care:** Nyx runs locked in and can't see or change the server itself. If you want her to look after it, turn that on. It is off until you do.
+
+```sh
+nyx server-care on       # says what it means, asks you, and shows a code
+nyx server-care off      # takes it away again, with all connected devices
+nyx server-care log      # what she looked at, what was changed, and which device said yes
+```
+
+Then open Settings, Her server in the app on your phone or computer, and type the code. Section 1a says what she can do and what the risk is.
+
 **Backups:** she makes one every night and keeps the last seven in her own storage. In case the server itself breaks, save a copy to your phone or computer under Settings, Backups. `nyx restore <file>` brings a copy back, also on a new server, and asks for its passphrase. `nyx restore` alone lists her nights, and `nyx restore <name>` goes back to one.
 
 **Memory:** with less than about 4 GB she starts without a browser of her own. She can still search and read the web. After an upgrade of the server, set `COMPOSE_PROFILES=browser` in `/opt/nyx/deploy/vps/.env` and run `nyx build && nyx start`.
 
 **The command `nyx`** on the server is `sovereignctl` below, so `nyx help`, `nyx link`, `nyx logs`, `nyx backup` and the others work from every folder.
 
-**Take her off the server:** `nyx stop` and `systemctl disable --now nyx-web-ports.path`, then delete `/opt/nyx`, `/usr/local/bin/nyx` and `/etc/systemd/system/nyx-web-ports.*`. The firewall stays on. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data`, and then it is gone for good.
+**Take her off the server:** `nyx server-care off`, `nyx stop` and `systemctl disable --now nyx-web-ports.path`, then delete `/opt/nyx`, `/usr/local/bin/nyx` and `/etc/systemd/system/nyx-web-ports.*`. The firewall stays on. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data`, and then it is gone for good.
 
-GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a restart, an update and a domain added later (`scripts/check-one-line`). It also looks from outside at what is open: with SSH on another port, with firewall rules of your own, and after an update from the last version without a firewall. Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
+GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a restart, an update and a domain added later (`scripts/check-one-line`). It also looks from outside at what is open: with SSH on another port, with firewall rules of your own, and after an update from the last version without a firewall. On each of them she also looks after the server: updates, a restart of a service and of the server, and an update of herself, with a yes signed like in the app, and with tries to do it without one. Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
+
+### 1a. Server care
+
+**What you can ask her:** how the server is, and she looks at its load, memory, disk, waiting updates, services, containers, logs, firewall, and who signed in with SSH. That needs no question.
+
+**What she can do, after your yes to each step:**
+
+| Step | What happens |
+| --- | --- |
+| Install updates | What `apt` offers from the sources that the server already uses. The list is part of the question, and nothing is removed. |
+| Restart a service | One that runs now, such as `nginx`. |
+| Restart her own containers | Herself, her browser or her web server. |
+| Clean up the disk | Downloaded packages, system logs older than 30 days, Docker images without a name, and old build files. No data, volumes or backups. |
+| Update herself | `nyx update`, for exactly the version in the question, with a backup first. |
+| Make a backup | `nyx backup`. |
+| Restart the server | Now, or at a time within 7 days. She can call it off again. |
+
+**What she can't do:** run commands on the server. SSH, the firewall, users and keys she can never change, and services that decide who gets in, such as `ssh`, `ufw`, `tailscaled` or `docker`, she can't restart either.
+
+**How a yes works:** a small program on the server (`server-care/helper.py`) does these steps, and nothing else. It writes the text of the question itself. Your device signs exactly this text with a key that can't be copied out of the browser, and the program checks that before it starts. A yes counts for one step, once, for five minutes. A chat app, the lock screen or the advanced view can only say no. `nyx server-care device` shows a code for another device, `nyx server-care devices` lists them, and `nyx server-care remove-device <id>` takes one away. Signing out in the app forgets the key too.
+
+**What the risk is:**
+
+- **A mail or web page that tricks her** can make her ask you for something. The question then says that she read outside content. It can't say yes for you, so read before you do.
+- **Somebody who takes over Nyx herself**, and not only tricks her, also controls the page where you say yes. They could misuse the steps above the next time you open the app. They still get no command line on the server.
+- **Logs** go to the company of your AI model when she reads them. Known kinds of passwords and keys are hidden, others may not be.
+- **An update** trusts the sources of the server's packages, and for Nyx her code on GitHub. A restart always has a small risk that the server doesn't come back, so keep the console of your provider at hand.
+- **The program runs as root.** It is short, takes only the steps above and no commands, and only her container reaches it, through one socket. But a mistake in it would weigh more than one in Nyx.
+
+It needs `systemd` and the Docker setup, and works on Ubuntu and Debian. It stays on after updates and restarts. The log is `/var/log/nyx-server-care.log`, with what she looked at beside it in `/var/log/nyx-server-care-looks.log`. It stays when you turn server care off.
 
 ## 2. By hand (Docker Compose)
 

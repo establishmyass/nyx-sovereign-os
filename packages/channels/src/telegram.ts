@@ -261,6 +261,10 @@ export class TelegramBotBridge {
       `${approval.toolName} ${detail.slice(0, 3000)}`.trim(),
       ...(detail.length > 3000 ? ['', `This is shortened. Read all ${detail.length} characters in the app before you approve.`] : []),
     ].join('\n')
+    // The yes to these is signed by a phone or computer that the owner connected with the server.
+    if (approval.needsDevice === true) {
+      return this.broadcast(`${text}\n\nThis one needs your yes in the app.`, { inline_keyboard: [[{ text: 'Deny', callback_data: `sentinel:deny:${approval.code}` }]] })
+    }
     const markup = {
       inline_keyboard: [[
         { text: 'Approve', callback_data: `sentinel:approve:${approval.code}` },
