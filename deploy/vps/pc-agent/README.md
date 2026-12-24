@@ -4,7 +4,7 @@ Your VPS has **no GPU** and never hosts local model weights. Run this zero-depen
 
 ## Option A — 6-Digit Pairing Code (Recommended, Zero Manual Secret)
 
-Open **Skydive Live** in the Nyx OS v4.1 Cockpit, click **生成 6 位配对码**, then run:
+Open **Skydive Live** in the advanced view (`/cockpit`) and click **Make a 6-digit code**, then run:
 
 ```sh
 node deploy/vps/pc-agent/sovereign-pc-bridge.mjs \

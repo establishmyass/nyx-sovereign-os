@@ -77,7 +77,7 @@ describe('@nyx-os/web', () => {
     expect(html).toContain('chat-computer-drawer')
     expect(html).toContain('cmd-palette-modal')
     expect(html).toContain('artifact-preview-modal')
-    expect(html).toContain('Declarative Model Role Matrix')
+    expect(html).toContain('Which model does what')
     expect(html).toContain('Studio &amp; Team')
     expect(html).toContain('MCP Server Hub')
     expect(html).toContain('Encrypted Credentials Vault')
