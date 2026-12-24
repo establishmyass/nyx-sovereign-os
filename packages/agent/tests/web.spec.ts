@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest'
+import type { NyxKernel } from '@nyx-os/kernel'
+import { assertSafeExternalUrl, createWebTools, extractReadableHtml, isBlockedPrivateIp, readDuckDuckGo } from '../src/weapons/web.ts'
+
+const DUCK = `<div class="serp__results">
+<div class="result results_links results_links_deep result--ad web-result"><h2><a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad_domain=shop.example">Buy now</a></h2></div>
+<div class="result results_links results_links_deep web-result "><div class="links_main"><h2 class="result__title">
+<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fweather.example%2Faustin%3Fdays%3D3&amp;rut=abc">Austin <b>weather</b> &#x27;26</a></h2>
+<a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fweather.example">Sunny, <b>18&deg;C</b> &amp; dry</a></div></div>
+<div class="result web-result"><a class="result__a" href="https://second.example/">Second</a></div></div>`
+
+describe('the web', () => {
+  const calls: { url: string, init: RequestInit | undefined }[] = []
+  type Reply = Response | Error
+  function tools(replies: (url: string) => Reply, secrets: Record<string, string> = {}): (name: string, args: Record<string, unknown>) => Promise<any> {
+    calls.length = 0
+    const list = createWebTools({
+      secret: name => secrets[name],
+      fetchFn: (async (input: URL | string, init?: RequestInit) => {
+        calls.push({ url: String(input), init })
+        const reply = replies(String(input))
+        if (reply instanceof Error) throw reply
+        return reply
+      }) as typeof fetch,
+    })
+    return async (name, args) => list.find(tool => tool.name === name)?.execute(args, { sessionId: 's', actor: 'owner', kernel: undefined as unknown as NyxKernel })
+  }
+  const page = (html: string, type = 'text/html'): Response => new Response(html, { headers: { 'content-type': type } })
+
+  it('finds pages without a key, with their real addresses and extracts, and without ads', async () => {
+    expect(readDuckDuckGo(DUCK, 5)).toEqual([
+      { title: 'Austin weather \'26', url: 'https://weather.example/austin?days=3', extract: 'Sunny, 18°C & dry' },
+      { title: 'Second', url: 'https://second.example/', extract: '' },
+    ])
+    const run = tools(() => page(DUCK))
+    expect(await run('web_search', { query: 'austin weather', recent: 'week' })).toMatchObject({ searchedWith: 'DuckDuckGo', results: [{ url: 'https://weather.example/austin?days=3' }, {}] })
+    expect(String(calls[0]?.init?.body)).toBe('q=austin+weather&df=w')
+  })
+
+  it('uses the owner\'s own server first, and goes on with the next one when something fails', async () => {
+    const secrets = { SEARXNG_URL: 'http://192.168.1.20:8888', BRAVE_API_KEY: 'brave-key', TAVILY_API_KEY: 'tavily-key' }
+    const run = tools((url) => {
+      if (url.startsWith('http://192')) return new Error('connect refused')
+      if (url.includes('brave')) return new Response('no', { status: 429 })
+      return Response.json({ results: [{ title: 'T', url: 'https://t.example', content: 'words' }] })
+    }, secrets)
+    const found = await run('web_search', { query: 'x y', limit: 50 })
+    expect(calls.map(call => new URL(call.url).host)).toEqual(['192.168.1.20:8888', 'api.search.brave.com', 'api.tavily.com'])
+    expect(calls[0]?.url).toBe('http://192.168.1.20:8888/search?q=x+y&format=json')
+    expect(found).toMatchObject({ searchedWith: 'Tavily', results: [{ title: 'T', extract: 'words' }], problems: ['connect refused', 'Brave got too many searches for now.'] })
+    expect(JSON.stringify(calls[2]?.init?.body)).not.toContain('tavily-key')
+  })
+
+  it('says what is wrong when the search itself doesn\'t work', async () => {
+    const found = await tools(() => page('<html>Please prove that you are human</html>'))('web_search', { query: 'x' })
+    expect(found.results).toEqual([])
+    expect(found.hint).toContain('Web search')
+    expect((await tools(() => page('<div class="no-results">No results.</div>'))('web_search', { query: 'x' })).hint).toBe('Try fewer or other words.')
+  })
+
+  it('reads what a page is about, with whole links, and leaves out its frame', () => {
+    const { title, text } = extractReadableHtml(`<html><head><title>A &amp; B&nbsp;&#8211; &#x1F600;</title><style>.x{}</style></head><body><nav><a href="/x">Menu</a></nav>
+      <main><h1>Prices</h1><p>${'Words that matter. '.repeat(40)}</p><table><tr><th>Item</th><th>Price</th></tr><tr><td>Tea</td><td>&euro;3</td></tr></table>
+      <a href="/tea?a=1&amp;b=2">Order</a> <a href="javascript:alert(1)">Click</a><a href="#top"></a><img alt="A cup"></main><footer>Imprint</footer><script>bad()</script></body></html>`, 'https://shop.example/list/')
+    expect(title).toBe('A & B – 😀')
+    expect(text).toContain('## Prices')
+    expect(text).toContain('Tea | €3 |')
+    expect(text).toContain('Order (https://shop.example/tea?a=1&b=2)')
+    expect(text).toContain('[Picture: A cup]')
+    expect(text).not.toMatch(/Menu|Imprint|bad\(\)|javascript|x\{\}/)
+  })
+
+  it('gives a long page in parts, reads old encodings, and says when a page needs a real browser', async () => {
+    const run = tools((url) => {
+      if (url.endsWith('/long')) return page(`<p>${'abcdefghi '.repeat(5000)}</p>`)
+      if (url.endsWith('/latin')) return new Response(Buffer.from('<p>Gr\xfc\xdfe</p>', 'latin1'), { headers: { 'content-type': 'text/html; charset=iso-8859-1' } })
+      if (url.endsWith('/shell')) return page(`<div id="root"></div><script>${'x'.repeat(4000)}</script>`)
+      return new Response(new Uint8Array([1, 2]), { headers: { 'content-type': 'image/png' } })
+    })
+    const first = await run('web_fetch', { url: 'https://8.8.8.8/long' })
+    expect(first.body).toHaveLength(20_000)
+    expect(first.more).toMatch(/Go on with from: 20000\./)
+    expect((await run('web_fetch', { url: 'https://8.8.8.8/long', from: 40_000 })).more).toBeUndefined()
+    expect((await run('web_fetch', { url: 'https://8.8.8.8/latin' })).body).toBe('Grüße')
+    expect((await run('web_fetch', { url: 'https://8.8.8.8/shell' })).hint).toContain('browser_cdp')
+    expect(await run('web_fetch', { url: 'https://8.8.8.8/x.png' })).toMatchObject({ ok: false, error: 'This is no text but image/png.' })
+    // Nothing in a request may lead back to the owner.
+    expect(JSON.stringify(calls.map(call => call.init?.headers))).not.toMatch(/github|establishmyass/)
+  })
+
+  it('never opens an address at home, however it is written', async () => {
+    for (const ip of ['127.0.0.1', '10.1.2.3', '::1', '::ffff:127.0.0.1', '::ffff:7f00:1', 'fe80::1', 'febf::1', 'fd00::1']) expect(isBlockedPrivateIp(ip)).toBe(true)
+    expect(isBlockedPrivateIp('2606:4700::1111')).toBe(false)
+    for (const url of ['http://[::ffff:127.0.0.1]/', 'http://2130706433/', 'http://localhost./', 'file:///etc/passwd']) await expect(assertSafeExternalUrl(url)).rejects.toThrow()
+  })
+})

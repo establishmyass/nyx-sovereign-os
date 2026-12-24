@@ -114,6 +114,38 @@ describe('the app', () => {
     expect(await post('/api/nyx/key', { name: 'OPENAI_API_KEY', value: '' })).toMatchObject({ configured: false })
   })
 
+  it('searches the web on the owner\'s own server, and asks before an address could carry something away', async () => {
+    const asked: string[] = []
+    const searx = createServer((request, response) => {
+      asked.push(request.url ?? '')
+      response.end(JSON.stringify({ results: [{ title: 'Orchids', url: 'https://orchids.example/care', content: 'Water them once a week.' }] }))
+    })
+    await new Promise<void>(resolve => searx.listen(0, '127.0.0.1', resolve))
+    try {
+      await boot()
+      const address = `http://127.0.0.1:${(searx.address() as AddressInfo).port}`
+      expect((await post('/api/nyx/key', { name: 'SEARXNG_URL', value: 'my-server' })).ok).toBe(false)
+      expect(await post('/api/nyx/key', { name: 'SEARXNG_URL', value: address })).toMatchObject({ configured: true })
+      expect((await get('/api/nyx')).search[0]).toEqual({ name: 'SEARXNG_URL', label: 'Your own SearXNG server', configured: true })
+      expect(await post('/api/nyx/test-search')).toMatchObject({ works: true, with: 'your own search server' })
+
+      const ctx = { sessionId: 's', actor: 'owner' as const }
+      const codes: string[] = []
+      os.kernel.on<{ code: string, reason: string }>('sentinel:approval-requested', ({ code, reason }) => {
+        codes.push(reason)
+        os.sentinel.decidePending(code, 'deny')
+      })
+      await os.tools.invoke('web_search', { query: 'orchids' }, ctx)
+      expect(asked.at(-1)).toContain('q=orchids')
+      await os.tools.invoke('memory_recall', { query: 'mother' }, ctx)
+      const opened = await os.tools.invoke('web_fetch', { url: 'https://orchids.example/care?mother=Lan' }, ctx)
+      expect(opened.ok).toBe(false)
+      expect(codes).toEqual([expect.stringContaining('An address can carry data away')])
+    } finally {
+      searx.close()
+    }
+  })
+
   it('shows, corrects and forgets what she remembers', async () => {
     await boot()
     const { memory } = await post('/api/memories/save', { content: 'Likes green tea', category: 'preference' })

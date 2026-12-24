@@ -100,6 +100,7 @@ export function nyxScreen() {
 
       memorySection(data),
       modelSection(data),
+      searchSection(data),
       voiceSection(data),
       quietSection(data),
 
@@ -189,12 +190,38 @@ export function nyxScreen() {
         }, 'Test'))))
   }
 
+  /** @param {any} data */
+  function searchSection({ search }) {
+    const result = h('small', { role: 'status' })
+    const isSet = search.some((/** @type {any} */ key) => key.configured)
+    const abouts = /** @type {Record<string, string>} */ ({ SEARXNG_URL: 'The most private way: a search program on a computer of yours.', BRAVE_API_KEY: 'Has its own index. Needs a key from Brave.', TAVILY_API_KEY: 'Made for AI. Needs a key from Tavily.' })
+    return h('section', {}, h('h2', {}, 'Web search'), h('p.about', {}, isSet ? 'She uses the first of these that is set up, and the next one when it fails.' : 'Without a key she asks DuckDuckGo, which often turns away servers. One of these makes it reliable.'), h('div.card', {},
+      search.map((/** @type {any} */ key) => h('div.item', {}, h(`span.dotted${key.configured ? '.good' : ''}`), h('div.main', {}, h('b', {}, key.label), h('small', {}, key.configured ? 'Set up' : abouts[key.name])),
+        h('button.small', { type: 'button', 'aria-label': `${key.configured ? 'Change' : 'Set up'} ${key.label}`, onclick: () => editKey(key) }, key.configured ? 'Change' : 'Set up'))),
+      h('div.item', {}, h('div.main', {}, h('b', {}, 'Try a search'), result), h('button.small', {
+        type: 'button',
+        onclick: async (/** @type {any} */ event) => {
+          const button = event.currentTarget
+          button.disabled = true
+          result.textContent = 'Searching…'
+          try {
+            const answer = await call('/api/nyx/test-search', {})
+            result.textContent = answer.works ? `It works, with ${answer.with}.` : `It didn't work. ${answer.problems.join(' ')}`
+          } catch (error) {
+            result.textContent = error instanceof Error ? error.message : String(error)
+          }
+          button.disabled = false
+        },
+      }, 'Try'))))
+  }
+
   /** @param {any} key */
   async function editKey(key) {
+    const isAddress = key.name.endsWith('_URL')
     const done = await ask({
-      title: `${key.label} key`,
-      about: 'It is stored encrypted on your server and never shown again. Leave it empty to remove the key.',
-      fields: [h('input', { type: 'password', name: 'value', autocomplete: 'off', 'aria-label': 'Key' })],
+      title: isAddress ? key.label : `${key.label} key`,
+      about: isAddress ? 'Its address, for example http://192.168.1.20:8888. Its settings must allow the format "json". Leave it empty to stop using it.' : 'It is stored encrypted on your server and never shown again. Leave it empty to remove the key.',
+      fields: [h('input', { type: isAddress ? 'text' : 'password', name: 'value', autocomplete: 'off', 'aria-label': isAddress ? 'Address' : 'Key' })],
       action: 'Save',
       submit: form => call('/api/nyx/key', { name: key.name, value: form.get('value') }),
     })
