@@ -194,13 +194,21 @@ export function createTurn(options = {}) {
   return turn
 }
 
+/** @param {number} at */
+const dayOf = at => new Date(at).toDateString()
+
 /**
- * Build the thread from saved messages.
+ * Build the thread from saved messages. With `onEdit` and `onAgain` the last message and its answer can be changed.
  * @param {any[]} messages
+ * @param {{ onEdit?: (message: any, words: string) => void, onAgain?: (message: any, words: string) => void }} [options]
  * @returns {HTMLElement[]}
  */
-export function renderMessages(messages) {
+export function renderMessages(messages, { onEdit, onAgain } = {}) {
   const out = []
+  const last = messages.findLast(message => message.role === 'user')
+  let day = messages[0]?.createdAt ? '' : dayOf(Date.now())
+  // A conversation of one day needs no dates.
+  if (messages.every(message => dayOf(message.createdAt ?? Date.now()) === dayOf(Date.now()))) day = dayOf(Date.now())
   let turn = createTurn()
   const close = () => {
     turn.finish()
@@ -210,12 +218,17 @@ export function renderMessages(messages) {
   for (const message of messages) {
     if (message.role === 'user') {
       close()
+      if (message.createdAt && dayOf(message.createdAt) !== day) {
+        day = dayOf(message.createdAt)
+        out.push(h('p.day', {}, dayName(message.createdAt)))
+      }
       const plan = /^\[Scheduled Task[^\]]*\] (?:You planned this with the owner for .*?: )?([\s\S]*?)(?:\nDo it now\. [\s\S]*)?$/.exec(message.content)
       if (plan !== null) {
         out.push(h('p.planned', {}, icon('activity'), `Planned: ${plan[1]}`))
         continue
       }
-      out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File'))))
+      out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File')),
+      message === last && onEdit !== undefined ? h('div.tools', {}, iconButton('edit', 'Change this message', () => onEdit(message, wordsOf(message.content)))) : undefined))
       if (message.context) {
         out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What came to her mind')),
           h('ul.in-mind', {}, message.context.split('\n').map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
@@ -229,8 +242,24 @@ export function renderMessages(messages) {
       turn.endStep(message.toolCallId, message.content, !failed, failed)
     }
   }
+  const lastAnswer = turn
   close()
+  if (onAgain !== undefined && last !== undefined && lastAnswer.text !== '' && !last.content.startsWith('[Scheduled Task')) {
+    lastAnswer.el.querySelector(':scope > .tools')?.append(iconButton('again', 'Answer again', () => onAgain(last, wordsOf(last.content))))
+  }
   return out
+}
+
+/** The owner's own words, without the text of attached documents. @param {string} content */
+const wordsOf = content => (content.split('\n\n[Attached Document: ')[0] ?? '').trim()
+
+/** @param {number} at */
+function dayName(at) {
+  const yesterday = new Date()
+  yesterday.setDate(yesterday.getDate() - 1)
+  if (dayOf(at) === dayOf(Date.now())) return 'Today'
+  if (dayOf(at) === dayOf(yesterday.getTime())) return 'Yesterday'
+  return new Date(at).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) })
 }
 
 /** @param {string} text @param {string[]} [files] @param {any} [state] */

@@ -79,6 +79,7 @@ Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
 - **What belongs to your message:** she thinks of fitting memories without looking for them. Under your message you can open "What came to her mind" and see which ones.
 - **Pictures:** a model that can't see them gives way to one that can, for example V4 Pro to Flash.
 - **The web:** she searches, reads the pages she needs in full, and shows under her answer which ones she really read. Under Nyx, Web search, connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
+- **A plain yes:** when she asks before a step, you can also write yes or no. That counts only for a single question that you can see. You can change your last message, have her answer again, name a chat or save it as a file. Steps she took for the earlier version stay done, and she knows it.
 - **Your clock:** she knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 - **Reminders and jobs:** ask in your own words. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent.
 - **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under Activity and answer it there.

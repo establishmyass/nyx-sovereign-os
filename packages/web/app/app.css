@@ -123,6 +123,14 @@ label { font-weight: 550; }
 .file { display: inline-flex; align-items: center; gap: 6px; max-width: 230px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; background: var(--panel); }
 .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file svg.i { width: 17px; height: 17px; }
+.mine > .tools { margin: -2px -7px -4px 0; }
+.mine > .tools button { width: 34px; height: 30px; color: var(--soft); }
+.mine > .tools svg.i { width: 16px; height: 16px; }
+.day { justify-self: center; color: var(--soft); font-size: 13px; }
+.editing { display: flex; align-items: center; gap: 8px; color: var(--soft); font-size: 14px; }
+.editing[hidden] { display: none; }
+.editing span { flex: 1; }
+.editing svg.i { width: 16px; height: 16px; }
 .planned { display: flex; gap: 8px; align-items: center; justify-content: center; color: var(--soft); font-size: 14px; text-align: center; }
 .planned svg.i { width: 16px; height: 16px; }
 .hers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
@@ -252,6 +260,8 @@ dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 dialog h2 { font-size: 19px; }
 dialog p { color: var(--soft); }
 dialog .buttons { display: flex; gap: 8px; justify-content: end; flex-wrap: wrap; }
+dialog .choices { display: flex; gap: 8px; flex-wrap: wrap; }
+dialog .choices .warn { color: var(--bad); }
 dialog .error { color: var(--bad); }
 .call { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; background: var(--night); padding: calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom)); }
 .call[open] { display: grid; grid-template-columns: minmax(0, 560px); justify-content: center; justify-items: center; align-content: center; gap: 14px; text-align: center; }
