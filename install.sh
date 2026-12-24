@@ -78,6 +78,10 @@ nyx_get_code() {
   if [ -d "$NYX_DIR/.git" ]; then
     nyx_step "Getting her newest version"
     git -C "$NYX_DIR" fetch -q origin "$NYX_BRANCH"
+    # Server care names the version that the owner said yes to.
+    if [ -n "${NYX_COMMIT:-}" ] && [ "$(git -C "$NYX_DIR" rev-parse FETCH_HEAD)" != "$NYX_COMMIT" ]; then
+      nyx_stop "There is an even newer version since your yes, so nothing was changed. Ask for the update again."
+    fi
     git -C "$NYX_DIR" merge -q --ff-only FETCH_HEAD || nyx_stop "Files in $NYX_DIR were changed by hand, so the update would lose something. Look at 'git -C $NYX_DIR status'."
   else
     if [ -e "$NYX_DIR" ] && [ -n "$(ls -A "$NYX_DIR")" ]; then

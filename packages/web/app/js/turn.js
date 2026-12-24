@@ -29,6 +29,8 @@ const STEPS = {
   fs_list: ['Look in a folder', 'file', 'path'],
   fs_search: ['Search in files', 'file', 'query'],
   data_query: ['Look something up in data', 'file', 'sql'],
+  server_look: ['Look at the server', 'devices', 'what'],
+  server_change: ['Change something on the server', 'devices', 'action'],
   git_ops: ['Work with Git', 'terminal', 'op'],
   web_search: ['Search the web', 'globe', 'query'],
   web_fetch: ['Read a page', 'globe', 'url'],

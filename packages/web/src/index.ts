@@ -69,6 +69,7 @@ import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
 import { NYX_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
 import { registerCrewRoutes } from './crew-routes.ts'
 import { registerHomeRoutes, rememberDocument } from './home-routes.ts'
+import { registerServerCareRoutes } from './server-care-routes.ts'
 import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerPlanRoutes } from './plan-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
@@ -147,7 +148,7 @@ export class NyxWebService extends BaseNyxService {
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => {
         // Approve on the alert itself only when the alert shows the whole step.
         const step = `${question.reason}\n${question.detail}`
-        const fits = question.detail !== '' && step.length <= 220
+        const fits = question.detail !== '' && step.length <= 220 && question.needsDevice !== true
         push({
           title: 'Nyx needs your answer',
           body: fits ? step : `${question.reason}\nOpen Nyx to read all of it.`,
@@ -210,7 +211,7 @@ export class NyxWebService extends BaseNyxService {
       }),
     )
 
-    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http), ...registerCrewRoutes(kernel, http), ...registerHomeRoutes(kernel, http))
+    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http), ...registerCrewRoutes(kernel, http), ...registerHomeRoutes(kernel, http), ...registerServerCareRoutes(kernel, http))
 
     // The app lives at `/`. The cockpit is the advanced view. Its API also answers at `/`, for programs that use it.
     for (const base of ['', '/cockpit', '/sovereign']) {

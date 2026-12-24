@@ -10,6 +10,7 @@ import { browserSpeechCtor } from './mic.js'
 import { modelPage } from './models.js'
 import { group, nothing, page, row, selectRow, switchRow, textRow } from './parts.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
+import { serverPage } from './server-care.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
 
 
@@ -140,6 +141,7 @@ function index() {
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
         row({ title: 'Backups', href: '/settings?page=backups' }),
         row({ title: 'Her address', sub: 'For reaching her from everywhere', href: '/settings?page=address' }),
+        row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
       ]),
       group('More', [
         row({ title: 'Advanced', sub: 'Every setting, plugin and log', href: '/cockpit' }),
@@ -246,6 +248,7 @@ const PAGES = {
   devices: { title: 'Signed-in devices', build: ({ isClosed }) => devicesPage(isClosed) },
   'sign-in': { title: 'Password and codes', build: ({ isClosed }) => signInPage(isClosed) },
   address: { title: 'Her address', about: 'With a domain of your own you reach her from everywhere, and can install the app on Android.', build: ({ isClosed }) => addressPage(isClosed) },
+  server: { title: 'Her server', about: 'She runs locked in, away from the rest of your server. If you want, she can look after it too.', build: ({ isClosed }) => serverPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
 }
 
