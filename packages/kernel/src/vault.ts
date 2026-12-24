@@ -52,7 +52,7 @@ export class CredentialsVault {
   private readonly keyPath: string
   private readonly envValues: Record<string, string>
   private readonly processEnv: NodeJS.ProcessEnv
-  private readonly masterKey: Buffer
+  private masterKey: Buffer
   private readonly secrets = new Map<string, string>()
 
   constructor(options: {
@@ -92,6 +92,19 @@ export class CredentialsVault {
 
   private loadVault(): void {
     if (!existsSync(this.vaultPath)) return
+    try {
+      this.openVault()
+    } catch (error) {
+      // After a restore on another server, the vault still has the key that came with the backup.
+      const own = this.masterKey
+      const hex = existsSync(this.keyPath) ? readFileSync(this.keyPath, 'utf8').trim() : ''
+      if (!/^[0-9a-f]{64}$/i.test(hex) || own.toString('hex') === hex.toLowerCase()) throw error
+      this.masterKey = Buffer.from(hex, 'hex')
+      this.openVault()
+    }
+  }
+
+  private openVault(): void {
     const raw = JSON.parse(readFileSync(this.vaultPath, 'utf8')) as VaultEnvelope
     const iv = Buffer.from(raw.iv, 'base64')
     const tag = Buffer.from(raw.tag, 'base64')

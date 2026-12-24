@@ -231,12 +231,13 @@ async function main(): Promise<void> {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const outPath = readFlag(argv, '--out') ?? join(process.cwd(), `nyx-backup-${stamp}.nyxbak`)
     const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
-    const res = exportSovereignBackup({ homeDir, outPath, passphrase })
-    console.log(`Backup written: ${res.outPath} (${res.fileCount} files, ${res.bytes} bytes, sha256=${res.sha256.slice(0, 16)}...)`)
+    const res = await exportSovereignBackup({ homeDir, outPath, passphrase, workspace: process.env.NYX_WORKSPACE })
+    console.log(`Backup written: ${res.outPath} (${res.fileCount} files, ${res.bytes} bytes${res.leftOut === 0 ? '' : `, without ${res.leftOut} very large files of her workspace`})`)
     return
   }
 
   if (cmd === 'restore') {
+    process.exitCode = 1
     const inPath = argv[1]
     if (!inPath) {
       console.error('Usage: nyx restore <file.nyxbak> [--passphrase <pw>] [--home <dir>]')
@@ -244,8 +245,10 @@ async function main(): Promise<void> {
     }
     const homeDir = resolveHome(argv)
     const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
-    const res = importSovereignBackup({ homeDir, inPath, passphrase })
-    console.log(`Restored ${res.restoredFiles} file(s) into ${res.homeDir}.`)
+    const res = await importSovereignBackup({ homeDir, inPath, passphrase }).catch((error: unknown) => { console.error(error instanceof Error ? error.message : String(error)) })
+    if (res === undefined) return
+    console.log(`Restored ${res.restoredFiles} file(s) into ${res.homeDir}. Every device signs in again.`)
+    process.exitCode = 0
     return
   }
 

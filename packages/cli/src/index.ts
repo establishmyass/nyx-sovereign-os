@@ -30,6 +30,8 @@ import { NyxSentinelService, buildPolicyRules, readPolicyChoices, type PendingIm
 import { NyxSkydiveService, type SkydiveCopilotDecision } from '@nyx-os/skydive'
 import { NyxWebService } from '@nyx-os/web'
 
+import { BackupKeeper } from './backup-keeper.ts'
+
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
 export const NYX_OS_VERSION = '4.1.0'
 
@@ -46,6 +48,8 @@ export interface NyxOsBootOptions {
   readonly sentinelBlockOnAsk?: boolean
   readonly watchdogIntervalMs?: number
   readonly schedulerIntervalMs?: number
+  /** How often she looks whether a backup is due. Default: as often as for plans, and never without a server. */
+  readonly backupIntervalMs?: number
   readonly dreamIntervalMs?: number
   readonly missionAutopilotIntervalMs?: number
   /** Work factor of the password hash. Only tests lower it. */
@@ -54,6 +58,7 @@ export interface NyxOsBootOptions {
 
 export interface NyxOsInstance {
   readonly homeDir: string
+  readonly backups: BackupKeeper
   readonly kernel: NyxKernel
   readonly http: NyxHttpServer
   readonly auth: NyxAuthService
@@ -529,9 +534,16 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     void channels.telegram?.sendDraftApprovalRequest(draft)
   })
 
+  const backups = new BackupKeeper({
+    homeDir, workspace: workspaceRoot, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
+    intervalMs: options.backupIntervalMs ?? (options.schedulerIntervalMs === 0 ? 0 : 600_000),
+    tell: (problem) => { void pulse.notify({ title: 'No backup last night', body: problem, urgency: 'high', source: 'backup' }).catch(() => undefined) },
+  })
+
   return {
     homeDir,
     kernel,
+    backups,
     http,
     auth,
     vault,
@@ -561,6 +573,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       offDraft()
       offAuth()
       offResumed()
+      await backups.stop()
       await http.close()
       await kernel.shutdown()
     },

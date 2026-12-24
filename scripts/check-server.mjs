@@ -7,10 +7,10 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readdirSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { totpCode, totpStep } from '../packages/auth/src/totp.ts'
 import { startDeepSeekStandin } from '../packages/llm/tests/support/deepseek-standin.ts'
 
@@ -177,6 +177,21 @@ try {
   check(await remembers(), 'a backup brings the chat back')
   execFileSync('docker', ['compose', '-f', join(VPS, 'docker-compose.yml'), 'exec', '-T', 'sovereign', 'test', '-f', '/data/sovereign/workspace/hello.txt'])
   console.log('ok  and the files')
+
+  // A copy that the owner saves in the app, on a server where everything else is gone.
+  const { data: made } = await call('/api/backup/copy', { passphrase: 'seven quiet moons', password: PASSWORD, code: await freshCode(draft.secret) })
+  const saved = await fetch(`${HOME}/api/backup/copy?id=${made.id}`, { headers: { cookie } })
+  const copy = join(mkdtempSync(join(tmpdir(), 'nyx-copy-')), 'my copy.nyxbak')
+  writeFileSync(copy, Buffer.from(await saved.arrayBuffer()))
+  chmodSync(dirname(copy), 0o755)
+  await fetch(`${HOME}/api/sessions?id=check`, { method: 'DELETE', headers: { cookie, origin: HOME } })
+  process.env.NYX_BACKUP_PASSPHRASE = 'seven quiet moons'
+  sovereignctl('restore', copy)
+  sovereignctl('up')
+  await until('Her return', async () => (await call('/api/health')).status === 200)
+  check((await call('/api/nyx')).status === 401, 'after a copy is brought back, every device signs in again')
+  cookie = sessionOf(await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(draft.secret) }))
+  check(await remembers(), 'a copy from the app brings the chat back')
   console.log(sovereignctl('doctor'))
   check(model.refusals.length === 0, 'every request to the model was right', model.refusals)
   console.log('\nThe server setup works.')

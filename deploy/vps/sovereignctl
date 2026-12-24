@@ -165,12 +165,29 @@ case "$cmd" in
     ;;
   restore)
     archive="${1:-}"
+    # Her own one of a night. It is in her storage and opens with her own key.
+    if [[ "$archive" =~ ^nyx-[0-9TZ-]+\.nyxbak$ ]] && [ ! -f "$archive" ]; then
+      compose stop sovereign >/dev/null 2>&1 || true
+      compose run --rm --no-deps -T sovereign node "$NYX_BIN" restore "/data/sovereign/backups/$archive" </dev/null
+      echo "Start her with: $0 start"
+      exit 0
+    fi
     if [ -z "$archive" ] || [ ! -f "$archive" ]; then
-      echo "Usage: $0 restore <backup.tar.gz>" >&2
+      echo "Usage: $0 restore <file>. That is a backup.tar.gz, a copy that you saved in the app, or one of her nights:" >&2
+      compose run --rm --no-deps -T sovereign ls -1 /data/sovereign/backups </dev/null >&2 2>/dev/null || true
       exit 2
     fi
     abs_dir="$(cd "$(dirname "$archive")" && pwd)"
     base_name="$(basename "$archive")"
+    # A copy that was saved in the app. It asks for its passphrase.
+    if [[ "$archive" == *.nyxbak ]]; then
+      if [ -z "${NYX_BACKUP_PASSPHRASE:-}" ]; then read -r -s -p "Passphrase of this copy: " NYX_BACKUP_PASSPHRASE; echo; fi
+      export NYX_BACKUP_PASSPHRASE
+      compose stop sovereign >/dev/null 2>&1 || true
+      compose run --rm --no-deps -T -e NYX_BACKUP_PASSPHRASE -v "$abs_dir":/backups:ro sovereign node "$NYX_BIN" restore "/backups/${base_name}" </dev/null
+      echo "Start her with: $0 start"
+      exit 0
+    fi
     compose stop sovereign >/dev/null 2>&1 || true
     docker run --rm \
       -v sovereign_sovereign_data:/data/sovereign \
@@ -210,7 +227,7 @@ Looks after Nyx on this server.
   logs [service]           Follow what she writes down
   start, stop, restart     Start her, stop her, or both
   backup                   Save her memory, chats and settings into the folder deploy/vps/backups
-  restore <archive.tar.gz> Go back to a backup
+  restore <file>           Go back to a backup, or to a copy that you saved in the app
   auth <command>           status, devices, remove-device <id>, reset --yes: your way back in
   setup-link               Only the link that sets your password and authenticator app
   doctor                   Check the tools, .env and the sign-in
