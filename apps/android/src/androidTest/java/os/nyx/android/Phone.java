@@ -1,7 +1,6 @@
 package os.nyx.android;
 
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -33,7 +32,7 @@ import java.util.regex.Pattern;
 
 /** The hands and eyes of the tests: they press and read what stands on the screen. */
 final class Phone {
-    static final String SERVER = "https://10.0.2.2:8443";
+    static final String SERVER = "https://nyx.example.com:8443";
 
     final Instrumentation tools = InstrumentationRegistry.getInstrumentation();
     final Context app = tools.getTargetContext();
@@ -124,6 +123,12 @@ final class Phone {
         return new org.json.JSONTokener(result).nextValue().toString();
     }
 
+    /** Open a chat of its own. */
+    void chat(String id) throws Exception {
+        js("location.href = '/?chat=" + id + "'");
+        untilPage("The chat", "location.search === '?chat=" + id + "' && document.readyState === 'complete' && document.querySelector('.composer textarea') !== null");
+    }
+
     void write(String message) throws Exception {
         untilPage("The field for a message", "document.querySelector('.composer textarea') !== null");
         js("(() => { const field = document.querySelector('.composer textarea'); field.value = " + JSONObject.quote(message) + "; field.dispatchEvent(new Event('input', { bubbles: true })) })()");
@@ -172,6 +177,5 @@ final class Phone {
 
     void untilLine(AlertService.State state) throws Exception {
         until("The line is " + state, 60, () -> AlertService.state == state);
-        assertTrue(true);
     }
 }

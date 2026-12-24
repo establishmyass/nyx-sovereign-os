@@ -19,8 +19,9 @@ import { startDeepSeekStandin } from '../../../packages/llm/tests/support/deepse
 
 const [appFile = '', testFile = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-android-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
-/** What the virtual phone calls this computer. */
-const HOST = '10.0.2.2'
+/** The virtual phone finds this computer under the number, and gets the name for it. A web view wants a real name. */
+const NUMBER = '10.0.2.2'
+const HOST = 'nyx.example.com'
 const TOKEN = 'a-token-for-this-check-only'
 const PASSWORD = 'quiet moon over water'
 const APP = 'os.nyx.android'
@@ -46,7 +47,7 @@ async function until(what, attempt, seconds = 40) {
 
 // ── Certificates: one that the phone trusts, and one that it doesn't ───────
 const openssl = (...args) => execFileSync('openssl', args, { cwd: folder, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' })
-writeFileSync(join(folder, 'names'), `subjectAltName=IP:${HOST}\nextendedKeyUsage=serverAuth\n`)
+writeFileSync(join(folder, 'names'), `subjectAltName=DNS:${HOST}\nextendedKeyUsage=serverAuth\n`)
 for (const maker of ['trusted', 'stranger']) {
   openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=${maker}`, '-keyout', `${maker}.key`, '-out', `${maker}.crt`)
   openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${HOST}`, '-keyout', `${maker}-server.key`, '-out', `${maker}.csr`)
@@ -69,9 +70,12 @@ mkdir -p -m 700 /data/local/tmp/ca && cp $from/* /data/local/tmp/ca/
 mount -t tmpfs tmpfs ${place}
 mv /data/local/tmp/ca/* ${place}/ && mv /data/local/tmp/${name} ${place}/
 chown root:root ${place}/* && chmod 644 ${place}/* && chcon u:object_r:system_file:s0 ${place}/*
-if [ -d ${store} ]; then
-  for pid in 1 $(pidof zygote64 zygote); do nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind ${place} ${store}; done
-fi
+printf '127.0.0.1 localhost\\n${NUMBER} ${HOST}\\n' > /data/local/tmp/hosts
+chmod 644 /data/local/tmp/hosts && chcon u:object_r:system_file:s0 /data/local/tmp/hosts
+for pid in 1 $(pidof netd zygote64 zygote); do
+  nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind /data/local/tmp/hosts /system/etc/hosts || true
+  [ ! -d ${store} ] || nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind ${place} ${store}
+done
 `)
   adb('push', join(folder, 'trust.sh'), '/data/local/tmp/trust.sh')
   shell('sh /data/local/tmp/trust.sh')
@@ -169,7 +173,8 @@ async function onPhone(name) {
       const code = /^INSTRUMENTATION_STATUS_CODE: (-?\d+)/.exec(line)?.[1]
       if (code === '0') console.log(`ok      ${test}`)
       if (code === '-1' || code === '-2') { failed += 1; console.log(`FAILED  ${test}`) }
-      if (/^INSTRUMENTATION_STATUS: stack=|^\tat os\.nyx|^Caused|INSTRUMENTATION_FAILED|shortMsg|longMsg/.test(line)) console.log(`        ${line}`)
+      const why = /^INSTRUMENTATION_STATUS: stack=(.*)|^(Caused by: .*)|(INSTRUMENTATION_FAILED.*|INSTRUMENTATION_RESULT: (?:short|long)Msg.*)|^\tat (os\.nyx\.android\.(?!Phone).*)/.exec(line)
+      if (why !== null && !why[0].includes('SyntheticLambda')) console.log(`        ${why.slice(1).find(Boolean) ?? ''}`)
       if (line.startsWith('OK (')) wasOk = true
     }
   })
@@ -220,7 +225,7 @@ try {
   if (model.refusals.length > 0) throw new Error(`The model would have refused: ${JSON.stringify(model.refusals)}`)
 } catch (error) {
   console.log(log.join('').slice(-3000))
-  console.log(adb('logcat', '-d', '-t', '4000').split('\n').filter(line => /AndroidRuntime|NyxAlerts|chromium|os\.nyx|TestRunner|System\.err/.test(line)).slice(-150).join('\n'))
+  console.log(adb('logcat', '-d', '-t', '4000').split('\n').filter(line => /AndroidRuntime|NyxAlerts|chromium: \[(?:ERROR|INFO)|TestRunner: (?:failed|java)/.test(line)).slice(-80).join('\n'))
   shell('screencap -p /data/local/tmp/pictures/99-at-the-end.png')
   console.error(error)
   process.exitCode = 1

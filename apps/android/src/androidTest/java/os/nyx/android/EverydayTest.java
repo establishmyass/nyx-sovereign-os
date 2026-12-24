@@ -17,6 +17,7 @@ import androidx.test.uiautomator.By;
 
 import org.json.JSONObject;
 import org.junit.Assume;
+import org.junit.Before;
 import org.junit.FixMethodOrder;
 import org.junit.Rule;
 import org.junit.Test;
@@ -38,16 +39,11 @@ public final class EverydayTest {
 
     private static int failed;
 
-    /** After three failures the rest says nothing new. */
     @Rule
-    public final TestRule stop = new TestWatcher() {
-        @Override
-        protected void starting(Description test) {
-            Assume.assumeTrue("Too much failed before", failed < 3);
-        }
-
+    public final TestRule notes = new TestWatcher() {
         @Override
         protected void failed(Throwable problem, Description test) {
+            if (problem instanceof org.junit.AssumptionViolatedException) return;
             failed += 1;
             try {
                 phone.picture("failed-" + test.getMethodName().charAt(0));
@@ -56,6 +52,15 @@ public final class EverydayTest {
             }
         }
     };
+
+    /** Between two parts the test program closes the app, as an owner does. */
+    @Before
+    public void openTheApp() throws Exception {
+        Assume.assumeTrue("Too much failed before", failed < 3);
+        if (new Prefs(phone.app).server().isEmpty()) return;
+        phone.open(MainActivity.class);
+        phone.untilPage("The app", "document.readyState === 'complete' && location.origin === '" + Phone.SERVER + "'");
+    }
 
     private void tryAddress(String address, int problem) throws Exception {
         ConnectActivity screen = phone.onScreen(ConnectActivity.class);
@@ -73,14 +78,14 @@ public final class EverydayTest {
         phone.sees(phone.words(R.string.connect_title));
         phone.picture("01-address");
         tryAddress("", R.string.wrong_empty);
-        tryAddress("http://10.0.2.2:3080", R.string.wrong_not_encrypted);
-        tryAddress("10.0.2.2:8444", R.string.wrong_certificate);
+        tryAddress("http://nyx.example.com:3080", R.string.wrong_not_encrypted);
+        tryAddress("nyx.example.com:8444", R.string.wrong_certificate);
         phone.picture("02-wrong-certificate");
-        tryAddress("10.0.2.2:8446", R.string.wrong_not_nyx);
-        tryAddress("10.0.2.2:8499", R.string.wrong_nobody);
+        tryAddress("nyx.example.com:8446", R.string.wrong_not_nyx);
+        tryAddress("nyx.example.com:8499", R.string.wrong_nobody);
         ConnectActivity screen = phone.onScreen(ConnectActivity.class);
         phone.tools.runOnMainSync(() -> {
-            ((EditText) screen.findViewById(R.id.address)).setText("10.0.2.2:8443");
+            ((EditText) screen.findViewById(R.id.address)).setText("nyx.example.com:8443");
             screen.findViewById(R.id.connect).performClick();
         });
         phone.untilPage("The sign-in page", "location.pathname === '/sign-in' && document.querySelector('#code') !== null");
@@ -88,7 +93,7 @@ public final class EverydayTest {
     }
 
     @Test
-    public void b_signsInWithPasswordAndCode() throws Exception {
+    public void b_signsInAndTurnsAlertsOn() throws Exception {
         // The keyboard may not cover the field.
         phone.tap("#password");
         phone.untilPage("The keyboard makes the page smaller", "innerHeight < screen.height * 0.75");
@@ -99,10 +104,7 @@ public final class EverydayTest {
         phone.js("document.querySelector('#password').value = " + JSONObject.quote(keys.getString("password")) + "; document.querySelector('#code').value = '" + keys.getString("code") + "'; document.querySelector('button[type=submit]').click()");
         phone.sees(phone.words(R.string.alerts_ask));
         assertTrue(phone.ask("devices").getJSONArray("names").toString().contains("Nyx app on Android"));
-    }
 
-    @Test
-    public void c_turnsAlertsOn() throws Exception {
         phone.picture("05-alerts");
         phone.press(phone.words(R.string.turn_on));
         if (android.os.Build.VERSION.SDK_INT >= 33) phone.sees(By.res("com.android.permissioncontroller", "permission_allow_button")).click();
@@ -114,8 +116,7 @@ public final class EverydayTest {
 
     @Test
     public void d_chats() throws Exception {
-        phone.js("location.href = '/?new=1'");
-        phone.untilPage("A new chat", "document.readyState === 'complete' && location.search.includes('new') || document.querySelector('.composer textarea') !== null");
+        phone.chat("app-evening");
         phone.send("Good evening");
         phone.untilPage("Her answer", "document.body.innerText.includes('The moon is up.')");
         phone.picture("06-chat");
@@ -124,6 +125,7 @@ public final class EverydayTest {
 
     @Test
     public void e_staysAsItIsWhenThePhoneTurnsOrGetsDark() throws Exception {
+        phone.chat("app-thought");
         phone.write("Half a thought");
         phone.device.executeShellCommand("cmd uimode night yes");
         phone.untilPage("The page gets dark", "matchMedia('(prefers-color-scheme: dark)').matches");
@@ -165,7 +167,7 @@ public final class EverydayTest {
     }
 
     @Test
-    public void g_asksOnTheLockScreenAndTakesTheAnswer() throws Exception {
+    public void g_asksWhileTheAppIsClosedAndOpensTheRightChat() throws Exception {
         phone.home();
         phone.ask("question");
         phone.alert("Nyx needs your answer");
@@ -178,10 +180,7 @@ public final class EverydayTest {
         phone.alert("Nyx answered");
         assertFalse("The question is gone", phone.hasAlert("Nyx needs your answer"));
         phone.device.pressHome();
-    }
 
-    @Test
-    public void h_opensTheChatThatAnAlertIsAbout() throws Exception {
         phone.device.openNotification();
         phone.press("Nyx answered");
         phone.untilPage("The chat of the alert", "location.search.includes('app-from-elsewhere') && document.body.innerText.includes('The command ran.')");
@@ -190,8 +189,7 @@ public final class EverydayTest {
 
     @Test
     public void i_saysThatAnAnswerIsReadyWhenTheOwnerLeft() throws Exception {
-        phone.js("location.href = '/?chat=app-slow'");
-        phone.untilPage("The chat", "document.querySelector('.composer textarea') !== null");
+        phone.chat("app-slow");
         phone.send("Run a command and tell me");
         phone.untilPage("Her question", "document.querySelector('.question') !== null");
         phone.home();
@@ -272,8 +270,7 @@ public final class EverydayTest {
 
     @Test
     public void l_takesFilesFromThePhone() throws Exception {
-        phone.js("location.href = '/?chat=app-files'");
-        phone.untilPage("The chat", "document.querySelector('.composer textarea') !== null");
+        phone.chat("app-files");
         Uri file = make(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "list.txt", "text/plain", "Milk and bread");
         Instrumentation.ActivityMonitor picker = answer(Intent.ACTION_CHOOSER, new Intent().setData(file));
         phone.tap("[aria-label='Add a file']");
@@ -347,11 +344,11 @@ public final class EverydayTest {
         phone.onScreen(MainActivity.class);
         // Even if another site got into the window, it would find nothing.
         android.webkit.WebView web = phone.web();
-        phone.tools.runOnMainSync(() -> web.loadUrl("https://10.0.2.2:8446/"));
+        phone.tools.runOnMainSync(() -> web.loadUrl("https://nyx.example.com:8446/"));
         phone.untilPage("Another site", "document.title === 'Another site'");
         assertEquals("\"undefined\"", phone.js("typeof nyxAndroid"));
         assertEquals("\"undefined\"", phone.js("typeof SpeechSynthesisUtterance"));
-        phone.tools.runOnMainSync(() -> web.loadUrl("https://10.0.2.2:8444/"));
+        phone.tools.runOnMainSync(() -> web.loadUrl("https://nyx.example.com:8444/"));
         phone.sees(phone.words(R.string.unreachable));
         phone.picture("11-unreachable");
         phone.press(phone.words(R.string.try_again));
