@@ -111,6 +111,23 @@ describe('the owner\'s mail and calendar', () => {
     expect(imap.folders.get('INBOX')).toHaveLength(1)
   })
 
+  it('can tell after a stop which mail may have gone out, and adds no event twice', async () => {
+    await connect()
+    const { draftId: mail } = await use('mail_draft', { to: 'lan@example.com', subject: 'Hi', text: 'Hello' })
+    const { draftId: event } = await use('calendar_draft', { title: 'Dentist', start: '2026-12-28T15:00' })
+    const store = (os.forge as unknown as { store: { claimDraft(id: string, by: string): boolean, freeStuckDrafts(): void, updateDraftDecision(id: string, patch: object): unknown } }).store
+    for (const id of [mail, event]) store.claimDraft(id, 'owner')
+    store.freeStuckDrafts()
+    const { drafts } = await get(`/api/drafts?ids=${mail},${event}`)
+    expect(drafts.find((draft: any) => draft.id === mail)).toMatchObject({ status: 'failed', resultOutput: expect.stringContaining('may or may not') })
+    expect((await post('/api/drafts/decide', { id: event, decision: 'approve' })).draft.status).toBe('executed')
+    // As if the answer of the calendar server had got lost.
+    store.updateDraftDecision(event, { status: 'pending', decidedBy: 'owner' })
+    expect((await post('/api/drafts/decide', { id: event, decision: 'approve' })).draft.status).toBe('executed')
+    expect(dav.files.size).toBe(1)
+    expect(await use('calendar_draft', { title: 'x', start: '2026-13-05' })).toContain('is no day')
+  })
+
   it('notices new mail once', async () => {
     const { account } = await connect()
     imap.put('INBOX', LETTER)

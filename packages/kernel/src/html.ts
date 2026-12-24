@@ -17,44 +17,130 @@ export function decodeEntities(input: string): string {
   })
 }
 
-/** The words of a small piece of HTML, in one line. */
-export const plainText = (html: string): string => decodeEntities(html.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
-
-/** The part of a page that holds what it is about, if the page says so itself and it isn't just a frame. */
-function mainPart(html: string): string {
-  const parts = [...html.matchAll(/<(main|article)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map(match => match[2] ?? '')
-  const longest = parts.reduce((best, part) => part.length > best.length ? part : best, '')
-  return plainText(longest).length > 600 ? longest : html
+interface Token {
+  /** The name of a tag, or an empty string for text. */
+  readonly tag: string
+  readonly isEnd: boolean
+  /** The text, or what stands in the tag behind its name. */
+  readonly value: string
 }
+
+/** Longer pages are cut. */
+const MAX_HTML = 4_000_000
+/** What stands inside isn't HTML, so a "<" there means nothing. */
+const RAW = new Set(['script', 'style', 'textarea', 'title'])
+/** Parts that nobody reads for what a page says. */
+const SKIPPED = new Set(['script', 'style', 'noscript', 'svg', 'template', 'iframe', 'nav', 'footer', 'aside', 'select', 'textarea', 'head'])
+const NEW_LINE = new Set(['p', 'div', 'tr', 'section', 'article', 'header', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ul', 'ol', 'table', 'dd', 'dt', 'blockquote', 'pre'])
+
+/** Cut HTML into tags and text. It goes from the start to the end once, so that no page can keep her busy for minutes. */
+function readTokens(source: string): Token[] {
+  const html = source.slice(0, MAX_HTML)
+  const low = html.toLowerCase()
+  const hasSameLength = low.length === html.length
+  const tokens: Token[] = []
+  const add = (value: string): void => { if (value !== '') tokens.push({ tag: '', isEnd: false, value }) }
+  const endless = new Set<string>()
+  let at = 0
+  for (;;) {
+    const open = html.indexOf('<', at)
+    if (open === -1) { add(html.slice(at)); return tokens }
+    const isComment = html.startsWith('<!--', open)
+    const close = html.indexOf(isComment ? '-->' : '>', open + (isComment ? 4 : 1))
+    // Without an end, the rest is no tag but text, as in "a < b".
+    if (close === -1) { add(html.slice(at, isComment ? open : undefined)); return tokens }
+    const name = isComment ? null : /^<(\/?)([a-z][a-z0-9:-]{0,30})/i.exec(html.slice(open, open + 40))
+    if (name === null && !/^<[!?/]/.test(html.slice(open, open + 2))) { add(html.slice(at, open + 1)); at = open + 1; continue }
+    add(html.slice(at, open))
+    at = close + (isComment ? 3 : 1)
+    if (name === null) continue
+    const tag = (name[2] ?? '').toLowerCase()
+    tokens.push({ tag, isEnd: name[1] === '/', value: html.slice(open + name[0].length, Math.min(close, open + 8000)) })
+    if (name[1] === '/' || !RAW.has(tag) || !hasSameLength || endless.has(tag)) continue
+    const end = low.indexOf(`</${tag}`, at)
+    if (end === -1) { endless.add(tag); continue }
+    add(html.slice(at, end))
+    at = end
+  }
+}
+
+const attribute = (tag: Token, name: string): string | undefined => {
+  const match = new RegExp(`(?:^|[\\s"'])${name}\\s{0,9}=\\s{0,9}(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(tag.value)
+  return match === null ? undefined : decodeEntities(match[1] ?? match[2] ?? match[3] ?? '')
+}
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+/** The words of a small piece of HTML, in one line. */
+export const plainText = (html: string): string => oneLine(decodeEntities(readTokens(html).map(token => token.tag === '' ? token.value : ' ').join('')))
 
 /** Extract clean readable text and title from raw HTML, stripping script/style/svg noise. */
 export function extractReadableHtml(html: string, baseUrl?: string): { title: string; text: string } {
-  const title = plainText(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '')
-  const clean = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|noscript|svg|template|iframe|head)\b[\s\S]*?<\/\1>/gi, ' ')
-  const body = mainPart(clean)
-    .replace(/<(nav|footer|aside|form)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<a\b[^>]*?href=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi, (_whole, one: string | undefined, two: string | undefined, inner: string) => {
-      const label = inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-      const target = resolveLink(decodeEntities(one ?? two ?? ''), baseUrl)
-      if (target === undefined) return ` ${label} `
-      return label.length > 0 ? ` ${label} (${target}) ` : ''
-    })
-    .replace(/<img\b[^>]*?alt=(?:"([^"]+)"|'([^']+)')[^>]*>/gi, (_whole, one: string | undefined, two: string | undefined) => ` [Picture: ${one ?? two ?? ''}] `)
-    .replace(/<h[1-6][^>]*>/gi, '\n## ')
-    .replace(/<li[^>]*>/gi, '\n- ')
-    .replace(/<\/t[dh]>/gi, ' | ')
-    .replace(/<(?:br|hr)\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|tr|section|article|header|h[1-6]|li|ul|ol|table|dd|dt|blockquote|pre)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-  const text = decodeEntities(body)
+  const tokens = readTokens(html)
+  const lastEnd = new Map<string, number>()
+  for (const [i, token] of tokens.entries()) if (token.isEnd) lastEnd.set(token.tag, i)
+
+  const out: string[] = []
+  const parts: { readonly from: number, readonly to: number }[] = []
+  const openParts: { readonly tag: string, readonly from: number }[] = []
+  let title: string | undefined
+  let skipped = ''
+  let depth = 0
+  let link: { readonly target: string | undefined, readonly from: number } | undefined
+  const endLink = (): void => {
+    if (link === undefined) return
+    const label = oneLine(out.splice(link.from).join('').replace(/\n(?:## |- )/g, ' '))
+    out.push(link.target === undefined ? ` ${label} ` : label === '' ? '' : ` ${label} (${link.target}) `)
+    link = undefined
+  }
+  for (const [i, token] of tokens.entries()) {
+    const { tag, isEnd, value } = token
+    if (tag === 'title' && !isEnd && title === undefined && skipped !== 'svg') title = oneLine(decodeEntities(tokens[i + 1]?.tag === '' ? tokens[i + 1]?.value ?? '' : ''))
+    if (skipped !== '') {
+      if (tag === skipped) depth += isEnd ? -1 : 1
+      // Without a last end it would swallow the whole page.
+      if (depth === 0 || i >= (lastEnd.get(skipped) ?? 0)) skipped = ''
+      continue
+    }
+    if (tag === '') { out.push(value); continue }
+    if (!isEnd && SKIPPED.has(tag) && !value.endsWith('/') && (lastEnd.get(tag) ?? 0) > i) {
+      out.push(' ')
+      skipped = tag
+      depth = 1
+      continue
+    }
+    if (tag === 'a') {
+      endLink()
+      const href = isEnd ? undefined : attribute(token, 'href')
+      if (href !== undefined) link = { target: resolveLink(href, baseUrl), from: out.length }
+      continue
+    }
+    if (tag === 'main' || tag === 'article') {
+      endLink()
+      if (!isEnd) openParts.push({ tag, from: out.length })
+      else if (openParts.at(-1)?.tag === tag) parts.push({ from: openParts.pop()?.from ?? 0, to: out.length })
+    }
+    if (tag === 'img') { const alt = attribute(token, 'alt'); if (alt) out.push(` [Picture: ${alt}] `) }
+    else if (!isEnd && /^h[1-6]$/.test(tag)) out.push('\n## ')
+    else if (!isEnd && tag === 'li') out.push('\n- ')
+    else if (isEnd && (tag === 'td' || tag === 'th')) out.push(' | ')
+    else if (tag === 'br' || tag === 'hr' || (isEnd && NEW_LINE.has(tag))) out.push('\n')
+    else out.push(' ')
+  }
+  endLink()
+
+  // The part that holds what the page is about, if the page says so itself and it isn't just a frame.
+  const before = [0]
+  for (const piece of out) before.push((before.at(-1) ?? 0) + piece.length)
+  const size = ({ from, to }: { readonly from: number, readonly to: number }): number => (before[to] ?? 0) - (before[from] ?? 0)
+  const longest = parts.reduce((best, part) => size(part) > size(best) ? part : best, { from: 0, to: 0 })
+  const main = out.slice(longest.from, longest.to).join('')
+  const text = decodeEntities(oneLine(main).length > 600 ? main : out.join(''))
     .replace(/[^\S\n]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/(?:\n(?:-|##|\|)? *)+(?=\n)/g, '\n')
+    .replace(/ ?\n ?/g, '\n')
+    .replace(/(?:\n(?:-|##|\|)? ?)+(?=\n)/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-  return { title, text }
+  return { title: title ?? '', text }
 }
 
 function resolveLink(href: string, baseUrl: string | undefined): string | undefined {

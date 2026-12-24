@@ -121,7 +121,10 @@ export class CalDav {
 
   async add(calendarUrl: string, uid: string, source: string): Promise<string> {
     const url = new URL(`${encodeURIComponent(uid)}.ics`, calendarUrl.endsWith('/') ? calendarUrl : `${calendarUrl}/`).href
-    await this.ask('PUT', url, { body: source, headers: { 'content-type': 'text/calendar; charset=utf-8', 'if-none-match': '*' } })
+    await this.ask('PUT', url, { body: source, headers: { 'content-type': 'text/calendar; charset=utf-8', 'if-none-match': '*' } }).catch((error: unknown) => {
+      // It is there already, from a first try whose answer got lost.
+      if (!(error instanceof Error && error.message.includes('answered with 412'))) throw error
+    })
     return url
   }
 

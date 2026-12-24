@@ -23,6 +23,9 @@ export interface MailSignIn {
 export const isThisComputer = (host: string): boolean => /^(?:localhost|127(?:\.\d+){3}|::1)$/.test(host)
 
 const MAX_BYTES = 40_000_000
+const MAX_LINE = 4_000_000
+/** How long a server may take to accept a whole mail (RFC 5321, 4.5.3.2.6). */
+export const FOR_A_WHOLE_MAIL = 600_000
 
 export class Wire {
   private readonly chunks: Buffer[] = []
@@ -31,7 +34,8 @@ export class Wire {
   private wake: (() => void) | undefined
   private socket: Socket
   private readonly host: string
-  private readonly timeoutMs: number
+  /** How long to wait for the next piece of an answer. */
+  timeoutMs: number
   isSafe: boolean
 
   private constructor(socket: Socket, address: ServerAddress, timeoutMs: number) {
@@ -109,6 +113,7 @@ export class Wire {
     for (;;) {
       const end = this.all().indexOf('\r\n')
       if (end !== -1) return this.take(end + 2).subarray(0, end)
+      if (this.size > MAX_LINE) throw new Error('The mail server sent too much at once.')
       await this.more()
     }
   }
