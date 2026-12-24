@@ -64,7 +64,7 @@ describe('what she sees and does every day', () => {
 
   it('reminds the owner on their own clock, also in the quiet hours, and stays silent when there is nothing to tell', async () => {
     await boot([
-      { toolCalls: [{ name: 'schedule_manage', arguments: { op: 'create', scheduleKind: 'once', at: '2030-01-08T23:30', prompt: 'Remind Joseph to check in.' } }] },
+      { toolCalls: [{ name: 'schedule_manage', arguments: { op: 'create', scheduleKind: 'once', at: '2030-01-08T23:30', prompt: 'Remind the owner to check in.' } }] },
       { content: 'I will remind you.' },
       { content: 'Time to check in for Austin.' },
       { toolCalls: [{ name: 'schedule_manage', arguments: { op: 'create', intervalMinutes: 5, prompt: 'Check the site.' } }] },
@@ -80,7 +80,7 @@ describe('what she sees and does every day', () => {
 
     vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2030, 0, 9, 5, 31) })
     expect(await os.agent.runDueScheduledTasks()).toBe(1)
-    expect(alerts).toEqual(['Remind Joseph to check in. Time to check in for Austin.'])
+    expect(alerts).toEqual(['Remind the owner to check in. Time to check in for Austin.'])
     expect(seen(2)).toContain('You planned this with the owner for Tue, Jan 8, 2030, 11:30 PM')
 
     await say('Look at the site every 5 minutes')

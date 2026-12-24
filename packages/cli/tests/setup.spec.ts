@@ -42,21 +42,21 @@ describe('nyx setup', () => {
   }
 
   it('saves the answers where the app reads and changes them, and never shows the key', async () => {
-    const screen = await answer('Luna', 'Joseph', '2', 'standin-key', '7,5', 'https://Nyx.Localhost/', 'y')
+    const screen = await answer('Luna', 'Sam', '2', 'standin-key', '7,5', 'https://Nyx.Localhost/', 'y')
     expect(screen).toContain('the key works')
     expect(screen).not.toContain('standin-key')
     expect(readFileSync(join(homeDir, 'vault.enc.json'), 'utf8')).not.toContain('standin-key')
     expect(statSync(join(homeDir, 'vault.enc.json')).mode & 0o777).toBe(0o600)
     expect(statSync(join(homeDir, 'settings.json')).mode & 0o777).toBe(0o600)
     await withNyx((os) => {
-      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Luna', ownerTitle: 'Joseph', archetype: 'chief-of-staff' })
+      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Luna', ownerTitle: 'Sam', archetype: 'chief-of-staff' })
       expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
       expect(os.router.dailySummary().dailyBudgetUsd).toBe(7.5)
     })
   })
 
   it('asks again after an answer that makes no sense', async () => {
-    const screen = await answer('sk-0123456789abcdef', 'Nyx', 'x'.repeat(41), 'Joseph', '9', '1', 'has a space', 'refused-key', 'standin-key', 'ten', '-1', '0', 'my server', 'none', 'perhaps', 'y')
+    const screen = await answer('sk-0123456789abcdef', 'Nyx', 'x'.repeat(41), 'Sam', '9', '1', 'has a space', 'refused-key', 'standin-key', 'ten', '-1', '0', 'my server', 'none', 'perhaps', 'y')
     expect(screen).toContain('looks like a key')
     expect(screen).toContain('from 1 to 4')
     expect(screen).toContain('without spaces')
@@ -64,18 +64,18 @@ describe('nyx setup', () => {
     expect(screen).toContain('type only the name')
     expect(screen).toContain('type y or n')
     await withNyx((os) => {
-      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Nyx', ownerTitle: 'Joseph', archetype: 'warm-companion' })
+      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Nyx', ownerTitle: 'Sam', archetype: 'warm-companion' })
       expect(os.router.dailySummary().dailyBudgetUsd).toBe(0)
     })
   })
 
   it('takes what was there when the owner only presses Enter', async () => {
-    await answer('Luna', 'Joseph', '4', 'standin-key', '3', 'nyx.localhost', '')
+    await answer('Luna', 'Sam', '4', 'standin-key', '3', 'nyx.localhost', '')
     const screen = await answer('', '', '', '', '', '', '')
     expect(screen).toContain('nyx.localhost')
     expect(screen).toContain('the saved one')
     await withNyx((os) => {
-      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Luna', ownerTitle: 'Joseph', archetype: 'shadow-operator' })
+      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Luna', ownerTitle: 'Sam', archetype: 'shadow-operator' })
       expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
       expect(os.router.dailySummary().dailyBudgetUsd).toBe(3)
     })
@@ -83,8 +83,8 @@ describe('nyx setup', () => {
   })
 
   it('changes nothing when the owner stops before the end or says no', async () => {
-    await expect(answer('Luna', 'Joseph', '2', 'standin-key')).rejects.toThrow(SetupStopped)
-    await expect(answer('Luna', 'Joseph', '2', 'standin-key', '3', '', 'n')).rejects.toThrow(SetupStopped)
+    await expect(answer('Luna', 'Sam', '2', 'standin-key')).rejects.toThrow(SetupStopped)
+    await expect(answer('Luna', 'Sam', '2', 'standin-key', '3', '', 'n')).rejects.toThrow(SetupStopped)
     await withNyx((os) => {
       expect(os.memory.getPersona().agentName).toBe('Nyx')
       expect(os.vault.has('DEEPSEEK_API_KEY')).toBe(false)
