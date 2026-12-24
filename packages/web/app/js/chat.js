@@ -458,6 +458,12 @@ export function chatScreen() {
   }
 
   // ── Start ────────────────────────────────────────────────────────────────
+  if (window.nyxDesktop !== undefined) {
+    // The shortcut opened her, so the owner wants to write.
+    const write = () => { if (document.querySelector('dialog[open]') === null) input.focus() }
+    addEventListener('nyx:shown', write)
+    offs.push(() => removeEventListener('nyx:shown', write))
+  }
   offs.push(
     live.on('agent:run', (run) => {
       // Another device wrote something, or the next message has its turn.
