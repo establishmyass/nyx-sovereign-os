@@ -91,6 +91,8 @@ export function tidyRestores(homeDir: string): void {
 function takeBack(homeDir: string, aside: string): void {
   // The note lists the new parts. It is empty until every old one is out of the way.
   for (const part of linesOf(join(aside, NOTE))) rmSync(join(homeDir, part), { recursive: true, force: true })
+  // From here on, what stands in her home folder is hers again. So a second stop must not remove it.
+  writeFileSync(join(aside, NOTE), '')
   for (const part of readdirSync(aside)) if (part !== NOTE) renameSync(join(aside, part), join(homeDir, part))
   rmSync(aside, { recursive: true, force: true })
 }
@@ -377,9 +379,12 @@ export async function importSovereignBackup(options: { readonly homeDir: string,
       const db = new DatabaseSync(authDb)
       try { db.exec('PRAGMA journal_mode = DELETE; DELETE FROM devices') } finally { db.close() }
     }
-    const oldKeys = [...new Set([...linesOf(join(source, OLD_KEYS)), ...linesOf(join(homeDir, OLD_KEYS)), ...(existsSync(join(source, '.master.key')) ? linesOf(join(homeDir, '.master.key')) : []), ...(/^[0-9a-f]{64}$/i.test(secret) ? [secret] : []), vaultKeyFrom(secret).toString('hex')])]
+    const oldKeys = [...new Set([...linesOf(join(source, OLD_KEYS)), ...linesOf(join(homeDir, OLD_KEYS)), ...(existsSync(join(source, '.master.key')) ? linesOf(join(homeDir, '.master.key')) : [])])]
     const keyFile = linesOf(join(source, '.master.key'))
-    if (!opensVault(join(source, 'vault.enc.json'), [...keyFromEnv(), ...(keyFile.length > 0 ? keyFile : linesOf(join(homeDir, '.master.key'))), ...oldKeys])) throw new Error('This backup opens, but her keys in it are closed with a key that isn\'t here. Set NYX_MASTER_KEY to the value of the server that made it, and try again. Nothing was changed.')
+    const keys = [...keyFromEnv(), ...(keyFile.length > 0 ? keyFile : linesOf(join(homeDir, '.master.key'))), ...oldKeys]
+    // The key of the server that made it can be what opened it.
+    if (!opensVault(join(source, 'vault.enc.json'), keys)) oldKeys.push(...(/^[0-9a-f]{64}$/i.test(secret) ? [secret] : []), vaultKeyFrom(secret).toString('hex'))
+    if (!opensVault(join(source, 'vault.enc.json'), [...keys, ...oldKeys])) throw new Error('This backup opens, but her keys in it are closed with a key that isn\'t here. Set NYX_MASTER_KEY to the value of the server that made it, and try again. Nothing was changed.')
     rmSync(join(source, OLD_KEYS), { force: true })
     if (oldKeys.length > 0) writeFileSync(join(homeDir, OLD_KEYS), `${oldKeys.join('\n')}\n`, { mode: 0o600 })
 
