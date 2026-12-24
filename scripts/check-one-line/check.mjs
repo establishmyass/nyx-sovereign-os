@@ -169,7 +169,8 @@ try {
     ...(kind === 'new' ? [['[close/keep]', 'what?'], ['Please type close or keep.', 'close']] : []),
     ...(kind === 'other-ssh-port' ? [['[close/keep]', 'keep']] : []),
   ], 1200)
-  const link = /http:\/\/localhost:3080\/setup#token=\S+/.exec(first)?.[0] ?? ''
+  const linkIn = screen => /http:\/\/localhost:3080\/setup#token=\S+/.exec(screen)?.[0] ?? ''
+  let link = linkIn(first)
   tunnelCommand = /ssh .*-L .*/.exec(first)?.[0].trim() ?? ''
   check(link !== '' && tunnelCommand.endsWith(`${user}@${server}`) && tunnelCommand.includes('-p 2222') === (SSH_PORT === 2222), 'it ends with the way in: a tunnel and a link', tunnelCommand)
 
@@ -179,6 +180,8 @@ try {
     run(`git -C /srv/nyx.git update-ref refs/heads/main ${process.env.COMMIT}`)
     const updated = await talk('nyx update', [['Go on? [Y/n]', ''], ['Go on with the firewall? [Y/n]', ''], ['[close/keep]', 'close']], 1200)
     check(updated.includes('SSH, port 22') && updated.includes('The firewall is on.'), 'an update turns the firewall on, and says so first')
+    // Each link for the first sign-in takes the place of the one before.
+    link = linkIn(updated)
   }
   await checkPorts('without a domain')
   check(execFileSync('ssh', [...SSH, `${user}@fd77::2`, 'echo ready'], { encoding: 'utf8' }).includes('ready'), 'and SSH lets the owner in, by IPv6 too')
