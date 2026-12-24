@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/web",
   "version": "4.1.0",
-  "description": "The Nyx app (Chat, Activity, Nyx, Devices), its API, and the advanced cockpit.",
+  "description": "The Nyx app, its API, and the advanced view.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",
