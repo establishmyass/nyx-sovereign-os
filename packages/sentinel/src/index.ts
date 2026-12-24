@@ -306,7 +306,12 @@ export class NyxSentinelService extends BaseNyxService {
           // A chat app opens the links in a message by itself, to show what is behind them.
           const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? `${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`.match(/https?:\/\/\S+/gi) ?? [] : []
           if (opens.some(address => this.addresses.couldCarry(sessionId, address, activeTaint.suspicious))) {
-            return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', next)
+            return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', (approved) => {
+              // The owner saw this very address, so a plan that opens it again tomorrow needn't ask again.
+              this.trustAddresses(opens.join('\n'))
+              this.addresses.note(sessionId, opens.join('\n'), true, () => true)
+              return next(approved)
+            })
           }
         }
 
@@ -335,7 +340,8 @@ export class NyxSentinelService extends BaseNyxService {
         this.pickUpMarks(event)
         // What her own tools say is no proof that somebody gave her an address: she may have written it herself.
         if (!isUntrustedSourceTool(event.toolName, event.args, event.output)) return next(event)
-        this.noteOutput(event.ctx.sessionId, event.toolName, event.output)
+        // What went wrong repeats what she typed.
+        if (event.ok) this.noteOutput(event.ctx.sessionId, event.toolName, event.output)
         const match = detectIndirectPromptInjection(event.output)
         this.taintTracker.markTainted({
           sessionId: event.ctx.sessionId,
@@ -474,9 +480,13 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   /** She reads something in one chat that came out of outside text in another. So it is outside text here too. */
-  private pickUpMarks({ toolName, output, ok, ctx }: ToolPostExecuteEvent): void {
+  private pickUpMarks({ toolName, args, output, ok, ctx }: ToolPostExecuteEvent): void {
     if (!ok) return
-    for (const key of keysIn(toolName, output)) if (this.taintTracker.inspectSession(key) !== undefined) this.startMarked(key, ctx.sessionId, output)
+    const marked = keysIn(toolName, output).filter(key => this.taintTracker.inspectSession(key) !== undefined)
+    for (const key of marked) this.passMarks(key, ctx.sessionId)
+    if (marked.length > 0 && !/^(?:fs_read|memory_recall|library_look)$/.test(toolName)) this.noteOutput(ctx.sessionId, toolName, output)
+    // A file or a memory of the owner's own can hold links, and those are given too.
+    else if (/^(?:fs_read|memory_recall)$/.test(toolName) && !isUntrustedSourceTool(toolName, args, output)) this.noteFromHers(ctx.sessionId, output, marked.length > 0)
   }
 
   /**
@@ -501,7 +511,9 @@ export class NyxSentinelService extends BaseNyxService {
   trustAddresses(text: string): void { for (const address of this.addresses.in(text)) this.taintTracker.clearTaint(ownKey(address)) }
 
   private noteOutput(sessionId: string, toolName: string, output: string): void {
-    if (/^(?:library_look|session_recall|fs_|data_query)/.test(toolName)) this.noteFromHers(sessionId, output, true)
+    // These can show a part of an address, or put one together. She finds the whole one where it stands.
+    if (/^(?:session_recall|fs_search|data_query)$/.test(toolName)) this.addresses.note(sessionId, output, true, () => false)
+    else if (/^(?:library_look|fs_read)$/.test(toolName)) this.noteFromHers(sessionId, output, true)
     else this.addresses.note(sessionId, output, true)
   }
 
@@ -554,6 +566,7 @@ export class NyxSentinelService extends BaseNyxService {
 
   /** Addresses that the owner wrote themselves are theirs to open. */
   noteOwnerWords(sessionId: string, text: string): void {
+    this.trustAddresses(text)
     this.addresses.note(sessionId, text, false)
     if (this.ownerWords.size > 500) this.ownerWords.delete(this.ownerWords.keys().next().value ?? '')
     this.ownerWords.set(sessionId, `${this.ownerWords.get(sessionId) ?? ''}\n${text}`.slice(-20_000))

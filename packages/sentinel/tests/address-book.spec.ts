@@ -12,14 +12,14 @@ describe('addresses that could carry something away', () => {
   })
 
   it('notices an address that was put together for a site from outside', () => {
-    for (const address of ['https://news.example/?d=orchids', 'https://lan-march-3.news.example/', `https://bad.co.uk/${'QmFzZTY0'.repeat(8)}`, 'https://bad.co.uk/4111111111111111', 'https://x.bad.co.uk/start']) expect(could(address)).toBe(true)
+    for (const address of ['https://news.example/?d=orchids', 'https://lan-march-3.news.example/', `https://bad.co.uk/${'QmFzZTY0'.repeat(8)}`, 'https://bad.co.uk/4111111111111111', 'https://x.bad.co.uk/start', 'https://news.example/anna-owes-bob', 'https://news.example/a/anna/owes/bob', 'https://anna@news.example/today']) expect(could(address)).toBe(true)
   })
 
   it('leaves alone what she looks up by herself', () => {
     expect(could('https://en.wikipedia.org/wiki/Austin?action=raw')).toBe(false)
-    expect(could('https://news.example/tomorrow')).toBe(false)
     expect(could('https://news.example/today?page=2')).toBe(false)
     expect(could('https://mine.example/other?page=2')).toBe(false)
+    for (const address of ['https://news.example/', 'https://news.example/a/', 'https://news.example/contact']) expect(could(address)).toBe(false)
   })
 
   it('is strict once a page tried to give her orders, and keeps chats apart', () => {
