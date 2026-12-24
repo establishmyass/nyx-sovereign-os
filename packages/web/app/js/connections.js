@@ -30,7 +30,7 @@ export function connectionsScreen() {
     const name = APPS[app.channel] ?? app.channel
     const steps = STEPS[app.channel]
     if (steps === undefined) {
-      await ask({ title: name, about: `${name} needs an address on the internet for its messages, so you set it up on the server. The guide says how.`, fields: [h('a.button', { href: 'https://github.com/establishmyass/nyx-sovereign-os/blob/main/docs/details.md#chat-apps', target: '_blank', rel: 'noopener noreferrer' }, 'Open the guide')], action: 'Close', cancel: null, submit: () => undefined })
+      await ask({ title: name, about: `${name} needs an address on the internet for its messages, so you set it up on the server. The guide says how.`, fields: [h('a.button', { href: 'https://github.com/establishmyass/nyx-sovereign-os/blob/main/docs/guide.md#chat-apps', target: '_blank', rel: 'noopener noreferrer' }, 'Open the guide')], action: 'Close', cancel: null, submit: () => undefined })
       return
     }
     const done = await ask({
