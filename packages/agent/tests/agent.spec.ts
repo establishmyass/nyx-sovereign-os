@@ -503,4 +503,118 @@ describe('@nyx-os/agent', () => {
       content: '[Tool execution interrupted before completion]',
     })
   })
+
+  it('scrubs secret env vars from child processes and extracts text from DOCX, XLSX, and Flate PDF without dependencies', async () => {
+    const { deflateRawSync, deflateSync } = await import('node:zlib')
+    const { buildSanitizedChildEnv, extractDocumentText } = await import('../src/index.ts')
+
+    function buildMiniZip(files: Record<string, string>): Buffer {
+      const localParts: Buffer[] = []
+      const centralParts: Buffer[] = []
+      let offset = 0
+      for (const [name, content] of Object.entries(files)) {
+        const nameBuf = Buffer.from(name, 'utf8')
+        const raw = Buffer.from(content, 'utf8')
+        const comp = deflateRawSync(raw)
+        const lh = Buffer.alloc(30)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(8, 8)
+        lh.writeUInt32LE(comp.length, 18)
+        lh.writeUInt32LE(raw.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        localParts.push(lh, nameBuf, comp)
+
+        const ch = Buffer.alloc(46)
+        ch.writeUInt32LE(0x02014b50, 0)
+        ch.writeUInt16LE(20, 4)
+        ch.writeUInt16LE(20, 6)
+        ch.writeUInt16LE(8, 10)
+        ch.writeUInt32LE(comp.length, 20)
+        ch.writeUInt32LE(raw.length, 24)
+        ch.writeUInt16LE(nameBuf.length, 28)
+        ch.writeUInt32LE(offset, 42)
+        centralParts.push(ch, nameBuf)
+        offset += lh.length + nameBuf.length + comp.length
+      }
+      const cdBuf = Buffer.concat(centralParts)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(Object.keys(files).length, 8)
+      eocd.writeUInt16LE(Object.keys(files).length, 10)
+      eocd.writeUInt32LE(cdBuf.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...localParts, cdBuf, eocd])
+    }
+
+    const sanitized = buildSanitizedChildEnv({
+      PATH: '/usr/bin',
+      HOME: '/home/nyx',
+      DEEPSEEK_API_KEY: 'sk-secret',
+      GITHUB_TOKEN: 'ghp_secret',
+      MY_APP_SECRET_VAL: 'topsecret',
+      DB_PASSWORD: 'pw',
+    })
+    expect(sanitized.PATH).toBe('/usr/bin')
+    expect(sanitized.HOME).toBe('/home/nyx')
+    expect(sanitized.DEEPSEEK_API_KEY).toBeUndefined()
+    expect(sanitized.GITHUB_TOKEN).toBeUndefined()
+    expect(sanitized.MY_APP_SECRET_VAL).toBeUndefined()
+    expect(sanitized.DB_PASSWORD).toBeUndefined()
+
+    const docx = buildMiniZip({
+      'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>Hello Nyx DOCX</w:t></w:r></w:p></w:body></w:document>',
+    })
+    const docOut = extractDocumentText(docx, 'report.docx')
+    expect(docOut.kind).toBe('docx')
+    expect(docOut.text).toContain('Hello Nyx DOCX')
+
+    const xlsx = buildMiniZip({
+      'xl/sharedStrings.xml': '<sst><si><t>Metric</t></si><si><t>Revenue</t></si></sst>',
+      'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>420</v></c></row></sheetData></worksheet>',
+    })
+    const xlOut = extractDocumentText(xlsx, 'data.xlsx')
+    expect(xlOut.kind).toBe('xlsx')
+    expect(xlOut.text).toContain('Metric')
+    expect(xlOut.text).toContain('420')
+
+    const pdfStream = deflateSync(Buffer.from('BT /F1 12 Tf (Hello Nyx PDF) Tj ET', 'latin1'))
+    const pdfBuf = Buffer.concat([
+      Buffer.from('%PDF-1.4\n1 0 obj\n<< /Length ' + pdfStream.length + ' /Filter /FlateDecode >>\nstream\n', 'latin1'),
+      pdfStream,
+      Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1'),
+    ])
+    const pdfOut = extractDocumentText(pdfBuf, 'spec.pdf')
+    expect(pdfOut.kind).toBe('pdf')
+    expect(pdfOut.text).toContain('Hello Nyx PDF')
+
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const tempWs = mkdtempSync(join(tmpdir(), 'nyx-v41-agent-'))
+    const prevKey = process.env.NYX_DUMMY_API_KEY
+    process.env.NYX_DUMMY_API_KEY = 'do-not-leak-99'
+    try {
+      const docxPath = join(tempWs, 'memo.docx')
+      writeFileSync(docxPath, docx)
+      kernel = new NyxKernel()
+      const tools = new ToolRegistry(kernel)
+      kernel.provide('tools', tools)
+      await kernel.mount(new NyxAgentService({ dbPath: ':memory:', workspaceRoot: tempWs, schedulerIntervalMs: 0 }))
+
+      const readRes = await tools.invoke('fs_read', { path: 'memo.docx' }, { sessionId: 's-doc', actor: 'agent' })
+      expect(readRes.ok).toBe(true)
+      expect(readRes.output).toContain('Hello Nyx DOCX')
+      expect(readRes.output).toContain('"documentKind":"docx"')
+
+      const envRes = await tools.invoke('bash_exec', { command: 'printf "%s" "${NYX_DUMMY_API_KEY:-SCRUBBED}"' }, { sessionId: 's-env', actor: 'agent' })
+      expect(envRes.ok).toBe(true)
+      expect(envRes.output).toContain('SCRUBBED')
+      expect(envRes.output).not.toContain('do-not-leak-99')
+    } finally {
+      if (prevKey === undefined) delete process.env.NYX_DUMMY_API_KEY
+      else process.env.NYX_DUMMY_API_KEY = prevKey
+      rmSync(tempWs, { recursive: true, force: true })
+    }
+  })
 })

@@ -86,4 +86,36 @@ describe('@nyx-os/mesh', () => {
     expect(getJson.result.id).toBe(sendJson.result.id)
     expect(getJson.result.status.state).toBe('completed')
   })
+
+  it('issues single-use 6-digit pairing codes via POST /nyx/mesh/pair and rejects reuse', async () => {
+    kernel = new NyxKernel()
+    const vault = new CredentialsVault({ homeDir: '/tmp/nyx-mesh-pair-none', env: { SOVEREIGN_MESH_SECRET: 'pair-mesh-sec-88' } })
+    http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'admin-tok' })
+    kernel.provide('vault', vault)
+    kernel.provide('http', http)
+    const mesh = await kernel.mount(new NyxMeshService({ dbPath: ':memory:' }))
+    await http.listen()
+
+    const pair = mesh.createPairingCode(60_000)
+    expect(pair.code).toMatch(/^\d{6}$/)
+
+    const first = await fetch(`${http.baseUrl}/nyx/mesh/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: pair.code, nodeId: 'pc-desktop', name: 'My PC', platform: 'windows' }),
+    })
+    expect(first.status).toBe(200)
+    const data = await first.json() as { ok: boolean; nodeId: string; meshSecret: string }
+    expect(data.ok).toBe(true)
+    expect(data.nodeId).toBe('pc-desktop')
+    expect(data.meshSecret).toBe('pair-mesh-sec-88')
+    expect(mesh.listNodes().some(n => n.id === 'pc-desktop' && n.status === 'online')).toBe(true)
+
+    const replay = await fetch(`${http.baseUrl}/nyx/mesh/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: pair.code, nodeId: 'pc-evil' }),
+    })
+    expect(replay.status).toBe(401)
+  })
 })

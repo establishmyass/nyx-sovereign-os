@@ -224,4 +224,71 @@ describe('@nyx-os/channels', () => {
     expect(triaged.ok).toBe(true)
     expect(triaged.output).toContain('<<<UNTRUSTED_EMAIL_DATA>>>')
   })
+
+  it('verifies Feishu HMAC signature, handles url_verification challenge + im.message.receive_v1, and sends custom bot webhook', async () => {
+    const { computeFeishuSignature } = await import('../src/index.ts')
+    const sentUrls: string[] = []
+    const sentBodies: Record<string, unknown>[] = []
+    kernel = new NyxKernel()
+    const vault = new CredentialsVault({
+      homeDir: '/tmp/nyx-channels-feishu-none',
+      env: {
+        FEISHU_VERIFICATION_TOKEN: 'fs-verify-77',
+        FEISHU_WEBHOOK_URL: 'https://open.feishu.cn/open-apis/bot/v2/hook/mock-hook',
+        FEISHU_WEBHOOK_SECRET: 'fs-hmac-secret',
+      },
+    })
+    http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'tok' })
+    kernel.provide('vault', vault)
+    kernel.provide('http', http)
+    const channels = await kernel.mount(new NyxChannelsService({
+      dbPath: ':memory:',
+      enableTelegramPolling: false,
+      enableDiscordGateway: false,
+      enableFeishuWs: false,
+      fetchFn: async (input, init) => {
+        sentUrls.push(String(input))
+        sentBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response(JSON.stringify({ code: 0, msg: 'ok' }), { status: 200 })
+      },
+    }))
+    const seen: string[] = []
+    channels.setFeishuHook(async (m) => { seen.push(m.text); return '' })
+    await http.listen()
+
+    const badRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'url_verification', challenge: 'abc', token: 'wrong' }),
+    })
+    expect(badRes.status).toBe(401)
+
+    const chRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'url_verification', challenge: 'nyx-ch-42', token: 'fs-verify-77' }),
+    })
+    expect(chRes.status).toBe(200)
+    expect((await chRes.json() as { challenge: string }).challenge).toBe('nyx-ch-42')
+
+    const msgRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        header: { event_type: 'im.message.receive_v1', token: 'fs-verify-77' },
+        event: {
+          sender: { sender_id: { open_id: 'ou_owner' } },
+          message: { message_id: 'om_1', chat_id: 'oc_1', message_type: 'text', content: JSON.stringify({ text: '@_user_1 hello feishu' }) },
+        },
+      }),
+    })
+    expect(msgRes.status).toBe(200)
+    expect(seen).toEqual(['hello feishu'])
+
+    const sendRes = await channels.send({ channel: 'feishu', text: 'Ping from Nyx' })
+    expect(sendRes.ok).toBe(true)
+    expect(sentUrls[0]).toContain('/bot/v2/hook/mock-hook')
+    const signBody = sentBodies[0]!
+    expect(signBody.sign).toBe(computeFeishuSignature(String(signBody.timestamp), 'fs-hmac-secret'))
+  })
 })

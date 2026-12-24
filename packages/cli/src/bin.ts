@@ -6,7 +6,8 @@
 
 import { CredentialsVault } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
-import { homedir } from 'node:os'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
 import { NYX_OS_VERSION, createNyxOs, exportSovereignBackup, importSovereignBackup } from './index.ts'
 
@@ -31,12 +32,60 @@ async function main(): Promise<void> {
       'Usage:',
       '  nyx up [--host 127.0.0.1] [--port 3080]       Start Cockpit PWA, APIs, A2A RPC & channels',
       '  nyx ask [--role R] [--route M] "<prompt>"     Run one autonomous ReAct turn and print reply',
+      '  nyx pair <vps-url> <6-digit-code>             Pair this PC with a Nyx OS VPS (saves 0600 cache)',
       '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
       '  nyx vault list | set <KEY> <VALUE> | delete <KEY>',
       '  nyx backup [--out <file.nyxbak>] [--passphrase <pw>]',
       '  nyx restore <file.nyxbak> [--passphrase <pw>]',
       '  nyx version                                   Print Nyx OS version',
     ].join('\n'))
+    return
+  }
+
+  if (cmd === 'pair') {
+    const vpsUrl = (argv[1] ?? '').replace(/\/+$/, '')
+    const code = (argv[2] ?? '').trim()
+    if (!vpsUrl || !/^\d{6}$/.test(code)) {
+      console.error('Usage: nyx pair <vps-url> <6-digit-code> [--node-id id] [--name name]')
+      process.exit(1)
+    }
+    const homeDir = readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+    const nodeId = readFlag(argv, '--node-id') ?? process.env.PC_NODE_ID ?? 'home-pc'
+    const name = readFlag(argv, '--name') ?? process.env.PC_NODE_NAME ?? hostname()
+    const platform = process.platform === 'darwin' ? 'macos' : (process.platform === 'win32' ? 'windows' : 'linux')
+    const res = await fetch(`${vpsUrl}/nyx/mesh/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, nodeId, name, platform }),
+      signal: AbortSignal.timeout(15_000),
+    })
+    const data = await res.json().catch(() => ({})) as {
+      ok?: boolean
+      nodeId?: string
+      meshSecret?: string
+      heartbeatPath?: string
+      skydiveBridgePath?: string
+      error?: string
+    }
+    if (!res.ok || data.ok !== true || !data.meshSecret) {
+      console.error(`Pairing failed (HTTP ${res.status}): ${data.error ?? 'unknown_error'}`)
+      process.exit(1)
+    }
+    mkdirSync(homeDir, { recursive: true })
+    const cachePath = join(homeDir, 'pc-pair.json')
+    writeFileSync(cachePath, JSON.stringify({
+      vpsUrl,
+      nodeId: data.nodeId ?? nodeId,
+      name,
+      platform,
+      meshSecret: data.meshSecret,
+      heartbeatPath: data.heartbeatPath ?? '/nyx/mesh/heartbeat',
+      skydiveBridgePath: data.skydiveBridgePath ?? '/nyx/skydive/bridge',
+      pairedAt: Date.now(),
+    }, null, 2), { mode: 0o600 })
+    try { chmodSync(cachePath, 0o600) } catch {}
+    console.log(`Paired node "${data.nodeId ?? nodeId}" with ${vpsUrl}. Credentials cached at ${cachePath} (0600).`)
+    console.log('Run: node deploy/vps/pc-agent/sovereign-pc-bridge.mjs --vps-url ' + vpsUrl + ' --enable-skydive')
     return
   }
 
@@ -100,6 +149,8 @@ async function main(): Promise<void> {
   if (cmd === 'doctor') {
     const os = await createNyxOs({
       enableTelegramPolling: false,
+      enableDiscordGateway: false,
+      enableFeishuWs: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
       dreamIntervalMs: 0,
@@ -115,6 +166,8 @@ async function main(): Promise<void> {
         ['Telegram Bridge', Boolean(os.vault.resolve('TELEGRAM_BOT_TOKEN') && os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')), 'TELEGRAM_*'],
         ['WhatsApp Cloud', Boolean(os.vault.resolve('WHATSAPP_VERIFY_TOKEN') && os.vault.resolve('WHATSAPP_ACCESS_TOKEN')), 'WHATSAPP_*'],
         ['Slack Events', Boolean(os.vault.resolve('SLACK_SIGNING_SECRET') && os.vault.resolve('SLACK_BOT_TOKEN')), 'SLACK_*'],
+        ['Feishu (Lark)', Boolean(os.vault.resolve('FEISHU_WEBHOOK_URL') || (os.vault.resolve('FEISHU_APP_ID') && os.vault.resolve('FEISHU_APP_SECRET'))), 'FEISHU_*'],
+        ['Discord Gateway', Boolean(os.vault.resolve('DISCORD_BOT_TOKEN') || os.vault.resolve('DISCORD_WEBHOOK_URL')), 'DISCORD_*'],
         ['Mesh Secret', Boolean(os.vault.resolve('SOVEREIGN_MESH_SECRET')), 'SOVEREIGN_MESH_SECRET'],
       ]
       console.log(`=== Nyx OS v${NYX_OS_VERSION} Doctor ===`)
@@ -147,6 +200,8 @@ async function main(): Promise<void> {
     }
     const os = await createNyxOs({
       enableTelegramPolling: false,
+      enableDiscordGateway: false,
+      enableFeishuWs: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
       dreamIntervalMs: 0,

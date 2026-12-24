@@ -39,6 +39,7 @@ import {
   type ExtractedMemorySignal,
 } from './companion-extractor.ts'
 import { computeNextCronRunMs, parseCronExpression, type ParsedCron } from './cron.ts'
+import { extractDocumentText, isBinaryDocument, readZipEntries, type ExtractedDocument } from './doc-extract.ts'
 import {
   AgentSessionStore,
   TOOL_OUTPUT_PRUNE_CHARS,
@@ -58,6 +59,7 @@ import {
   createBrowserCdpTool,
   dispatchBrowserRemoteInput,
   executeBrowserCdpAction,
+  type BrowserRemoteInput,
 } from './weapons/browser-cdp.ts'
 import {
   assertSafeExternalUrl,
@@ -67,7 +69,13 @@ import {
 } from './weapons/core-weapons.ts'
 import { assertReadOnlySql, createDataQueryTool, parseCsvRows } from './weapons/data-query.ts'
 import { createGitOpsTool } from './weapons/git-ops.ts'
-import { assertSafeFilePath, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './weapons/sandbox.ts'
+import {
+  assertSafeFilePath,
+  buildSanitizedChildEnv,
+  wrapSandboxedCommand,
+  type PathConfinementMode,
+  type SandboxMode,
+} from './weapons/sandbox.ts'
 
 export {
   AgentSessionStore,
@@ -79,6 +87,7 @@ export {
   assertReadOnlySql,
   assertSafeExternalUrl,
   assertSafeFilePath,
+  buildSanitizedChildEnv,
   captureRawBrowserFrame,
   compactMessagesForContext,
   computeNextCronRunMs,
@@ -89,10 +98,13 @@ export {
   dispatchBrowserRemoteInput,
   executeBrowserCdpAction,
   extractCompanionSignals,
+  extractDocumentText,
   extractReadableHtml,
+  isBinaryDocument,
   isBlockedPrivateIp,
   parseCronExpression,
   parseCsvRows,
+  readZipEntries,
   repairToolTranscript,
   searchToolSchemas,
   selectToolsForTurn,
@@ -101,9 +113,11 @@ export {
   wrapSandboxedCommand,
   type ArtifactKind,
   type ArtifactRecord,
+  type BrowserRemoteInput,
   type CommerceOrderCheck,
   type CompanionExtractionResult,
   type ExtractedCommitmentSignal,
+  type ExtractedDocument,
   type ExtractedMemorySignal,
   type ParsedCron,
   type PathConfinementMode,
@@ -938,10 +952,39 @@ export class NyxAgentService extends BaseNyxService {
       ...(teammate === undefined ? {} : { teammateId: teammate.id }),
     })
 
+    const providerSlug = route.includes('/') ? route.slice(0, route.indexOf('/')).toLowerCase() : 'deepseek'
+    const keepsNativeDocs = providerSlug === 'anthropic' || providerSlug === 'google'
+    let enrichedMessage = req.message
+    const forwardedAttachments: LlmAttachment[] = []
+    if (req.attachments !== undefined && req.attachments.length > 0) {
+      for (const att of req.attachments) {
+        if (att.kind === 'document') {
+          const nameOrMime = att.filename ?? att.mimeType
+          const b64 = att.dataBase64 ?? ''
+          if (b64.length > 0) {
+            try {
+              const buf = Buffer.from(b64, 'base64')
+              const extracted = extractDocumentText(buf, nameOrMime)
+              if (extracted.text.trim().length > 0) {
+                enrichedMessage += `\n\n[Attached Document: ${att.filename ?? 'document'} (${extracted.kind})]\n${extracted.text.slice(0, 24_000)}`
+              }
+            } catch {
+              // Keep turn alive if document extraction fails on a malformed file.
+            }
+          }
+          if (keepsNativeDocs) {
+            forwardedAttachments.push(att)
+          }
+        } else {
+          forwardedAttachments.push(att)
+        }
+      }
+    }
+
     this.store.appendMessage(session.id, {
       role: 'user',
-      content: req.message,
-      ...(req.attachments !== undefined && req.attachments.length > 0 ? { attachments: req.attachments } : {}),
+      content: enrichedMessage,
+      ...(forwardedAttachments.length > 0 ? { attachments: forwardedAttachments } : {}),
     })
 
     const maxSteps = Math.max(1, Math.min(24, req.maxSteps ?? this.opts.maxSteps ?? 12))

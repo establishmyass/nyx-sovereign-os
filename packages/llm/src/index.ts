@@ -17,6 +17,7 @@ import {
 import { streamAnthropic } from './drivers/anthropic.ts'
 import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
+import { OAuthSubscriptionBridge } from './oauth.ts'
 import {
   LlmHttpError,
   splitRoute,
@@ -29,6 +30,16 @@ import {
   type ResolvedEndpoint,
 } from './types.ts'
 
+export {
+  OAuthSubscriptionBridge,
+  generatePkcePair,
+  type CopilotDevicePollResult,
+  type CopilotDeviceStartResult,
+  type OAuthProviderStatus,
+  type PkcePair,
+  type PkceStartInput,
+  type PkceStartResult,
+} from './oauth.ts'
 export {
   PROVIDER_PRESETS,
   enrichRawModelId,
@@ -114,6 +125,7 @@ export type SpeechSynthesizer = (input: {
 
 /** Sovereign LLM service managing native protocol drivers, 29 Magpie-aligned presets, live discovery, and waterfall hooks. */
 export class NyxLlmService extends BaseNyxService {
+  readonly oauth = new OAuthSubscriptionBridge()
   private readonly endpointOverrides = new Map<string, DynamicEndpointResolver>()
   private readonly customDrivers = new Map<string, StreamDriver>()
   private readonly customProviders = new Map<string, CustomProviderRecord>()
@@ -441,6 +453,9 @@ export class NyxLlmService extends BaseNyxService {
   }
 
   private async* openDriverStream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
+    const { provider: rawProvider } = splitRoute(req.route)
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    await this.oauth.ensureFreshToken(rawProvider, vault).catch(() => false)
     const endpoint = await this.resolveEndpoint(req.route)
     const custom = this.customDrivers.get(endpoint.provider)
     if (custom !== undefined) {

@@ -22,6 +22,17 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
+import {
+  DiscordGatewayBridge,
+  type DiscordInboundMessage,
+} from './discord-gateway.ts'
+import {
+  FeishuWsBridge,
+  handleFeishuWebhookPayload,
+  sendFeishu,
+  type FeishuInboundMessage,
+  type FeishuWebhookOutcome,
+} from './feishu.ts'
 import { sendDiscord, sendEmail, sendSlack, verifyInboundAuth } from './senders.ts'
 import {
   parseSlackInboundEvent,
@@ -47,6 +58,15 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
+export { DiscordGatewayBridge, type DiscordInboundMessage } from './discord-gateway.ts'
+export {
+  FeishuWsBridge,
+  computeFeishuSignature,
+  handleFeishuWebhookPayload,
+  sendFeishu,
+  type FeishuInboundMessage,
+  type FeishuWebhookOutcome,
+} from './feishu.ts'
 export { computeWebhookSignature, sendDiscord, sendEmail, sendSlack, verifyInboundAuth } from './senders.ts'
 export {
   parseSlackInboundEvent,
@@ -72,6 +92,8 @@ export {
 
 export type WhatsAppMessageHook = (msg: WhatsAppInboundMessage) => Promise<string>
 export type SlackMessageHook = (ev: SlackInboundEvent) => Promise<string>
+export type FeishuMessageHook = (msg: FeishuInboundMessage) => Promise<string>
+export type DiscordMessageHook = (msg: DiscordInboundMessage) => Promise<string>
 export type ReactiveEventHook = (ev: {
   readonly source: string
   readonly title: string
@@ -115,9 +137,16 @@ export interface NyxChannelsOptions {
   readonly discordWebhookRef?: string
   readonly discordBotTokenRef?: string
   readonly discordDefaultChannelId?: string
+  readonly discordAllowedUsersRef?: string
   readonly slackWebhookRef?: string
   readonly slackBotTokenRef?: string
   readonly slackDefaultChannel?: string
+  readonly feishuWebhookRef?: string
+  readonly feishuWebhookSecretRef?: string
+  readonly feishuAppIdRef?: string
+  readonly feishuAppSecretRef?: string
+  readonly feishuVerifyTokenRef?: string
+  readonly feishuDefaultChatId?: string
   readonly emailApiUrlRef?: string
   readonly emailApiKeyRef?: string
   readonly emailFromAddress?: string
@@ -126,6 +155,8 @@ export interface NyxChannelsOptions {
   readonly timeoutMs?: number
   readonly registerTools?: boolean
   readonly enableTelegramPolling?: boolean
+  readonly enableDiscordGateway?: boolean
+  readonly enableFeishuWs?: boolean
   readonly fetchFn?: typeof fetch
 }
 
@@ -134,9 +165,13 @@ export class NyxChannelsService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private dbInstance: DatabaseSync | undefined
   private telegramBridge: TelegramBotBridge | undefined
+  private discordGateway: DiscordGatewayBridge | undefined
+  private feishuWs: FeishuWsBridge | undefined
   private telegramHooks: TelegramBridgeHooks = {}
   private whatsappHook: WhatsAppMessageHook | undefined
   private slackHook: SlackMessageHook | undefined
+  private feishuHook: FeishuMessageHook | undefined
+  private discordHook: DiscordMessageHook | undefined
   private reactiveEventHook: ReactiveEventHook | undefined
 
   constructor(options: NyxChannelsOptions = {}) {
@@ -159,6 +194,14 @@ export class NyxChannelsService extends BaseNyxService {
 
   setSlackHook(fn: SlackMessageHook | undefined): void {
     this.slackHook = fn
+  }
+
+  setFeishuHook(fn: FeishuMessageHook | undefined): void {
+    this.feishuHook = fn
+  }
+
+  setDiscordHook(fn: DiscordMessageHook | undefined): void {
+    this.discordHook = fn
   }
 
   setReactiveEventHook(fn: ReactiveEventHook | undefined): void {
@@ -257,6 +300,15 @@ export class NyxChannelsService extends BaseNyxService {
             await this.handleSlackWebhook(req, res)
           },
         }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: '/webhooks/feishu',
+          auth: 'anonymous',
+          handler: async (req, res) => {
+            await this.handleFeishuWebhook(req, res)
+          },
+        }),
       )
     }
 
@@ -279,7 +331,7 @@ export class NyxChannelsService extends BaseNyxService {
               })
               return
             } catch {
-              // Fall through to Slack backup.
+              // Fall through to Slack/Feishu backups.
             }
           }
           const slackWebhook = this.resolveSecret(this.opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL')
@@ -289,6 +341,23 @@ export class NyxChannelsService extends BaseNyxService {
                 webhookUrl: slackWebhook,
                 text: formatted,
                 timeoutMs: this.opts.timeoutMs ?? 10_000,
+              })
+              return
+            } catch {
+              // Fall through to Feishu backup.
+            }
+          }
+          const feishuWebhook = this.resolveSecret(this.opts.feishuWebhookRef ?? 'FEISHU_WEBHOOK_URL')
+          if (feishuWebhook !== undefined && feishuWebhook.trim().length > 0) {
+            try {
+              await sendFeishu({
+                webhookUrl: feishuWebhook,
+                ...(this.resolveSecret(this.opts.feishuWebhookSecretRef ?? 'FEISHU_WEBHOOK_SECRET')
+                  ? { webhookSecret: this.resolveSecret(this.opts.feishuWebhookSecretRef ?? 'FEISHU_WEBHOOK_SECRET')! }
+                  : {}),
+                text: formatted,
+                timeoutMs: this.opts.timeoutMs ?? 10_000,
+                fetchFn: this.opts.fetchFn ?? fetch,
               })
             } catch {
               // Soft-isolate webhook fallback failures so Pulse never throws.
@@ -313,15 +382,49 @@ export class NyxChannelsService extends BaseNyxService {
       }
     }
 
+    const discordBotToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
+    if (discordBotToken && this.opts.enableDiscordGateway !== false) {
+      const allowedDiscord = (this.resolveSecret(this.opts.discordAllowedUsersRef ?? 'DISCORD_ALLOWED_USER_IDS') ?? '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+      this.discordGateway = new DiscordGatewayBridge({
+        botToken: discordBotToken,
+        allowedUserIds: allowedDiscord,
+        onMessage: async (msg) => {
+          this.recordInbox('discord', `Discord ${msg.isDm ? 'DM' : 'mention'} from ${msg.authorName}`, msg.content, 'normal', Buffer.from(JSON.stringify(msg)))
+          if (this.discordHook === undefined) return ''
+          return this.discordHook(msg)
+        },
+        fetchFn: this.opts.fetchFn ?? fetch,
+      })
+      this.discordGateway.start()
+    }
+
+    const feishuAppId = this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID')
+    const feishuAppSecret = this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
+    if (feishuAppId && feishuAppSecret && this.opts.enableFeishuWs !== false) {
+      this.feishuWs = new FeishuWsBridge({
+        appId: feishuAppId,
+        appSecret: feishuAppSecret,
+        onMessage: async (msg) => {
+          this.recordInbox('feishu', `Feishu message from ${msg.senderId}`, msg.text, 'normal', Buffer.from(JSON.stringify(msg)))
+          if (this.feishuHook === undefined) return ''
+          return this.feishuHook(msg)
+        },
+      })
+      void this.feishuWs.start(this.opts.fetchFn ?? fetch)
+    }
+
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
       if (tools !== undefined) {
         this.disposers.push(
           tools.register(defineTool({
             name: 'channel_send',
-            description: 'Send a message to the owner or a configured target over Discord, Slack, Email, Telegram, or WhatsApp.',
+            description: 'Send a message to the owner or a configured target over Discord, Slack, Feishu, Email, Telegram, or WhatsApp.',
             parameters: {
-              channel: { type: 'string', required: true, enum: ['discord', 'slack', 'email', 'telegram', 'whatsapp'] },
+              channel: { type: 'string', required: true, enum: ['discord', 'slack', 'feishu', 'email', 'telegram', 'whatsapp'] },
               text: { type: 'string', required: true },
               subject: { type: 'string' },
               to: { type: 'string' },
@@ -337,7 +440,7 @@ export class NyxChannelsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'channel_list',
-            description: 'Check which outbound channels (Discord, Slack, Email, Telegram, WhatsApp) are configured without exposing credentials.',
+            description: 'Check which outbound channels (Discord, Slack, Feishu, Email, Telegram, WhatsApp) are configured without exposing credentials.',
             parameters: {},
             execute: async () => ({ channels: await this.listChannels() }),
           })),
@@ -369,6 +472,14 @@ export class NyxChannelsService extends BaseNyxService {
     if (this.telegramBridge !== undefined) {
       await this.telegramBridge.stop()
       this.telegramBridge = undefined
+    }
+    if (this.discordGateway !== undefined) {
+      this.discordGateway.stop()
+      this.discordGateway = undefined
+    }
+    if (this.feishuWs !== undefined) {
+      this.feishuWs.stop()
+      this.feishuWs = undefined
     }
     this.dbInstance?.close()
     this.dbInstance = undefined
@@ -572,6 +683,49 @@ export class NyxChannelsService extends BaseNyxService {
     writeJson(res, 200, { ok: true, handled: ev !== undefined })
   }
 
+  private async handleFeishuWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
+    if (rawBody === undefined) {
+      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
+      return
+    }
+    let payload: Record<string, unknown>
+    try {
+      payload = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>
+    } catch {
+      writeJson(res, 400, { ok: false, error: 'invalid_json' })
+      return
+    }
+    const verifyToken = this.resolveSecret(this.opts.feishuVerifyTokenRef ?? 'FEISHU_VERIFICATION_TOKEN')
+    const out: FeishuWebhookOutcome = handleFeishuWebhookPayload(payload, verifyToken)
+    if (out.kind === 'unauthorized') {
+      writeJson(res, 401, { ok: false, error: 'invalid_feishu_token' })
+      return
+    }
+    if (out.kind === 'challenge') {
+      writeJson(res, 200, { challenge: out.challenge })
+      return
+    }
+    if (out.kind === 'message' && out.message !== undefined) {
+      const msg = out.message
+      this.recordInbox('feishu', `Feishu message from ${msg.senderId}`, msg.text, 'normal', rawBody)
+      if (this.feishuHook !== undefined) {
+        const reply = await this.feishuHook(msg).catch(() => '')
+        if (reply.trim().length > 0 && msg.chatId) {
+          await sendFeishu({
+            appId: this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID') ?? '',
+            appSecret: this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET') ?? '',
+            receiveId: msg.chatId,
+            receiveIdType: 'chat_id',
+            text: reply,
+            fetchFn: this.opts.fetchFn ?? fetch,
+          }).catch(() => undefined)
+        }
+      }
+    }
+    writeJson(res, 200, { ok: true, handled: out.kind === 'message' })
+  }
+
   async triageEmailInbox(input: { readonly limit?: number; readonly query?: string } = {}): Promise<{
     source: string
     emails: { id: string; from: string; subject: string; spotlightedBody: string }[]
@@ -649,6 +803,24 @@ export class NyxChannelsService extends BaseNyxService {
         signal,
       })
     }
+    if (input.channel === 'feishu') {
+      const webhookUrl = this.resolveSecret(this.opts.feishuWebhookRef ?? 'FEISHU_WEBHOOK_URL')
+      const webhookSecret = this.resolveSecret(this.opts.feishuWebhookSecretRef ?? 'FEISHU_WEBHOOK_SECRET')
+      const appId = this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID')
+      const appSecret = this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
+      const receiveId = input.targetId ?? this.opts.feishuDefaultChatId ?? this.resolveSecret('FEISHU_DEFAULT_CHAT_ID')
+      const out = await sendFeishu({
+        text: input.text,
+        ...(webhookUrl ? { webhookUrl } : {}),
+        ...(webhookSecret ? { webhookSecret } : {}),
+        ...(appId ? { appId } : {}),
+        ...(appSecret ? { appSecret } : {}),
+        ...(receiveId ? { receiveId } : {}),
+        timeoutMs,
+        fetchFn: this.opts.fetchFn ?? fetch,
+      })
+      return { channel: 'feishu', ok: out.ok, status: out.status, ...(out.error ? { error: out.error } : {}) }
+    }
     if (input.channel === 'telegram') {
       if (this.telegramBridge === undefined) {
         return { channel: 'telegram', ok: false, status: 400, error: 'Telegram bot bridge is not configured.' }
@@ -686,6 +858,9 @@ export class NyxChannelsService extends BaseNyxService {
     const discordToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
     const slackHook = this.resolveSecret(this.opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL')
     const slackToken = this.resolveSecret(this.opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN')
+    const feishuHook = this.resolveSecret(this.opts.feishuWebhookRef ?? 'FEISHU_WEBHOOK_URL')
+    const feishuAppId = this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID')
+    const feishuAppSecret = this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
     const emailKey = this.resolveSecret(this.opts.emailApiKeyRef ?? 'EMAIL_API_KEY')
     const emailFrom = this.opts.emailFromAddress ?? process.env.EMAIL_FROM_ADDRESS
     const tgToken = this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')
@@ -694,13 +869,18 @@ export class NyxChannelsService extends BaseNyxService {
     return [
       {
         channel: 'discord',
-        configured: Boolean(discordHook || (discordToken && this.opts.discordDefaultChannelId)),
-        mode: discordHook ? 'webhook' : (discordToken ? 'bot-api' : 'unconfigured'),
+        configured: Boolean(discordHook || discordToken),
+        mode: discordToken ? 'gateway-ws' : (discordHook ? 'webhook' : 'unconfigured'),
       },
       {
         channel: 'slack',
         configured: Boolean(slackHook || (slackToken && this.opts.slackDefaultChannel)),
         mode: slackHook ? 'webhook' : (slackToken ? 'bot-api' : 'unconfigured'),
+      },
+      {
+        channel: 'feishu',
+        configured: Boolean(feishuHook || (feishuAppId && feishuAppSecret)),
+        mode: feishuAppId && feishuAppSecret ? 'ws-openapi' : (feishuHook ? 'webhook' : 'unconfigured'),
       },
       {
         channel: 'email',

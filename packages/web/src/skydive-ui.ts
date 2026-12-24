@@ -35,8 +35,10 @@ export const SKYDIVE_TAB_HTML = `
         <div class="card">
           <h2>Full-Duplex Voice &amp; Steering <span class="badge" id="skydive-voice-badge">mic off</span></h2>
           <div class="actions">
-            <button type="button" class="primary" id="skydive-mic-btn">Enable Voice Duplex</button>
+            <button type="button" class="primary" id="skydive-oneclick-btn">🚀 一键共享屏幕并开启领航</button>
+            <button type="button" id="skydive-mic-btn">Enable Voice Duplex</button>
             <button type="button" id="skydive-share-btn">Start Screen Share</button>
+            <button type="button" id="skydive-vision-btn">立即分析画面</button>
             <button type="button" id="skydive-clear-hud-btn">Clear HUD</button>
           </div>
           <form class="stack" id="skydive-steer-form" style="margin-top:8px;">
@@ -49,6 +51,22 @@ export const SKYDIVE_TAB_HTML = `
             </div>
           </form>
           <div class="list" id="skydive-voice-list"></div>
+        </div>
+      </div>
+
+      <div class="card" id="skydive-pair-card" style="margin-top:14px;">
+        <h2>💻 6 位配对码连接家里电脑 · GPU &amp; Skydive Bridge <span class="badge" id="skydive-pair-badge">零手写密钥</span></h2>
+        <div class="sub muted">生成一次性 6 位配对码（10 分钟有效），在本地 PC 运行下方单行命令即可自动交换加密 HMAC 密钥并接入 GPU 与桌面共驾。</div>
+        <div class="actions" style="margin-top:10px;align-items:center;">
+          <button type="button" class="primary" id="skydive-pair-gen-btn">生成 6 位配对码</button>
+          <span class="mono" id="skydive-pair-code-display" style="font-size:20px;font-weight:700;letter-spacing:0.16em;color:var(--accent-ink);">------</span>
+          <span class="sub muted" id="skydive-pair-expiry"></span>
+        </div>
+        <div id="skydive-pair-cmd-wrap" class="item" style="margin-top:8px;display:none;">
+          <div class="item-head">
+            <span class="sub mono" id="skydive-pair-cmd" style="word-break:break-all;"></span>
+            <button type="button" id="skydive-pair-copy-btn" style="flex:none;padding:4px 9px;font-size:11.5px;">复制命令</button>
+          </div>
         </div>
       </div>
 
@@ -462,4 +480,60 @@ export const SKYDIVE_SCRIPT = `
           setTimeout(refreshBrowserTakeoverFrame, 300);
         });
       }
+
+      document.getElementById('skydive-vision-btn')?.addEventListener('click', async () => {
+        try {
+          const out = await postAction('skydive.visionStep', { prompt: '分析当前屏幕并给出下一步高亮指引' });
+          const r = out.result || {};
+          notify(r.ok ? ('领航分析：' + (r.reply || '已更新 HUD').slice(0, 120)) : (r.reply || '未连接视觉模型'), !r.ok);
+          await load();
+        } catch (err) { notify('分析失败: ' + err.message, true); }
+      });
+
+      document.getElementById('skydive-oneclick-btn')?.addEventListener('click', async () => {
+        try {
+          await postAction('skydive.start', { surface: 'pc-desktop', mode: 'paced', goal: '一键视听共驾领航' });
+          notify('已自动开启领航会话，请选择要共享的屏幕窗口…');
+          await load();
+          document.getElementById('skydive-share-btn')?.click();
+          setTimeout(() => {
+            postAction('skydive.visionStep', { prompt: '开始领航，给出第一步标注建议' }).then(() => load()).catch(() => {});
+          }, 3000);
+        } catch (err) { notify('一键开启失败: ' + err.message, true); }
+      });
+
+      function renderPairingCodeBox(entry) {
+        const disp = document.getElementById('skydive-pair-code-display');
+        const expEl = document.getElementById('skydive-pair-expiry');
+        const wrap = document.getElementById('skydive-pair-cmd-wrap');
+        const cmdEl = document.getElementById('skydive-pair-cmd');
+        if (!entry || !entry.code) return;
+        if (disp) disp.textContent = entry.code;
+        const mins = Math.max(1, Math.round((entry.expiresAt - Date.now()) / 60000));
+        if (expEl) expEl.textContent = '约 ' + mins + ' 分钟后失效 · 一次性有效';
+        if (cmdEl) {
+          cmdEl.textContent = 'node deploy/vps/pc-agent/sovereign-pc-bridge.mjs --vps-url ' + location.origin + ' --pair-code ' + entry.code + ' --enable-skydive';
+        }
+        if (wrap) wrap.style.display = 'block';
+      }
+
+      window.__nyxUpdatePairingCodes = function(codes) {
+        const list = Array.isArray(codes) ? codes : [];
+        const active = list.find(c => !c.used && c.expiresAt > Date.now());
+        if (active) renderPairingCodeBox(active);
+      };
+
+      document.getElementById('skydive-pair-gen-btn')?.addEventListener('click', async () => {
+        try {
+          const out = await postAction('mesh.createPairCode', { ttlMs: 600000 });
+          renderPairingCodeBox(out.result);
+          notify('已生成 6 位一次性配对码');
+        } catch (err) { notify('生成失败: ' + err.message, true); }
+      });
+      document.getElementById('skydive-pair-copy-btn')?.addEventListener('click', () => {
+        const txt = document.getElementById('skydive-pair-cmd')?.textContent || '';
+        if (txt && navigator.clipboard) {
+          navigator.clipboard.writeText(txt).then(() => notify('已复制 PC 配对命令')).catch(() => {});
+        }
+      });
 `

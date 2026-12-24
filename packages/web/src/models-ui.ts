@@ -298,13 +298,72 @@ export const MODEL_PICKER_MODAL_HTML = `
   </div>
 `
 
+export const OAUTH_MODAL_HTML = `
+  <div class="modal-backdrop" id="oauth-login-modal" role="dialog" aria-modal="true" aria-label="OAuth Subscription Login">
+    <div class="modal-box" style="max-width:520px;">
+      <div class="modal-head" style="justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="color:var(--accent);font-size:15px;">🔐</span>
+          <strong id="oauth-modal-title" style="font-size:14px;">OAuth 订阅登录</strong>
+        </div>
+        <button type="button" id="oauth-modal-close" style="padding:4px 9px;font-size:12px;">Esc</button>
+      </div>
+      <div style="padding:16px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;">
+        <div class="sub" id="oauth-modal-status">选择登录方式。凭据会通过 AES-256-GCM 加密保存在本机 Vault，支持过期自动轮换。</div>
+
+        <div id="oauth-copilot-pane" style="display:none;flex-direction:column;gap:10px;">
+          <button type="button" class="primary" id="oauth-copilot-start-btn">启动 GitHub Copilot 设备码授权</button>
+          <div id="oauth-copilot-code-box" class="item" style="display:none;text-align:center;">
+            <div class="sub muted">打开验证页并输入下方一次性设备码：</div>
+            <div id="oauth-copilot-user-code" class="mono" style="font-size:26px;font-weight:700;letter-spacing:0.14em;color:var(--accent-ink);margin:6px 0;">----</div>
+            <div class="actions" style="justify-content:center;">
+              <button type="button" id="oauth-copilot-copy-btn">复制设备码</button>
+              <a class="pill-link" id="oauth-copilot-link" href="https://github.com/login/device" target="_blank" rel="noopener">打开 GitHub 授权页 ↗</a>
+            </div>
+          </div>
+        </div>
+
+        <div id="oauth-pkce-pane" style="display:none;flex-direction:column;gap:10px;">
+          <form class="stack" id="oauth-pkce-form">
+            <input name="clientId" placeholder="OAuth Client ID（用于官方 PKCE 授权）" required />
+            <input name="clientSecret" type="password" placeholder="Client Secret（可选）" />
+            <input name="scopes" placeholder="Scopes（留空使用默认）" />
+            <button type="submit" class="primary">生成 PKCE S256 授权链接</button>
+          </form>
+          <div id="oauth-pkce-link-box" class="item" style="display:none;">
+            <div class="sub muted">授权完成后回调将自动回写 Vault，若处于远程环境也可将回调中的 code 粘在下方：</div>
+            <a class="pill-link" id="oauth-pkce-auth-link" href="#" target="_blank" rel="noopener" style="align-self:flex-start;">前往官方授权页 ↗</a>
+            <form id="oauth-pkce-complete-form" style="display:flex;gap:6px;margin-top:6px;">
+              <input name="code" placeholder="粘贴 authorization code" required />
+              <button type="submit" class="primary" style="white-space:nowrap;">完成换取</button>
+            </form>
+          </div>
+          <div style="border-top:1px solid var(--border);padding-top:10px;">
+            <div class="sub" style="margin-bottom:6px;font-weight:600;">或者直接导入 Refresh Token 自动续期</div>
+            <form class="stack" id="oauth-refresh-form">
+              <input name="refreshToken" type="password" placeholder="refresh_token" required />
+              <input name="clientId" placeholder="client_id" required />
+              <input name="clientSecret" type="password" placeholder="client_secret（可选）" />
+              <button type="submit">保存并立即换取 Access Token</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+`
+
 export const MODELS_SCRIPT = `
       let latestCatalog = [];
       let latestProfiles = [];
+      let latestOAuthStatuses = {};
       let activeProviderCat = 'all';
       let openProviderDrawerId = null;
       let modelPickerCallback = null;
       let modelPickerFilter = 'configured';
+      let activeOAuthProvider = null;
+      let activeOAuthState = null;
+      let copilotPollTimer = null;
 
       function fmtCtx(n) {
         if (!n) return '—';
@@ -379,6 +438,8 @@ export const MODELS_SCRIPT = `
             '</div>'
           ) : '';
 
+          const oauthInfo = latestOAuthStatuses[p.id];
+          const supportsOAuth = p.id === 'github-copilot' || p.id === 'openai' || p.id === 'anthropic' || p.id === 'google';
           return '<div class="provider-card ' + (p.configured ? 'configured' : '') + '">' +
             '<div class="provider-head">' +
               '<div class="provider-meta">' +
@@ -390,6 +451,7 @@ export const MODELS_SCRIPT = `
               '</div>' +
               '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">' +
                 '<span class="badge ' + (p.configured ? 'ok' : '') + '">' + (p.configured ? 'Configured' : 'Setup') + '</span>' +
+                (oauthInfo && oauthInfo.connected && oauthInfo.method !== 'api-key' ? '<span class="cap-pill free">OAuth · ' + esc(oauthInfo.autoRefresh ? 'auto' : oauthInfo.method) + '</span>' : '') +
                 (p.flatRatePlan ? '<span class="cap-pill free">$0 Plan</span>' : '') +
               '</div>' +
             '</div>' +
@@ -402,6 +464,7 @@ export const MODELS_SCRIPT = `
             '<div class="actions" style="justify-content:space-between;margin-top:auto;">' +
               '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
                 '<button type="button" data-toggle-prov-drawer="' + esc(p.id) + '" style="padding:5px 10px;font-size:12px;">' + (isOpen ? 'Close' : 'Configure') + '</button>' +
+                (supportsOAuth ? '<button type="button" class="primary" data-oauth-login="' + esc(p.id) + '" style="padding:5px 10px;font-size:12px;">🔐 OAuth 登录</button>' : '') +
                 (p.supportsLiveModels ? '<button type="button" data-sync-provider="' + esc(p.id) + '" style="padding:5px 10px;font-size:12px;">Sync /models</button>' : '') +
               '</div>' +
               (p.isCustom ? '<button type="button" class="danger" data-action="router.removeProvider" data-id="' + esc(p.id) + '" style="padding:5px 9px;font-size:12px;">Remove</button>' : '') +
@@ -559,6 +622,11 @@ export const MODELS_SCRIPT = `
       });
 
       document.getElementById('provider-catalog-grid')?.addEventListener('click', async (ev) => {
+        const oauthBtn = ev.target.closest('button[data-oauth-login]');
+        if (oauthBtn) {
+          openOAuthModal(oauthBtn.dataset.oauthLogin);
+          return;
+        }
         const tog = ev.target.closest('button[data-toggle-prov-drawer]');
         if (tog) {
           const id = tog.dataset.toggleProvDrawer;
@@ -605,5 +673,151 @@ export const MODELS_SCRIPT = `
           notify('Encrypted credentials saved for ' + form.dataset.provider + '.');
           await load();
         } catch (err) { notify(err.message, true); }
+      });
+
+      function stopCopilotPolling() {
+        if (copilotPollTimer) {
+          clearInterval(copilotPollTimer);
+          copilotPollTimer = null;
+        }
+      }
+
+      function closeOAuthModal() {
+        stopCopilotPolling();
+        document.getElementById('oauth-login-modal')?.classList.remove('open');
+      }
+
+      function openOAuthModal(providerId) {
+        stopCopilotPolling();
+        activeOAuthProvider = providerId || 'github-copilot';
+        activeOAuthState = null;
+        const modal = document.getElementById('oauth-login-modal');
+        const title = document.getElementById('oauth-modal-title');
+        const status = document.getElementById('oauth-modal-status');
+        const copPane = document.getElementById('oauth-copilot-pane');
+        const pkcePane = document.getElementById('oauth-pkce-pane');
+        const codeBox = document.getElementById('oauth-copilot-code-box');
+        const linkBox = document.getElementById('oauth-pkce-link-box');
+        if (title) title.textContent = 'OAuth 订阅登录 · ' + activeOAuthProvider;
+        if (status) status.textContent = '凭据通过 AES-256-GCM 加密写入本机 vault.enc.json，支持自动续期轮换。';
+        if (codeBox) codeBox.style.display = 'none';
+        if (linkBox) linkBox.style.display = 'none';
+        if (copPane) copPane.style.display = activeOAuthProvider === 'github-copilot' ? 'flex' : 'none';
+        if (pkcePane) pkcePane.style.display = activeOAuthProvider === 'github-copilot' ? 'none' : 'flex';
+        if (modal) modal.classList.add('open');
+      }
+      window.__nyxOpenOAuthModal = openOAuthModal;
+
+      window.__nyxUpdateOAuthStatuses = function(list) {
+        latestOAuthStatuses = {};
+        if (Array.isArray(list)) {
+          for (const st of list) {
+            if (st && st.providerId) latestOAuthStatuses[st.providerId] = st;
+          }
+        }
+      };
+
+      document.getElementById('oauth-modal-close')?.addEventListener('click', closeOAuthModal);
+      document.getElementById('oauth-login-modal')?.addEventListener('click', (ev) => {
+        if (ev.target.id === 'oauth-login-modal') closeOAuthModal();
+      });
+
+      document.getElementById('oauth-copilot-start-btn')?.addEventListener('click', async () => {
+        const status = document.getElementById('oauth-modal-status');
+        try {
+          if (status) status.textContent = '正在向 GitHub 申请一次性设备码…';
+          const out = await postAction('oauth.copilotStart', {});
+          const r = out.result || {};
+          const codeEl = document.getElementById('oauth-copilot-user-code');
+          const linkEl = document.getElementById('oauth-copilot-link');
+          const codeBox = document.getElementById('oauth-copilot-code-box');
+          if (codeEl) codeEl.textContent = r.userCode || '----';
+          if (linkEl && r.verificationUri) linkEl.href = r.verificationUri;
+          if (codeBox) codeBox.style.display = 'block';
+          if (status) status.textContent = '请在 GitHub 页面完成授权，正在自动轮询状态…';
+          stopCopilotPolling();
+          copilotPollTimer = setInterval(async () => {
+            try {
+              const pOut = await postAction('oauth.copilotPoll', { flowId: r.flowId });
+              const pr = pOut.result || {};
+              if (pr.status === 'authorized') {
+                stopCopilotPolling();
+                if (status) status.textContent = '授权成功！Copilot Token 已加密保存。';
+                notify('GitHub Copilot OAuth 授权成功');
+                await load();
+              } else if (pr.status === 'expired' || pr.status === 'error') {
+                stopCopilotPolling();
+                if (status) status.textContent = '授权失败：' + (pr.error || pr.status);
+              }
+            } catch {}
+          }, Math.max(3000, (r.intervalSec || 5) * 1000));
+        } catch (err) {
+          if (status) status.textContent = '启动失败：' + err.message;
+          notify('Copilot OAuth 启动失败: ' + err.message, true);
+        }
+      });
+
+      document.getElementById('oauth-copilot-copy-btn')?.addEventListener('click', () => {
+        const code = document.getElementById('oauth-copilot-user-code')?.textContent || '';
+        if (code && navigator.clipboard) {
+          navigator.clipboard.writeText(code).then(() => notify('已复制设备码 ' + code)).catch(() => {});
+        }
+      });
+
+      document.getElementById('oauth-pkce-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.target);
+        const status = document.getElementById('oauth-modal-status');
+        try {
+          const redirectUri = location.origin + base + '/api/oauth/callback';
+          const out = await postAction('oauth.pkceStart', {
+            providerId: activeOAuthProvider,
+            clientId: fd.get('clientId'),
+            clientSecret: fd.get('clientSecret') || undefined,
+            scopes: fd.get('scopes') || undefined,
+            redirectUri,
+          });
+          const r = out.result || {};
+          activeOAuthState = r.state;
+          const linkEl = document.getElementById('oauth-pkce-auth-link');
+          const linkBox = document.getElementById('oauth-pkce-link-box');
+          if (linkEl && r.authorizeUrl) linkEl.href = r.authorizeUrl;
+          if (linkBox) linkBox.style.display = 'flex';
+          if (linkBox) linkBox.style.flexDirection = 'column';
+          if (status) status.textContent = 'PKCE S256 授权链接已生成（回调：' + redirectUri + '）。';
+        } catch (err) {
+          notify('生成 PKCE 失败: ' + err.message, true);
+        }
+      });
+
+      document.getElementById('oauth-pkce-complete-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.target);
+        const status = document.getElementById('oauth-modal-status');
+        if (!activeOAuthState) { notify('请先生成 PKCE 授权链接', true); return; }
+        try {
+          await postAction('oauth.pkceComplete', { state: activeOAuthState, code: fd.get('code') });
+          if (status) status.textContent = 'Token 换取成功并已加密写入 Vault！';
+          notify('OAuth PKCE 授权完成');
+          await load();
+        } catch (err) { notify('换取失败: ' + err.message, true); }
+      });
+
+      document.getElementById('oauth-refresh-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.target);
+        const status = document.getElementById('oauth-modal-status');
+        try {
+          await postAction('oauth.saveRefresh', {
+            providerId: activeOAuthProvider,
+            refreshToken: fd.get('refreshToken'),
+            clientId: fd.get('clientId'),
+            clientSecret: fd.get('clientSecret') || undefined,
+          });
+          if (status) status.textContent = 'Refresh Token 已保存并完成首次续期换取！';
+          notify('已启用自动续期 Token');
+          ev.target.reset();
+          await load();
+        } catch (err) { notify('保存失败: ' + err.message, true); }
       });
 `

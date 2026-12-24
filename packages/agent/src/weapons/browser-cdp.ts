@@ -101,9 +101,41 @@ export class MinimalCdpClient {
   }
 }
 
+export interface BrowserRemoteInput {
+  readonly kind: 'click' | 'wheel' | 'text' | 'key' | 'navigate'
+  readonly x?: number
+  readonly y?: number
+  readonly deltaX?: number
+  readonly deltaY?: number
+  readonly button?: 'left' | 'right'
+  readonly text?: string
+  readonly key?: string
+  readonly url?: string
+  readonly navOp?: 'goto' | 'back' | 'forward' | 'reload'
+}
+
+const KEY_CODE_MAP: Readonly<Record<string, { code: string; keyCode: number }>> = {
+  Enter: { code: 'Enter', keyCode: 13 },
+  Backspace: { code: 'Backspace', keyCode: 8 },
+  Tab: { code: 'Tab', keyCode: 9 },
+  Escape: { code: 'Escape', keyCode: 27 },
+  Space: { code: 'Space', keyCode: 32 },
+  ' ': { code: 'Space', keyCode: 32 },
+  ArrowUp: { code: 'ArrowUp', keyCode: 38 },
+  ArrowDown: { code: 'ArrowDown', keyCode: 40 },
+  ArrowLeft: { code: 'ArrowLeft', keyCode: 37 },
+  ArrowRight: { code: 'ArrowRight', keyCode: 39 },
+  Delete: { code: 'Delete', keyCode: 46 },
+  Home: { code: 'Home', keyCode: 36 },
+  End: { code: 'End', keyCode: 35 },
+  PageUp: { code: 'PageUp', keyCode: 33 },
+  PageDown: { code: 'PageDown', keyCode: 34 },
+}
+
 export async function captureRawBrowserFrame(
   cdpBaseUrl: string,
-): Promise<{ ok: boolean; mimeType: string; dataBase64: string; url: string; title: string }> {
+  options?: { readonly format?: 'jpeg' | 'png'; readonly quality?: number },
+): Promise<{ ok: boolean; mimeType: string; dataBase64: string; url: string; title: string; width: number; height: number }> {
   const base = cdpBaseUrl.replace(/\/+$/, '')
   const listRes = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(8_000) })
   if (!listRes.ok) throw new Error(`CDP endpoint ${base} returned HTTP ${listRes.status}`)
@@ -114,14 +146,26 @@ export async function captureRawBrowserFrame(
   await client.connect()
   try {
     await client.send('Page.enable')
-    const shot = await client.send('Page.captureScreenshot', { format: 'png' })
+    const fmt = options?.format === 'jpeg' ? 'jpeg' : 'png'
+    const shotParams: Record<string, unknown> = fmt === 'jpeg'
+      ? { format: 'jpeg', quality: Math.max(20, Math.min(95, options?.quality ?? 72)) }
+      : { format: 'png' }
+    const [shot, metrics] = await Promise.all([
+      client.send('Page.captureScreenshot', shotParams),
+      client.send('Page.getLayoutMetrics').catch(() => ({} as Record<string, unknown>)),
+    ])
     const b64 = typeof shot.data === 'string' ? shot.data : ''
+    const vp = (metrics.cssLayoutViewport ?? metrics.layoutViewport) as { clientWidth?: number; clientHeight?: number } | undefined
+    const width = typeof vp?.clientWidth === 'number' && vp.clientWidth > 0 ? Math.round(vp.clientWidth) : 1280
+    const height = typeof vp?.clientHeight === 'number' && vp.clientHeight > 0 ? Math.round(vp.clientHeight) : 800
     return {
       ok: b64.length > 0,
-      mimeType: 'image/png',
+      mimeType: fmt === 'jpeg' ? 'image/jpeg' : 'image/png',
       dataBase64: b64,
       url: page.url ?? '',
       title: page.title ?? '',
+      width,
+      height,
     }
   } finally {
     client.close()
@@ -130,8 +174,8 @@ export async function captureRawBrowserFrame(
 
 export async function dispatchBrowserRemoteInput(
   cdpBaseUrl: string,
-  input: { readonly kind: 'click' | 'text' | 'key'; readonly x?: number; readonly y?: number; readonly text?: string; readonly key?: string },
-): Promise<{ ok: boolean }> {
+  input: BrowserRemoteInput,
+): Promise<{ ok: boolean; url?: string }> {
   const base = cdpBaseUrl.replace(/\/+$/, '')
   const listRes = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(8_000) })
   if (!listRes.ok) throw new Error(`CDP endpoint ${base} returned HTTP ${listRes.status}`)
@@ -142,8 +186,19 @@ export async function dispatchBrowserRemoteInput(
   await client.connect()
   try {
     if (input.kind === 'click' && typeof input.x === 'number' && typeof input.y === 'number') {
-      await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: input.x, y: input.y, button: 'left', clickCount: 1 })
-      await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: input.x, y: input.y, button: 'left', clickCount: 1 })
+      const btn = input.button === 'right' ? 'right' : 'left'
+      await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: input.x, y: input.y, button: btn, clickCount: 1 })
+      await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: input.x, y: input.y, button: btn, clickCount: 1 })
+      return { ok: true }
+    }
+    if (input.kind === 'wheel') {
+      await client.send('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: typeof input.x === 'number' ? input.x : 400,
+        y: typeof input.y === 'number' ? input.y : 300,
+        deltaX: typeof input.deltaX === 'number' ? input.deltaX : 0,
+        deltaY: typeof input.deltaY === 'number' ? input.deltaY : 240,
+      })
       return { ok: true }
     }
     if (input.kind === 'text' && typeof input.text === 'string') {
@@ -151,9 +206,39 @@ export async function dispatchBrowserRemoteInput(
       return { ok: true }
     }
     if (input.kind === 'key' && typeof input.key === 'string') {
-      await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: input.key })
-      await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: input.key })
+      const mapped = KEY_CODE_MAP[input.key]
+      const keyVal = input.key === 'Space' ? ' ' : input.key
+      const extra = mapped !== undefined
+        ? { code: mapped.code, windowsVirtualKeyCode: mapped.keyCode, nativeVirtualKeyCode: mapped.keyCode }
+        : {}
+      await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: keyVal, ...extra })
+      await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: keyVal, ...extra })
       return { ok: true }
+    }
+    if (input.kind === 'navigate') {
+      await client.send('Page.enable')
+      const op = input.navOp ?? 'goto'
+      if (op === 'reload') {
+        await client.send('Page.reload', { ignoreCache: false })
+        return { ok: true }
+      }
+      if (op === 'back' || op === 'forward') {
+        const hist = await client.send('Page.getNavigationHistory')
+        const idx = typeof hist.currentIndex === 'number' ? hist.currentIndex : 0
+        const entries = Array.isArray(hist.entries) ? hist.entries as { id?: number; url?: string }[] : []
+        const targetEntry = entries[op === 'back' ? idx - 1 : idx + 1]
+        if (typeof targetEntry?.id === 'number') {
+          await client.send('Page.navigateToHistoryEntry', { entryId: targetEntry.id })
+          return { ok: true, ...(targetEntry.url ? { url: targetEntry.url } : {}) }
+        }
+        return { ok: false }
+      }
+      if (typeof input.url === 'string' && input.url.trim().length > 0) {
+        const rawUrl = /^https?:\/\//i.test(input.url.trim()) ? input.url.trim() : `https://${input.url.trim()}`
+        await client.send('Page.navigate', { url: rawUrl })
+        return { ok: true, url: rawUrl }
+      }
+      return { ok: false }
     }
     return { ok: false }
   } finally {

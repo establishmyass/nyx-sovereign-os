@@ -188,4 +188,178 @@ describe('@nyx-os/web', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('supports RFC 8291 Web Push aes128gcm, TTS browser fallback, kb.ingest, bot.importBundle, and live SSE approval unblock', async () => {
+    const { createDecipheriv, createECDH, createHmac, randomBytes } = await import('node:crypto')
+    const { deflateRawSync } = await import('node:zlib')
+    const { CredentialsVault } = await import('@nyx-os/kernel')
+    const { createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } = await import('../src/index.ts')
+
+    // 1. RFC 8291 round-trip decryption verification
+    const uaEcdh = createECDH('prime256v1')
+    uaEcdh.generateKeys()
+    const uaPub = uaEcdh.getPublicKey()
+    const authSecret = randomBytes(16)
+    const plainJson = JSON.stringify({ title: 'Nyx Alert', body: 'Approve action' })
+    const packet = encryptWebPushPayload(plainJson, uaPub.toString('base64url'), authSecret.toString('base64url'))
+    const salt = packet.subarray(0, 16)
+    const idlen = packet[20]!
+    const asPub = packet.subarray(21, 21 + idlen)
+    const bodyCt = packet.subarray(21 + idlen)
+    const shared = uaEcdh.computeSecret(asPub)
+    const prkKey = createHmac('sha256', authSecret).update(shared).digest()
+    const ikm = createHmac('sha256', prkKey).update(Buffer.concat([Buffer.from('WebPush: info\0'), uaPub, asPub, Buffer.from([1])])).digest()
+    const prk = createHmac('sha256', salt).update(ikm).digest()
+    const cek = createHmac('sha256', prk).update(Buffer.concat([Buffer.from('Content-Encoding: aes128gcm\0'), Buffer.from([1])])).digest().subarray(0, 16)
+    const nonce = createHmac('sha256', prk).update(Buffer.concat([Buffer.from('Content-Encoding: nonce\0'), Buffer.from([1])])).digest().subarray(0, 12)
+    const decipher = createDecipheriv('aes-128-gcm', cek, nonce)
+    decipher.setAuthTag(bodyCt.subarray(bodyCt.length - 16))
+    const decrypted = Buffer.concat([decipher.update(bodyCt.subarray(0, bodyCt.length - 16)), decipher.final()])
+    expect(decrypted[decrypted.length - 1]).toBe(0x02)
+    expect(decrypted.subarray(0, decrypted.length - 1).toString('utf8')).toBe(plainJson)
+
+    const dir = mkdtempSync(join(tmpdir(), 'nyx-v41-web-'))
+    try {
+      const vault = new CredentialsVault({ homeDir: dir, masterKey: 'v41-web-master' })
+      const vapid = getOrCreateVapidKeys(vault)
+      const authHeader = createVapidAuthHeader('https://fcm.googleapis.com/fcm/send/abc', vapid)
+      expect(authHeader.startsWith('vapid t=')).toBe(true)
+      expect(authHeader).toContain(`, k=${vapid.publicKeyBase64Url}`)
+
+      kernel = new NyxKernel()
+      http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'v41-tok' })
+      const tools = new ToolRegistry(kernel)
+      const prompts = new SystemPromptRegistry()
+      kernel.provide('vault', vault)
+      kernel.provide('http', http)
+      kernel.provide('tools', tools)
+      kernel.provide('prompts', prompts)
+
+      let llmCall = 0
+      const llm = await kernel.mount(new NyxLlmService())
+      llm.setDriver('anthropic', async function* () {
+        llmCall += 1
+        if (llmCall === 1) {
+          yield {
+            type: 'tool-call',
+            call: { id: 'tc-ask-1', name: 'bash_exec', arguments: { command: 'echo ok' } },
+          }
+          yield { type: 'done', stopReason: 'tool_use', routeUsed: 'anthropic/claude-opus-5-5' }
+          return
+        }
+        yield { type: 'text-delta', delta: 'Approved and resumed!' }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-opus-5-5' }
+      })
+
+      const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
+      await kernel.mount(new NyxSentinelService({
+        auditDbPath: ':memory:',
+        blockOnAsk: true,
+        rules: [{ toolPattern: '^bash_exec$', action: 'ask', reason: 'Confirm shell exec' }],
+      }))
+      await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
+      await kernel.mount(new NyxSkydiveService({}))
+      await kernel.mount(new NyxAgentService({ dbPath: ':memory:', workspaceRoot: dir, schedulerIntervalMs: 0 }))
+      await kernel.mount(new NyxWebService({}))
+      await http.listen()
+
+      const htmlRes = await fetch(`${http.baseUrl}/?token=v41-tok`)
+      const html = await htmlRes.text()
+      expect(html).toContain('tab-marketplace')
+      expect(html).toContain('oauth-login-modal')
+      expect(html).toContain('push-toggle-btn')
+      expect(html).toContain('chat-call-btn')
+
+      // 2. TTS unconfigured graceful browser-speech fallback
+      const ttsRes = await fetch(`${http.baseUrl}/api/voice/tts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer v41-tok' },
+        body: JSON.stringify({ text: 'hello voice' }),
+      })
+      expect(ttsRes.status).toBe(200)
+      const ttsJson = await ttsRes.json() as { ok: boolean; fallback?: string }
+      expect(ttsJson.ok).toBe(false)
+      expect(ttsJson.fallback).toBe('browser-speech')
+
+      // 3. kb.ingest on deflated DOCX base64
+      const nameBuf = Buffer.from('word/document.xml', 'utf8')
+      const xmlBuf = Buffer.from('<w:document><w:p><w:r><w:t>Quarterly OKR Target 99%</w:t></w:r></w:p></w:document>', 'utf8')
+      const comp = deflateRawSync(xmlBuf)
+      const lh = Buffer.alloc(30)
+      lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(8, 8)
+      lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(xmlBuf.length, 22); lh.writeUInt16LE(nameBuf.length, 26)
+      const ch = Buffer.alloc(46)
+      ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(8, 10)
+      ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(xmlBuf.length, 24); ch.writeUInt16LE(nameBuf.length, 28); ch.writeUInt32LE(0, 42)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(1, 8); eocd.writeUInt16LE(1, 10)
+      eocd.writeUInt32LE(ch.length + nameBuf.length, 12); eocd.writeUInt32LE(lh.length + nameBuf.length + comp.length, 16)
+      const miniDocx = Buffer.concat([lh, nameBuf, comp, ch, nameBuf, eocd])
+
+      const kbRes = await fetch(`${http.baseUrl}/api/action`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer v41-tok' },
+        body: JSON.stringify({
+          action: 'kb.ingest',
+          payload: { filename: 'okr.docx', mimeType: 'application/octet-stream', dataBase64: miniDocx.toString('base64') },
+        }),
+      })
+      expect(kbRes.status).toBe(200)
+      const kbJson = await kbRes.json() as { result: { chunksStored: number; documentKind: string } }
+      expect(kbJson.result.documentKind).toBe('docx')
+      expect(kbJson.result.chunksStored).toBeGreaterThanOrEqual(1)
+      expect(memory.recall({ query: 'Quarterly OKR Target' }).length).toBeGreaterThanOrEqual(1)
+
+      // 4. bot.importBundle creates teammate + avatar
+      const impRes = await fetch(`${http.baseUrl}/api/action`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer v41-tok' },
+        body: JSON.stringify({
+          action: 'bot.importBundle',
+          payload: {
+            bundle: { name: 'Iris', role: 'researcher', personaPrompt: 'Deep dive analyst', avatar: { shape: 'pebble', color: 'obsidian-gold', expression: 'happy', accessory: 'halo' } },
+          },
+        }),
+      })
+      expect(impRes.status).toBe(200)
+      const impJson = await impRes.json() as { result: { id: string; name: string } }
+      expect(impJson.result.name).toBe('Iris')
+      expect(memory.listBotAvatars().some(a => a.botId === impJson.result.id && a.shape === 'pebble')).toBe(true)
+
+      // 5. Inline SSE approval-requested unblocks paused handleAskHold turn cleanly
+      const sseRes = await fetch(`${http.baseUrl}/api/chat/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer v41-tok' },
+        body: JSON.stringify({ sessionId: 'sess-inline-ap', message: 'clean temp', role: 'coder' }),
+      })
+      expect(sseRes.status).toBe(200)
+      const reader = sseRes.body!.getReader()
+      const dec = new TextDecoder()
+      let fullSse = ''
+      let decided = false
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        fullSse += dec.decode(value, { stream: true })
+        if (!decided && fullSse.includes('event: approval-requested')) {
+          const m = /event: approval-requested\ndata: (\{[^\n]+\})/.exec(fullSse)
+          if (m?.[1]) {
+            const payload = JSON.parse(m[1]) as { code: string }
+            decided = true
+            await fetch(`${http.baseUrl}/api/action`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', authorization: 'Bearer v41-tok' },
+              body: JSON.stringify({ action: 'sentinel.decide', payload: { code: payload.code, decision: 'approve' } }),
+            })
+          }
+        }
+      }
+      expect(decided).toBe(true)
+      expect(fullSse).toContain('event: tool-end')
+      expect(fullSse).toContain('Approved and resumed!')
+      expect(fullSse).toContain('event: done')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

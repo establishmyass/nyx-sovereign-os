@@ -18,9 +18,11 @@ import { isIP } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
+import { extractDocumentText, isBinaryDocument } from '../doc-extract.ts'
 import type { AgentSessionStore } from '../session-store.ts'
 import {
   assertSafeFilePath,
+  buildSanitizedChildEnv,
   wrapSandboxedCommand,
   type PathConfinementMode,
   type SandboxMode,
@@ -225,6 +227,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
         try {
           const { stdout, stderr } = await execFileAsync(wrapped.file, wrapped.args, {
             cwd,
+            env: buildSanitizedChildEnv(process.env),
             timeout: timeoutMs,
             maxBuffer: 1_048_576,
             signal: callCtx.signal,
@@ -260,7 +263,11 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
             ? resolvePath(args.cwd)
             : ctx.workspaceRoot
           const id = `proc_${++procSeq}`
-          const child = spawn('bash', ['-lc', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+          const child = spawn('bash', ['-lc', command], {
+            cwd,
+            env: buildSanitizedChildEnv(process.env),
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
           const rec: ManagedProcess = { id, command, child, startedAt: Date.now(), stdout: '', stderr: '', exitCode: null }
           child.stdout?.on('data', (chunk: Buffer) => { rec.stdout = appendBounded(rec.stdout, chunk) })
           child.stderr?.on('data', (chunk: Buffer) => { rec.stderr = appendBounded(rec.stderr, chunk) })
@@ -295,7 +302,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'fs_read',
-      description: 'Read a UTF-8 file slice with optional 1-indexed startLine and endLine.',
+      description: 'Read a UTF-8 file slice (or automatically extract structured text/tables from `.pdf`, `.docx`, `.xlsx`, `.pptx`) with optional 1-indexed startLine and endLine.',
       parameters: {
         path: { type: 'string', required: true },
         startLine: { type: 'integer' },
@@ -303,12 +310,22 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
       },
       execute: (args) => {
         const target = resolvePath(String(args.path ?? ''))
-        const raw = readFileSync(target, 'utf8')
-        const lines = raw.split(/\r?\n/)
+        const rawBuf = readFileSync(target)
+        const docInfo = isBinaryDocument(target, rawBuf.subarray(0, 8))
+          ? extractDocumentText(rawBuf, target)
+          : { kind: 'text' as const, text: rawBuf.toString('utf8'), sections: 1 }
+        const lines = docInfo.text.split(/\r?\n/)
         const start = typeof args.startLine === 'number' ? Math.max(1, Math.floor(args.startLine)) : 1
         const end = typeof args.endLine === 'number' ? Math.min(lines.length, Math.floor(args.endLine)) : Math.min(lines.length, start + 399)
         const slice = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join('\n')
-        return { path: target, totalLines: lines.length, startLine: start, endLine: end, content: slice.slice(0, 65_536) }
+        return {
+          path: target,
+          documentKind: docInfo.kind,
+          totalLines: lines.length,
+          startLine: start,
+          endLine: end,
+          content: slice.slice(0, 65_536),
+        }
       },
     }),
 

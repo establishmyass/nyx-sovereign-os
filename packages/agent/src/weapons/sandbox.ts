@@ -83,3 +83,16 @@ export function wrapSandboxedCommand(
   }
   return { file: 'bash', args: ['-lc', command] }
 }
+
+const SECRET_ENV_PATTERN = /^(NYX_AUTH_TOKEN|NYX_SHARE_SECRET|NYX_VAULT_.*|SOVEREIGN_.*_(SECRET|KEY|TOKEN)|.*_(API_KEY|PRIVATE_KEY|ACCESS_KEY|SECRET_KEY|MASTER_KEY|PRIVATE_JWK|TOKEN|PASSWORD|PASSWD)|.*_SECRET(_.*)?)$/i
+
+/** Return a shallow copy of process env with Vault, auth, and provider secrets scrubbed for child shells. */
+export function buildSanitizedChildEnv(sourceEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {}
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v === undefined) continue
+    if (SECRET_ENV_PATTERN.test(k)) continue
+    clean[k] = v
+  }
+  return clean
+}

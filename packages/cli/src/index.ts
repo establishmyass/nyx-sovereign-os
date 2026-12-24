@@ -38,6 +38,8 @@ export interface NyxOsBootOptions {
   readonly authToken?: string
   readonly env?: NodeJS.ProcessEnv
   readonly enableTelegramPolling?: boolean
+  readonly enableDiscordGateway?: boolean
+  readonly enableFeishuWs?: boolean
   readonly sentinelBlockOnAsk?: boolean
   readonly watchdogIntervalMs?: number
   readonly schedulerIntervalMs?: number
@@ -161,6 +163,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const channels = await kernel.mount(new NyxChannelsService({
     dbPath: join(dbDir, 'channels.sqlite'),
     enableTelegramPolling: options.enableTelegramPolling ?? true,
+    enableDiscordGateway: options.enableDiscordGateway ?? options.enableTelegramPolling ?? true,
+    enableFeishuWs: options.enableFeishuWs ?? options.enableTelegramPolling ?? true,
     ...(discordCh === undefined ? {} : { discordDefaultChannelId: discordCh }),
     ...(slackCh === undefined ? {} : { slackDefaultChannel: slackCh }),
     ...(emailFrom === undefined ? {} : { emailFromAddress: emailFrom }),
@@ -392,6 +396,22 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       sessionId: `slack:${ev.channel}:${ev.threadTs}`,
       message: ev.text,
       actor: `slack:${ev.user}`,
+    })
+    return res.text
+  })
+  channels.setFeishuHook(async (msg) => {
+    const res = await agent.chat({
+      sessionId: `feishu:${msg.chatId || msg.senderId}`,
+      message: msg.text,
+      actor: `feishu:${msg.senderId}`,
+    })
+    return res.text
+  })
+  channels.setDiscordHook(async (msg) => {
+    const res = await agent.chat({
+      sessionId: `discord:${msg.channelId}`,
+      message: msg.content,
+      actor: `discord:${msg.authorId}`,
     })
     return res.text
   })

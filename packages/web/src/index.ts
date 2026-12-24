@@ -9,6 +9,9 @@ import {
   KNOWN_VAULT_SECRET_KEYS,
   captureRawBrowserFrame,
   dispatchBrowserRemoteInput,
+  extractDocumentText,
+  isBinaryDocument,
+  type BrowserRemoteInput,
   type NyxAgentService,
 } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
@@ -62,8 +65,10 @@ import type {
   SkydiveSurface,
 } from '@nyx-os/skydive'
 import { NYX_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
+import { WebPushHub } from './web-push.ts'
 
 export { NYX_ICON_SVG, SOVEREIGN_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
+export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } from './web-push.ts'
 
 const MEMORY_CATEGORIES = new Set<MemoryCategory>([
   'identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge',
@@ -76,7 +81,7 @@ const VALID_PRIORITIES = new Set<RoutingPriority>([
   'balanced', 'quality', 'latency', 'cost', 'pc-gpu-preferred', 'sovereign-local',
 ])
 
-const SW_JS = `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('push',e=>{const d=e.data?e.data.text():'Nyx OS Notification';e.waitUntil(self.registration.showNotification('Nyx OS',{body:d}));});`
+const SW_JS = `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('push',e=>{let p={title:'Nyx OS',body:'Notification',url:'/'};try{if(e.data){const j=e.data.json();p=Object.assign(p,j);}}catch{if(e.data)p.body=e.data.text();}e.waitUntil(self.registration.showNotification(p.title,{body:p.body,tag:p.tag||'nyx-os',data:{url:p.url||'/'}}));});self.addEventListener('notificationclick',e=>{e.notification.close();const u=(e.notification.data&&e.notification.data.url)||'/';e.waitUntil(self.clients.matchAll({type:'window'}).then(cs=>{for(const c of cs){if('focus' in c)return c.focus();}return self.clients.openWindow(u);}));});`
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
@@ -97,6 +102,7 @@ export interface NyxWebOptions {
 export class NyxWebService extends BaseNyxService {
   private readonly opts: NyxWebOptions
   private readonly disposers: Disposer[] = []
+  private readonly pushHub = new WebPushHub()
 
   constructor(options: NyxWebOptions = {}) {
     super('web')
@@ -107,6 +113,26 @@ export class NyxWebService extends BaseNyxService {
     super.start(kernel)
     const http = kernel.get<NyxHttpServer>('http')
     if (http === undefined) return
+
+    const vaultRef = () => this.kernelRef?.get<CredentialsVault>('vault')
+    this.disposers.push(
+      kernel.on<{ title?: string; body?: string; urgency?: string }>('pulse:notify', (msg) => {
+        if (msg?.urgency === 'high' || msg?.urgency === 'critical' || msg?.title) {
+          void this.pushHub.broadcast({
+            title: msg.title ?? 'Nyx Pulse',
+            body: String(msg.body ?? '').slice(0, 240),
+            tag: `pulse-${msg.urgency ?? 'normal'}`,
+          }, vaultRef())
+        }
+      }),
+      kernel.on<{ code?: string; toolName?: string; reason?: string }>('sentinel:approval-requested', (ap) => {
+        void this.pushHub.broadcast({
+          title: `Nyx 需要授权 [${ap?.code ?? ''}]`,
+          body: `${ap?.toolName ?? 'action'} — ${String(ap?.reason ?? '').slice(0, 160)}`,
+          tag: `approval-${ap?.code ?? 'pending'}`,
+        }, vaultRef())
+      }),
+    )
 
     const title = this.opts.title ?? 'Nyx OS v4.0 · Sovereign Agent Cockpit'
     const browserLivePath = this.opts.browserLivePath ?? '/browser-live/vnc.html'
@@ -297,17 +323,136 @@ export class NyxWebService extends BaseNyxService {
         }),
         http.register({
           kind: 'exact',
+          method: 'POST',
+          path: `${base}/api/voice/tts`,
+          auth: 'required',
+          handler: async (req, res) => {
+            const raw = await readBoundedBody(req, maxBodyBytes)
+            if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return }
+            let body: Record<string, unknown> = {}
+            try { body = asRecord(JSON.parse(raw.toString('utf8'))) } catch { body = {} }
+            const text = asString(body.text)
+            if (!text) { writeJson(res, 400, { ok: false, error: 'missing_text' }); return }
+            const llm = this.kernelRef?.get<NyxLlmService>('llm')
+            if (llm === undefined) {
+              writeJson(res, 200, { ok: false, fallback: 'browser-speech', reason: 'llm_unavailable' })
+              return
+            }
+            try {
+              const audio = await llm.synthesizeSpeech({ text: text.slice(0, 1200) })
+              writeJson(res, 200, { ok: true, ...audio })
+            } catch (error) {
+              writeJson(res, 200, {
+                ok: false,
+                fallback: 'browser-speech',
+                reason: error instanceof Error ? error.message : String(error),
+              })
+            }
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/push/vapid-public-key`,
+          auth: 'required',
+          handler: (_req, res) => {
+            const status = this.pushHub.status(this.kernelRef?.get<CredentialsVault>('vault'))
+            writeJson(res, 200, { ok: true, ...status })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: `${base}/api/push/subscribe`,
+          auth: 'required',
+          handler: async (req, res) => {
+            const raw = await readBoundedBody(req, 16_384)
+            if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return }
+            try {
+              const p = asRecord(JSON.parse(raw.toString('utf8')))
+              const keys = asRecord(p.keys)
+              const endpoint = asString(p.endpoint)
+              const p256dh = asString(keys.p256dh)
+              const auth = asString(keys.auth)
+              if (!endpoint || !p256dh || !auth) {
+                writeJson(res, 400, { ok: false, error: 'invalid_subscription' })
+                return
+              }
+              this.pushHub.subscribe({ endpoint, keys: { p256dh, auth } }, this.kernelRef?.get<CredentialsVault>('vault'))
+              writeJson(res, 200, { ok: true, ...this.pushHub.status(this.kernelRef?.get<CredentialsVault>('vault')) })
+            } catch (error) {
+              writeJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+            }
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'DELETE',
+          path: `${base}/api/push/subscribe`,
+          auth: 'required',
+          handler: async (req, res, url) => {
+            let endpoint = url.searchParams.get('endpoint') ?? ''
+            if (!endpoint) {
+              const raw = await readBoundedBody(req, 16_384)
+              if (raw) {
+                try { endpoint = asString(asRecord(JSON.parse(raw.toString('utf8'))).endpoint) ?? '' } catch { endpoint = '' }
+              }
+            }
+            const removed = endpoint ? this.pushHub.unsubscribe(endpoint, this.kernelRef?.get<CredentialsVault>('vault')) : false
+            writeJson(res, 200, { ok: true, removed, ...this.pushHub.status(this.kernelRef?.get<CredentialsVault>('vault')) })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'POST',
+          path: `${base}/api/push/test`,
+          auth: 'required',
+          handler: async (_req, res) => {
+            const out = await this.pushHub.broadcast({
+              title: 'Nyx OS 推送已连接',
+              body: '审批请求和重要提醒现在会实时推送到你的设备。',
+              tag: 'nyx-test',
+            }, this.kernelRef?.get<CredentialsVault>('vault'))
+            writeJson(res, 200, { ok: true, ...out })
+          },
+        }),
+        http.register({
+          kind: 'exact',
+          method: 'GET',
+          path: `${base}/api/oauth/callback`,
+          auth: 'anonymous',
+          handler: async (_req, res, url) => {
+            const code = url.searchParams.get('code') ?? ''
+            const state = url.searchParams.get('state') ?? ''
+            const llm = this.kernelRef?.get<NyxLlmService>('llm')
+            const vault = this.kernelRef?.get<CredentialsVault>('vault')
+            if (!code || !state || llm === undefined) {
+              writeText(res, 400, 'text/html; charset=utf-8', '<!doctype html><html><body style="font-family:system-ui;background:#0d0e11;color:#f2f3f5;padding:32px;"><h3>OAuth callback incomplete</h3><p>Missing code, state, or LLM service.</p></body></html>')
+              return
+            }
+            try {
+              const out = await llm.oauth.completePkceFlow({ state, code }, vault)
+              writeText(res, 200, 'text/html; charset=utf-8', `<!doctype html><html><body style="font-family:system-ui;background:#0d0e11;color:#f2f3f5;padding:32px;"><h3>Connected ${out.providerId}</h3><p>Token encrypted in Vault. You can close this tab and return to Nyx OS.</p><script>setTimeout(()=>window.close(),1200)</script></body></html>`)
+            } catch (error) {
+              const msg = error instanceof Error ? error.message : String(error)
+              writeText(res, 400, 'text/html; charset=utf-8', `<!doctype html><html><body style="font-family:system-ui;background:#0d0e11;color:#f2f3f5;padding:32px;"><h3>OAuth Error</h3><p>${msg.replaceAll('<', '&lt;')}</p></body></html>`)
+            }
+          },
+        }),
+        http.register({
+          kind: 'exact',
           method: 'GET',
           path: `${base}/api/browser/frame`,
           auth: 'required',
-          handler: async (_req, res) => {
+          handler: async (_req, res, url) => {
             const agent = this.kernelRef?.get<NyxAgentService>('agent')
             if (agent === undefined) {
               writeJson(res, 503, { ok: false, error: 'agent_unavailable' })
               return
             }
             try {
-              const frame = await captureRawBrowserFrame(agent.cdpBaseUrl)
+              const format = url.searchParams.get('format') === 'jpeg' ? 'jpeg' : 'png'
+              const frame = await captureRawBrowserFrame(agent.cdpBaseUrl, { format, quality: 68 })
               writeJson(res, 200, frame)
             } catch (error) {
               writeJson(res, 502, { ok: false, error: error instanceof Error ? error.message : String(error) })
@@ -332,13 +477,22 @@ export class NyxWebService extends BaseNyxService {
             }
             try {
               const p = asRecord(JSON.parse(raw.toString('utf8')))
-              const kind = p.kind === 'text' || p.kind === 'key' ? p.kind : 'click'
+              const validKinds = new Set(['click', 'wheel', 'text', 'key', 'navigate'])
+              const kind = (typeof p.kind === 'string' && validKinds.has(p.kind) ? p.kind : 'click') as BrowserRemoteInput['kind']
+              const navAction = p.navAction === 'back' || p.navAction === 'forward' || p.navAction === 'reload'
+                ? p.navAction
+                : undefined
               const out = await dispatchBrowserRemoteInput(agent.cdpBaseUrl, {
                 kind,
                 ...(typeof p.x === 'number' ? { x: p.x } : {}),
                 ...(typeof p.y === 'number' ? { y: p.y } : {}),
+                ...(p.button === 'right' || p.button === 'left' ? { button: p.button } : {}),
+                ...(typeof p.deltaX === 'number' ? { deltaX: p.deltaX } : {}),
+                ...(typeof p.deltaY === 'number' ? { deltaY: p.deltaY } : {}),
                 ...(typeof p.text === 'string' ? { text: p.text } : {}),
                 ...(typeof p.key === 'string' ? { key: p.key } : {}),
+                ...(typeof p.url === 'string' ? { url: p.url } : {}),
+                ...(navAction === undefined ? {} : { navAction }),
               })
               writeJson(res, 200, out)
             } catch (error) {
@@ -470,6 +624,9 @@ export class NyxWebService extends BaseNyxService {
       commerceOrders: agent === undefined ? [] : agent.listCommerceOrders(20),
       vaultStatus: vault === undefined ? [] : vault.listSecretStatus(KNOWN_VAULT_SECRET_KEYS),
       vaultKeys: vault === undefined ? [] : vault.listVaultKeys(),
+      oauthStatuses: llm === undefined ? [] : llm.oauth.listStatuses(vault),
+      pairingCodes: mesh === undefined ? [] : mesh.listPairingCodes(),
+      pushStatus: this.pushHub.status(vault),
     }
   }
 
@@ -512,6 +669,27 @@ export class NyxWebService extends BaseNyxService {
     const ac = new AbortController()
     req.on('close', () => { ac.abort() })
     const sse = openSseStream(res)
+    let activeTurnSessionId = sessionId
+    const matchesSession = (ev: unknown): boolean => {
+      const sid = typeof ev === 'object' && ev !== null && 'sessionId' in ev
+        ? (ev as { sessionId?: unknown }).sessionId
+        : undefined
+      if (typeof sid !== 'string' || sid.length === 0) return true
+      if (!activeTurnSessionId) return true
+      return sid === activeTurnSessionId
+    }
+    const offApproval = this.kernelRef?.on('sentinel:approval-requested', (d) => {
+      if (matchesSession(d)) sse.send('approval-requested', d)
+    })
+    const offDraft = this.kernelRef?.on('forge:draft-staged', (d) => {
+      if (matchesSession(d)) sse.send('draft-staged', d)
+    })
+    const offCommerce = this.kernelRef?.on('commerce:checkout-staged', (d) => {
+      if (matchesSession(d)) sse.send('commerce-staged', d)
+    })
+    const offTakeover = this.kernelRef?.on('browser:takeover-requested', (d) => {
+      if (matchesSession(d)) sse.send('takeover-requested', d)
+    })
     try {
       await agent.chat({
         ...(sessionId === undefined ? {} : { sessionId }),
@@ -524,12 +702,17 @@ export class NyxWebService extends BaseNyxService {
         actor: 'web-cockpit',
         signal: ac.signal,
         onEvent: (event) => {
+          if (event.type === 'session') activeTurnSessionId = event.sessionId
           sse.send(event.type, event)
         },
       })
     } catch (error) {
       sse.send('error', { error: error instanceof Error ? error.message : String(error) })
     } finally {
+      offApproval?.()
+      offDraft?.()
+      offCommerce?.()
+      offTakeover?.()
       sse.close()
     }
   }
@@ -1222,6 +1405,166 @@ export class NyxWebService extends BaseNyxService {
       const taskId = asString(payload.taskId)
       if (taskId === undefined) throw new Error('taskId is required.')
       return { task: mesh.cancelA2ATask(taskId) ?? null }
+    }
+
+    if (action === 'mesh.createPairCode') {
+      const mesh = this.kernel.require<NyxMeshService>('mesh')
+      const ttlMs = typeof payload.ttlMs === 'number' ? payload.ttlMs : 600_000
+      return mesh.createPairingCode(ttlMs)
+    }
+
+    if (action === 'oauth.copilotStart') {
+      const llm = this.kernel.require<NyxLlmService>('llm')
+      return llm.oauth.startCopilotDeviceFlow()
+    }
+
+    if (action === 'oauth.copilotPoll') {
+      const llm = this.kernel.require<NyxLlmService>('llm')
+      const flowId = asString(payload.flowId)
+      if (flowId === undefined) throw new Error('flowId is required.')
+      return llm.oauth.pollCopilotDeviceFlow(flowId, this.kernelRef?.get<CredentialsVault>('vault'))
+    }
+
+    if (action === 'oauth.pkceStart') {
+      const llm = this.kernel.require<NyxLlmService>('llm')
+      const providerId = asString(payload.providerId)
+      const clientId = asString(payload.clientId)
+      const redirectUri = asString(payload.redirectUri)
+      if (!providerId || !clientId || !redirectUri) {
+        throw new Error('oauth.pkceStart requires providerId, clientId, and redirectUri.')
+      }
+      const clientSecret = asString(payload.clientSecret)
+      const scopes = asString(payload.scopes)
+      const authorizeUrl = asString(payload.authorizeUrl)
+      const tokenUrl = asString(payload.tokenUrl)
+      return llm.oauth.startPkceFlow({
+        providerId,
+        clientId,
+        redirectUri,
+        ...(clientSecret === undefined ? {} : { clientSecret }),
+        ...(scopes === undefined ? {} : { scopes }),
+        ...(authorizeUrl === undefined ? {} : { authorizeUrl }),
+        ...(tokenUrl === undefined ? {} : { tokenUrl }),
+      })
+    }
+
+    if (action === 'oauth.pkceComplete') {
+      const llm = this.kernel.require<NyxLlmService>('llm')
+      const state = asString(payload.state)
+      const code = asString(payload.code)
+      if (!state || !code) throw new Error('state and code are required.')
+      return llm.oauth.completePkceFlow({ state, code }, this.kernelRef?.get<CredentialsVault>('vault'))
+    }
+
+    if (action === 'oauth.saveRefresh') {
+      const llm = this.kernel.require<NyxLlmService>('llm')
+      const providerId = asString(payload.providerId)
+      const refreshToken = asString(payload.refreshToken)
+      const clientId = asString(payload.clientId)
+      if (!providerId || !refreshToken || !clientId) {
+        throw new Error('providerId, refreshToken, and clientId are required.')
+      }
+      const clientSecret = asString(payload.clientSecret)
+      const tokenUrl = asString(payload.tokenUrl)
+      return llm.oauth.saveRefreshCredentials({
+        providerId,
+        refreshToken,
+        clientId,
+        ...(clientSecret === undefined ? {} : { clientSecret }),
+        ...(tokenUrl === undefined ? {} : { tokenUrl }),
+      }, this.kernelRef?.get<CredentialsVault>('vault'))
+    }
+
+    if (action === 'skill.install') {
+      const agent = this.kernel.require<NyxAgentService>('agent')
+      const name = asString(payload.name)
+      const content = typeof payload.content === 'string' ? payload.content.trim() : ''
+      if (!name || !content) throw new Error('Skill name and content are required.')
+      return agent.crystallizeSkill({
+        name,
+        description: asString(payload.description) ?? `Installed playbook: ${name}`,
+        triggers: Array.isArray(payload.triggers) ? payload.triggers.map(String) : [name],
+        stepsMarkdown: content,
+        actor: 'marketplace',
+        requireDiffApproval: false,
+      })
+    }
+
+    if (action === 'bot.importBundle') {
+      const agent = this.kernel.require<NyxAgentService>('agent')
+      const memory = this.kernelRef?.get<NyxMemoryService>('memory')
+      const bundle = asRecord(payload.bundle)
+      const name = asString(bundle.name)
+      if (!name) throw new Error('Bundle must include a bot name.')
+      const rawRole = asString(bundle.role) ?? 'companion'
+      const tm = agent.upsertTeammate({
+        name,
+        role: (VALID_ROLES.has(rawRole) ? rawRole : 'companion') as ModelRoleId,
+        personaPrompt: typeof bundle.personaPrompt === 'string' ? bundle.personaPrompt : '',
+        ...(Array.isArray(bundle.allowedTools) ? { allowedTools: bundle.allowedTools.map(String) } : {}),
+        ...(typeof bundle.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: bundle.dailyBudgetUsd } : {}),
+      })
+      const av = asRecord(bundle.avatar)
+      if (memory !== undefined && Object.keys(av).length > 0) {
+        const shape = asString(av.shape)
+        const color = asString(av.color)
+        const expression = asString(av.expression)
+        const accessory = asString(av.accessory)
+        const label = typeof av.label === 'string' ? av.label : name
+        memory.upsertBotAvatar({
+          botId: tm.id,
+          ...(shape === undefined ? {} : { shape: shape as AvatarShapeId }),
+          ...(color === undefined ? {} : { color: color as AvatarColorId }),
+          ...(expression === undefined ? {} : { expression: expression as AvatarExpressionId }),
+          ...(accessory === undefined ? {} : { accessory: accessory as AvatarAccessoryId }),
+          label,
+        })
+      }
+      return { id: tm.id, name: tm.name, role: tm.role }
+    }
+
+    if (action === 'kb.ingest') {
+      const memory = this.kernel.require<NyxMemoryService>('memory')
+      const filename = asString(payload.filename) ?? 'document.txt'
+      const mimeType = asString(payload.mimeType) ?? 'application/octet-stream'
+      const dataBase64 = typeof payload.dataBase64 === 'string' ? payload.dataBase64 : ''
+      if (!dataBase64) throw new Error('dataBase64 is required.')
+      const buf = Buffer.from(dataBase64, 'base64')
+      if (buf.byteLength > 6_291_456) throw new Error('Document exceeds 6 MB limit.')
+      let text = ''
+      let documentKind = 'text'
+      if (isBinaryDocument(filename, buf.subarray(0, 8)) || isBinaryDocument(mimeType)) {
+        const extracted = extractDocumentText(buf, filename)
+        text = extracted.text
+        documentKind = extracted.kind
+      } else {
+        text = buf.toString('utf8')
+      }
+      const clean = text.trim()
+      if (!clean) throw new Error(`No readable text extracted from ${filename}.`)
+      const chunkSize = 1500
+      const maxChunks = 12
+      const chunks: string[] = []
+      for (let i = 0; i < clean.length && chunks.length < maxChunks; i += chunkSize) {
+        chunks.push(clean.slice(i, i + chunkSize))
+      }
+      const slug = filename.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 48)
+      for (let i = 0; i < chunks.length; i += 1) {
+        memory.remember({
+          key: `kb:${slug}:${i + 1}`,
+          category: 'knowledge',
+          content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunks[i]}`,
+          pinned: false,
+          source: 'kb-ingest',
+        })
+      }
+      return { filename, documentKind, chars: clean.length, chunksStored: chunks.length }
+    }
+
+    if (action === 'skydive.visionStep') {
+      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
+      const prompt = asString(payload.prompt)
+      return skydive.runVisionStep(prompt)
     }
 
     throw new Error(`Unsupported console action "${action}".`)

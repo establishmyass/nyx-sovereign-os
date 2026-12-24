@@ -366,4 +366,76 @@ describe('@nyx-os/llm', () => {
       messages: [{ role: 'user', content: 'hi' }],
     })).rejects.toThrow(/HTTP 401/)
   })
+
+  it('supports RFC 7636 PKCE S256, Copilot Device Flow, and automatic refresh_token rotation in Vault', async () => {
+    const { createHash } = await import('node:crypto')
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { CredentialsVault } = await import('@nyx-os/kernel')
+    const { OAuthSubscriptionBridge, generatePkcePair } = await import('../src/index.ts')
+
+    const pkce = generatePkcePair()
+    const expectedChallenge = createHash('sha256').update(pkce.codeVerifier).digest('base64')
+      .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+    expect(pkce.codeChallenge).toBe(expectedChallenge)
+
+    const dir = mkdtempSync(join(tmpdir(), 'nyx-oauth-test-'))
+    try {
+      const vault = new CredentialsVault({ homeDir: dir, masterKey: 'oauth-master-test' })
+      const bridge = new OAuthSubscriptionBridge()
+
+      const devStart = await bridge.startCopilotDeviceFlow(async () => new Response(JSON.stringify({
+        device_code: 'dc_123',
+        user_code: 'ABCD-1234',
+        verification_uri: 'https://github.com/login/device',
+        expires_in: 900,
+        interval: 5,
+      }), { status: 200 }))
+      expect(devStart.userCode).toBe('ABCD-1234')
+
+      const devPoll = await bridge.pollCopilotDeviceFlow(devStart.flowId, vault, async (input) => {
+        const u = String(input)
+        if (u.includes('login/oauth/access_token')) {
+          return new Response(JSON.stringify({ access_token: 'gho_mock_tok' }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ token: 'cp_sess_tok', expires_at: Math.floor(Date.now() / 1000) + 1800 }), { status: 200 })
+      })
+      expect(devPoll.status).toBe('authorized')
+      expect(vault.resolve('GITHUB_COPILOT_TOKEN')).toBe('cp_sess_tok')
+
+      const pkceStart = bridge.startPkceFlow({
+        providerId: 'openai',
+        clientId: 'cid_test',
+        redirectUri: 'https://nyx.test/api/oauth/callback',
+      })
+      expect(pkceStart.authorizeUrl).toContain('code_challenge_method=S256')
+      const pkceDone = await bridge.completePkceFlow({ state: pkceStart.state, code: 'auth_code_99' }, vault, async () =>
+        new Response(JSON.stringify({
+          access_token: 'oai_access_v1',
+          refresh_token: 'oai_refresh_v1',
+          expires_in: 3600,
+        }), { status: 200 }),
+      )
+      expect(pkceDone.autoRefresh).toBe(true)
+      expect(vault.resolve('OPENAI_OAUTH_TOKEN')).toBe('oai_access_v1')
+
+      // Force expiry in stored meta and confirm ensureFreshToken rotates cleanly.
+      const metaKey = 'NYX_OAUTH_META_OPENAI'
+      const rawMeta = JSON.parse(vault.resolve(metaKey)!) as Record<string, unknown>
+      rawMeta.expiresAt = Date.now() - 10_000
+      vault.setSecret(metaKey, JSON.stringify(rawMeta))
+      const refreshed = await bridge.ensureFreshToken('openai', vault, async () =>
+        new Response(JSON.stringify({
+          access_token: 'oai_access_v2',
+          refresh_token: 'oai_refresh_v2',
+          expires_in: 3600,
+        }), { status: 200 }),
+      )
+      expect(refreshed).toBe(true)
+      expect(vault.resolve('OPENAI_OAUTH_TOKEN')).toBe('oai_access_v2')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

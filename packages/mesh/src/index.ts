@@ -4,6 +4,7 @@
  * @module @nyx-os/mesh
  */
 
+import { randomBytes, randomInt } from 'node:crypto'
 import {
   BaseNyxService,
   defineTool,
@@ -48,6 +49,13 @@ export * from './a2a.ts'
 export { MeshError, verifyMeshHeartbeatAuth } from './dispatch.ts'
 export { MeshStore } from './store.ts'
 
+export interface MeshPairingCode {
+  readonly code: string
+  readonly createdAt: number
+  readonly expiresAt: number
+  readonly used: boolean
+}
+
 export interface NyxMeshOptions {
   readonly dbPath?: string
   readonly meshSecretRef?: string
@@ -66,6 +74,8 @@ export class NyxMeshService extends BaseNyxService {
   private readonly opts: NyxMeshOptions
   private readonly disposers: Disposer[] = []
   private readonly a2aHub = new A2ATaskHub()
+  private readonly pairingCodes = new Map<string, { createdAt: number; expiresAt: number; used: boolean }>()
+  private readonly pairFailures = new Map<string, { count: number; resetAt: number }>()
   private storeInstance: MeshStore | undefined
 
   constructor(options: NyxMeshOptions = {}) {
@@ -86,6 +96,43 @@ export class NyxMeshService extends BaseNyxService {
   /** Cancel an inbound A2A peer task by id. */
   cancelA2ATask(taskId: string): A2ATaskRecord | undefined {
     return this.a2aHub.cancelTask(taskId)
+  }
+
+  /** Generate a single-use 6-digit PC pairing code and ensure `SOVEREIGN_MESH_SECRET` exists in Vault. */
+  createPairingCode(ttlMs: number = 600_000): MeshPairingCode {
+    const now = Date.now()
+    for (const [k, v] of this.pairingCodes) {
+      if (v.expiresAt <= now || v.used) this.pairingCodes.delete(k)
+    }
+    let meshSecret = this.resolveMeshSecret()
+    if (!meshSecret) {
+      meshSecret = randomBytes(32).toString('base64url')
+      const vault = this.kernelRef?.get<CredentialsVault>('vault')
+      if (vault !== undefined) {
+        vault.setSecret(this.opts.meshSecretRef ?? 'SOVEREIGN_MESH_SECRET', meshSecret)
+      }
+    }
+    let code = String(randomInt(100_000, 1_000_000))
+    while (this.pairingCodes.has(code)) {
+      code = String(randomInt(100_000, 1_000_000))
+    }
+    const entry = { createdAt: now, expiresAt: now + Math.max(30_000, ttlMs), used: false }
+    this.pairingCodes.set(code, entry)
+    return { code, ...entry }
+  }
+
+  /** List active unexpired pairing codes. */
+  listPairingCodes(): MeshPairingCode[] {
+    const now = Date.now()
+    const out: MeshPairingCode[] = []
+    for (const [code, v] of this.pairingCodes) {
+      if (v.expiresAt <= now) {
+        this.pairingCodes.delete(code)
+        continue
+      }
+      out.push({ code, ...v })
+    }
+    return out.sort((a, b) => b.createdAt - a.createdAt)
   }
 
   private get store(): MeshStore {
@@ -193,6 +240,71 @@ export class NyxMeshService extends BaseNyxService {
             vault === undefined ? undefined : (text: string) => vault.redact(text),
           )
           writeJson(res, 200, rpcOut)
+        },
+      }))
+
+      this.disposers.push(http.register({
+        kind: 'exact',
+        method: 'POST',
+        path: '/nyx/mesh/pair',
+        auth: 'anonymous',
+        handler: async (req, res) => {
+          const ip = req.socket.remoteAddress ?? 'unknown'
+          const now = Date.now()
+          const failState = this.pairFailures.get(ip)
+          if (failState !== undefined && failState.resetAt > now && failState.count >= 8) {
+            writeJson(res, 429, { ok: false, error: 'too_many_attempts' })
+            return
+          }
+          const raw = await readBoundedBody(req, 16_384)
+          if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return }
+          let payload: Record<string, unknown>
+          try {
+            payload = JSON.parse(raw.toString('utf8')) as Record<string, unknown>
+          } catch {
+            writeJson(res, 400, { ok: false, error: 'invalid_json' })
+            return
+          }
+          const code = typeof payload.code === 'string' ? payload.code.trim() : ''
+          const entry = this.pairingCodes.get(code)
+          if (entry === undefined || entry.used || entry.expiresAt <= now) {
+            const nextCount = (failState !== undefined && failState.resetAt > now ? failState.count : 0) + 1
+            this.pairFailures.set(ip, { count: nextCount, resetAt: now + 60_000 })
+            writeJson(res, 401, { ok: false, error: 'invalid_or_expired_pair_code' })
+            return
+          }
+          entry.used = true
+          this.pairingCodes.delete(code)
+          this.pairFailures.delete(ip)
+          const meshSecret = this.resolveMeshSecret()
+          if (!meshSecret) {
+            writeJson(res, 500, { ok: false, error: 'mesh_secret_unavailable' })
+            return
+          }
+          const rawId = typeof payload.nodeId === 'string' && payload.nodeId.trim().length > 0
+            ? payload.nodeId.trim().slice(0, 64)
+            : `pc-${randomBytes(3).toString('hex')}`
+          const nodeName = typeof payload.name === 'string' && payload.name.trim().length > 0
+            ? payload.name.trim().slice(0, 80)
+            : rawId
+          const validPlatforms = new Set<MeshPlatform>(['macos', 'linux', 'windows', 'ios', 'android', 'iot'])
+          const platform: MeshPlatform = typeof payload.platform === 'string' && validPlatforms.has(payload.platform as MeshPlatform)
+            ? payload.platform as MeshPlatform
+            : 'linux'
+          const node = this.store.recordHeartbeat({
+            id: rawId,
+            name: nodeName,
+            platform,
+            status: 'online',
+            telemetry: { pairedViaCode: true, pairedAt: now },
+          })
+          writeJson(res, 200, {
+            ok: true,
+            nodeId: node.id,
+            meshSecret,
+            heartbeatPath: '/nyx/mesh/heartbeat',
+            skydiveBridgePath: '/nyx/skydive/bridge',
+          })
         },
       }))
     }

@@ -1,0 +1,250 @@
+/**
+ * Zero-dependency RFC 8292 VAPID ES256 & RFC 8291 `aes128gcm` Web Push service.
+ * Stores VAPID keys encrypted inside CredentialsVault (`VAPID_PRIVATE_JWK`, `VAPID_PUBLIC_KEY`)
+ * and subscriptions in-memory (persisted as JSON in vault key `WEB_PUSH_SUBSCRIPTIONS` when vault is present).
+ * @module @nyx-os/web/web-push
+ */
+
+import {
+  createCipheriv,
+  createECDH,
+  createHmac,
+  createPrivateKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+  type JsonWebKey,
+} from 'node:crypto'
+import type { CredentialsVault } from '@nyx-os/kernel'
+
+export interface PushSubscriptionRecord {
+  readonly endpoint: string
+  readonly keys: {
+    readonly p256dh: string
+    readonly auth: string
+  }
+  readonly createdAt: number
+}
+
+export interface VapidKeyPair {
+  readonly publicKeyBase64Url: string
+  readonly privateJwk: JsonWebKey
+}
+
+function hmacSha256(key: Buffer, data: Buffer): Buffer {
+  return createHmac('sha256', key).update(data).digest()
+}
+
+function toBase64Url(buf: Buffer): string {
+  return buf.toString('base64url')
+}
+
+function fromBase64Url(str: string): Buffer {
+  return Buffer.from(str, 'base64url')
+}
+
+/** Generate or retrieve a persistent P-256 VAPID key pair from CredentialsVault. */
+export function getOrCreateVapidKeys(vault: CredentialsVault | undefined): VapidKeyPair {
+  const existingPub = vault?.resolve('VAPID_PUBLIC_KEY')
+  const existingPriv = vault?.resolve('VAPID_PRIVATE_JWK')
+  if (existingPub && existingPriv) {
+    try {
+      const privateJwk = JSON.parse(existingPriv) as JsonWebKey
+      return { publicKeyBase64Url: existingPub, privateJwk }
+    } catch {
+      // Regenerate corrupted JWK cleanly.
+    }
+  }
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const privateJwk = privateKey.export({ format: 'jwk' }) as JsonWebKey
+  const pubJwk = publicKey.export({ format: 'jwk' }) as { x: string; y: string }
+  const uncompressed = Buffer.concat([
+    Buffer.from([0x04]),
+    fromBase64Url(pubJwk.x),
+    fromBase64Url(pubJwk.y),
+  ])
+  const publicKeyBase64Url = toBase64Url(uncompressed)
+  if (vault !== undefined) {
+    vault.setSecret('VAPID_PUBLIC_KEY', publicKeyBase64Url)
+    vault.setSecret('VAPID_PRIVATE_JWK', JSON.stringify(privateJwk))
+  }
+  return { publicKeyBase64Url, privateJwk }
+}
+
+/** Create an RFC 8292 `Authorization: vapid t=..., k=...` ES256 header. */
+export function createVapidAuthHeader(
+  endpoint: string,
+  keys: VapidKeyPair,
+  subject: string = 'mailto:owner@nyx-os.local',
+): string {
+  const aud = new URL(endpoint).origin
+  const exp = Math.floor(Date.now() / 1000) + 12 * 3600
+  const headerB64 = toBase64Url(Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'ES256' })))
+  const payloadB64 = toBase64Url(Buffer.from(JSON.stringify({ aud, exp, sub: subject })))
+  const signingInput = Buffer.from(`${headerB64}.${payloadB64}`)
+  const privateKey = createPrivateKey({ key: keys.privateJwk, format: 'jwk' })
+  const sig = sign('sha256', signingInput, { key: privateKey, dsaEncoding: 'ieee-p1363' })
+  return `vapid t=${headerB64}.${payloadB64}.${toBase64Url(sig)}, k=${keys.publicKeyBase64Url}`
+}
+
+/** Encrypt a UTF-8 push payload per RFC 8291 (`aes128gcm` content encoding). */
+export function encryptWebPushPayload(
+  payload: string | Buffer,
+  uaPublicBase64Url: string,
+  authSecretBase64Url: string,
+  options?: { readonly salt?: Buffer },
+): Buffer {
+  const uaPublic = fromBase64Url(uaPublicBase64Url)
+  const authSecret = fromBase64Url(authSecretBase64Url)
+  if (uaPublic.length !== 65 || uaPublic[0] !== 0x04) {
+    throw new Error('Invalid Web Push p256dh public key (expected 65-byte uncompressed P-256 point).')
+  }
+  if (authSecret.length !== 16) {
+    throw new Error('Invalid Web Push auth secret (expected 16 bytes).')
+  }
+
+  const salt = options?.salt ?? randomBytes(16)
+  const ecdh = createECDH('prime256v1')
+  ecdh.generateKeys()
+  const asPublic = ecdh.getPublicKey()
+  const ecdhSecret = ecdh.computeSecret(uaPublic)
+
+  // RFC 8291 Section 3.4 key derivation
+  const prkKey = hmacSha256(authSecret, ecdhSecret)
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic])
+  const ikm = hmacSha256(prkKey, Buffer.concat([keyInfo, Buffer.from([1])]))
+
+  // RFC 8188 Section 2.2/2.3 CEK and Nonce
+  const prk = hmacSha256(salt, ikm)
+  const cekInfo = Buffer.from('Content-Encoding: aes128gcm\0')
+  const cek = hmacSha256(prk, Buffer.concat([cekInfo, Buffer.from([1])])).subarray(0, 16)
+  const nonceInfo = Buffer.from('Content-Encoding: nonce\0')
+  const nonce = hmacSha256(prk, Buffer.concat([nonceInfo, Buffer.from([1])])).subarray(0, 12)
+
+  const plaintext = Buffer.concat([
+    Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8'),
+    Buffer.from([0x02]),
+  ])
+  const cipher = createCipheriv('aes-128-gcm', cek, nonce)
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()])
+
+  const rs = Buffer.alloc(4)
+  rs.writeUInt32BE(4096, 0)
+  const idlen = Buffer.from([asPublic.length])
+  return Buffer.concat([salt, rs, idlen, asPublic, ciphertext])
+}
+
+export class WebPushHub {
+  private readonly subscriptions = new Map<string, PushSubscriptionRecord>()
+  private keys: VapidKeyPair | undefined
+  private loaded = false
+
+  private ensureLoaded(vault: CredentialsVault | undefined): VapidKeyPair {
+    if (this.keys === undefined) {
+      this.keys = getOrCreateVapidKeys(vault)
+    }
+    if (!this.loaded && vault !== undefined) {
+      this.loaded = true
+      const raw = vault.resolve('WEB_PUSH_SUBSCRIPTIONS')
+      if (raw) {
+        try {
+          const list = JSON.parse(raw) as PushSubscriptionRecord[]
+          if (Array.isArray(list)) {
+            for (const item of list) {
+              if (item && typeof item.endpoint === 'string' && item.keys?.p256dh && item.keys?.auth) {
+                this.subscriptions.set(item.endpoint, item)
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed persisted subscriptions.
+        }
+      }
+    }
+    return this.keys
+  }
+
+  private persist(vault: CredentialsVault | undefined): void {
+    if (vault === undefined) return
+    vault.setSecret('WEB_PUSH_SUBSCRIPTIONS', JSON.stringify(Array.from(this.subscriptions.values())))
+  }
+
+  getPublicKey(vault: CredentialsVault | undefined): string {
+    return this.ensureLoaded(vault).publicKeyBase64Url
+  }
+
+  status(vault: CredentialsVault | undefined): { publicKey: string; subscriberCount: number } {
+    const keys = this.ensureLoaded(vault)
+    return { publicKey: keys.publicKeyBase64Url, subscriberCount: this.subscriptions.size }
+  }
+
+  subscribe(input: { endpoint: string; keys: { p256dh: string; auth: string } }, vault: CredentialsVault | undefined): PushSubscriptionRecord {
+    this.ensureLoaded(vault)
+    const rec: PushSubscriptionRecord = {
+      endpoint: input.endpoint,
+      keys: { p256dh: input.keys.p256dh, auth: input.keys.auth },
+      createdAt: Date.now(),
+    }
+    this.subscriptions.set(rec.endpoint, rec)
+    this.persist(vault)
+    return rec
+  }
+
+  unsubscribe(endpoint: string, vault: CredentialsVault | undefined): boolean {
+    this.ensureLoaded(vault)
+    const removed = this.subscriptions.delete(endpoint)
+    if (removed) this.persist(vault)
+    return removed
+  }
+
+  async broadcast(
+    message: { readonly title: string; readonly body: string; readonly url?: string; readonly tag?: string },
+    vault: CredentialsVault | undefined,
+    fetchFn: typeof fetch = fetch,
+  ): Promise<{ sent: number; failed: number; pruned: number }> {
+    const keys = this.ensureLoaded(vault)
+    if (this.subscriptions.size === 0) return { sent: 0, failed: 0, pruned: 0 }
+    const jsonPayload = JSON.stringify({
+      title: message.title,
+      body: message.body,
+      url: message.url ?? '/',
+      tag: message.tag ?? 'nyx-os',
+    })
+    let sent = 0
+    let failed = 0
+    let pruned = 0
+    const toRemove: string[] = []
+    for (const sub of this.subscriptions.values()) {
+      try {
+        const encrypted = encryptWebPushPayload(jsonPayload, sub.keys.p256dh, sub.keys.auth)
+        const authHeader = createVapidAuthHeader(sub.endpoint, keys)
+        const res = await fetchFn(sub.endpoint, {
+          method: 'POST',
+          headers: {
+            authorization: authHeader,
+            'content-encoding': 'aes128gcm',
+            'content-type': 'application/octet-stream',
+            ttl: '60',
+          },
+          body: new Uint8Array(encrypted),
+          signal: AbortSignal.timeout(8_000),
+        })
+        if (res.status === 404 || res.status === 410) {
+          toRemove.push(sub.endpoint)
+          pruned += 1
+        } else if (res.ok) {
+          sent += 1
+        } else {
+          failed += 1
+        }
+      } catch {
+        failed += 1
+      }
+    }
+    if (toRemove.length > 0) {
+      for (const ep of toRemove) this.subscriptions.delete(ep)
+      this.persist(vault)
+    }
+    return { sent, failed, pruned }
+  }
+}

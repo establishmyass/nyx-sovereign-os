@@ -313,6 +313,29 @@ export const CHAT_CSS = `
       position: relative;
     }
     .comp-screen-box img { width: 100%; height: auto; display: block; cursor: crosshair; }
+    .comp-screen-box:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+    .comp-nav-bar { display: flex; align-items: center; gap: 4px; }
+    .comp-nav-bar input { padding: 4px 8px; font-size: 11.5px; font-family: var(--mono); min-width: 0; flex: 1; }
+    .comp-nav-bar button { padding: 4px 7px; font-size: 11.5px; flex: none; }
+    .comp-text-bar { display: flex; align-items: center; gap: 5px; }
+    .comp-text-bar input { padding: 5px 8px; font-size: 12px; flex: 1; min-width: 0; }
+    .live-call-btn.active { border-color: rgba(52, 211, 153, 0.55); background: rgba(16, 185, 129, 0.16); color: var(--ok); }
+    .inline-act-card {
+      max-width: 820px;
+      width: 100%;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--accent-line);
+      border-radius: 12px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .inline-act-card.warn { border-color: rgba(240, 180, 41, 0.55); }
+    .inline-act-card.resolved { opacity: 0.78; border-color: var(--border); }
+    .inline-act-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.8px; font-weight: 620; }
+    .inline-act-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-word; }
 
     /* Message rows */
     .msg-row { display: flex; flex-direction: column; gap: 6px; max-width: 820px; width: 100%; margin: 0 auto; }
@@ -735,7 +758,7 @@ export const CHAT_TAB_HTML = `
             </div>
 
             <div id="chat-attach-chip-wrap"></div>
-            <input type="file" id="chat-attachment" accept="image/*,audio/*,application/pdf" hidden />
+            <input type="file" id="chat-attachment" accept="image/*,audio/*,.pdf,.docx,.xlsx,.pptx,.csv,.md,.txt,.json,application/pdf" hidden />
 
             <form id="chat-form" class="composer-box">
               <textarea id="chat-input" placeholder="直接告诉她你想做什么…（回车发送，Shift+回车换行，⌘M 切换模型）" rows="2"></textarea>
@@ -743,6 +766,8 @@ export const CHAT_TAB_HTML = `
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <button type="button" id="chat-attach-btn" style="padding:4px 9px;font-size:12px;">📎 附件</button>
                   <button type="button" id="chat-voice-btn" style="padding:4px 9px;font-size:12px;">🎙️ 语音</button>
+                  <button type="button" id="chat-call-btn" class="live-call-btn" style="padding:4px 9px;font-size:12px;" title="免提实时连续语音通话（支持随时打断）">📞 实时通话</button>
+                  <button type="button" id="chat-tts-btn" style="padding:4px 9px;font-size:12px;" title="回复自动朗读（零 Key 浏览器语音兜底）">🔇 朗读</button>
                   <span class="sub muted mono" id="chat-status" style="margin:0 4px;">idle</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:7px;">
@@ -769,14 +794,28 @@ export const CHAT_TAB_HTML = `
           </div>
           <div class="comp-body">
             <div class="comp-pane active" id="comp-pane-screen">
+              <div class="comp-nav-bar">
+                <button type="button" id="comp-back-btn" title="后退">←</button>
+                <button type="button" id="comp-fwd-btn" title="前进">→</button>
+                <button type="button" id="comp-reload-btn" title="重新加载">↻</button>
+                <input id="comp-url-input" placeholder="https://..." />
+                <button type="button" id="comp-go-btn" class="primary">Go</button>
+              </div>
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <span class="sub muted" id="comp-page-label" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">等待抓取浏览器画面…</span>
-                <button type="button" id="comp-refresh-btn" style="padding:3px 8px;font-size:11.5px;flex:none;">刷新</button>
+                <div style="display:flex;gap:4px;flex:none;">
+                  <button type="button" id="comp-live-btn" style="padding:3px 8px;font-size:11.5px;">○ 连续画面</button>
+                  <button type="button" id="comp-refresh-btn" style="padding:3px 8px;font-size:11.5px;">刷新</button>
+                </div>
               </div>
-              <div class="comp-screen-box" id="comp-screen-box">
+              <div class="comp-screen-box" id="comp-screen-box" tabindex="0" title="单击转发坐标，滚轮滚动，聚焦后可直接键盘输入">
                 <div class="sub muted" style="padding:18px;text-align:center;">点“刷新”即可看到她当前操控的浏览器画面，也可以直接点屏幕替她点击。</div>
               </div>
-              <div class="sub muted" style="margin:0;font-size:11px;">提示：在画面上直接单击，可以把点击坐标转发到她的无头浏览器里。</div>
+              <div class="comp-text-bar">
+                <input id="comp-text-input" placeholder="输入中文/密码并发送到当前焦点…" />
+                <button type="button" id="comp-text-send-btn" class="primary" style="padding:4px 9px;font-size:11.5px;flex:none;">输入</button>
+              </div>
+              <div class="sub muted" style="margin:0;font-size:11px;">支持单击、滚轮滚动、聚焦后直接按键，以及上方 IME 文本直传。</div>
             </div>
             <div class="comp-pane" id="comp-pane-artifacts">
               <div class="list" id="comp-artifact-list">
@@ -940,23 +979,64 @@ export const CHAT_SCRIPT = `
         }).join('');
       }
 
-      async function refreshCompBrowserFrame() {
+      let compFrameBusy = false;
+      let compLiveTimer = null;
+      let lastCompWheelAt = 0;
+      let ttsEnabled = false;
+      let liveCallActive = false;
+      let liveCallRec = null;
+      let ttsQueue = [];
+      let ttsPlaying = false;
+      let activeTtsAudio = null;
+
+      function redactTokenUrl(raw) {
+        return raw ? String(raw).replace(/([?&]token=)[^&#]+/gi, '$1***') : '';
+      }
+
+      async function sendCompInput(payload, delayMs) {
+        try {
+          await fetch(base + '/api/browser/input', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (delayMs > 0) setTimeout(() => { void refreshCompBrowserFrame('jpeg'); }, delayMs);
+        } catch (err) {
+          notify('转发操作失败: ' + err.message, true);
+        }
+      }
+
+      function stopCompLiveLoop() {
+        if (compLiveTimer) {
+          clearInterval(compLiveTimer);
+          compLiveTimer = null;
+        }
+        const liveBtn = document.getElementById('comp-live-btn');
+        if (liveBtn) liveBtn.textContent = '○ 连续画面';
+      }
+
+      async function refreshCompBrowserFrame(fmt) {
         const box = document.getElementById('comp-screen-box');
         const label = document.getElementById('comp-page-label');
-        if (!box) return;
+        const urlInp = document.getElementById('comp-url-input');
+        if (!box || compFrameBusy) return;
+        compFrameBusy = true;
         try {
-          const res = await fetch(base + '/api/browser/frame');
+          const res = await fetch(base + '/api/browser/frame?format=' + (fmt || 'jpeg'));
           const data = await res.json();
           if (!res.ok || !data.ok) {
             box.innerHTML = '<div class="sub muted" style="padding:18px;text-align:center;">浏览器暂未连接：' + esc(data.error || ('HTTP ' + res.status)) + '</div>';
             return;
           }
           lastCompFrame = data;
-          const cleanUrl = data.url ? String(data.url).replace(/([?&]token=)[^&#]+/gi, '$1***') : '';
+          const cleanUrl = redactTokenUrl(data.url);
           if (label) label.textContent = (data.title || 'Live Browser') + (cleanUrl ? ' · ' + cleanUrl : '');
+          if (urlInp && document.activeElement !== urlInp && cleanUrl) urlInp.value = cleanUrl;
           box.innerHTML = '<img id="comp-live-img" src="data:' + esc(data.mimeType || 'image/jpeg') + ';base64,' + esc(data.dataBase64) + '" alt="Live Browser Frame" />';
         } catch (err) {
           box.innerHTML = '<div class="sub muted" style="padding:18px;text-align:center;">读取画面失败：' + esc(err.message) + '</div>';
+        } finally {
+          compFrameBusy = false;
         }
       }
 
@@ -967,36 +1047,230 @@ export const CHAT_SCRIPT = `
         const willOpen = forceOpen !== undefined ? Boolean(forceOpen) : !grid.classList.contains('with-computer');
         grid.classList.toggle('with-computer', willOpen);
         if (btn) btn.classList.toggle('active', willOpen);
-        if (willOpen) refreshCompBrowserFrame();
+        if (willOpen) void refreshCompBrowserFrame('jpeg');
+        else stopCompLiveLoop();
       }
+
+      function stopActiveSpeech() {
+        ttsQueue = [];
+        ttsPlaying = false;
+        if (activeTtsAudio) {
+          try { activeTtsAudio.pause(); activeTtsAudio.src = ''; } catch {}
+          activeTtsAudio = null;
+        }
+        try { window.speechSynthesis?.cancel(); } catch {}
+      }
+
+      function cleanTtsText(raw) {
+        return String(raw || '')
+          .replace(/\`\`\`[\\s\\S]*?\`\`\`/g, '')
+          .replace(/[\`*_#>\\[\\]]+/g, '')
+          .replace(/https?:\\/\\/\\S+/g, '')
+          .replace(/\\s+/g, ' ')
+          .trim();
+      }
+
+      async function drainTtsQueue() {
+        if (ttsPlaying || ttsQueue.length === 0) return;
+        ttsPlaying = true;
+        const sentence = ttsQueue.shift();
+        try {
+          if (window.__nyxSetLiveState) window.__nyxSetLiveState('speaking', '正在说话…');
+          const res = await fetch(base + '/api/voice/tts', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: sentence }),
+          });
+          const data = await res.json().catch(() => ({ ok: false, fallback: 'browser-speech' }));
+          if (!ttsPlaying) return;
+          if (data.ok && data.dataBase64) {
+            await new Promise((resolve) => {
+              const audio = new Audio('data:' + (data.mimeType || 'audio/mpeg') + ';base64,' + data.dataBase64);
+              activeTtsAudio = audio;
+              audio.onended = () => { activeTtsAudio = null; resolve(); };
+              audio.onerror = () => { activeTtsAudio = null; resolve(); };
+              audio.play().catch(() => resolve());
+            });
+          } else if (window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
+            await new Promise((resolve) => {
+              const u = new SpeechSynthesisUtterance(sentence);
+              u.lang = /[\\u4e00-\\u9fa5]/.test(sentence) ? 'zh-CN' : 'en-US';
+              u.onend = () => resolve();
+              u.onerror = () => resolve();
+              window.speechSynthesis.speak(u);
+            });
+          }
+        } catch {}
+        ttsPlaying = false;
+        if (ttsQueue.length > 0) {
+          void drainTtsQueue();
+        } else if (!chatBusy && window.__nyxSetLiveState) {
+          window.__nyxSetLiveState('idle', liveCallActive ? '实时通话聆听中…' : '在线待命');
+        }
+      }
+
+      function enqueueTtsChunk(text) {
+        const cleaned = cleanTtsText(text);
+        if (!cleaned) return;
+        ttsQueue.push(cleaned.slice(0, 360));
+        void drainTtsQueue();
+      }
+
+      window.__nyxAppendInlineCard = function(kind, d, beforeNode) {
+        if (!d) return;
+        const thread = clearEmptyIfPresent();
+        if (!thread) return;
+        let cardId = '';
+        let cardClass = 'inline-act-card';
+        let html = '';
+        if (kind === 'approval') {
+          if (!d.code) return;
+          cardId = 'inline-ap-' + d.code;
+          cardClass = 'inline-act-card warn';
+          html = '<div class="inline-act-title"><span>🛡️ 需要你的授权 · ' + esc(d.toolName || 'action') + '</span>' +
+            '<span class="badge warn mono">' + esc(d.code) + '</span></div>' +
+            '<div class="inline-act-meta">' + esc(d.reason || 'Sentinel 安全策略请求确认') + '</div>' +
+            '<div class="actions">' +
+              '<button type="button" class="ok" data-inline-approve="approve" data-code="' + esc(d.code) + '">允许并继续</button>' +
+              '<button type="button" data-inline-approve="trust" data-code="' + esc(d.code) + '">信任 30 分钟</button>' +
+              '<button type="button" class="danger" data-inline-approve="deny" data-code="' + esc(d.code) + '">拒绝</button>' +
+            '</div>';
+        } else if (kind === 'draft') {
+          if (!d.id) return;
+          cardId = 'inline-dr-' + d.id;
+          html = '<div class="inline-act-title"><span>✉️ 外发草稿待确认 · ' + esc(d.title || d.id) + '</span>' +
+            '<span class="badge gold">' + esc(d.kind || 'draft') + '</span></div>' +
+            '<div class="inline-act-meta">目标：' + esc(d.target || '—') + '</div>' +
+            '<div class="actions">' +
+              '<button type="button" class="ok" data-inline-draft="approve" data-id="' + esc(d.id) + '">批准执行</button>' +
+              '<button type="button" class="danger" data-inline-draft="reject" data-id="' + esc(d.id) + '">拒绝</button>' +
+            '</div>';
+        } else if (kind === 'commerce') {
+          const cid = String(d.id || d.merchant || 'order').replace(/[^a-zA-Z0-9_-]/g, '');
+          cardId = 'inline-cm-' + cid;
+          cardClass = 'inline-act-card warn';
+          html = '<div class="inline-act-title"><span>💳 结账风控确认 · ' + esc(d.merchant || 'Merchant') + ' ($' + esc(Number(d.amountUsd || 0).toFixed(2)) + ')</span>' +
+            '<span class="badge warn">risk guard</span></div>' +
+            '<div class="inline-act-meta">' + esc(d.itemSummary || d.reason || '请在执行前确认交易详情') + '</div>' +
+            '<div class="actions"><button type="button" class="primary" data-inline-goto="studio">查看详情</button></div>';
+        } else if (kind === 'takeover') {
+          const tid = String(d.sessionId || 'cur').replace(/[^a-zA-Z0-9_-]/g, '');
+          cardId = 'inline-tk-' + tid;
+          html = '<div class="inline-act-title"><span>🖥️ 浏览器需要人工接管（登录 / 2FA）</span>' +
+            '<span class="badge warn">takeover</span></div>' +
+            '<div class="inline-act-meta">' + esc(redactTokenUrl(d.reason || d.url || '请在右侧画面中完成验证')) + '</div>' +
+            '<div class="actions"><button type="button" class="primary" data-inline-open-comp="1">展开她的电脑接管</button></div>';
+        } else {
+          return;
+        }
+        if (document.getElementById(cardId)) return;
+        const el = document.createElement('div');
+        el.id = cardId;
+        el.className = cardClass;
+        el.innerHTML = html;
+        if (beforeNode && beforeNode.parentNode === thread) thread.insertBefore(el, beforeNode);
+        else thread.appendChild(el);
+        thread.scrollTop = thread.scrollHeight;
+      };
 
       document.getElementById('chat-computer-toggle-btn')?.addEventListener('click', () => toggleComputerDrawer());
       document.getElementById('comp-close-btn')?.addEventListener('click', () => toggleComputerDrawer(false));
-      document.getElementById('comp-refresh-btn')?.addEventListener('click', refreshCompBrowserFrame);
+      document.getElementById('comp-refresh-btn')?.addEventListener('click', () => refreshCompBrowserFrame('jpeg'));
+      document.getElementById('comp-live-btn')?.addEventListener('click', () => {
+        const liveBtn = document.getElementById('comp-live-btn');
+        if (compLiveTimer) {
+          stopCompLiveLoop();
+          return;
+        }
+        if (liveBtn) liveBtn.textContent = '🟢 连续画面';
+        void refreshCompBrowserFrame('jpeg');
+        compLiveTimer = setInterval(() => {
+          const grid = document.getElementById('chat-layout-grid');
+          const pane = document.getElementById('comp-pane-screen');
+          if (!grid?.classList.contains('with-computer') || !pane?.classList.contains('active')) {
+            stopCompLiveLoop();
+            return;
+          }
+          void refreshCompBrowserFrame('jpeg');
+        }, 900);
+      });
+      document.getElementById('comp-back-btn')?.addEventListener('click', () => sendCompInput({ kind: 'navigate', navAction: 'back' }, 350));
+      document.getElementById('comp-fwd-btn')?.addEventListener('click', () => sendCompInput({ kind: 'navigate', navAction: 'forward' }, 350));
+      document.getElementById('comp-reload-btn')?.addEventListener('click', () => sendCompInput({ kind: 'navigate', navAction: 'reload' }, 350));
+      function submitCompUrl() {
+        const inp = document.getElementById('comp-url-input');
+        const raw = (inp?.value || '').trim();
+        if (!raw) return;
+        const targetUrl = /^https?:\\/\\//i.test(raw) ? raw : ('https://' + raw);
+        void sendCompInput({ kind: 'navigate', url: targetUrl }, 350);
+      }
+      document.getElementById('comp-go-btn')?.addEventListener('click', submitCompUrl);
+      document.getElementById('comp-url-input')?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); submitCompUrl(); }
+      });
+      function submitCompText() {
+        const inp = document.getElementById('comp-text-input');
+        const text = inp?.value || '';
+        if (!text) return;
+        inp.value = '';
+        void sendCompInput({ kind: 'text', text }, 250);
+      }
+      document.getElementById('comp-text-send-btn')?.addEventListener('click', submitCompText);
+      document.getElementById('comp-text-input')?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); submitCompText(); }
+      });
       document.querySelectorAll('.comp-tab').forEach(tab => {
         tab.addEventListener('click', () => {
           const id = tab.dataset.ctab;
           document.querySelectorAll('.comp-tab').forEach(t => t.classList.toggle('active', t.dataset.ctab === id));
           document.querySelectorAll('.comp-pane').forEach(p => p.classList.toggle('active', p.id === 'comp-pane-' + id));
-          if (id === 'screen') refreshCompBrowserFrame();
+          if (id === 'screen') void refreshCompBrowserFrame('jpeg');
+          else stopCompLiveLoop();
         });
       });
-      document.getElementById('comp-screen-box')?.addEventListener('click', async (ev) => {
-        const img = ev.target.closest('img#comp-live-img');
-        if (!img || !lastCompFrame) return;
-        const rect = img.getBoundingClientRect();
-        const x = Math.round(((ev.clientX - rect.left) / rect.width) * (lastCompFrame.width || 1280));
-        const y = Math.round(((ev.clientY - rect.top) / rect.height) * (lastCompFrame.height || 800));
-        try {
-          await fetch(base + '/api/browser/input', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ kind: 'click', x, y }),
-          });
+      const compScreenBox = document.getElementById('comp-screen-box');
+      if (compScreenBox) {
+        compScreenBox.addEventListener('click', async (ev) => {
+          const img = ev.target.closest('img#comp-live-img');
+          if (!img || !lastCompFrame) return;
+          compScreenBox.focus();
+          const rect = img.getBoundingClientRect();
+          const x = Math.round(((ev.clientX - rect.left) / rect.width) * (lastCompFrame.width || 1280));
+          const y = Math.round(((ev.clientY - rect.top) / rect.height) * (lastCompFrame.height || 800));
+          await sendCompInput({ kind: 'click', x, y }, 350);
           notify('已向她的浏览器发送点击 (' + x + ', ' + y + ')');
-          setTimeout(refreshCompBrowserFrame, 350);
-        } catch (err) { notify('转发点击失败: ' + err.message, true); }
-      });
+        });
+        compScreenBox.addEventListener('contextmenu', async (ev) => {
+          const img = ev.target.closest('img#comp-live-img');
+          if (!img || !lastCompFrame) return;
+          ev.preventDefault();
+          const rect = img.getBoundingClientRect();
+          const x = Math.round(((ev.clientX - rect.left) / rect.width) * (lastCompFrame.width || 1280));
+          const y = Math.round(((ev.clientY - rect.top) / rect.height) * (lastCompFrame.height || 800));
+          await sendCompInput({ kind: 'click', x, y, button: 'right' }, 350);
+        });
+        compScreenBox.addEventListener('wheel', (ev) => {
+          const img = ev.target.closest('img#comp-live-img');
+          if (!img || !lastCompFrame) return;
+          ev.preventDefault();
+          const now = Date.now();
+          if (now - lastCompWheelAt < 120) return;
+          lastCompWheelAt = now;
+          const rect = img.getBoundingClientRect();
+          const x = Math.round(((ev.clientX - rect.left) / rect.width) * (lastCompFrame.width || 1280));
+          const y = Math.round(((ev.clientY - rect.top) / rect.height) * (lastCompFrame.height || 800));
+          void sendCompInput({ kind: 'wheel', x, y, deltaX: Math.round(ev.deltaX), deltaY: Math.round(ev.deltaY) }, 250);
+        }, { passive: false });
+        compScreenBox.addEventListener('keydown', (ev) => {
+          if (ev.target !== compScreenBox) return;
+          ev.preventDefault();
+          if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey) {
+            void sendCompInput({ kind: 'text', text: ev.key }, 220);
+          } else {
+            void sendCompInput({ kind: 'key', key: ev.key }, 220);
+          }
+        });
+      }
       document.getElementById('comp-artifact-list')?.addEventListener('click', (ev) => {
         const btn = ev.target.closest('button[data-comp-preview]');
         if (btn && window.__nyxOpenArtifactPreview) {
@@ -1230,6 +1504,60 @@ export const CHAT_SCRIPT = `
         const prevBtn = ev.target.closest('button[data-preview-share]');
         if (prevBtn && window.__nyxOpenArtifactPreview) {
           window.__nyxOpenArtifactPreview(prevBtn.dataset.previewShare, 'Signed Artifact Preview');
+          return;
+        }
+        const apBtn = ev.target.closest('button[data-inline-approve]');
+        if (apBtn) {
+          const decision = apBtn.dataset.inlineApprove;
+          const code = apBtn.dataset.code;
+          const card = apBtn.closest('.inline-act-card');
+          const actRow = card?.querySelector('.actions');
+          apBtn.disabled = true;
+          postAction('sentinel.decide', { code, decision }).then(() => {
+            if (card) card.classList.add('resolved');
+            if (actRow) {
+              actRow.innerHTML = '<span class="sub" style="color:' + (decision === 'deny' ? 'var(--danger)' : 'var(--ok)') + ';">' +
+                (decision === 'approve' ? '已允许，继续执行中…' : (decision === 'trust' ? '已开启 30 分钟信任租约' : '已拒绝该操作')) +
+                '</span>';
+            }
+            if ((decision === 'approve' || decision === 'trust') && window.__nyxSetLiveState) {
+              window.__nyxSetLiveState('working', '已授权，继续执行…');
+            }
+            notify('授权决定已提交：' + decision);
+          }).catch((err) => {
+            apBtn.disabled = false;
+            notify('提交授权失败: ' + err.message, true);
+          });
+          return;
+        }
+        const drBtn = ev.target.closest('button[data-inline-draft]');
+        if (drBtn) {
+          const decision = drBtn.dataset.inlineDraft;
+          const id = drBtn.dataset.id;
+          const card = drBtn.closest('.inline-act-card');
+          const actRow = card?.querySelector('.actions');
+          drBtn.disabled = true;
+          postAction('draft.decide', { id, decision }).then(() => {
+            if (card) card.classList.add('resolved');
+            if (actRow) {
+              actRow.innerHTML = '<span class="sub" style="color:' + (decision === 'approve' ? 'var(--ok)' : 'var(--danger)') + ';">' +
+                (decision === 'approve' ? '已批准执行草稿' : '已拒绝草稿') + '</span>';
+            }
+            notify('草稿处理完成');
+            void load();
+          }).catch((err) => {
+            drBtn.disabled = false;
+            notify('草稿处理失败: ' + err.message, true);
+          });
+          return;
+        }
+        const gotoBtn = ev.target.closest('button[data-inline-goto]');
+        if (gotoBtn) {
+          setTab(gotoBtn.dataset.inlineGoto);
+          return;
+        }
+        if (ev.target.closest('button[data-inline-open-comp]')) {
+          toggleComputerDrawer(true);
         }
       });
 
@@ -1409,6 +1737,7 @@ export const CHAT_SCRIPT = `
       });
 
       document.getElementById('chat-stop-btn')?.addEventListener('click', async () => {
+        stopActiveSpeech();
         if (!activeSessionId) { notify('当前没有进行中的对话。'); return; }
         await fetch(base + '/api/chat/stop', {
           method: 'POST',
@@ -1419,6 +1748,88 @@ export const CHAT_SCRIPT = `
         if (window.__nyxSetLiveState) window.__nyxSetLiveState('idle', '已停止');
         chatBusy = false;
       });
+
+      const ttsBtn = document.getElementById('chat-tts-btn');
+      if (ttsBtn) {
+        ttsBtn.addEventListener('click', () => {
+          ttsEnabled = !ttsEnabled;
+          ttsBtn.textContent = ttsEnabled ? '🔊 朗读开' : '🔇 朗读';
+          ttsBtn.classList.toggle('primary', ttsEnabled);
+          if (!ttsEnabled) stopActiveSpeech();
+        });
+      }
+
+      const callBtn = document.getElementById('chat-call-btn');
+      if (callBtn) {
+        callBtn.addEventListener('click', () => {
+          const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+          if (liveCallActive) {
+            liveCallActive = false;
+            callBtn.classList.remove('active');
+            callBtn.textContent = '📞 实时通话';
+            try { liveCallRec?.stop(); } catch {}
+            liveCallRec = null;
+            stopActiveSpeech();
+            if (window.__nyxSetLiveState) window.__nyxSetLiveState('idle', '在线待命');
+            return;
+          }
+          if (!Rec) {
+            notify('当前浏览器不支持实时语音识别，可使用右侧 🎙️ 语音录音。', true);
+            return;
+          }
+          liveCallActive = true;
+          callBtn.classList.add('active');
+          callBtn.textContent = '🔴 通话中';
+          const rec = new Rec();
+          rec.continuous = true;
+          rec.interimResults = true;
+          rec.lang = 'zh-CN';
+          rec.onresult = (ev) => {
+            const res = ev.results[ev.results.length - 1];
+            if (!res || !res[0]) return;
+            const spoken = String(res[0].transcript || '').trim();
+            if (!spoken) return;
+            if (ttsPlaying) stopActiveSpeech();
+            if (res.isFinal) {
+              const sendSpoken = async () => {
+                if (chatBusy && activeSessionId) {
+                  await fetch(base + '/api/chat/stop', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ sessionId: activeSessionId }),
+                  }).catch(() => {});
+                  await new Promise(r => setTimeout(r, 150));
+                  chatBusy = false;
+                }
+                const inp = document.getElementById('chat-input');
+                if (inp) {
+                  inp.value = spoken;
+                  document.getElementById('chat-form')?.requestSubmit();
+                }
+              };
+              void sendSpoken();
+            }
+          };
+          rec.onend = () => {
+            if (liveCallActive && liveCallRec === rec) {
+              try { rec.start(); } catch {}
+            }
+          };
+          rec.onerror = () => {
+            if (liveCallActive) notify('实时通话麦克风异常，请检查浏览器权限。', true);
+          };
+          liveCallRec = rec;
+          try {
+            rec.start();
+            if (window.__nyxSetLiveState) window.__nyxSetLiveState('speaking', '实时通话聆听中…');
+          } catch (err) {
+            liveCallActive = false;
+            callBtn.classList.remove('active');
+            callBtn.textContent = '📞 实时通话';
+            notify('启动实时通话失败: ' + err.message, true);
+          }
+        });
+      }
 
       const voiceBtn = document.getElementById('chat-voice-btn');
       if (voiceBtn) {
@@ -1476,6 +1887,8 @@ export const CHAT_SCRIPT = `
                 thread.scrollTop = thread.scrollHeight;
                 if (data.replyAudio && data.replyAudio.dataBase64) {
                   new Audio('data:' + data.replyAudio.mimeType + ';base64,' + data.replyAudio.dataBase64).play().catch(() => {});
+                } else if (ttsEnabled || liveCallActive) {
+                  enqueueTtsChunk(data.text);
                 }
                 document.getElementById('chat-status').textContent = 'voice done';
                 if (window.__nyxSetLiveState) {
@@ -1565,6 +1978,7 @@ export const CHAT_SCRIPT = `
         const teammateId = (document.getElementById('chat-teammate-id')?.value || '').trim();
         statusEl.textContent = 'streaming...';
         let rawAssistantText = '';
+        let ttsBuf = '';
 
         try {
           const res = await fetch(base + '/api/chat/stream', {
@@ -1615,6 +2029,14 @@ export const CHAT_SCRIPT = `
               } else if (curEvent === 'text-delta') {
                 rawAssistantText += payload.delta;
                 textSpan.textContent = rawAssistantText;
+                if (ttsEnabled || liveCallActive) {
+                  ttsBuf += payload.delta;
+                  const sMatch = /^([\\s\\S]{10,}?[。！？.!?\\n])/.exec(ttsBuf);
+                  if (sMatch) {
+                    enqueueTtsChunk(sMatch[1]);
+                    ttsBuf = ttsBuf.slice(sMatch[1].length);
+                  }
+                }
               } else if (curEvent === 'tool-start') {
                 const holder = document.createElement('div');
                 holder.id = 'tc-' + payload.call.id;
@@ -1629,9 +2051,23 @@ export const CHAT_SCRIPT = `
                 if (!holder.parentNode) thread.insertBefore(holder, asstRow);
                 pushActivityFeed(payload.call.name, st, payload.output || '');
                 if (payload.call.name === 'browser_cdp' && document.getElementById('chat-layout-grid')?.classList.contains('with-computer')) {
-                  refreshCompBrowserFrame();
+                  void refreshCompBrowserFrame('jpeg');
                 }
+              } else if (curEvent === 'approval-requested') {
+                window.__nyxAppendInlineCard('approval', payload, asstRow);
+                if (window.__nyxSetLiveState) window.__nyxSetLiveState('attention', '等待授权 ' + (payload.toolName || ''));
+              } else if (curEvent === 'draft-staged') {
+                window.__nyxAppendInlineCard('draft', payload, asstRow);
+              } else if (curEvent === 'commerce-staged') {
+                window.__nyxAppendInlineCard('commerce', payload, asstRow);
+              } else if (curEvent === 'takeover-requested') {
+                window.__nyxAppendInlineCard('takeover', payload, asstRow);
+                toggleComputerDrawer(true);
               } else if (curEvent === 'done') {
+                if ((ttsEnabled || liveCallActive) && ttsBuf.trim()) {
+                  enqueueTtsChunk(ttsBuf.trim());
+                  ttsBuf = '';
+                }
                 textSpan.innerHTML = formatMsgHtml(rawAssistantText);
                 routeBadge.textContent = payload.routeUsed;
                 const pill = asstRow.querySelector('[data-role-pill]');
@@ -1639,7 +2075,7 @@ export const CHAT_SCRIPT = `
                 statusEl.textContent = 'done (' + payload.steps + ' step)';
                 if (window.__nyxSetLiveState) {
                   window.__nyxSetLiveState('done', '刚刚完成');
-                  setTimeout(() => { if (!chatBusy) window.__nyxSetLiveState('idle', '在线待命'); }, 2400);
+                  setTimeout(() => { if (!chatBusy && !ttsPlaying) window.__nyxSetLiveState('idle', liveCallActive ? '实时通话聆听中…' : '在线待命'); }, 2400);
                 }
               } else if (curEvent === 'error') {
                 textSpan.textContent += '\\n[Error: ' + payload.error + ']';

@@ -10,7 +10,8 @@
 import { AVATAR_CSS, AVATAR_MODALS_HTML, AVATAR_SCRIPT } from './avatar-engine.ts'
 import { NYX_CREST_SVG, PROVIDER_ICONS_SCRIPT } from './brand-icons.ts'
 import { CHAT_CSS, CHAT_SCRIPT, CHAT_TAB_HTML } from './chat-ui.ts'
-import { MODELS_CSS, MODELS_SCRIPT, MODELS_TAB_HTML, MODEL_PICKER_MODAL_HTML } from './models-ui.ts'
+import { MARKETPLACE_CSS, MARKETPLACE_SCRIPT, MARKETPLACE_TAB_HTML } from './marketplace-ui.ts'
+import { MODELS_CSS, MODELS_SCRIPT, MODELS_TAB_HTML, MODEL_PICKER_MODAL_HTML, OAUTH_MODAL_HTML } from './models-ui.ts'
 import { SKYDIVE_SCRIPT, SKYDIVE_TAB_HTML } from './skydive-ui.ts'
 
 export const NYX_ICON_SVG = NYX_CREST_SVG
@@ -539,6 +540,7 @@ export function renderCockpitHtml(options: {
 ${AVATAR_CSS}
 ${CHAT_CSS}
 ${MODELS_CSS}
+${MARKETPLACE_CSS}
   </style>
 </head>
 <body>
@@ -573,6 +575,7 @@ ${MODELS_CSS}
           <button type="button" data-tab="missions"><span class="nav-btn-left"><span class="nav-ico">⏰</span>日常与自驱</span></button>
           <button type="button" data-tab="models" title="Models &amp; Providers"><span class="nav-btn-left"><span class="nav-ico">🔑</span>模型与订阅</span></button>
           <button type="button" data-tab="memory"><span class="nav-btn-left"><span class="nav-ico">🧠</span>记忆与承诺</span></button>
+          <button type="button" data-tab="marketplace"><span class="nav-btn-left"><span class="nav-ico">🧩</span>插件与工坊</span></button>
         </div>
 
         <details class="pro-nav-drawer" id="pro-nav-drawer">
@@ -611,6 +614,7 @@ ${MODELS_CSS}
           <p id="status-line">Connecting to @nyx-os/kernel...</p>
         </div>
         <div class="header-links">
+          <button type="button" id="push-toggle-btn" title="开启浏览器原生 Web Push 推送">🔔 开启推送</button>
           <button type="button" id="cmd-palette-btn" title="Command Palette (⌘K)">⌘K Commands</button>
           <a class="pill-link" href="${safeVnc}" target="_blank" rel="noopener">Live Browser</a>
           <button id="refresh-btn" type="button">Refresh</button>
@@ -620,6 +624,7 @@ ${MODELS_CSS}
       <main class="content-stage">
 ${CHAT_TAB_HTML}
 ${MODELS_TAB_HTML}
+${MARKETPLACE_TAB_HTML}
 
         <section id="tab-overview" class="panel">
           <div class="grid" id="kpi-grid"></div>
@@ -1096,6 +1101,7 @@ ${MODELS_TAB_HTML}
   </div>
 
 ${MODEL_PICKER_MODAL_HTML}
+${OAUTH_MODAL_HTML}
 ${AVATAR_MODALS_HTML}
 
   <div class="modal-backdrop" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-label="Command Palette">
@@ -1637,6 +1643,7 @@ ${AVATAR_SCRIPT}
 ${MODELS_SCRIPT}
 ${CHAT_SCRIPT}
 ${SKYDIVE_SCRIPT}
+${MARKETPLACE_SCRIPT}
 
       function renderVault(vaultStatus) {
         const el = document.getElementById('vault-status-list');
@@ -1807,6 +1814,7 @@ ${SKYDIVE_SCRIPT}
         { label: 'Open Face & Identity Studio (换脸 / 定制形象)', hint: 'avatar face studio', run: () => window.__nyxOpenAvatarStudio('primary') },
         { label: 'Create New Bot Teammate (招募专职分身)', hint: 'new bot roster', run: () => window.__nyxOpenQuickBotModal() },
         { label: 'Go to Models & Providers (29+ Presets)', hint: 'models magpie', run: () => setTab('models') },
+        { label: 'Go to Plugins & Marketplace (插件与工坊)', hint: 'mcp skills kb bot import', run: () => setTab('marketplace') },
         { label: 'Open Searchable Model Picker (⌘M)', hint: 'pick model override', run: () => window.__nyxOpenModelPicker({ onSelect: (r) => { window.__nyxSetChatRoute(r); setTab('chat'); } }) },
         { label: 'Go to Skydive Live', hint: 'skydive screen voice', run: () => setTab('skydive') },
         { label: 'Go to Soul & Tuning', hint: 'persona mood intimacy', run: () => setTab('soul') },
@@ -1870,6 +1878,7 @@ ${SKYDIVE_SCRIPT}
           window.__nyxOpenModelPicker({ onSelect: (r) => { window.__nyxSetChatRoute(r); setTab('chat'); } });
         } else if (ev.key === 'Escape') {
           closeModelPicker();
+          if (typeof closeOAuthModal === 'function') closeOAuthModal();
           closeCmdPalette();
           closeArtifactPreview();
           closeAvatarStudio();
@@ -1904,6 +1913,12 @@ ${SKYDIVE_SCRIPT}
           renderChannelsAndRouter(data.router, data.channels, data.routerRoles);
           renderFleet(data.routerFleet);
           renderProfilesStrip(data.routingProfiles);
+          if (window.__nyxUpdateOAuthStatuses) window.__nyxUpdateOAuthStatuses(data.oauthStatuses);
+          if (window.__nyxUpdatePairingCodes) window.__nyxUpdatePairingCodes(data.pairingCodes);
+          const pushBtn = document.getElementById('push-toggle-btn');
+          if (pushBtn && data.pushStatus) {
+            pushBtn.textContent = data.pushStatus.subscriberCount > 0 ? '🔔 推送已开' : '🔔 开启推送';
+          }
           renderProviderCatalog(data.modelCatalog);
           renderSkydive(data.skydive);
         } catch (err) {
@@ -2171,6 +2186,60 @@ ${SKYDIVE_SCRIPT}
         });
       }
 
+      function urlBase64ToUint8Array(base64String) {
+        const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+        const b64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = atob(b64);
+        const out = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+        return out;
+      }
+
+      document.getElementById('push-toggle-btn')?.addEventListener('click', async () => {
+        const btn = document.getElementById('push-toggle-btn');
+        if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+          notify('当前浏览器不支持 Web Push 推送（需 HTTPS 或 localhost）。', true);
+          return;
+        }
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          const existing = await reg.pushManager.getSubscription();
+          if (existing) {
+            await fetch(base + '/api/push/subscribe', {
+              method: 'DELETE',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ endpoint: existing.endpoint }),
+            });
+            await existing.unsubscribe();
+            if (btn) btn.textContent = '🔔 开启推送';
+            notify('已关闭浏览器推送通知');
+            return;
+          }
+          const perm = await Notification.requestPermission();
+          if (perm !== 'granted') {
+            notify('通知权限未授予，请在浏览器地址栏允许通知。', true);
+            return;
+          }
+          const keyRes = await fetch(base + '/api/push/vapid-public-key');
+          const keyData = await keyRes.json();
+          if (!keyRes.ok || !keyData.publicKey) throw new Error('VAPID 公钥获取失败');
+          const sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+          });
+          await fetch(base + '/api/push/subscribe', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(sub.toJSON()),
+          });
+          await fetch(base + '/api/push/test', { method: 'POST' });
+          if (btn) btn.textContent = '🔔 推送已开';
+          notify('已开启 Web Push 推送并发送测试通知');
+        } catch (err) {
+          notify('推送设置失败: ' + err.message, true);
+        }
+      });
+
       load();
       loadSessions();
       setInterval(load, 15000);
@@ -2181,16 +2250,35 @@ ${SKYDIVE_SCRIPT}
         try {
           const evs = new EventSource(base + '/api/events/stream');
           evs.addEventListener('sentinel:approval-requested', (e) => {
-            try { const d = JSON.parse(e.data); notify('Approval required [' + d.code + ']: ' + d.toolName); load(); } catch {}
+            try {
+              const d = JSON.parse(e.data);
+              notify('Approval required [' + d.code + ']: ' + d.toolName);
+              if (window.__nyxAppendInlineCard) window.__nyxAppendInlineCard('approval', d);
+              load();
+            } catch {}
           });
           evs.addEventListener('forge:draft-staged', (e) => {
-            try { const d = JSON.parse(e.data); notify('Draft staged [' + d.id + ']: ' + d.title); load(); } catch {}
+            try {
+              const d = JSON.parse(e.data);
+              notify('Draft staged [' + d.id + ']: ' + d.title);
+              if (window.__nyxAppendInlineCard) window.__nyxAppendInlineCard('draft', d);
+              load();
+            } catch {}
           });
           evs.addEventListener('browser:takeover-requested', (e) => {
-            try { const d = JSON.parse(e.data); notify('Browser login takeover needed: ' + d.reason); } catch {}
+            try {
+              const d = JSON.parse(e.data);
+              notify('Browser login takeover needed: ' + d.reason);
+              if (window.__nyxAppendInlineCard) window.__nyxAppendInlineCard('takeover', d);
+            } catch {}
           });
           evs.addEventListener('commerce:checkout-staged', (e) => {
-            try { const d = JSON.parse(e.data); notify('Checkout approval needed: $' + d.amountUsd + ' at ' + d.merchant); load(); } catch {}
+            try {
+              const d = JSON.parse(e.data);
+              notify('Checkout approval needed: $' + d.amountUsd + ' at ' + d.merchant);
+              if (window.__nyxAppendInlineCard) window.__nyxAppendInlineCard('commerce', d);
+              load();
+            } catch {}
           });
           evs.addEventListener('pulse:notify', (e) => {
             try { const d = JSON.parse(e.data); notify('[Pulse] ' + (d.title || 'Update')); load(); } catch {}

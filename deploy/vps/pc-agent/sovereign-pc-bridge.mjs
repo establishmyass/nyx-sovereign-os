@@ -13,7 +13,7 @@
 
 import { execFile, spawn } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
-import { readFileSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import { join } from 'node:path'
@@ -26,10 +26,21 @@ function readFlag(flag) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined
 }
 
-const vpsUrl = (readFlag('--vps-url') ?? process.env.SOVEREIGN_VPS_URL ?? '').replace(/\/+$/, '')
-const secret = readFlag('--secret') ?? process.env.SOVEREIGN_MESH_SECRET ?? process.env.SOVEREIGN_INBOUND_SECRET ?? ''
-const nodeId = readFlag('--node-id') ?? process.env.PC_NODE_ID ?? 'home-pc'
-const nodeName = readFlag('--name') ?? process.env.PC_NODE_NAME ?? os.hostname()
+const pairCachePath = join(process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(os.homedir(), '.nyx-os'), 'pc-pair.json')
+let cachedPair = {}
+if (existsSync(pairCachePath)) {
+  try {
+    cachedPair = JSON.parse(readFileSync(pairCachePath, 'utf8'))
+  } catch {
+    cachedPair = {}
+  }
+}
+
+const pairCode = readFlag('--pair-code') ?? process.env.PC_PAIR_CODE
+const vpsUrl = (readFlag('--vps-url') ?? process.env.SOVEREIGN_VPS_URL ?? cachedPair.vpsUrl ?? '').replace(/\/+$/, '')
+let secret = readFlag('--secret') ?? process.env.SOVEREIGN_MESH_SECRET ?? process.env.SOVEREIGN_INBOUND_SECRET ?? cachedPair.meshSecret ?? ''
+let nodeId = readFlag('--node-id') ?? process.env.PC_NODE_ID ?? cachedPair.nodeId ?? 'home-pc'
+const nodeName = readFlag('--name') ?? process.env.PC_NODE_NAME ?? cachedPair.name ?? os.hostname()
 const localLlmUrl = (readFlag('--llm-url') ?? process.env.PC_LLM_URL ?? 'http://127.0.0.1:11434/v1').replace(/\/+$/, '')
 const sshReverseTarget = readFlag('--ssh-reverse') ?? process.env.PC_SSH_REVERSE
 const tunnelPort = Number(readFlag('--tunnel-port') ?? process.env.PC_TUNNEL_PORT ?? '21434')
@@ -43,8 +54,8 @@ const advertisedLlmUrl = (
   ?? (sshReverseTarget ? `http://127.0.0.1:${tunnelPort}/v1` : localLlmUrl)
 ).replace(/\/+$/, '')
 
-if (!vpsUrl || !secret) {
-  console.error('Usage: SOVEREIGN_VPS_URL=https://agent.example.com SOVEREIGN_MESH_SECRET=... node sovereign-pc-bridge.mjs [--enable-skydive]')
+if (!vpsUrl || (!secret && !pairCode)) {
+  console.error('Usage: node sovereign-pc-bridge.mjs --vps-url https://agent.example.com --pair-code 123456 [--enable-skydive]')
   process.exit(1)
 }
 
@@ -52,6 +63,34 @@ function detectPlatform() {
   if (process.platform === 'darwin') return 'macos'
   if (process.platform === 'win32') return 'windows'
   return 'linux'
+}
+
+if (pairCode && !secret) {
+  const pairRes = await fetch(`${vpsUrl}/nyx/mesh/pair`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: pairCode.trim(), nodeId, name: nodeName, platform: detectPlatform() }),
+    signal: AbortSignal.timeout(15_000),
+  })
+  const pairData = await pairRes.json().catch(() => ({}))
+  if (!pairRes.ok || pairData.ok !== true || !pairData.meshSecret) {
+    console.error(`[pc-bridge] Pair code exchange failed (HTTP ${pairRes.status}): ${pairData.error ?? 'unknown_error'}`)
+    process.exit(1)
+  }
+  secret = pairData.meshSecret
+  nodeId = pairData.nodeId ?? nodeId
+  const cacheDir = join(process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(os.homedir(), '.nyx-os'))
+  mkdirSync(cacheDir, { recursive: true })
+  writeFileSync(pairCachePath, JSON.stringify({
+    vpsUrl,
+    nodeId,
+    name: nodeName,
+    platform: detectPlatform(),
+    meshSecret: secret,
+    pairedAt: Date.now(),
+  }, null, 2), { mode: 0o600 })
+  try { chmodSync(pairCachePath, 0o600) } catch {}
+  console.log(`[pc-bridge] Paired node "${nodeId}" and cached credentials at ${pairCachePath} (0600).`)
 }
 
 function signPayload(payloadStr) {
