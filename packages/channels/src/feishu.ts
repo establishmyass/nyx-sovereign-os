@@ -10,6 +10,10 @@ export interface FeishuInboundMessage {
   readonly messageId: string
   readonly chatId: string
   readonly senderId: string
+  /** Every id Feishu gave for the sender. An allow list may hold any of them. */
+  readonly senderIds: readonly string[]
+  /** A one-to-one chat with Nyx. False when Feishu doesn't say so. */
+  readonly isDm: boolean
   readonly text: string
 }
 
@@ -140,12 +144,16 @@ export function handleFeishuWebhookPayload(
       const parsed = JSON.parse(msg.content) as { text?: string }
       const text = typeof parsed.text === 'string' ? parsed.text.replace(/@_user_\d+\s*/g, '').trim() : ''
       if (!text) return { kind: 'ignored' }
+      const senderIds = [senderIdObj.open_id, senderIdObj.user_id, senderIdObj.union_id]
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
       return {
         kind: 'message',
         message: {
           messageId: String(msg.message_id ?? ''),
           chatId: String(msg.chat_id ?? ''),
-          senderId: String(senderIdObj.open_id ?? senderIdObj.user_id ?? 'feishu-user'),
+          senderId: senderIds[0] ?? '',
+          senderIds,
+          isDm: msg.chat_type === 'p2p',
           text,
         },
       }

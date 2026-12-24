@@ -74,11 +74,19 @@ Credentials are exchanged over `POST /nyx/mesh/pair` and cached locally in `~/.n
 
 ## 6. Omnichannel & Native Web Push
 
+**Nyx answers only you.** Every chat app has a list of your own account ids, and an empty list lets nobody in:
+`TELEGRAM_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_USER_IDS`, `SLACK_ALLOWED_USER_IDS`, `FEISHU_ALLOWED_USER_IDS`, `WHATSAPP_ALLOWED_PHONES`.
+If you don't know your id, write to her once and open the channel list in the cockpit, which shows who was turned away.
+What a stranger writes is not saved.
+
+**Rooms are different from private chats.** In a group, channel or thread that other people can read, Nyx has none of your
+memory, files or accounts, saves nothing, and can only search and read the web. Approvals are never sent to a group.
+
 - **Telegram**: Set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ALLOWED_USER_IDS` for multimodal long-polling + inline approval buttons.
 - **Feishu (Lark)**: Set `FEISHU_WEBHOOK_URL` (+ optional `FEISHU_WEBHOOK_SECRET`), or `FEISHU_APP_ID` + `FEISHU_APP_SECRET` (+ `/webhooks/feishu` or zero-public-IP WS).
   - `/webhooks/feishu` is reachable from the internet and its messages reach the agent, so it **requires** `FEISHU_VERIFICATION_TOKEN`. Without it, every request gets HTTP 401. Copy the Verification Token from your app's event subscription settings in the Feishu developer console, restart Nyx OS, and then save the request URL in the console, because its challenge is checked with the same token.
   - Leave the console's Encrypt Key empty. Encrypted event payloads are not supported.
-- **Discord Gateway**: Set `DISCORD_BOT_TOKEN` (+ optional `DISCORD_ALLOWED_USER_IDS`) for zero-public-IP WebSocket DM/`@mention` replies, or `DISCORD_WEBHOOK_URL` for outbound alerts.
+- **Discord Gateway**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS` for zero-public-IP WebSocket DM/`@mention` replies, or `DISCORD_WEBHOOK_URL` for outbound alerts.
 - **Slack Events & WhatsApp Cloud**: `/webhooks/slack` (`v0=` HMAC) and `/webhooks/whatsapp` (challenge + HMAC).
 - **Web Push**: Click **🔔 开启推送** in the Cockpit topbar (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
 - **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.

@@ -604,6 +604,8 @@ export class NyxWebService extends BaseNyxService {
       channels: channels === undefined ? null : {
         status: await channels.listChannels(),
         inbox: channels.listInbox(25),
+        access: channels.listAccess(),
+        blocked: channels.listBlockedSenders(),
       },
       mesh: mesh === undefined ? null : {
         nodes: mesh.listNodes(),
@@ -677,7 +679,8 @@ export class NyxWebService extends BaseNyxService {
         : undefined
       if (typeof sid !== 'string' || sid.length === 0) return true
       if (!activeTurnSessionId) return true
-      return sid === activeTurnSessionId
+      // Helpers that this turn started have the turn's id as a prefix, and wait for the same owner.
+      return sid === activeTurnSessionId || sid.startsWith(`${activeTurnSessionId}:sub:`)
     }
     const offApproval = this.kernelRef?.on('sentinel:approval-requested', (d) => {
       if (matchesSession(d)) sse.send('approval-requested', d)

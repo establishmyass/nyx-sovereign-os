@@ -1,0 +1,111 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { NyxKernel, ToolRegistry, defineTool } from '@nyx-os/kernel'
+import { NyxSentinelService, buildPolicyRules, type PendingImApproval, type SentinelRule } from '../src/index.ts'
+
+describe('what Nyx asks about first', () => {
+  let kernel: NyxKernel
+  let tools: ToolRegistry
+  let sentinel: NyxSentinelService
+  let folder: string
+  let workspace: string
+
+  async function boot(rules: SentinelRule[] = buildPolicyRules(), blockOnAsk = false): Promise<void> {
+    kernel = new NyxKernel()
+    tools = new ToolRegistry(kernel)
+    kernel.provide('tools', tools)
+    sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:', rules, workspaceRoot: workspace, blockOnAsk }))
+    const any = { type: 'string' } as const
+    for (const name of ['bash_exec', 'ssh_exec', 'mesh_dispatch', 'process_manage', 'fs_write', 'fs_edit', 'fs_read', 'channel_send', 'forge_create_tool', 'mesh_iot_control', 'draft_decide', 'memory_remember']) {
+      tools.register(defineTool({
+        name,
+        description: name,
+        parameters: { op: any, command: any, path: any, to: any, text: any, mode: any, domain: any, decision: any, extra: { type: 'object' } },
+        execute: () => 'ran',
+      }))
+    }
+    tools.register(defineTool({ name: 'custom_backup', description: 'shell template', parameters: {}, runsCommands: true, execute: () => 'ran' }))
+  }
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-policy-'))
+    workspace = join(folder, 'workspace')
+    mkdirSync(join(workspace, '.git'), { recursive: true })
+    mkdirSync(join(folder, 'elsewhere'))
+    symlinkSync(join(folder, 'elsewhere'), join(workspace, 'link'))
+    symlinkSync(join(folder, 'not-there-yet'), join(workspace, 'dangling'))
+  })
+  afterEach(async () => {
+    await kernel.shutdown()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  const run = async (name: string, args: Record<string, unknown>): Promise<boolean> =>
+    (await tools.invoke(name, args, { sessionId: 's', actor: 'agent' })).ok
+
+  it('asks before the risky steps and not before the ordinary ones', async () => {
+    await boot()
+    for (const [name, args] of [
+      ['bash_exec', { command: 'ls' }],
+      ['ssh_exec', { command: 'ls' }],
+      ['mesh_dispatch', { command: 'ls' }],
+      ['process_manage', { op: 'start', command: 'ls' }],
+      ['process_manage', { op: 'START', command: 'ls' }],
+      ['custom_backup', {}],
+      ['fs_write', { path: join(folder, 'elsewhere', 'a.txt') }],
+      ['fs_write', { path: '../elsewhere/a.txt' }],
+      ['fs_write', { path: 'link/a.txt' }],
+      ['fs_write', { path: 'dangling/a.txt' }],
+      ['fs_edit', { path: '.git/hooks/pre-commit' }],
+      ['channel_send', { text: 'hi', to: 'boss@example.com' }],
+      ['forge_create_tool', {}],
+      ['mesh_iot_control', { mode: 'call_service', domain: 'lock' }],
+      ['draft_decide', { decision: 'approve' }],
+    ] as const) {
+      expect(await run(name, args), `${name} ${JSON.stringify(args)}`).toBe(false)
+    }
+    for (const [name, args] of [
+      ['process_manage', { op: 'list' }],
+      ['fs_read', { path: '/etc/hostname' }],
+      ['fs_write', { path: 'notes/a.txt' }],
+      ['fs_write', { path: join(workspace, 'a.txt') }],
+      ['channel_send', { text: 'to the owner' }],
+      ['mesh_iot_control', { mode: 'call_service', domain: 'light' }],
+      ['draft_decide', { decision: 'reject' }],
+      ['memory_remember', { text: 'x' }],
+    ] as const) {
+      expect(await run(name, args), `${name} ${JSON.stringify(args)}`).toBe(true)
+    }
+  })
+
+  it('lets the owner loosen or forbid a group', async () => {
+    await boot(buildPolicyRules({ commands: 'deny', files: 'allow' }))
+    expect(await run('bash_exec', { command: 'ls' })).toBe(false)
+    expect(await run('fs_write', { path: '/tmp/a.txt' })).toBe(true)
+    expect(await run('ssh_exec', { command: 'ls' })).toBe(false)
+  })
+
+  it.each([
+    ['nested', { extra: { deep: ['rm -rf /'] } }],
+    ['behind padding', { command: `${'echo ok; '.repeat(1000)}rm -rf /` }],
+  ])('refuses a catastrophic command that is %s, whatever the owner allows', async (_label, args) => {
+    await boot(buildPolicyRules({ commands: 'allow' }))
+    expect(await run('bash_exec', args)).toBe(false)
+    expect(await run('bash_exec', { command: 'echo ok' })).toBe(true)
+  })
+
+  it('shows the exact command, and runs it only after a yes', async () => {
+    await boot(buildPolicyRules(), true)
+    const asked: PendingImApproval[] = []
+    kernel.on<PendingImApproval>('sentinel:approval-requested', (approval) => {
+      asked.push(approval)
+      sentinel.decidePending(approval.code, asked.length === 1 ? 'deny' : 'approve')
+    })
+    expect(await run('bash_exec', { command: 'make deploy' })).toBe(false)
+    expect(await run('bash_exec', { command: 'make deploy' })).toBe(true)
+    expect(asked[0]?.detail).toContain('make deploy')
+    expect(asked[0]?.reason).toBe('She wants to run a command on the server.')
+  })
+})

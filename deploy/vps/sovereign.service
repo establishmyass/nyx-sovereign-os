@@ -10,6 +10,8 @@ Group=sovereign
 WorkingDirectory=/opt/sovereign
 Environment=NODE_ENV=production
 Environment=NYX_HOME=/var/lib/sovereign
+# Where Nyx may change files without asking. Never point it at /opt/sovereign, which holds her own program.
+Environment=NYX_WORKSPACE=/var/lib/sovereign/workspace
 EnvironmentFile=-/etc/sovereign/sovereign.env
 ExecStart=/usr/bin/env node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 Restart=always

@@ -37,6 +37,8 @@ COPY --from=builder --chown=10001:10001 /app /app
 
 ENV NODE_ENV=production
 ENV NYX_HOME=/data/sovereign
+# Where Nyx may change files without asking. Never point it at /app, which holds her own program.
+ENV NYX_WORKSPACE=/data/sovereign/workspace
 ENV NYX_CDP_URL=http://browser-vault:9222
 
 RUN chmod +x /app/deploy/vps/entrypoint.sh /app/deploy/vps/install.sh /app/deploy/vps/sovereignctl

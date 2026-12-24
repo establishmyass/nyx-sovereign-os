@@ -541,6 +541,7 @@ ${AVATAR_CSS}
 ${CHAT_CSS}
 ${MODELS_CSS}
 ${MARKETPLACE_CSS}
+      .approval-detail { margin: 8px 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: rgba(0,0,0,.28); border-radius: 8px; }
   </style>
 </head>
 <body>
@@ -1413,6 +1414,7 @@ ${PROVIDER_ICONS_SCRIPT}
           : s.pending.map(p =>
             '<div class="item"><div class="item-head"><strong class="mono">' + esc(p.code) + ' · ' + esc(p.toolName) + '</strong></div>' +
             '<div class="sub">' + esc(p.reason) + '</div>' +
+            (p.detail ? '<pre class="approval-detail">' + esc(p.detail) + '</pre>' : '') +
             '<div class="actions">' +
               '<button type="button" class="ok" data-action="sentinel.decide" data-code="' + esc(p.code) + '" data-decision="approve">Approve Once</button>' +
               '<button type="button" class="warn" data-action="sentinel.decide" data-code="' + esc(p.code) + '" data-decision="trust">Trust Lease</button>' +
@@ -1519,6 +1521,10 @@ ${PROVIDER_ICONS_SCRIPT}
           document.getElementById('channel-list').innerHTML = ch.status.map(item =>
             '<div class="item"><div class="item-head"><strong style="text-transform:capitalize;">' + esc(item.channel) + '</strong>' +
             '<span class="badge ' + (item.configured ? 'ok' : 'warn') + '">' + (item.configured ? esc(item.mode) : 'unconfigured') + '</span></div></div>'
+          ).join('') + (ch.access || []).filter(a => a.connected && a.allowedCount === 0).map(a =>
+            '<div class="item"><div class="sub">' + esc(a.channel) + ' answers nobody yet. Add your own account id to ' + esc(a.setting) + '.</div></div>'
+          ).join('') + (ch.blocked || []).map(b =>
+            '<div class="item"><div class="sub">Turned away on ' + esc(b.channel) + ': ' + esc(b.senderName || b.senderId) + ' <span class="mono">' + esc(b.senderId) + '</span></div></div>'
           ).join('');
           document.getElementById('inbox-list').innerHTML = ch.inbox.map(item =>
             '<div class="item"><div class="item-head"><strong>[' + esc(item.source) + '] ' + esc(item.title) + '</strong>' +

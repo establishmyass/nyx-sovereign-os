@@ -38,6 +38,16 @@ node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 
 Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `NYX_ALLOW_PLAN_SIGN_IN=true`.
 
+### What she asks before doing
+
+She asks you before she runs a command, controls another device, changes a file outside her workspace, adds a tool, writes to someone else, controls a lock or an alarm, or approves something she proposed. The question shows the exact command or message. It reaches you in the cockpit and in your private Telegram chat, and if nobody answers in 5 minutes the answer is no. `nyx ask` asks in the terminal. From a script it refuses at once, unless you add `--yes`.
+
+Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
+
+### Who can talk to her
+
+Only the accounts you list, on every chat app. An empty list lets nobody in. In rooms that other people can read she has no access to your memory, files or tools. See [deploy/vps/README.md](deploy/vps/README.md#6-omnichannel--native-web-push).
+
 ### Try her without a model key
 
 `node packages/llm/tests/support/deepseek-standin.ts --queue /tmp/nyx-queue` starts a stand-in for the DeepSeek API on port 4010. Point Nyx at it with `DEEPSEEK_BASE_URL=http://127.0.0.1:4010/v1` and `DEEPSEEK_API_KEY=standin-key`. Each request appears as `000.request.json`, and she answers with what you write to `000.reply.json`, for example `{"content":"Hello"}`. The tests use the same stand-in with scripted replies.
