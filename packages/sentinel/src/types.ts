@@ -94,6 +94,8 @@ export interface PendingImApproval {
   readonly expiresAt: number
   /** The exact action, with known secrets masked. */
   readonly detail: string
+  /** Whether "don't ask again for a while" may be offered. */
+  readonly canTrust?: boolean
 }
 
 /** Plugin configuration for {@link SentinelService}. */

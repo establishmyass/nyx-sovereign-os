@@ -314,7 +314,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
       },
     }),
 
-    ...createWebTools({ secret: ctx.resolveVaultSecret, fetchFn: ctx.fetchFn ?? ((...args) => fetch(...args)) }),
+    ...createWebTools({ secret: ctx.resolveVaultSecret, ...(ctx.fetchFn === undefined ? {} : { fetchFn: ctx.fetchFn }) }),
 
     defineTool({
       name: 'ssh_exec',
