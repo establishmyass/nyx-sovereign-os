@@ -5,6 +5,7 @@ import { desktopSection } from './desktop.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import { copy } from './markdown.js'
 
+const showSize = (/** @type {number} */ size) => size < 1e6 ? `${Math.max(1, Math.round(size / 1000))} KB` : `${(size / 1e6).toFixed(1)} MB`
 const say = (/** @type {unknown} */ error) => toast(error instanceof Error ? error.message : String(error))
 
 /** The browser offers the installation once, maybe before this screen is open. @type {any} */
@@ -31,6 +32,7 @@ export function devicesScreen() {
   const install = h('div.item')
   const codes = h('small')
   const computers = h('div.card')
+  const backup = h('div.card')
   const address = h('section', { hidden: true })
 
   /** @param {any} data */
@@ -202,6 +204,34 @@ export function devicesScreen() {
     if (done) toast('The new app is set. The old one no longer works.')
   }
 
+  async function showBackup() {
+    const data = await call('/api/backup').catch(() => undefined)
+    if (closed || data === undefined) return
+    backup.replaceChildren(h('div.item', {}, h('div.main', {}, h('b', {}, 'Every night on her server'),
+      h('small', {}, data.last === undefined ? 'The first one comes tonight.' : `Last: ${when(data.last.at)}, ${showSize(data.last.size)}. She keeps the last seven.`),
+      data.problem === '' ? '' : h('small.bad', {}, `It doesn't work right now. ${data.problem}`))),
+    row('A copy for you', 'Keep it somewhere else, in case the server breaks', 'Save a copy', saveCopy))
+  }
+
+  async function saveCopy() {
+    /** @type {any} */
+    let made
+    const done = await ask({
+      title: 'Save a copy',
+      about: 'It holds everything: chats, memory, keys, plans, pages and files. It opens only with the passphrase that you choose here, so write that down. Nobody can find it out for you.',
+      fields: [h('label', { for: 'ask-passphrase' }, 'New passphrase, at least 12 characters'), h('input', { id: 'ask-passphrase', type: 'password', name: 'passphrase', autocomplete: 'new-password', minlength: 12, required: true }),
+        h('label', { for: 'ask-again' }, 'The same again'), h('input', { id: 'ask-again', type: 'password', name: 'again', autocomplete: 'new-password', required: true }), ...passwordFields()],
+      action: 'Make the copy',
+      submit: async (form) => {
+        if (form.get('passphrase') !== form.get('again')) throw new Error('The two passphrases are not the same.')
+        made = await call('/api/backup/copy', { ...proof(form), passphrase: form.get('passphrase') })
+      },
+    })
+    if (!done) return
+    const link = h('a.button', { href: `/api/backup/copy?id=${encodeURIComponent(made.id)}`, download: '' }, `Save the file, ${showSize(made.size)}`)
+    await ask({ title: 'Your copy is ready', about: 'To bring it back on a server: nyx restore, and the name of the file.', fields: [link, made.leftOut === 0 ? '' : h('small', {}, `${made.leftOut} files in her workspace were too large or could not be read, so they are not in it.`)], action: 'Done', cancel: null, submit: () => undefined })
+  }
+
   async function signOut() {
     const done = await ask({ title: 'Sign out here?', about: 'The chats kept on this device for reading offline are deleted. Everything stays on your server.', action: 'Sign out', submit: async () => {
       const registration = await navigator.serviceWorker?.getRegistration()
@@ -237,6 +267,7 @@ export function devicesScreen() {
       row('Password', 'Changing it signs out your other devices', 'Change', changePassword),
       row('Authenticator app', 'Move the codes to a new phone', 'Move', newAuthenticator),
       row('Recovery codes', codes, 'New codes', newCodes))),
+    h('section', {}, h('h2', {}, 'Backups'), backup),
     h('section', {}, h('h2', {}, 'Your computers'), computers),
     address,
     h('div', {}, h('button.danger', { type: 'button', onclick: signOut }, 'Sign out')),
@@ -246,6 +277,7 @@ export function devicesScreen() {
   void showAlerts()
   void refresh()
   void showComputers()
+  void showBackup()
   void showAddress()
   return { el, close() { closed = true; removeEventListener('nyx:install', showInstall) } }
 }

@@ -165,9 +165,31 @@ case "$cmd" in
     ;;
   restore)
     archive="${1:-}"
-    if [ -z "$archive" ] || [ ! -f "$archive" ]; then
-      echo "Usage: $0 restore <backup.tar.gz>" >&2
+    if [ -z "$archive" ] || { [ ! -f "$archive" ] && ! [[ "$archive" =~ ^nyx-[0-9TZ-]+\.nyxbak$ ]]; }; then
+      echo "Usage: $0 restore <file>. That is a backup.tar.gz, a copy that you saved in the app, or one of her nights:" >&2
+      compose run --rm --no-deps -T sovereign ls -1 /data/sovereign/backups </dev/null >&2 2>/dev/null || true
       exit 2
+    fi
+    if [[ "$archive" == *.nyxbak ]]; then
+      # She may not read files of this computer, so a copy goes into her storage first. One of her nights is there already.
+      inside="/data/sovereign/backups/$archive"
+      export NYX_BACKUP_PASSPHRASE="${NYX_BACKUP_PASSPHRASE:-}"
+      if [ -f "$archive" ]; then
+        if [ -z "$NYX_BACKUP_PASSPHRASE" ]; then read -r -s -p "Passphrase of this copy: " NYX_BACKUP_PASSPHRASE; echo; fi
+        inside=/data/sovereign/.incoming.nyxbak
+        compose run --rm --no-deps -T sovereign sh -c "umask 077 && cat > $inside" <"$archive"
+      fi
+      compose stop sovereign >/dev/null 2>&1 || true
+      worked=yes
+      compose run --rm --no-deps -T -e NYX_BACKUP_PASSPHRASE sovereign node "$NYX_BIN" restore "$inside" </dev/null || worked=no
+      compose run --rm --no-deps -T sovereign rm -f /data/sovereign/.incoming.nyxbak </dev/null || true
+      if [ "$worked" = no ]; then
+        compose start sovereign >/dev/null 2>&1 || true
+        echo "It didn't work, so she goes on as before." >&2
+        exit 1
+      fi
+      echo "Start her with: $0 start"
+      exit 0
     fi
     abs_dir="$(cd "$(dirname "$archive")" && pwd)"
     base_name="$(basename "$archive")"
@@ -210,7 +232,7 @@ Looks after Nyx on this server.
   logs [service]           Follow what she writes down
   start, stop, restart     Start her, stop her, or both
   backup                   Save her memory, chats and settings into the folder deploy/vps/backups
-  restore <archive.tar.gz> Go back to a backup
+  restore <file>           Go back to a backup, or to a copy that you saved in the app
   auth <command>           status, devices, remove-device <id>, reset --yes: your way back in
   setup-link               Only the link that sets your password and authenticator app
   doctor                   Check the tools, .env and the sign-in

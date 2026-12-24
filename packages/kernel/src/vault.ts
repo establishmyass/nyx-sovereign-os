@@ -42,6 +42,25 @@ export interface SecretStatusEntry {
   readonly source: SecretSourceKind
 }
 
+/** The key that a vault gets from `NYX_MASTER_KEY`. */
+export const vaultKeyFrom = (masterKey: string): Buffer => scryptSync(masterKey.trim(), 'nyx-os-vault-v1', 32)
+
+/** Read a vault with the first key that opens it. It throws when none does. */
+export function openVault(path: string, keys: readonly Buffer[]): Record<string, unknown> {
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as VaultEnvelope
+  let problem: unknown = new Error('There is no key for this vault.')
+  for (const key of keys) {
+    try {
+      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(raw.iv, 'base64'))
+      decipher.setAuthTag(Buffer.from(raw.tag, 'base64'))
+      return JSON.parse(Buffer.concat([decipher.update(Buffer.from(raw.ciphertext, 'base64')), decipher.final()]).toString('utf8')) as Record<string, unknown>
+    } catch (error) {
+      problem = error
+    }
+  }
+  throw problem
+}
+
 /**
  * Encrypted local secret store backed by AES-256-GCM.
  * Resolution priority: encrypted vault -> `.env` file -> `process.env`.
@@ -53,6 +72,7 @@ export class CredentialsVault {
   private readonly envValues: Record<string, string>
   private readonly processEnv: NodeJS.ProcessEnv
   private readonly masterKey: Buffer
+  private readonly otherKeys: readonly Buffer[]
   private readonly secrets = new Map<string, string>()
 
   constructor(options: {
@@ -66,6 +86,7 @@ export class CredentialsVault {
     this.vaultPath = join(this.homeDir, 'vault.enc.json')
     this.keyPath = join(this.homeDir, '.master.key')
     this.masterKey = this.loadOrCreateMasterKey(options.masterKey ?? this.processEnv.NYX_MASTER_KEY)
+    this.otherKeys = this.readOtherKeys()
     const envPath = options.envFilePath ?? join(this.homeDir, '.env')
     this.envValues = existsSync(envPath)
       ? parseEnvFile(readFileSync(envPath, 'utf8'))
@@ -75,7 +96,7 @@ export class CredentialsVault {
 
   private loadOrCreateMasterKey(explicit: string | undefined): Buffer {
     if (explicit !== undefined && explicit.trim().length > 0) {
-      return scryptSync(explicit.trim(), 'nyx-os-vault-v1', 32)
+      return vaultKeyFrom(explicit)
     }
     if (existsSync(this.keyPath)) {
       const hex = readFileSync(this.keyPath, 'utf8').trim()
@@ -92,21 +113,15 @@ export class CredentialsVault {
 
   private loadVault(): void {
     if (!existsSync(this.vaultPath)) return
-    const raw = JSON.parse(readFileSync(this.vaultPath, 'utf8')) as VaultEnvelope
-    const iv = Buffer.from(raw.iv, 'base64')
-    const tag = Buffer.from(raw.tag, 'base64')
-    const decipher = createDecipheriv('aes-256-gcm', this.masterKey, iv)
-    decipher.setAuthTag(tag)
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(raw.ciphertext, 'base64')),
-      decipher.final(),
-    ]).toString('utf8')
-    const parsed = JSON.parse(decrypted) as Record<string, string>
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'string' && v.length > 0) {
-        this.secrets.set(k, v)
-      }
+    for (const [k, v] of Object.entries(openVault(this.vaultPath, [this.masterKey, ...this.otherKeys]))) {
+      if (typeof v === 'string' && v.length > 0) this.secrets.set(k, v)
     }
+  }
+
+  /** After a restore, things can still be closed with the key that came with the backup, or with one from before. New things get the usual key. */
+  private readOtherKeys(): Buffer[] {
+    return [this.keyPath, join(this.homeDir, '.old-keys')].flatMap(path => existsSync(path) ? readFileSync(path, 'utf8').split('\n') : [])
+      .map(line => line.trim()).filter(line => /^[0-9a-f]{64}$/i.test(line)).map(line => Buffer.from(line, 'hex'))
   }
 
   private saveVault(): void {
@@ -159,8 +174,8 @@ export class CredentialsVault {
     return removed
   }
 
-  private sealingKey(purpose: string): Buffer {
-    return Buffer.from(hkdfSync('sha256', this.masterKey, 'nyx-seal-v1', purpose, 32))
+  private sealingKey(purpose: string, key: Buffer = this.masterKey): Buffer {
+    return Buffer.from(hkdfSync('sha256', key, 'nyx-seal-v1', purpose, 32))
   }
 
   /** Encrypt a value that another store keeps. It opens only with this vault's key and the same purpose. */
@@ -175,13 +190,14 @@ export class CredentialsVault {
   unseal(sealed: string, purpose: string): string | undefined {
     const raw = Buffer.from(sealed, 'base64url')
     if (raw.length < 28) return undefined
-    try {
-      const decipher = createDecipheriv('aes-256-gcm', this.sealingKey(purpose), raw.subarray(0, 12))
-      decipher.setAuthTag(raw.subarray(12, 28))
-      return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8')
-    } catch {
-      return undefined
+    for (const key of [this.masterKey, ...this.otherKeys]) {
+      try {
+        const decipher = createDecipheriv('aes-256-gcm', this.sealingKey(purpose, key), raw.subarray(0, 12))
+        decipher.setAuthTag(raw.subarray(12, 28))
+        return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8')
+      } catch { /* Maybe another key opens it. */ }
     }
+    return undefined
   }
 
   /** Check whether a secret is resolvable from any backing source. */
