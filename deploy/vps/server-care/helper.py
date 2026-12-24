@@ -946,7 +946,7 @@ def do_updates(facts):
     now = [[item['name'], item['to']] for item in waiting_updates()]
     if sorted(now) != sorted(facts['updates']):
         raise Refused('The list of updates changed since your yes, so nothing was installed. Ask for it again.')
-    out = must(['apt-get', '-y', '-q', '-o', 'Dpkg::Options::=--force-confdef', '-o', 'Dpkg::Options::=--force-confold', '-o', 'DPkg::Lock::Timeout=600', *UPGRADE],
+    out = must(['apt-get', '-y', '-q', '-o', 'Dpkg::Use-Pty=0', '-o', 'Dpkg::Options::=--force-confdef', '-o', 'Dpkg::Options::=--force-confold', '-o', 'DPkg::Lock::Timeout=600', *UPGRADE],
                4800, NEEDRESTART_MODE='l', APT_LISTCHANGES_FRONTEND='none', UCF_FORCE_CONFFOLD='1')
     return f'{out}\nInstalled.{" The server needs a restart to use all of it." if needs_restart() else ""}'
 

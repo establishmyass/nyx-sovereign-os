@@ -107,7 +107,11 @@ export async function checkServerCare({ run, talk, call, until, check, restartSe
     const rules = run('ufw show added')
     const updated = await ask('Update yourself', 'server_change', { action: 'update_nyx' }, { seconds: 1200 })
     check(updated.detail.includes('- Bring something new'), 'she shows what an update of herself brings', updated.detail)
-    const { result } = await ask('How did it end?', 'server_look', { what: 'changes' })
+    // She is back a moment before the update ends, since it checks last that she runs.
+    const result = await until('The end of the update', async () => {
+      const { result: now } = await ask('How did it end?', 'server_look', { what: 'changes' })
+      return !now.includes('"what":"Update Nyx","state":"running"') && now
+    }, 300)
     check(/"what":"Update Nyx","state":"done"/.test(result) && run('docker exec sovereign-agent cat /app/NEW').includes('Something new'), 'she updates herself, comes back, and knows how it ended', result)
     check(run('ufw show added') === rules && run('ls /opt/nyx/deploy/vps/backups').includes('sovereign-backup-'), 'with a backup first, and without touching the firewall')
   }
