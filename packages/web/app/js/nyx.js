@@ -4,7 +4,7 @@ import { OfflineError, act, call, load } from './api.js'
 import { ask, h, icon, iconButton, toast } from './dom.js'
 import { face, setLook } from './face.js'
 import { AV_ACCS, AV_EXPRS, AV_PALETTES, AV_SHAPES } from './face-drawing.js'
-import { readAloud } from './turn.js'
+import { SERVER_VOICE, readAloud } from './speaker.js'
 
 const CHARACTERS = [
   ['warm-companion', 'Warm companion', 'Close, caring and easy to talk with'],
@@ -202,22 +202,43 @@ export function nyxScreen() {
   }
 
   /** @param {any} data */
-  function voiceSection(data) {
-    if (!('speechSynthesis' in window)) return ''
-    const voices = h('select', { 'aria-label': 'Voice', onchange: () => { localStorage.setItem('nyx.voice', voices.value) } })
+  function voiceSection({ voice, persona }) {
+    const voices = h('select', { 'aria-label': 'Voice', onchange: () => { localStorage.setItem('nyx.voice', voices.value); toast('Saved') } })
     const fill = () => {
       const chosen = localStorage.getItem('nyx.voice')
       const language = navigator.language.slice(0, 2)
-      const sorted = [...speechSynthesis.getVoices()].sort((a, b) => Number(b.lang.startsWith(language)) - Number(a.lang.startsWith(language)) || a.name.localeCompare(b.name))
-      voices.replaceChildren(h('option', { value: '' }, 'This device\'s own choice'), ...sorted.map(voice => h('option', { value: voice.voiceURI, selected: voice.voiceURI === chosen }, `${voice.name} (${voice.lang})`)))
+      const sorted = 'speechSynthesis' in window ? [...speechSynthesis.getVoices()].sort((a, b) => Number(b.lang.startsWith(language)) - Number(a.lang.startsWith(language)) || a.name.localeCompare(b.name)) : []
+      voices.replaceChildren(
+        h('option', { value: '' }, 'This device\'s own voice'),
+        voice.canSpeak ? h('option', { value: SERVER_VOICE, selected: chosen === SERVER_VOICE }, 'The voice from your server') : '',
+        ...sorted.map(item => h('option', { value: item.voiceURI, selected: item.voiceURI === chosen }, `${item.name} (${item.lang})`)),
+      )
     }
     fill()
-    speechSynthesis.addEventListener('voiceschanged', fill)
-    return h('section', {}, h('h2', {}, 'Voice on this device'), h('div.card', {},
+    if ('speechSynthesis' in window) speechSynthesis.addEventListener('voiceschanged', fill)
+    return h('section', {}, h('h2', {}, 'Voice'), h('p.about', {}, 'For calls, dictation and reading aloud. The voice and its speed count for this device only.'), h('div.card', {},
       h('div.field.two', {}, h('div', {}, h('label', {}, 'Voice'), voices),
         h('div', {}, h('label', {}, 'Speed'), select('Speed', [['0.85', 'Slow'], ['1', 'Normal'], ['1.2', 'Fast'], ['1.45', 'Very fast']], localStorage.getItem('nyx.rate') ?? '1', async (value) => { localStorage.setItem('nyx.rate', value) }))),
-      h('div.item', {}, h('div.main', {}, h('small', {}, data.voice.canListen ? 'Dictation is ready: press the microphone in the chat.' : 'Dictation needs a key from a provider that turns speech into text, such as OpenAI. DeepSeek has none.')),
-        h('button.small', { type: 'button', onclick: () => readAloud(`Hi, I'm ${data.persona.agentName}. This is how I sound.`) }, 'Listen'))))
+      h('div.item', {}, h('div.main', {}, h('b', {}, 'Hear it')), h('button.small', { type: 'button', onclick: () => readAloud(`Hi, I'm ${persona.agentName}. This is how I sound.`, toast) }, 'Listen')),
+      h('div.item', {}, h(`span.dotted${voice.canListen ? '.good' : ''}`), h('div.main', {}, h('b', {}, 'Understanding you'), h('small', {}, voice.listenUrl ? 'Your own speech server' : voice.canListen ? 'The provider whose key you saved. Your recordings go there.' : 'Needs an OpenAI or Gemini key, or your own speech server. DeepSeek can\'t do it.')),
+        h('button.small', { type: 'button', onclick: () => editSpeech(voice) }, 'Set up'))))
+  }
+
+  /** @param {any} voice */
+  async function editSpeech(voice) {
+    const done = await ask({
+      title: 'Your own speech server',
+      about: 'With programs such as whisper.cpp and Kokoro on a computer of yours that Nyx can reach, no recording goes to a provider. Any server with OpenAI\'s speech addresses works. Leave a field empty to use the key you saved.',
+      fields: [
+        h('label', { for: 'listen-url' }, 'Turns speech into text'),
+        h('input', { id: 'listen-url', type: 'text', name: 'listenUrl', inputmode: 'url', placeholder: 'http://192.168.1.20:8080/v1', value: voice.listenUrl }),
+        h('label', { for: 'speak-url' }, 'Makes her voice'),
+        h('input', { id: 'speak-url', type: 'text', name: 'speakUrl', inputmode: 'url', placeholder: 'http://192.168.1.20:8880/v1', value: voice.speakUrl }),
+      ],
+      action: 'Save',
+      submit: form => call('/api/nyx/voice', { listenUrl: form.get('listenUrl'), speakUrl: form.get('speakUrl') }),
+    })
+    if (done) await refresh()
   }
 
   /** @param {any} data */
