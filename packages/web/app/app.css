@@ -247,6 +247,18 @@ dialog h2 { font-size: 19px; }
 dialog p { color: var(--soft); }
 dialog .buttons { display: flex; gap: 8px; justify-content: end; flex-wrap: wrap; }
 dialog .error { color: var(--bad); }
+.call { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; background: var(--night); padding: calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom)); }
+.call[open] { display: grid; grid-template-columns: minmax(0, 560px); justify-content: center; justify-items: center; align-content: center; gap: 14px; text-align: center; }
+.call .face { border-radius: 28%; box-shadow: 0 0 0 calc(var(--loud, 0) * 26px) var(--gold-soft); transition: box-shadow 90ms linear; }
+.call .face.talking .nyx-head-grp { animation: float .55s ease-in-out infinite; }
+.call .call-status { color: var(--gold); min-height: 1.5em; }
+.call .call-heard { color: var(--soft); max-height: 5em; overflow: auto; }
+.call .call-said { color: var(--text); font-size: 18px; max-height: 32dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.call > div:has(.question) { width: 100%; text-align: left; }
+.call-buttons { display: flex; gap: 14px; margin-top: 10px; }
+.call-buttons button { width: 60px; height: 60px; border-radius: 50%; border: 1px solid var(--line); background: var(--raised); }
+.call-buttons button[aria-pressed=true] { color: var(--bad); border-color: var(--bad); }
+.call-buttons .hang-up { width: auto; padding: 0 26px; border-radius: 30px; background: #b3261e; border-color: transparent; color: #fff; }
 .codes { display: grid; grid-template-columns: repeat(auto-fit, minmax(176px, 1fr)); gap: 4px 16px; margin: 0; padding: 12px; list-style: none; border: 1px solid var(--line); border-radius: 12px; font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: all; }
 .qr { width: 200px; margin: 0 auto; border-radius: 12px; overflow: hidden; display: block; }
 .preview { display: grid; place-items: center; position: sticky; top: -20px; padding: 6px; background: var(--panel); z-index: 1; }
