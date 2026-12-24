@@ -143,7 +143,7 @@ function index() {
       ]),
       group('More', [
         row({ title: 'Advanced', sub: 'Every setting, plugin and log', href: '/cockpit' }),
-        row({ title: 'Guide', href: HOME, out: true }),
+        row({ title: 'Guide', href: `${HOME}/blob/main/docs/guide.md`, out: true }),
         row({ title: 'Report a problem', href: `${HOME}/issues`, out: true }),
         row({ title: 'License', value: 'MIT', href: `${HOME}/blob/main/LICENSE`, out: true }),
       ]),
