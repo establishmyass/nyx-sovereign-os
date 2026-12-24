@@ -52,12 +52,21 @@ install_systemd_mode() {
   fi
   mkdir -p /opt/sovereign /var/lib/sovereign /etc/sovereign
   chmod 700 /var/lib/sovereign /etc/sovereign
-  if [ ! -f "$REPO_ROOT/packages/cli/dist/bin.js" ]; then
-    echo "Building production Nyx OS v1.0 artifacts before systemd install..."
+  if ! /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+    echo "The service needs Node 24 or newer in /usr/local/bin or /usr/bin." >&2
+    exit 1
+  fi
+  # Build every time, so that an update isn't left out.
+  if command -v pnpm >/dev/null 2>&1; then
     (cd "$REPO_ROOT" && pnpm install --frozen-lockfile && pnpm run build)
+  elif [ ! -f "$REPO_ROOT/packages/cli/dist/bin.js" ]; then
+    echo "Install pnpm first, or run 'pnpm install && pnpm run build' in $REPO_ROOT as your own user." >&2
+    exit 1
   fi
   cp -a "$REPO_ROOT/." /opt/sovereign/
-  chown -R sovereign:sovereign /opt/sovereign /var/lib/sovereign
+  # Her program belongs to root, so she can't change it.
+  chown -R root:root /opt/sovereign
+  chown -R sovereign:sovereign /var/lib/sovereign
   if [ ! -f /etc/sovereign/sovereign.env ]; then
     cp "$SCRIPT_DIR/.env.example" /etc/sovereign/sovereign.env
     chmod 600 /etc/sovereign/sovereign.env
@@ -65,8 +74,11 @@ install_systemd_mode() {
   fi
   install -m 0644 "$SCRIPT_DIR/sovereign.service" /etc/systemd/system/sovereign.service
   systemctl daemon-reload
-  systemctl enable --now sovereign.service
-  echo "Installed sovereign.service. Check logs with: journalctl -u sovereign -f"
+  systemctl enable sovereign.service
+  systemctl restart sovereign.service
+  echo "Nyx runs on http://127.0.0.1:3080. Logs: journalctl -u sovereign -f"
+  echo "Set your password and authenticator app with:"
+  echo "  sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js auth setup-link"
 }
 
 case "$MODE" in

@@ -55,6 +55,30 @@ jobs:
         if: failure()
         run: docker compose -f deploy/vps/docker-compose.yml ps -a; docker compose -f deploy/vps/docker-compose.yml logs --no-color --tail=150
 
+  # The other way to run her on a server: as a systemd service, without Docker.
+  service:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: sudo ln -sf "$(which node)" /usr/local/bin/node
+      - run: sudo ./deploy/vps/install.sh --mode systemd
+      - name: She answers, and the owner can set a password
+        run: |
+          for i in $(seq 20); do curl -fsS http://127.0.0.1:3080/api/health && break; sleep 1; done
+          sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js auth setup-link | grep -q '/setup#token='
+          sudo systemctl restart sovereign && sleep 3 && systemctl is-active sovereign
+      - if: failure()
+        run: sudo journalctl -u sovereign --no-pager -n 100
+
   # The Linux app has its own packages, and the server never loads them.
   desktop:
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 [Unit]
-Description=Nyx OS v1.0 Sovereign Personal AI Agent OS
+Description=Nyx, your own assistant
 After=network-online.target
 Wants=network-online.target
 
