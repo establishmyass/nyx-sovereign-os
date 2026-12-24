@@ -6,7 +6,6 @@
  */
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { lookup } from 'node:dns/promises'
 import {
   mkdirSync,
   readFileSync,
@@ -14,7 +13,6 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { isIP } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
@@ -28,6 +26,7 @@ import {
   type PathConfinementMode,
   type SandboxMode,
 } from './sandbox.ts'
+import { createWebTools } from './web.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -44,60 +43,6 @@ interface ManagedProcess {
 function appendBounded(current: string, chunk: Buffer, limit: number = 32_768): string {
   const combined = current + chunk.toString('utf8')
   return combined.length <= limit ? combined : combined.slice(combined.length - limit)
-}
-
-/** Return true for loopback, private RFC1918, link-local (169.254.x.x), multicast, or IPv6 ULA/loopback. */
-export function isBlockedPrivateIp(ip: string): boolean {
-  const family = isIP(ip)
-  if (family === 4) {
-    const parts = ip.split('.').map(n => Number.parseInt(n, 10))
-    const a = parts[0] ?? 0
-    const b = parts[1] ?? 0
-    if (a === 0 || a === 10 || a === 127) return true
-    if (a === 169 && b === 254) return true
-    if (a === 172 && b >= 16 && b <= 31) return true
-    if (a === 192 && b === 168) return true
-    if (a === 100 && b >= 64 && b <= 127) return true
-    if (a >= 224) return true
-    return false
-  }
-  if (family === 6) {
-    const norm = ip.toLowerCase()
-    if (norm === '::1' || norm === '::') return true
-    if (norm.startsWith('fc') || norm.startsWith('fd')) return true
-    if (norm.startsWith('fe80:')) return true
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(norm)
-    if (mapped?.[1] !== undefined) return isBlockedPrivateIp(mapped[1])
-    return false
-  }
-  return false
-}
-
-export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
-  const parsed = new URL(rawUrl)
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`SSRF guard blocked protocol "${parsed.protocol}". Only http/https allowed.`)
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) {
-    throw new Error(`SSRF guard blocked internal hostname "${host}".`)
-  }
-  if (isIP(host) !== 0) {
-    if (isBlockedPrivateIp(host)) {
-      throw new Error(`SSRF guard blocked private/loopback IP "${host}".`)
-    }
-    return parsed
-  }
-  const resolved = await lookup(host, { all: true })
-  if (resolved.length === 0) {
-    throw new Error(`DNS resolution failed for "${host}".`)
-  }
-  for (const record of resolved) {
-    if (isBlockedPrivateIp(record.address)) {
-      throw new Error(`SSRF guard blocked host "${host}" resolving to private IP "${record.address}".`)
-    }
-  }
-  return parsed
 }
 
 function searchDirectory(rootDir: string, query: string, maxHits: number): { file: string; line: number; text: string }[] {
@@ -139,51 +84,6 @@ function searchDirectory(rootDir: string, query: string, maxHits: number): { fil
   return hits
 }
 
-/** Extract clean readable text and title from raw HTML, stripping script/style/svg noise. */
-export function extractReadableHtml(html: string): { title: string; text: string } {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  const decodeEntities = (input: string): string => input
-    .replaceAll('&nbsp;', ' ')
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-
-  const title = titleMatch?.[1] !== undefined
-    ? decodeEntities(titleMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
-    : ''
-
-  let body = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
-
-  body = body.replace(
-    /<a\b[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
-    (_m, href: string, labelHtml: string) => {
-      const label = labelHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-      return label.length > 0 ? `${label} (${href})` : href
-    },
-  )
-  body = body
-    .replace(/<h[1-6][^>]*>/gi, '\n## ')
-    .replace(/<li[^>]*>/gi, '\n- ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|tr|section|article|header|footer|h[1-6]|li|ul|ol|table)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-
-  body = decodeEntities(body)
-    .replace(/[ \t\f\v]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-
-  return { title, text: body }
-}
-
 export interface CoreWeaponsContext {
   readonly workspaceRoot: string
   readonly getSessionStore: () => AgentSessionStore
@@ -202,7 +102,6 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
   let procSeq = 0
   const sandboxMode: SandboxMode = ctx.sandboxMode ?? 'none'
   const confinementMode: PathConfinementMode = ctx.confinementMode ?? 'open'
-  const fetchImpl = ctx.fetchFn ?? fetch
 
   const resolvePath = (raw: string): string => {
     const p = raw.trim()
@@ -410,144 +309,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
       },
     }),
 
-    defineTool({
-      name: 'web_fetch',
-      description: 'Read a web page as text. For a page that needs a click, a sign-in or scripts, use browser_cdp.',
-      parameters: {
-        url: { type: 'string', required: true },
-        maxBytes: { type: 'integer' },
-        rawHtml: { type: 'boolean' },
-      },
-      execute: async (args, callCtx) => {
-        const maxBytes = Math.max(256, Math.min(262_144, Number(args.maxBytes ?? 32_768)))
-        const signal = callCtx.signal ?? AbortSignal.timeout(15_000)
-        let currentUrl = await assertSafeExternalUrl(String(args.url ?? ''))
-        let hops = 0
-        let res: Response | undefined
-        while (hops <= 5) {
-          res = await fetchImpl(currentUrl, {
-            method: 'GET',
-            redirect: 'manual',
-            headers: {
-              'user-agent': 'NyxOS/4.0 (+https://github.com/establishmyass/nyx-sovereign-os)',
-              accept: 'text/html,application/json,text/plain,*/*',
-            },
-            signal,
-          })
-          if (res.status >= 300 && res.status < 400) {
-            const location = res.headers.get('location')
-            if (location === null || location.trim().length === 0) {
-              return { ok: false, status: res.status, finalUrl: currentUrl.toString(), redirects: hops, error: 'Redirect missing Location header.' }
-            }
-            if (hops >= 5) {
-              return { ok: false, status: res.status, finalUrl: currentUrl.toString(), redirects: hops, error: 'Too many redirects (max 5).' }
-            }
-            const nextRaw = new URL(location, currentUrl).toString()
-            currentUrl = await assertSafeExternalUrl(nextRaw)
-            hops += 1
-            continue
-          }
-          break
-        }
-        if (res === undefined) {
-          return { ok: false, status: 0, error: 'No HTTP response received.' }
-        }
-        const contentType = res.headers.get('content-type') ?? ''
-        const rawText = await res.text()
-        if (args.rawHtml !== true && /text\/html|application\/xhtml\+xml/i.test(contentType)) {
-          const extracted = extractReadableHtml(rawText)
-          return {
-            ok: res.ok,
-            status: res.status,
-            finalUrl: currentUrl.toString(),
-            redirects: hops,
-            contentType,
-            title: extracted.title,
-            untrustedExternal: true,
-            body: extracted.text.slice(0, maxBytes),
-          }
-        }
-        return {
-          ok: res.ok,
-          status: res.status,
-          finalUrl: currentUrl.toString(),
-          redirects: hops,
-          contentType,
-          untrustedExternal: true,
-          body: rawText.slice(0, maxBytes),
-        }
-      },
-    }),
-
-    defineTool({
-      name: 'web_search',
-      description: 'Search the web. You get titles, addresses and short extracts. Read a page with web_fetch before you rely on it.',
-      parameters: {
-        query: { type: 'string', required: true },
-        limit: { type: 'integer' },
-      },
-      execute: async (args) => {
-        const query = String(args.query ?? '').trim()
-        const limit = Math.max(1, Math.min(10, Number(args.limit ?? 5)))
-        if (query.length === 0) throw new Error('web_search requires a non-empty query.')
-        const braveKey = ctx.resolveVaultSecret('BRAVE_API_KEY')
-        if (braveKey) {
-          const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`
-          const res = await fetch(url, {
-            headers: { 'X-Subscription-Token': braveKey, accept: 'application/json' },
-            signal: AbortSignal.timeout(12_000),
-          })
-          if (res.ok) {
-            const data = await res.json() as { web?: { results?: { title?: string; url?: string; description?: string }[] } }
-            return {
-              provider: 'brave',
-              results: (data.web?.results ?? []).slice(0, limit).map(r => ({
-                title: r.title ?? '',
-                url: r.url ?? '',
-                snippet: r.description ?? '',
-              })),
-            }
-          }
-        }
-        const tavilyKey = ctx.resolveVaultSecret('TAVILY_API_KEY')
-        if (tavilyKey) {
-          const res = await fetch('https://api.tavily.com/search', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ api_key: tavilyKey, query, max_results: limit }),
-            signal: AbortSignal.timeout(12_000),
-          })
-          if (res.ok) {
-            const data = await res.json() as { results?: { title?: string; url?: string; content?: string }[] }
-            return {
-              provider: 'tavily',
-              results: (data.results ?? []).slice(0, limit).map(r => ({
-                title: r.title ?? '',
-                url: r.url ?? '',
-                snippet: r.content ?? '',
-              })),
-            }
-          }
-        }
-        const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
-        const res = await fetch(ddgUrl, {
-          headers: { 'user-agent': 'NyxOS/1.0' },
-          signal: AbortSignal.timeout(12_000),
-        })
-        const html = await res.text()
-        const results: { title: string; url: string; snippet: string }[] = []
-        const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
-        let m: RegExpExecArray | null
-        while ((m = re.exec(html)) !== null && results.length < limit) {
-          results.push({
-            title: (m[2] ?? '').replace(/<[^>]+>/g, '').trim(),
-            url: (m[1] ?? '').trim(),
-            snippet: '',
-          })
-        }
-        return { provider: 'duckduckgo-html', results }
-      },
-    }),
+    ...createWebTools({ secret: ctx.resolveVaultSecret, fetchFn: ctx.fetchFn ?? ((...args) => fetch(...args)) }),
 
     defineTool({
       name: 'ssh_exec',
