@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Standalone Nyx OS v4.1 CLI binary (`nyx up|ask|pair|doctor|vault|backup|restore|version`).
+ * Standalone Nyx OS v4.1 CLI binary (`nyx up|setup|ask|pair|doctor|vault|backup|restore|version`).
  * @module @nyx-os/cli/bin
  */
 
 import { NyxAuthService } from '@nyx-os/auth'
-import { CredentialsVault, NyxKernel } from '@nyx-os/kernel'
+import { CredentialsVault, NyxKernel, SettingsStore, publicAddress } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
@@ -17,6 +17,7 @@ import {
   exportSovereignBackup,
   importSovereignBackup,
 } from './index.ts'
+import { SetupStopped, runSetup } from './setup.ts'
 import { answerApprovalsInTerminal } from './terminal-approvals.ts'
 
 function readFlag(args: readonly string[], flag: string): string | undefined {
@@ -29,9 +30,9 @@ function resolveHome(argv: readonly string[]): string {
 }
 
 /** Where a browser reaches this server. */
-function publicUrl(host: string, port: number): string {
-  const configured = process.env.NYX_PUBLIC_URL?.trim().replace(/\/+$/, '')
-  return configured || `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`
+function publicUrl(homeDir: string, host: string, port: number): string {
+  const settings = new SettingsStore(join(homeDir, 'settings.json'))
+  return publicAddress(settings, process.env.NYX_PUBLIC_URL) ?? `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`
 }
 
 /** The owner's way back in. It works on the server itself, also while Nyx is running. */
@@ -40,7 +41,7 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
   const kernel = new NyxKernel()
   kernel.provide('vault', new CredentialsVault({ homeDir }))
   const auth = await kernel.mount(new NyxAuthService({ dbPath: join(homeDir, 'state', 'auth.sqlite') }))
-  const url = publicUrl(process.env.NYX_HOST ?? '127.0.0.1', Number(process.env.NYX_PORT ?? process.env.SOVEREIGN_PORT ?? '3080'))
+  const url = publicUrl(homeDir, process.env.NYX_HOST ?? '127.0.0.1', Number(process.env.NYX_PORT ?? process.env.SOVEREIGN_PORT ?? '3080'))
   const printSetupLink = (): void => {
     console.log(`Open this link within an hour to set your password and authenticator app:\n${url}/setup#token=${auth.createSetupKey()}`)
   }
@@ -105,10 +106,12 @@ async function main(): Promise<void> {
       '',
       'Usage:',
       '  nyx up [--host 127.0.0.1] [--port 3080]       Start Cockpit PWA, APIs, A2A RPC & channels',
+      '  nyx setup                                     Answer a few questions: her name, model key, daily limit, address',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
       '  nyx pair <vps-url> <6-digit-code>             Pair this PC with a Nyx OS VPS (saves 0600 cache)',
       '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
+      '  nyx address                                   Print where a browser reaches her',
       '  nyx auth status | setup-link | devices | remove-device <id> | reset --yes',
       '                                                Your sign-in, and the way back in if you lose your phone',
       '  nyx vault list | set <KEY> <VALUE> | delete <KEY>',
@@ -169,6 +172,23 @@ async function main(): Promise<void> {
 
   if (cmd === 'auth') {
     await runAuthCommand(argv)
+    return
+  }
+
+  if (cmd === 'address') {
+    console.log(publicUrl(resolveHome(argv), process.env.NYX_HOST ?? '127.0.0.1', Number(process.env.NYX_PORT ?? process.env.SOVEREIGN_PORT ?? '3080')))
+    return
+  }
+
+  if (cmd === 'setup') {
+    try {
+      await runSetup({ homeDir: resolveHome(argv) })
+      if (!argv.includes('--no-hint')) console.log('Start her again, if she is running, and she uses them.')
+    } catch (error) {
+      if (!(error instanceof SetupStopped)) throw error
+      console.error(`\n${error.message}`)
+      process.exitCode = 130
+    }
     return
   }
 
@@ -328,7 +348,7 @@ async function main(): Promise<void> {
       : (host ?? process.env.NYX_HOST ?? '127.0.0.1')
     const actualPort = os.http.port ?? 3080
     console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} native weapons mounted across ${os.kernel.listServices().length} services.`)
-    const url = publicUrl(displayHost, actualPort)
+    const url = publicUrl(os.homeDir, displayHost, actualPort)
     console.log(os.auth.isSetUp
       ? `Open Nyx: ${url}/`
       : `Set up your sign-in here: ${url}/setup#token=${os.http.authToken}`)

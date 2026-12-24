@@ -31,6 +31,7 @@ export function devicesScreen() {
   const install = h('div.item')
   const codes = h('small')
   const computers = h('div.card')
+  const address = h('section', { hidden: true })
 
   /** @param {any} data */
   function show(data) {
@@ -67,6 +68,40 @@ export function devicesScreen() {
       const done = await ask({ title: `Remove ${pc.name}?`, about: 'Nyx forgets its key at once. To use it again, connect it again.', action: 'Remove', danger: true, submit: () => call('/api/computers/remove', { id: pc.id }) })
       if (done) await showComputers()
     }))), row('Connect a computer', 'For an AI model at home, or to show her your screen', 'Connect', connectComputer))
+  }
+
+  /** Where her server answers, for the phone. */
+  async function showAddress() {
+    const data = await call('/api/address').catch(() => undefined)
+    if (closed || data === undefined || (!data.canChange && data.url === '')) return
+    const result = h('small', { role: 'status' })
+    const change = async () => {
+      const done = await ask({
+        title: 'Her address',
+        about: 'The domain needs an A record with your server\'s IP address, and the server needs ports 80 and 443 open. Nyx then gets the certificate by herself. Leave it empty to remove the address.',
+        fields: [h('input', { type: 'text', name: 'domain', inputmode: 'url', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', placeholder: 'nyx.example.com', value: data.domain, 'aria-label': 'Domain' })],
+        action: 'Save',
+        submit: form => call('/api/address', { domain: form.get('domain') }),
+      })
+      if (done) await showAddress()
+    }
+    const test = async (/** @type {any} */ event) => {
+      const button = event.currentTarget
+      button.disabled = true
+      result.textContent = 'Trying it. The first time takes up to half a minute…'
+      try {
+        const answer = await call('/api/address/test', {})
+        result.textContent = answer.works ? 'It works. Open it on your phone and sign in there.' : answer.reason
+      } catch (error) {
+        result.textContent = error instanceof Error ? error.message : String(error)
+      }
+      button.disabled = false
+    }
+    address.hidden = false
+    address.replaceChildren(h('h2', {}, 'Her address'), h('p.about', {}, 'With a domain of your own you reach her from everywhere, and can install the app on Android.'), h('div.card', {},
+      h('div.item', {}, h('div.main', {}, h('b', {}, data.domain === '' && data.canChange ? 'No domain yet' : data.url), h('small', {}, data.domain !== '' ? 'Your domain' : data.canChange ? `You reach her at ${data.url}` : 'Set on the server')),
+        data.canChange ? h('button.small', { type: 'button', onclick: change }, data.domain === '' ? 'Set a domain' : 'Change') : ''),
+      data.domain === '' ? '' : h('div.item', {}, h('div.main', {}, h('b', {}, 'Test the address'), result), h('button.small', { type: 'button', onclick: test }, 'Test'))))
   }
 
   async function showAlerts() {
@@ -203,6 +238,7 @@ export function devicesScreen() {
       row('Authenticator app', 'Move the codes to a new phone', 'Move', newAuthenticator),
       row('Recovery codes', codes, 'New codes', newCodes))),
     h('section', {}, h('h2', {}, 'Your computers'), computers),
+    address,
     h('div', {}, h('button.danger', { type: 'button', onclick: signOut }, 'Sign out')),
   ))
   addEventListener('nyx:install', showInstall)
@@ -210,5 +246,6 @@ export function devicesScreen() {
   void showAlerts()
   void refresh()
   void showComputers()
+  void showAddress()
   return { el, close() { closed = true; removeEventListener('nyx:install', showInstall) } }
 }

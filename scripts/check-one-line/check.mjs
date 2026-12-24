@@ -1,0 +1,219 @@
+/**
+ * Try the one line setup the way the owner does: sign in to a new server with SSH, paste the line, answer the
+ * questions, open the link through the tunnel, restart the server, run the line again, and add a domain later.
+ *
+ * GitHub's checks run it against a new Ubuntu or Debian with nothing on it (see `server.sh`). It fills that server
+ * with test data, so never point it at one that you use.
+ *
+ *   node scripts/check-one-line/check.mjs <user> <address> <ssh key file> '<the line>'
+ */
+
+import { execFileSync, spawn } from 'node:child_process'
+import { request } from 'node:https'
+import { connect } from 'node:tls'
+import { totpCode, totpStep } from '../../packages/auth/src/totp.ts'
+import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
+
+const [user = '', server = '', keyFile = '', line = ''] = process.argv.slice(2)
+const HOME = 'http://localhost:3080'
+const PASSWORD = 'quiet moon over water'
+const KEY = 'standin-key'
+const DOMAIN = 'nyx.test.example'
+const SSH = ['-i', keyFile, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=5']
+const wait = ms => new Promise(done => setTimeout(done, ms))
+
+function check(isRight, what, seen) {
+  if (!isRight) throw new Error(`${what}${seen === undefined ? '' : `\nInstead: ${typeof seen === 'string' ? seen : JSON.stringify(seen)}`}`)
+  console.log(`ok  ${what}`)
+}
+async function until(what, attempt, seconds = 60) {
+  let problem
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(1000)) {
+    try {
+      const found = await attempt()
+      if (found) return found
+    } catch (error) {
+      problem = error
+    }
+  }
+  throw new Error(`${what} didn't happen within ${seconds} seconds.${problem === undefined ? '' : ` ${problem.cause ?? problem}`}`)
+}
+
+/** A command as root, without a terminal. */
+const run = command => execFileSync('ssh', [...SSH, `${user}@${server}`, user === 'root' ? command : `sudo sh -c '${command.replaceAll('\'', '\'\\\'\'')}'`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+
+/**
+ * A command in a real terminal. Each step waits for words on the screen, and then types an answer.
+ * @param {string} command @param {[string, string][]} steps
+ */
+async function talk(command, steps, seconds = 60) {
+  const terminal = spawn('ssh', ['-tt', ...SSH, `${user}@${server}`, command])
+  let screen = ''
+  let read = 0
+  let ended
+  for (const stream of [terminal.stdout, terminal.stderr]) {
+    stream.setEncoding('utf8')
+    stream.on('data', (part) => { screen += part; process.stdout.write(part.replaceAll(/token=[\w-]+/g, 'token=…')) })
+  }
+  terminal.on('close', (code) => { ended = code })
+  for (const [words, answer] of steps) {
+    await until(`"${words}"`, () => {
+      const at = screen.indexOf(words, read)
+      if (at < 0 && ended !== undefined) throw new Error(`It ended with ${ended}.`)
+      if (at >= 0) read = at + words.length
+      return at >= 0
+    }, seconds)
+    // People don't type before they have read the question.
+    await wait(300)
+    terminal.stdin.write(`${answer}\r`)
+  }
+  await until('The end', () => ended !== undefined, seconds)
+  if (ended !== 0) throw new Error(`"${command.slice(0, 40)}" ended with ${ended}.`)
+  return screen.replaceAll('\r', '')
+}
+
+let cookie = ''
+async function call(path, body) {
+  const response = await fetch(HOME + path, {
+    headers: { cookie, origin: HOME, 'content-type': 'application/json' },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(40_000),
+    ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+  })
+  const text = await response.text()
+  let data
+  try { data = JSON.parse(text) } catch { data = {} }
+  return { status: response.status, headers: response.headers, text, data }
+}
+
+const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', apiKey: KEY, replies: () => ({ content: 'Hello from her.' }) })
+async function say(text) {
+  const sent = await call('/api/messages', { text, sessionId: 'check' })
+  if (!sent.data.ok) throw new Error(`The message was refused: ${sent.text}`)
+  return until('Her answer', async () => {
+    const { data } = await call('/api/conversation?sessionId=check')
+    return data.openRuns.length === 0 ? data : undefined
+  })
+}
+const remembers = async () => (await call('/api/conversation?sessionId=check')).data.messages?.some(message => message.content === 'Hello from her.')
+
+/** The command that the setup shows for the owner's own computer. */
+let tunnelCommand = ''
+let tunnel
+async function openTunnel() {
+  tunnel?.kill()
+  const [program, ...rest] = tunnelCommand.split(' ')
+  tunnel = spawn(program, ['-N', ...SSH, ...rest], { stdio: ['ignore', 'inherit', 'inherit'] })
+  await until('The tunnel', async () => (await call('/api/health')).status === 200, 90)
+}
+
+/** What a visitor on the internet gets at the server's address, under a name. */
+const visit = (name, ca) => new Promise((done, fail) => {
+  const socket = connect({ host: server, port: 443, servername: name, ...(ca === undefined ? { rejectUnauthorized: false } : { ca }), timeout: 30_000 })
+  socket.on('error', fail)
+  socket.on('timeout', () => { socket.destroy(new Error('No answer.')) })
+  socket.on('secureConnect', () => {
+    const req = request({ createConnection: () => socket, host: name, path: '/sign-in' }, (response) => { response.resume(); done(response.statusCode) })
+    req.on('error', fail)
+    req.end()
+  })
+})
+
+try {
+  await until('The first sign-in to the server', () => run('echo ready').includes('ready'), 60)
+  check(run('command -v docker git nyx || echo nothing').trim() === 'nothing', 'the server is new')
+
+  // ── The line, with a few wrong answers, and no key yet ──
+  const first = await talk(line, [
+    ['Go on? [Y/n]', 'perhaps'],
+    ['Please type y or n.', 'y'],
+    ['Her name [Nyx]:', 'Luna'],
+    ['What should she call you? [darling]:', 'Joseph'],
+    ['Number [3]:', '9'],
+    ['from 1 to 4', '2'],
+    ['DeepSeek key (Enter to add it later):', ''],
+    ['Dollars per day [10]:', 'ten'],
+    ['for example 10', '4'],
+    ['Your domain (Enter for none yet):', 'my server'],
+    ['type only the name', ''],
+    ['Save them?', ''],
+  ], 1200)
+  const link = /http:\/\/localhost:3080\/setup#token=\S+/.exec(first)?.[0] ?? ''
+  tunnelCommand = /ssh .*-L .*/.exec(first)?.[0].trim() ?? ''
+  check(link !== '' && tunnelCommand.endsWith(`${user}@${server}`), 'it ends with the way in: a tunnel and a link', tunnelCommand)
+
+  // ── Closed to everybody else ──
+  for (const name of [server, 'localhost', DOMAIN]) {
+    check(await visit(name === server ? '' : name).then(() => false, () => true), `a visitor who asks for ${name} gets no answer`)
+  }
+  check(await fetch(`http://${server}:3080/`, { signal: AbortSignal.timeout(5000) }).then(() => false, () => true), 'and none at port 3080')
+
+  // ── The first sign-in ──
+  await openTunnel()
+  const token = decodeURIComponent(new URL(link).hash.slice('#token='.length))
+  const { data: draft } = await call('/api/auth/setup/start', { token })
+  const finished = await call('/api/auth/setup/finish', { token, draftId: draft.draftId, password: PASSWORD, code: totpCode(draft.secret, totpStep()), deviceName: 'First device' })
+  cookie = /nyx_session=[^;]+/.exec(finished.headers.get('set-cookie') ?? '')?.[0] ?? ''
+  check(cookie !== '', 'the link sets the password and signs in', finished.text)
+  const { data: nyx } = await call('/api/nyx')
+  check(nyx.persona.agentName === 'Luna' && nyx.persona.ownerTitle === 'Joseph' && nyx.persona.archetype === 'chief-of-staff' && nyx.models.dailyLimitUsd === 4, 'the app shows the answers', nyx)
+
+  // ── The key, later. The stand-in takes the place of DeepSeek here. ──
+  run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://${server.replace(/\.\d+$/, '.1')}:4010/v1|' /opt/nyx/deploy/vps/.env && nyx start`)
+  const second = await talk('nyx setup', [
+    ['Her name [Luna]:', ''], ['[Joseph]:', ''], ['Number [2]:', ''],
+    ['DeepSeek key (Enter to add it later):', 'wrong-key-123'],
+    ['refuses this key', KEY],
+    ['Dollars per day [4]:', ''], ['none yet):', ''], ['Save them?', 'y'],
+  ], 90)
+  check(second.includes('the key works') && !second.includes(KEY) && !second.includes('wrong-key-123'), 'it tests the key, and never shows it')
+  check(run(`docker logs sovereign-agent 2>&1 | grep -c ${KEY} || true; grep -rl ${KEY} /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'the key stands in no log and no file')
+  await until('Her return', async () => (await call('/api/nyx')).status === 200)
+  await say('Hi')
+  check(await remembers(), 'she answers')
+  await until('Her browser', () => run('docker inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy', 90)
+  console.log('ok  her browser runs')
+
+  // ── What the app changes ──
+  await call('/api/action', { action: 'persona.update', payload: { agentName: 'Nyx' } })
+  check((await call('/api/nyx/daily-limit', { usd: 6 })).data.ok, 'the app changes the daily limit')
+
+  // ── The server restarts ──
+  tunnel.kill()
+  execFileSync('docker', ['restart', 'nyx-check-server'])
+  await until('The server', () => run('echo ready').includes('ready'), 60)
+  await openTunnel()
+  check(await remembers(), 'after a restart of the server she is back by herself, with the chat and the sign-in')
+
+  // ── The same line again ──
+  const again = await talk(line, [['Go on? [Y/n]', '']], 1200)
+  check(again.includes('Backup created') && !again.includes('Her name') && !again.includes('/setup#token='), 'the line updates her, and asks nothing again')
+  await until('Her return', async () => (await call('/api/nyx')).status === 200)
+  const { data: kept } = await call('/api/nyx')
+  check(await remembers() && kept.persona.agentName === 'Nyx' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)
+
+  // ── A domain, added in the app. A second Caddy takes the place of the one who gives out certificates. ──
+  run('cd /opt/nyx/scripts/check-one-line && docker run -d --name test-ca --network sovereign_sovereign_edge --network-alias ca.test -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine')
+  const root = await until('The test certificates', () => run('docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
+  run(`docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt > /tmp/root.crt
+    docker cp /tmp/root.crt sovereign-caddy:/data/test-root.crt
+    docker cp /tmp/root.crt sovereign-agent:/data/sovereign/test-root.crt
+    echo NODE_EXTRA_CA_CERTS=/data/sovereign/test-root.crt >> /opt/nyx/deploy/vps/.env
+    sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/Caddyfile
+    nyx start
+    docker network disconnect sovereign_sovereign_edge sovereign-caddy
+    docker network connect --alias ${DOMAIN} sovereign_sovereign_edge sovereign-caddy
+    docker restart sovereign-caddy`)
+  await until('Her return', async () => (await call('/api/nyx')).status === 200)
+  check((await call('/api/address', { domain: DOMAIN })).data.url === `https://${DOMAIN}`, 'the app takes a domain')
+  const tested = await call('/api/address/test', {})
+  check(tested.data.works === true, 'the test in the app reaches her there, with a certificate that she just got', tested.text)
+  check(await visit(DOMAIN, root) === 200, 'a phone gets her sign-in at the domain, with a certificate it can trust')
+  check(await visit('other.test.example').then(() => false, () => true), 'any other name still gets no answer')
+
+  console.log('\nThe one line setup works.')
+} finally {
+  tunnel?.kill()
+  await model.close()
+}
+process.exit(0)
