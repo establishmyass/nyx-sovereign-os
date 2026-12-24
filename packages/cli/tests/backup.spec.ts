@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -152,11 +152,19 @@ describe('backups', () => {
     const next = (hour: number, days = 1): number => { for (let time = at + days * 20 * HOUR; ; time += HOUR) if (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', hourCycle: 'h23' }).format(time)) === hour && time - at >= 20 * HOUR) return time }
     expect(await backups.look(at + 19 * HOUR)).toBe(false)
     expect(await backups.look(next(3))).toBe(true)
-    for (let day = 0; day < 8; day += 1) await backups.make(at + day * 24 * HOUR + 1000)
+    // Older nights, each with a time of its own. The next backup takes the place of the oldest ones.
+    for (let day = 1; day < 9; day += 1) {
+      const old = join(home, 'backups', `nyx-2026-01-0${day}T03-00-00Z.nyxbak`)
+      writeFileSync(old, 'x')
+      utimesSync(old, day * 86_400, day * 86_400)
+    }
+    await backups.make(at + 48 * HOUR)
+    const kept = readdirSync(join(home, 'backups')).filter(file => file.startsWith('nyx-2026-01-0')).sort()
     expect(readdirSync(join(home, 'backups'))).toHaveLength(7)
+    expect(kept.map(file => file.slice(12, 14))).toEqual(['05', '06', '07', '08'])
     expect(backups.status()).toMatchObject({ count: 7, problem: '' })
     // It opens with the key of this server, but not under her feet.
-    const file = join(home, 'backups', readdirSync(join(home, 'backups'))[0] ?? '')
+    const file = join(home, 'backups', name)
     await expect(importSovereignBackup({ homeDir: home, inPath: file })).rejects.toThrow('stop her first')
     await stop()
     expect((await importSovereignBackup({ homeDir: home, inPath: file })).restoredFiles).toBeGreaterThan(5)
