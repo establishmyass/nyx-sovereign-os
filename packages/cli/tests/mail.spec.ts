@@ -41,7 +41,7 @@ describe('the owner\'s mail and calendar', () => {
   })
 
   it('connects an account only when it works, and never shows its password', async () => {
-    expect(await use('mail_search')).toContain('Nyx, Mail and calendar')
+    expect(await use('mail_search')).toContain('under Connections')
     expect(await connect({ password: 'wrong' })).toMatchObject({ ok: false, error: expect.stringContaining('refused the sign-in') })
     expect((await get('/api/nyx')).accounts).toEqual([])
     expect(await connect()).toMatchObject({ account: { address: 'owner@example.com', hasMail: true, hasCalendar: true, canAddEvents: true } })

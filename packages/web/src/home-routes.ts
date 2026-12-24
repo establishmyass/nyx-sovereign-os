@@ -73,6 +73,7 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       words: (last?.content.split('\n\n[Attached Document: ')[0] ?? '').slice(0, 240),
       isMine: last?.role === 'user',
       isBusy: open.some(run => run.sessionId === session.id),
+      isWaiting: open.some(run => run.sessionId === session.id && run.status === 'waiting'),
       helper: /^app-with-(.+)--[^-]+$/.exec(session.id)?.[1] ?? '',
     }
   }

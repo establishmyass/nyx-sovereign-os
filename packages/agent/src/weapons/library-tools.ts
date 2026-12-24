@@ -147,7 +147,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
           link: `${address ?? ''}${path}`,
           worksUntil: ctx.showTime(until * 1000),
           note: address === undefined
-            ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no address of its own yet. The owner can set one on the Devices screen.'
+            ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no address of its own yet. The owner can set one in the app under Settings, Her address.'
             : 'Give the owner the whole link. They can end it early in the Library.',
         }
       },

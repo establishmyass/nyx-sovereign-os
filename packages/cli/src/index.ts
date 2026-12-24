@@ -600,7 +600,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 /** What to tell the owner about a sign-in. */
 function describeSignIn(event: SignInEvent): { title: string, body: string } {
   const place = `${event.device} (${event.ip})`
-  const act = 'If that wasn\'t you, remove the device in Devices and change your password.'
+  const act = 'If that wasn\'t you, remove the device under Settings, Signed-in devices, and change your password.'
   switch (event.kind) {
     case 'signed-in': return { title: 'New device signed in', body: `${place}. ${act}` }
     case 'recovery-code-used': return { title: 'Someone signed in with a recovery code', body: `${place}. ${act}` }

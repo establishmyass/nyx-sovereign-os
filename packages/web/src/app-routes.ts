@@ -1,5 +1,5 @@
 /**
- * What the Activity and Nyx screens show and change.
+ * What the activity, settings and connections screens show and change.
  * @module @nyx-os/web/app-routes
  */
 
@@ -429,7 +429,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/voice/transcribe', async (body) => {
       const llm = kernel.require<NyxLlmService>('llm')
-      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one on the Nyx screen, under Voice.', 409)
+      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one under Settings, Voice.', 409)
       const audio = text(body.audio)
       if (audio === '') throw new RequestError('The recording is empty.')
       try {
