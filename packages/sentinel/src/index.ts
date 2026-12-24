@@ -5,7 +5,7 @@
  * @module @nyx-os/sentinel
  */
 
-import { randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import {
   BaseNyxService,
   defineTool,
@@ -16,6 +16,7 @@ import {
   type ToolPreExecuteRequest,
   type ToolRegistry,
 } from '@nyx-os/kernel'
+import { ApprovalStore, type ApprovalRecord, type ApprovalStatus } from './approval-store.ts'
 import { SentinelAuditLedger } from './audit.ts'
 import {
   CaMeLTaintTracker,
@@ -60,6 +61,7 @@ export {
   type PromptInjectionMatch,
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
+export type { ApprovalRecord, ApprovalStatus } from './approval-store.ts'
 export { DEFAULT_POLICY_GROUPS, buildPolicyRules } from './default-policy.ts'
 export {
   RateCircuitBreaker,
@@ -82,7 +84,10 @@ export interface NyxSentinelOptions {
   readonly rules?: readonly SentinelRule[]
   /** Folder that rules on file paths treat as her own. */
   readonly workspaceRoot?: string
+  readonly approvalsDbPath?: string
   readonly approvalTimeoutMs?: number
+  /** How long a question waits when its run can go on after a restart. One day unless set. */
+  readonly durableApprovalTimeoutMs?: number
   readonly trustLeaseDurationMs?: number
   readonly registerTools?: boolean
   readonly blockOnAsk?: boolean
@@ -94,7 +99,11 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly breaker: RateCircuitBreaker
   private readonly taintTracker = new CaMeLTaintTracker()
   private readonly leases = new Map<string, TrustLease>()
-  private readonly pending = new Map<string, PendingImApproval & { resolve: (d: ApprovalDecisionAction) => void }>()
+  /** Calls in this process that wait for an answer. */
+  private readonly waiting = new Map<string, (status: ApprovalStatus) => void>()
+  private readonly startedSteps = new Map<string, string>()
+  private approvalStore: ApprovalStore | undefined
+  private shuttingDown = false
   private readonly disposers: Disposer[] = []
   private auditLedger: SentinelAuditLedger | undefined
 
@@ -103,6 +112,11 @@ export class NyxSentinelService extends BaseNyxService {
     this.opts = options
     this.compiledRules = compileSentinelRules(options.rules ?? [])
     this.breaker = new RateCircuitBreaker(options.maxCallsPerWindow ?? 120, options.windowMs ?? 60_000)
+  }
+
+  private get approvals(): ApprovalStore {
+    if (this.approvalStore === undefined) throw new Error('NyxSentinelService has not been started.')
+    return this.approvalStore
   }
 
   private get audit(): SentinelAuditLedger {
@@ -128,53 +142,87 @@ export class NyxSentinelService extends BaseNyxService {
     if (this.opts.blockOnAsk !== true) {
       return { allow: false, reason, args: req.args }
     }
-    const { approval, promise } = this.createPendingApproval({
-      sessionId: req.ctx.sessionId,
-      toolName: req.toolName,
-      reason,
-      detail: describeAction(req.args),
-    })
-    const timeoutMs = this.opts.approvalTimeoutMs ?? 300_000
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let onAbort: (() => void) | undefined
-    const resolved = await new Promise<ApprovalDecisionAction | 'timeout' | 'aborted'>((resolve) => {
-      timer = setTimeout(() => {
-        this.pending.delete(approval.code)
-        resolve('timeout')
-      }, timeoutMs)
-      timer.unref?.()
-      if (req.ctx.signal !== undefined) {
-        if (req.ctx.signal.aborted) {
-          this.pending.delete(approval.code)
-          resolve('aborted')
-          return
-        }
-        onAbort = () => {
-          this.pending.delete(approval.code)
-          resolve('aborted')
-        }
-        req.ctx.signal.addEventListener('abort', onAbort, { once: true })
-      }
-      void promise.then(resolve)
-    }).finally(() => {
-      if (timer !== undefined) clearTimeout(timer)
-      if (onAbort !== undefined && req.ctx.signal !== undefined) {
-        req.ctx.signal.removeEventListener('abort', onAbort)
-      }
-    })
-    if (resolved === 'approve' || resolved === 'trust') {
-      return next(req)
+    const { runId = '', callId = '' } = req.ctx
+    const argsHash = createHash('sha256').update(JSON.stringify(req.args)).digest('hex')
+    // After a restart the same call comes back here, and its question is already on file.
+    const earlier = this.approvals.forCall(runId, callId)
+    if (earlier !== undefined && earlier.argsHash !== argsHash) {
+      return { allow: false, reason: 'This step changed after it was shown to the owner, so it did not run.', args: req.args }
     }
-    return {
-      allow: false,
-      reason: `Sentinel request [${approval.code}] ${resolved === 'timeout' ? 'timed out' : (resolved === 'aborted' ? 'aborted' : 'denied')}: ${reason}`,
-      args: req.args,
+    const { approval, promise } = earlier === undefined
+      ? this.createPendingApproval({
+        sessionId: req.ctx.sessionId,
+        toolName: req.toolName,
+        reason,
+        detail: describeAction(req.args),
+        runId,
+        callId,
+        argsHash,
+        durable: req.ctx.durable === true,
+      })
+      : this.waitAgain(earlier)
+    const status = await this.waitForDecision(approval, promise, req.ctx.signal)
+    if (status === 'approved') {
+      // Only one attempt gets past this line, also when two processes try.
+      if (this.approvals.move(approval.code, 'approved', 'started')) {
+        this.startedSteps.set(`${runId}:${callId}`, approval.code)
+        return next(req)
+      }
+      return { allow: false, reason: UNCLEAR_AFTER_RESTART, args: req.args }
     }
+    return { allow: false, reason: explainRefusal(status, reason), args: req.args }
+  }
+
+  /** Ask the owner and wait until they answer, the time is up or the signal stops it. */
+  async askOwner(
+    input: { sessionId: string, toolName: string, reason: string, detail?: string, runId?: string },
+    signal?: AbortSignal,
+  ): Promise<ApprovalStatus> {
+    const { approval, promise } = this.createPendingApproval(input)
+    return this.waitForDecision(approval, promise, signal)
+  }
+
+  private async waitForDecision(
+    approval: PendingImApproval,
+    promise: Promise<ApprovalStatus>,
+    signal: AbortSignal | undefined,
+  ): Promise<ApprovalStatus> {
+    const giveUp = (status: 'expired' | 'cancelled'): void => {
+      if (this.approvals.move(approval.code, 'pending', status)) this.settle(approval, status)
+    }
+    const timer = setTimeout(() => { giveUp('expired') }, Math.max(0, approval.expiresAt - Date.now()))
+    timer.unref?.()
+    const onAbort = (): void => {
+      // While the program shuts down, a lasting question stays open for the next start.
+      if (this.shuttingDown && this.approvals.get(approval.code)?.durable === true) this.waiting.get(approval.code)?.('pending')
+      else giveUp('cancelled')
+    }
+    if (signal?.aborted === true) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await promise
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /** Tell the waiting call and every screen how a question ended. */
+  private settle(approval: { readonly code: string, readonly sessionId: string, readonly runId?: string }, status: ApprovalStatus): void {
+    this.waiting.get(approval.code)?.(status)
+    this.kernelRef?.emit('sentinel:approval-resolved', {
+      code: approval.code,
+      sessionId: approval.sessionId,
+      runId: approval.runId ?? '',
+      status,
+    })
   }
 
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.auditLedger = new SentinelAuditLedger(this.opts.auditDbPath ?? ':memory:')
+    this.approvalStore = new ApprovalStore(this.opts.approvalsDbPath)
+    this.shuttingDown = false
 
     this.disposers.push(
       kernel.intercept<ToolPreExecuteRequest, ToolPreExecuteDecision>('tools:pre-execute', async (req, next) => {
@@ -257,6 +305,12 @@ export class NyxSentinelService extends BaseNyxService {
       }),
 
       kernel.intercept<ToolPostExecuteEvent, ToolPostExecuteEvent>('tools:post-execute', async (event, next) => {
+        const step = `${event.ctx.runId ?? ''}:${event.ctx.callId ?? ''}`
+        const code = this.startedSteps.get(step)
+        if (code !== undefined) {
+          this.startedSteps.delete(step)
+          this.approvals.move(code, 'started', 'finished')
+        }
         if (!isUntrustedSourceTool(event.toolName)) return next(event)
         const match = detectIndirectPromptInjection(event.output)
         this.taintTracker.markTainted({
@@ -303,6 +357,9 @@ export class NyxSentinelService extends BaseNyxService {
 
   override stop(): void {
     while (this.disposers.length > 0) this.disposers.pop()?.()
+    this.shuttingDown = true
+    this.approvalStore?.close()
+    this.approvalStore = undefined
     this.auditLedger?.close()
     this.auditLedger = undefined
     super.stop()
@@ -358,29 +415,100 @@ export class NyxSentinelService extends BaseNyxService {
   taintStatus(): SessionTaintSnapshot[] { return this.taintTracker.listActive() }
   clearTaint(sessionId: string): boolean { return this.taintTracker.clearTaint(sessionId) }
 
-  pendingApprovals(): PendingImApproval[] {
-    return [...this.pending.values()].map(({ resolve: _r, ...rest }) => rest)
+  /**
+   * Bring back what the shield knew about a conversation before a restart, from its own transcript.
+   * Without this, text that tried to give her orders would be forgotten while its run goes on.
+   */
+  recallSession(sessionId: string, results: readonly { readonly toolName: string, readonly output: string }[]): void {
+    for (const { toolName, output } of results) {
+      if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId)
+      if (!isUntrustedSourceTool(toolName)) continue
+      const match = detectIndirectPromptInjection(output)
+      this.taintTracker.markTainted({
+        sessionId,
+        sourceTool: toolName,
+        suspicious: match !== undefined,
+        ...(match === undefined ? {} : { matchedRule: match.ruleLabel }),
+      })
+    }
   }
 
-  createPendingApproval(input: { sessionId: string; toolName: string; reason: string; detail?: string }): {
-    approval: PendingImApproval
-    promise: Promise<ApprovalDecisionAction>
-  } {
-    const code = randomBytes(3).toString('hex').toUpperCase()
-    const expiresAt = Date.now() + (this.opts.approvalTimeoutMs ?? 300_000)
-    let resolver!: (d: ApprovalDecisionAction) => void
-    const promise = new Promise<ApprovalDecisionAction>((resolve) => { resolver = resolve })
-    const approval: PendingImApproval = { code, sessionId: input.sessionId, toolName: input.toolName, reason: input.reason, expiresAt, detail: input.detail ?? '' }
-    this.pending.set(code, { ...approval, resolve: resolver })
+  /** Questions that wait for the owner. One that no run waits for any more is left out. */
+  pendingApprovals(): PendingImApproval[] {
+    return this.approvals.list('pending', 100)
+      .filter(item => item.expiresAt > Date.now() && (item.durable || this.waiting.has(item.code)))
+      .map(toPending)
+  }
+
+  /** The latest questions and how each one ended, newest first. */
+  recentApprovals(limit: number = 30): ApprovalRecord[] {
+    return this.approvals.list(undefined, Math.max(1, Math.min(200, limit)))
+  }
+
+  /** The question that belongs to one tool call, if there was one. */
+  approvalForCall(runId: string, callId: string): ApprovalRecord | undefined {
+    return this.approvals.forCall(runId, callId)
+  }
+
+  /** Keep lasting questions open while the program stops. Call it before the runs are cut. */
+  prepareShutdown(): void {
+    this.shuttingDown = true
+  }
+
+  private wait(code: string): Promise<ApprovalStatus> {
+    return new Promise((resolve) => {
+      this.waiting.set(code, (status) => {
+        this.waiting.delete(code)
+        resolve(status)
+      })
+    })
+  }
+
+  private waitAgain(record: ApprovalRecord): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
+    // A step that had started before the restart may have finished, so it never starts again.
+    if (record.status !== 'pending') return { approval: toPending(record), promise: Promise.resolve(record.status) }
+    const approval = toPending(record)
+    const promise = this.wait(record.code)
+    // Not a new question, so nobody gets a second alert. But the turn must show again that it waits.
+    this.kernelRef?.emit('sentinel:approval-waiting-again', approval)
+    return { approval, promise }
+  }
+
+  createPendingApproval(input: {
+    sessionId: string
+    toolName: string
+    reason: string
+    detail?: string
+    runId?: string
+    callId?: string
+    argsHash?: string
+    durable?: boolean
+  }): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
+    const now = Date.now()
+    const durable = input.durable === true
+    const approval = toPending(this.approvals.add({
+      sessionId: input.sessionId,
+      runId: input.runId ?? '',
+      callId: input.callId ?? '',
+      toolName: input.toolName,
+      argsHash: input.argsHash ?? '',
+      reason: input.reason,
+      detail: input.detail ?? '',
+      durable,
+      createdAt: now,
+      expiresAt: now + (durable ? this.opts.durableApprovalTimeoutMs ?? 86_400_000 : this.opts.approvalTimeoutMs ?? 300_000),
+    }))
+    const promise = this.wait(approval.code)
     this.kernelRef?.emit('sentinel:approval-requested', approval)
     return { approval, promise }
   }
 
+  /** Answer a question. Returns false when it was answered already, ran out of time or doesn't exist. */
   decidePending(code: string, action: ApprovalDecisionAction, actor: string = 'owner'): boolean {
     const key = code.trim().toUpperCase()
-    const item = this.pending.get(key)
-    if (item === undefined) return false
-    this.pending.delete(key)
+    const item = this.approvals.get(key)
+    const status = action === 'deny' ? 'denied' : 'approved'
+    if (item === undefined || !this.approvals.move(key, 'pending', status, actor)) return false
     if (action === 'trust') {
       const now = Date.now()
       this.leases.set(`${item.sessionId}:${item.toolName}`, {
@@ -398,7 +526,24 @@ export class NyxSentinelService extends BaseNyxService {
       actor,
       reason: `Pending code ${key} resolved as ${action}.`,
     })
-    item.resolve(action)
+    this.settle(item, status)
     return true
   }
+}
+
+const UNCLEAR_AFTER_RESTART = 'Nyx restarted while this step was running. It may or may not have finished, and it was not started again. Check the result before you try it once more.'
+
+function explainRefusal(status: ApprovalStatus, reason: string): string {
+  switch (status) {
+    case 'denied': return 'The owner said no to this step, so it did not run. Don\'t try to reach the same result another way. Ask what they would like instead.'
+    case 'expired': return 'Nobody answered in time, so this step did not run. Tell the owner what you wanted to do and why.'
+    case 'started':
+    case 'finished': return UNCLEAR_AFTER_RESTART
+    default: return `This step did not run. ${reason}`
+  }
+}
+
+function toPending(record: ApprovalRecord): PendingImApproval {
+  const { code, sessionId, runId, toolName, reason, expiresAt, createdAt, detail } = record
+  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName, reason, expiresAt, createdAt, detail }
 }
