@@ -107,9 +107,9 @@ public final class EverydayTest {
         assertTrue(phone.ask("devices").getJSONArray("names").toString().contains("Nyx app on Android"));
 
         phone.picture("05-alerts");
-        phone.press(phone.words(R.string.turn_on));
-        if (android.os.Build.VERSION.SDK_INT >= 33) phone.sees(By.res("com.android.permissioncontroller", "permission_allow_button")).click();
-        phone.sees(By.res("android", "button1")).click();
+        phone.answer(Phone.exactly(phone.words(R.string.turn_on)));
+        if (android.os.Build.VERSION.SDK_INT >= 33) phone.answer(By.res("com.android.permissioncontroller", "permission_allow_button"));
+        phone.answer(By.res("android", "button1"));
         phone.untilLine(AlertService.State.OPEN);
         Phone.until("The right to run in the background", () -> Alerts.mayRunInBackground(phone.app));
         phone.onScreen(MainActivity.class);
@@ -232,7 +232,7 @@ public final class EverydayTest {
         phone.js("window.testBlocks = 0; import(location.origin + '/app/js/mic.js').then(({ openMic }) => openMic(() => { window.testBlocks += 1 })).then((close) => { window.testClose = close }, (error) => { window.testBlocks = String(error) })");
         BySelector allow = By.res("com.android.permissioncontroller", "permission_allow_foreground_only_button");
         if (!phone.device.wait(androidx.test.uiautomator.Until.hasObject(allow), 20_000)) throw new AssertionError("Android doesn't ask: " + phone.js("String(window.testBlocks)"));
-        phone.sees(allow).click();
+        phone.answer(allow);
         phone.untilPage("Sound from the microphone", "window.testBlocks > 20");
         phone.js("window.testClose()");
         assertTrue(phone.jsLater("return await navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'open', error => error.name)").contains("NotAllowed"));
