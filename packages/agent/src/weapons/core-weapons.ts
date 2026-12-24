@@ -50,10 +50,10 @@ function appendBounded(current: string, chunk: Buffer, limit: number = 32_768): 
 /** A changed part with the rest of the words that it stands in. So she sees what it says now, and the shield sees a whole address. */
 export function around(text: string, at: number, length: number): string {
   let [start, end] = [at, at + length]
-  while (start > 0 && at - start < 2000 && !/[\s"'<>]/.test(text[start - 1] ?? ' ')) start -= 1
-  while (end < text.length && end - at - length < 2000 && !/[\s"'<>]/.test(text[end] ?? ' ')) end += 1
+  while (start > 0 && at - start < 8000 && !/[\s"'<>]/.test(text[start - 1] ?? ' ')) start -= 1
+  while (end < text.length && end - at - length < 8000 && !/[\s"'<>]/.test(text[end] ?? ' ')) end += 1
   const part = text.slice(start, end)
-  return part.length > 4000 ? `${part.slice(0, 2000)} … ${part.slice(-2000)}` : part
+  return part.length > 20_000 ? `${part.slice(0, 9000)} … ${part.slice(-9000)}` : part
 }
 
 function searchDirectory(rootDir: string, query: string, maxHits: number): { file: string; line: number; text: string }[] {

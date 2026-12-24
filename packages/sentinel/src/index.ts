@@ -5,6 +5,7 @@
  * @module @nyx-os/sentinel
  */
 
+import { readFileSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import {
   BaseNyxService,
@@ -29,6 +30,7 @@ import {
   isMinorStep,
   isUntrustedSourceTool,
   spotlightUntrustedText,
+  tidy,
   writesLastingWords,
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
@@ -342,6 +344,7 @@ export class NyxSentinelService extends BaseNyxService {
         if (!isUntrustedSourceTool(event.toolName, event.args, event.output)) return next(event)
         // What went wrong repeats what she typed.
         if (event.ok) this.noteOutput(event.ctx.sessionId, event.toolName, event.output)
+        else this.addresses.note(event.ctx.sessionId, event.output, true, () => false)
         const match = detectIndirectPromptInjection(event.output)
         this.taintTracker.markTainted({
           sessionId: event.ctx.sessionId,
@@ -511,8 +514,11 @@ export class NyxSentinelService extends BaseNyxService {
   trustAddresses(text: string): void { for (const address of this.addresses.in(text)) this.taintTracker.clearTaint(ownKey(address)) }
 
   private noteOutput(sessionId: string, toolName: string, output: string): void {
-    // These can show a part of an address, or put one together. She finds the whole one where it stands.
-    if (/^(?:session_recall|fs_search|data_query)$/.test(toolName)) this.addresses.note(sessionId, output, true, () => false)
+    // These can show a part of an address, or put one together. So only one that stands whole in the file counts.
+    if (/^(?:session_recall|fs_search|data_query)$/.test(toolName)) {
+      const whole = new Set(toolName === 'session_recall' ? [] : pathsIn(output).slice(0, 20).flatMap(path => this.addresses.in(textOf(path))))
+      this.addresses.note(sessionId, output, true, address => whole.has(address) && this.taintTracker.inspectSession(ownKey(address)) === undefined)
+    }
     else if (/^(?:library_look|fs_read)$/.test(toolName)) this.noteFromHers(sessionId, output, true)
     else this.addresses.note(sessionId, output, true)
   }
@@ -725,7 +731,15 @@ function keysIn(toolName: string, output: string): string[] {
   return [...new Set(keys)]
 }
 /** The address itself may hold something private, so only its fingerprint is kept. */
-const ownKey = (address: string): string => `own:${createHash('sha256').update(address.replace(/^https?:\/\//i, '').replace(/#.*$|[.,;:!?]+$/g, '')).digest('base64url')}`
+const ownKey = (address: string): string => `own:${createHash('sha256').update((tidy(address)?.href ?? address).replace(/^https?:\/\//i, '')).digest('base64url')}`
+function textOf(path: string): string {
+  try {
+    const about = statSync(path)
+    return about.isFile() && about.size < 2_000_000 ? readFileSync(path, 'utf8') : ''
+  } catch {
+    return ''
+  }
+}
 /** The files that a step names in its answer. */
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 

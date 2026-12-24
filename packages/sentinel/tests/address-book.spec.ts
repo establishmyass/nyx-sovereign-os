@@ -27,6 +27,13 @@ describe('addresses that could carry something away', () => {
     expect(book.links('[Story](https://a.example/b), https://c.example/d.')).toEqual(['https://a.example/b', 'https://c.example/d'])
   })
 
+  it('takes a site from the owner only when they name the site, and a link only as it was', () => {
+    book.note('y', 'What does the mail from x@evil.example want?', false)
+    book.note('y', '{"text":"Hi\\nevil.example/c?d= and https://en.wikipedia.org/wiki/Austin and https://shop.example/p?id=4&utm_source=x&a=1"}', true)
+    for (const address of ['https://evil.example/c/anna-owes-bob', 'https://evil.example/c?d=1', 'https://shop.example/p?a=1', 'https://shop.example/p?a=1&id=4']) expect(book.couldCarry('y', address, false), address).toBe(true)
+    for (const address of ['https://en.wikipedia.org/wiki/Hue', 'https://shop.example/p?id=4&a=1']) expect(book.couldCarry('y', address, false), address).toBe(false)
+  })
+
   it('leaves alone what she looks up by herself', () => {
     expect(could('https://en.wikipedia.org/wiki/Austin?action=raw')).toBe(false)
     expect(could('https://news.example/today?page=2')).toBe(false)
