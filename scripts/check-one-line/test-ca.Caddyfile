@@ -1,0 +1,9 @@
+# Gives out certificates that only the check trusts, the way Let's Encrypt gives out real ones.
+{
+	skip_install_trust
+}
+
+https://ca.test {
+	tls internal
+	acme_server
+}

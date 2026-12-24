@@ -15,7 +15,9 @@ services:
       NYX_CDP_URL: http://browser-vault:9222
       # Only Caddy can reach this container, so the visitor address that it passes on can be believed.
       NYX_TRUST_PROXY: "true"
-      NYX_PUBLIC_URL: https://${SOVEREIGN_DOMAIN:-localhost}
+      NYX_PUBLIC_URL: ${NYX_PUBLIC_URL:-https://${SOVEREIGN_DOMAIN:-localhost}}
+      # Caddy asks Nyx which domain is hers, so the owner can set it in the app.
+      NYX_DOMAIN_IN_APP: "true"
     # The server itself, for example for a model or a speech program that runs there without Docker.
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -36,7 +38,10 @@ services:
       retries: 3
       start_period: 15s
 
+  # Needs about 2 GB of memory. Without "browser" in COMPOSE_PROFILES she does without it.
   browser-vault:
+    profiles:
+      - browser
     build:
       context: ./browser
       dockerfile: Dockerfile
@@ -76,6 +81,8 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      # Only for programs on the server itself, such as the owner's own SSH tunnel.
+      - "127.0.0.1:3080:3080"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -84,13 +91,16 @@ services:
       - sovereign_internal
       - sovereign_edge
     depends_on:
-      - sovereign
-      - browser-vault
+      sovereign:
+        condition: service_started
+      browser-vault:
+        condition: service_started
+        required: false
     security_opt:
       - no-new-privileges:true
 
   # Optional zero-open-port WireGuard overlay:
-  # docker compose --profile tailnet up -d
+  # set COMPOSE_PROFILES=browser,tailnet in .env
   tailscale:
     image: tailscale/tailscale:stable
     profiles:
