@@ -18,7 +18,7 @@ Without `curl`, run `apt-get update && apt-get install -y curl` first. The line 
 
 **Change it later:** all six are in the app. Name, character, key and limit are on the Nyx screen, and the domain is on the Devices screen. `nyx setup` asks the questions again.
 
-**Without a domain** nobody on the internet gets an answer from her, not even the sign-in page. You reach her through SSH, from a computer. **Android needs a domain:** add an A record with the server's IP address where you got the domain, keep ports 80 and 443 open, and set it under Devices. She gets the certificate by herself, without a restart, and only for that domain.
+**Without a domain** nobody on the internet gets to her, not even to the sign-in page. You reach her through SSH, from a computer. **Android needs a domain:** add an A record with the server's IP address where you got the domain, keep ports 80 and 443 open, and set it under Devices. She gets the certificate by herself, without a restart, and only for that domain.
 
 **The same line again**, or `nyx update`, makes a backup, gets her newest version and starts it. Her memory, chats and settings stay, and it asks nothing again. After a restart of the server she comes back by herself.
 
