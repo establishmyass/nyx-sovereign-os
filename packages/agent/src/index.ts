@@ -265,8 +265,24 @@ export interface NyxAgentOptions {
 interface MailSource {
   readonly accounts: {
     list(): readonly { readonly id: string, readonly hasMail: boolean }[]
-    newMail(id: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: readonly { readonly from: string, readonly subject: string }[] }>
+    newMail(id: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: readonly { readonly from: string, readonly address: string, readonly subject: string }[] }>
   }
+}
+
+/** Whether something fits one of the owner's words. No words fit everything. */
+const fits = (words: string | undefined, isFit: (word: string) => boolean): boolean => {
+  const wanted = (words ?? '').toLowerCase().split(',').map(word => word.trim()).filter(word => word !== '')
+  return wanted.length === 0 || wanted.some(isFit)
+}
+
+/** Everybody can write any name in front of their address. So a word that looks like an address counts only for the address. */
+function isFrom(word: string, { from, address }: { readonly from: string, readonly address: string }): boolean {
+  const real = address.toLowerCase()
+  if (word.startsWith('@')) return real.endsWith(word)
+  if (word.endsWith('@')) return real.startsWith(word)
+  if (word.includes('@')) return real === word
+  if (/^\S+\.\S{2,}$/.test(word)) return real.endsWith(`@${word}`) || real.endsWith(`.${word}`)
+  return from.toLowerCase().includes(word)
 }
 
 const isSame = (a: string | undefined, b: string): boolean => a !== undefined && a.length === b.length && a.length >= 32 && timingSafeEqual(Buffer.from(a), Buffer.from(b))
@@ -1196,29 +1212,31 @@ export class NyxAgentService extends BaseNyxService {
   }
 
   /** Mail that a plan waits for and that came since the last look, as she gets to read it. */
-  private async lookForMail(task: ScheduledTaskRecord): Promise<string> {
+  private async lookForMail(task: ScheduledTaskRecord): Promise<{ readonly text: string, readonly keepMarks: () => void }> {
     const forge = this.kernelRef?.get<MailSource & NyxService>('forge')
     const accounts = forge?.accounts.list().filter(account => account.hasMail) ?? []
     const marks: Record<string, string> = { ...task.trigger?.marks }
-    const wanted = (value: string, words: string | undefined): boolean => words === undefined || words.trim() === '' || words.toLowerCase().split(',').some(word => word.trim() !== '' && value.toLowerCase().includes(word.trim()))
     const found: object[] = []
     for (const account of accounts) {
       try {
         const { mark, mails } = await forge?.accounts.newMail(account.id, marks[account.id]) ?? { mark: '', mails: [] }
         marks[account.id] = mark
-        found.push(...mails.filter(mail => wanted(mail.from, task.trigger?.from) && wanted(mail.subject, task.trigger?.subject)))
+        found.push(...mails.filter(mail => fits(task.trigger?.from, word => isFrom(word, mail)) && fits(task.trigger?.subject, word => mail.subject.toLowerCase().includes(word))))
       } catch {
         // The account may be away for a moment. Its mark stays, so nothing is missed.
       }
     }
-    this.store.setTaskTrigger(task.id, { ...task.trigger, marks })
-    return found.length === 0 ? '' : JSON.stringify(found, null, 1)
+    // The owner may have changed the plan meanwhile, so only the marks are written.
+    const keepMarks = (): void => { const now = this.store.listScheduledTasks().find(item => item.id === task.id); if (now !== undefined) this.store.setTaskTrigger(task.id, { ...now.trigger, marks }) }
+    if (found.length === 0) keepMarks()
+    return { text: found.length === 0 ? '' : JSON.stringify(found, null, 1), keepMarks }
   }
 
   private async runScheduledTask(task: ScheduledTaskRecord, now: number, { isExtra = false, event }: { readonly isExtra?: boolean, readonly event?: string } = {}): Promise<void> {
     let mail = ''
+    let keepMarks: (() => void) | undefined
     if (task.scheduleKind === 'mail' && !isExtra) {
-      mail = await this.lookForMail(task)
+      ({ text: mail, keepMarks } = await this.lookForMail(task))
       if (mail === '') {
         // Looking costs nothing. Only new mail wakes her.
         this.store.retryTask(task.id, now + task.intervalMs, task.lastStatus)
@@ -1229,6 +1247,8 @@ export class NyxAgentService extends BaseNyxService {
     const isDone = (status: string): void => {
       if (isExtra) return
       this.store.markTaskRun(task.id, status, now)
+      // Not earlier, so that a stop in the middle loses no mail.
+      keepMarks?.()
     }
     const failed = this.failedTasks.get(task.id)
     const dueAt = failed?.dueAt ?? task.nextRunAt
@@ -1264,7 +1284,7 @@ export class NyxAgentService extends BaseNyxService {
       const reason = error instanceof Error ? error.message : String(error)
       const isOwnersChoice = /^(?:Stopped by the owner|The owner wrote something new)/.test(reason)
       const failures = (failed?.count ?? 0) + 1
-      if (!isOwnersChoice && failures < MAX_TASK_FAILURES && !isExtra && event === undefined && mail === '') {
+      if (!isOwnersChoice && failures < MAX_TASK_FAILURES && !isExtra && event === undefined) {
         this.failedTasks.set(task.id, { count: failures, dueAt })
         this.store.retryTask(task.id, now + failures * 60_000, `error: ${reason}`)
         return
