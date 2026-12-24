@@ -128,6 +128,13 @@ function parseJsonObject<T>(label: string, raw: string | undefined, fallback?: T
   return parsed as T
 }
 
+export interface DraftDecision {
+  readonly id: string
+  readonly decision: 'approve' | 'reject'
+  readonly editedPayloadJson?: string
+  readonly actor?: string
+}
+
 /** The words that the owner can change in a form. The rest of a draft stays as she made it. */
 function mergeEdits(original: string, edited: string | undefined): Record<string, unknown> {
   const payload = JSON.parse(original) as Record<string, unknown>
@@ -591,12 +598,14 @@ export class NyxForgeService extends BaseNyxService {
     return this.store.listDrafts(status)
   }
 
-  async decideDraft(input: {
-    readonly id: string
-    readonly decision: 'approve' | 'reject'
-    readonly editedPayloadJson?: string
-    readonly actor?: string
-  }): Promise<ActionDraftRecord> {
+  async decideDraft(input: DraftDecision): Promise<ActionDraftRecord> {
+    const draft = await this.carryOut(input)
+    // Every screen that still shows it gets the news, without what is in it.
+    this.kernelRef?.emit('forge:draft-decided', { id: draft.id, status: draft.status })
+    return draft
+  }
+
+  private async carryOut(input: DraftDecision): Promise<ActionDraftRecord> {
     const existing = this.store.getDraft(input.id)
     if (existing === undefined) throw new ForgeValidationError(`Draft "${input.id}" not found.`)
     const actor = input.actor ?? 'owner'

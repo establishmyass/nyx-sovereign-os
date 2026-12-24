@@ -113,7 +113,7 @@ export function activityScreen() {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
   const soon = () => { clearTimeout(timer); timer = setTimeout(refresh, 250) }
-  const offs = ['agent:run', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged'].map(name => live.on(name, soon))
+  const offs = ['agent:run', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided'].map(name => live.on(name, soon))
   offs.push(live.on('online', soon))
   void refresh()
   return { el, close() { closed = true; clearTimeout(timer); for (const off of offs) off() } }

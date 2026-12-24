@@ -561,6 +561,7 @@ export class NyxWebService extends BaseNyxService {
               'sentinel:approval-requested',
               'sentinel:approval-resolved',
               'forge:draft-staged',
+              'forge:draft-decided',
               'browser:takeover-requested',
               'commerce:checkout-staged',
               'pulse:notify',
