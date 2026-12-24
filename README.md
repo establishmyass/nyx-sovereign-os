@@ -31,10 +31,16 @@ export PATH="/opt/nvm/current/bin:$PATH"
 pnpm install
 pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm run build && pnpm test
 node packages/cli/dist/bin.js doctor
-node packages/cli/dist/bin.js vault set DEEPSEEK_API_KEY sk-...
+node packages/cli/dist/bin.js vault set DEEPSEEK_API_KEY sk-...   # one API key is enough to start
 node packages/cli/dist/bin.js backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"
 node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 ```
+
+Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `NYX_ALLOW_PLAN_SIGN_IN=true`.
+
+### Try her without a model key
+
+`node packages/llm/tests/support/deepseek-standin.ts --queue /tmp/nyx-queue` starts a stand-in for the DeepSeek API on port 4010. Point Nyx at it with `DEEPSEEK_BASE_URL=http://127.0.0.1:4010/v1` and `DEEPSEEK_API_KEY=standin-key`. Each request appears as `000.request.json`, and she answers with what you write to `000.reply.json`, for example `{"content":"Hello"}`. The tests use the same stand-in with scripted replies.
 
 Home PC GPU + Skydive Co-Pilot Daemon (runs on your local Windows/macOS/Linux PC):
 

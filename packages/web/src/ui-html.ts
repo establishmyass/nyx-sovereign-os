@@ -1913,6 +1913,7 @@ ${MARKETPLACE_SCRIPT}
           renderChannelsAndRouter(data.router, data.channels, data.routerRoles);
           renderFleet(data.routerFleet);
           renderProfilesStrip(data.routingProfiles);
+          window.__nyxPlanSignIn = data.planSignIn === true;
           if (window.__nyxUpdateOAuthStatuses) window.__nyxUpdateOAuthStatuses(data.oauthStatuses);
           if (window.__nyxUpdatePairingCodes) window.__nyxUpdatePairingCodes(data.pairingCodes);
           const pushBtn = document.getElementById('push-toggle-btn');

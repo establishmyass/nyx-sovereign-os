@@ -1098,11 +1098,13 @@ export class NyxAgentService extends BaseNyxService {
 
         await Promise.all(toolCalls.map(async (call) => {
           req.onEvent?.({ type: 'tool-start', call })
-          const res = await tools.invoke(call.name, call.arguments, {
-            sessionId: session.id,
-            actor,
-            signal: runAc.signal,
-          })
+          const res = call.argumentsError !== undefined
+            ? { ok: false, output: `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
+            : await tools.invoke(call.name, call.arguments, {
+              sessionId: session.id,
+              actor,
+              signal: runAc.signal,
+            })
           const attachments = extractAttachmentsFromRaw(res.raw)
           const cleanOutput = stripInternalAttachmentField(res.output)
           req.onEvent?.({
