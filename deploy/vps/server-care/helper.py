@@ -124,7 +124,7 @@ def run(argv, seconds=30, **more):
     """Start a program without a shell, and give back its exit code and what it printed."""
     try:
         program = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   env=environment(**more), cwd='/', start_new_session=True)
+                                   env=environment(**more), cwd='/', start_new_session=True, umask=0o022)
     except FileNotFoundError:
         return 127, f'{argv[0]} is not installed.'
     with program:
@@ -162,11 +162,36 @@ def read_json(name, instead):
 def write_json(name, value):
     path = os.path.join(STATE, name)
     descriptor, new = tempfile.mkstemp(dir=os.path.dirname(path))
-    with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
-        json.dump(value, file)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(new, path)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
+            json.dump(value, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(new, path)
+    except OSError:
+        # A full disk, for example. Leave nothing behind.
+        os.unlink(new)
+        raise
+
+
+def saved(folder):
+    """The names of the steps in a folder, newest first. Files that another thread is writing or taking away don't count."""
+    found = []
+    for entry in os.scandir(os.path.join(STATE, folder)):
+        if re.fullmatch(r'[0-9a-f]{32}\.json', entry.name):
+            try:
+                found.append((entry.stat().st_mtime, entry.name[:-5]))
+            except FileNotFoundError:
+                pass
+    return [name for _, name in sorted(found, reverse=True)]
+
+
+def forget(folder, names):
+    for name in names:
+        try:
+            os.unlink(os.path.join(STATE, folder, f'{name}.json'))
+        except FileNotFoundError:
+            pass
 
 
 LOG_LOCK = threading.Lock()
@@ -184,11 +209,15 @@ def log(words, place=None):
                         os.replace(old, f'{place}.{number + 1}')
         except OSError:
             pass
-        descriptor = os.open(place, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
         try:
-            os.write(descriptor, line.encode())
-        finally:
-            os.close(descriptor)
+            descriptor = os.open(place, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
+            try:
+                os.write(descriptor, line.encode())
+            finally:
+                os.close(descriptor)
+        except OSError as problem:
+            # With a full disk, cleaning it up must still work. The system's own log gets the line then.
+            print(f'{line.strip()} (not in the log: {problem})', file=sys.stderr, flush=True)
 
 
 LAST_LOGGED = {}
@@ -308,8 +337,8 @@ def needs_restart():
 
 def planned_restart():
     """When the server restarts by itself, if the owner said yes to that."""
-    _, state = run(['systemctl', 'is-active', 'nyx-care-reboot.timer'])
-    return read_json('reboot.json', {}).get('when', '') if state.strip() == 'active' else ''
+    _, state = run(['systemctl', 'is-active', 'nyx-care-reboot.timer', 'nyx-care-reboot.service'])
+    return read_json('reboot.json', {}).get('when', '') if {'active', 'activating'} & set(state.split()) else ''
 
 
 def services():
@@ -743,11 +772,7 @@ def make_plan(action, args):
     text = f'{title}\n\n{body}\n\nOn {host_name()}, number {name}'
     if len(text) > MAX_TEXT:
         raise Refused('That is too much for one step.')
-    folder = os.path.join(STATE, 'plans')
-    old = sorted(os.scandir(folder), key=lambda entry: entry.stat().st_mtime, reverse=True)
-    for index, entry in enumerate(old):
-        if index >= MAX_PLANS - 1 or time.time() - entry.stat().st_mtime > PLAN_SECONDS:
-            os.unlink(entry.path)
+    forget('plans', saved('plans')[MAX_PLANS - 1:])
     write_json(f'plans/{name}.json', {'id': name, 'action': action, 'title': title, 'text': text, 'facts': facts, 'made': time.time()})
     return {'id': name, 'text': text}
 
@@ -770,7 +795,8 @@ def is_signed(key, message, signature):
         if number[0] & 0x80:
             number = b'\0' + number
         parts += b'\x02' + bytes([len(number)]) + number
-    with tempfile.TemporaryDirectory(dir=STATE) as folder:
+    # In memory, so that a full disk doesn't stand in the way of cleaning it up.
+    with tempfile.TemporaryDirectory(dir='/dev/shm' if os.path.isdir('/dev/shm') else None) as folder:
         for name, content in (('key', pem(key).encode()), ('signature', b'\x30' + bytes([len(parts)]) + parts), ('text', message)):
             with open(os.path.join(folder, name), 'wb') as file:
                 file.write(content)
@@ -859,14 +885,13 @@ def start(request):
         except FileNotFoundError:
             raise Refused('This step was done already. Prepare it again.') from None
         write_json(f'jobs/{name}.json', plan)
-        for old in jobs()[50:]:
-            os.unlink(os.path.join(STATE, f'jobs/{old}.json'))
         log(f'Yes from "{device["name"]}": {plan["title"]} ({name[:8]})')
-        code, out = run(['systemd-run', '--quiet', '--collect', f'--unit={job_unit(name)}', '--property=RuntimeMaxSec=5400', '--property=KillMode=mixed',
+        code, out = run(['systemd-run', '--quiet', '--collect', f'--unit={job_unit(name)}', '--property=RuntimeMaxSec=10000', '--property=KillMode=mixed',
                          '--', *SELF, 'job', name])
         if code != 0:
             finish(plan, 'failed', f'It could not be started. {out}')
             raise Refused(f'It could not be started. {clean(out, 200)}')
+        forget('jobs', jobs()[50:])
     return {'job': name}
 
 
@@ -877,8 +902,7 @@ def job_unit(name):
 
 
 def jobs():
-    entries = sorted(os.scandir(os.path.join(STATE, 'jobs')), key=lambda entry: entry.stat().st_mtime, reverse=True)
-    return [entry.name[:-5] for entry in entries if re.fullmatch(r'[0-9a-f]{32}\.json', entry.name)]
+    return saved('jobs')
 
 
 def is_alive(name):
@@ -978,9 +1002,14 @@ def wake_her():
         run(['docker', 'unpause', HERS['nyx']])
 
 
+def stop_restart():
+    """Also one whose time has come already, and that waits for another step to end."""
+    run(['systemctl', 'stop', 'nyx-care-reboot.timer', 'nyx-care-reboot.service'])
+
+
 def do_restart(facts):
     check_restart()
-    run(['systemctl', 'stop', 'nyx-care-reboot.timer'])
+    stop_restart()
     at = facts.get('at')
     if at is not None and at < time.time() - 60:
         raise Refused('That time is over, so nothing was planned.')
@@ -995,7 +1024,7 @@ def do_restart(facts):
 def do_no_restart(facts):
     if planned_restart() != facts['when']:
         raise Refused('Another restart is planned now, so nothing was called off.')
-    must(['systemctl', 'stop', 'nyx-care-reboot.timer'])
+    stop_restart()
     return 'No restart is planned any more.'
 
 
@@ -1020,14 +1049,18 @@ def do_job(name):
     job = read_json(f'jobs/{name}.json', None) if re.fullmatch(r'[0-9a-f]{32}', name) else None
     if job is None or job['state'] != 'waiting':
         sys.exit('There is no such job.')
+    # When the system ends this job, what stands below under "finally" still has to happen.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('Stopped.'))
     try:
-        # One step after the other, in the order of the yeses.
+        # One step after the other.
         with one_at_a_time(3600):
             job['state'] = 'running'
             write_json(f'jobs/{name}.json', job)
             finish(job, 'done', DOES[job['action']](job['facts']))
     except Refused as problem:
         finish(job, 'failed', str(problem))
+    except SystemExit:
+        finish(job, 'failed', 'The system stopped this step before its end.')
     except Exception as problem:  # pylint: disable=broad-except
         finish(job, 'failed', f'{type(problem).__name__}: {problem}')
 
@@ -1077,9 +1110,10 @@ def is_hers(connection):
     """Only her container may talk to this. The folder of the socket is closed to all others already."""
     pid, uid, _ = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     settings = config()
-    if uid != settings.get('uid', HER_UID):
+    # Without its settings it can't know her, so it talks to nobody.
+    if 'container' not in settings or uid != settings.get('uid'):
         return False
-    container = settings.get('container')
+    container = settings['container']
     if container is None:
         return True
     try:
