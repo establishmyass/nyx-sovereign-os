@@ -159,6 +159,7 @@ async function onPhone(name) {
   let said = ''
   let test = ''
   let failed = 0
+  let wasOk = false
   run.stdout.on('data', (data) => {
     said += data
     for (let end = said.indexOf('\n'); end >= 0; end = said.indexOf('\n')) {
@@ -172,7 +173,6 @@ async function onPhone(name) {
       if (line.startsWith('OK (')) wasOk = true
     }
   })
-  let wasOk = false
   const tooLong = setTimeout(() => { console.log('It takes too long.'); run.kill() }, 8 * 60_000)
   await new Promise(done => run.on('close', done))
   clearTimeout(tooLong)
