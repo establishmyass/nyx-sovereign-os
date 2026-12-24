@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import {
   BaseNyxService,
   defineTool,
+  publicAddress,
   type CredentialsVault,
   type Disposer,
   type NyxKernel,
@@ -642,13 +643,15 @@ export class NyxAgentService extends BaseNyxService {
                 content: String(args.content ?? ''),
                 ...(typeof args.ttlHours === 'number' ? { ttlHours: args.ttlHours } : {}),
               })
-              const base = this.resolveSecret('NYX_PUBLIC_URL')?.trim().replace(/\/+$/, '')
+              const address = publicAddress(this.kernelRef?.get<SettingsStore>('settings'), this.resolveSecret('NYX_PUBLIC_URL'))
+              // Others can't open an address that only works on this server or through the owner's own tunnel.
+              const base = address === undefined || URL.parse(address)?.hostname === 'localhost' ? undefined : address
               return {
                 id: record.id,
                 link: `${base ?? ''}${sharePath}`,
                 worksUntil: ownerTime(expiresAt * 1000, this.ownerTimeZone()),
                 note: base === undefined
-                  ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no public address (NYX_PUBLIC_URL).'
+                  ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no address of its own yet. The owner can set one on the Devices screen.'
                   : 'Anybody with the link can open it. Give the owner the whole link.',
               }
             },

@@ -151,7 +151,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
   }))
 
-  const dailyBudgetUsd = Number(vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10')
+  // What the owner chose in the app or the setup goes before the environment.
+  const dailyBudgetUsd = Number(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10')
   // API keys only, unless the owner turns plan sign-in on. Without it no plan is assumed to pay for a call,
   // so every call counts against the daily budget.
   const allowPlanSignIn = /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_ALLOW_PLAN_SIGN_IN')?.trim() ?? '')

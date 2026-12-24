@@ -1,4 +1,12 @@
-{$SOVEREIGN_DOMAIN:localhost} {
+{
+	# A certificate only for the domain that the owner set in the app. Nyx knows which one that is.
+	on_demand_tls {
+		ask http://sovereign:3080/api/address/allowed
+	}
+}
+
+# What each address below does. It has to stand before them.
+(nyx) {
 	encode gzip zstd
 
 	header {
@@ -73,4 +81,22 @@
 	handle {
 		reverse_proxy sovereign:3080
 	}
+}
+
+# The domain from .env.
+{$SOVEREIGN_DOMAIN:localhost} {
+	import nyx
+}
+
+# The domain from the app.
+https:// {
+	tls {
+		on_demand
+	}
+	import nyx
+}
+
+# The owner's SSH tunnel. Docker opens this port only on the server itself.
+http://:3080 {
+	import nyx
 }
