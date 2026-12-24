@@ -80,7 +80,14 @@ export function verifyShareToken(id: string, expiresAtSec: number, providedSig: 
 
 const str = (value: SQLOutputValue | undefined): string => typeof value === 'string' ? value : ''
 const num = (value: SQLOutputValue | undefined): number => typeof value === 'number' ? value : 0
-const cleanTitle = (title: string): string => title.replace(/\s+/g, ' ').trim().slice(0, 160)
+const cleanTitle = (title: string): string => cutWords(title.replace(/\s+/g, ' ').trim(), 160)
+
+/** Shorten a text between two words. Half of an address would look like an address of its own. */
+export function cutWords(text: string, length: number): string {
+  if (text.length <= length) return text
+  const cut = text.slice(0, length + 1).replace(/\s?\S*$/, '')
+  return cut === '' ? text.replace(/^https?:\/\//i, '').slice(0, 20) : cut
+}
 
 export function showCell(value: CellValue | undefined, column: TrackerColumn): string {
   if (value === undefined || value === '') return ''

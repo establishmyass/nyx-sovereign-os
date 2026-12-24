@@ -141,6 +141,7 @@ export function registerPlanRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
         if (task === undefined) throw new RequestError('This plan is gone.', 404)
         // The owner has read it and saved it as theirs, so it doesn't count as outside text any more.
         kernel.get<NyxSentinelService>('sentinel')?.clearTaint(`plan:${task.id}`)
+        kernel.get<NyxSentinelService>('sentinel')?.trustAddresses(prompt)
         // What she writes for it gets a chat of its own.
         if (old === undefined && task.scheduleKind !== 'hook') agent().openChat(sessionId, title || prompt.slice(0, 60))
         return { plan: show(task) }
