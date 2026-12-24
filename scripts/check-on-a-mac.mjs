@@ -19,8 +19,17 @@ const end = (message, isWarning = true) => {
   process.exit(0)
 }
 
-// A new branch has nothing before it. Then the app is tried.
-const isNew = !/^[0-9a-f]{40}$/.test(BEFORE) || /^0+$/.test(BEFORE)
+const isHere = (commit) => {
+  try {
+    run('git', 'cat-file', '-e', `${commit}^{commit}`)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// A new branch has nothing before it, and after a forced push the commit from before is gone. Then the app is tried.
+const isNew = !/^[0-9a-f]{40}$/.test(BEFORE) || !isHere(BEFORE)
 if (!isNew && run('git', 'diff', '--name-only', `${BEFORE}...${COMMIT}`, '--', ...FILES) === '') end('The desktop app did not change.', false)
 
 const startedAt = new Date(Date.now() - 5000).toISOString()
