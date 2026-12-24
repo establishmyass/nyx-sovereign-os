@@ -113,6 +113,38 @@ describe('the library', () => {
     expect(await csv.text()).toContain('2026-12-24,1')
   })
 
+  it('reads numbers the way people write them, and takes nothing away without a yes', async () => {
+    await boot()
+    const { id } = await use('tracker_make', { title: 'Runs', columns: [{ name: 'Day', type: 'date' }, { name: 'Km', type: 'number', goal: '1.250,5 km' }, 'Note'] })
+    const shown = async (): Promise<any[]> => (await get(`/api/library/item?id=${id}`)).rows.map((row: any) => row.values)
+    for (const [written, read] of [['0,125', 0.125], ['1,250', 1250], ['$1,250.50', 1250.5], ['1.250.000 đ', 1_250_000], ['12 000', 12_000], ['5 euro', 5], ['-$3', -3], ['3,5 km', 3.5], ['1e3', 1000]] as const) {
+      const { rows } = await post('/api/library/tracker', { id, add: [{ Km: written }] })
+      expect(rows.at(-1).values.Km, written).toBe(read)
+    }
+    expect((await post('/api/library/tracker', { id, add: [{ Km: '3 of 5' }] })).ok).toBe(false)
+    const { rows: [first], item } = await get(`/api/library/item?id=${id}`)
+    expect(item.columns[1].goal).toBe(1250.5)
+    await post('/api/library/tracker', { id, change: [{ row: first.row, values: { Note: 'By the river' } }] })
+
+    const columns = [{ name: 'Day', type: 'date' }, { name: 'KM', type: 'number', was: 'km' }, { name: 'Note', type: 'date' }]
+    const before = await shown()
+    expect(await post('/api/library/tracker', { id, columns })).toMatchObject({ losesCells: 1 })
+    expect((await use('tracker_change', { id, columns })).error).toContain('Nothing changed yet')
+    expect((await use('tracker_change', { id, columns: [{ name: 'X', was: 'Kilometers' }] })).error).toContain('There is no column "Kilometers"')
+    expect(await shown()).toEqual(before)
+    expect((await post('/api/library/tracker', { id, columns, loseCells: true })).rows[0].values).toEqual({ KM: 0.125 })
+    expect((await post('/api/library/tracker', { id, columns: [{ name: 'KM', type: 'number', goal: 'much' }] })).error).toContain('no goal')
+
+    // A page that shows it is drawn again when a row changes.
+    const { id: page } = await use('artifact_publish', { title: 'Mine', kind: 'html-dashboard', content: '<!doctype html><script>first()</script><html><head></head></html>', uses: [id] })
+    const { shownAt } = await get(`/api/library/item?id=${page}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await post('/api/library/tracker', { id, add: [{ KM: 1 }] })
+    expect((await get(`/api/library/item?id=${page}`)).shownAt).toBeGreaterThan(shownAt)
+    const html = os.agent.library.render(page)?.html ?? ''
+    expect(html.indexOf('RTCPeerConnection')).toBeLessThan(html.indexOf('first()'))
+  })
+
   it('tells her which trackers there are, but nobody else', async () => {
     await boot([{ content: 'Added.' }, { content: 'Hello.' }])
     const { id } = await use('tracker_make', { title: 'Spending', columns: ['What'] })

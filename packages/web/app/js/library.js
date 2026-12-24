@@ -52,8 +52,10 @@ async function newTracker() {
 async function leaveTo(url) {
   const target = URL.parse(url)
   if (target === null || !/^(?:https?|mailto):$/.test(target.protocol)) return
+  // The owner has to see all of it. Something hidden at the end could carry words out of the page.
+  if (url.length > 2000) { toast('This link is too long to show, so it stays closed.'); return }
   if (document.querySelector('dialog[open]') !== null) return
-  await ask({ title: 'Open this link?', about: h('p.address', {}, h('code', {}, url.slice(0, 2000))), action: 'Open', submit: () => { window.open(url, '_blank', 'noopener,noreferrer') } })
+  await ask({ title: 'Open this link?', about: h('p.address', {}, h('code', {}, url)), action: 'Open', submit: () => { window.open(url, '_blank', 'noopener,noreferrer') } })
 }
 
 export function libraryScreen() {
@@ -169,7 +171,7 @@ function detail(id) {
 
   /** @param {any} next */
   function show(next) {
-    const isNew = data === undefined || data.item.updatedAt !== next.item.updatedAt
+    const isNew = data === undefined || data.shownAt !== next.shownAt
     data = next
     const [, name] = KINDS[next.item.kind] ?? ['page', 'Page']
     title.textContent = next.item.title
@@ -180,7 +182,7 @@ function detail(id) {
       table.show(next.item, next.rows)
       if (!table.el.isConnected) stage.replaceChildren(table.el)
     } else if (isNew) {
-      stage.replaceChildren(h('iframe', { src: `/api/library/view?id=${query}&at=${next.item.updatedAt}`, sandbox: 'allow-scripts', title: next.item.title, referrerpolicy: 'no-referrer' }))
+      stage.replaceChildren(h('iframe', { src: `/api/library/view?id=${query}&at=${next.shownAt}`, sandbox: 'allow-scripts', title: next.item.title, referrerpolicy: 'no-referrer' }))
     }
   }
   const refresh = async () => {

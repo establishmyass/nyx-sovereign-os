@@ -40,10 +40,12 @@ export function describePlan(plan) {
   }
 }
 
+/** As a field for a day and a time wants it. */
+const local = (/** @type {Date} */ date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+
 /** The part of the form that says when. @param {any} start @param {{ hasMail: boolean, isNew: boolean }} options */
 function timeFields(start, { hasMail, isNew }) {
   const at = new Date(Date.now() + 3_600_000)
-  const local = (/** @type {Date} */ date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
   const box = h('div.fields')
   const field = (/** @type {string} */ label, /** @type {any} */ input) => h('div', {}, h('label', { for: input.id }, label), input)
   const days = (/** @type {number[]} */ chosen) => h('div.day-row', { role: 'group', 'aria-label': 'Days' }, [1, 2, 3, 4, 5, 6, 0].map(day => h('label', { title: dayName(day, 'long') }, h('input', { type: 'checkbox', name: `day-${day}`, checked: chosen.includes(day), 'aria-label': dayName(day, 'long') }), h('span', {}, dayName(day, 'short').slice(0, 2)))))
@@ -53,8 +55,8 @@ function timeFields(start, { hasMail, isNew }) {
     box.replaceChildren(...{
       once: () => [field('Day and time', h('input', { id: 'plan-at', type: 'datetime-local', name: 'at', required: true, value: time.at || local(at) }))],
       days: () => [field('Time', h('input', { id: 'plan-time', type: 'time', name: 'time', required: true, value: time.time ?? '09:00' })), days(daysNow)],
-      hours: () => [h('div.three', {}, field('From', hours('from', time.from ?? 9)), field('To', hours('to', time.to ?? 18)), field('Every', h('select', { id: 'plan-every', name: 'every' }, [1, 2, 3, 4, 6].map(count => h('option', { value: count, selected: count === (time.every ?? 3) }, count === 1 ? 'hour' : `${count} hours`))))), days(daysNow)],
-      month: () => [h('div.three', {}, field('Day', h('input', { id: 'plan-day', type: 'number', name: 'day', min: 1, max: 28, required: true, value: time.day ?? 1 })), field('Time', h('input', { id: 'plan-time', type: 'time', name: 'time', required: true, value: time.time ?? '09:00' })))],
+      hours: () => [h('div.three', {}, field('From', hours('from', time.from ?? 9)), field('To', hours('to', time.to ?? 18)), field('Every', h('select', { id: 'plan-every', name: 'every' }, [...new Set([1, 2, 3, 4, 6, time.every ?? 3])].sort((a, b) => a - b).map(count => h('option', { value: count, selected: count === (time.every ?? 3) }, count === 1 ? 'hour' : `${count} hours`))))), days(daysNow)],
+      month: () => [h('div.three', {}, field('Day', h('input', { id: 'plan-day', type: 'number', name: 'day', min: 1, max: 31, required: true, value: time.day ?? 1 })), field('Time', h('input', { id: 'plan-time', type: 'time', name: 'time', required: true, value: time.time ?? '09:00' }))), h('small', {}, 'A month that doesn\'t have this day is left out.')],
       every: () => [field('Minutes', h('input', { id: 'plan-minutes', type: 'number', name: 'minutes', min: 5, required: true, value: time.minutes ?? 60 }))],
       mail: () => [
         hasMail ? '' : h('p', {}, 'She sees no mail yet. ', h('a', { href: '/nyx?go=accounts', data: { nav: '1' }, onclick: (/** @type {any} */ event) => event.target.closest('dialog').close() }, 'Connect your mail'), ' first.'),
@@ -91,7 +93,7 @@ export async function editPlan(plan, { hasMail, refresh }) {
     fields: [
       h('div', {}, h('label', { for: 'plan-title' }, 'Name'), h('input', { id: 'plan-title', type: 'text', name: 'title', maxlength: 100, value: plan.title ?? '' })),
       h('div', {}, h('label', { for: 'plan-prompt' }, 'What she does'), h('textarea', { id: 'plan-prompt', name: 'prompt', rows: 5, maxlength: 8000, required: true, value: plan.prompt ?? '' })),
-      ...timeFields(plan.when, { hasMail, isNew }),
+      ...timeFields(plan.when.kind === 'once' && plan.nextRunAt !== undefined ? { ...plan.when, at: local(new Date(plan.nextRunAt)) } : plan.when, { hasMail, isNew }),
       isNew ? '' : h('p', {}, plan.lastRunAt === undefined ? 'It has not run yet.' : `Last time: ${when(plan.lastRunAt)}${plan.lastStatus.startsWith('error') ? `. It didn't work: ${plan.lastStatus.slice(7)}` : ''}`),
       plan.address === undefined ? '' : h('div', {}, h('label', {}, 'Its secret address'), h('div.address', {}, h('code', {}, plan.address), iconButton('copy', 'Copy the address', () => copy(plan.address))), h('small', {}, 'Send a POST request there. Whoever knows it can wake her, so share it only with that service.', /^https?:\/\/(?:127\.|localhost|\[::1\])/.test(plan.address) ? ' For now only programs on her own computer reach it, because she has no web address yet.' : '')),
       isNew ? '' : h('div.choices', {},

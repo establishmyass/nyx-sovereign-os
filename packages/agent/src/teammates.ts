@@ -61,7 +61,7 @@ function parseList(raw: string): string[] {
 }
 
 function sanitizeSlug(raw: string): string {
-  return raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || `bot-${randomUUID().slice(0, 6)}`
+  return raw.normalize('NFD').replace(/\p{M}+/gu, '').replace(/[đĐ]/g, 'd').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || `bot-${randomUUID().slice(0, 6)}`
 }
 
 export class TeammateStore {
@@ -110,7 +110,9 @@ export class TeammateStore {
   }
 
   upsert(input: UpsertTeammateInput): TeammateRecord {
-    const id = input.id ? sanitizeSlug(input.id) : sanitizeSlug(input.name)
+    let id = sanitizeSlug(input.id || input.name)
+    // Two names can look the same without their accents. The second helper must not take the place of the first.
+    for (let i = 2; !input.id && (this.get(id)?.name ?? input.name).trim().toLowerCase() !== input.name.trim().toLowerCase(); i += 1) id = `${sanitizeSlug(input.name).slice(0, 32)}-${i}`
     const existing = this.get(id)
     const now = Date.now()
     const day = todayKey()

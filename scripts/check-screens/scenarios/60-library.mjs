@@ -39,6 +39,14 @@ export default async function ({ page, api, answer, until }) {
     await page.press('Runs')
     await page.sees('of 50 km')
     await page.shot('64-tracker')
+    await page.press('More')
+    await page.press('Name and columns')
+    await page.press('Remove this column')
+    await page.press('Save')
+    await page.sees('Take away 5 cells?')
+    await page.shot('64b-take-away')
+    await page.press('Cancel')
+    await page.sees('of 50 km')
 
     answer(/dashboard for my runs/,
       { toolCalls: [{ name: 'artifact_publish', arguments: { title: 'Running this month', kind: 'html-dashboard', uses: [runs.id], content: '<h1>Running this month</h1><p id="sum"></p><div id="bars"></div><p><a href="https://example.com/training">A plan for the next weeks</a></p><script>const rows = nyx.trackers.Runs.rows; document.getElementById("sum").textContent = rows.reduce((sum, row) => sum + row.Distance, 0) + " km in " + rows.length + " runs"; for (const row of rows) { const bar = document.createElement("div"); bar.textContent = row.Route + ", " + row.Distance + " km"; bar.style = "margin:8px 0;padding:8px 12px;border-radius:8px;background:var(--gold);color:var(--bg);width:" + (30 + row.Distance * 8) + "%"; document.getElementById("bars").append(bar) }</script>' } }] },
