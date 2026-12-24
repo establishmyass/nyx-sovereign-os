@@ -329,6 +329,23 @@ export class AgentSessionStore {
     return Number(info.changes) > 0
   }
 
+  renameSession(id: string, title: string): boolean {
+    return Number(this.db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(title, id).changes) > 0
+  }
+
+  /**
+   * Take the owner's last message and everything after it out of a conversation, so that a new one can stand there.
+   * Returns what it took, or undefined when that message isn't the last one that the owner wrote.
+   */
+  takeBackFrom(sessionId: string, messageId: number): StoredMessageRecord[] | undefined {
+    const [first, ...others] = this.listMessagesAfter(sessionId, messageId - 1)
+    if (first?.id !== messageId || first.role !== 'user' || others.some(message => message.role === 'user')) return undefined
+    if ((this.readNotes(sessionId)?.upTo ?? 0) >= messageId) return undefined
+    this.db.prepare('DELETE FROM messages_fts WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
+    this.db.prepare('DELETE FROM messages WHERE session_id = ? AND id >= ?').run(sessionId, messageId)
+    return [first, ...others]
+  }
+
   readNotes(sessionId: string): ConversationNotes | undefined {
     const row = this.db.prepare('SELECT up_to, notes FROM conversation_notes WHERE session_id = ?').get(sessionId) as SqlRow | undefined
     return row === undefined ? undefined : { upTo: asNum(row.up_to), text: asStr(row.notes) }

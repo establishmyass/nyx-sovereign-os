@@ -16,6 +16,7 @@ const ENDINGS = {
 /** @param {any} question */
 export function questionCard(question) {
   const title = question.toolName === 'browser_cdp:takeover' ? 'She needs you in her browser' : question.reason
+  const shownAt = Date.now()
   const card = h('div.question', { role: 'group', 'aria-label': 'Nyx asks', id: `question-${question.code}` })
   /** @param {'approve' | 'trust' | 'deny'} decision */
   const answer = async (decision) => {
@@ -43,5 +44,5 @@ export function questionCard(question) {
       h('button.plain.small.wide', { type: 'button', onclick: () => answer('trust') }, 'Approve, and don\'t ask again for this kind of step in this chat for 30 minutes')),
     h('small', {}, `She waits until ${when(question.expiresAt).replace('Tomorrow', 'tomorrow')}. Without an answer she won't do it.`),
   )
-  return Object.assign(card, { close })
+  return Object.assign(card, { close, answer, shownAt })
 }

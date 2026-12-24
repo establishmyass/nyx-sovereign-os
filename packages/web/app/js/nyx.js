@@ -167,7 +167,7 @@ export function nyxScreen() {
   /** @param {any} data */
   function modelSection({ models }) {
     const result = h('small', { role: 'status' })
-    return h('section', {}, h('h2', {}, 'AI model'), h('p.about', {}, 'She thinks with a model from a provider, using your own key. What you write goes to that provider.'), h('div.card', {},
+    return h('section', { id: 'ai-model' }, h('h2', {}, 'AI model'), h('p.about', {}, 'She thinks with a model from a provider, using your own key. What you write goes to that provider.'), h('div.card', {},
       h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'How she thinks'), h('small', {}, models.choice === 'custom' ? 'Set in the advanced view' : 'Fast is the cheapest. Mixed uses the stronger model for research and design. Best uses it for everything and costs more.')),
         choice('How she thinks', [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best']], models.choice, value => call('/api/nyx/model', { choice: value }))),
       models.keys.map((/** @type {any} */ key) => h('div.item', {}, h(`span.dotted${key.configured ? '.good' : ''}`), h('div.main', {}, h('b', {}, key.label), h('small', {}, key.configured ? 'Key saved' : 'No key')),
@@ -349,11 +349,18 @@ export function nyxScreen() {
     if (done) { data.avatar = draft; setLook(draft) }
   }
 
+  /** Another screen can point at one part of this one. */
+  let goTo = new URLSearchParams(location.search).get('go')
   async function refresh() {
     try {
       // The copy from last time would overwrite a field that is being filled in, so only the first one counts.
       let shown = false
-      await load('/api/nyx', (data, fresh) => { if (!closed && (fresh || !shown)) { shown = true; show(data) } })
+      await load('/api/nyx', (data, fresh) => { if (!closed && (fresh || !shown)) {
+        shown = true
+        show(data)
+        if (goTo !== null) document.getElementById(goTo)?.scrollIntoView()
+        if (fresh) goTo = null
+      } })
     } catch (error) {
       if (closed) return
       if (body.childElementCount === 1) body.append(h('p.none', {}, error instanceof OfflineError ? 'Her settings need a connection the first time.' : String(error)))
