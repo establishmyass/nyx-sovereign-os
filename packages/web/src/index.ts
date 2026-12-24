@@ -69,6 +69,7 @@ import { registerAppFiles } from './app-files.ts'
 import { registerAppRoutes } from './app-routes.ts'
 import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
 import { NYX_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
+import { registerPlanRoutes } from './plan-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
 
 export { NYX_ICON_SVG, SOVEREIGN_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
@@ -103,6 +104,12 @@ export interface NyxWebOptions {
   readonly maxBodyBytes?: number
 }
 
+/** An alert about something that she wrote leads to the chat where it stands. */
+const chatOf = (tags: readonly string[] | undefined): string | undefined => {
+  const chat = tags?.find(tag => tag.startsWith('chat:'))
+  return chat === undefined ? undefined : `/?chat=${encodeURIComponent(chat.slice(5))}`
+}
+
 export class NyxWebService extends BaseNyxService {
   private readonly opts: NyxWebOptions
   private readonly disposers: Disposer[] = []
@@ -128,8 +135,11 @@ export class NyxWebService extends BaseNyxService {
       void this.pushHub.broadcast(message, vault).catch(() => undefined)
     }
     this.disposers.push(
-      kernel.on<{ title?: string; body?: string; urgency?: string }>('pulse:notify', (msg) => {
-        push({ title: msg.title ?? 'Nyx', body: String(msg.body ?? '').slice(0, 240), tag: `pulse-${Date.now()}`, url: '/activity' })
+      kernel.on<{ title?: string; body?: string; urgency?: string; tags?: readonly string[] }>('pulse:notify', (msg) => {
+        push({ title: msg.title ?? 'Nyx', body: String(msg.body ?? '').slice(0, 240), tag: `pulse-${Date.now()}`, url: chatOf(msg.tags) ?? '/activity' })
+      }),
+      kernel.on<{ id: string, title: string }>('forge:draft-staged', (draft) => {
+        push({ title: 'Nyx prepared something for you', body: draft.title.slice(0, 200), tag: `draft-${draft.id}`, url: '/activity' })
       }),
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => {
         // Approve on the alert itself only when the alert shows the whole step.
@@ -199,7 +209,7 @@ export class NyxWebService extends BaseNyxService {
       }),
     )
 
-    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http))
+    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http))
 
     // The app lives at `/`. The cockpit is the advanced view. Its API also answers at `/`, for programs that use it.
     for (const base of ['', '/cockpit', '/sovereign']) {

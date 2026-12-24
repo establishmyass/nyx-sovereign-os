@@ -43,13 +43,28 @@ export interface StoredMessageRecord {
   readonly createdAt: number
 }
 
-export type ScheduleKind = 'interval' | 'cron' | 'once'
+/** `mail` runs when new mail comes, `hook` when somebody calls the plan's own address. */
+export type ScheduleKind = 'interval' | 'cron' | 'once' | 'mail' | 'hook'
+
+/** What a plan waits for when it isn't a time. */
+export interface PlanTrigger {
+  /** Only mail whose sender or subject holds one of these. Empty means all. */
+  readonly from?: string
+  readonly subject?: string
+  /** How far each mail account was read. */
+  readonly marks?: Readonly<Record<string, string>>
+  /** The secret part of the address that starts a `hook`. */
+  readonly secret?: string
+}
 
 export interface ScheduledTaskRecord {
   readonly id: string
   readonly sessionId: string
+  /** A short name. Empty when the owner gave none. */
+  readonly title: string
   readonly prompt: string
   readonly scheduleKind: ScheduleKind
+  readonly trigger?: PlanTrigger
   readonly cronExpr?: string
   readonly timezone: string
   readonly intervalMs: number
@@ -59,6 +74,9 @@ export interface ScheduledTaskRecord {
   readonly lastStatus: string
   readonly createdAt: number
 }
+
+/** Later than any clock that this program will see. */
+export const NEVER = 8_640_000_000_000_000
 
 function asStr(v: SQLOutputValue | undefined): string {
   return typeof v === 'string' ? v : ''
@@ -235,6 +253,12 @@ export class AgentSessionStore {
     }
     if (!taskNames.has('cron_expr')) {
       this.db.exec('ALTER TABLE scheduled_tasks ADD COLUMN cron_expr TEXT')
+    }
+    if (!taskNames.has('title')) {
+      this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+    }
+    if (!taskNames.has('trigger_json')) {
+      this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN trigger_json TEXT NOT NULL DEFAULT ''")
     }
     if (!taskNames.has('timezone')) {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
@@ -450,6 +474,8 @@ export class AgentSessionStore {
     readonly delayMs?: number
     /** For `once`, instead of `delayMs`. */
     readonly runAt?: number
+    readonly title?: string
+    readonly trigger?: PlanTrigger
     readonly now?: number
   }): ScheduledTaskRecord {
     const now = input.now ?? Date.now()
@@ -465,13 +491,19 @@ export class AgentSessionStore {
     } else if (scheduleKind === 'once') {
       nextRunAt = input.runAt ?? now + Math.max(1_000, Math.floor(input.delayMs ?? intervalMs))
     }
+    // Mail is looked for at once, so that only what comes from now on counts. An address waits until it is called.
+    if (scheduleKind === 'mail') nextRunAt = now
+    if (scheduleKind === 'hook') nextRunAt = NEVER
+    const title = input.title?.trim().slice(0, 100) ?? ''
     this.db.prepare(`
-      INSERT INTO scheduled_tasks (id, session_id, prompt, schedule_kind, cron_expr, timezone, interval_ms, next_run_at, enabled, last_status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)
-    `).run(id, input.sessionId, input.prompt, scheduleKind, input.cronExpr ?? null, timezone, intervalMs, nextRunAt, now)
+      INSERT INTO scheduled_tasks (id, session_id, title, prompt, schedule_kind, cron_expr, trigger_json, timezone, interval_ms, next_run_at, enabled, last_status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)
+    `).run(id, input.sessionId, title, input.prompt, scheduleKind, input.cronExpr ?? null, input.trigger === undefined ? '' : JSON.stringify(input.trigger), timezone, intervalMs, nextRunAt, now)
     return {
       id,
       sessionId: input.sessionId,
+      title,
+      ...(input.trigger === undefined ? {} : { trigger: input.trigger }),
       prompt: input.prompt,
       scheduleKind,
       ...(input.cronExpr === undefined ? {} : { cronExpr: input.cronExpr }),
@@ -489,12 +521,15 @@ export class AgentSessionStore {
     return rows.map((row) => {
       const cronExpr = typeof row.cron_expr === 'string' && row.cron_expr.length > 0 ? row.cron_expr : undefined
       const rawKind = asStr(row.schedule_kind)
-      const scheduleKind: ScheduleKind = rawKind === 'cron' || rawKind === 'once' ? rawKind : 'interval'
+      const scheduleKind: ScheduleKind = rawKind === 'cron' || rawKind === 'once' || rawKind === 'mail' || rawKind === 'hook' ? rawKind : 'interval'
+      const trigger = asStr(row.trigger_json)
       return {
         id: asStr(row.id),
         sessionId: asStr(row.session_id),
+        title: asStr(row.title),
         prompt: asStr(row.prompt),
         scheduleKind,
+        ...(trigger === '' ? {} : { trigger: JSON.parse(trigger) as PlanTrigger }),
         ...(cronExpr === undefined ? {} : { cronExpr }),
         timezone: asStr(row.timezone) || 'UTC',
         intervalMs: asNum(row.interval_ms),
@@ -523,7 +558,7 @@ export class AgentSessionStore {
       ).run(now, status.slice(0, 200), id)
       return
     }
-    let nextRunAt = now + Math.max(60_000, asNum(row.interval_ms))
+    let nextRunAt = kind === 'hook' ? NEVER : now + Math.max(60_000, asNum(row.interval_ms))
     if (kind === 'cron') {
       const expr = asStr(row.cron_expr)
       const tz = asStr(row.timezone) || 'UTC'
@@ -534,6 +569,34 @@ export class AgentSessionStore {
     this.db.prepare(`
       UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, next_run_at = ? WHERE id = ?
     `).run(now, status.slice(0, 200), nextRunAt, id)
+  }
+
+  /** Change a plan. A new time counts from now on. */
+  updateTask(id: string, input: Parameters<AgentSessionStore['scheduleTask']>[0]): ScheduledTaskRecord | undefined {
+    const old = this.listScheduledTasks().find(task => task.id === id)
+    if (old === undefined) return undefined
+    const next = this.scheduleTask({ ...input, sessionId: old.sessionId })
+    this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id)
+    this.db.prepare('UPDATE scheduled_tasks SET id = ?, enabled = ?, last_run_at = ?, last_status = ?, created_at = ? WHERE id = ?')
+      .run(id, old.enabled || old.scheduleKind === 'once' ? 1 : 0, old.lastRunAt ?? null, old.lastStatus, old.createdAt, next.id)
+    return this.listScheduledTasks().find(task => task.id === id)
+  }
+
+  /** A plan that goes on again doesn't make up for what it missed. */
+  setTaskEnabled(id: string, enabled: boolean, now: number = Date.now()): boolean {
+    const task = this.listScheduledTasks().find(item => item.id === id)
+    if (task === undefined) return false
+    const nextRunAt = !enabled ? task.nextRunAt
+      : task.scheduleKind === 'cron' ? computeNextCronRunMs(task.cronExpr ?? '', task.timezone, now)
+        : task.scheduleKind === 'interval' ? now + task.intervalMs : task.scheduleKind === 'mail' ? now : task.nextRunAt
+    // Mail that came during the break is old by now.
+    const trigger = task.trigger === undefined ? '' : JSON.stringify(enabled ? { ...task.trigger, marks: {} } : task.trigger)
+    this.db.prepare('UPDATE scheduled_tasks SET enabled = ?, next_run_at = ?, trigger_json = ? WHERE id = ?').run(enabled ? 1 : 0, nextRunAt, trigger, id)
+    return true
+  }
+
+  setTaskTrigger(id: string, trigger: PlanTrigger): void {
+    this.db.prepare('UPDATE scheduled_tasks SET trigger_json = ? WHERE id = ?').run(JSON.stringify(trigger), id)
   }
 
   /** Try a task again at a later time. */

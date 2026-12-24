@@ -6,6 +6,12 @@ import { draftSlot } from './drafts.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
 
+/** What a planned job is called, or what it is about when it has no name. Undefined for the owner's own words. @param {string} content */
+export function planOf(content) {
+  const [, name, about] = /^\[Scheduled Task[^\]]*\] (?:You planned (?:this|"(.*?)") with the owner (?:for|whenever|and) .*?: )?([\s\S]*?)(?:\s*Do it now\.[\s\S]*)?$/.exec(content) ?? []
+  return name ?? about
+}
+
 /** What a step is called, its icon, and which argument says the most about it. */
 /** @type {Record<string, [string, any, string?]>} */
 const STEPS = {
@@ -236,9 +242,9 @@ export function renderMessages(messages, { onEdit, onAgain } = {}) {
         day = dayOf(message.createdAt)
         out.push(h('p.day', {}, dayName(message.createdAt)))
       }
-      const plan = /^\[Scheduled Task[^\]]*\] (?:You planned this with the owner for .*?: )?([\s\S]*?)(?:\nDo it now\. [\s\S]*)?$/.exec(message.content)
-      if (plan !== null) {
-        out.push(h('p.planned', {}, icon('activity'), `Planned: ${plan[1]}`))
+      const plan = planOf(message.content)
+      if (plan !== undefined) {
+        out.push(h('p.planned', {}, icon('activity'), `Planned: ${plan}`))
         continue
       }
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File')),

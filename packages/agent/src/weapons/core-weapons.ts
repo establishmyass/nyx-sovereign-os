@@ -18,7 +18,7 @@ import { promisify } from 'node:util'
 import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
 import { extractDocumentText, isBinaryDocument } from '../doc-extract.ts'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
-import type { AgentSessionStore, ScheduledTaskRecord } from '../session-store.ts'
+import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
 import {
   assertSafeFilePath,
   buildSanitizedChildEnv,
@@ -29,6 +29,8 @@ import {
 import { createWebTools } from './web.ts'
 
 const execFileAsync = promisify(execFile)
+/** How often a plan looks for new mail. */
+const MAIL_MINUTES = 5
 
 interface ManagedProcess {
   readonly id: string
@@ -88,6 +90,9 @@ export interface CoreWeaponsContext {
   readonly workspaceRoot: string
   readonly getSessionStore: () => AgentSessionStore
   readonly ownerTimeZone: () => string
+  /** Do a plan now. */
+  readonly startPlan: (id: string) => boolean
+  readonly hasMail: () => boolean
   readonly resolveVaultSecret: (name: string) => string | undefined
   readonly sandboxMode?: SandboxMode
   readonly confinementMode?: PathConfinementMode
@@ -340,31 +345,45 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
 
     defineTool({
       name: 'schedule_manage',
-      description: 'Plan something for later: a reminder or a job that you do at that time. When it is due, you get the prompt as a message and your answer reaches the owner. Use `once` with `at` for one time, `cron` for days and times that repeat, `interval` for every so many minutes. Also lists and deletes plans.',
+      description: 'Plan something for later: a reminder or a job that you do at that time. When it is due, you get the prompt as a message and your answer reaches the owner. Use `once` with `at` for one time, `cron` for days and times that repeat, `interval` for every so many minutes, `mail` for whenever new mail comes. Also lists, changes, pauses, resumes, starts and deletes plans.',
       parameters: {
-        op: { type: 'string', required: true, enum: ['create', 'list', 'delete'] },
-        id: { type: 'string', description: 'The plan to delete.' },
+        op: { type: 'string', required: true, enum: ['create', 'list', 'update', 'pause', 'resume', 'run', 'delete'] },
+        id: { type: 'string', description: 'The plan, for everything but create and list.' },
+        title: { type: 'string', description: 'A short name.' },
         prompt: { type: 'string', description: 'What to do or say then, as a full sentence that makes sense without this conversation.' },
-        scheduleKind: { type: 'string', enum: ['once', 'cron', 'interval'] },
+        scheduleKind: { type: 'string', enum: ['once', 'cron', 'interval', 'mail'] },
         at: { type: 'string', description: 'For `once`: date and time on the owner\'s clock, such as 2026-12-25T09:00.' },
         delayMinutes: { type: 'integer', description: 'For `once`, instead of `at`: minutes from now.' },
         cronExpr: { type: 'string', description: 'For `cron`: minute hour day month weekday, on the owner\'s clock. `0 8 * * 1-5` is every weekday at 8.' },
         intervalMinutes: { type: 'integer', description: 'For `interval`.' },
+        mailFrom: { type: 'string', description: 'For `mail`: only from senders with one of these words or addresses, with commas between.' },
+        mailSubject: { type: 'string', description: 'For `mail`: only with one of these words in the subject.' },
         timezone: { type: 'string', description: 'Only if the owner means another time zone than their own.' },
       },
       execute: (args, callCtx) => {
         const store = ctx.getSessionStore()
         const op = String(args.op ?? 'list')
         const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
-        const show = ({ nextRunAt, sessionId: _sessionId, intervalMs, createdAt: _createdAt, lastRunAt, timezone, ...task }: ScheduledTaskRecord): object => ({
+        const show = ({ nextRunAt, sessionId: _sessionId, intervalMs, createdAt: _createdAt, lastRunAt, timezone, trigger, ...task }: ScheduledTaskRecord): object => ({
           ...task,
           timezone,
-          next: ownerTime(nextRunAt, ctx.ownerTimeZone()),
+          ...(task.scheduleKind === 'mail' ? { mailFrom: trigger?.from ?? '', mailSubject: trigger?.subject ?? '' } : task.scheduleKind === 'hook' ? {} : { next: ownerTime(nextRunAt, ctx.ownerTimeZone()) }),
           ...(task.scheduleKind === 'interval' ? { intervalMinutes: intervalMs / 60_000 } : {}),
           ...(lastRunAt === undefined ? {} : { last: ownerTime(lastRunAt, ctx.ownerTimeZone()) }),
         })
-        if (op === 'create') {
-          const prompt = words(args.prompt)
+        const old = op === 'create' || op === 'list' ? undefined : store.listScheduledTasks().find(task => task.id === args.id)
+        if (op !== 'create' && op !== 'list' && old === undefined) throw new Error('There is no such plan. `list` shows them with their ids.')
+        const changesTime = [args.at, args.cronExpr, args.intervalMinutes, args.delayMinutes, args.scheduleKind, args.mailFrom, args.mailSubject].some(value => value !== undefined)
+        if (old !== undefined && op === 'update' && !changesTime) {
+          const { sessionId, intervalMs, scheduleKind, cronExpr, timezone, trigger, nextRunAt } = old
+          const saved = store.updateTask(old.id, {
+            sessionId, intervalMs, scheduleKind, timezone, runAt: nextRunAt, prompt: words(args.prompt) || old.prompt, title: words(args.title) || old.title,
+            ...(cronExpr === undefined ? {} : { cronExpr }), ...(trigger === undefined ? {} : { trigger }),
+          })
+          return saved === undefined ? {} : show(saved)
+        }
+        if (op === 'create' || op === 'update') {
+          const prompt = words(args.prompt) || (old?.prompt ?? '')
           if (prompt === '') throw new Error('Say in `prompt` what should happen then.')
           const timezone = words(args.timezone) || ctx.ownerTimeZone()
           if (!isTimeZone(timezone)) throw new Error(`"${timezone}" is no time zone. Use a name such as Europe/Berlin.`)
@@ -372,7 +391,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
           const at = words(args.at)
           const minutes = Number(args.intervalMinutes ?? 0)
           const delay = Number(args.delayMinutes ?? 0)
-          const kind = args.scheduleKind === 'cron' || args.scheduleKind === 'once' || args.scheduleKind === 'interval'
+          const kind: ScheduleKind = args.scheduleKind === 'cron' || args.scheduleKind === 'once' || args.scheduleKind === 'interval' || args.scheduleKind === 'mail'
             ? args.scheduleKind
             : cronExpr !== '' ? 'cron' : at !== '' || delay > 0 ? 'once' : 'interval'
           let runAt = Date.now() + delay * 60_000
@@ -385,21 +404,28 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
             throw new Error('Say when, with `at` or `delayMinutes`.')
           }
           if (kind === 'interval' && minutes < 1) throw new Error('Say in `intervalMinutes` how often.')
+          if (kind === 'mail' && !ctx.hasMail()) throw new Error('No mail account is connected. The owner connects one in the app under Nyx, Mail and calendar.')
           if (kind === 'cron' && cronExpr === '') throw new Error('Say in `cronExpr` when.')
-          return show(store.scheduleTask({
+          const plan = {
             sessionId: callCtx.sessionId,
+            title: words(args.title) || (old?.title ?? ''),
             prompt,
             scheduleKind: kind,
             timezone,
             ...(kind === 'interval' ? { intervalMs: minutes * 60_000 } : {}),
+            ...(kind === 'mail' ? { intervalMs: MAIL_MINUTES * 60_000, trigger: { from: words(args.mailFrom), subject: words(args.mailSubject) } } : {}),
             ...(kind === 'cron' ? { cronExpr } : {}),
             ...(kind === 'once' ? { runAt } : {}),
-          }))
+          }
+          const saved = old === undefined ? store.scheduleTask(plan) : store.updateTask(old.id, plan)
+          return saved === undefined ? {} : show(saved)
         }
+        if (op === 'pause' || op === 'resume') return { changed: store.setTaskEnabled(String(args.id), op === 'resume') }
+        if (op === 'run') return { started: ctx.startPlan(String(args.id)) }
         if (op === 'delete') {
           return { deleted: store.deleteScheduledTask(String(args.id ?? '')) }
         }
-        return { plans: store.listScheduledTasks().filter(task => task.enabled).map(show) }
+        return { plans: store.listScheduledTasks().filter(task => task.enabled || task.scheduleKind !== 'once').map(show) }
       },
     }),
   ]

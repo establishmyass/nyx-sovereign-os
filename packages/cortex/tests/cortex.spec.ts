@@ -51,7 +51,8 @@ describe('@nyx-os/cortex', () => {
     expect(prompts.assemble().runtimeContext).toContain('Cortex predictive care signals')
 
     cortex.setDreamSynthesizer(async ({ signals }) => `Proactive insight: address ${signals.length} signal(s) first thing tomorrow.`)
-    const dream2 = await cortex.runDreamCycle({ trigger: 'scheduled' })
+    expect((await cortex.runDreamCycle({ trigger: 'scheduled' })).synthesis).not.toContain('[LLM Reflection]')
+    const dream2 = await cortex.runDreamCycle({ trigger: 'manual' })
     expect(dream2.synthesis).toContain('[LLM Reflection]')
     expect(dream2.synthesis).toContain('Proactive insight: address 2 signal(s)')
 

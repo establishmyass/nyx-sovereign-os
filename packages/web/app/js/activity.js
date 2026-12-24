@@ -5,7 +5,9 @@ import { placeOf } from './chat.js'
 import { draftCard } from './drafts.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import * as live from './live.js'
+import { plansSection } from './plans.js'
 import { questionCard } from './questions.js'
+import { planOf } from './turn.js'
 
 /** @type {Record<string, [string, string]>} status, dot */
 const RUNS = {
@@ -20,34 +22,18 @@ const RUNS = {
 
 const problem = (/** @type {unknown} */ error) => toast(error instanceof Error ? error.message : String(error))
 
-/** @param {any} schedule */
-function describeSchedule(schedule) {
-  const next = `Next: ${when(schedule.nextRunAt)}`
-  if (schedule.scheduleKind === 'once') return `Once, ${when(schedule.nextRunAt)}`
-  if (schedule.scheduleKind === 'interval') {
-    const minutes = Math.round(schedule.intervalMs / 60_000)
-    return `Every ${minutes % 1440 === 0 ? `${minutes / 1440} days` : minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minutes`}. ${next}`.replace(/\b1 days/, 'day').replace(/\b1 hours/, 'hour')
-  }
-  const [minute, hour, day, month, week] = (schedule.cronExpr ?? '').split(/\s+/)
-  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === '*' && month === '*') {
-    const time = new Date(2000, 0, 1, Number(hour), Number(minute)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    if (week === '*') return `Every day at ${time}. ${next}`
-    if (week === '1-5') return `Every weekday at ${time}. ${next}`
-  }
-  return `Repeats. ${next}`
-}
-
 /** @param {string} title What her own jobs are about, without the words that start them. */
 function runTitle(title) {
   const step = /^Execute mission step (\d+) of \d+ for "(.+?)"/.exec(title)
   if (step !== null) return `${step[2]}, step ${step[1]}`
-  return title.replace(/^\[Scheduled Task[^\]]*\] (?:You planned this with the owner for .*?: )?/, '').replace(/\s*Do it now\.[\s\S]*$/, '') || 'A task'
+  return (planOf(title) ?? title) || 'A task'
 }
 
 export function activityScreen() {
   let closed = false
   /** @type {any} */
   let data
+  let plans = { plans: [], hasMail: false }
   let showAll = false
   const body = h('div.page', {}, h('header', {}, h('h1', {}, 'Activity')))
   const el = h('div.scroll', {}, body)
@@ -89,8 +75,7 @@ export function activityScreen() {
         mission.steps.map((/** @type {any} */ step) => h('div.item', {}, h(`span.dotted${step.status === 'verified' ? '.good' : step.status === 'blocked' ? '.bad' : step.status === 'in_progress' ? '.busy' : ''}`), h('span.main', {}, step.title, step.evidence ? h('small', {}, step.evidence) : ''))),
         h('div.item', {}, mission.status === 'blocked' ? h('button.small.primary', { type: 'button', onclick: answer }, 'Answer') : '', h('button.small', { type: 'button', onclick: drop }, 'Give up')))
       })),
-      group('Planned', data.schedules.map((/** @type {any} */ schedule) => h('div.item', {}, h('div.main', {}, h('b', {}, schedule.prompt), h('small', {}, describeSchedule(schedule))),
-        iconButton('trash', 'Cancel this plan', async () => { try { await call('/api/activity/cancel-schedule', { id: schedule.id }); await refresh() } catch (error) { problem(error) } })))),
+      plansSection(plans, refresh),
       group('Promised', data.commitments.map((/** @type {any} */ item) => h('div.item', {}, h('div.main', {}, h('b', {}, item.title), h('small', {}, [item.dueAt ? `Due ${when(item.dueAt)}` : '', item.note].filter(Boolean).join(' · '))),
         iconButton('check', 'Mark as done', async () => { try { await call('/api/activity/finish-commitment', { id: item.id }); await refresh() } catch (error) { problem(error) } })))),
       group('Recently', [...recent.map(runRow), past.length > recent.length ? h('div.item', {}, h('button.plain', { type: 'button', onclick: () => { showAll = true; show() } }, 'Show more')) : ''].filter(Boolean)),
@@ -103,7 +88,10 @@ export function activityScreen() {
 
   async function refresh() {
     try {
-      await load('/api/activity', (next) => { if (!closed) { data = next; show() } })
+      await Promise.all([
+        load('/api/activity', (next) => { if (!closed) { data = next; show() } }),
+        load('/api/plans', (next) => { if (!closed) { plans = next; if (data !== undefined) show() } }),
+      ])
     } catch (error) {
       if (closed) return
       if (data === undefined) body.append(h('p.none', {}, error instanceof OfflineError ? 'Activity needs a connection the first time.' : String(error)))
