@@ -33,7 +33,7 @@ export interface ConversationNotes {
 /** A rough count that errs on the high side. Chinese and similar scripts need about one token per character. */
 export function countTokens(row: Pick<StoredMessageRecord, 'content' | 'thinking' | 'toolCalls' | 'attachments' | 'context'>): number {
   const count = (text: string): number => {
-    const wide = text.match(/[^\u0000-\u024f]/g)?.length ?? 0
+    const wide = text.match(/[\u0250-\u{10ffff}]/gu)?.length ?? 0
     return wide + (text.length - wide) / 3.6
   }
   const calls = row.toolCalls.length === 0 ? 0 : count(JSON.stringify(row.toolCalls))
