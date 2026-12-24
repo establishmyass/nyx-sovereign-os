@@ -41,14 +41,14 @@ export const AV_PALETTES = {
   amber: { name: '橙月', moon: '#f39a4d', shade: '#d6762c', glow: '#ffdcb5', ink: '#20140d', soft: '#3c281b' },
   crimson: { name: '红月', moon: '#ec6a5e', shade: '#c94a42', glow: '#ffd0c8', ink: '#210f10', soft: '#3f2222' },
   porcelain: { name: '白月', moon: '#ece8df', shade: '#cdc7ba', glow: '#fffdf6', ink: '#191a20', soft: '#33343c' },
-  mint: { name: '薄荷', moon: '#66cfc7', shade: '#3dadA6', glow: '#d0f8f4', ink: '#0e1d1d', soft: '#1e3a3a' },
+  mint: { name: '薄荷', moon: '#66cfc7', shade: '#3dada6', glow: '#d0f8f4', ink: '#0e1d1d', soft: '#1e3a3a' },
   titanium: { name: '灰月', moon: '#a3acba', shade: '#808a9a', glow: '#e8edf5', ink: '#15181e', soft: '#2c323c' },
   mocha: { name: '棕月', moon: '#b98a66', shade: '#976a48', glow: '#f3dcc8', ink: '#1c130d', soft: '#38281d' },
   starlight: { name: '柠檬', moon: '#e3dc6b', shade: '#c3ba43', glow: '#fbf8c6', ink: '#1a1a0e', soft: '#35351f' },
   ink: { name: '新月', moon: '#3a4058', shade: '#292e42', glow: '#ffe2a3', ink: '#0d0e14', soft: '#20232f' },
 }
 export const AV_ACCS = [
-  { id: 'crescent', label: '额头月牙' },
+  { id: 'crescent', label: '月亮铃铛' },
   { id: 'none', label: '无' },
   { id: 'headphones', label: '耳机' },
   { id: 'halo', label: '星环' },
@@ -67,8 +67,8 @@ const AV_ANIMALS = {
   neko: { eye: [12.5, 61, 8], top: 41, draw: (i, s) =>
     `<path fill="${i}" d="M22 110C16 96 18 88 25 82 20 75 19 67 21 57L18.500 27.500C18.200 23.300 22.300 21.700 25.300 24.300L39.500 37.200C46 35.300 54 35.300 60.500 37.200L74.700 24.300C77.700 21.700 81.800 23.300 81.500 27.500L79 57C81 67 80 75 75 82 82 88 84 96 78 110Z"/>`
     + `<path fill="${s}" d="M24.800 32.200 33.500 40.300C29.800 42.600 27 45.600 25.200 49.200ZM75.200 32.200 66.500 40.300C70.200 42.600 73 45.600 74.800 49.200Z"/><path fill="${s}" d="M47 74.500H53C54 74.500 54.300 75.600 53.600 76.300L51 78.700C50.400 79.200 49.600 79.200 49 78.700L46.400 76.300C45.700 75.600 46 74.500 47 74.500Z"/>` },
-  circle: { eye: [13.5, 57, 10.5], top: 38, draw: (i, s, g) =>
-    `<path fill="${i}" d="M16 110C12 88 13 68 19 53L15.500 33C15 29.800 18 28.300 20.600 30C28 34.600 38 35 50 35 62 35 72 34.600 79.400 30 82 28.300 85 29.800 84.500 33L81 53C87 68 88 88 84 110Z"/>`
+  circle: { eye: [13.5, 57, 10], top: 34, draw: (i, s, g) =>
+    `<path fill="${i}" d="M15 110C11 90 12 70 18.500 55L14.500 31C14 27.800 17 26 19.700 27.800L31 35.500C36.500 31.500 43 29.500 50 29.500 57 29.500 63.500 31.500 69 35.500L80.300 27.800C83 26 86 27.800 85.500 31L81.500 55C88 70 89 90 85 110Z"/>`
     + `<circle cx="36.500" cy="57" r="15" fill="${s}"/><circle cx="63.500" cy="57" r="15" fill="${s}"/><path fill="${g}" d="M50 64.500 54.200 70 50 77.500 45.800 70Z"/>` },
   crystal: { eye: [13, 60, 7], top: 41, draw: (i, s, g) =>
     `<path fill="${i}" stroke="${i}" stroke-width="4" stroke-linejoin="round" d="M28 110 32 88 15.500 66 21 21 40.500 40.500C46.500 38.800 53.500 38.800 59.500 40.500L79 21 84.500 66 68 88 72 110Z"/>`
@@ -122,33 +122,34 @@ function avEyes(expression, [dx, y, r], pal, isFrog) {
   const both = draw => draw(left, -1) + draw(right, 1)
   const curve = (x, bend) => `<path d="M${x - r} ${y - bend * r * 0.4}Q${x} ${y + bend * r} ${x + r} ${y - bend * r * 0.4}" stroke="${pal.glow}" stroke-width="${r * 0.52}" stroke-linecap="round" fill="none"/>`
   const eye = (x, open, tilt, px, py, size) => avMoon(x, y, r, open, tilt, pal.glow) + pupil(x + px * r, y + py * r, size)
+    + `<circle cx="${x + px * r + r * 0.16}" cy="${y + py * r - r * 0.24}" r="${r * 0.15}" fill="#fffdf6"/>`
   const star = x => `<path fill="${pal.glow}" d="M${x} ${y - r * 1.35}Q${x + r * 0.22} ${y - r * 0.22} ${x + r * 1.35} ${y}Q${x + r * 0.22} ${y + r * 0.22} ${x} ${y + r * 1.35}Q${x - r * 0.22} ${y + r * 0.22} ${x - r * 1.35} ${y}Q${x - r * 0.22} ${y - r * 0.22} ${x} ${y - r * 1.35}Z"/>`
   switch (expression) {
     case 'happy': return both(x => curve(x, -1))
     case 'proud': return both(x => curve(x, 1))
-    case 'wink': return eye(left, 0.55, 0, 0.12, 0.12, 0.46) + curve(right, -1)
+    case 'wink': return eye(left, 0.74, 0, 0.12, 0, 0.56) + curve(right, -1)
     case 'excited': return both(star)
-    case 'attentive': return both(x => eye(x, 1, 0, 0, 0, 0.46))
+    case 'attentive': return both(x => eye(x, 1, 0, 0, 0, 0.52))
     case 'focused': return both((x, side) => eye(x, 0.1, side * -14, 0, 0.16, 0.4))
     case 'mischievous': return eye(left, 0.05, 12, 0.25, 0.14, 0.4) + eye(right, 0.6, 12, 0.25, 0.06, 0.44)
     case 'shy': return both((x, side) => eye(x, 0.75, 0, side * -0.3, 0.32, 0.42) + `<ellipse cx="${x + side * r * 1.05}" cy="${y + r * 1.75}" rx="${r * 0.62}" ry="${r * 0.32}" fill="${pal.moon}" fill-opacity=".6"/>`)
     case 'surprised': return both(x => `<circle cx="${x}" cy="${y}" r="${r * 1.2}" fill="${pal.glow}"/>` + pupil(x, y, 0.3))
     case 'sleepy': return both(x => avMoon(x, y + r * 0.2, r, -0.35, 0, pal.glow))
     case 'cool': return `<path fill="${pal.glow}" d="M${left - r * 1.35} ${y - r * 0.8}H${right + r * 1.35}Q${right + r * 1.5} ${y + r * 1.1} ${right} ${y + r * 1.1}Q${50 + r * 0.35} ${y + r * 1.1} 50 ${y - r * 0.05}Q${50 - r * 0.35} ${y + r * 1.1} ${left} ${y + r * 1.1}Q${left - r * 1.5} ${y + r * 1.1} ${left - r * 1.35} ${y - r * 0.8}Z"/>`
-    default: return both(x => eye(x, 0.55, 0, 0.14, 0.02, 0.5))
+    default: return both(x => eye(x, 0.74, 0, 0.12, 0, 0.56))
   }
 }
 
 function avExtra(accessory, { eye: [dx, y, r], top }, pal) {
   const g = pal.glow
   switch (accessory) {
-    case 'crescent': return `<path fill="${pal.moon}" transform="translate(50 ${top + 7}) rotate(-28)" d="M2.200 -5.200A5.600 5.600 0 1 0 5.200 2.600 4.600 4.600 0 1 1 2.200 -5.200Z"/>`
+    case 'crescent': return `<path d="M23 86.500Q50 98 77 86.500" stroke="${pal.moon}" stroke-width="3.400" fill="none"/><circle cx="50" cy="93.500" r="5" fill="${g}" stroke="${pal.ink}" stroke-width="1.600"/>`
     case 'headphones': return `<path d="M${50 - dx - r - 8} ${y}C${50 - dx - r - 8} ${top - 14} ${50 + dx + r + 8} ${top - 14} ${50 + dx + r + 8} ${y}" stroke="${g}" stroke-width="4" fill="none"/><rect x="${50 - dx - r - 13}" y="${y - 7}" width="10" height="17" rx="5" fill="${g}"/><rect x="${50 + dx + r + 3}" y="${y - 7}" width="10" height="17" rx="5" fill="${g}"/>`
     case 'halo': return `<ellipse cx="50" cy="${top - 6}" rx="19" ry="5" stroke="#fffaf0" stroke-width="3" fill="none"/><path fill="#fffaf0" d="M67 ${top - 14}l1.300 3.700 3.700 1.300-3.700 1.300-1.300 3.700-1.300-3.700-3.700-1.300 3.700-1.300Z"/>`
     case 'visor': return `<g stroke="${pal.moon}" stroke-width="2.400" fill="none"><circle cx="${50 - dx}" cy="${y}" r="${r + 2.8}"/><circle cx="${50 + dx}" cy="${y}" r="${r + 2.8}"/><path d="M${50 - dx + r + 2.8} ${y}Q50 ${y - 3} ${50 + dx - r - 2.8} ${y}"/></g>`
     case 'crown': return `<path fill="#fff3cf" stroke="#fff3cf" stroke-width="2" stroke-linejoin="round" d="M38 ${top + 1} 35.500 ${top - 12} 43.500 ${top - 6.500} 50 ${top - 15} 56.500 ${top - 6.500} 64.500 ${top - 12} 62 ${top + 1}Z"/>`
     case 'sprout': return `<path d="M50 ${top + 3}C50 ${top - 4} 50 ${top - 7} 50 ${top - 9}" stroke="#4fae6e" stroke-width="3" stroke-linecap="round"/><path fill="#6ccf8a" d="M50 ${top - 8}C42 ${top - 7} 38 ${top - 12} 37 ${top - 17} 44 ${top - 18} 49 ${top - 15} 50 ${top - 8}Z"/><path fill="#4fae6e" d="M50 ${top - 8}C58 ${top - 8} 62 ${top - 13} 62 ${top - 19} 55 ${top - 19} 50 ${top - 15} 50 ${top - 8}Z"/>`
-    case 'antenna': return `<path fill="${pal.moon}" d="M20 ${y + 27}C35 ${y + 34} 65 ${y + 34} 80 ${y + 27}L81 ${y + 35}C66 ${y + 43} 34 ${y + 43} 19 ${y + 35}Z"/><path fill="${pal.shade}" d="M60 ${y + 36} 71 ${y + 33} 75 ${y + 52} 63 ${y + 54}Z"/>`
+    case 'antenna': return `<path fill="${pal.moon}" d="M19 82C35 90 65 90 81 82L82 91C66 100 34 100 18 91Z"/><path fill="${pal.shade}" d="M62 90 73 87 77 104 65 106Z"/>`
     default: return ''
   }
 }
@@ -172,6 +173,6 @@ export function renderBotFaceSvg(spec, size = 48, state = 'idle') {
   const isBusy = state === 'thinking' || state === 'working'
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 100 100" fill="none">`
     + `<clipPath id="${id}"><circle cx="50" cy="50" r="49"/></clipPath><g clip-path="url(#${id})"><circle cx="50" cy="50" r="49" fill="${pal.moon}"/>`
-    + `<g fill="${pal.shade}"><g${isBusy ? ' class="nyx-phase"' : ''}><path d="M30-8C2 12-4 62 20 100L-60 110-60-20Z"/></g><circle cx="66" cy="14" r="4.500" fill-opacity=".5"/><circle cx="79" cy="29" r="2.600" fill-opacity=".5"/><circle cx="50" cy="8.500" r="2" fill-opacity=".5"/></g>`
+    + `<g fill="${pal.shade}"><g${isBusy ? ' class="nyx-phase"' : ''}><path d="M30-8C2 12-4 62 20 100L-60 110-60-20Z"/></g><circle cx="63" cy="15" r="4.500" fill-opacity=".5"/><circle cx="79" cy="29" r="2.600" fill-opacity=".5"/><circle cx="50" cy="8.500" r="2" fill-opacity=".5"/></g>`
     + `<g class="nyx-head-grp">${animal.draw(pal.ink, pal.soft, pal.glow)}<g class="nyx-eyes"><g class="${/^(?:happy|proud|cool|sleepy)$/.test(look.expression) ? '' : 'nyx-eyes-blink'}">${avEyes(look.expression, animal.eye, pal, look.shape === 'hexagon')}</g></g>${avExtra(look.accessory, animal, pal)}</g></g>${avState(state, pal)}</svg>`
 }
