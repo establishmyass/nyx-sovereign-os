@@ -10,9 +10,14 @@ import {
   type CredentialsVault,
   type Disposer,
   type NyxKernel,
+  type NyxService,
   type NyxToolParameter,
+  SettingsStore,
   type ToolRegistry,
 } from '@nyx-os/kernel'
+import { AccountBook } from './accounts/index.ts'
+import { MaybeSentError } from './accounts/smtp.ts'
+import { createAccountTools } from './accounts/tools.ts'
 import {
   STAGED_WRITE_OPS,
   runProductivityConnector,
@@ -44,6 +49,7 @@ import type {
   ForgedToolSpec,
 } from './types.ts'
 
+export { AccountBook, PROVIDERS, type AccountView, type FoundMail, type NewAccount } from './accounts/index.ts'
 export type * from './types.ts'
 export type * from './drafts.ts'
 export {
@@ -85,6 +91,8 @@ export interface NyxForgeOptions {
   readonly registerTools?: boolean
   readonly autoQuarantineDrift?: boolean
   readonly fetchFn?: typeof fetch
+  /** Where files from mail go, and where files for mail come from. */
+  readonly workspaceRoot?: string
 }
 
 function toParameterSchemaMap(
@@ -120,6 +128,21 @@ function parseJsonObject<T>(label: string, raw: string | undefined, fallback?: T
   return parsed as T
 }
 
+export interface DraftDecision {
+  readonly id: string
+  readonly decision: 'approve' | 'reject'
+  readonly editedPayloadJson?: string
+  readonly actor?: string
+}
+
+/** The words that the owner can change in a form. The rest of a draft stays as she made it. */
+function mergeEdits(original: string, edited: string | undefined): Record<string, unknown> {
+  const payload = JSON.parse(original) as Record<string, unknown>
+  const changes = edited === undefined || edited.trim() === '' ? {} : JSON.parse(edited) as Record<string, unknown>
+  for (const name of ['to', 'cc', 'bcc', 'subject', 'text', 'title', 'location', 'notes']) if (typeof changes[name] === 'string') payload[name] = changes[name]
+  return payload
+}
+
 export class NyxForgeService extends BaseNyxService {
   private readonly opts: NyxForgeOptions
   private readonly disposers: Disposer[] = []
@@ -128,6 +151,7 @@ export class NyxForgeService extends BaseNyxService {
   private readonly stdioPool = new StdioMcpPool()
   private storeInstance: ForgeStore | undefined
   private toolsRegistry: ToolRegistry | undefined
+  private book: AccountBook | undefined
 
   constructor(options: NyxForgeOptions = {}) {
     super('forge')
@@ -139,6 +163,12 @@ export class NyxForgeService extends BaseNyxService {
       throw new ForgeValidationError('NyxForgeService has not been started.')
     }
     return this.storeInstance
+  }
+
+  /** The owner's own mail and calendars. */
+  get accounts(): AccountBook {
+    if (this.book === undefined) throw new ForgeValidationError('Mail and calendars need a place for passwords.')
+    return this.book
   }
 
   private resolveSecret(name: string): string | undefined {
@@ -279,7 +309,22 @@ export class NyxForgeService extends BaseNyxService {
     const tools = kernel.get<ToolRegistry>('tools')
     this.toolsRegistry = tools
 
+    const vault = kernel.get<CredentialsVault>('vault')
+    const timeZone = (): string => kernel.get<{ ownerTimeZone?: () => string } & NyxService>('agent')?.ownerTimeZone?.() ?? 'UTC'
+    if (vault !== undefined) {
+      this.book = new AccountBook({
+        settings: kernel.get<SettingsStore>('settings') ?? new SettingsStore(),
+        vault,
+        workspace: this.opts.workspaceRoot ?? process.cwd(),
+        timeZone,
+        ...(this.opts.fetchFn === undefined ? {} : { fetchFn: this.opts.fetchFn }),
+      })
+    }
+
     if (tools !== undefined) {
+      if (this.book !== undefined && this.opts.registerTools !== false) {
+        for (const tool of createAccountTools(this.book, timeZone, draft => this.stageDraft(draft))) this.disposers.push(tools.register(tool))
+      }
       for (const record of this.storeInstance.list()) {
         if (record.enabled) this.mountRecord(record)
       }
@@ -466,6 +511,7 @@ export class NyxForgeService extends BaseNyxService {
     this.toolsRegistry = undefined
     this.storeInstance?.close()
     this.storeInstance = undefined
+    this.book = undefined
     super.stop()
   }
 
@@ -552,12 +598,14 @@ export class NyxForgeService extends BaseNyxService {
     return this.store.listDrafts(status)
   }
 
-  async decideDraft(input: {
-    readonly id: string
-    readonly decision: 'approve' | 'reject'
-    readonly editedPayloadJson?: string
-    readonly actor?: string
-  }): Promise<ActionDraftRecord> {
+  async decideDraft(input: DraftDecision): Promise<ActionDraftRecord> {
+    const draft = await this.carryOut(input)
+    // Every screen that still shows it gets the news, without what is in it.
+    this.kernelRef?.emit('forge:draft-decided', { id: draft.id, status: draft.status })
+    return draft
+  }
+
+  private async carryOut(input: DraftDecision): Promise<ActionDraftRecord> {
     const existing = this.store.getDraft(input.id)
     if (existing === undefined) throw new ForgeValidationError(`Draft "${input.id}" not found.`)
     const actor = input.actor ?? 'owner'
@@ -574,14 +622,16 @@ export class NyxForgeService extends BaseNyxService {
       if (rejected === undefined) throw new ForgeValidationError(`Draft "${input.id}" update failed.`)
       return rejected
     }
-    const effectiveJson = input.editedPayloadJson !== undefined && input.editedPayloadJson.trim().length > 0
+    // What the owner didn't see in a form, such as the calendar's address, stays as it was.
+    const isOwnKind = /^(?:mail|calendar):/.test(existing.kind)
+    const effectiveJson = isOwnKind ? JSON.stringify(mergeEdits(existing.editedPayloadJson || existing.payloadJson, input.editedPayloadJson)) : input.editedPayloadJson !== undefined && input.editedPayloadJson.trim().length > 0
       ? input.editedPayloadJson
       : existing.payloadJson
     const parts = existing.kind.split(':')
     if (parts.length === 2 && parts[0] && parts[1]) {
       try {
         const params = JSON.parse(effectiveJson) as Record<string, unknown>
-        const out = await runProductivityConnector(
+        const out = isOwnKind ? await this.runOwn(existing.kind, params) : await runProductivityConnector(
           parts[0] as ProductivityConnectorKind,
           parts[1],
           params,
@@ -600,8 +650,10 @@ export class NyxForgeService extends BaseNyxService {
         if (executed === undefined) throw new ForgeValidationError('Draft update failed.')
         return executed
       } catch (error) {
+        const canTryAgain = isOwnKind && !(error instanceof MaybeSentError)
         const failed = this.store.updateDraftDecision(input.id, {
-          status: 'failed',
+          // Nothing went out, so the draft waits again, with the reason.
+          status: canTryAgain ? 'pending' : 'failed',
           editedPayloadJson: effectiveJson,
           resultOutput: error instanceof Error ? error.message : String(error),
           decidedBy: actor,
@@ -619,6 +671,15 @@ export class NyxForgeService extends BaseNyxService {
     if (approved === undefined) throw new ForgeValidationError('Draft update failed.')
     return approved
   }
+
+  private runOwn(kind: string, payload: Record<string, unknown>): Promise<unknown> {
+    if (kind === 'mail:send') return this.accounts.send(payload)
+    if (kind === 'calendar:add') return this.accounts.addEvent(payload)
+    if (kind === 'calendar:remove') return this.accounts.removeEvent(payload)
+    throw new ForgeValidationError(`Nobody knows how to do "${kind}".`)
+  }
+
+  getDraft(id: string): ActionDraftRecord | undefined { return this.store.getDraft(id) }
 
   async executeConnector(
     connector: ProductivityConnectorKind,

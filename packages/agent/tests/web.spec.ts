@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { NyxKernel } from '@nyx-os/kernel'
-import { assertSafeExternalUrl, createWebTools, extractReadableHtml, isBlockedPrivateIp, readDuckDuckGo } from '../src/weapons/web.ts'
+import { extractReadableHtml, type NyxKernel } from '@nyx-os/kernel'
+import { assertSafeExternalUrl, createWebTools, isBlockedPrivateIp, readDuckDuckGo } from '../src/weapons/web.ts'
 
 const DUCK = `<div class="serp__results">
 <div class="result results_links results_links_deep result--ad web-result"><h2><a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad_domain=shop.example">Buy now</a></h2></div>

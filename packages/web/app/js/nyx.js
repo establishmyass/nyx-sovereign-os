@@ -1,5 +1,6 @@
 /** The Nyx screen: who she is, what she may do, what she remembers and how she thinks. */
 
+import { accountsSection } from './accounts.js'
 import { OfflineError, act, call, load } from './api.js'
 import { ask, h, icon, iconButton, toast } from './dom.js'
 import { face, setLook } from './face.js'
@@ -98,6 +99,7 @@ export function nyxScreen() {
         h('div.card', {}, data.policy.map((/** @type {any} */ group) => h('div.item.stack', {}, h('div.main', {}, group.label),
           choice(group.label, [['allow', 'Always'], ['ask', 'Ask'], ['deny', 'Never']], group.choice, value => call('/api/nyx/policy', { id: group.id, choice: value })))))),
 
+      accountsSection(data, refresh),
       memorySection(data),
       modelSection(data),
       searchSection(data),
