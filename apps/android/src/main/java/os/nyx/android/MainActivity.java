@@ -1,0 +1,440 @@
+package os.nyx.android;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.net.Uri;
+import android.net.http.SslError;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.SslErrorHandler;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
+
+import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
+
+/** Nyx herself: the pages of the owner's server, with what the phone adds. */
+public final class MainActivity extends Activity {
+    /** A page of her server that opens first, such as {@code /activity}. */
+    static final String OPEN = "open";
+    static final int PICK_FILES = 1;
+    static final int SAVE_FILE = 2;
+    private static final int ASK_MICROPHONE = 3;
+    static final int ASK_ALERTS = 4;
+
+    /** With her on the screen, a question or an answer needs no alert. */
+    static volatile boolean isInFront;
+
+    private Prefs prefs;
+    private String server;
+    private View root;
+    private WebView web;
+    private View unreachable;
+    private Voice voice;
+    private Ears ears;
+    private Files files;
+    private Shared shared;
+    /** Answers the page. It comes with the first message of each page. */
+    private JavaScriptReplyProxy page;
+    private boolean hasFailed;
+    /** Runs after the owner decided about the microphone. */
+    private java.util.function.Consumer<Boolean> afterMicrophone;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        prefs = new Prefs(this);
+        server = prefs.server();
+        if (server.isEmpty()) {
+            startActivity(new Intent(this, ConnectActivity.class));
+            finish();
+            return;
+        }
+        if (WebViewCompat.getCurrentWebViewPackage(this) == null
+            || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            new AlertDialog.Builder(this).setMessage(R.string.old_web_view).setOnDismissListener(dialog -> finish()).show();
+            return;
+        }
+        setContentView(R.layout.main);
+        root = findViewById(R.id.root);
+        web = findViewById(R.id.web);
+        unreachable = findViewById(R.id.unreachable);
+        Look.fit(this, root);
+        Look.color(this, root, getColor(R.color.ground));
+        voice = new Voice(this, this::tell);
+        ears = new Ears(this, this::tell);
+        voice.onSpeaking = ears::rest;
+        files = new Files(this, server);
+        shared = new Shared(this, server);
+        findViewById(R.id.again).setOnClickListener(view -> open(null));
+        findViewById(R.id.another).setOnClickListener(view -> startActivity(new Intent(this, ConnectActivity.class)));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        }
+        setUpWeb();
+        if (saved == null) shared.take(getIntent());
+        if (saved == null || web.restoreState(saved) == null) open(getIntent());
+    }
+
+    /** {@link #onCreate} looked whether this web view has all of it. */
+    @SuppressLint({"SetJavaScriptEnabled", "RequiresFeature"})
+    private void setUpWeb() {
+        web.setBackgroundColor(getColor(R.color.ground));
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        // The pages come from her server. They have no business in the files of the phone.
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setGeolocationEnabled(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setSupportMultipleWindows(false);
+        // She answers aloud a moment after the owner spoke, and not at a tap.
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setUserAgentString(settings.getUserAgentString() + " NyxAndroid/" + BuildConfig.VERSION_NAME);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+
+        // Only this one address gets what the app adds, and only the page itself, no frame in it.
+        Set<String> only = Set.of(server);
+        WebViewCompat.addWebMessageListener(web, "nyxAndroid", only, (view, message, origin, isMainFrame, reply) -> {
+            if (!isMainFrame || !server.equals(origin.toString())) return;
+            page = reply;
+            try {
+                hear(new JSONObject(String.valueOf(message.getData())));
+            } catch (JSONException ignored) {
+                // Not a message of the app's own script.
+            }
+        });
+        WebViewCompat.addDocumentStartJavaScript(web, bridge(), only);
+
+        web.setWebViewClient(new Pages());
+        web.setWebChromeClient(new Extras());
+        web.setDownloadListener((url, agent, disposition, type, size) -> {
+            if (Address.isOnServer(url, server)) files.saveFromServer(url, disposition, type);
+            else openOutside(url);
+        });
+    }
+
+    private String bridge() {
+        try (InputStream in = getResources().openRawResource(R.raw.bridge)) {
+            ByteArrayOutputStream text = new ByteArrayOutputStream();
+            byte[] part = new byte[8192];
+            for (int size = in.read(part); size != -1; size = in.read(part)) text.write(part, 0, size);
+            return "{const ABOUT={canListen:" + Ears.canListen(this) + "};\n" + text.toString(StandardCharsets.UTF_8.name()) + "\n}";
+        } catch (IOException problem) {
+            throw new IllegalStateException(problem);
+        }
+    }
+
+    /** Open the page that an alert or a shortcut leads to, or the first one. */
+    private void open(Intent intent) {
+        unreachable.setVisibility(View.GONE);
+        hasFailed = false;
+        web.loadUrl(server + Address.path(intent == null ? null : intent.getStringExtra(OPEN)));
+    }
+
+    // ── What the page asks for ───────────────────────────────────────────────
+
+    private void hear(JSONObject message) throws JSONException {
+        switch (message.getString("do")) {
+            case "look" -> {
+                JSONArray color = message.getJSONArray("color");
+                Look.color(this, root, Color.rgb(color.getInt(0) & 255, color.getInt(1) & 255, color.getInt(2) & 255));
+            }
+            case "ready" -> onReady(server + message.getString("path"));
+            case "awake" -> {
+                if (message.getBoolean("on")) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+            case "voices" -> voice.list();
+            case "speak" -> voice.speak(message);
+            case "silence" -> voice.stop();
+            case "listen" -> withMicrophone(isAllowed -> ears.listen(message, isAllowed));
+            case "listened" -> ears.stop(message.optInt("id"), message.optBoolean("drop"));
+            case "save" -> files.saveFromPage(message);
+            case "settings" -> startActivity(new Intent(this, SettingsActivity.class));
+            default -> { }
+        }
+    }
+
+    @SuppressLint("RequiresFeature")
+    private void tell(JSONObject message) {
+        runOnUiThread(() -> { if (page != null && !isDestroyed()) page.postMessage(message.toString()); });
+    }
+
+    /** A page of hers stands on the screen. */
+    private void onReady(String url) {
+        voice.stop();
+        ears.stopAll();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Address.isBeforeSignIn(url, server) || Server.signIn(server) == null) return;
+        // Write the sign-in down at once. Android may end the app at any moment.
+        CookieManager.getInstance().flush();
+        // The advanced view has no messages to put it into.
+        JSONObject waiting = url.equals(server + "/") ? shared.next() : null;
+        if (waiting != null) tell(waiting);
+        if (prefs.wasAskedAboutAlerts()) AlertService.sync(this);
+        else askAboutAlerts();
+    }
+
+    private void askAboutAlerts() {
+        if (isFinishing()) return;
+        prefs.setWantsAlerts(false);
+        new AlertDialog.Builder(this)
+            .setTitle(R.string.alerts_ask)
+            .setMessage(R.string.alerts_ask_about)
+            .setPositiveButton(R.string.turn_on, (dialog, button) -> {
+                prefs.setWantsAlerts(true);
+                Alerts.askAndroid(this);
+            })
+            .setNegativeButton(R.string.not_now, null)
+            .show();
+    }
+
+    private void withMicrophone(java.util.function.Consumer<Boolean> then) {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            then.accept(true);
+            return;
+        }
+        if (afterMicrophone != null) afterMicrophone.accept(false);
+        afterMicrophone = then;
+        requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, ASK_MICROPHONE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] answers) {
+        boolean isAllowed = answers.length > 0 && answers[0] == PackageManager.PERMISSION_GRANTED;
+        if (request == ASK_ALERTS) {
+            Alerts.askForBackground(this);
+            AlertService.sync(this);
+        }
+        if (request == ASK_MICROPHONE && afterMicrophone != null) {
+            java.util.function.Consumer<Boolean> then = afterMicrophone;
+            afterMicrophone = null;
+            // Android doesn't ask a third time, so say where it can be changed.
+            if (!isAllowed && !shouldShowRequestPermissionRationale(android.Manifest.permission.RECORD_AUDIO)) {
+                Toast.makeText(this, R.string.mic_denied, Toast.LENGTH_LONG).show();
+            }
+            then.accept(isAllowed);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request == PICK_FILES) files.onPicked(result, data);
+        if (request == SAVE_FILE) files.onPlaceChosen(result, data);
+    }
+
+    void openOutside(String url) {
+        if (!Address.mayOpenOutside(url)) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (ActivityNotFoundException problem) {
+            Toast.makeText(this, R.string.no_app, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ── The pages ────────────────────────────────────────────────────────────
+
+    private final class Pages extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            String url = request.getUrl().toString();
+            // What a frame may load is up to the rules of her page. It can't start another app.
+            if (!request.isForMainFrame()) return !url.startsWith("https://");
+            if (Address.isOnServer(url, server) && !Address.isShareLink(url, server)) return false;
+            // A page opens nothing by itself, only at a tap.
+            if (request.hasGesture()) openOutside(url);
+            return true;
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            return shared.answer(request.getUrl().toString());
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            if (!hasFailed) unreachable.setVisibility(View.GONE);
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            // A page that was left before it was there is no problem.
+            if (request.isForMainFrame() && error.getErrorCode() != ERROR_UNKNOWN) fail(R.string.unreachable_about);
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+            if (request.isForMainFrame() && response.getStatusCode() >= 502 && response.getStatusCode() <= 504) fail(R.string.unreachable_about);
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+            // There is no "go on anyway".
+            handler.cancel();
+            if (Address.isOnServer(error.getUrl(), server)) fail(R.string.wrong_certificate);
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            // Android took the page's memory. Start it again instead of closing the app.
+            page = null;
+            view.post(MainActivity.this::recreate);
+            return true;
+        }
+    }
+
+    private void fail(int why) {
+        hasFailed = true;
+        ((TextView) findViewById(R.id.why)).setText(why);
+        Look.color(this, root, getColor(R.color.ground));
+        unreachable.setVisibility(View.VISIBLE);
+    }
+
+    private final class Extras extends WebChromeClient {
+        @Override
+        public void onPermissionRequest(PermissionRequest request) {
+            boolean isMicrophone = request.getResources().length == 1 && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]);
+            String from = request.getOrigin().toString().replaceFirst("/$", "");
+            if (!isMicrophone || !server.equals(from)) {
+                request.deny();
+                return;
+            }
+            withMicrophone(isAllowed -> {
+                if (isAllowed) request.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                else request.deny();
+            });
+        }
+
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> done, FileChooserParams wanted) {
+            return files.pick(done, wanted);
+        }
+    }
+
+    // ── The app around them ──────────────────────────────────────────────────
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (web == null) return;
+        // A page that is ready takes it. The one on the screen may be a file of hers, which can't.
+        if (shared.take(intent)) open(null);
+        else if (intent.hasExtra(OPEN)) open(intent);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (web != null) web.saveState(state);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (web != null) web.onResume();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Only now does the owner really see it. Android also resumes a screen that nobody looks at.
+        isInFront = hasFocus && web != null;
+        if (isInFront) Alerts.clear(this);
+    }
+
+    @Override
+    protected void onPause() {
+        isInFront = false;
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        if (web != null) {
+            CookieManager.getInstance().flush();
+            web.onPause();
+        }
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (web != null) {
+            voice.close();
+            ears.close();
+            page = null;
+            ((android.view.ViewGroup) root).removeView(web);
+            web.destroy();
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        // Light and dark change without starting the page again, so that nothing that was typed is lost.
+        getTheme().rebase();
+        if (web != null && hasFailed) recreate();
+    }
+
+    @SuppressWarnings("deprecation")
+    @SuppressLint("GestureBackNavigation")
+    @Override
+    public void onBackPressed() {
+        goBack();
+    }
+
+    /** First what lies on top of the page, then the page before, and then the phone's own screen. */
+    private void goBack() {
+        if (web == null) {
+            finish();
+            return;
+        }
+        web.evaluateJavascript("""
+            (() => {
+              const top = [...document.querySelectorAll('dialog[open]')].at(-1)
+              if (top === undefined) return false
+              if (top.dispatchEvent(new Event('cancel', { cancelable: true }))) top.close()
+              return true
+            })()""", wasOpen -> {
+            if ("true".equals(wasOpen) && unreachable.getVisibility() != View.VISIBLE) return;
+            if (web.canGoBack() && !hasFailed) web.goBack();
+            else moveTaskToBack(true);
+        });
+    }
+}

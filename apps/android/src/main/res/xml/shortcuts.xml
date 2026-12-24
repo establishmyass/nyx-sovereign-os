@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new"
+        android:icon="@drawable/plus"
+        android:shortcutShortLabel="@string/new_chat">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="os.nyx.android.MainActivity"
+            android:targetPackage="os.nyx.android">
+            <extra android:name="open" android:value="/?new=1" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="settings"
+        android:icon="@drawable/gear"
+        android:shortcutShortLabel="@string/settings_title">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="os.nyx.android.SettingsActivity"
+            android:targetPackage="os.nyx.android" />
+    </shortcut>
+</shortcuts>

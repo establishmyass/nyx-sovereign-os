@@ -15,7 +15,7 @@ import {
   sign,
   type JsonWebKey,
 } from 'node:crypto'
-import type { CredentialsVault } from '@nyx-os/kernel'
+import type { CredentialsVault, Disposer } from '@nyx-os/kernel'
 
 export interface PushSubscriptionRecord {
   readonly endpoint: string
@@ -148,8 +148,24 @@ export interface PushMessage {
   readonly urgent?: boolean
 }
 
+/** One alert on its way to the Android app, or the news that an alert is over. */
+export interface AppAlert {
+  /** Goes up all the time, also across restarts, so that a phone can say what it has already. */
+  readonly id: number
+  readonly event: 'alert' | 'gone'
+  readonly data: object
+}
+
+const LONGEST_WAIT_MS = 4 * 3_600_000
+const MOST_WAITING = 50
+
 export class WebPushHub {
   private readonly subscriptions = new Map<string, PushSubscriptionRecord>()
+  /** The Android app keeps a line of its own to this server, so its alerts pass nobody else. */
+  private readonly appLines = new Set<(alert: AppAlert) => void>()
+  /** Alerts of the last hours, for a phone that lost its line for a while. */
+  private waiting: (AppAlert & { readonly tag: string, readonly endsAt: number })[] = []
+  private lastId = 0
   private keys: VapidKeyPair | undefined
   private loaded = false
 
@@ -220,21 +236,55 @@ export class WebPushHub {
     if (gone.length > 0) this.persist(vault)
   }
 
+  /**
+   * Give a phone every alert from now on, and first the ones that it missed.
+   * @param after the last alert that it has, or `undefined` for a phone that begins now
+   */
+  openAppLine(after: number | undefined, send: (alert: AppAlert) => void): Disposer {
+    if (after !== undefined) {
+      const now = Date.now()
+      for (const alert of this.waiting) if (alert.id > after && alert.endsAt > now) send(alert)
+    }
+    this.appLines.add(send)
+    return () => { this.appLines.delete(send) }
+  }
+
+  /** The number that a phone starts from, so that it can later ask for what came after it. */
+  get lastAlertId(): number {
+    return this.lastId
+  }
+
+  private tellApps(event: AppAlert['event'], tag: string, data: object, ttlMs: number): void {
+    const now = Date.now()
+    this.lastId = Math.max(this.lastId + 1, now)
+    const alert = { id: this.lastId, event, data, tag, endsAt: now + Math.min(ttlMs, LONGEST_WAIT_MS) }
+    // A newer alert with the same tag replaces the old one.
+    this.waiting = [...this.waiting.filter(item => item.tag !== tag && item.endsAt > now), alert].slice(-MOST_WAITING)
+    for (const send of this.appLines) send(alert)
+  }
+
+  /** The question or draft behind an alert is decided, so it can leave the screen of the phone. */
+  withdraw(tag: string): void {
+    this.tellApps('gone', tag, { tag }, LONGEST_WAIT_MS)
+  }
+
   async broadcast(
     message: PushMessage,
     vault: CredentialsVault | undefined,
     fetchFn: typeof fetch = fetch,
   ): Promise<{ sent: number; failed: number; pruned: number }> {
     const keys = this.ensureLoaded(vault)
-    if (this.subscriptions.size === 0) return { sent: 0, failed: 0, pruned: 0 }
-    const jsonPayload = JSON.stringify({
+    const payload = {
       title: message.title,
       body: message.body,
       url: message.url ?? '/',
       tag: message.tag ?? 'nyx-os',
       ...(message.approvalCode === undefined ? {} : { approvalCode: message.approvalCode }),
-    })
-    let sent = 0
+    }
+    this.tellApps('alert', payload.tag, payload, (message.ttlSec ?? 14_400) * 1000)
+    if (this.subscriptions.size === 0) return { sent: this.appLines.size, failed: 0, pruned: 0 }
+    const jsonPayload = JSON.stringify(payload)
+    let sent = this.appLines.size
     let failed = 0
     let pruned = 0
     const toRemove: string[] = []

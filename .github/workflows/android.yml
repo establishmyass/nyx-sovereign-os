@@ -1,0 +1,87 @@
+name: Android app
+
+# Builds the app and uses it on virtual phones. The finished file is at the bottom of the page of each run.
+# It also runs when her pages or her sign-in change, because the app shows them.
+on:
+  push:
+    branches: [main]
+    paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
+  pull_request:
+    paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  phone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { android: 16, tools: 36 }
+          - { android: 13, tools: 33 }
+    name: on Android ${{ matrix.android }}
+    # The Android tools come with this computer.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      # The owner's key signs only what is in main. Everything else gets a test key that is thrown away.
+      - name: Take the owner's key
+        if: github.event_name == 'push'
+        env:
+          KEY: ${{ secrets.NYX_ANDROID_KEY }}
+          PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
+        run: |
+          [ -n "$KEY" ] || { echo 'There is none, so this is a test build.'; exit 0; }
+          (umask 077 && base64 -d <<< "$KEY" > "$RUNNER_TEMP/nyx.p12")
+          echo "NYX_ANDROID_KEY_FILE=$RUNNER_TEMP/nyx.p12" >> "$GITHUB_ENV"
+          echo "NYX_ANDROID_KEY_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: android-${{ hashFiles('apps/android/build.gradle') }}
+      - name: Build it
+        working-directory: apps/android
+        run: |
+          set -o pipefail
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          for try in 1 2 3; do
+            gradle --no-daemon --console=plain assembleRelease assembleReleaseAndroidTest testReleaseUnitTest lintRelease 2>&1 | tee /tmp/build.txt && break
+            # The servers with the libraries sometimes turn GitHub's computers away for a moment. Everything else is a real problem.
+            grep -q 'Could not \(resolve\|GET\|download\)' /tmp/build.txt && [ $try -lt 3 ] || exit 1
+            sleep 40
+          done
+          cp build/outputs/apk/release/*.apk nyx-android.apk
+          "$ANDROID_HOME"/build-tools/36.0.0/apksigner verify --print-certs nyx-android.apk
+      - run: rm -f "$RUNNER_TEMP/nyx.p12"
+        if: always()
+      - run: apps/android/tests/emulator.sh ${{ matrix.tools }}
+      - name: Use it on a virtual phone
+        run: |
+          export PATH=$PATH:$ANDROID_HOME/platform-tools
+          node apps/android/tests/check.mjs apps/android/nyx-android.apk apps/android/build/outputs/apk/androidTest/release/*.apk pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-android-${{ matrix.android }}
+          path: pictures/*
+          if-no-files-found: ignore
+          retention-days: 14
+      # Only what passed. The name says where it comes from, because anybody can open a pull request.
+      - uses: actions/upload-artifact@v4
+        if: matrix.android == 16
+        with:
+          name: ${{ github.event_name == 'push' && 'nyx-android' || 'nyx-android-from-a-pull-request' }}
+          path: apps/android/nyx-android.apk
+          compression-level: 0
+          retention-days: 30

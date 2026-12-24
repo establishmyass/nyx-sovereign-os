@@ -1,0 +1,12 @@
+<resources>
+    <color name="ground">#F4F3F0</color>
+    <color name="group">#FFFFFF</color>
+    <color name="text">#1A1A1D</color>
+    <color name="soft">#5F5E65</color>
+    <color name="gold">#86590C</color>
+    <color name="bad">#B3261E</color>
+    <color name="button">#1A1A1D</color>
+    <color name="on_button">#F4F3F0</color>
+    <!-- Behind the icon, by day too. -->
+    <color name="night">#121214</color>
+</resources>

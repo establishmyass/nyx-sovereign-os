@@ -204,6 +204,12 @@ export async function startCall(sessionId) {
           })
         }
       }
+      rec.onerror = (/** @type {any} */ event) => {
+        // Without this, the end below would ask again and again.
+        if (event.error !== 'not-allowed' && event.error !== 'service-not-allowed') return
+        toast('Nyx may not use the microphone. You can allow it in the site settings.')
+        hangUp()
+      }
       rec.onend = () => {
         if (!isOver && !isMuted) {
           try { rec.start() } catch { /* ignore restart errors */ }
