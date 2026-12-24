@@ -167,6 +167,11 @@ export function chatScreen() {
         now.replaceChildren()
         showMessages()
         if (first !== undefined) join(first)
+        else if (data.problem) {
+          const turn = createTurn({ onRetry: () => { void send('Please try again.') } })
+          turn.fail(describeProblem(data.problem))
+          now.append(turn.el)
+        }
       })
     } catch (error) {
       if (!(error instanceof OfflineError)) toast(error instanceof Error ? error.message : String(error))
@@ -502,11 +507,11 @@ export function chatScreen() {
 
 /** @param {string} error */
 function describeProblem(error) {
+  if (/No (?:credential|api key|configured)|not configured|missing.*key/i.test(error)) return 'Nyx has no AI model yet. Add a key under Nyx, AI model.'
   if (/\b401\b|api key|apikey|unauthorized/i.test(error)) return 'The AI model refused the key. Check it under Nyx, AI model.'
   if (/\b402\b|insufficient balance/i.test(error)) return 'The AI account has no money left. Top it up with the provider, then try again.'
   if (/\b429\b/.test(error)) return 'The AI model is getting too many requests. Please try again in a minute.'
   if (/budget/i.test(error)) return 'Today\'s spending limit is reached.'
-  if (/No (?:credential|api key|configured)|not configured|missing.*key/i.test(error)) return 'Nyx has no AI model yet. Add a key under Nyx, AI model.'
   return `She couldn't finish this. ${error.slice(0, 200)}`
 }
 

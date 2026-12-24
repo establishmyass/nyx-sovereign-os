@@ -104,6 +104,18 @@ describe('runs', () => {
     expect(os.agent.listMessages('s').map(message => message.content)).toEqual(['First', 'First answer.', 'Second', 'Second answer.'])
   })
 
+  it('still says why an answer failed when the owner comes later', async () => {
+    // She tries her second model too.
+    await script([{ status: 402, errorMessage: 'Insufficient Balance' }, { status: 402, errorMessage: 'Insufficient Balance' }, { content: 'Now it works.' }])
+    const os = await boot()
+    await post(os, '/api/messages', { text: 'Hello', sessionId: 's' })
+    await until('it failed', () => os.agent.openRuns('s').length === 0)
+    expect(await read(os, '/api/conversation?sessionId=s')).toMatchObject({ openRuns: [], problem: expect.stringContaining('Insufficient Balance') })
+    await post(os, '/api/messages', { text: 'Again', sessionId: 's' })
+    await until('it is answered', () => os.agent.openRuns('s').length === 0 && os.agent.listMessages('s').length === 3)
+    expect(await read(os, '/api/conversation?sessionId=s')).toMatchObject({ problem: '' })
+  })
+
   it('sees the newest messages of a long conversation', async () => {
     await script([])
     const os = await boot()
