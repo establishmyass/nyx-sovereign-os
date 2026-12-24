@@ -16,6 +16,16 @@ chmod 600 .env
 ./sovereignctl status
 ```
 
+The domain has to lead to your server, and ports 80 and 443 have to be open. Caddy then gets the certificate by itself.
+
+GitHub starts this setup for every pull request and uses it: sign-in, a page in her browser, a command after a yes, a home PC, a crash, an update and a backup (`scripts/check-server.mjs`).
+
+**Update:** `git pull`, then `./install.sh --mode docker` again. Make a backup first with `./sovereignctl backup`.
+
+**Her browser** locks every website in, and needs user namespaces on the server for that. Most servers have them. Where they are missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
+
+**A program on the server itself**, such as a local model, is `http://host.docker.internal:<port>` for her.
+
 Optional zero-open-port Tailscale mode:
 
 ```sh
@@ -27,7 +37,10 @@ Optional zero-open-port Tailscale mode:
 ```sh
 sudo ./install.sh --mode systemd
 sudo systemctl status sovereign
+sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js auth setup-link
 ```
+
+It needs Node 24 or newer in `/usr/local/bin` or `/usr/bin`, and pnpm for the build. Nyx then answers on `127.0.0.1:3080`. Put a web server with https in front of it for your phone, and set `NYX_PUBLIC_URL=https://<your-domain>` in `/etc/sovereign/sovereign.env`. The browser container isn't part of this way. Run the same command again to update.
 
 The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080` as unprivileged user `sovereign` with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, and `PrivateTmp=true`.
 
