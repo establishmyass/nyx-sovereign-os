@@ -14,15 +14,15 @@ export default async function ({ page, api, answer }) {
     for (const size of ['phone', 'desktop']) {
       await api('/api/nyx/key', { name: 'SEARXNG_URL', value: '' })
       await page.size(size)
-      await page.open('/nyx')
+      await page.open('/connections')
       await page.sees('Web search')
-      await page.press('Set up Your own SearXNG server')
+      await page.press('Your own SearXNG server')
       await page.sees('Its address')
       await page.shot('20-search-address')
       await page.fill('Address', `http://127.0.0.1:${search.address().port}`)
       await page.press('Save')
       await page.sees('She uses the first of these')
-      await page.press('Try')
+      await page.press('Try a search')
       await page.sees('It works, with your own search server')
       await page.shot('21-search-works')
 

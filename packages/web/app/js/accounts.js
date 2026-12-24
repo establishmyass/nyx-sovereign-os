@@ -1,7 +1,9 @@
 /** Connecting the owner's own mail and calendars. */
 
 import { call } from './api.js'
-import { ask, h, icon, toast } from './dom.js'
+import { ask, chooseFrom, h, toast } from './dom.js'
+import { t } from './i18n.js'
+import { group, row } from './parts.js'
 
 /** @param {string} href @param {string} words */
 const link = (href, words) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, words)
@@ -72,10 +74,10 @@ function signInWithMicrosoft({ id, code, url }) {
       await new Promise((resolve) => { setTimeout(resolve, 5000) })
       if (!isOpen) return
       const { account } = await call('/api/nyx/account/microsoft/finish', { id })
-      if (account !== null) { state.textContent = 'It works. You can close this.'; return }
+      if (account !== null) { state.textContent = t('It works. You can close this.'); return }
     }
   }
-  look().catch((error) => { state.textContent = error instanceof Error ? error.message : String(error) })
+  look().catch((error) => { state.textContent = t(error instanceof Error ? error.message : String(error)) })
   return done
 }
 
@@ -101,26 +103,19 @@ async function connect(way, refresh) {
 }
 
 /** @param {any} data @param {() => unknown} refresh */
-export function accountsSection({ accounts }, refresh) {
-  const add = async () => {
-    /** @type {typeof WAYS[number] | undefined} */
-    let chosen
-    await ask({
-      title: 'Connect an account',
-      fields: [h('div.ways', {}, WAYS.map(way => h('button', { type: 'button', onclick: (/** @type {any} */ event) => { chosen = way; event.target.closest('dialog').close() } }, h('b', {}, way.label), h('small', {}, way.about))))],
-      action: 'Close', cancel: null, submit: () => undefined,
-    })
-    if (chosen !== undefined) await connect(chosen, refresh)
-  }
+export function accountsGroup({ accounts }, refresh) {
+  const add = () => chooseFrom({ title: 'Connect an account', options: WAYS.map(way => [way.id === 'link' ? 'calendar' : 'mail', way.label, () => connect(way, refresh), { sub: way.about }]) })
   const remove = async (/** @type {any} */ account) => {
     const done = await ask({ title: `Disconnect ${account.address || account.label}?`, about: 'She forgets the password. Your mail and events stay where they are.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/account/remove', { id: account.id }) })
     if (done) await refresh()
   }
-  return h('section', { id: 'accounts' }, h('h2', {}, 'Mail and calendar'),
-    h('p.about', {}, 'She reads them only when it helps you. Before she sends or adds anything, you see it and decide. What she reads goes to your AI model.'),
-    h('div.card', {},
-      accounts.map((/** @type {any} */ account) => h('div.item', {}, icon(account.hasMail ? 'mail' : 'calendar'),
-        h('div.main', {}, h('b', {}, account.address || account.label), h('small', {}, account.problem || [account.hasMail ? 'Mail' : '', account.canAddEvents ? 'calendar' : account.hasCalendar ? 'calendar, only reading' : ''].filter(Boolean).join(' and ').replace(/^c/, 'C'))),
-        h('button.small', { type: 'button', 'aria-label': `Disconnect ${account.address || account.label}`, onclick: () => remove(account) }, 'Disconnect'))),
-      h('div.item', {}, h('div.main', {}, h('b', {}, accounts.length === 0 ? 'Nothing connected yet' : 'Another account'), h('small', {}, 'Gmail, Outlook, iCloud, Yahoo, Fastmail and others')), h('button.small.primary', { type: 'button', onclick: add }, 'Connect'))))
+  return group('Mail and calendar', [
+    ...accounts.map((/** @type {any} */ account) => row({
+      title: account.address || account.label, lead: account.hasMail ? 'mail' : 'calendar',
+      sub: account.problem ? h('small.bad', {}, account.problem) : account.hasMail ? account.canAddEvents ? 'Mail and calendar' : account.hasCalendar ? 'Mail and calendar, only reading' : 'Mail' : account.canAddEvents ? 'Calendar' : 'Calendar, only reading',
+      label: `More about ${account.address || account.label}`,
+      onclick: () => chooseFrom({ title: account.address || account.label, options: [['trash', 'Disconnect', () => remove(account), { danger: true }]] }),
+    })),
+    row({ title: accounts.length === 0 ? 'Connect an account' : 'Another account', sub: accounts.length === 0 ? 'Gmail, Outlook, iCloud, Yahoo, Fastmail and others' : '', lead: 'plus', onclick: add }),
+  ], { note: 'She reads them only when it helps you. Before she sends or adds anything, you see it and decide. What she reads goes to your AI model.', id: 'accounts' })
 }

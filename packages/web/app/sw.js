@@ -1,9 +1,8 @@
-/* The server puts VERSION and FILES above this line. */
+/* The server puts VERSION, FILES and SCREENS above this line. */
 importScripts('/app/js/db.js')
 
 const CACHE = `nyx-${VERSION}`
 const SHELL = '/'
-const SCREENS = ['/', '/activity', '/library', '/nyx', '/devices']
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {

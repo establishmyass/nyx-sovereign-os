@@ -5,6 +5,7 @@
 
 import { parseSkillMd, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
 import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
+import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
 import type { ModelRoleId } from '@nyx-os/router'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
@@ -14,13 +15,31 @@ const FILES = [...WEB, 'fs_read', 'fs_list', 'fs_search', 'fs_write', 'fs_edit',
 const REACH: Readonly<Record<string, readonly string[]>> = { all: [], files: FILES, web: WEB }
 const ROLES: readonly ModelRoleId[] = ['companion', 'coordinator', 'researcher', 'architect', 'coder']
 
+/** A helper's face. One that nobody chose comes from its id, so that it stays the same and helpers look different. */
+export function lookOf(memory: NyxMemoryService, id: string): BotAvatarProfile {
+  const saved = memory.getBotAvatar(id)
+  if (saved.updatedAt > 0) return saved
+  let sum = 7
+  for (const char of id) sum = (sum * 31 + char.charCodeAt(0)) % 100_003
+  // The first of each is hers.
+  const shape = AVATAR_SHAPES[1 + sum % (AVATAR_SHAPES.length - 1)] ?? saved.shape
+  const color = AVATAR_COLORS[1 + Math.floor(sum / 13) % (AVATAR_COLORS.length - 1)] ?? saved.color
+  return { ...saved, shape, color, expression: 'curious' }
+}
+
+function readLook(id: string, value: unknown): BotAvatarPatch {
+  const look = (value ?? {}) as Record<string, unknown>
+  return { botId: id, shape: text(look.shape), color: text(look.color), expression: text(look.expression), accessory: text(look.accessory), customImage: text(look.customImage) } as BotAvatarPatch
+}
+
 export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
+  const memory = (): NyxMemoryService => kernel.require<NyxMemoryService>('memory')
   const post = (path: string, run: (body: JsonBody) => object): Disposer => http.register({
     kind: 'exact', method: 'POST', path, auth: 'required',
     handler: async (req, res) => {
       await sendJson(res, async () => {
-        const body = await readJson(req, 262_144)
+        const body = await readJson(req, 524_288)
         try {
           return run(body)
         } catch (error) {
@@ -30,7 +49,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     },
   })
   const reachOf = (allowed: readonly string[]): string => Object.entries(REACH).find(([, tools]) => tools.length === allowed.length && tools.every(tool => allowed.includes(tool)))?.[0] ?? 'own'
-  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, role, job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools) })
+  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, role, job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools), look: lookOf(memory(), id) })
   const showChange = ({ id, name, previousMarkdown, proposedMarkdown }: PendingSkillDiff): object => ({ id, name, before: previousMarkdown, after: proposedMarkdown })
 
   return [
@@ -77,8 +96,14 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
         role: ROLES.find(role => role === body.role) ?? old?.role ?? 'companion',
         ...(reach === undefined ? {} : { allowedTools: reach }),
       })
+      if (typeof body.look === 'object' && body.look !== null) memory().upsertBotAvatar(readLook(saved.id, body.look))
       return { id: saved.id }
     }),
-    post('/api/crew/helper/forget', body => ({ removed: agent().deleteTeammate(text(body.id)) })),
+    post('/api/crew/helper/forget', (body) => {
+      const id = text(body.id)
+      const removed = agent().deleteTeammate(id)
+      if (removed) memory().deleteBotAvatar(id)
+      return { removed }
+    }),
   ]
 }
