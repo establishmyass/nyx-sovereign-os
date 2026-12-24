@@ -92,7 +92,7 @@ function createWindow() {
     title: 'Nyx',
     icon: ICON,
     autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0e14' : '#f4f1ea',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#121214' : '#f4f3f0',
     webPreferences: {
       preload: here('preload.cjs'),
       partition: PARTITION,

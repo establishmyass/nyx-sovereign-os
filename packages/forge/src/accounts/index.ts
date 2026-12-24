@@ -271,7 +271,7 @@ export class AccountBook {
     const known = this.tokens.get(account.id)
     if (known !== undefined && known.until > Date.now() + 60_000) return { user: account.user, token: known.token }
     const said = await this.askMicrosoft('token', { grant_type: 'refresh_token', client_id: account.microsoftClient, refresh_token: this.secret(account.id), scope: MICROSOFT_SCOPE })
-    if (typeof said.access_token !== 'string') throw new Error('Microsoft wants the owner to sign in again. That works in the app under Nyx, Mail and calendar.')
+    if (typeof said.access_token !== 'string') throw new Error('Microsoft wants the owner to sign in again. That works in the app under Connections.')
     this.tokens.set(account.id, { token: said.access_token, until: Date.now() + Number(said.expires_in ?? 3600) * 1000 })
     if (typeof said.refresh_token === 'string') this.options.vault.setSecret(this.secretName(account.id), said.refresh_token)
     return { user: account.user, token: said.access_token }
@@ -602,8 +602,8 @@ export class AccountBook {
   }
 }
 
-export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Nyx, Mail and calendar.'
-export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Nyx, Mail and calendar.'
+export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Connections.'
+export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Connections.'
 
 async function pickFolder(imap: Imap, wanted: string): Promise<string> {
   if (/^inbox$/i.test(wanted)) return 'INBOX'

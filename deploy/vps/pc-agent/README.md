@@ -4,7 +4,7 @@ Your VPS has **no GPU** and never hosts local model weights. Run this zero-depen
 
 ## Option A: six digits (recommended)
 
-In the app, open Devices, then Your computers, and press **Connect**. Run the line it shows on your PC, in the folder with Nyx's code, and then the one that it prints. Each PC gets a key of its own. When you remove a PC there, its key stops working at once, and the others go on.
+In the app, open Connections and press **Connect a computer**. Run the line it shows on your PC, in the folder with Nyx's code, and then the one that it prints. Each PC gets a key of its own. When you remove a PC there, its key stops working at once, and the others go on.
 
 `--enable-skydive` also lets her see the screen of this PC, and click or type there after your yes. Leave it out if you only want your GPU.
 

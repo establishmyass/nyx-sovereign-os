@@ -1879,7 +1879,7 @@ export class NyxAgentService extends BaseNyxService {
 
 function assertWithinBudget(helper: TeammateRecord | undefined): void {
   if (helper !== undefined && helper.dailyBudgetUsd > 0 && helper.spentTodayUsd >= helper.dailyBudgetUsd) {
-    throw new Error(`${helper.name} has used up the $${helper.dailyBudgetUsd.toFixed(2)} for today. You can change that under Nyx, Helpers.`)
+    throw new Error(`${helper.name} has used up the $${helper.dailyBudgetUsd.toFixed(2)} for today. You can change that under Helpers.`)
   }
 }
 

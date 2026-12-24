@@ -1,53 +1,66 @@
 /** Starts the app and switches between its screens. */
 
-import { activityScreen } from './activity.js'
 import { load } from './api.js'
 import { chatScreen } from './chat.js'
+import { home, loadHome, onHome } from './chats.js'
+import { connectionsScreen } from './connections.js'
 import { startDesktopAlerts } from './desktop.js'
-import { devicesScreen } from './devices.js'
-import { h, icon } from './dom.js'
-import { face, herName, setLook } from './face.js'
+import { h } from './dom.js'
+import { herName, setLook } from './face.js'
+import { helpersScreen } from './helpers.js'
+import { herScreen } from './her.js'
+import { homeScreen } from './home.js'
 import { t } from './i18n.js'
 import { libraryScreen } from './library.js'
 import * as live from './live.js'
-import { nyxScreen } from './nyx.js'
+import { createMenu } from './menu.js'
+import { settingsScreen } from './settings.js'
 
 /** @typedef {{ el: HTMLElement, close: () => void }} Screen */
-/** @type {[string, any, () => Screen]} */
-const CHAT = ['Chat', 'chat', chatScreen]
-/** @type {Record<string, [string, any, () => Screen]>} */
+/** @type {Record<string, [string, () => Screen]>} */
 const SCREENS = {
-  '/': CHAT,
-  '/activity': ['Activity', 'activity', activityScreen],
-  '/library': ['Library', 'library', libraryScreen],
-  '/nyx': ['Nyx', 'moon', nyxScreen],
-  '/devices': ['Devices', 'devices', devicesScreen],
+  '/': ['', () => /[?&](?:chat|new|shared)=/.test(location.search) ? chatScreen() : homeScreen()],
+  '/nyx': ['', () => herScreen('activity')],
+  '/activity': ['Activity', () => herScreen('activity')],
+  '/plans': ['Plans', () => herScreen('plans')],
+  '/memory': ['Memory', () => herScreen('memory')],
+  '/playbooks': ['Playbooks', () => herScreen('playbooks')],
+  '/library': ['Library', libraryScreen],
+  '/helpers': ['Helpers', helpersScreen],
+  '/connections': ['Connections', connectionsScreen],
+  '/settings': ['Settings', settingsScreen],
 }
+/** Addresses from before, for alerts and bookmarks that still have them. */
+const MOVED = /** @type {Record<string, string>} */ ({ '/devices': '/settings', '/nyx?go=ai-model': '/settings?page=model', '/nyx?go=accounts': '/connections', '/nyx?go=playbooks': '/playbooks', '/nyx?go=helpers': '/helpers' })
 
-const badge = h('span.badge', { hidden: true })
-const links = Object.entries(SCREENS).map(([path, [label, image]]) => h('a', { href: path, data: { nav: '1' } }, icon(image), h('span', {}, label), path === '/activity' ? badge : ''))
 const main = h('main', { id: 'screen', tabindex: -1 })
-document.getElementById('app')?.append(main, h('nav.tabs', { 'aria-label': 'Screens' }, h('div.brand', {}, face(40)), links))
+const menu = createMenu(main)
+document.getElementById('app')?.append(menu.el, main)
 
 /** @type {Screen | undefined} */
 let screen
+/** How many screens lie under this one, so that "back" never leaves the app. */
+let depth = 0
 
 function show() {
+  const moved = MOVED[location.pathname + location.search]
+  if (moved !== undefined) history.replaceState(history.state, '', moved)
   const path = Object.hasOwn(SCREENS, location.pathname) ? location.pathname : '/'
-  const [label, , create] = SCREENS[path] ?? CHAT
+  const [label, create] = /** @type {[string, () => Screen]} */ (SCREENS[path])
   screen?.close()
   const next = screen = create()
   main.replaceChildren(next.el)
-  document.title = label === 'Chat' ? herName() : `${t(label)} · ${herName()}`
-  for (const link of links) {
-    if (link.pathname === path) link.setAttribute('aria-current', 'page')
-    else link.removeAttribute('aria-current')
-  }
+  document.title = label === '' ? herName() : `${t(label)} · ${herName()}`
+  menu.mark(path)
+  if (document.activeElement === document.body) main.focus({ preventScroll: true })
 }
 
 /** @param {string} url */
 function go(url) {
-  if (url !== location.pathname + location.search) history.pushState(null, '', url)
+  if (url !== location.pathname + location.search) {
+    depth += 1
+    history.pushState({ depth }, '', url)
+  }
   show()
 }
 
@@ -57,22 +70,21 @@ document.addEventListener('click', (event) => {
   event.preventDefault()
   go(link.pathname + link.search)
 })
-addEventListener('popstate', show)
+addEventListener('popstate', () => { depth = history.state?.depth ?? 0; show() })
+addEventListener('nyx:go', (/** @type {any} */ event) => go(event.detail))
+addEventListener('nyx:back', (/** @type {any} */ event) => {
+  if (depth > 0) { history.back(); return }
+  history.replaceState({ depth: 0 }, '', event.detail)
+  show()
+})
+// The bar on top is clear until something lies under it.
+main.addEventListener('scroll', (/** @type {any} */ event) => event.target.querySelector?.(':scope > .bar')?.classList.toggle('over', event.target.scrollTop > 6), { capture: true, passive: true })
+addEventListener('nyx:menu', () => menu.open())
 
-async function countWaiting() {
-  try {
-    // Loading it here also keeps a copy for opening the Activity screen without a connection.
-    let count = 0
-    await load('/api/activity', ({ approvals, drafts }) => { count = approvals.length + drafts.length })
-    badge.textContent = String(count)
-    badge.hidden = count === 0
-    badge.setAttribute('aria-label', t(`${count} waiting for you`))
-    await (count === 0 ? navigator.clearAppBadge?.() : navigator.setAppBadge?.(count))
-  } catch {
-    // Offline, or not allowed. The number stays.
-  }
-}
-for (const name of ['sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'online']) live.on(name, () => { void countWaiting() })
+onHome(() => {
+  // The number on the app's icon.
+  void (home.waiting === 0 ? navigator.clearAppBadge?.() : navigator.setAppBadge?.(home.waiting))?.catch(() => undefined)
+})
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => undefined)
@@ -83,11 +95,16 @@ if ('serviceWorker' in navigator) {
 // Ask the browser not to throw away what is kept for reading offline.
 void navigator.storage?.persist?.()
 
+depth = history.state?.depth ?? 0
 startDesktopAlerts()
 show()
 live.connect()
-void countWaiting()
+void loadHome()
+// Loading it here also keeps a copy for opening the Activity screen without a connection.
+void load('/api/activity', () => undefined).catch(() => undefined)
 void load('/api/nyx', ({ avatar, persona }) => {
   setLook(avatar, persona.agentName)
-  document.title = location.pathname === '/' ? herName() : document.title
+  if (location.pathname === '/') document.title = herName()
+  // Names that stand on the screen already.
+  void loadHome()
 }).catch(() => undefined)

@@ -1,7 +1,8 @@
 /** The card on which Nyx asks before she does something. */
 
 import { call } from './api.js'
-import { h, toast, when } from './dom.js'
+import { h, icon, toast, when } from './dom.js'
+import { t } from './i18n.js'
 
 /** @type {Record<string, string>} */
 const ENDINGS = {
@@ -32,17 +33,17 @@ export function questionCard(question) {
   }
   const close = (/** @type {string} */ status) => {
     card.className = 'question answered'
-    card.replaceChildren(h('small', {}, `${question.reason} `, h('b', {}, ENDINGS[status] ?? 'Answered.')))
+    card.replaceChildren(h('small', {}, question.reason, ' ', h('b', {}, ENDINGS[status] ?? 'Answered.')))
   }
   card.append(
-    h('h3', {}, title),
-    question.detail ? h('pre', { tabindex: 0 }, question.detail) : '',
+    h('h3', {}, icon('shield'), h('span', {}, title)),
+    question.detail ? h('pre', { tabindex: 0, dir: 'auto' }, /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail) : '',
     question.toolName === 'browser_cdp:takeover' ? h('p', {}, question.reason) : '',
     h('div.buttons', {},
       h('button.primary', { type: 'button', onclick: () => answer('approve') }, 'Approve'),
       h('button', { type: 'button', onclick: () => answer('deny') }, 'Deny'),
-      question.canTrust === false ? '' : h('button.plain.small.wide', { type: 'button', onclick: () => answer('trust') }, 'Approve, and don\'t ask again for this kind of step in this chat for 30 minutes')),
-    h('small', {}, `She waits until ${when(question.expiresAt).replace('Tomorrow', 'tomorrow')}. Without an answer she won't do it.`),
+      question.canTrust === false ? '' : h('button.wide', { type: 'button', onclick: () => answer('trust') }, 'Allow for 30 minutes')),
+    h('small', {}, question.canTrust === false ? '' : t('The 30 minutes count for steps like this one, only in this chat.') + ' ', `She waits until ${when(question.expiresAt).replace('Tomorrow', 'tomorrow')}. Without an answer, nothing happens.`),
   )
   return Object.assign(card, { close, answer, shownAt })
 }
