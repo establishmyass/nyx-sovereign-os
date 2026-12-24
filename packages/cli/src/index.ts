@@ -30,7 +30,7 @@ import { NyxSentinelService, buildPolicyRules, readPolicyChoices, type PendingIm
 import { NyxSkydiveService, type SkydiveCopilotDecision } from '@nyx-os/skydive'
 import { NyxWebService } from '@nyx-os/web'
 
-import { holdHome } from './backup.ts'
+import { holdHome, tidyRestores } from './backup.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
@@ -133,6 +133,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const workspaceRoot = resolvePath(options.workspaceRoot ?? env.NYX_WORKSPACE ?? process.cwd())
   mkdirSync(workspaceRoot, { recursive: true })
 
+  tidyRestores(homeDir)
   const kernel = new NyxKernel()
   const vault = new CredentialsVault({ homeDir, env })
   const resolvedAuthToken = authToken ?? vault.resolve('NYX_AUTH_TOKEN') ?? vault.resolve('SOVEREIGN_AUTH_TOKEN')
@@ -565,9 +566,16 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     agent,
     web,
     listen: async () => {
-      await http.listen()
-      // So that nobody puts a backup in place under her feet.
-      release = holdHome(homeDir)
+      // Nobody may put a backup in place under her feet. Where a disk knows no locks, she goes on without.
+      try { release = holdHome(homeDir) } catch { release = () => undefined }
+      if (release === undefined) throw new Error(`She is running already with ${homeDir}, or a backup is being brought back there.`)
+      try {
+        await http.listen()
+      } catch (error) {
+        release()
+        throw error
+      }
+      backups.tidy()
       // Only the program that serves the owner goes on with their turns, not `nyx ask` beside it.
       agent.resumeInterruptedRuns()
     },

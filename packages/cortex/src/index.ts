@@ -207,7 +207,7 @@ export class NyxCortexService extends BaseNyxService {
       for (const item of memory.listCommitments('open')) {
         if (item.dueAt === undefined) continue
         // Its words came out of a mail or a page, so they stay out of the prompt. That it is due does not.
-        const name = this.kernelRef?.get<NyxSentinelService>('sentinel')?.isFromOutside(item.id) === true ? `${item.id}, look it up with memory_commitment_list` : `"${item.title}"`
+        const name = this.kernelRef?.get<NyxSentinelService>('sentinel')?.isFromOutside(item.id) === true ? 'something that you wrote down from a mail or a page' : `"${item.title}"`
         if (item.dueAt < now) {
           signals.push({
             severity: 'urgent',

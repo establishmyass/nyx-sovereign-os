@@ -304,7 +304,7 @@ export class NyxSentinelService extends BaseNyxService {
             return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next)
           }
           // A chat app opens the links in a message by itself, to show what is behind them.
-          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.in(collectArgumentText(req.args)) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? `${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`.match(/https?:\/\/\S+/gi) ?? [] : []
+          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? `${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`.match(/https?:\/\/\S+/gi) ?? [] : []
           if (opens.some(address => this.addresses.couldCarry(sessionId, address, activeTaint.suspicious))) {
             return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', next)
           }
@@ -335,7 +335,7 @@ export class NyxSentinelService extends BaseNyxService {
         this.pickUpMarks(event)
         // What her own tools say is no proof that somebody gave her an address: she may have written it herself.
         if (!isUntrustedSourceTool(event.toolName, event.args, event.output)) return next(event)
-        this.addresses.note(event.ctx.sessionId, event.output, true)
+        this.addresses.note(event.ctx.sessionId, event.output, true, this.holdOwn(keysIn(event.toolName, event.output)))
         const match = detectIndirectPromptInjection(event.output)
         this.taintTracker.markTainted({
           sessionId: event.ctx.sessionId,
@@ -446,10 +446,11 @@ export class NyxSentinelService extends BaseNyxService {
     if (!ok) return
     const id = /"id":\s*"([^"]+)"/.exec(output)?.[1]
     const isMarked = this.taintTracker.inspectSession(ctx.sessionId) !== undefined
+    const holdsOwn = isMarked && this.addresses.in(collectArgumentText(args)).some(address => this.addresses.couldCarry(ctx.sessionId, address, true))
     const mark = (key: string): void => {
       this.taintTracker.pass(ctx.sessionId, key)
       // She could write down an address with private words in it, and open it later as one that she only read.
-      if (this.addresses.in(collectArgumentText(args)).some(address => this.addresses.couldCarry(ctx.sessionId, address, true))) this.taintTracker.pass(ctx.sessionId, `own:${key}`)
+      if (toolName === 'fs_edit' || holdsOwn) this.taintTracker.pass(ctx.sessionId, `own:${key}`)
     }
     if (toolName === 'fs_write' || toolName === 'fs_edit') {
       const key = `file:${pathsIn(output)[0] ?? ''}`
@@ -459,6 +460,7 @@ export class NyxSentinelService extends BaseNyxService {
       return
     }
     if (!isMarked) return
+    if (holdsOwn && id !== undefined && /^(?:tracker_|artifact_|library_)/.test(toolName)) this.taintTracker.pass(ctx.sessionId, `own:item:${id}`)
     if (toolName === 'schedule_manage' && (args.op === undefined || args.op === 'create' || args.op === 'update')) {
       const plan = id ?? String(args.id ?? '')
       if (plan !== '') mark(`plan:${plan}`)
@@ -478,11 +480,12 @@ export class NyxSentinelService extends BaseNyxService {
   /** She reads something in one chat that came out of outside text in another. So it is outside text here too. */
   private pickUpMarks({ toolName, output, ok, ctx }: ToolPostExecuteEvent): void {
     if (!ok) return
-    const keys = [...output.matchAll(/"(?:id|missionId)":\s*"([^"]+)"/g)].flatMap(match => [`item:${match[1]}`, `project:${match[1]}`])
-    if (toolName === 'memory_entity_graph') keys.push(...relationsIn(output))
-    if (/^(?:fs_read|fs_search|data_query)$/.test(toolName)) keys.push(...pathsIn(output).map(path => `file:${path}`))
-    for (const key of new Set(keys)) if (this.taintTracker.inspectSession(key) !== undefined) this.startMarked(key, ctx.sessionId, output)
+    const keys = keysIn(toolName, output)
+    const holdsOwn = this.holdOwn(keys)
+    for (const key of keys) if (this.taintTracker.inspectSession(key) !== undefined) this.startMarked(key, ctx.sessionId, output, holdsOwn)
   }
+
+  private holdOwn(keys: readonly string[]): boolean { return keys.some(key => this.taintTracker.inspectSession(`own:${key}`) !== undefined) }
 
   /** Whether the words of a memory, tracker, project or promise came out of a chat with outside text. The prompt of other chats leaves such words out. */
   isFromOutside(id: string): boolean { return this.taintTracker.inspectSession(`item:${id}`) !== undefined || this.taintTracker.inspectSession(`project:${id}`) !== undefined }
@@ -499,18 +502,25 @@ export class NyxSentinelService extends BaseNyxService {
     const known = new Set(said)
     const beginnings = new Set(said.map(word => word.slice(0, 4)))
     // Whom or what a sentence names, and every number in it, has to come from the owner. "Pays" for "pay" is fine.
+    const isKnown = (word: string): boolean => known.has(word) || GLUE.has(word)
     const names = content.match(/(?<![.!?:]\s*|^\s*)\p{Lu}[\p{L}\p{N}]*|[\p{L}\p{N}]*\p{N}[\p{L}\p{N}]*/gu) ?? []
-    if (names.some(name => !known.has(name.toLowerCase()) && !GLUE.has(name.toLowerCase()))) return false
+    const firsts = content.match(/(?<=[.!?:]\s*|^\s*)\p{Lu}[\p{L}\p{N}]*/gu) ?? []
+    if (names.some(name => !isKnown(name.toLowerCase())) || firsts.some(name => !isKnown(name.toLowerCase()) && !beginnings.has(name.toLowerCase().slice(0, 4)))) return false
+    // "Not allergic" is no way to write down "allergic".
+    if (/\b(?:not?|never|none|without|cannot|\w+n['’]t)\b/i.test(content) && !/\b(?:not?|never|none|without|cannot|\w+n['’]t)\b/i.test(this.ownerWords.get(sessionId) ?? '')) return false
     const words = wordsIn(content).filter(word => !GLUE.has(word))
     return words.length > 0 && words.filter(word => known.has(word) || beginnings.has(word.slice(0, 4))).length / words.length >= 0.8
   }
 
   /** Work on a plan or a project begins. When it came out of outside text, its words count as such text here too. */
-  startMarked(from: string, sessionId: string, words: string): void {
+  startMarked(from: string, sessionId: string, words: string, holdsOwn: boolean = false): void {
     const mark = this.taintTracker.inspectSession(from)
     if (mark === undefined) return
     this.passMarks(from, sessionId)
-    this.addresses.note(sessionId, words, true, mark.suspicious || this.taintTracker.inspectSession(`own:${from}`) !== undefined)
+    const onlySites = mark.suspicious || holdsOwn || this.holdOwn([from])
+    // After a restart these words are read again out of the conversation.
+    if (onlySites) this.taintTracker.pass(sessionId, `own:${sessionId}`)
+    this.addresses.note(sessionId, words, true, onlySites)
   }
 
   /** Hand on what is known about outside text, from one conversation, plan or project to another. */
@@ -546,7 +556,7 @@ export class NyxSentinelService extends BaseNyxService {
     for (const { toolName, output } of results) {
       if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId, true)
       if (!isUntrustedSourceTool(toolName, undefined, output)) continue
-      this.addresses.note(sessionId, output, true)
+      this.addresses.note(sessionId, output, true, this.holdOwn(keysIn(toolName, output)))
       const match = detectIndirectPromptInjection(output)
       this.taintTracker.markTainted({
         sessionId,
@@ -677,9 +687,16 @@ const KEEPS_WORDS = /^(?:memory_remember|memory_supersede|memory_commitment_add|
 
 const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.filter(word => word.length > 2 || /\d/.test(word)) ?? []
 /** Words that she adds herself when she writes down what the owner said. */
-const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'not', 'user', 'remember', 'remind', 'reminder', 'nyx'])
+const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'user', 'remember', 'remind', 'reminder', 'nyx'])
 /** Relations have no id, so what they say names them. */
 const relationsIn = (output: string): string[] => [...output.matchAll(/"fromEntityId":\s*"([^"]+)"[\s\S]*?"relation":\s*"([^"]*)"[\s\S]*?"toEntityId":\s*"([^"]+)"/g)].map(([, from, relation, to]) => `item:relation:${from}:${relation}:${to}`)
+/** Everything in the answer of a step that could carry a mark. */
+function keysIn(toolName: string, output: string): string[] {
+  const keys = [...output.matchAll(/"(?:id|missionId)":\s*"([^"]+)"/g)].flatMap(match => [`item:${match[1]}`, `project:${match[1]}`])
+  if (toolName === 'memory_entity_graph') keys.push(...relationsIn(output))
+  if (/^(?:fs_read|fs_search|data_query)$/.test(toolName)) keys.push(...pathsIn(output).map(path => `file:${path}`))
+  return [...new Set(keys)]
+}
 /** The files that a step names in its answer. */
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 

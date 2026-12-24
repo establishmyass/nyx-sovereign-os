@@ -21,6 +21,8 @@ export {
   parseEnvFile,
   type SecretSourceKind,
   type SecretStatusEntry,
+  openVault,
+  vaultKeyFrom,
 } from './vault.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'

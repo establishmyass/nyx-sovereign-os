@@ -288,7 +288,7 @@ function isFrom(word: string, { from, address }: { readonly from: string, readon
     if (real.endsWith(`@${word}`) || real.endsWith(`.${word}`)) return true
     // "J.Crew" is a name, and "bank.example" a site that somebody could put into their name.
     const ending = word.split('.').at(-1) ?? ''
-    if (!/^(?:com|net|org|edu|gov|mil|int|biz|io|co|us|uk|de|fr|ca|au|eu|nl|es|ch|at|in|jp|cn|ru|br|me|tv|ai|vn)$/.test(ending) && real.startsWith(`${word}@`)) return true
+    if (!/^(?:com|net|org|edu|gov|mil|int|biz|io|co|us|uk|de|fr|ca|au|eu|nl|es|ch|at|in|jp|cn|ru|br|me|tv|ai|vn|ie|it|pl|se|no|dk|fi|be|nz|za|kr|sg|hk|tw|th|my|ph|mx|ar|cl|pt|gr|cz|hu|ro|tr|il|ae|bank|app|dev|shop|store|online|info|insurance|finance|money|pay|credit)$/.test(ending) && real.startsWith(`${word}@`)) return true
     if (ending.length <= 3 || /^(?:info|shop|store|online|club|site|tech|name|email|cloud|app|example|bank|live|life|world|group|team|news|email|company)$/.test(ending)) return false
   }
   return from.toLowerCase().includes(word)

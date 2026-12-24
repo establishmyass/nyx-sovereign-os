@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -106,6 +106,39 @@ describe('backups', () => {
     await stop()
     await importSovereignBackup({ homeDir: other, inPath: ownNight })
     expect((await boot(other)).vault.resolve('BRAVE_API_KEY')).toBe('standin-key')
+  })
+
+  it('takes back a restore that was cut off, and never puts one in place that she could not start with', async () => {
+    const first = await boot(home)
+    first.vault.setSecret('BRAVE_API_KEY', 'standin-key')
+    await expect(boot(home)).rejects.toThrow('running already')
+    os = first
+    await stop()
+    const night = join(folder, 'night.nyxbak')
+    await exportSovereignBackup({ homeDir: home, outPath: night })
+    const key = readFileSync(join(home, '.master.key'), 'utf8')
+
+    // The power went out after the old parts were set aside and some new ones were in place.
+    const aside = join(home, 'before-restore-x')
+    mkdirSync(aside)
+    writeFileSync(join(aside, '.unfinished'), 'state\nsettings.json')
+    renameSync(join(home, 'state'), join(aside, 'state'))
+    renameSync(join(home, 'vault.enc.json'), join(aside, 'vault.enc.json'))
+    mkdirSync(join(home, 'state'))
+    writeFileSync(join(home, 'settings.json'), '{}')
+    mkdirSync(join(home, '.restoring-x'))
+    expect((await boot(home)).vault.resolve('BRAVE_API_KEY')).toBe('standin-key')
+    await stop()
+    expect(readdirSync(home).filter(name => /restor/.test(name))).toEqual([])
+
+    // A night of this server on another one, opened with its key.
+    const other = join(folder, 'other')
+    await importSovereignBackup({ homeDir: other, inPath: night, passphrase: key })
+    expect((await boot(other)).vault.resolve('BRAVE_API_KEY')).toBe('standin-key')
+    await stop()
+    // Without the key of its vault, a copy would be of no use.
+    writeFileSync(join(home, '.master.key'), 'b'.repeat(64))
+    await expect(exportSovereignBackup({ homeDir: home, outPath: join(folder, 'copy'), passphrase: PHRASE })).rejects.toThrow('NYX_MASTER_KEY')
   })
 
   it('makes one every night, keeps seven, and makes up for a night when it was off', async () => {
