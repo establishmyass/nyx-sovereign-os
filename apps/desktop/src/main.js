@@ -5,27 +5,31 @@
  * The pages get no access to this computer. They can only use the calls in preload.cjs.
  */
 
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences, Tray } from 'electron'
 import { isOnServer, mayOpenOutside, readServerAddress } from './address.js'
 import { setAutostart } from './autostart.js'
 import { openSettings } from './settings.js'
 
 const here = (/** @type {string} */ path) => fileURLToPath(new URL(path, import.meta.url))
 const ICON = here('../assets/icon.png')
+const isMac = process.platform === 'darwin'
 const CONNECT_PAGE = here('connect.html')
 const PARTITION = 'persist:nyx'
 
-// The voices that Linux itself has.
-app.commandLine.appendSwitch('enable-speech-dispatcher')
-// On Wayland the desktop asks the owner whether the app may have a shortcut.
-app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal')
+if (process.platform === 'linux') {
+  // The voices that Linux itself has.
+  app.commandLine.appendSwitch('enable-speech-dispatcher')
+  // On Wayland the desktop asks the owner whether the app may have a shortcut.
+  app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal')
+}
 // A hidden window would sleep, and she couldn't show an alert.
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 
 app.setName('Nyx')
+// Windows shows alerts only for a program that it knows. The setup program writes the same name into the start menu.
+app.setAppUserModelId('os.nyx.desktop')
 const settings = openSettings(join(app.getPath('userData'), 'settings.json'))
 
 /** @type {BrowserWindow | undefined} */
@@ -146,7 +150,10 @@ function setUpSession() {
     return ['clipboard-sanitized-write', 'screen-wake-lock', 'persistent-storage'].includes(permission)
   }
   nyx.setPermissionRequestHandler((contents, permission, answer, details) => {
-    answer(may(permission, details.requestingUrl ?? contents.getURL(), /** @type {any} */ (details)))
+    const isAllowed = may(permission, details.requestingUrl ?? contents.getURL(), /** @type {any} */ (details))
+    // macOS asks the owner too, once.
+    if (isAllowed && isMac && permission === 'media') void systemPreferences.askForMediaAccess('microphone').then(answer, () => answer(false))
+    else answer(isAllowed)
   })
   nyx.setPermissionCheckHandler((_contents, permission, origin, details) => may(permission, origin, /** @type {any} */ (details)))
 }
@@ -190,7 +197,10 @@ function registerCalls() {
     const before = settings.get()
     const after = settings.set({ shortcut, openAtLogin })
     if (after.shortcut !== before.shortcut) registerShortcut()
-    if (after.openAtLogin !== before.openAtLogin) setAutostart(after.openAtLogin, command)
+    if (after.openAtLogin !== before.openAtLogin) {
+      if (process.platform === 'linux') setAutostart(after.openAtLogin, command)
+      else app.setLoginItemSettings({ openAtLogin: after.openAtLogin, path: process.execPath, args: [...command.slice(1), '--hidden'] })
+    }
     return state()
   })
   handle('nyx:notify', isServerPage, ({ title, body, url }) => {
@@ -223,7 +233,8 @@ function registerCalls() {
 }
 
 function createTray() {
-  tray = new Tray(here('../assets/tray.png'))
+  // The menu bar of macOS colors a plain black shape itself.
+  tray = new Tray(here(isMac ? '../assets/trayTemplate.png' : '../assets/tray.png'))
   tray.setToolTip('Nyx')
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Nyx', click: () => show() },
@@ -232,7 +243,8 @@ function createTray() {
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
   ]))
-  tray.on('click', toggle)
+  // On macOS a click opens the menu.
+  if (!isMac) tray.on('click', toggle)
 }
 
 function createMenu() {
@@ -242,6 +254,7 @@ function createMenu() {
       { label: 'Reload', accelerator: 'CommandOrControl+R', click: () => { void openNyx() } },
       { type: 'separator' },
       { label: 'Close the window', accelerator: 'CommandOrControl+W', click: () => win?.close() },
+      ...(isMac ? /** @type {Electron.MenuItemConstructorOptions[]} */ ([{ role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }]) : []),
       { label: 'Quit', accelerator: 'CommandOrControl+Q', click: () => app.quit() },
     ] },
     { role: 'editMenu' },
@@ -262,10 +275,11 @@ if (!app.requestSingleInstanceLock()) {
     setUpSession()
     registerCalls()
     createMenu()
-    if (existsSync(here('../assets/tray.png'))) createTray()
+    createTray()
     const window = createWindow()
     registerShortcut()
-    if (!process.argv.includes('--hidden')) window.once('ready-to-show', () => show())
+    const isQuiet = process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin)
+    if (!isQuiet) window.once('ready-to-show', () => show())
     void openNyx()
   })
 }

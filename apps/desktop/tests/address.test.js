@@ -45,7 +45,8 @@ test('keeps good settings and forgets broken ones', () => {
     const file = join(folder, 'app', 'settings.json')
     assert.deepEqual(openSettings(file).get(), DEFAULTS)
     openSettings(file).set({ server: 'https://nyx.example.com', shortcut: '', window: { width: 900, height: 700, x: 5, y: 6 } })
-    assert.equal(statSync(file).mode & 0o777, 0o600)
+    // Windows keeps other people out of the folder instead.
+    if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
     openSettings(file).set({ server: 'http://evil.test', shortcut: 'N', openAtLogin: 'yes', other: 1 })
     const after = openSettings(file).get()
     assert.deepEqual(after, { server: 'https://nyx.example.com', shortcut: '', openAtLogin: false, window: { width: 900, height: 700, x: 5, y: 6 } })
