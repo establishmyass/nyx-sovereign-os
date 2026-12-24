@@ -2,7 +2,11 @@
 
 Your VPS has **no GPU** and never hosts local model weights. Run this zero-dependency Node.js daemon on your **home PC** (Windows / macOS / Linux) running Ollama, LM Studio, vLLM, or llama.cpp so Nyx OS v4.1 routes `pc-gpu-preferred` and `sovereign-local` traffic to your home GPU while awake — and seamlessly falls back to **Claude Max / ChatGPT Pro / Gemini Ultra 5x / X Premium / DeepSeek API** whenever your PC sleeps.
 
-## Option A — 6-Digit Pairing Code (Recommended, Zero Manual Secret)
+## Option A: six digits (recommended)
+
+In the app, open Devices, then Your computers, and press **Connect**. Run the line it shows on your PC, in the folder with Nyx's code, and then the one that it prints. Each PC gets a key of its own. When you remove a PC there, its key stops working at once, and the others go on.
+
+`--enable-skydive` also lets her see the screen of this PC, and click or type there after your yes. Leave it out if you only want your GPU.
 
 Open **Skydive Live** in the advanced view (`/cockpit`) and click **Make a 6-digit code**, then run:
 
