@@ -393,11 +393,12 @@ export class AgentSessionStore {
     }
   }
 
-  listMessages(sessionId: string, limit: number = 200): StoredMessageRecord[] {
+  /** The newest messages of a conversation, oldest first. `beforeId` reaches further back. */
+  listMessages(sessionId: string, limit: number = 200, beforeId: number = Number.MAX_SAFE_INTEGER): StoredMessageRecord[] {
     const clamped = Math.max(1, Math.min(1000, Math.floor(limit)))
-    const rows = this.db.prepare(
-      'SELECT * FROM messages WHERE session_id = ? ORDER BY id ASC LIMIT ?',
-    ).all(sessionId, clamped) as SqlRow[]
+    const rows = (this.db.prepare(
+      'SELECT * FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?',
+    ).all(sessionId, beforeId, clamped) as SqlRow[]).reverse()
     return rows.map((row) => {
       const toolCallId = typeof row.tool_call_id === 'string' ? row.tool_call_id : undefined
       const toolName = typeof row.tool_name === 'string' ? row.tool_name : undefined

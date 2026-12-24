@@ -103,10 +103,10 @@ function parseSubscriptions(raw: string | undefined): SubscriptionPlanId[] {
  * The conversation for a chat, and who can read it. Rooms get their own session ids, so a room never continues
  * a private conversation.
  */
-function chatPlace(isPrivate: boolean, app: string, place: string): { sessionId: string, audience: ChatAudience } {
+function chatPlace(isPrivate: boolean, app: string, place: string): { sessionId: string, audience: ChatAudience, durable: boolean } {
   return isPrivate
-    ? { sessionId: `${app}:${place}`, audience: 'private' }
-    : { sessionId: `room:${app}:${place}`, audience: 'shared' }
+    ? { sessionId: `${app}:${place}`, audience: 'private', durable: true }
+    : { sessionId: `room:${app}:${place}`, audience: 'shared', durable: false }
 }
 
 /** Telegram gives groups a negative id. A private chat has the id of its user. */
@@ -164,6 +164,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const sentinel = await kernel.mount(new NyxSentinelService({
     auditDbPath: join(dbDir, 'sentinel-audit.sqlite'),
+    approvalsDbPath: join(dbDir, 'approvals.sqlite'),
     blockOnAsk: options.sentinelBlockOnAsk ?? true,
     rules: buildPolicyRules(),
     workspaceRoot,
@@ -404,6 +405,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       const res = await agent.chat({
         sessionId: telegramSessionId(chatId),
         audience: isPrivate ? 'private' : 'shared',
+        durable: isPrivate,
         message: effectiveText,
         ...(attachments.length > 0 ? { attachments } : {}),
         actor: `telegram:${userId}`,
@@ -422,6 +424,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   channels.setWhatsAppHook(async (msg) => {
     const res = await agent.chat({
       sessionId: `wa:${msg.from}`,
+      durable: true,
       message: msg.text,
       actor: `whatsapp:${msg.from}`,
     })
@@ -477,6 +480,15 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const offApproval = kernel.on<PendingImApproval>('sentinel:approval-requested', (approval) => {
     void channels.telegram?.sendApprovalRequest(approval)
   })
+  const offResumed = kernel.on<{ sessionId: string, title: string, text: string }>('agent:resumed-answer', ({ sessionId, title, text }) => {
+    if (text.trim().length === 0) return
+    const telegramChat = /^tg:(\d+)$/.exec(sessionId)?.[1]
+    if (telegramChat !== undefined && channels.telegram !== undefined) {
+      void channels.telegram.sendMessage(telegramChat, text).catch(() => undefined)
+    } else {
+      void pulse.notify({ title: `Finished: ${title.slice(0, 80)}`, body: text.slice(0, 600), urgency: 'normal', source: 'resumed' }).catch(() => undefined)
+    }
+  })
   const offAuth = kernel.on<SignInEvent>('auth:event', (event) => {
     const notice = describeSignIn(event)
     void pulse.notify({ ...notice, urgency: 'high', source: 'sign-in' }).catch(() => undefined)
@@ -506,11 +518,17 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     cortex,
     agent,
     web,
-    listen: () => http.listen(),
+    listen: async () => {
+      await http.listen()
+      // Only the program that serves the owner goes on with their turns, not `nyx ask` beside it.
+      agent.resumeInterruptedRuns()
+    },
     shutdown: async () => {
+      sentinel.prepareShutdown()
       offApproval()
       offDraft()
       offAuth()
+      offResumed()
       await http.close()
       await kernel.shutdown()
     },

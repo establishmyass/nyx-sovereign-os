@@ -65,7 +65,7 @@ describe('@nyx-os/sentinel', () => {
 
     const pending = sentinel.createPendingApproval({ sessionId: 's3', toolName: 'ssh_exec', reason: 'test' })
     expect(sentinel.decidePending(pending.approval.code, 'trust', 'owner')).toBe(true)
-    expect(await pending.promise).toBe('trust')
+    expect(await pending.promise).toBe('approved')
     expect(sentinel.activeTrustLeases().length).toBe(1)
   })
 

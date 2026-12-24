@@ -19,7 +19,8 @@ export interface HttpRouteSpec {
 }
 
 export interface SseStreamHandle {
-  send(event: string, data: unknown): void
+  /** `id` lets a browser say where it stopped when it connects again. */
+  send(event: string, data: unknown, id?: number): void
   comment(text: string): void
   close(): void
 }
@@ -126,9 +127,9 @@ export function openSseStream(res: ServerResponse): SseStreamHandle {
   })
   res.flushHeaders()
   return {
-    send(event: string, data: unknown): void {
+    send(event: string, data: unknown, id?: number): void {
       if (res.writableEnded) return
-      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+      res.write(`${id === undefined ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
     },
     comment(text: string): void {
       if (res.writableEnded) return

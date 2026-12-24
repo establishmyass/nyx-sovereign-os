@@ -85,8 +85,10 @@ export interface AuditVerifyResult {
 export interface PendingImApproval {
   readonly code: string
   readonly sessionId: string
+  readonly runId?: string
   readonly toolName: string
   readonly reason: string
+  readonly createdAt?: number
   readonly expiresAt: number
   /** The exact action, with known secrets masked. */
   readonly detail: string
