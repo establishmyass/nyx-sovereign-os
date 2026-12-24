@@ -3,7 +3,7 @@ importScripts('/app/js/db.js')
 
 const CACHE = `nyx-${VERSION}`
 const SHELL = '/'
-const SCREENS = ['/', '/activity', '/nyx', '/devices']
+const SCREENS = ['/', '/activity', '/library', '/nyx', '/devices']
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {

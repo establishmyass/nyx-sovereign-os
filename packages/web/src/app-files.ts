@@ -30,6 +30,8 @@ const APP_CSP = [
   'img-src \'self\' data: blob:',
   'media-src \'self\' data: blob:',
   'connect-src \'self\'',
+  // Pages from the library. A frame can't go anywhere else.
+  'frame-src \'self\'',
   'worker-src \'self\'',
   'manifest-src \'self\'',
   'form-action \'self\'',
@@ -38,7 +40,7 @@ const APP_CSP = [
 ].join('; ')
 
 /** The addresses of the app's own screens. All of them open the same page. */
-export const APP_SCREENS = ['/', '/activity', '/nyx', '/devices'] as const
+export const APP_SCREENS = ['/', '/activity', '/library', '/nyx', '/devices'] as const
 
 interface AppFile {
   readonly type: string

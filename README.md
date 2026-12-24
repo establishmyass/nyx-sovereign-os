@@ -2,11 +2,11 @@
 
 **Pure Zero-Dependency Sovereign Personal AI Agent OS Micro-Kernel**
 
-Independent 16-package `@nyx-os/*` TypeScript 6 + Node.js 24 micro-kernel with **0 external runtime dependencies** and **102 native tools** — engineered as a closed-loop, self-hosted superset of Grok Bot and Meta Muse on a GPU-less VPS paired with your home PC GPU.
+Independent 16-package `@nyx-os/*` TypeScript 6 + Node.js 24 micro-kernel with **0 external runtime dependencies** and **106 native tools** — engineered as a closed-loop, self-hosted superset of Grok Bot and Meta Muse on a GPU-less VPS paired with your home PC GPU.
 
 Repository: [`https://github.com/establishmyass/nyx-sovereign-os`](https://github.com/establishmyass/nyx-sovereign-os)
 
-## Core Architecture (16 Packages · 102 Native Tools)
+## Core Architecture (16 Packages · 106 Native Tools)
 
 - **L0 `@nyx-os/kernel`**: DI micro-kernel, waterfall interceptors, AES-256-GCM credentials vault (auto-discovers `<homeDir>/.env`, zero-leak `listSecretStatus`), literal-safe prompt registry, tool registry with `rawInputSchema` pass-through, HTTP/SSE auth server with baseline security headers (`nosniff`, `no-referrer`) and per-IP brute-force `429` rate limiting.
 - **L1 `@nyx-os/llm`**: Native Anthropic, Gemini, and OpenAI-compatible SSE drivers with **29 Magpie-aligned Dec-2026 provider presets** (`yetone/magpie` + `models.dev`), **built-in OAuth 2.0 S256 PKCE, GitHub Copilot Device Code flow, and automatic `refresh_token` rotation** (`@nyx-os/llm/oauth`), **live `/models` discovery**, **custom OpenAI/Anthropic/Gemini providers**, **`reasoning_effort`**, **Zhipu/Z.ai HTTP-200 refusal envelope decoding**, **ephemeral prompt caching**, **jittered exponential backoff retries**, **multimodal attachments**, dynamic `pc-gpu` endpoint resolution, pre-token failover, and **STT/TTS** with zero-key browser speech fallback.
@@ -82,6 +82,8 @@ Her workspace is `NYX_WORKSPACE`, or the folder you started her in.
 - **A plain yes:** when she asks before a step, you can also write yes or no. That counts only for a single question that you can see. You can change your last message, have her answer again, name a chat or save it as a file. Steps she took for the earlier version stay done, and she knows it.
 - **Mail and calendar:** under Nyx, Mail and calendar, connect Gmail, Outlook, iCloud, Yahoo, Fastmail or any provider with IMAP and CalDAV, or add a calendar by its private link. She finds and reads mail, sees where events overlap, and prepares answers and events. Each one shows as a card in the chat, where you send it, change it or say no. Passwords stay encrypted on your server and never reach the AI model. What she reads does go to the model.
 - **Your clock:** she knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
+- **Library:** ask for a report, a dashboard, slides or a diagram, and it stands in the Library, where you can have it changed, bring the version before back, save it or share it. A tracker is a list that you both keep: habits, spending, workouts, things to do. You tick and add rows in the app, she adds what you mention in a chat, and it draws totals, goals and a chart. A page can show a tracker and is then always up to date. Files in her workspace stand there too.
+- **Sharing:** only you can open the Library. A link for others is made when you press Share, or when you say yes to her question. It works for up to 30 days, and you can end it at any time.
 - **Reminders and jobs:** ask in your own words. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. Under Activity, Planned, you start with a morning brief, check-ins, a look at tomorrow or a weekly review, change what they say and when, pause them, or run one now. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service (`POST /hooks/…`). What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
 - **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under Activity and answer it there.
 - **Her tools:** she sees about 30 everyday tools and looks up the others when she needs them. That costs less than half as much per message, and she picks the right one more easily.
