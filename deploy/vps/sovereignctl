@@ -46,8 +46,7 @@ case "$cmd" in
       -v sovereign_sovereign_data:/data/sovereign:ro \
       -v "$BACKUP_DIR":/backups \
       debian:trixie-slim \
-      tar -czf "/backups/sovereign-backup-${stamp}.tar.gz" -C /data sovereign
-    chmod 600 "$out"
+      sh -c "umask 077 && tar -czf '/backups/sovereign-backup-${stamp}.tar.gz' -C /data sovereign && chown $(id -u):$(id -g) '/backups/sovereign-backup-${stamp}.tar.gz'"
     echo "Backup created: $out"
     ;;
   restore)
