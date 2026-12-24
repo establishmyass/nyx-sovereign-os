@@ -172,7 +172,8 @@ export class TelegramBotBridge {
     const res = await this.fetchImpl(this.apiUrl(method), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      // Telegram opens the links in a message to show what is behind them, before the owner has seen it.
+      body: JSON.stringify(/^(?:sendMessage|editMessageText)$/.test(method) ? { link_preview_options: { is_disabled: true }, ...body } : body),
       ...(signal === undefined ? {} : { signal }),
     })
     const data = await res.json() as { ok?: boolean; result?: unknown; description?: string }
