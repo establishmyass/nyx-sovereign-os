@@ -25,6 +25,30 @@ jobs:
       - run: pnpm run build
       - run: pnpm test
 
+  # Mail and calendar with real servers, because every one of them reads the rules in its own way.
+  mail:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dovecot-imapd > /dev/null
+          sudo systemctl stop dovecot dovecot.socket || true
+          python3 -m venv /tmp/radicale && /tmp/radicale/bin/pip install -q radicale==3.9.4
+      - run: sudo scripts/check-mail/servers.sh /tmp/check-mail /tmp/radicale/bin/radicale
+      - run: node scripts/check-mail/check.mjs
+      - if: failure()
+        run: sudo tail -n 50 /tmp/check-mail/*.log
+
   # The server setup from deploy/vps, started the way the guide says, with a stand-in for the AI model.
   server:
     runs-on: ubuntu-latest

@@ -2,6 +2,7 @@
 
 import { call } from './api.js'
 import { h, toast } from './dom.js'
+import * as live from './live.js'
 
 /** What it is, the button for yes, and what stands there afterwards. */
 /** @type {Record<string, [string, string, string]>} */
@@ -20,6 +21,16 @@ const HIDDEN = new Set(['technical', 'inReplyTo', 'references', 'text', 'body', 
 
 /** @param {number} size */
 const showSize = size => size > 1_000_000 ? `${(size / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1000))} KB`
+
+/** @param {{ start: number, end: number, isAllDay: boolean }} event */
+function showWhen({ start, end, isAllDay }) {
+  // Only a day has no time, and it ends when the next one begins.
+  const last = isAllDay ? end - 3_600_000 : end
+  const day = (/** @type {number} */ at) => new Date(at).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })
+  const time = (/** @type {number} */ at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  if (isAllDay) return day(start) === day(last) ? `${day(start)}, all day` : `${day(start)} to ${day(last)}`
+  return day(start) === day(last) ? `${day(start)}, ${time(start)} to ${time(last)}` : `${day(start)}, ${time(start)} to ${day(last)}, ${time(last)}`
+}
 
 /** @param {any} draft @param {() => unknown} [onDone] */
 export function draftCard(draft, onDone) {
@@ -61,7 +72,7 @@ export function draftCard(draft, onDone) {
     payload = now
     const words = now.text ?? now.body
     form = undefined
-    const rows = Object.entries(now).filter(([name, value]) => !HIDDEN.has(name) && value !== '' && name !== 'title' && !(name === 'subject' && draft.kind.startsWith('mail:')))
+    const rows = Object.entries({ ...now, ...(typeof now.technical?.start === 'number' ? { when: showWhen(now.technical) } : {}) }).filter(([name, value]) => !HIDDEN.has(name) && value !== '' && name !== 'title' && !(name === 'subject' && draft.kind.startsWith('mail:')))
       .map(([name, value]) => h('div', {}, h('dt', {}, LABELS[name] ?? name), h('dd', { dir: 'auto' }, typeof value === 'string' ? value : JSON.stringify(value))))
     card.replaceChildren(
       h('small', {}, kind),
@@ -107,3 +118,10 @@ export function draftSlot(id) {
   call(`/api/drafts?ids=${encodeURIComponent(id)}`).then(({ drafts: [draft] }) => { if (draft !== undefined) slot.append(draftCard(draft)) }, () => undefined)
   return slot
 }
+
+// It was decided on another device, or under Activity.
+live.on('forge:draft-decided', ({ id, status }) => {
+  const slot = slots.get(id)
+  if (slot === undefined || status === 'pending' || slot.querySelector('.question:not(.answered)') === null) return
+  call(`/api/drafts?ids=${encodeURIComponent(id)}`).then(({ drafts: [draft] }) => { if (draft !== undefined) slot.replaceChildren(draftCard(draft)) }, () => undefined)
+})

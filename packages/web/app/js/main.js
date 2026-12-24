@@ -69,7 +69,7 @@ async function countWaiting() {
     // Offline, or not allowed. The number stays.
   }
 }
-for (const name of ['sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'online']) live.on(name, () => { void countWaiting() })
+for (const name of ['sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'online']) live.on(name, () => { void countWaiting() })
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => undefined)

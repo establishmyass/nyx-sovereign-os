@@ -46,7 +46,7 @@ export default async function ({ page, api, answer, wait, until }) {
       await page.open('/?new=1')
       await page.write('Is there anything new in my mail?')
       await page.sees('Hi Mom')
-      await page.sees('Mon 2026-12-28 15:00 to 16:00')
+      await page.sees('Monday, December 28, 3:00 PM to 4:00 PM')
       await page.shot('44-drafts')
       await page.press('Change')
       await page.fill('Mail', 'Hi Mom,\n\nYes! I bring dessert.')
