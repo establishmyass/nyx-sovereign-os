@@ -33,6 +33,13 @@ import {
   type CommerceOrderCheck,
 } from './artifacts.ts'
 import {
+  AudienceMismatchError,
+  renderNonPrivatePrompt,
+  resolveAudience,
+  toolsForAudience,
+  type ChatAudience,
+} from './audience.ts'
+import {
   extractCompanionSignals,
   type CompanionExtractionResult,
   type ExtractedCommitmentSignal,
@@ -80,6 +87,7 @@ import {
 export {
   AgentSessionStore,
   ArtifactAndCommerceStore,
+  AudienceMismatchError,
   MinimalCdpClient,
   SkillStore,
   TOOL_OUTPUT_PRUNE_CHARS,
@@ -109,11 +117,13 @@ export {
   searchToolSchemas,
   selectToolsForTurn,
   signShareToken,
+  toolsForAudience,
   verifyShareToken,
   wrapSandboxedCommand,
   type ArtifactKind,
   type ArtifactRecord,
   type BrowserRemoteInput,
+  type ChatAudience,
   type CommerceOrderCheck,
   type CompanionExtractionResult,
   type ExtractedCommitmentSignal,
@@ -150,6 +160,10 @@ export interface AgentChatRequest {
   readonly reasoningEffort?: ReasoningEffort
   readonly maxSteps?: number
   readonly actor?: string
+  /** Who can read the answer. Default `private`. See `audience.ts`. */
+  readonly audience?: ChatAudience
+  /** Limit the turn to these tools, for example when a limited helper hands work on. */
+  readonly allowedTools?: ReadonlySet<string>
   readonly signal?: AbortSignal
   readonly onEvent?: (event: AgentChatEvent) => void
 }
@@ -265,6 +279,7 @@ export class NyxAgentService extends BaseNyxService {
   private readonly opts: NyxAgentOptions
   private readonly disposers: Disposer[] = []
   private readonly activeRuns = new Map<string, AbortController>()
+  private readonly runningTasks = new Set<string>()
   private readonly sessionUnlockedTools = new Map<string, Set<string>>()
   private storeInstance: AgentSessionStore | undefined
   private teammateStoreInstance: TeammateStore | undefined
@@ -383,6 +398,7 @@ export class NyxAgentService extends BaseNyxService {
                 message: task,
                 maxSteps: Math.max(1, Math.min(12, Number(args.maxSteps ?? 6))),
                 actor: `subagent:${role}`,
+                ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
                 ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
               })
               return { ok: true, role, routeUsed: result.routeUsed, steps: result.steps, reply: result.text }
@@ -863,9 +879,11 @@ export class NyxAgentService extends BaseNyxService {
   }
 
   async runDueScheduledTasks(now: number = Date.now()): Promise<number> {
-    const due = this.store.listDueTasks(now)
     let executed = 0
-    for (const task of due) {
+    for (const task of this.store.listDueTasks(now)) {
+      // A run can outlast the timer, for example while it waits for an approval. Don't start it twice.
+      if (this.runningTasks.has(task.id)) continue
+      this.runningTasks.add(task.id)
       try {
         const res = await this.chat({
           sessionId: task.sessionId,
@@ -881,6 +899,8 @@ export class NyxAgentService extends BaseNyxService {
         }
       } catch (error) {
         this.store.markTaskRun(task.id, `error: ${error instanceof Error ? error.message : String(error)}`, now)
+      } finally {
+        this.runningTasks.delete(task.id)
       }
       executed += 1
     }
@@ -932,7 +952,9 @@ export class NyxAgentService extends BaseNyxService {
       title: req.message.slice(0, 60),
       role: effectiveRole,
       ...(req.routeOverride === undefined ? {} : { routeOverride: req.routeOverride }),
+      ...(req.audience === undefined ? {} : { audience: req.audience }),
     })
+    const audience = resolveAudience(session.id, session.audience, req.audience ?? 'private')
     const role: ModelRoleId = req.role ?? teammate?.role ?? session.role
     const { route, fallbackRoute } = this.resolveRoute(role, req.routeOverride ?? session.routeOverride)
 
@@ -988,9 +1010,20 @@ export class NyxAgentService extends BaseNyxService {
     })
 
     const maxSteps = Math.max(1, Math.min(24, req.maxSteps ?? this.opts.maxSteps ?? 12))
-    const allSchemas = tools !== undefined ? tools.toJsonSchemas() : []
-    const matchedSkills = this.skills.matchSkillsForMessage(req.message, 2)
-    const assembledPrompt = prompts !== undefined ? prompts.assemble() : undefined
+    // The same limit filters the list that the model sees and guards every call it makes.
+    const toolLimits = [
+      toolsForAudience(audience),
+      req.allowedTools,
+      teammate !== undefined && teammate.allowedTools.length > 0 ? new Set([...teammate.allowedTools, 'tool_search']) : undefined,
+    ].filter((limit): limit is ReadonlySet<string> => limit !== undefined)
+    const allowedTools = toolLimits.length === 0
+      ? undefined
+      : new Set([...(toolLimits[0] ?? [])].filter(name => toolLimits.every(limit => limit.has(name))))
+    const allSchemas = (tools !== undefined ? tools.toJsonSchemas() : [])
+      .filter(schema => allowedTools === undefined || allowedTools.has(schema.name))
+    const isPrivate = audience === 'private'
+    const matchedSkills = isPrivate ? this.skills.matchSkillsForMessage(req.message, 2) : []
+    const assembledPrompt = isPrivate && prompts !== undefined ? prompts.assemble() : undefined
     const promptParts = [
       assembledPrompt?.systemPrompt || 'You are Nyx OS.',
       assembledPrompt?.runtimeContext || '',
@@ -999,13 +1032,14 @@ export class NyxAgentService extends BaseNyxService {
         ? `## Relevant Learned Playbooks (SKILL.md)\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
         : '',
     ].filter(Boolean)
-    const systemPrompt = promptParts.join('\n\n')
+    const systemPrompt = audience === 'private'
+      ? promptParts.join('\n\n')
+      : renderNonPrivatePrompt(audience, this.kernelRef?.get<NyxMemoryService>('memory')?.getPersona().agentName ?? 'Nyx')
     const actor = req.actor ?? (teammate ? `teammate:${teammate.id}` : 'owner')
-    const isOwnerTurn = actor === 'owner'
+    // Channels only let the owner's own accounts through, so in a private chat their messages are the owner's words.
+    const isOwnerTurn = isPrivate && (actor === 'owner'
       || actor === 'web-cockpit'
-      || actor.startsWith('telegram:')
-      || actor.startsWith('whatsapp:')
-      || actor.startsWith('slack:')
+      || /^(?:telegram|whatsapp|slack|discord|feishu):/.test(actor))
     if (this.opts.autoCaptureMemory !== false && isOwnerTurn) {
       const memory = this.kernelRef?.get<NyxMemoryService>('memory')
       if (memory !== undefined) {
@@ -1104,6 +1138,7 @@ export class NyxAgentService extends BaseNyxService {
               sessionId: session.id,
               actor,
               signal: runAc.signal,
+              ...(allowedTools === undefined ? {} : { allowedTools }),
             })
           const attachments = extractAttachmentsFromRaw(res.raw)
           const cleanOutput = stripInternalAttachmentField(res.output)

@@ -9,16 +9,38 @@ export type SentinelAction = 'allow' | 'ask' | 'deny'
 /** Operator decision action resolving a pending approval card. */
 export type ApprovalDecisionAction = 'approve' | 'trust' | 'deny'
 
-/** User-supplied policy rule matched against a tool name and redacted serialized arguments. */
-export interface SentinelRule {
+/** What a policy rule looks at. Every condition that is present must hold. */
+export interface SentinelMatcher {
   /** Regular expression tested against `execution.name`. */
   toolPattern: string
   /** Optional regular expression tested against serialized tool arguments. */
   argPattern?: string | undefined
+  /** Top-level arguments that must equal one of these values. */
+  argEquals?: Readonly<Record<string, readonly (string | number | boolean)[]>> | undefined
+  /** Top-level arguments that must be present and not blank. */
+  argPresent?: readonly string[] | undefined
+  /** Name of a path argument. Matches when it points outside the workspace or into a `.git` folder. */
+  pathOutsideWorkspace?: string | undefined
+  /** Matches tools that declare `runsCommands`. */
+  runsCommands?: true | undefined
+}
+
+/** User-supplied policy rule matched against a tool name and its arguments. */
+export interface SentinelRule extends SentinelMatcher {
   /** Decision applied when the rule matches. */
   action: SentinelAction
   /** Human-readable explanation recorded in the audit ledger and approval card. */
   reason: string
+}
+
+/** Rules that the owner sets together, such as "Run commands on the server". */
+export interface PolicyGroup {
+  readonly id: string
+  readonly label: string
+  readonly defaultAction: SentinelAction
+  /** Checked in order. An `exempt` matcher lets the call through before the later ones see it. */
+  readonly rules: readonly (SentinelMatcher & { readonly exempt?: true })[]
+  readonly reason: string
 }
 
 /** Target IM chat receiving Sentinel approval cards when no session-bound chat resolves. */
@@ -66,6 +88,8 @@ export interface PendingImApproval {
   readonly toolName: string
   readonly reason: string
   readonly expiresAt: number
+  /** The exact action, with known secrets masked. */
+  readonly detail: string
 }
 
 /** Plugin configuration for {@link SentinelService}. */

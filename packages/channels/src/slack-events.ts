@@ -12,6 +12,12 @@ export interface SlackInboundEvent {
   readonly text: string
   readonly threadTs: string
   readonly type: 'app_mention' | 'message'
+  /** A direct message to Nyx. Anything else is a room that other people read. */
+  readonly isDm: boolean
+  /** The message was written inside an existing thread. */
+  readonly inThread: boolean
+  /** Identifies the message, so that a repeated delivery can be ignored. */
+  readonly messageKey: string
 }
 
 export function verifySlackSignature(
@@ -47,7 +53,18 @@ export function parseSlackInboundEvent(payload: unknown): SlackInboundEvent | un
   const text = typeof ev.text === 'string' ? ev.text.replace(/<@[A-Z0-9]+>/g, '').trim() : ''
   const threadTs = typeof ev.thread_ts === 'string' ? ev.thread_ts : (typeof ev.ts === 'string' ? ev.ts : '')
   if (!channel || !user || !text) return undefined
-  return { channel, user, text, threadTs, type }
+  const ts = typeof ev.ts === 'string' ? ev.ts : ''
+  const eventId = typeof root.event_id === 'string' ? root.event_id : ''
+  return {
+    channel,
+    user,
+    text,
+    threadTs,
+    type,
+    isDm: type === 'message',
+    inThread: typeof ev.thread_ts === 'string' && ev.thread_ts !== ts,
+    messageKey: ts ? `${channel}:${ts}` : eventId,
+  }
 }
 
 export async function postSlackThreadReply(input: {
@@ -73,5 +90,8 @@ export async function postSlackThreadReply(input: {
     }),
     signal: AbortSignal.timeout(input.timeoutMs ?? 15_000),
   })
-  return res.ok
+  if (!res.ok) return false
+  // Slack reports most failures as HTTP 200 with `ok: false`.
+  const body = await res.json().catch(() => ({})) as { ok?: boolean }
+  return body.ok !== false
 }
