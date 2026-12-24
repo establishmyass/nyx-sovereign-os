@@ -12,6 +12,7 @@
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
   "dependencies": {
     "@nyx-os/agent": "workspace:*",
+    "@nyx-os/auth": "workspace:*",
     "@nyx-os/channels": "workspace:*",
     "@nyx-os/cortex": "workspace:*",
     "@nyx-os/forge": "workspace:*",

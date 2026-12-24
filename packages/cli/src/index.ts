@@ -8,6 +8,7 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { NyxAgentService, type ChatAudience } from '@nyx-os/agent'
+import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
 import { NyxChannelsService, type ChannelAccessStatus } from '@nyx-os/channels'
 import { NyxCortexService } from '@nyx-os/cortex'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
@@ -46,12 +47,15 @@ export interface NyxOsBootOptions {
   readonly schedulerIntervalMs?: number
   readonly dreamIntervalMs?: number
   readonly missionAutopilotIntervalMs?: number
+  /** Work factor of the password hash. Only tests lower it. */
+  readonly scryptCost?: number
 }
 
 export interface NyxOsInstance {
   readonly homeDir: string
   readonly kernel: NyxKernel
   readonly http: NyxHttpServer
+  readonly auth: NyxAuthService
   readonly vault: CredentialsVault
   readonly prompts: SystemPromptRegistry
   readonly tools: ToolRegistry
@@ -131,12 +135,18 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     host,
     port,
     ...(resolvedAuthToken === undefined ? {} : { authToken: resolvedAuthToken }),
+    trustProxy: /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_TRUST_PROXY')?.trim() ?? ''),
   })
 
   kernel.provide('vault', vault)
   kernel.provide('prompts', prompts)
   kernel.provide('tools', tools)
   kernel.provide('http', http)
+
+  const auth = await kernel.mount(new NyxAuthService({
+    dbPath: join(dbDir, 'auth.sqlite'),
+    ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
+  }))
 
   const dailyBudgetUsd = Number(vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10')
   // API keys only, unless the owner turns plan sign-in on. Without it no plan is assumed to pay for a call,
@@ -207,7 +217,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     skillsDir: join(homeDir, 'skills'),
     artifactsDir: join(homeDir, 'artifacts'),
     ...(cdpUrl === undefined ? {} : { cdpUrl }),
-    ...(authToken === undefined ? {} : { shareSecret: vault.resolve('NYX_SHARE_SECRET') ?? authToken }),
     schedulerIntervalMs: options.schedulerIntervalMs ?? 30_000,
   }))
   const web = await kernel.mount(new NyxWebService({}))
@@ -468,6 +477,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const offApproval = kernel.on<PendingImApproval>('sentinel:approval-requested', (approval) => {
     void channels.telegram?.sendApprovalRequest(approval)
   })
+  const offAuth = kernel.on<SignInEvent>('auth:event', (event) => {
+    const notice = describeSignIn(event)
+    void pulse.notify({ ...notice, urgency: 'high', source: 'sign-in' }).catch(() => undefined)
+  })
   const offDraft = kernel.on<ActionDraftRecord>('forge:draft-staged', (draft) => {
     void channels.telegram?.sendDraftApprovalRequest(draft)
   })
@@ -476,6 +489,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     homeDir,
     kernel,
     http,
+    auth,
     vault,
     prompts,
     tools,
@@ -496,9 +510,22 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     shutdown: async () => {
       offApproval()
       offDraft()
+      offAuth()
       await http.close()
       await kernel.shutdown()
     },
+  }
+}
+
+/** What to tell the owner about a sign-in. */
+function describeSignIn(event: SignInEvent): { title: string, body: string } {
+  const place = `${event.device} (${event.ip})`
+  const act = 'If that wasn\'t you, remove the device in Devices and change your password.'
+  switch (event.kind) {
+    case 'signed-in': return { title: 'New device signed in', body: `${place}. ${act}` }
+    case 'recovery-code-used': return { title: 'Someone signed in with a recovery code', body: `${place}. ${act}` }
+    case 'security-changed': return { title: 'Your sign-in was changed', body: `Changed from ${place}. ${act}` }
+    case 'wrong-code': return { title: 'Right password, wrong code', body: `${place} entered your password but not a valid code. If that wasn't you, change your password.` }
   }
 }
 

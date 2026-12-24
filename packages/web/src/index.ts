@@ -152,7 +152,6 @@ export class NyxWebService extends BaseNyxService {
             name: 'Nyx OS',
             version: '4.1.0',
             uptimeSec: Math.floor(process.uptime()),
-            services: kernel.listServices(),
           })
         },
       }),

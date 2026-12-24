@@ -34,6 +34,11 @@
 		reverse_proxy sovereign:3080
 	}
 
+	# Pairing a PC with a single-use 6-digit code (checked and rate limited inside @nyx-os/mesh).
+	handle /nyx/mesh/pair {
+		reverse_proxy sovereign:3080
+	}
+
 	# Skydive desktop co-pilot bridges (verified inside @nyx-os/skydive).
 	handle /nyx/skydive/bridge {
 		reverse_proxy sovereign:3080
@@ -57,17 +62,15 @@
 
 	# Live Chromium Browser Vault takeover (noVNC + WebSocket).
 	handle_path /browser-live/* {
-		basic_auth {
-			{$SOVEREIGN_ADMIN_USER:admin} {$SOVEREIGN_ADMIN_PASSWORD_HASH}
+		# Nyx answers whether this device is signed in.
+		forward_auth sovereign:3080 {
+			uri /api/auth/check
 		}
 		reverse_proxy browser-vault:6080
 	}
 
-	# Primary Nyx OS Cockpit PWA, SSE Chat, and APIs.
+	# Nyx herself. She asks for your password and authenticator code (@nyx-os/auth).
 	handle {
-		basic_auth {
-			{$SOVEREIGN_ADMIN_USER:admin} {$SOVEREIGN_ADMIN_PASSWORD_HASH}
-		}
 		reverse_proxy sovereign:3080
 	}
 }

@@ -13,6 +13,9 @@ services:
       NYX_HOME: /data/sovereign
       TZ: ${TZ:-UTC}
       NYX_CDP_URL: http://browser-vault:9222
+      # Only Caddy can reach this container, so the visitor address that it passes on can be believed.
+      NYX_TRUST_PROXY: "true"
+      NYX_PUBLIC_URL: https://${SOVEREIGN_DOMAIN:-localhost}
     volumes:
       - sovereign_data:/data/sovereign
     networks:

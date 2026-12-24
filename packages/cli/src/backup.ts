@@ -203,5 +203,16 @@ export function importSovereignBackup(options: {
     if (isSensitive) chmodSync(targetPath, 0o600)
   }
 
+  // A backup can hold a device that was removed later, so after a restore every device signs in again.
+  const authDb = join(homeDir, 'state', 'auth.sqlite')
+  if (existsSync(authDb)) {
+    const db = new DatabaseSync(authDb)
+    try {
+      db.exec('DELETE FROM devices')
+    } finally {
+      db.close()
+    }
+  }
+
   return { homeDir, restoredFiles: payload.files.length }
 }
