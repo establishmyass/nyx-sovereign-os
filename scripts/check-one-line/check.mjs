@@ -128,7 +128,7 @@ try {
     ['Go on? [Y/n]', 'perhaps'],
     ['Please type y or n.', 'y'],
     ['Her name [Nyx]:', 'Luna'],
-    ['What should she call you? [darling]:', 'Joseph'],
+    ['What should she call you? [darling]:', 'Sam'],
     ['Number [3]:', '9'],
     ['from 1 to 4', '2'],
     ['DeepSeek key (Enter to add it later):', ''],
@@ -156,12 +156,12 @@ try {
   cookie = /nyx_session=[^;]+/.exec(finished.headers.get('set-cookie') ?? '')?.[0] ?? ''
   check(cookie !== '', 'the link sets the password and signs in', finished.text)
   const { data: nyx } = await call('/api/nyx')
-  check(nyx.persona.agentName === 'Luna' && nyx.persona.ownerTitle === 'Joseph' && nyx.persona.archetype === 'chief-of-staff' && nyx.models.dailyLimitUsd === 4, 'the app shows the answers', nyx)
+  check(nyx.persona.agentName === 'Luna' && nyx.persona.ownerTitle === 'Sam' && nyx.persona.archetype === 'chief-of-staff' && nyx.models.dailyLimitUsd === 4, 'the app shows the answers', nyx)
 
   // ── The key, later. The stand-in takes the place of DeepSeek here. ──
   run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://${server.replace(/\.\d+$/, '.1')}:4010/v1|' /opt/nyx/deploy/vps/.env && nyx start`)
   const second = await talk('nyx setup', [
-    ['Her name [Luna]:', ''], ['[Joseph]:', ''], ['Number [2]:', ''],
+    ['Her name [Luna]:', ''], ['[Sam]:', ''], ['Number [2]:', ''],
     ['DeepSeek key (Enter to add it later):', 'wrong-key-123'],
     ['refuses this key', KEY],
     ['Dollars per day [4]:', ''], ['none yet):', ''], ['Save them?', 'y'],
