@@ -79,9 +79,20 @@ jobs:
       - if: failure()
         run: sudo journalctl -u sovereign --no-pager -n 100
 
-  # The Linux app has its own packages, and the server never loads them.
+  # The app for Linux, Windows and macOS has its own packages, and the server never loads them.
   desktop:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, runner: ubuntu-latest }
+          - { name: windows, runner: windows-latest }
+          - { name: mac, runner: macos-latest }
+    name: desktop (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -91,14 +102,43 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
       - run: pnpm --dir apps/desktop install --frozen-lockfile
       - run: pnpm exec tsc -p apps/desktop
       - run: pnpm --dir apps/desktop test
       - run: pnpm --dir apps/desktop package
+      - name: Install it and use it (Linux)
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ./apps/desktop/out/*.deb xvfb openbox > /dev/null
+          xvfb-run -a -s '-screen 0 1280x900x24' sh -c 'openbox & exec node apps/desktop/tests/installed.mjs /usr/bin/nyx-desktop pictures'
+      - name: Install it and use it (Windows)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem apps/desktop/out/*-setup.exe
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          node apps/desktop/tests/installed.mjs "$env:LOCALAPPDATA\Programs\Nyx\Nyx.exe" pictures
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Install it and use it (macOS)
+        if: matrix.name == 'mac'
+        run: |
+          hdiutil attach apps/desktop/out/*-apple-silicon.dmg -mountpoint /tmp/nyx-disk
+          cp -R /tmp/nyx-disk/Nyx.app /Applications/
+          hdiutil detach /tmp/nyx-disk
+          node apps/desktop/tests/installed.mjs /Applications/Nyx.app/Contents/MacOS/Nyx pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.name }}
+          path: pictures/*
+          if-no-files-found: ignore
+          retention-days: 14
       # The finished app, to download from the page of this check.
       - uses: actions/upload-artifact@v4
         with:
-          name: nyx-desktop-linux
+          name: nyx-desktop-${{ matrix.name }}
           path: apps/desktop/out/*
           compression-level: 0
           retention-days: 14

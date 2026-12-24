@@ -1,4 +1,4 @@
-# Nyx for Linux
+# Nyx for Linux, Windows and macOS
 
 Nyx in a window of her own. It shows the same screens as the browser, from your own server, and adds:
 
@@ -9,9 +9,15 @@ Nyx in a window of her own. It shows the same screens as the browser, from your 
 
 ## Install
 
-Debian and Ubuntu: `sudo apt install ./nyx-desktop-1.0.0-linux-amd64.deb`, then start Nyx from your programs. Others: unpack the `.tar.gz` and start `Nyx/nyx-desktop`. If it says that the sandbox isn't set up, run `sudo chown root:root Nyx/chrome-sandbox && sudo chmod 4755 Nyx/chrome-sandbox` once.
+You get the files from the "desktop" checks of a pull request on GitHub: `nyx-desktop-linux`, `nyx-desktop-windows` and `nyx-desktop-mac`.
 
-You get both files from the "desktop" check of a pull request on GitHub, or build them yourself on Linux:
+**Windows:** start `nyx-desktop-1.0.0-windows-x64-setup.exe`. It installs for you alone, without administrator rights. Windows warns that it doesn't know the maker, because the app isn't signed: choose "More info", then "Run anyway". The `.zip` runs from any folder without installing.
+
+**macOS:** open the `.dmg` for your Mac (Apple silicon or Intel) and drag Nyx to Applications. The app isn't signed with an Apple account, so macOS refuses the first start. Open System Settings, Privacy & Security, scroll down and choose "Open Anyway".
+
+**Debian and Ubuntu:** `sudo apt install ./nyx-desktop-1.0.0-linux-amd64.deb`, then start Nyx from your programs. **Other Linux:** unpack the `.tar.gz` and start `Nyx/nyx-desktop`. If it says that the sandbox isn't set up, run `sudo chown root:root Nyx/chrome-sandbox && sudo chmod 4755 Nyx/chrome-sandbox` once.
+
+To build it yourself, on the system you want it for (Windows also needs Inno Setup 6):
 
 ```bash
 cd apps/desktop
@@ -24,9 +30,11 @@ The first start asks for the address of your server. It has to start with `https
 
 ## Good to know
 
+- **Signing:** without the warnings, the Windows app needs a code signing certificate (or Azure Artifact Signing), and the macOS app needs a paid Apple Developer account, a Developer ID certificate and notarization.
+- **Tested by GitHub:** each app is installed there, connects to a server, signs in and shows the chat. The Mac app for Intel is only built.
 - **Wayland:** the desktop may ask whether Nyx may use the shortcut. Where it can't, set a shortcut in the system settings that runs `nyx-desktop --toggle`.
 - **No tray icon in GNOME:** it needs the AppIndicator extension. Without it, the shortcut or starting Nyx again opens the window.
-- **Reading aloud** uses the voices of `speech-dispatcher`. Without one, choose the voice from your server under Nyx, Voice.
+- **Reading aloud** on Linux uses the voices of `speech-dispatcher`. Without one, choose the voice from your server under Nyx, Voice.
 - **Updates:** the screens come from your server, so they are always current. The app itself updates only when you install a newer file.
 
 ## How it stays safe
