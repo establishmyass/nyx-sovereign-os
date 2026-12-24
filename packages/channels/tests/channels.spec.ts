@@ -47,7 +47,7 @@ describe('@nyx-os/channels', () => {
     })
     expect(ok.status).toBe(200)
 
-    const ghRaw = JSON.stringify({ action: 'opened', repository: { full_name: 'establishmyass/nyx-os' } })
+    const ghRaw = JSON.stringify({ action: 'opened', repository: { full_name: 'establishmyass/nyx-sovereign-os' } })
     const ghSig = `sha256=${createHmac('sha256', 'gh-sec').update(ghRaw).digest('hex')}`
     const ghBad = await fetch(`${http.baseUrl}/webhooks/github`, {
       method: 'POST',

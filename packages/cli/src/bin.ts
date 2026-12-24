@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Standalone Nyx OS v4.0 CLI binary (`nyx up|ask|doctor|vault|backup|restore|version`).
+ * Standalone Nyx OS v4.1 CLI binary (`nyx up|ask|pair|doctor|vault|backup|restore|version`).
  * @module @nyx-os/cli/bin
  */
 

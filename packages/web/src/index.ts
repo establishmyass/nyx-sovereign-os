@@ -134,7 +134,7 @@ export class NyxWebService extends BaseNyxService {
       }),
     )
 
-    const title = this.opts.title ?? 'Nyx OS v4.0 · Sovereign Agent Cockpit'
+    const title = this.opts.title ?? 'Nyx OS v4.1 · Sovereign Agent Cockpit'
     const browserLivePath = this.opts.browserLivePath ?? '/browser-live/vnc.html'
     const maxBodyBytes = this.opts.maxBodyBytes ?? 131_072
     const maxMediaBytes = Math.max(maxBodyBytes, 8_388_608)
@@ -150,7 +150,7 @@ export class NyxWebService extends BaseNyxService {
           writeJson(res, 200, {
             ok: true,
             name: 'Nyx OS',
-            version: '4.0.0',
+            version: '4.1.0',
             uptimeSec: Math.floor(process.uptime()),
             services: kernel.listServices(),
           })

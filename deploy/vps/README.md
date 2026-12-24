@@ -1,12 +1,12 @@
-# Nyx OS v1.0 VPS Deployment Guide
+# Nyx OS v4.1 VPS Deployment Guide
 
-Turn any Ubuntu/Debian VPS (2 vCPU / 4 GB RAM recommended with the Browser Vault; 1 vCPU / 1 GB RAM works in lightweight `systemd` mode) into an always-on **Nyx OS v1.0** sovereign personal AI agent OS. Zero GPU on the VPS is required.
+Turn any Ubuntu/Debian VPS (2 vCPU / 4 GB RAM recommended with the Browser Vault; 1 vCPU / 1 GB RAM works in lightweight `systemd` mode) into an always-on **Nyx OS v4.1** sovereign personal AI agent OS. Zero GPU on the VPS is required.
 
 ## 1. Quick Start (Docker Compose — Full Stack + Browser Vault)
 
 ```sh
-git clone https://github.com/establishmyass/nyx-os.git
-cd nyx-os/deploy/vps
+git clone https://github.com/establishmyass/nyx-sovereign-os.git
+cd nyx-sovereign-os/deploy/vps
 cp .env.example .env
 chmod 600 .env
 docker run --rm caddy:2-alpine caddy hash-password --plaintext 'your-strong-password'
@@ -31,41 +31,51 @@ sudo systemctl status sovereign
 
 The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080` as unprivileged user `sovereign` with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, and `PrivateTmp=true`.
 
-## 3. Unified Nyx OS Cockpit PWA (`/` and `/sovereign`)
+## 3. Unified Nyx OS v4.1 Cockpit PWA (`/` and `/sovereign`)
 
-Open `https://<your-domain>/` (or `/sovereign`) protected by Caddy Basic Auth + Nyx session token/cookie (`/?token=<NYX_AUTH_TOKEN>`). Install it as a mobile PWA — all 11 tabs ship with zero external CDN dependencies:
+Open `https://<your-domain>/` (or `/sovereign`) protected by Caddy Basic Auth + Nyx session token/cookie (`/?token=<NYX_AUTH_TOKEN>`). Install it as a mobile PWA with native **RFC 8291/8292 Web Push** notifications (`🔔 开启推送`) and zero external CDN dependencies:
 
-1. **Nyx Chat · 主权对话中枢** — Persistent SQLite WAL+FTS5 sessions, cognitive role selector, route overrides, collapsible thinking traces, live tool cards, and SSE streaming (`/api/chat/stream`)
-2. **Overview & Pulse** — VPS CPU/RAM/disk health, quiet-hours digest queue, `@nyx-os/*` subsystem matrix, spend & subscription savings
-3. **Soul & Tuning (`灵魂调教`)** — Live-tune name (`Nyx`), owner pet name, archetype, mood, intimacy (`1–5`), and standing whispers
-4. **Skydive Live · 全双工视听共驾** — Live screen share + SVG HUD overlay, full-duplex voice steering & interim interrupt, 4 trust modes (`guide`/`dry-run`/`paced`/`turbo`), 5-slot visual arena + folded timeline, Double-`Esc` emergency kill switch
-5. **Mesh & IoT (`万物互联`)** — Pair Mac/Windows/Linux/iOS/Android/IoT nodes, live PC GPU heartbeats, Home Assistant control
-6. **Cortex & Research (`大脑皮层`)** — Sleep-time dream consolidation, predictive-care signals, CaMeL taint shield, Forge drift health, UCB1 bandit, Reflexion playbook
-7. **Memory & Commitments** — Hybrid FTS5 + vector memory, bi-temporal KG, pinned context, open commitments
-8. **Sentinel Security** — 1-click Approve / Trust Lease / Deny cards, active leases, SHA-256 hash-chained audit ledger
-9. **Autonomous Missions** — Multi-stage verifiable mission board with step evidence
-10. **Sovereign Forge** — Dynamic `custom_*` tool synthesis (`{{secret:ENV_VAR_NAME}}`) with hot-mounting & drift auto-quarantine
-11. **Router & Omnichannel** — **Declarative Model Role Matrix**, 5-Crown subscription fleet & PC GPU status, daily spend firewall, Discord/Slack/Email readiness, verified webhook & GitHub inbox
+### Companion Spaces (日常常用)
+1. **对话与委托 (`Nyx Chat`)** — Living Character Face (`12×12×12×8`), Bot Roster, inline SSE **Approval / Draft / Commerce / Takeover** cards, **Full-Duplex Live Voice Call** (`📞 实时通话` + barge-in + streaming TTS fallback), PDF/Office/MD attachments, and pinned **「她的电脑 · Live View」** remote interactive browser canvas (JPEG stream, URL bar, click/wheel/keyboard/IME)
+2. **日常与自驱 (`Autonomous Missions`)** — One-click daily routine templates, multi-stage verifiable mission board, Reflexion playbooks, and mutex-guarded autopilot
+3. **模型与订阅 (`Models & Providers`)** — 29+ Magpie-aligned Dec-2026 presets, 5 one-click Routing Profiles, **OAuth 2.0 S256 PKCE & GitHub Copilot Device Flow** login modal (`@nyx-os/llm/oauth`), live `/models` sync, and custom OpenAI/Anthropic/Gemini providers
+4. **记忆与承诺 (`Memory & Commitments`)** — Hybrid FTS5 + vector + dense embedding RRF memory, bi-temporal KG, pinned context, open commitments
+5. **插件与工坊 (`Marketplace`)** — 8 one-click MCP server presets, 6 `SKILL.md` playbooks, `.nyxbot.json` bundle export/import, and zero-dep PDF/DOCX/XLSX/PPTX/MD drag-drop Knowledge Base ingestion
 
-## 4. 5-Crown Fleet & Declarative Model Role Matrix
+### Pro Control Cabin (`专业全控舱 · Pro (9)`)
+- **Skydive Live · 全双工视听共驾** — 1-click screen share + vision co-pilot (`skydive.visionStep`), SVG HUD overlay, 4 trust modes, Double-`Esc` emergency stop, and **6-digit single-use PC pairing code generator**
+- **Soul & Tuning** · **Studio & Team** · **Cortex & Research** · **Sovereign Forge** · **Sentinel Security (Vault)** · **Overview & Pulse** · **Mesh & IoT** · **Router & Omnichannel**
 
-Flat-rate subscriptions are billed at \$0 against `SOVEREIGN_DAILY_BUDGET_USD` while tracking estimated API value saved:
+## 4. 5-Crown Fleet, 10 Flat-Rate Plans & OAuth Bridge
 
-- **Claude Max**: `ANTHROPIC_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` (`anthropic/claude-opus-5-5`, `anthropic/claude-sonnet-5-5`)
-- **ChatGPT Pro (\$100)**: `OPENAI_OAUTH_TOKEN` or `OPENAI_API_KEY` (`openai-codex/gpt-6.3-astra`, `openai-codex/gpt-6.2-sol`)
-- **Gemini Ultra (5x)**: `GOOGLE_OAUTH_ACCESS_TOKEN` or `GEMINI_API_KEY` (`google/gemini-4-carbon`, `google/gemini-3.8-flash`)
-- **X Premium**: `XAI_OAUTH_TOKEN` or `XAI_API_KEY` (`xai/grok-4.7`, `xai/grok-4.6`)
-- **DeepSeek API Key**: `DEEPSEEK_API_KEY` (`deepseek/deepseek-flash`, `deepseek/deepseek-v4-pro`)
+Flat-rate subscriptions and coding plans are billed at \$0 marginal cash against `SOVEREIGN_DAILY_BUDGET_USD` while tracking estimated API value saved across 29+ presets:
+
+- **Claude Max**: `ANTHROPIC_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` (or OAuth PKCE / Refresh Token)
+- **ChatGPT Pro (\$100)**: `OPENAI_OAUTH_TOKEN` / `OPENAI_API_KEY` (or OAuth PKCE / Refresh Token)
+- **Gemini Ultra (5x)**: `GOOGLE_OAUTH_ACCESS_TOKEN` / `GEMINI_API_KEY` (or OAuth PKCE / Refresh Token)
+- **X Premium**: `XAI_OAUTH_TOKEN` / `XAI_API_KEY`
+- **GitHub Copilot**: built-in Device Code flow in `Models & Providers`
+- **DeepSeek API / Magpie Pool / Kimi Code / GLM Coding / Volcengine Ark / Qwen Token Plan**
 
 ## 5. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
 
-Run `node deploy/vps/pc-agent/sovereign-pc-bridge.mjs` on your home PC (Ollama / LM Studio / vLLM / llama.cpp) over Tailscale or `--ssh-reverse`. Heartbeats hit `POST /nyx/mesh/heartbeat` (and legacy alias `/sovereign/mesh/heartbeat`) so `@nyx-os/llm` dynamically routes `pc-gpu/*` requests to your home GPU while awake and falls back seamlessly when asleep.
+Generate a single-use **6-digit pairing code** inside **Skydive Live** (expires in 10 min) and run on your home PC (Windows/macOS/Linux):
 
-## 6. Native Telegram Bot & Signed Webhooks
+```sh
+node deploy/vps/pc-agent/sovereign-pc-bridge.mjs \
+  --vps-url https://agent.example.com --pair-code 123456 --enable-skydive --hud-port 21435
+```
 
-- **Telegram**: Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS` in `.env` — `@nyx-os/channels` starts a zero-dep Node 24 long-polling bridge with `/status`, `/fleet`, `/new`, `/approve`, `/trust`, `/deny`, and inline Sentinel buttons.
-- **GitHub Webhook**: Set `GITHUB_WEBHOOK_SECRET` and point GitHub webhooks to `https://<your-domain>/webhooks/github` (`X-Hub-Signature-256`).
-- **Inbound Webhook**: Set `SOVEREIGN_INBOUND_SECRET` and send HMAC-signed `POST /nyx/webhooks/inbound`.
+Credentials are exchanged over `POST /nyx/mesh/pair` and cached locally in `~/.nyx-os/pc-pair.json` (`0600`). See [`pc-agent/README.md`](pc-agent/README.md) for Tailscale and SSH reverse tunnel modes.
+
+## 6. Omnichannel & Native Web Push
+
+- **Telegram**: Set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ALLOWED_USER_IDS` for multimodal long-polling + inline approval buttons.
+- **Feishu (Lark)**: Set `FEISHU_WEBHOOK_URL` (+ optional `FEISHU_WEBHOOK_SECRET`), or `FEISHU_APP_ID` + `FEISHU_APP_SECRET` (+ `/webhooks/feishu` or zero-public-IP WS).
+- **Discord Gateway**: Set `DISCORD_BOT_TOKEN` (+ optional `DISCORD_ALLOWED_USER_IDS`) for zero-public-IP WebSocket DM/`@mention` replies, or `DISCORD_WEBHOOK_URL` for outbound alerts.
+- **Slack Events & WhatsApp Cloud**: `/webhooks/slack` (`v0=` HMAC) and `/webhooks/whatsapp` (challenge + HMAC).
+- **Web Push**: Click **🔔 开启推送** in the Cockpit topbar (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
+- **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.
 
 ## 7. Operations
 

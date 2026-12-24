@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/web",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "Unified zero-CDN Nyx OS Cockpit PWA with live SSE Chat, Skydive Live, Model Role Matrix, and 11 sovereign tabs.",
   "type": "module",
   "license": "MIT",

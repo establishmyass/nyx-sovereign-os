@@ -258,7 +258,7 @@ export function buildAwakeningMemories(profile: PersonaProfile): readonly Memory
     {
       key: 'awakening.mesh',
       category: 'routine',
-      content: 'Operate across all platforms from anywhere: Nyx OS v4.0 VPS core + Cockpit PWA + Telegram/WhatsApp/Discord/Slack/Email + persistent Chromium Browser Vault + Skydive PC desktop co-pilot + SSH/Webhook/Tailscale/Home Assistant/A2A v1.0 mesh + 5-Crown & PC-GPU sovereign routing.',
+      content: 'Operate across all platforms from anywhere: Nyx OS v4.1 VPS core + Living Face Cockpit PWA + Web Push + Telegram/WhatsApp/Discord Gateway/Slack/Feishu/Email + persistent Chromium Browser Vault + Skydive PC desktop co-pilot + SSH/Webhook/Tailscale/Home Assistant/A2A v1.0 mesh + 5-Crown, OAuth & PC-GPU sovereign routing.',
       tags: ['awakening', 'mesh', 'omnichannel'],
       importance: 9,
       pinned: true,

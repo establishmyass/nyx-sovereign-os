@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/agent",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "Autonomous ReAct agent runtime, SQLite WAL+FTS5 session store with compaction, 12 sovereign core weapons, zero-dep CDP browser driver, and subagent delegation.",
   "type": "module",
   "license": "MIT",

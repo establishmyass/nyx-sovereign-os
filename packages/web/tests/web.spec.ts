@@ -60,7 +60,7 @@ describe('@nyx-os/web', () => {
     expect(health.status).toBe(200)
     const healthJson = await health.json() as { ok: boolean; name: string; version: string }
     expect(healthJson.name).toBe('Nyx OS')
-    expect(healthJson.version).toBe('4.0.0')
+    expect(healthJson.version).toBe('4.1.0')
 
     const unauth = await fetch(`${http.baseUrl}/`)
     expect(unauth.status).toBe(401)

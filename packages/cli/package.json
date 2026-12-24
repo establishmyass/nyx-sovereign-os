@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/cli",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "Standalone Nyx OS v1.0 CLI binary (`nyx up|ask|doctor|version`) and `createNyxOs()` bootstrapper.",
   "type": "module",
   "license": "MIT",

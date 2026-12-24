@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/mesh",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "Cross-platform SSH/Tailscale/webhook device mesh, live PC GPU discovery, Home Assistant IoT, and Linux Foundation A2A Protocol v1.0.0.",
   "type": "module",
   "license": "MIT",

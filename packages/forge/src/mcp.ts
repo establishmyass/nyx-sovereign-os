@@ -217,7 +217,7 @@ async function spawnStdioClient(
     await call('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'nyx-os', version: '4.0.0' },
+      clientInfo: { name: 'nyx-os', version: '4.1.0' },
     }, timeoutMs)
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
     return {
@@ -315,7 +315,7 @@ export async function listMcpServerTools(
     await rpcHttp(url, headers, 'initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'nyx-os', version: '4.0.0' },
+      clientInfo: { name: 'nyx-os', version: '4.1.0' },
     }, 1, timeoutMs, fetchFn)
     const listed = await rpcHttp(url, headers, 'tools/list', {}, 2, timeoutMs, fetchFn)
     return normalizeTools(listed)

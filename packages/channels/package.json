@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/channels",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "Omnichannel bridge (native Telegram Bot API, Discord, Slack, Email, HMAC inbound webhooks, and signed GitHub webhook ingress).",
   "type": "module",
   "license": "MIT",

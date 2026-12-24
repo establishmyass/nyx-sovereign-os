@@ -57,7 +57,7 @@ describe('@nyx-os/mesh', () => {
     expect(card.status).toBe(200)
     const body = await card.json() as { name: string; version: string }
     expect(body.name).toBe('Nyx OS')
-    expect(body.version).toBe('4.0.0')
+    expect(body.version).toBe('4.1.0')
 
     const a2aUnauth = await fetch(`${http.baseUrl}/a2a/jsonrpc`, {
       method: 'POST',

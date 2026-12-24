@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/missions",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "Persistent multi-stage autonomous missions with verification evidence, blocker escalation, and self-improving failure-to-rule Reflexion playbook.",
   "type": "module",
   "license": "MIT",

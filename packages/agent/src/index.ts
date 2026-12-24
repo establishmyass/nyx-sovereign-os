@@ -1,5 +1,5 @@
 /**
- * @nyx-os/agent — Autonomous ReAct runtime v4.0 with multimodal attachments,
+ * @nyx-os/agent — Autonomous ReAct runtime v4.1 with multimodal attachments,
  * mid-flight Hard Stop (`abortSession`), timezone-aware Cron, visual SoM browser + takeover,
  * persistent Named Teammates & Group Chat, `SKILL.md` crystallization, dynamic `tool_search`,
  * Artifact Studio signed sharing, Commerce Checkout spend-envelope guard,

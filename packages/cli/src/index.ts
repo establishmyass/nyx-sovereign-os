@@ -1,6 +1,6 @@
 /**
- * @nyx-os/cli — Unified v4.0 bootstrapper (`createNyxOs`) mounting the pure
- * 15-package Nyx OS v4.0 sovereign micro-kernel, all 93 native weapons, and full closed-loop autonomous wiring.
+ * @nyx-os/cli — Unified v4.1 bootstrapper (`createNyxOs`) mounting the pure
+ * 15-package Nyx OS v4.1 sovereign micro-kernel, all 94 native weapons, and full closed-loop autonomous wiring.
  * @module @nyx-os/cli
  */
 
@@ -28,7 +28,7 @@ import { NyxSkydiveService, type SkydiveCopilotDecision } from '@nyx-os/skydive'
 import { NyxWebService } from '@nyx-os/web'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
-export const NYX_OS_VERSION = '4.0.0'
+export const NYX_OS_VERSION = '4.1.0'
 
 export interface NyxOsBootOptions {
   readonly homeDir?: string

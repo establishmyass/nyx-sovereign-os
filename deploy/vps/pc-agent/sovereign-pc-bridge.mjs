@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Nyx OS v2.0 Cross-Platform Local PC GPU Bridge & Skydive Co-Pilot Daemon.
+ * Nyx OS v4.1 Cross-Platform Local PC GPU Bridge & Skydive Co-Pilot Daemon.
  * Runs on your local Windows / macOS / Linux PC (NOT on the GPU-less VPS).
  * 1) Probes your local OpenAI-compatible GPU server (Ollama / LM Studio / vLLM / llama.cpp).
  * 2) Optionally keeps an encrypted SSH reverse tunnel (`ssh -R`) alive to the VPS.

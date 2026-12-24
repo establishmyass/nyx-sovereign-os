@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/forge",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "Live hot-mounted custom_* tool forge with vault secret templating, redaction, latency EMA, and Library Drift auto-quarantine.",
   "type": "module",
   "license": "MIT",
