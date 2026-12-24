@@ -137,7 +137,11 @@ function inline(text) {
 function link(target, label) {
   if (!/^(https?:|mailto:|\/share\/|\/library\?open=\w+$)/i.test(target)) return h('span', {}, label, ` (${target})`)
   if (/^\/library\?open=\w+$/.test(target)) return h('a', { href: target, data: { nav: '1' } }, label)
-  return h('a', { href: target, target: '_blank', rel: 'noopener noreferrer' }, label)
+  const words = label.map(part => typeof part === 'string' ? part : part.textContent ?? '').join('')
+  const host = URL.parse(target)?.hostname.replace(/^www\./, '') ?? ''
+  // Words that look like an address, but of another place, get the real one behind them.
+  const isOther = host !== '' && [...words.toLowerCase().matchAll(/(?:[a-z\d-]+\.)+[a-z]{2,}/g)].some(([shown]) => { const name = shown.replace(/^www\./, ''); return host !== name && !host.endsWith(`.${name}`) })
+  return h('a', { href: target, target: '_blank', rel: 'noopener noreferrer' }, label, isOther ? ` (${host})` : '')
 }
 
 /** @param {string} code @param {string} language */

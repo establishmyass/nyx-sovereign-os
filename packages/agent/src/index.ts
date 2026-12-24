@@ -30,7 +30,7 @@ import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
 import { CommerceStore, type CommerceOrderCheck } from './commerce.ts'
-import { LibraryStore, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
+import { LibraryStore, LostCellsError, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
 import { findWorkspaceFile, listWorkspaceFiles, type WorkspaceFile } from './workspace-files.ts'
 import { isTimeZone, ownerTime } from './owner-time.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
@@ -98,6 +98,7 @@ export {
   AgentSessionStore,
   CommerceStore,
   LibraryStore,
+  LostCellsError,
   AudienceMismatchError,
   MinimalCdpClient,
   SkillStore,
@@ -574,11 +575,15 @@ export class NyxAgentService extends BaseNyxService {
               const op = String(args.op ?? 'list')
               if (op === 'list') return { teammates: this.listTeammates() }
               if (op === 'delete') return { deleted: this.teammates.delete(String(args.id ?? '')) }
+              const known = this.listTeammates()
+              const old = known.find(helper => helper.id === args.id || helper.name.toLowerCase() === String(args.name ?? args.id ?? '').trim().toLowerCase())
+              if (op === 'create' && old !== undefined) throw new Error(`There is a helper "${old.name}" already. Use op: update with the id ${old.id}, or another name.`)
+              if (op === 'update' && old === undefined) throw new Error('There is no such helper. See op: list.')
               const saved = this.upsertTeammate({
-                ...(typeof args.id === 'string' && args.id.length > 0 ? { id: args.id } : {}),
-                name: String(args.name ?? args.id ?? 'teammate'),
-                role: (typeof args.role === 'string' ? args.role : 'coordinator') as ModelRoleId,
-                personaPrompt: String(args.personaPrompt ?? ''),
+                ...(old === undefined ? typeof args.id === 'string' && args.id !== '' ? { id: args.id } : {} : { id: old.id }),
+                name: String(args.name ?? old?.name ?? args.id ?? 'Helper'),
+                role: (typeof args.role === 'string' ? args.role : old?.role ?? 'coordinator') as ModelRoleId,
+                personaPrompt: String(args.personaPrompt ?? old?.personaPrompt ?? ''),
                 ...(Array.isArray(args.allowedTools) ? { allowedTools: args.allowedTools.map(String) } : {}),
                 ...(typeof args.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: args.dailyBudgetUsd } : {}),
                 ...(Array.isArray(args.handoffTargets) ? { handoffTargets: args.handoffTargets.map(String) } : {}),
@@ -1269,6 +1274,8 @@ export class NyxAgentService extends BaseNyxService {
         : mail !== '' ? 'whenever such mail comes, which just happened'
           : isExtra ? 'and the owner wants it now' : `for ${ownerTime(dueAt, this.ownerTimeZone())}`
       const outside = event ?? mail
+      // The owner may have deleted that chat. A new one gets the name of the plan, not of this message.
+      if (event === undefined && this.store.getSession(sessionId) === undefined) this.openChat(sessionId, name.slice(0, 60))
       const res = await this.chat({
         sessionId,
         role: 'heartbeat-daemon',
@@ -1624,7 +1631,7 @@ export class NyxAgentService extends BaseNyxService {
     if (enrichedMessage.includes('\n\n[Attached Document: ')) sentinel?.noteOutside(session.id, 'attached_document', enrichedMessage.slice(enrichedMessage.indexOf('\n\n[Attached Document: ')))
     if (resumed?.messageSaved !== true) {
       const before = req.replaces === undefined ? undefined : this.store.takeBackFrom(session.id, req.replaces)
-      if (req.replaces !== undefined && before === undefined) throw new Error('That message can\'t be changed any more. Send a new one.')
+      // When that message can't be changed any more, the new words still count, as a message of their own.
       const alreadyDone = (before ?? []).flatMap(message => message.toolCalls)
         .filter(call => !ONLY_LOOKS.test(call.name))
         .map(call => `- Before the owner changed this message, you already used ${call.name}, and that stays done: ${JSON.stringify(call.arguments).slice(0, 300)}`)

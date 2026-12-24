@@ -75,6 +75,29 @@ describe('playbooks and helpers', () => {
     expect((await get('/api/crew')).changes).toEqual([])
   })
 
+  it('lets nothing take the place of something else that only looks the same', async () => {
+    const names = async (): Promise<string[]> => { const crew = await get('/api/crew'); return [...crew.playbooks, ...crew.helpers].map((item: any) => `${item.name}: ${item.steps ?? item.job}`).sort() }
+    for (const [name, job] of [['Ân', 'one'], ['An', 'two']]) await post('/api/crew/helper', { name, job, budget: 1, role: 'companion', reach: 'web' })
+    const manage = async (args: object): Promise<string> => (await os.tools.invoke('teammate_manage', args as Record<string, unknown>, { sessionId: 's', actor: 'owner' })).output
+    expect(await manage({ op: 'create', name: 'an', personaPrompt: 'three' })).toContain('already')
+    const { helpers } = await get('/api/crew')
+    // What she doesn't name stays.
+    await manage({ op: 'update', id: helpers.find((helper: any) => helper.name === 'An').id, dailyBudgetUsd: 2 })
+    expect(await names()).toEqual(['An: two', 'Ân: one'])
+
+    const { id } = await post('/api/crew/playbook', { name: 'Old name', steps: 'a' })
+    await post('/api/crew/playbook', { id, name: 'New name', steps: 'a' })
+    expect((await post('/api/crew/playbook', { name: 'Old name', steps: 'b' })).id).not.toBe(id)
+    // She wrote her change for a text that the owner has changed since.
+    await os.tools.invoke('skill_crystallize', { name: 'New name', description: '', triggers: [], stepsMarkdown: 'hers' }, { sessionId: 's', actor: 'nyx' })
+    await post('/api/crew/playbook', { id, name: 'New name', steps: 'mine' })
+    const { changes: [change] } = await get('/api/crew')
+    expect((await post('/api/crew/playbook/decide', { id: change.id, accept: true })).error).toContain('changed after')
+    expect(await names()).toEqual(['An: two', 'New name: mine', 'Old name: b', 'Ân: one'])
+    await post('/api/crew/playbook/decide', { id: change.id, accept: false })
+    expect((await get('/api/crew')).changes).toEqual([])
+  })
+
   it('reads a playbook from another assistant into the form', async () => {
     const read = await post('/api/crew/playbook/read', { file: '---\r\nname: "pdf-forms"\r\ndescription: >-\r\n  Fill in forms.\r\n  Use it for PDF files.\r\nlicense: MIT\r\n---\r\n\r\n# Forms\r\nDo this.' })
     expect(read).toMatchObject({ name: 'pdf-forms', description: 'Fill in forms. Use it for PDF files.', words: [], steps: '# Forms\r\nDo this.' })
