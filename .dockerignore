@@ -1,3 +1,8 @@
+# Never put secrets, backups or the history into the image.
+.git
+**/.env
+deploy/vps/backups
+**/*.nyxbak
 apps
 **/node_modules
 **/dist

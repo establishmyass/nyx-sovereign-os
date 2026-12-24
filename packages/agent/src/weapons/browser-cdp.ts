@@ -4,6 +4,8 @@
  * @module @nyx-os/agent/weapons/browser-cdp
  */
 
+import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
 
 export interface CdpTarget {
@@ -101,6 +103,16 @@ export class MinimalCdpClient {
   }
 }
 
+/** Chromium answers only to an IP address or localhost, never to a name such as `browser-vault`. That keeps websites out. */
+async function reachableCdpUrl(cdpBaseUrl: string): Promise<string> {
+  const url = new URL(cdpBaseUrl)
+  if (isIP(url.hostname.replace(/^\[|\]$/g, '')) === 0 && url.hostname !== 'localhost') {
+    const { address, family } = await lookup(url.hostname)
+    url.hostname = family === 6 ? `[${address}]` : address
+  }
+  return url.href.replace(/\/+$/, '')
+}
+
 export interface BrowserRemoteInput {
   readonly kind: 'click' | 'wheel' | 'text' | 'key' | 'navigate'
   readonly x?: number
@@ -136,7 +148,7 @@ export async function captureRawBrowserFrame(
   cdpBaseUrl: string,
   options?: { readonly format?: 'jpeg' | 'png'; readonly quality?: number },
 ): Promise<{ ok: boolean; mimeType: string; dataBase64: string; url: string; title: string; width: number; height: number }> {
-  const base = cdpBaseUrl.replace(/\/+$/, '')
+  const base = await reachableCdpUrl(cdpBaseUrl)
   const listRes = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(8_000) })
   if (!listRes.ok) throw new Error(`CDP endpoint ${base} returned HTTP ${listRes.status}`)
   const targets = await listRes.json() as CdpTarget[]
@@ -176,7 +188,7 @@ export async function dispatchBrowserRemoteInput(
   cdpBaseUrl: string,
   input: BrowserRemoteInput,
 ): Promise<{ ok: boolean; url?: string }> {
-  const base = cdpBaseUrl.replace(/\/+$/, '')
+  const base = await reachableCdpUrl(cdpBaseUrl)
   const listRes = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(8_000) })
   if (!listRes.ok) throw new Error(`CDP endpoint ${base} returned HTTP ${listRes.status}`)
   const targets = await listRes.json() as CdpTarget[]
@@ -259,7 +271,7 @@ export async function executeBrowserCdpAction(
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const op = String(args.op ?? 'status')
-  const base = cdpBaseUrl.replace(/\/+$/, '')
+  const base = await reachableCdpUrl(cdpBaseUrl)
   const listRes = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(8_000) })
   if (!listRes.ok) {
     throw new Error(`CDP endpoint ${base} returned HTTP ${listRes.status}`)
