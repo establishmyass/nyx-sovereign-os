@@ -14,10 +14,12 @@ const KINDS = {
   'calendar:remove': ['Remove an event', 'Remove it', 'Removed.'],
 }
 /** @type {Record<string, string>} */
-const LABELS = { from: 'From', to: 'To', cc: 'Cc', bcc: 'Hidden copy', subject: 'Subject', when: 'When', location: 'Where', notes: 'Notes', repeat: 'Repeats', calendar: 'Calendar', event: 'Event', careful: 'Careful', title: 'Title' }
+const LABELS = { from: 'From', to: 'To', cc: 'Cc', bcc: 'Hidden copy', subject: 'Subject', body: 'Text', when: 'When', location: 'Where', notes: 'Notes', repeat: 'Repeats', calendar: 'Calendar', event: 'Event', careful: 'Careful', title: 'Title' }
 /** What the owner can change here. */
 const EDITABLE = ['to', 'cc', 'bcc', 'subject', 'title', 'location', 'notes', 'text']
-const HIDDEN = new Set(['technical', 'inReplyTo', 'references', 'text', 'body', 'files'])
+const OWN_HIDDEN = new Set(['technical', 'inReplyTo', 'references', 'text', 'files'])
+/** Everything else shows whole, because its fields come from her. */
+const HIDDEN = new Set(['text'])
 
 /** @param {number} size */
 const showSize = size => size > 1_000_000 ? `${(size / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1000))} KB`
@@ -70,16 +72,16 @@ export function draftCard(draft, onDone) {
   /** @param {any} now @param {string} [problem] */
   const show = (now, problem) => {
     payload = now
-    const words = now.text ?? now.body
+    const words = now.text
     form = undefined
-    const rows = Object.entries({ ...now, ...(typeof now.technical?.start === 'number' ? { when: showWhen(now.technical) } : {}) }).filter(([name, value]) => !HIDDEN.has(name) && value !== '' && name !== 'title' && !(name === 'subject' && draft.kind.startsWith('mail:')))
+    const rows = Object.entries({ ...now, ...(isOwnKind && typeof now.technical?.start === 'number' ? { when: showWhen(now.technical) } : {}) }).filter(([name, value]) => !(isOwnKind ? OWN_HIDDEN : HIDDEN).has(name) && value !== '' && name !== 'title' && !(name === 'subject' && draft.kind.startsWith('mail:')))
       .map(([name, value]) => h('div', {}, h('dt', {}, LABELS[name] ?? name), h('dd', { dir: 'auto' }, typeof value === 'string' ? value : JSON.stringify(value))))
     card.replaceChildren(
       h('small', {}, kind),
       h('h3', {}, draft.kind.startsWith('mail:') ? now.subject || 'No subject' : now.title ?? draft.title),
       rows.length === 0 ? '' : h('dl', {}, rows),
       typeof words === 'string' ? h('pre.letter', { tabindex: 0, dir: 'auto' }, words) : '',
-      Array.isArray(now.files) ? h('div.files', {}, now.files.map((/** @type {any} */ file) => h('span.file', {}, `${file.name}, ${showSize(file.size)}`))) : '',
+      isOwnKind && Array.isArray(now.files) ? h('div.files', {}, now.files.map((/** @type {any} */ file) => h('span.file', {}, `${file.name}, ${showSize(file.size)}`))) : '',
       problem ? h('p.problem', { role: 'alert' }, `Nothing went out. ${problem}`) : '',
       h('div.buttons', {},
         h('button.primary', { type: 'button', onclick: () => answer('approve') }, yes),

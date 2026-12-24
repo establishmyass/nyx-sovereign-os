@@ -281,6 +281,7 @@ export interface NewEvent {
   readonly zone: string
   readonly location?: string
   readonly notes?: string
+  /** Like FREQ=WEEKLY;BYDAY=MO. Anything else is refused, because it could add lines of its own. */
   readonly repeat?: string
   /** Minutes before the start. */
   readonly remindBefore?: number
@@ -299,8 +300,11 @@ function fold(line: string): string {
   return [...out, part].join('\r\n ')
 }
 
+const REPEAT = /^FREQ=(?:DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[A-Z0-9,+-]+)*$/
+
 /** Write one event. Times go out in UTC, except for a repeating one, which follows the owner's clock through summer and winter. */
 export function buildEvent(event: NewEvent, now: number = Date.now()): { readonly uid: string, readonly source: string } {
+  if (event.repeat !== undefined && event.repeat !== '' && !REPEAT.test(event.repeat)) throw new Error('Write repeat like FREQ=WEEKLY;BYDAY=MO,WE.')
   const uid = `${randomUUID()}@nyx`
   const time = (name: string, moment: number): string => {
     if (event.isAllDay) return `${name};VALUE=DATE:${stamp(wallTime(moment, event.zone)).slice(0, 8)}`
