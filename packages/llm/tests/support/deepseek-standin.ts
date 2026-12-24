@@ -206,6 +206,8 @@ export async function startDeepSeekStandin(options: {
   readonly replies?: readonly StandinReply[] | StandinResponder
   readonly queueDir?: string
   readonly port?: number
+  /** Where it listens. 127.0.0.1 unless something in a container has to reach it. */
+  readonly host?: string
   readonly apiKey?: string
 }): Promise<DeepSeekStandin> {
   const apiKey = options.apiKey ?? 'standin-key'
@@ -265,7 +267,7 @@ export async function startDeepSeekStandin(options: {
   const server = createServer((req, res) => {
     handle(req, res).catch(() => { res.destroy() })
   })
-  await new Promise<void>(resolve => server.listen(options.port ?? 0, '127.0.0.1', () => { resolve() }))
+  await new Promise<void>(resolve => server.listen(options.port ?? 0, options.host ?? '127.0.0.1', () => { resolve() }))
   const address = server.address()
   const port = typeof address === 'object' && address !== null ? address.port : 0
   return {

@@ -40,6 +40,8 @@ case "$cmd" in
     mkdir -p "$BACKUP_DIR"
     stamp="$(date -u +%Y%m%dT%H%M%SZ)"
     out="$BACKUP_DIR/sovereign-backup-${stamp}.tar.gz"
+    # Hold her still for a moment, so that no file changes while it is copied.
+    compose pause sovereign >/dev/null 2>&1 && trap 'compose unpause sovereign >/dev/null 2>&1' EXIT
     docker run --rm \
       -v sovereign_sovereign_data:/data/sovereign:ro \
       -v "$BACKUP_DIR":/backups \
@@ -56,11 +58,12 @@ case "$cmd" in
     fi
     abs_dir="$(cd "$(dirname "$archive")" && pwd)"
     base_name="$(basename "$archive")"
+    compose stop sovereign >/dev/null 2>&1 || true
     docker run --rm \
       -v sovereign_sovereign_data:/data/sovereign \
       -v "$abs_dir":/backups:ro \
       debian:trixie-slim \
-      sh -c "rm -rf /data/sovereign/* && tar -xzf '/backups/${base_name}' -C /data"
+      sh -c "find /data/sovereign -mindepth 1 -delete && tar -xzf '/backups/${base_name}' -C /data"
     echo "Restored backup from $archive. Restart with: ./sovereignctl up"
     ;;
   doctor)

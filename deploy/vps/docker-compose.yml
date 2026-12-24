@@ -16,6 +16,9 @@ services:
       # Only Caddy can reach this container, so the visitor address that it passes on can be believed.
       NYX_TRUST_PROXY: "true"
       NYX_PUBLIC_URL: https://${SOVEREIGN_DOMAIN:-localhost}
+    # The server itself, for example for a model or a speech program that runs there without Docker.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - sovereign_data:/data/sovereign
     networks:
@@ -43,21 +46,33 @@ services:
       VNC_PASSWORD: ${VNC_PASSWORD:-}
       BROWSER_PROFILE_DIR: /data/browser-profile
       BROWSER_RESOLUTION: ${BROWSER_RESOLUTION:-1440x900x24}
+      BROWSER_ALLOW_NO_SANDBOX: ${BROWSER_ALLOW_NO_SANDBOX:-false}
     shm_size: "1gb"
     volumes:
       - browser_profile:/data/browser-profile
     networks:
       - sovereign_internal
       - sovereign_edge
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+      # Docker's own list forbids what Chromium needs to lock its pages in. This one allows that, and nothing else that matters.
+      - seccomp:./browser/seccomp.json
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9222/json/version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   caddy:
     image: caddy:2-alpine
     container_name: sovereign-caddy
     restart: unless-stopped
-    env_file:
-      - .env
+    # Only the address. Your keys are none of its business.
+    environment:
+      SOVEREIGN_DOMAIN: ${SOVEREIGN_DOMAIN:-localhost}
     ports:
       - "80:80"
       - "443:443"

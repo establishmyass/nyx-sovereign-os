@@ -7,9 +7,11 @@ FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       chromium \
+      curl \
       fonts-liberation \
       fonts-noto-cjk \
       novnc \
+      socat \
       websockify \
       x11vnc \
       xvfb \
