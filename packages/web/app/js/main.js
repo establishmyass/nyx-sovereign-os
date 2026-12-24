@@ -7,6 +7,7 @@ import { startDesktopAlerts } from './desktop.js'
 import { devicesScreen } from './devices.js'
 import { h, icon } from './dom.js'
 import { face, herName, setLook } from './face.js'
+import { libraryScreen } from './library.js'
 import * as live from './live.js'
 import { nyxScreen } from './nyx.js'
 
@@ -17,6 +18,7 @@ const CHAT = ['Chat', 'chat', chatScreen]
 const SCREENS = {
   '/': CHAT,
   '/activity': ['Activity', 'activity', activityScreen],
+  '/library': ['Library', 'library', libraryScreen],
   '/nyx': ['Nyx', 'moon', nyxScreen],
   '/devices': ['Devices', 'devices', devicesScreen],
 }

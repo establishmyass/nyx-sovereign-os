@@ -69,6 +69,13 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     reason: 'She wants to move mail in your mailbox.',
   },
   {
+    id: 'sharing',
+    label: 'Make a link that anybody can open',
+    defaultAction: 'ask',
+    rules: [{ toolPattern: '^library_share$' }],
+    reason: 'She wants to make a link that anybody can open.',
+  },
+  {
     id: 'home',
     label: 'Control locks, alarms and other home devices',
     defaultAction: 'ask',

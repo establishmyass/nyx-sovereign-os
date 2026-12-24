@@ -54,7 +54,7 @@ describe('what she sees and does every day', () => {
     expect(system.length).toBeLessThan(6000)
     expect(String(first?.messages[1]?.content)).toMatch(/^\[\w{3}, \w{3} \d+, \d{4}, \d+:\d\d [AP]M\]\nLights off$/)
     const names = (index: number): string[] => (standin?.requests[index]?.tools ?? []).map(tool => tool.function.name)
-    expect(names(0).length).toBeLessThan(35)
+    expect(names(0).length).toBeLessThan(40)
     expect(names(0)).not.toContain('mesh_iot_control')
     expect(names(1)).toContain('mesh_iot_control')
     expect(JSON.stringify(second?.messages.at(-1))).toContain('mesh_iot_control')

@@ -3,6 +3,7 @@
 import { h, icon, iconButton, toast } from './dom.js'
 import { copy, markdown } from './markdown.js'
 import { draftSlot } from './drafts.js'
+import { libraryCard } from './library.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
 
@@ -57,11 +58,16 @@ const STEPS = {
   calendar_draft: ['Prepare an event', 'calendar', 'title'],
   calendar_remove: ['Prepare to remove an event', 'calendar'],
   draft_stage: ['Prepare a draft', 'edit', 'title'],
-  artifact_publish: ['Make a page', 'file', 'title'],
+  artifact_publish: ['Make a page', 'page', 'title'],
+  tracker_make: ['Start a tracker', 'list', 'title'],
+  tracker_change: ['Change a tracker', 'list'],
+  library_look: ['Look in the library', 'library'],
+  library_share: ['Make a link for others', 'send'],
   persona_tune: ['Change something about herself', 'moon'],
   skill_read: ['Read a playbook', 'file', 'name'],
 }
 
+const MAKES_ITEMS = new Set(['artifact_publish', 'tracker_make', 'tracker_change'])
 const MAKES_DRAFTS = new Set(['mail_draft', 'calendar_draft', 'calendar_remove', 'draft_stage', 'connector_execute'])
 
 /** @param {string} name */
@@ -91,10 +97,12 @@ export function createTurn(options = {}) {
   let thoughts
   let allText = ''
   let painting = 0
-  /** @type {{ id: string, name: string, el: any, done: boolean }[]} */
+  /** @type {{ id: string, name: string, args: any, el: any, done: boolean }[]} */
   const steps = []
   /** Pages that she really read, with their titles. */
   const pages = new Map()
+  /** Pages and trackers that she made or changed. @type {Map<string, [string, string]>} */
+  const made = new Map()
   /** Things that she prepared and that wait for the owner's yes. */
   const drafts = new Map()
   /** @type {Map<string, any>} */
@@ -156,7 +164,7 @@ export function createTurn(options = {}) {
         h('summary', {}, icon(image), h('span.what', {}, h('b', {}, stepName(call.name)), about === '' ? '' : ` ${about}`), h('span.end', {}, '…')),
         input === '' ? '' : h('pre', {}, input))
       el.append(step)
-      steps.push({ id: call.id, name: call.name, el: step, done: false })
+      steps.push({ id: call.id, name: call.name, args, el: step, done: false })
     },
 
     /** @param {string} id @param {string} output @param {boolean} ok @param {boolean} [blocked] */
@@ -168,6 +176,11 @@ export function createTurn(options = {}) {
       step.el.querySelector('.end').replaceChildren(ok ? icon('check') : blocked ? 'Not done' : 'Didn\'t work')
       step.el.append(h('pre', {}, readable(output).slice(0, 20_000)))
       if (ok && MAKES_DRAFTS.has(step.name)) for (const [, draft] of output.matchAll(/"(?:draftId|id)":\s*"(drf_[0-9a-f]{8})"/g)) drafts.set(draft, steps.indexOf(step))
+      if (ok && MAKES_ITEMS.has(step.name)) {
+        const item = /"id":\s*"((?:art|trk)_[\w-]+)"/.exec(output)?.[1]
+        const title = /"title":\s*("(?:[^"\\]|\\.)*")/.exec(output)?.[1]
+        if (item !== undefined) made.set(item, [title === undefined ? String(step.args.title ?? made.get(item)?.[0] ?? '') : JSON.parse(title), item.startsWith('trk_') ? 'tracker' : String(step.args.kind ?? made.get(item)?.[1] ?? '')])
+      }
       if (ok && step.name === 'web_fetch') {
         const url = /"finalUrl":\s*"(https?:[^"\\]+)"/.exec(output)?.[1]
         const title = /"title":\s*"((?:[^"\\]|\\.)*)"/.exec(output)?.[1]
@@ -200,6 +213,7 @@ export function createTurn(options = {}) {
     finish() {
       endWords()
       thoughts = undefined
+      for (const [id, [title, kind]] of made) el.append(libraryCard(id, title, kind))
       for (const [id] of [...drafts].sort((a, b) => a[1] - b[1])) el.append(draftSlot(id))
       if (turn.text === '') return
       if (pages.size > 0) {
