@@ -1,12 +1,43 @@
-export const title = 'Every screen fits on a phone and on a desktop'
+export const title = 'Every screen fits on a phone and on a desktop, in both languages and with large letters'
+
+const SCREENS = [['/', 'Nyx'], ['/activity', 'Activity'], ['/plans', 'What she does by herself'], ['/memory', 'What she remembers'], ['/playbooks', 'How you want things done'], ['/library', 'Library'], ['/helpers', 'Helpers'],
+  ['/helpers?new=1', 'Its job'], ['/connections', 'Chat apps'], ['/settings', 'Sign out'], ...[['her', 'She calls you'], ['look', 'Her look'], ['model', 'How she thinks'], ['permissions', 'Run commands'], ['voice', 'Speed'], ['quiet', 'Time zone'],
+    ['browser', 'Her browser'], ['devices', 'This device'], ['sign-in', 'Recovery codes'], ['backups', 'Every night'], ['address', 'Her address']].map(([id, words]) => [`/settings?page=${id}`, words])]
+/** Names that are the same in every language. */
+const NAMES = /\b(?:Nyx|AI|English|Telegram|Discord|Slack|WhatsApp|Gmail|Outlook|iCloud|Yahoo|Fastmail|SearXNG|Brave(?: Search)?|Tavily|DuckDuckGo|API|DeepSeek|OpenAI|Gemini|Claude|Max|Ultra|ChatGPT|Pro|GitHub|Copilot|OAuth|MCP|iPhone|IMAP|GB|MIT|America|Chicago|Etc|UTC|App|SKILL|md|The check|SQL)\b/g
 
 export default async function ({ page }) {
-  for (const size of ['phone', 'desktop']) {
-    await page.size(size)
-    for (const [path, words] of [['/activity', 'Waiting for you'], ['/library', 'Library'], ['/nyx', 'What she may do'], ['/devices', 'This device']]) {
-      await page.open(path)
-      await page.sees(words)
-      await page.shot(`90${path.replace('/', '-')}`)
+  const set = (name, value) => page.run(`localStorage.setItem('nyx.${name}', '${value}')`)
+  try {
+    for (const size of ['phone', 'desktop']) {
+      await page.size(size)
+      for (const [path, words] of SCREENS) {
+        await page.open(path)
+        await page.sees(words)
+        await page.shot(`90${path.replace(/[^a-z]+/g, '-')}`)
+      }
     }
+    await page.size('phone')
+    await set('lang', 'zh')
+    await set('theme', 'light')
+    const left = new Set()
+    for (const [path] of SCREENS) {
+      await page.open(path)
+      await page.shot(`91-zh${path.replace(/[^a-z]+/g, '-')}`)
+      // What the owner wrote is marked, and stays in its own language.
+      for (const text of await page.run(`(() => { const walk = document.createTreeWalker(document.getElementById('app'), NodeFilter.SHOW_TEXT); const all = []; while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('[dir=auto], option, code') && walk.currentNode.parentElement.checkVisibility()) all.push(walk.currentNode.data); return all })()`)) {
+        if (/[A-Za-z]{3}/.test(text.replace(NAMES, '')) && !/^\w+\/\w+$|https?:|^\d/.test(text)) left.add(text)
+      }
+    }
+    if (left.size > 0) throw new Error(`Still English in the Chinese app:\n${[...left].join('\n')}`)
+    await set('lang', 'en')
+    await set('theme', 'dark')
+    await set('size', 'huge')
+    for (const [path] of SCREENS) {
+      await page.open(path)
+      await page.shot(`92-large${path.replace(/[^a-z]+/g, '-')}`)
+    }
+  } finally {
+    for (const name of ['lang', 'theme', 'size']) await page.run(`localStorage.removeItem('nyx.${name}')`)
   }
 }

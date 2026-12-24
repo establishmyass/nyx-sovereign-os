@@ -29,13 +29,12 @@ export default async function ({ page, answer, wait }) {
     await page.press('Answer again')
     await wait(500)
     await page.sees('Salt Lake City.')
-    if (size === 'phone') await page.press('Your chats')
-    await page.press('More about "What is the capital of Texas?"')
-    await page.fill('Name', 'Capitals')
+    await page.press('More about this chat')
     await page.shot('33-this-chat')
-    await page.press('Save the name')
+    await page.press('Rename')
+    await page.fill('Name', 'Capitals')
+    await page.press('Save')
     await page.sees('Capitals')
-    if (size === 'phone') await page.press('Close the list')
     await page.shot('34-named')
   }
 }

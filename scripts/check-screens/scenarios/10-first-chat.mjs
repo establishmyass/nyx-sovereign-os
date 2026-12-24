@@ -13,8 +13,8 @@ export default async function ({ page, api, answer }) {
     await page.shot('10-welcome')
     await page.write('What could I get my mother for her birthday?')
     await page.sees('Want me to remind you')
-    await page.sees('What came to her mind')
-    await page.press('What came to her mind')
+    await page.sees('What she remembered')
+    await page.press('What she remembered')
     await page.sees('My mother Lan loves orchids')
     await page.shot('11-first-answer')
   }
