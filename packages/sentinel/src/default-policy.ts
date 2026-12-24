@@ -62,6 +62,13 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     reason: 'She wants to send a message to someone other than you.',
   },
   {
+    id: 'mailbox',
+    label: 'Move your mail to another folder',
+    defaultAction: 'ask',
+    rules: [{ toolPattern: '^mail_organize$', argEquals: { action: ['archive', 'trash', 'spam', 'move'] } }],
+    reason: 'She wants to move mail in your mailbox.',
+  },
+  {
     id: 'home',
     label: 'Control locks, alarms and other home devices',
     defaultAction: 'ask',

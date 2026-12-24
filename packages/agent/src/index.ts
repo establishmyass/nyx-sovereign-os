@@ -12,6 +12,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  extractReadableHtml,
   BaseNyxService,
   defineTool,
   publicAddress,
@@ -91,7 +92,7 @@ import {
   type PathConfinementMode,
   type SandboxMode,
 } from './weapons/sandbox.ts'
-import { assertSafeExternalUrl, extractReadableHtml, isBlockedPrivateIp } from './weapons/web.ts'
+import { assertSafeExternalUrl, isBlockedPrivateIp } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'

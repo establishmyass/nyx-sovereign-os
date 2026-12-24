@@ -1,6 +1,6 @@
 /**
  * @nyx-os/cli — Unified v4.1 bootstrapper (`createNyxOs`) mounting the pure
- * 16-package Nyx OS v4.1 sovereign micro-kernel, all 95 native tools, and full closed-loop autonomous wiring.
+ * 16-package Nyx OS v4.1 sovereign micro-kernel, all 102 native tools, and full closed-loop autonomous wiring.
  * @module @nyx-os/cli
  */
 
@@ -203,6 +203,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(dbDir, 'forge.sqlite'),
+    workspaceRoot,
   }))
   const emailFrom = vault.resolve('EMAIL_FROM_ADDRESS')
   const emailTo = vault.resolve('EMAIL_DEFAULT_TO')

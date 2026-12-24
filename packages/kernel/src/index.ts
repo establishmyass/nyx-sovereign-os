@@ -22,6 +22,7 @@ export {
   type SecretSourceKind,
   type SecretStatusEntry,
 } from './vault.ts'
+export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
 export { DOMAIN_SETTING, chosenDomain, parseDomain, publicAddress } from './address.ts'
 export {

@@ -1,0 +1,605 @@
+/**
+ * The owner's own mail and calendars.
+ *
+ * Reading goes straight from this server to the provider. Passwords stay in the vault and never reach a model.
+ * Nothing is sent and no event is made without the owner's yes: those steps become drafts.
+ * @module @nyx-os/forge/accounts
+ */
+
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join, relative, resolve, sep } from 'node:path'
+import { extractReadableHtml, type CredentialsVault, type SettingsStore } from '@nyx-os/kernel'
+import { CalDav } from './caldav.ts'
+import { buildEvent, fromWallTime, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
+import { Imap, type MailSearch } from './imap.ts'
+import { buildMail, parseMail, parseRecipients, showAddress, type MailAddress, type ParsedMail } from './mime.ts'
+import { sendMail, testSmtp } from './smtp.ts'
+import { isThisComputer, type MailSignIn, type ServerAddress } from './wire.ts'
+
+export interface Provider {
+  readonly id: string
+  readonly label: string
+  readonly domains: readonly string[]
+  readonly imap?: ServerAddress
+  readonly smtp?: ServerAddress
+  readonly caldav?: string
+  /** The provider keeps its own copy of what was sent. */
+  readonly keepsSent?: boolean
+  readonly signIn?: 'microsoft'
+}
+
+const tls = (host: string, port: number): ServerAddress => ({ host, port, security: 'tls' })
+const startTls = (host: string): ServerAddress => ({ host, port: 587, security: 'starttls' })
+
+export const PROVIDERS: readonly Provider[] = [
+  { id: 'gmail', label: 'Gmail', domains: ['gmail.com', 'googlemail.com'], imap: tls('imap.gmail.com', 993), smtp: tls('smtp.gmail.com', 465), keepsSent: true },
+  { id: 'outlook', label: 'Outlook', domains: ['outlook.com', 'hotmail.com', 'live.com', 'msn.com'], imap: tls('outlook.office365.com', 993), smtp: startTls('smtp-mail.outlook.com'), keepsSent: true, signIn: 'microsoft' },
+  { id: 'icloud', label: 'iCloud', domains: ['icloud.com', 'me.com', 'mac.com'], imap: tls('imap.mail.me.com', 993), smtp: startTls('smtp.mail.me.com'), caldav: 'https://caldav.icloud.com/' },
+  { id: 'yahoo', label: 'Yahoo', domains: ['yahoo.com', 'ymail.com', 'aol.com'], imap: tls('imap.mail.yahoo.com', 993), smtp: tls('smtp.mail.yahoo.com', 465), caldav: 'https://caldav.calendar.yahoo.com/', keepsSent: true },
+  { id: 'fastmail', label: 'Fastmail', domains: ['fastmail.com', 'fastmail.fm'], imap: tls('imap.fastmail.com', 993), smtp: tls('smtp.fastmail.com', 465), caldav: 'https://caldav.fastmail.com/' },
+  { id: 'other', label: 'Another provider', domains: [] },
+]
+
+const MICROSOFT = 'https://login.microsoftonline.com/common/oauth2/v2.0'
+const MICROSOFT_SCOPE = 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access'
+
+interface Account {
+  readonly id: string
+  readonly provider: string
+  readonly label: string
+  /** The owner's name, as others see it on a mail. */
+  readonly name: string
+  readonly address: string
+  readonly user: string
+  readonly imap?: ServerAddress
+  readonly smtp?: ServerAddress
+  readonly caldav?: string
+  /** A calendar that is only a link. The link is a secret, so it lies in the vault. */
+  readonly isLink?: boolean
+  readonly microsoftClient?: string
+}
+
+export interface AccountView {
+  readonly id: string
+  readonly provider: string
+  readonly label: string
+  readonly address: string
+  readonly hasMail: boolean
+  readonly hasCalendar: boolean
+  readonly canAddEvents: boolean
+  readonly problem: string
+}
+
+export interface NewAccount {
+  readonly provider: string
+  readonly address?: string
+  readonly password?: string
+  readonly name?: string
+  readonly label?: string
+  readonly user?: string
+  readonly imapHost?: string
+  readonly smtpHost?: string
+  readonly caldav?: string
+  readonly link?: string
+}
+
+export interface AccountOptions {
+  readonly settings: SettingsStore
+  readonly vault: CredentialsVault
+  readonly workspace: string
+  readonly timeZone: () => string
+  readonly fetchFn?: typeof fetch
+}
+
+export interface FoundMail {
+  readonly id: string
+  readonly from: string
+  readonly subject: string
+  readonly when: string
+  readonly unread: boolean
+  readonly starts: string
+  readonly account?: string
+}
+
+const MAX_ATTACHED = 15 * 1024 * 1024
+const pad = (value: number): string => String(value).padStart(2, '0')
+
+/** "Thu 2026-12-24 15:00" on the owner's clock. */
+export function showTime(at: number, zone: string, onlyDay: boolean = false): string {
+  const wall = new Date(wallTime(at, zone))
+  const day = `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][wall.getUTCDay()]} ${wall.getUTCFullYear()}-${pad(wall.getUTCMonth() + 1)}-${pad(wall.getUTCDate())}`
+  return onlyDay ? day : `${day} ${pad(wall.getUTCHours())}:${pad(wall.getUTCMinutes())}`
+}
+
+/** Read "2026-12-24" or "2026-12-24T15:00", on the owner's clock unless it names a zone. */
+export function readTime(value: unknown, zone: string): { readonly at: number, readonly isDay: boolean } {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(String(value ?? '').trim())
+  if (match === null) throw new Error(`"${String(value ?? '').slice(0, 40)}" is no time. Write it like 2026-12-24T15:00, or 2026-12-24 for a whole day.`)
+  const wall = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4] ?? 0), Number(match[5] ?? 0))
+  if (new Date(wall).getUTCDate() !== Number(match[3])) throw new Error(`${match[0]} is no day.`)
+  if (match[6] === undefined) return { at: fromWallTime(wall, zone), isDay: match[4] === undefined }
+  const offset = match[6] === 'Z' ? 0 : (match[6].startsWith('-') ? -1 : 1) * (Number(match[6].slice(1, 3)) * 60 + Number(match[6].slice(-2)))
+  return { at: wall - offset * 60_000, isDay: false }
+}
+
+export class AccountBook {
+  private readonly options: AccountOptions
+  private readonly problems = new Map<string, string>()
+  private readonly tokens = new Map<string, { readonly token: string, readonly until: number }>()
+  private readonly signIns = new Map<string, { readonly client: string, readonly address: string, readonly name: string, readonly device: string, readonly until: number }>()
+
+  constructor(options: AccountOptions) { this.options = options }
+
+  private all(): Account[] {
+    const saved = this.options.settings.get('accounts')
+    return Array.isArray(saved) ? saved.filter((item): item is Account => typeof item === 'object' && item !== null && typeof (item as Account).id === 'string') : []
+  }
+  private save(accounts: readonly Account[]): void { this.options.settings.set('accounts', accounts) }
+  private secretName(id: string): string { return `ACCOUNT_${id.toUpperCase()}` }
+  private secret(id: string): string { return this.options.vault.resolve(this.secretName(id)) ?? '' }
+
+  list(): AccountView[] {
+    return this.all().map(account => ({
+      id: account.id,
+      provider: account.provider,
+      label: account.label,
+      address: account.address,
+      hasMail: account.imap !== undefined,
+      hasCalendar: account.caldav !== undefined || account.isLink === true,
+      canAddEvents: account.caldav !== undefined,
+      problem: this.problems.get(account.id) ?? '',
+    }))
+  }
+
+  /** Try an account, and keep it only when it works. */
+  async add(input: NewAccount): Promise<AccountView> {
+    const provider = PROVIDERS.find(item => item.id === input.provider)
+    if (provider?.signIn === 'microsoft') throw new Error('Outlook needs Microsoft\'s own sign-in.')
+    const id = randomUUID().slice(0, 8)
+    if (input.link !== undefined) {
+      const link = input.link.trim().replace(/^webcals?:/i, 'https:')
+      if (!/^https?:\/\/[^\s/]+\/\S+$/.test(link)) throw new Error('That is no link to a calendar.')
+      const account: Account = { id, provider: 'link', label: input.label?.trim().slice(0, 60) || new URL(link).hostname, name: '', address: '', user: '', isLink: true }
+      await this.readLink(link)
+      return this.keep(account, link)
+    }
+    if (provider === undefined) throw new Error('Choose a provider.')
+    const [address] = parseRecipients(input.address)
+    if (address === undefined) throw new Error('Write your mail address.')
+    const host = address.address.split('@')[1] ?? ''
+    const password = provider.id === 'other' ? input.password ?? '' : (input.password ?? '').replace(/\s+/g, '')
+    if (password === '') throw new Error('Write the password for apps.')
+    const readHost = (value: string | undefined, name: string, port: number): ServerAddress => {
+      const match = /^([\w.-]+|\[[\da-f:]+\])(?::(\d{1,5}))?$/i.exec(value?.trim() || `${name}.${host}`)
+      if (match?.[1] === undefined) throw new Error(`"${value ?? ''}" is no server.`)
+      const chosen = Number(match[2] ?? port)
+      return { host: match[1], port: chosen, security: chosen === 143 || chosen === 587 || (chosen !== port && isThisComputer(match[1])) ? 'starttls' : 'tls' }
+    }
+    const account: Account = {
+      id,
+      provider: provider.id,
+      label: input.label?.trim().slice(0, 60) || provider.label,
+      name: input.name?.trim().slice(0, 80) ?? '',
+      address: address.address,
+      user: input.user?.trim() || address.address,
+      imap: provider.imap ?? readHost(input.imapHost, 'imap', 993),
+      smtp: provider.smtp ?? readHost(input.smtpHost, 'smtp', 465),
+      ...(provider.caldav !== undefined ? { caldav: provider.caldav } : input.caldav?.trim() ? { caldav: input.caldav.trim() } : {}),
+    }
+    if (account.caldav !== undefined && !/^https?:\/\/[^\s/]+/.test(account.caldav)) throw new Error('The address of the calendar server starts with https://.')
+    const who = { user: account.user, password }
+    const imap = await Imap.open(account.imap ?? tls('', 0), who)
+    await imap.close()
+    await testSmtp(account.smtp ?? tls('', 0), who)
+    if (account.caldav === undefined) return this.keep(account, password)
+    try {
+      await new CalDav({ url: account.caldav, ...who }, this.options.fetchFn).calendars()
+    } catch (error) {
+      // Mail is worth having without the calendar, unless the owner asked for exactly this server.
+      if (provider.caldav === undefined) throw error
+      const { caldav: _none, ...withoutCalendar } = account
+      return this.keep(withoutCalendar, password)
+    }
+    return this.keep(account, password)
+  }
+
+  private keep(account: Account, secret: string): AccountView {
+    this.options.vault.setSecret(this.secretName(account.id), secret)
+    // The same address again replaces the old entry.
+    const others = this.all().filter(item => account.address === '' || item.address !== account.address)
+    for (const old of this.all()) if (!others.includes(old)) this.options.vault.deleteSecret(this.secretName(old.id))
+    this.save([...others, account])
+    return this.list().find(item => item.id === account.id) as AccountView
+  }
+
+  remove(id: string): boolean {
+    const accounts = this.all()
+    if (!accounts.some(item => item.id === id)) return false
+    this.options.vault.deleteSecret(this.secretName(id))
+    this.tokens.delete(id)
+    this.problems.delete(id)
+    this.save(accounts.filter(item => item.id !== id))
+    return true
+  }
+
+  // ── Microsoft's own sign-in ──────────────────────────────────────────────
+
+  private async askMicrosoft(path: string, form: Record<string, string>): Promise<Record<string, unknown>> {
+    const response = await (this.options.fetchFn ?? fetch)(`${MICROSOFT}/${path}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(), signal: AbortSignal.timeout(20_000) })
+    return await response.json() as Record<string, unknown>
+  }
+
+  /** Start a sign-in on Microsoft's page. The owner types the code there, and their password only there. */
+  async startMicrosoft(input: { readonly client: string, readonly address: string, readonly name?: string }): Promise<{ readonly id: string, readonly code: string, readonly url: string }> {
+    const client = input.client.trim()
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(client)) throw new Error('The application ID has 36 characters, like 11111111-2222-3333-4444-555555555555.')
+    const [address] = parseRecipients(input.address)
+    if (address === undefined) throw new Error('Write your mail address.')
+    const said = await this.askMicrosoft('devicecode', { client_id: client, scope: MICROSOFT_SCOPE })
+    if (typeof said.device_code !== 'string' || typeof said.user_code !== 'string') throw new Error(`Microsoft said no. ${String(said.error_description ?? said.error ?? '').split(/[\r\n]/)[0]?.slice(0, 200) ?? ''}`)
+    const url = String(said.verification_uri ?? '')
+    if (!/^https:\/\/(?:[\w-]+\.)*microsoft(?:online)?\.com\//.test(url)) throw new Error('Microsoft answered in a way that she doesn\'t know.')
+    const id = randomUUID().slice(0, 8)
+    this.signIns.set(id, { client, address: address.address, name: input.name?.trim() ?? '', device: said.device_code, until: Date.now() + Number(said.expires_in ?? 900) * 1000 })
+    return { id, code: said.user_code, url }
+  }
+
+  /** `undefined` while the owner is still signing in. */
+  async finishMicrosoft(id: string): Promise<AccountView | undefined> {
+    const open = this.signIns.get(id)
+    if (open === undefined || Date.now() > open.until) { this.signIns.delete(id); throw new Error('The time for signing in ran out. Start again.') }
+    const said = await this.askMicrosoft('token', { grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: open.client, device_code: open.device })
+    if (said.error === 'authorization_pending' || said.error === 'slow_down') return undefined
+    this.signIns.delete(id)
+    if (typeof said.access_token !== 'string' || typeof said.refresh_token !== 'string') throw new Error(`Microsoft said no. ${String(said.error_description ?? said.error ?? '').split(/[\r\n]/)[0]?.slice(0, 200) ?? ''}`)
+    const provider = PROVIDERS.find(item => item.id === 'outlook')
+    const account: Account = {
+      id, provider: 'outlook', label: 'Outlook', name: open.name, address: open.address, user: open.address, microsoftClient: open.client,
+      ...(provider?.imap === undefined ? {} : { imap: provider.imap }), ...(provider?.smtp === undefined ? {} : { smtp: provider.smtp }),
+    }
+    this.tokens.set(id, { token: said.access_token, until: Date.now() + Number(said.expires_in ?? 3600) * 1000 })
+    if (account.imap !== undefined) await (await Imap.open(account.imap, { user: account.user, token: said.access_token })).close()
+    return this.keep(account, said.refresh_token)
+  }
+
+  private async signInOf(account: Account): Promise<MailSignIn> {
+    if (account.microsoftClient === undefined) return { user: account.user, password: this.secret(account.id) }
+    const known = this.tokens.get(account.id)
+    if (known !== undefined && known.until > Date.now() + 60_000) return { user: account.user, token: known.token }
+    const said = await this.askMicrosoft('token', { grant_type: 'refresh_token', client_id: account.microsoftClient, refresh_token: this.secret(account.id), scope: MICROSOFT_SCOPE })
+    if (typeof said.access_token !== 'string') throw new Error('Microsoft wants the owner to sign in again. That works in the app under Nyx, Mail and calendar.')
+    this.tokens.set(account.id, { token: said.access_token, until: Date.now() + Number(said.expires_in ?? 3600) * 1000 })
+    if (typeof said.refresh_token === 'string') this.options.vault.setSecret(this.secretName(account.id), said.refresh_token)
+    return { user: account.user, token: said.access_token }
+  }
+
+  // ── Mail ─────────────────────────────────────────────────────────────────
+
+  private mailAccount(which?: string): Account {
+    const accounts = this.all().filter(item => item.imap !== undefined)
+    const wanted = which?.trim().toLowerCase()
+    const found = wanted ? accounts.find(item => [item.id, item.address, item.label].some(name => name.toLowerCase() === wanted)) : accounts[0]
+    if (found === undefined) throw new Error(accounts.length === 0 ? NO_MAIL : `There is no mail account "${which ?? ''}". There are: ${accounts.map(item => item.address).join(', ')}.`)
+    return found
+  }
+
+  private async withMailbox<T>(account: Account, work: (imap: Imap) => Promise<T>): Promise<T> {
+    if (account.imap === undefined) throw new Error('This account has no mail.')
+    try {
+      const imap = await Imap.open(account.imap, await this.signInOf(account))
+      try {
+        const out = await work(imap)
+        this.problems.delete(account.id)
+        return out
+      } finally {
+        await imap.close()
+      }
+    } catch (error) {
+      if (error instanceof Error && /refused the sign-in|sign in again/.test(error.message)) this.problems.set(account.id, error.message)
+      throw error
+    }
+  }
+
+  async search(input: MailSearch & { readonly account?: string, readonly folder?: string, readonly limit?: number }): Promise<{ readonly mails: FoundMail[], readonly more: number, readonly problems: string[] }> {
+    const accounts = input.account === undefined ? this.all().filter(item => item.imap !== undefined) : [this.mailAccount(input.account)]
+    if (accounts.length === 0) throw new Error(NO_MAIL)
+    const limit = Math.max(1, Math.min(30, input.limit ?? 12))
+    const zone = this.options.timeZone()
+    const problems: string[] = []
+    let more = 0
+    const found = await Promise.all(accounts.map(account => this.withMailbox(account, async (imap) => {
+      const folder = await pickFolder(imap, input.folder ?? 'inbox')
+      await imap.select(folder)
+      const uids = await imap.search(input)
+      more += Math.max(0, uids.length - limit)
+      return (await imap.fetch(uids.slice(0, limit), 24_000)).map((mail) => {
+        const read = parseMail(mail.content)
+        return {
+          at: mail.receivedAt ?? read.date ?? 0,
+          id: `${account.id}:${encodeURIComponent(folder)}:${mail.uid}`,
+          from: read.from.map(showAddress).join(', '),
+          subject: read.subject || '(No subject)',
+          when: showTime(mail.receivedAt ?? read.date ?? 0, zone),
+          unread: !mail.flags.some(flag => flag.toLowerCase() === '\\seen'),
+          starts: wordsOf(read).replace(/\s+/g, ' ').slice(0, 220),
+          ...(accounts.length > 1 ? { account: account.address } : {}),
+        }
+      })
+    }).catch((error: unknown) => {
+      if (accounts.length === 1) throw error
+      problems.push(`${account.address}: ${error instanceof Error ? error.message : String(error)}`)
+      return []
+    })))
+    const mails = found.flat().sort((a, b) => b.at - a.at)
+    return { mails: mails.slice(0, limit).map(({ at: _at, ...mail }) => mail), more: more + Math.max(0, mails.length - limit), problems }
+  }
+
+  private place(id: string): { readonly account: Account, readonly folder: string, readonly uid: number } {
+    const [accountId = '', folder = '', uid = ''] = id.split(':')
+    const account = this.all().find(item => item.id === accountId)
+    if (account === undefined || !/^\d+$/.test(uid)) throw new Error(`There is no mail "${id.slice(0, 80)}". Take the id from mail_search.`)
+    return { account, folder: decodeURIComponent(folder), uid: Number(uid) }
+  }
+
+  private async open(id: string): Promise<{ readonly mail: ParsedMail, readonly account: Account }> {
+    const { account, folder, uid } = this.place(id)
+    return this.withMailbox(account, async (imap) => {
+      await imap.select(folder)
+      const [found] = await imap.fetch([uid])
+      if (found === undefined) throw new Error('This mail isn\'t there any more. It may have been moved.')
+      return { mail: parseMail(found.content), account }
+    })
+  }
+
+  async read(id: string, attachment?: number): Promise<Record<string, unknown>> {
+    const { mail } = await this.open(id)
+    if (attachment !== undefined) {
+      const file = mail.attachments[attachment - 1]
+      if (file === undefined) throw new Error(`This mail has ${mail.attachments.length} files.`)
+      const folder = join(this.options.workspace, 'mail')
+      mkdirSync(folder, { recursive: true })
+      const name = basename(file.filename).replace(/^\.+/, '') || 'file'
+      let target = join(folder, name)
+      for (let i = 2; existsSync(target); i += 1) target = join(folder, `${i} ${name}`)
+      writeFileSync(target, file.content, { mode: 0o600, flag: 'wx' })
+      return { saved: relative(this.options.workspace, target), size: file.size, hint: 'Read it with fs_read. It came from outside.' }
+    }
+    const checks = mail.headers.get('authentication-results') ?? ''
+    const words = wordsOf(mail)
+    return {
+      from: mail.from.map(showAddress).join(', '),
+      ...(mail.replyTo.length > 0 && mail.replyTo[0]?.address.toLowerCase() !== mail.from[0]?.address.toLowerCase() ? { answersGoTo: mail.replyTo.map(showAddress).join(', ') } : {}),
+      to: mail.to.map(showAddress).join(', '),
+      ...(mail.cc.length === 0 ? {} : { cc: mail.cc.map(showAddress).join(', ') }),
+      subject: mail.subject,
+      when: mail.date === undefined ? '' : showTime(mail.date, this.options.timeZone()),
+      ...(/\bdmarc=fail\b/i.test(checks) ? { warning: 'The mail server could not confirm that this mail really comes from its sender. It may be a fake.' } : {}),
+      text: words.slice(0, 30_000),
+      ...(words.length > 30_000 ? { cut: 'The rest of this mail is left out.' } : {}),
+      ...(mail.attachments.length === 0 ? {} : { files: mail.attachments.map((file, i) => ({ attachment: i + 1, name: file.filename, type: file.mimeType, size: file.size })) }),
+    }
+  }
+
+  async organize(ids: readonly string[], action: string, folder?: string): Promise<{ readonly done: number, readonly where?: string }> {
+    const groups = new Map<string, { account: Account, folder: string, uids: number[] }>()
+    for (const id of ids.slice(0, 200)) {
+      const item = this.place(id)
+      const key = `${item.account.id}:${item.folder}`
+      const group = groups.get(key) ?? { account: item.account, folder: item.folder, uids: [] }
+      group.uids.push(item.uid)
+      groups.set(key, group)
+    }
+    let where: string | undefined
+    let done = 0
+    for (const group of groups.values()) {
+      await this.withMailbox(group.account, async (imap) => {
+        await imap.select(group.folder, true)
+        if (action === 'read' || action === 'unread') await imap.mark(group.uids, '\\Seen', action === 'read')
+        else if (action === 'star' || action === 'unstar') await imap.mark(group.uids, '\\Flagged', action === 'star')
+        else {
+          where = await pickFolder(imap, action === 'move' ? folder ?? '' : action === 'spam' ? 'junk' : action)
+          await imap.move(group.uids, where)
+        }
+        done += group.uids.length
+      })
+    }
+    return { done, ...(where === undefined ? {} : { where }) }
+  }
+
+  /** Put a mail together for the owner to look at. */
+  async prepareMail(input: { readonly to?: unknown, readonly cc?: unknown, readonly bcc?: unknown, readonly subject?: string, readonly text: string, readonly answers?: string, readonly account?: string, readonly files?: readonly string[] }): Promise<{ readonly title: string, readonly target: string, readonly payload: Record<string, unknown> }> {
+    const original = input.answers === undefined || input.answers === '' ? undefined : await this.open(input.answers)
+    const account = input.account === undefined && original !== undefined ? original.account : this.mailAccount(input.account)
+    const given = parseRecipients(input.to)
+    const to = given.length > 0 ? given : original === undefined ? [] : original.mail.replyTo.length > 0 ? original.mail.replyTo : original.mail.from
+    if (to.length === 0) throw new Error('Say who gets the mail.')
+    if (input.text.trim() === '') throw new Error('The mail is empty.')
+    const subject = input.subject?.trim() || (original === undefined ? '' : /^re:/i.test(original.mail.subject) ? original.mail.subject : `Re: ${original.mail.subject}`)
+    const files = (input.files ?? []).map((path) => { const { content, name } = this.attach(path); return { path, name, size: content.length, sha256: createHash('sha256').update(content).digest('hex') } })
+    const show = (list: readonly MailAddress[]): string => list.map(showAddress).join(', ')
+    return {
+      title: subject || 'Mail without a subject',
+      target: show(to),
+      payload: {
+        from: account.address,
+        to: show(to),
+        ...(parseRecipients(input.cc).length === 0 ? {} : { cc: show(parseRecipients(input.cc)) }),
+        ...(parseRecipients(input.bcc).length === 0 ? {} : { bcc: show(parseRecipients(input.bcc)) }),
+        subject,
+        text: input.text.trim(),
+        ...(files.length === 0 ? {} : { files }),
+        ...(original === undefined ? {} : { inReplyTo: original.mail.messageId, references: original.mail.references }),
+      },
+    }
+  }
+
+  private attach(path: string): { readonly content: Buffer, readonly name: string } {
+    const root = realpathSync(this.options.workspace)
+    const wanted = resolve(root, path)
+    const real = existsSync(wanted) ? realpathSync(wanted) : wanted
+    if (!real.startsWith(root + sep)) throw new Error('Only files in her workspace can go with a mail.')
+    if (!existsSync(real) || !statSync(real).isFile()) throw new Error(`There is no file "${path}".`)
+    if (statSync(real).size > MAX_ATTACHED) throw new Error(`"${path}" is too large for a mail.`)
+    return { content: readFileSync(real), name: basename(real) }
+  }
+
+  /** Send what the owner said yes to. Only their yes leads here. */
+  async send(payload: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    const account = this.mailAccount(String(payload.from ?? ''))
+    if (account.smtp === undefined) throw new Error('This account can\'t send mail.')
+    const [to, cc, bcc] = [payload.to, payload.cc, payload.bcc].map(parseRecipients)
+    if (to === undefined || to.length === 0) throw new Error('Nobody is named who gets this mail.')
+    const files = (Array.isArray(payload.files) ? payload.files as { path?: unknown, sha256?: unknown }[] : []).map((file) => {
+      const { content, name } = this.attach(String(file.path ?? ''))
+      if (createHash('sha256').update(content).digest('hex') !== file.sha256) throw new Error(`"${name}" changed after the owner saw this mail, so it wasn't sent.`)
+      return { filename: name, mimeType: 'application/octet-stream', content }
+    })
+    const { raw, messageId } = buildMail({
+      from: { name: account.name, address: account.address },
+      to, cc: cc ?? [], bcc: bcc ?? [],
+      subject: String(payload.subject ?? ''),
+      text: String(payload.text ?? ''),
+      attachments: files,
+      ...(typeof payload.inReplyTo === 'string' && payload.inReplyTo !== '' ? { inReplyTo: payload.inReplyTo } : {}),
+      ...(typeof payload.references === 'string' && payload.references !== '' ? { references: payload.references } : {}),
+    })
+    await sendMail(account.smtp, await this.signInOf(account), { from: account.address, to: [...new Set([...to, ...cc ?? [], ...bcc ?? []].map(item => item.address))], raw })
+    // It is out now. A missing copy must not look like a failure, or it would go out twice.
+    let note = ''
+    if (PROVIDERS.find(item => item.id === account.provider)?.keepsSent !== true) {
+      note = await this.withMailbox(account, async (imap) => { await imap.append(await pickFolder(imap, 'sent'), raw); return '' }).catch(() => 'It was sent, but there is no copy under Sent.')
+    }
+    return { sent: true, to: to.map(showAddress).join(', '), messageId, ...(note === '' ? {} : { note }) }
+  }
+
+  /** What came since the last look. Without a mark it only sets one. */
+  async newMail(accountId: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: FoundMail[] }> {
+    const account = this.mailAccount(accountId)
+    return this.withMailbox(account, async (imap) => {
+      await imap.select('INBOX')
+      const [validity, last] = (mark ?? '').split('/').map(Number)
+      const next = `${imap.uidValidity}/${Math.max(0, imap.uidNext - 1)}`
+      if (mark === undefined || validity !== imap.uidValidity || last === undefined) return { mark: next, mails: [] }
+      const uids = await imap.search({ afterUid: last })
+      if (uids.length === 0) return { mark: next, mails: [] }
+      const zone = this.options.timeZone()
+      const mails = (await imap.fetch(uids.slice(0, 20), 24_000)).map((mail) => {
+        const read = parseMail(mail.content)
+        return { id: `${account.id}:INBOX:${mail.uid}`, from: read.from.map(showAddress).join(', '), subject: read.subject || '(No subject)', when: showTime(mail.receivedAt ?? 0, zone), unread: !mail.flags.includes('\\Seen'), starts: wordsOf(read).replace(/\s+/g, ' ').slice(0, 220), account: account.address }
+      })
+      return { mark: `${imap.uidValidity}/${Math.max(uids[0] ?? 0, imap.uidNext - 1)}`, mails }
+    })
+  }
+
+  // ── Calendars ────────────────────────────────────────────────────────────
+
+  private async readLink(link: string): Promise<string> {
+    const response = await (this.options.fetchFn ?? fetch)(link, { signal: AbortSignal.timeout(25_000), headers: { 'user-agent': 'Nyx', accept: 'text/calendar' } })
+    if (!response.ok) throw new Error(`The calendar link answered with ${response.status}.`)
+    const source = await response.text()
+    if (!/BEGIN:VCALENDAR/i.test(source.slice(0, 2000))) throw new Error('There is no calendar behind this link.')
+    return source
+  }
+
+  async events(from: number, to: number): Promise<{ readonly events: (CalendarEvent & { readonly calendar: string, readonly id: string, readonly etag: string })[], readonly problems: string[] }> {
+    const accounts = this.all().filter(item => item.caldav !== undefined || item.isLink === true)
+    if (accounts.length === 0) throw new Error(NO_CALENDAR)
+    const zone = this.options.timeZone()
+    const problems: string[] = []
+    const found = await Promise.all(accounts.map(async (account) => {
+      try {
+        if (account.isLink === true) return readEvents(await this.readLink(this.secret(account.id)), from, to, zone).map(event => ({ ...event, calendar: account.label, id: '', etag: '' }))
+        const server = new CalDav({ url: account.caldav ?? '', user: account.user, password: this.secret(account.id) }, this.options.fetchFn)
+        const calendars = await server.calendars()
+        const lists = await Promise.all(calendars.map(async calendar => (await server.read(calendar.url, from, to)).flatMap(file =>
+          readEvents(file.source, from, to, zone).map(event => ({ ...event, calendar: calendar.name, id: calendar.canWrite ? `${account.id}:${encodeURIComponent(file.url)}` : '', etag: file.etag })))))
+        this.problems.delete(account.id)
+        return lists.flat()
+      } catch (error) {
+        const problem = error instanceof Error ? error.message : String(error)
+        problems.push(`${account.label}: ${problem}`)
+        if (problem.includes('refused the sign-in')) this.problems.set(account.id, problem)
+        return []
+      }
+    }))
+    return { events: found.flat().sort((a, b) => a.start - b.start), problems }
+  }
+
+  async prepareEvent(input: { readonly title: string, readonly start: unknown, readonly end?: unknown, readonly location?: string, readonly notes?: string, readonly calendar?: string, readonly repeat?: string, readonly remindBefore?: number }): Promise<{ readonly title: string, readonly target: string, readonly payload: Record<string, unknown> }> {
+    if (input.title.trim() === '') throw new Error('An event needs a title.')
+    const zone = this.options.timeZone()
+    const start = readTime(input.start, zone)
+    // A whole day ends with the day that is named, as people say it.
+    const end = input.end === undefined || input.end === '' ? undefined : readTime(input.end, zone)
+    const endAt = start.isDay ? fromWallTime(wallTime(end?.at ?? start.at, zone) + 86_400_000, zone) : end?.at ?? start.at + 3_600_000
+    if (endAt <= start.at) throw new Error('The end is before the start.')
+    if (input.repeat !== undefined && input.repeat !== '' && !/^FREQ=(?:DAILY|WEEKLY|MONTHLY|YEARLY)(?:;[A-Z]+=[A-Z0-9,+-]+)*$/.test(input.repeat)) throw new Error('Write repeat like FREQ=WEEKLY;BYDAY=MO,WE.')
+    const calendar = await this.pickCalendar(input.calendar)
+    return {
+      title: input.title.trim(),
+      target: calendar.name,
+      payload: {
+        title: input.title.trim(),
+        when: start.isDay ? `${showTime(start.at, zone, true)}${endAt - start.at > 90_000_000 ? ` to ${showTime(endAt - 3_600_000, zone, true)}` : ''}, all day` : `${showTime(start.at, zone)} to ${showTime(endAt, zone).slice(showTime(start.at, zone, true) === showTime(endAt, zone, true) ? -5 : 0)}`,
+        ...(input.repeat ? { repeat: input.repeat } : {}),
+        ...(input.location ? { location: input.location } : {}),
+        ...(input.notes ? { notes: input.notes } : {}),
+        calendar: calendar.name,
+        technical: { start: start.at, end: endAt, isAllDay: start.isDay, zone, account: calendar.account, url: calendar.url, ...(input.remindBefore === undefined ? {} : { remindBefore: input.remindBefore }) },
+      },
+    }
+  }
+
+  private async pickCalendar(name: string | undefined): Promise<{ readonly account: string, readonly url: string, readonly name: string }> {
+    const accounts = this.all().filter(item => item.caldav !== undefined)
+    if (accounts.length === 0) throw new Error(this.all().some(item => item.isLink) ? 'The connected calendar is only a link, so nothing can be added to it.' : NO_CALENDAR)
+    const all = (await Promise.all(accounts.map(async account => (await new CalDav({ url: account.caldav ?? '', user: account.user, password: this.secret(account.id) }, this.options.fetchFn).calendars())
+      .filter(item => item.canWrite).map(item => ({ account: account.id, url: item.url, name: item.name }))))).flat()
+    const wanted = name?.trim().toLowerCase()
+    const found = wanted ? all.find(item => item.name.toLowerCase() === wanted) : all[0]
+    if (found === undefined) throw new Error(`There is no calendar "${name ?? ''}" that she can write to. There are: ${all.map(item => item.name).join(', ')}.`)
+    return found
+  }
+
+  async addEvent(payload: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    const technical = payload.technical as { start: number, end: number, isAllDay: boolean, zone: string, account: string, url: string, remindBefore?: number }
+    const account = this.all().find(item => item.id === technical.account && item.caldav !== undefined)
+    if (account === undefined) throw new Error('This calendar isn\'t connected any more.')
+    const event: NewEvent = {
+      title: String(payload.title ?? ''), start: technical.start, end: technical.end, isAllDay: technical.isAllDay, zone: technical.zone,
+      ...(typeof payload.location === 'string' ? { location: payload.location } : {}),
+      ...(typeof payload.notes === 'string' ? { notes: payload.notes } : {}),
+      ...(typeof payload.repeat === 'string' ? { repeat: payload.repeat } : {}),
+      ...(technical.remindBefore === undefined ? {} : { remindBefore: technical.remindBefore }),
+    }
+    const { uid, source } = buildEvent(event)
+    await new CalDav({ url: account.caldav ?? '', user: account.user, password: this.secret(account.id) }, this.options.fetchFn).add(technical.url, uid, source)
+    return { added: true, title: event.title }
+  }
+
+  async removeEvent(payload: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    const { id, etag } = payload.technical as { id: string, etag: string }
+    const [accountId = '', url = ''] = id.split(':')
+    const account = this.all().find(item => item.id === accountId && item.caldav !== undefined)
+    if (account === undefined) throw new Error('This calendar isn\'t connected any more.')
+    await new CalDav({ url: account.caldav ?? '', user: account.user, password: this.secret(account.id) }, this.options.fetchFn).remove(decodeURIComponent(url), etag)
+    return { removed: true }
+  }
+}
+
+export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Nyx, Mail and calendar.'
+export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Nyx, Mail and calendar.'
+
+const wordsOf = (mail: ParsedMail): string => mail.text !== '' ? mail.text : extractReadableHtml(mail.html).text
+
+async function pickFolder(imap: Imap, wanted: string): Promise<string> {
+  if (/^inbox$/i.test(wanted)) return 'INBOX'
+  const folders = await imap.folders()
+  const low = wanted.trim().toLowerCase()
+  const found = folders.find(item => item.use === low) ?? folders.find(item => item.name.toLowerCase() === low) ?? folders.find(item => item.name.toLowerCase().split(/[/.]/).at(-1) === low)
+    // Gmail has no archive. "All mail" is where archived mail is.
+    ?? (low === 'archive' ? folders.find(item => item.use === 'all') : undefined)
+  if (found === undefined) throw new Error(`There is no folder "${wanted}". There are: ${folders.map(item => item.name).join(', ').slice(0, 600)}.`)
+  return found.name
+}
