@@ -190,7 +190,7 @@ try {
   check(again.includes('Backup created') && !again.includes('Her name') && !again.includes('/setup#token='), 'the line updates her, and asks nothing again')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')
-  check(await remembers() && kept.persona.agentName === 'Nyx' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === undefined, 'her memory, and what the app changed, stay', kept)
+  check(await remembers() && kept.persona.agentName === 'Nyx' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)
 
   // ── A domain, added in the app. A second Caddy takes the place of the one who gives out certificates. ──
   run('cd /opt/nyx/scripts/check-one-line && docker run -d --name test-ca --network sovereign_sovereign_edge --network-alias ca.test -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine')
