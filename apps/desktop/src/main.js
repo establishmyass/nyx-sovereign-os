@@ -1,0 +1,271 @@
+/**
+ * Nyx on the desktop. It shows the same screens as the browser, from the owner's own server,
+ * and adds a window, a tray icon, a shortcut that works in any program, and alerts.
+ *
+ * The pages get no access to this computer. They can only use the calls in preload.cjs.
+ */
+
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, Tray } from 'electron'
+import { isOnServer, mayOpenOutside, readServerAddress } from './address.js'
+import { setAutostart } from './autostart.js'
+import { openSettings } from './settings.js'
+
+const here = (/** @type {string} */ path) => fileURLToPath(new URL(path, import.meta.url))
+const ICON = here('../assets/icon.png')
+const CONNECT_PAGE = here('connect.html')
+const PARTITION = 'persist:nyx'
+
+// The voices that Linux itself has.
+app.commandLine.appendSwitch('enable-speech-dispatcher')
+// On Wayland the desktop asks the owner whether the app may have a shortcut.
+app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal')
+// A hidden window would sleep, and she couldn't show an alert.
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
+
+app.setName('Nyx')
+const settings = openSettings(join(app.getPath('userData'), 'settings.json'))
+
+/** @type {BrowserWindow | undefined} */
+let win
+/** @type {Tray | undefined} */
+let tray
+let isQuitting = false
+let shortcutWorks = false
+/** Alerts that show now. Without this list they would be collected, and a click would do nothing. @type {Set<Notification>} */
+const alerts = new Set()
+
+const isServerPage = (/** @type {string} */ url) => isOnServer(url, settings.get().server)
+const isConnectPage = (/** @type {string} */ url) => url.split('?')[0] === pathToFileURL(CONNECT_PAGE).href
+
+function openNyx(path = '/') {
+  const { server } = settings.get()
+  if (server === '') return showConnectPage()
+  return win?.loadURL(new URL(path, server).href).catch(() => undefined)
+}
+
+/** @param {string} [problem] */
+function showConnectPage(problem) {
+  return win?.loadFile(CONNECT_PAGE, problem === undefined ? {} : { query: { problem } }).catch(() => undefined)
+}
+
+/** @param {string} [path] a screen to open, such as `/activity` */
+function show(path) {
+  if (win === undefined) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+  win.webContents.send('nyx:shown')
+  if (path !== undefined) void openNyx(path)
+}
+
+function toggle() {
+  if (win?.isVisible() && win.isFocused()) win.hide()
+  else show()
+}
+
+function registerShortcut() {
+  globalShortcut.unregisterAll()
+  const { shortcut } = settings.get()
+  shortcutWorks = shortcut !== '' && globalShortcut.register(shortcut, toggle)
+}
+
+function createWindow() {
+  const { window: bounds } = settings.get()
+  // A screen that is gone would leave the window where nobody can see it.
+  const isSeen = bounds.x === undefined || screen.getAllDisplays().some(({ workArea: area }) =>
+    (bounds.x ?? 0) < area.x + area.width - 80 && (bounds.x ?? 0) + bounds.width > area.x + 80
+    && (bounds.y ?? 0) < area.y + area.height - 80 && (bounds.y ?? 0) >= area.y - 10)
+  win = new BrowserWindow({
+    width: bounds.width,
+    height: bounds.height,
+    ...(isSeen && bounds.x !== undefined && bounds.y !== undefined ? { x: bounds.x, y: bounds.y } : {}),
+    minWidth: 380,
+    minHeight: 480,
+    show: false,
+    title: 'Nyx',
+    icon: ICON,
+    autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0e14' : '#f4f1ea',
+    webPreferences: {
+      preload: here('preload.cjs'),
+      partition: PARTITION,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  })
+  win.webContents.setUserAgent(`${win.webContents.getUserAgent().replace(/ (nyx-desktop|Nyx|Electron)\/\S+/g, '')} NyxDesktop/${app.getVersion()}`)
+
+  const keepBounds = () => { if (win && !win.isMaximized() && !win.isFullScreen()) settings.set({ window: win.getBounds() }) }
+  win.on('close', (event) => {
+    keepBounds()
+    // She stays in the tray, so that her questions still reach the owner. Without a tray, the shortcut or a new start opens her.
+    if (!isQuitting) { event.preventDefault(); win?.hide() }
+  })
+  win.webContents.on('did-fail-load', (_event, code, _text, url, isMainFrame) => {
+    // -3 is a page that was left before it was ready.
+    if (isMainFrame && code !== -3 && isServerPage(url)) void showConnectPage('Nyx can\'t be reached right now. Check the address and your connection.')
+  })
+  return win
+}
+
+/** Only the owner's server shows in the window. Every other link opens in the browser. */
+function guard(/** @type {Electron.WebContents} */ contents) {
+  const outside = (/** @type {string} */ url) => { if (mayOpenOutside(url)) void shell.openExternal(url) }
+  contents.on('will-navigate', (event) => {
+    if (isServerPage(event.url)) return
+    event.preventDefault()
+    outside(event.url)
+  })
+  contents.on('will-redirect', (event) => { if (event.isMainFrame && !isServerPage(event.url)) event.preventDefault() })
+  contents.on('will-attach-webview', event => event.preventDefault())
+  contents.setWindowOpenHandler(({ url }) => {
+    outside(url)
+    return { action: 'deny' }
+  })
+}
+
+function setUpSession() {
+  const nyx = session.fromPartition(PARTITION)
+  // Write the sign-in to disk at once, so that a power cut right after it doesn't lose it.
+  nyx.cookies.on('changed', () => { void nyx.cookies.flushStore() })
+  // Both would fetch word lists from Google.
+  for (const each of [nyx, session.defaultSession]) {
+    each.setSpellCheckerEnabled(false)
+    each.setSpellCheckerLanguages([])
+  }
+  const may = (/** @type {string} */ permission, /** @type {string} */ url, /** @type {{ mediaTypes?: string[], mediaType?: string }} */ details) => {
+    if (!isServerPage(url)) return false
+    if (permission === 'media') return !(details.mediaTypes ?? [details.mediaType]).includes('video')
+    return ['clipboard-sanitized-write', 'screen-wake-lock', 'persistent-storage'].includes(permission)
+  }
+  nyx.setPermissionRequestHandler((contents, permission, answer, details) => {
+    answer(may(permission, details.requestingUrl ?? contents.getURL(), /** @type {any} */ (details)))
+  })
+  nyx.setPermissionCheckHandler((_contents, permission, origin, details) => may(permission, origin, /** @type {any} */ (details)))
+}
+
+/** @param {string} server @returns {Promise<string>} what is wrong, or an empty text */
+async function checkServer(server) {
+  try {
+    const answer = await net.fetch(`${server}/api/health`, { signal: AbortSignal.timeout(10_000), credentials: 'omit', redirect: 'error' })
+    const health = await answer.json().catch(() => ({}))
+    return health?.name === 'Nyx OS' ? '' : 'Something answers there, but it isn\'t Nyx.'
+  } catch (error) {
+    const code = error instanceof Error ? error.message : ''
+    if (/CERT/.test(code)) return 'The certificate of this address isn\'t valid, so the app can\'t be sure that it is your server.'
+    return 'Nobody answers at this address. Is the server running?'
+  }
+}
+
+/**
+ * @param {string} name
+ * @param {(url: string) => boolean} mayAsk which pages may use this call
+ * @param {(value: any) => unknown} run
+ */
+function handle(name, mayAsk, run) {
+  ipcMain.handle(name, (event, value) => {
+    const frame = event.senderFrame
+    if (frame === null || frame.parent !== null || !mayAsk(frame.url)) throw new Error('This page may not do that.')
+    return run(value)
+  })
+}
+
+function registerCalls() {
+  const anyPage = (/** @type {string} */ url) => isServerPage(url) || isConnectPage(url)
+  const command = app.isPackaged ? [process.execPath] : [process.execPath, app.getAppPath()]
+  const state = () => {
+    const { server, shortcut, openAtLogin } = settings.get()
+    return { version: app.getVersion(), server, shortcut, shortcutWorks, openAtLogin }
+  }
+  handle('nyx:settings', anyPage, state)
+  handle('nyx:change', isServerPage, (patch) => {
+    const { shortcut, openAtLogin } = patch ?? {}
+    const before = settings.get()
+    const after = settings.set({ shortcut, openAtLogin })
+    if (after.shortcut !== before.shortcut) registerShortcut()
+    if (after.openAtLogin !== before.openAtLogin) setAutostart(after.openAtLogin, command)
+    return state()
+  })
+  handle('nyx:notify', isServerPage, ({ title, body, url }) => {
+    if (win?.isFocused() || !Notification.isSupported()) return
+    const alert = new Notification({ title: String(title).slice(0, 120), body: String(body).slice(0, 500), icon: ICON })
+    const path = typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') ? url : '/'
+    alerts.add(alert)
+    alert.on('click', () => { alerts.delete(alert); show(path) })
+    alert.on('close', () => { alerts.delete(alert) })
+    alert.show()
+  })
+  handle('nyx:connect', isConnectPage, async (typed) => {
+    let server
+    try {
+      server = readServerAddress(String(typed))
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+    const problem = await checkServer(server)
+    if (problem !== '') return problem
+    settings.set({ server })
+    void openNyx()
+    return ''
+  })
+  handle('nyx:disconnect', isServerPage, async () => {
+    settings.set({ server: '' })
+    await session.fromPartition(PARTITION).clearStorageData()
+    await showConnectPage()
+  })
+}
+
+function createTray() {
+  tray = new Tray(here('../assets/tray.png'))
+  tray.setToolTip('Nyx')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Nyx', click: () => show() },
+    { label: 'New chat', click: () => show('/?new=1') },
+    { label: 'Activity', click: () => show('/activity') },
+    { type: 'separator' },
+    { label: 'Quit', click: () => app.quit() },
+  ]))
+  tray.on('click', toggle)
+}
+
+function createMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'Nyx', submenu: [
+      { label: 'New chat', accelerator: 'CommandOrControl+N', click: () => show('/?new=1') },
+      { label: 'Reload', accelerator: 'CommandOrControl+R', click: () => { void openNyx() } },
+      { type: 'separator' },
+      { label: 'Close the window', accelerator: 'CommandOrControl+W', click: () => win?.close() },
+      { label: 'Quit', accelerator: 'CommandOrControl+Q', click: () => app.quit() },
+    ] },
+    { role: 'editMenu' },
+    { label: 'View', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+  ]))
+}
+
+if (!app.requestSingleInstanceLock()) {
+  // The app runs already. It hears of this start and opens its window.
+  app.quit()
+} else {
+  app.on('second-instance', (_event, argv) => { if (argv.includes('--toggle')) toggle(); else show() })
+  app.on('before-quit', () => { isQuitting = true })
+  app.on('will-quit', () => globalShortcut.unregisterAll())
+  app.on('web-contents-created', (_event, contents) => guard(contents))
+  app.on('activate', () => show())
+  void app.whenReady().then(() => {
+    setUpSession()
+    registerCalls()
+    createMenu()
+    if (existsSync(here('../assets/tray.png'))) createTray()
+    const window = createWindow()
+    registerShortcut()
+    if (!process.argv.includes('--hidden')) window.once('ready-to-show', () => show())
+    void openNyx()
+  })
+}

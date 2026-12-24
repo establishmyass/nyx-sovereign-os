@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { isOnServer, isShortcut, mayOpenOutside, readServerAddress } from '../src/address.js'
+import { quote } from '../src/autostart.js'
+import { DEFAULTS, openSettings } from '../src/settings.js'
+
+test('reads the address as people type it', () => {
+  assert.equal(readServerAddress(' nyx.example.com '), 'https://nyx.example.com')
+  assert.equal(readServerAddress('https://nyx.example.com/activity?x=1'), 'https://nyx.example.com')
+  assert.equal(readServerAddress('localhost:3080'), 'http://localhost:3080')
+  assert.equal(readServerAddress('http://127.0.0.1:3080/'), 'http://127.0.0.1:3080')
+})
+
+test('refuses addresses that would give the sign-in away', () => {
+  for (const address of ['', 'http://nyx.example.com', 'http://192.168.1.5:3080', 'file:///etc/passwd', 'https://me:secret@nyx.example.com', 'two words']) {
+    assert.throws(() => readServerAddress(address), Error, address)
+  }
+})
+
+test('knows its own server from others', () => {
+  const server = 'https://nyx.example.com'
+  assert.ok(isOnServer('https://nyx.example.com/nyx', server))
+  for (const url of ['https://nyx.example.com.evil.test/', 'http://nyx.example.com/', 'https://nyx.example.com:444/', 'https://nyx.example.com@evil.test/', 'about:blank', '']) {
+    assert.ok(!isOnServer(url, server), url)
+  }
+  assert.ok(!isOnServer('https://nyx.example.com/', ''))
+})
+
+test('opens only web and mail links outside', () => {
+  assert.ok(mayOpenOutside('https://example.com') && mayOpenOutside('mailto:me@example.com'))
+  for (const url of ['file:///etc/passwd', 'smb://host/share', 'javascript:alert(1)', 'ssh://host', 'x']) assert.ok(!mayOpenOutside(url), url)
+})
+
+test('takes only shortcuts that leave typing alone', () => {
+  for (const shortcut of ['Control+Alt+N', 'Super+Space', 'Alt+F2', 'Control+Shift+1']) assert.ok(isShortcut(shortcut), shortcut)
+  for (const shortcut of ['N', 'Shift+N', 'Control+', 'Control+Control+N', 'Hyper+N', 'Control+Alt+Enter', 5, undefined]) assert.ok(!isShortcut(shortcut), String(shortcut))
+})
+
+test('keeps good settings and forgets broken ones', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'nyx-desktop-'))
+  try {
+    const file = join(folder, 'app', 'settings.json')
+    assert.deepEqual(openSettings(file).get(), DEFAULTS)
+    openSettings(file).set({ server: 'https://nyx.example.com', shortcut: '', window: { width: 900, height: 700, x: 5, y: 6 } })
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+    openSettings(file).set({ server: 'http://evil.test', shortcut: 'N', openAtLogin: 'yes', other: 1 })
+    const after = openSettings(file).get()
+    assert.deepEqual(after, { server: 'https://nyx.example.com', shortcut: '', openAtLogin: false, window: { width: 900, height: 700, x: 5, y: 6 } })
+    assert.ok(!readFileSync(file, 'utf8').includes('other'))
+    writeFileSync(file, '{')
+    assert.deepEqual(openSettings(file).get(), DEFAULTS)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test('quotes the start command', () => {
+  assert.equal(quote('/opt/My Nyx/100%'), '"/opt/My Nyx/100%%"')
+})
