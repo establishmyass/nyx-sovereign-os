@@ -39,10 +39,8 @@ install_docker_mode() {
   mkdir -p "$SCRIPT_DIR/backups"
   echo "Building and starting Sovereign Agent OS stack..."
   if ! docker compose -f "$SCRIPT_DIR/docker-compose.yml" --env-file "$SCRIPT_DIR/.env" up -d --build; then
-    # Now and then Docker says that a port is taken although nothing uses it. When something does, this fails again.
-    echo "Docker could not start everything. Trying once more in 10 seconds..." >&2
-    sleep 10
-    docker compose -f "$SCRIPT_DIR/docker-compose.yml" --env-file "$SCRIPT_DIR/.env" up -d
+    echo "Docker could not start everything. If a port is already in use, 'sudo ss -ltnp' shows which program has 80 or 443. Stop it, then run this again." >&2
+    exit 1
   fi
   echo "Done. Set your password and authenticator app with: $SCRIPT_DIR/sovereignctl setup-link"
 }
