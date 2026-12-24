@@ -1,6 +1,7 @@
 /** The Devices screen: this device, the others, alerts and the sign-in. */
 
 import { OfflineError, act, call, leave, load } from './api.js'
+import { desktopSection } from './desktop.js'
 import { ask, h, icon, iconButton, toast, when } from './dom.js'
 import { copy } from './markdown.js'
 
@@ -182,6 +183,7 @@ export function devicesScreen() {
   const el = h('div.scroll', {}, h('div.page', {},
     h('header', {}, h('h1', {}, 'Devices')),
     h('section', {}, h('h2', {}, 'This device'), h('div.card', {}, install, alerts, h('div.item.stack', {}, h('div.main', {}, h('b', {}, 'Colors')), themes))),
+    desktopSection(),
     h('section', {}, h('h2', {}, 'Signed in'), h('p.about', {}, 'Remove a device that you lost or no longer use.'), list),
     h('section', {}, h('h2', {}, 'Sign-in'), h('div.card', {},
       row('Password', 'Changing it signs out your other devices', 'Change', changePassword),

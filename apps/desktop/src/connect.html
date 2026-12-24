@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="content-security-policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nyx</title>
+<link rel="stylesheet" href="connect.css">
+<script src="connect.js" type="module"></script>
+</head>
+<body>
+<main>
+  <img src="../assets/icon.png" alt="" width="96" height="96">
+  <h1>Where does Nyx live?</h1>
+  <p>Type the address of your server, the same one that you open in your browser.</p>
+  <form>
+    <label for="address">Address</label>
+    <input id="address" type="text" inputmode="url" autocomplete="off" autofocus placeholder="nyx.example.com" spellcheck="false">
+    <p id="problem" role="alert"></p>
+    <button type="submit">Connect</button>
+  </form>
+  <p class="hint">Nyx runs on this computer? Then it is <code>localhost:3080</code>.</p>
+</main>
+</body>
+</html>

@@ -558,6 +558,7 @@ export class NyxWebService extends BaseNyxService {
               'commerce:checkout-staged',
               'pulse:notify',
               'agent:run',
+              'agent:answer',
             ].map(name => kernel.on(name, (data) => { sse.send(name, data) }))
             res.on('close', () => {
               for (const off of offs) off()
