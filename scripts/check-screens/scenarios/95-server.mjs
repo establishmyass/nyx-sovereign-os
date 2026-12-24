@@ -33,6 +33,8 @@ export default async function ({ page, api, answer, until, folder }) {
     await page.fill('Code from the server', 'ABCD-EFGH-JKLM-NPQR')
     await page.press('Connect')
     await page.sees('no code to connect with')
+    // The browser also notes a refusal that was meant to happen.
+    page.problems.length = 0
     await page.fill('Code from the server', execFileSync('python3', [...helper, 'code'], { encoding: 'utf8' }).trim().toLowerCase())
     await page.press('Connect')
     await page.sees('This device can say yes')
