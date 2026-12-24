@@ -1,4 +1,4 @@
-# Multi-stage production image for Nyx OS v3.0 on a self-hosted VPS.
+# The image of Nyx for your own server.
 # Runs strictly as non-root user `sovereign` (UID 10001) using the pure `@nyx-os/cli` binary.
 
 FROM node:24-trixie-slim AS builder
@@ -33,7 +33,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && useradd --uid 10001 --gid 10001 --home-dir /data/sovereign --create-home --shell /bin/bash sovereign
 
 WORKDIR /app
-COPY --from=builder --chown=10001:10001 /app /app
+# Her program belongs to root, so she can't change it. Her data is in /data/sovereign.
+COPY --from=builder /app /app
 
 ENV NODE_ENV=production
 ENV NYX_HOME=/data/sovereign

@@ -153,7 +153,7 @@ export class NyxWebService extends BaseNyxService {
     )
 
     const title = this.opts.title ?? 'Nyx OS v4.1 · Sovereign Agent Cockpit'
-    const browserLivePath = this.opts.browserLivePath ?? '/browser-live/vnc.html'
+    const browserLivePath = this.opts.browserLivePath ?? '/browser-live/vnc.html?autoconnect=true&resize=scale&path=browser-live/websockify'
     const maxBodyBytes = this.opts.maxBodyBytes ?? 131_072
     const maxMediaBytes = Math.max(maxBodyBytes, 8_388_608)
 

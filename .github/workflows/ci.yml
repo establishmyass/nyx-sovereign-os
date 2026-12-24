@@ -25,6 +25,60 @@ jobs:
       - run: pnpm run build
       - run: pnpm test
 
+  # The server setup from deploy/vps, started the way the guide says, with a stand-in for the AI model.
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Fill in .env as the guide says
+        working-directory: deploy/vps
+        run: |
+          cp .env.example .env
+          chmod 600 .env
+          sed -i 's/^SOVEREIGN_DOMAIN=.*/SOVEREIGN_DOMAIN=localhost/; s/^VNC_PASSWORD=.*/VNC_PASSWORD=check123/; s/^DEEPSEEK_API_KEY=.*/DEEPSEEK_API_KEY=standin-key/; s|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://host.docker.internal:4010/v1|' .env
+      - run: ./install.sh --mode docker
+        working-directory: deploy/vps
+      - name: Use her through her front door
+        run: |
+          for i in $(seq 30); do docker compose -f deploy/vps/docker-compose.yml cp caddy:/data/caddy/pki/authorities/local/root.crt /tmp/caddy-root.crt && break; sleep 1; done
+          NODE_EXTRA_CA_CERTS=/tmp/caddy-root.crt node scripts/check-server.mjs
+      - name: What the containers said
+        if: failure()
+        run: docker compose -f deploy/vps/docker-compose.yml ps -a; docker compose -f deploy/vps/docker-compose.yml logs --no-color --tail=150
+
+  # The other way to run her on a server: as a systemd service, without Docker.
+  service:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: sudo ln -sf "$(which node)" /usr/local/bin/node
+      - run: sudo ./deploy/vps/install.sh --mode systemd
+      - name: She answers, and the owner can set a password
+        run: |
+          for i in $(seq 20); do curl -fsS http://127.0.0.1:3080/api/health && break; sleep 1; done
+          sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js auth setup-link | grep -q '/setup#token='
+          sudo systemctl restart sovereign && sleep 3 && systemctl is-active sovereign
+      - if: failure()
+        run: sudo journalctl -u sovereign --no-pager -n 100
+
   # The Linux app has its own packages, and the server never loads them.
   desktop:
     runs-on: ubuntu-latest
