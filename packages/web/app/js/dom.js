@@ -51,6 +51,8 @@ const ICONS = {
   file: 'M6 3h8l4 4v14H6zM14 3v4h4',
   spark: 'M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z',
   arrow: 'M9 6l6 6-6 6',
+  again: 'M19 12a7 7 0 1 1-2.2-5.1M19 4v4.5h-4.5',
+  more: 'M4 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M18 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
 }
 
 /** @param {keyof typeof ICONS} name */

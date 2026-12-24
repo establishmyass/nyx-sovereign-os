@@ -146,6 +146,44 @@ describe('the app', () => {
     }
   })
 
+  it('lets the owner change the last message, and tells her what is done already', async () => {
+    await boot([
+      { toolCalls: [{ name: 'web_search', arguments: { query: 'x' } }, { name: 'memory_remember', arguments: { content: 'Lunch is at noon', category: 'fact' } }] },
+      { content: 'Noted: noon.' },
+      { content: 'Noted: one.' },
+    ])
+    const finished = async (runId: string): Promise<void> => { await until('the answer', () => ['done', 'failed'].includes(os.agent.getRun(runId)?.status ?? '')) }
+    const first = await post('/api/messages', { sessionId: 'app-1', text: 'Lunch is at noon', attachments: [{ kind: 'document', mimeType: 'text/plain', filename: 'menu.txt', dataBase64: Buffer.from('Soup').toString('base64') }] })
+    await finished(first.runId)
+    const [question] = (await get('/api/conversation?sessionId=app-1')).messages
+    await finished((await post('/api/messages', { sessionId: 'app-1', text: 'Lunch is at one', replaces: question.id })).runId)
+
+    const { messages } = await get('/api/conversation?sessionId=app-1')
+    expect(messages.map((message: { role: string }) => message.role)).toEqual(['user', 'assistant'])
+    expect(messages[0].content).toMatch(/^Lunch is at one\n\n\[Attached Document: menu\.txt/)
+    expect(messages[0].context).toContain('you already used memory_remember')
+    expect(messages[0].context).not.toContain('web_search')
+    expect((await get('/api/sessions/search?q=noon')).hits).toEqual([])
+    // Only the last message can be changed.
+    const late = await post('/api/messages', { sessionId: 'app-1', text: 'No, two', replaces: question.id })
+    await finished(late.runId)
+    expect(os.agent.getRun(late.runId)?.error).toContain('can\'t be changed any more')
+
+    expect(await post('/api/sessions/rename', { id: 'app-1', title: '  Lunch  plans ' })).toMatchObject({ title: 'Lunch plans' })
+    expect((await get('/api/sessions')).sessions[0].title).toBe('Lunch plans')
+    expect((await post('/api/sessions/rename', { id: 'gone', title: 'x' })).ok).toBe(false)
+  })
+
+  it('says that a key is missing, before and after a message', async () => {
+    await boot([], { DEEPSEEK_API_KEY: '', DEEPSEEK_BASE_URL: '' })
+    expect((await get('/api/conversation?sessionId=app-1')).isKeyMissing).toBe(true)
+    const { runId } = await post('/api/messages', { sessionId: 'app-1', text: 'Hi' })
+    await until('the refusal', () => os.agent.getRun(runId)?.status === 'failed')
+    expect(os.agent.getRun(runId)?.error).toContain('No API key for an AI model is set')
+    await post('/api/nyx/key', { name: 'DEEPSEEK_API_KEY', value: 'a-key' })
+    expect((await get('/api/conversation?sessionId=app-1')).isKeyMissing).toBe(false)
+  })
+
   it('shows, corrects and forgets what she remembers', async () => {
     await boot()
     const { memory } = await post('/api/memories/save', { content: 'Likes green tea', category: 'preference' })

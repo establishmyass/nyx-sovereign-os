@@ -43,7 +43,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
   const sentinel = (): NyxSentinelService => kernel.require<NyxSentinelService>('sentinel')
 
-  const get = (path: string, handler: (req: IncomingMessage, res: ServerResponse, url: URL) => void): Disposer =>
+  const get = (path: string, handler: (req: IncomingMessage, res: ServerResponse, url: URL) => void | Promise<void>): Disposer =>
     http.register({ kind: 'exact', method: 'GET', path, auth: 'required', handler })
   const post = (path: string, run: (body: JsonBody, req: IncomingMessage) => object): Disposer => http.register({
     kind: 'exact',
@@ -80,6 +80,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         ...(clientKey === '' ? {} : { clientKey: clientKey.slice(0, 100) }),
         ...(attachments.length === 0 ? {} : { attachments }),
         ...(effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'max' ? { reasoningEffort: effort } : {}),
+        ...(Number.isSafeInteger(body.replaces) ? { replaces: Number(body.replaces) } : {}),
         ...(body.spoken === true ? { spoken: true } : {}),
         actor: `web-app:${http.principalOf(req)?.name ?? 'owner'}`,
         durable: true,
@@ -124,8 +125,14 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       if (leave === undefined) finish()
       else res.once('close', leave)
     }),
+    post('/api/sessions/rename', (body) => {
+      const title = text(body.title).replace(/\s+/g, ' ').slice(0, 100)
+      if (title === '') throw new RequestError('Write a name.')
+      if (!agent().renameSession(text(body.id), title)) throw new RequestError('This chat is gone.', 404)
+      return { title }
+    }),
     post('/api/runs/stop', body => ({ stopped: agent().stopRun(text(body.runId)) })),
-    get('/api/conversation', (_req, res, url) => {
+    get('/api/conversation', async (_req, res, url) => {
       const sessionId = url.searchParams.get('sessionId') ?? ''
       const before = Number(url.searchParams.get('before') ?? '')
       const openRuns = agent().openRuns(sessionId)
@@ -144,6 +151,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         hasMore: messages.length === 100,
         openRuns,
         problem,
+        isKeyMissing: await agent().isKeyMissing(),
       })
     }),
     get('/api/approvals', (_req, res) => {

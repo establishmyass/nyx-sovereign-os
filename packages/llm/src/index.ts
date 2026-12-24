@@ -480,6 +480,17 @@ export class NyxLlmService extends BaseNyxService {
     return findCatalogModel(provider, model)?.contextWindow ?? (provider === 'pc-gpu' ? 32_768 : 128_000)
   }
 
+  /** The name of the provider when it needs a key that isn't set. A server of the owner's own may work without one. */
+  async missingKey(route: string, known?: ResolvedEndpoint): Promise<string | undefined> {
+    const { provider } = splitRoute(route)
+    const preset = findProviderPreset(provider)
+    if (preset === undefined || preset.keyOptional === true || preset.apiKeyEnvs.length === 0 || this.customProviders.has(provider) || this.customDrivers.has(provider)) return undefined
+    const endpoint = known ?? await this.resolveEndpoint(route)
+    if (endpoint.oauthToken !== undefined || endpoint.apiKey !== undefined) return undefined
+    const isOwnServer = endpoint.baseUrl.replace(/\/+$/, '') !== preset.baseUrl.replace(/\/+$/, '') || !endpoint.baseUrl.startsWith('https://')
+    return isOwnServer ? undefined : preset.shortName
+  }
+
   private async* openDriverStream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
     const { provider: rawProvider } = splitRoute(req.route)
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
@@ -490,6 +501,8 @@ export class NyxLlmService extends BaseNyxService {
       yield* custom(endpoint, req)
       return
     }
+    const missing = await this.missingKey(req.route, endpoint)
+    if (missing !== undefined) throw new Error(`No API key for an AI model is set. She looked for one from ${missing}. Add one in the app under Nyx, AI model.`)
     const { model: requestedModel } = splitRoute(req.route)
     const aliased = this.verifiedModelAliases.get(`${endpoint.provider}/${requestedModel}`)
     const activeEndpoint: ResolvedEndpoint = aliased !== undefined ? { ...endpoint, model: aliased } : endpoint
