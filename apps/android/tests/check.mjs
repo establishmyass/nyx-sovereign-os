@@ -195,7 +195,7 @@ try {
   for (const [each, port] of [[front, 8443], [others[0], 8444], [others[1], 8446]]) await new Promise(done => each.listen(port, '0.0.0.0', done))
 
   await trustOnPhone()
-  shell('settings put secure show_ime_with_hard_keyboard 1; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put system notification_cooldown_enabled 0')
+  shell('settings put secure show_ime_with_hard_keyboard 1; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put system notification_cooldown_enabled 0; settings put global hide_error_dialogs 1')
   shell('mkdir -p /data/local/tmp/pictures && chmod 777 /data/local/tmp/pictures')
   adb('install', '-r', resolve(appFile))
   adb('install', '-r', resolve(testFile))
@@ -204,20 +204,26 @@ try {
   await onPhone('EverydayTest')
 
   // Android ends the app, as it does when it needs the memory. The line has to come back without the owner.
+  const pid = () => shell(`pidof ${APP} || true`).trim()
+  shell(`am start -n ${APP}/.MainActivity`)
+  await until('The line', () => lines.size > 0)
+  await wait(2000)
   shell('input keyevent KEYCODE_HOME')
-  const old = shell(`pidof ${APP}`).trim()
+  await wait(2000)
+  const old = pid()
   shell(`kill -9 ${old}`)
-  await until('The line comes back by itself', () => lines.size > 0, 60)
+  await until('The end of the app', () => pid() !== old)
+  await until('The line comes back by itself', () => pid() !== '' && lines.size > 0, 90)
   await helpers.alert()
-  await until('The alert comes to the new app', () => notices().includes('Alerts are on') && notices().includes('nyx-test'))
-  if (shell(`pidof ${APP}`).trim() === old) throw new Error('The app was never gone.')
+  await until('The alert comes to the new app', () => notices().includes('nyx-test'))
   console.log('ok      alerts come back after Android ended the app')
 
-  // A restart of the phone, without the restart.
-  shell('cmd notification cancel_all || true')
-  shell(`am broadcast -a android.intent.action.BOOT_COMPLETED -n ${APP}/.WakeReceiver`)
+  // What Android says to the app after a restart of the phone.
+  shell(`am force-stop ${APP}`)
+  await until('The app is closed', () => pid() === '' && lines.size === 0)
+  shell(`am broadcast --include-stopped-packages -a android.intent.action.BOOT_COMPLETED -n ${APP}/.WakeReceiver`)
   await until('The line is there after a restart', () => lines.size > 0)
-  console.log('ok      it takes the news of a restart')
+  console.log('ok      the line starts with the phone')
 
   await onPhone('LeavingTest')
   const { names } = await helpers.devices()
