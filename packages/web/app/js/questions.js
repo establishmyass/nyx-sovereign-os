@@ -41,7 +41,7 @@ export function questionCard(question) {
     h('div.buttons', {},
       h('button.primary', { type: 'button', onclick: () => answer('approve') }, 'Approve'),
       h('button', { type: 'button', onclick: () => answer('deny') }, 'Deny'),
-      h('button.plain.small.wide', { type: 'button', onclick: () => answer('trust') }, 'Approve, and don\'t ask again for this kind of step in this chat for 30 minutes')),
+      question.canTrust === false ? '' : h('button.plain.small.wide', { type: 'button', onclick: () => answer('trust') }, 'Approve, and don\'t ask again for this kind of step in this chat for 30 minutes')),
     h('small', {}, `She waits until ${when(question.expiresAt).replace('Tomorrow', 'tomorrow')}. Without an answer she won't do it.`),
   )
   return Object.assign(card, { close, answer, shownAt })

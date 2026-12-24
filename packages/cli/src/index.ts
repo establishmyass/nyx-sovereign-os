@@ -284,8 +284,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       const rulesBlock = lessons !== undefined && lessons.length > 0
         ? `\nPreventive Reflexion Rules:\n- ${lessons.join('\n- ')}`
         : ''
+      const sessionId = `mission:${mission.id}:step:${stepIndex}`
+      sentinel.startMarked(`project:${mission.id}`, sessionId, JSON.stringify(mission))
       const res = await agent.chat({
-        sessionId: `mission:${mission.id}:step:${stepIndex}`,
+        sessionId,
         role: 'coder',
         message: [
           `Execute mission step ${stepIndex + 1} of ${mission.steps.length} for "${mission.title}". The owner isn't here, so work on your own.`,
@@ -300,6 +302,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         maxSteps: 8,
         signal,
       })
+      // What the step brought back stands in the next ones.
+      sentinel.passMarks(sessionId, `project:${mission.id}`)
       // Without her own word that the step is proven, it isn't done.
       const [, verdict, proof = ''] = /(?:^|\n)\W*(VERIFIED|BLOCKED)\W*:\W*([\s\S]+)$/i.exec(res.text) ?? []
       return verdict?.toUpperCase() === 'VERIFIED'

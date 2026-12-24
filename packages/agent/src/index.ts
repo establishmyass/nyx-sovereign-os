@@ -528,7 +528,7 @@ export class NyxAgentService extends BaseNyxService {
             execute: async (args, callCtx) => {
               const role = String(args.role ?? 'coder') as ModelRoleId
               const task = String(args.task ?? '')
-              const result = await this.chat({
+              const result = await this.chatFor(callCtx.sessionId, {
                 sessionId: `${callCtx.sessionId}:sub:${role}:${randomUUID().slice(0, 8)}`,
                 ...(callCtx.runId === undefined ? {} : { parentRunId: callCtx.runId }),
                 role,
@@ -586,6 +586,8 @@ export class NyxAgentService extends BaseNyxService {
               task: String(args.task ?? ''),
               ...(typeof args.context === 'string' ? { context: args.context } : {}),
               hop: typeof args.hop === 'number' ? args.hop : 1,
+              forSession: callCtx.sessionId,
+              ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
               ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
             }),
           })),
@@ -601,6 +603,8 @@ export class NyxAgentService extends BaseNyxService {
               teammateIds: Array.isArray(args.teammateIds) ? args.teammateIds.map(String) : [],
               topic: String(args.topic ?? ''),
               rounds: typeof args.rounds === 'number' ? args.rounds : 1,
+              forSession: callCtx.sessionId,
+              ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
               ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
             }),
           })),
@@ -639,6 +643,10 @@ export class NyxAgentService extends BaseNyxService {
             parameters: {
               diffId: { type: 'string', required: true },
               decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
+            },
+            describe: (args) => {
+              const diff = this.listPendingSkillDiffs().find(item => item.id === args.diffId)
+              return diff === undefined ? undefined : `${String(args.decision)}: "${diff.name}"\n\nBefore:\n${diff.previousMarkdown}\n\nAfter:\n${diff.proposedMarkdown}`
             },
             execute: args => this.decideSkillDiff(
               String(args.diffId ?? ''),
@@ -1081,12 +1089,26 @@ export class NyxAgentService extends BaseNyxService {
     return { question, panelists, consensus }
   }
 
+  /** A turn that is part of another conversation. What the shield knows about outside text goes there and comes back. */
+  private async chatFor(forSession: string | undefined, req: AgentChatRequest & { readonly sessionId: string }): Promise<AgentChatResult> {
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    if (forSession !== undefined) sentinel?.passMarks(forSession, req.sessionId)
+    try {
+      return await this.chat(req)
+    } finally {
+      if (forSession !== undefined) sentinel?.passMarks(req.sessionId, forSession)
+    }
+  }
+
   async handoffToTeammate(input: {
     readonly fromTeammateId?: string
     readonly toTeammateId: string
     readonly task: string
     readonly context?: string
     readonly hop?: number
+    /** The conversation that this work is for. The helper may use no more than it, and knows what it has read. */
+    readonly forSession?: string
+    readonly allowedTools?: ReadonlySet<string>
     readonly signal?: AbortSignal
   }): Promise<{ ok: boolean; teammateId: string; hop: number; reply: string; routeUsed: string }> {
     const hop = Math.max(1, input.hop ?? 1)
@@ -1107,7 +1129,8 @@ export class NyxAgentService extends BaseNyxService {
       input.context ? `Context:\n${input.context}` : '',
       `Task:\n${input.task}`,
     ].filter(Boolean).join('\n\n')
-    const res = await this.chat({
+    const res = await this.chatFor(input.forSession, {
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
       sessionId: `tm:${target.id}:${randomUUID().slice(0, 8)}`,
       teammateId: target.id,
       role: target.role,
@@ -1123,6 +1146,8 @@ export class NyxAgentService extends BaseNyxService {
     readonly teammateIds: readonly string[]
     readonly topic: string
     readonly rounds?: number
+    readonly forSession?: string
+    readonly allowedTools?: ReadonlySet<string>
     readonly signal?: AbortSignal
   }): Promise<{ topic: string; transcript: { teammateId: string; name: string; message: string }[]; summary: string }> {
     const rounds = Math.max(1, Math.min(3, input.rounds ?? 1))
@@ -1134,7 +1159,8 @@ export class NyxAgentService extends BaseNyxService {
     for (let r = 0; r < rounds; r += 1) {
       for (const m of members) {
         const recent = transcript.slice(-6).map(t => `${t.name}: ${t.message}`).join('\n')
-        const res = await this.chat({
+        const res = await this.chatFor(input.forSession, {
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
           sessionId: `grp:${m.id}:${randomUUID().slice(0, 8)}`,
           teammateId: m.id,
           role: m.role,
@@ -1213,9 +1239,12 @@ export class NyxAgentService extends BaseNyxService {
     let chat = ''
     try {
       // The chat where it was planned, unless a turn is open there: that one may wait for the owner for hours.
-      const sessionId = event !== undefined ? `event:${task.id}` : this.sessionTails.has(task.sessionId) ? `job:${task.id}` : task.sessionId
+      const sessionId = event !== undefined ? `event:${task.id}:${now}` : this.sessionTails.has(task.sessionId) ? `job:${task.id}` : task.sessionId
       chat = sessionId
-      if (mail !== '') this.kernelRef?.get<NyxSentinelService>('sentinel')?.recallSession(sessionId, [{ toolName: 'mail_search', output: mail }])
+      const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+      sentinel?.startMarked(`plan:${task.id}`, sessionId, task.prompt)
+      if (mail !== '') sentinel?.noteOutside(sessionId, 'mail_search', mail)
+      if (event !== undefined) { sentinel?.noteOutside(sessionId, 'webhook', event); sentinel?.notePrivateAccess(sessionId) }
       const why = event !== undefined ? 'whenever its address is called, which just happened'
         : mail !== '' ? 'whenever such mail comes, which just happened'
           : isExtra ? 'and the owner wants it now' : `for ${ownerTime(dueAt, this.ownerTimeZone())}`
@@ -1413,6 +1442,14 @@ export class NyxAgentService extends BaseNyxService {
     return resumed
   }
 
+  /** The shield keeps its marks on disk, but the addresses that were seen stand in the conversation. */
+  private recallMarks(sessionId: string, isOwners: boolean): void {
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const messages = this.store.listMessages(sessionId, 300)
+    sentinel?.recallSession(sessionId, messages.filter(message => message.role === 'tool').map(message => ({ toolName: message.toolName ?? '', output: message.content })))
+    if (isOwners) for (const message of messages) if (message.role === 'user') sentinel?.noteOwnerWords(sessionId, message.content.split('\n\n[Attached Document: ')[0] ?? '')
+  }
+
   private resumeRun(stored: StoredRun): void {
     this.runs.noteResume(stored.id)
     const { allowedTools, ...request } = JSON.parse(stored.requestJson) as StoredRequest
@@ -1427,10 +1464,6 @@ export class NyxAgentService extends BaseNyxService {
       baseMessageId: stored.messageSaved ? this.store.listMessages(stored.sessionId, 1)[0]?.id : undefined,
       status: 'queued',
     }
-    const results = this.store.listMessages(stored.sessionId, 300)
-      .filter(message => message.role === 'tool')
-      .map(message => ({ toolName: message.toolName ?? '', output: message.content }))
-    this.kernelRef?.get<NyxSentinelService>('sentinel')?.recallSession(stored.sessionId, results)
     void this.enqueue(run, {
       ...request,
       ...(allowedTools === undefined ? {} : { allowedTools: new Set(allowedTools) }),
@@ -1564,6 +1597,11 @@ export class NyxAgentService extends BaseNyxService {
     const memory = this.kernelRef?.get<NyxMemoryService>('memory')
     // Channels only let the owner's own accounts through, so in a private chat their messages are the owner's words.
     const isOwnerTurn = audience === 'private' && isOwnerActor(req.actor ?? (teammate === undefined ? 'owner' : `teammate:${teammate.id}`))
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    if (sentinel?.knows(session.id) === false) this.recallMarks(session.id, isOwnerTurn)
+    // She has the owner's memory and files here, so what goes out together with outside text gets a second look.
+    if (audience === 'private') sentinel?.notePrivateAccess(session.id)
+    if (enrichedMessage.includes('\n\n[Attached Document: ')) sentinel?.noteOutside(session.id, 'attached_document', enrichedMessage.slice(enrichedMessage.indexOf('\n\n[Attached Document: ')))
     if (resumed?.messageSaved !== true) {
       const before = req.replaces === undefined ? undefined : this.store.takeBackFrom(session.id, req.replaces)
       if (req.replaces !== undefined && before === undefined) throw new Error('That message can\'t be changed any more. Send a new one.')
@@ -1576,10 +1614,7 @@ export class NyxAgentService extends BaseNyxService {
         if (files !== -1 && !enrichedMessage.includes('\n\n[Attached Document: ')) enrichedMessage += before[0].content.slice(files)
       }
       const inMind = audience === 'private' && (isOwnerTurn || req.actor === 'scheduler') ? memory?.whatMatters(req.message) ?? [] : []
-      const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
       if (isOwnerTurn) sentinel?.noteOwnerWords(session.id, req.message)
-      // The shield treats this like a look into her memory.
-      if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
       const context = [...alreadyDone, ...inMind.map(item => `- ${item.content.replace(/\s+/g, ' ').slice(0, 500)}`)].join('\n')
       const saved = this.keep(run, {
         role: 'user',

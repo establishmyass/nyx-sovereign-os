@@ -27,6 +27,14 @@ const COLUMNS_HINT = `[{"name", "type": ${COLUMN_TYPES.map(type => `"${type}"`).
 export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
   const { library } = ctx
   const linkOf = (id: string): string => `/library?open=${id}`
+  /** Changing something that others can open puts it before their eyes at once. */
+  const seenByOthers = (args: Readonly<Record<string, unknown>>): string | undefined => {
+    const id = String(args.id ?? '')
+    const isOpen = (item: string): boolean => library.shareOf(item).until * 1000 > Date.now()
+    const shown = isOpen(id) ? [id] : library.listPages().filter(page => page.uses.includes(id) && isOpen(page.id)).map(page => page.id)
+    return shown[0] === undefined ? undefined : `Everybody who has the link to "${titleOf(shown[0])}" sees this change at once.`
+  }
+  const titleOf = (id: string): string => library.getPage(id)?.title ?? library.getTracker(id)?.title ?? id
   const whole = (id: string): Record<string, unknown> => {
     const tracker = library.getTracker(id)
     if (tracker !== undefined) return { id, title: tracker.title, columns: tracker.columns, rows: library.rowsOf(id).slice(-500), ...(tracker.rowCount > 500 ? { note: `Only the last 500 of ${tracker.rowCount} rows.` } : {}) }
@@ -47,6 +55,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         replace: { type: 'string' },
         uses: { type: 'array', items: { type: 'string' }, description: 'Ids of trackers that an HTML page shows. Their rows are always fresh in window.nyx.trackers["Title"].rows, a list of {"Column": value}.' },
       },
+      seenByOthers,
       execute: (args) => {
         const id = String(args.id ?? '').trim()
         const uses = list(args.uses)?.map(String)
@@ -95,6 +104,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         title: { type: 'string' },
         columns: { type: 'array', items: { type: 'object' }, description: `All columns as they should be. To rename one, add "was" with its old name. A column that is missing goes away with what it holds. ${COLUMNS_HINT}` },
       },
+      seenByOthers,
       execute: (args) => {
         const id = String(args.id ?? '')
         const [columns, add, change, remove] = [args.columns, args.add, args.change, args.remove].map(list)
@@ -122,6 +132,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
       name: 'library_share',
       description: 'Make a link to a page or tracker that anybody who has it can open, without a sign-in, until it ends. Only when the owner wants to show it to others.',
       parameters: { id: { type: 'string', required: true }, hours: { type: 'number', description: 'How long the link works. 72 without it, 720 at most.' } },
+      describe: args => `"${titleOf(String(args.id ?? ''))}"\nFor ${typeof args.hours === 'number' ? args.hours : 72} hours.${(library.getPage(String(args.id ?? ''))?.uses ?? []).map(id => `\nIt also shows "${titleOf(id)}".`).join('')}`,
       execute: (args) => {
         const id = String(args.id ?? '')
         if (library.getPage(id) === undefined && library.getTracker(id) === undefined) throw new Error(`There is nothing "${id}" in the library.`)
