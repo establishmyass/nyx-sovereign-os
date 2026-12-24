@@ -22,6 +22,8 @@ Without `curl`, run `apt-get update && apt-get install -y curl` first. The line 
 
 **The same line again**, or `nyx update`, makes a backup, gets her newest version and starts it. Her memory, chats and settings stay, and it asks nothing again. After a restart of the server she comes back by herself.
 
+A server that was set up before December 25, 2026 needs the line itself once. Until then, `nyx update` there says that files were changed by hand, even if you changed none.
+
 **The firewall:** `nyx firewall` shows what the internet can reach on the server.
 
 - **What stays open:** SSH, on the port that you really use, over IPv4 and IPv6. Ports 80 and 443 are open only while she has a domain, and the server opens and closes them by itself.
