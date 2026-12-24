@@ -47,6 +47,8 @@ Then open the app on any device:
 
 On Android, open it in Chrome and choose "Install app" under Devices or in the browser's menu. Chats you opened stay readable without a connection, and a message you write there is sent when the connection is back. Installing needs `https`, so use the server setup in [deploy/vps](deploy/vps/README.md) for your phone. The earlier cockpit with every setting is still there under `/cockpit`.
 
+**On Linux** there is also an app of its own, with a tray icon, a shortcut from any program and alerts. See [apps/desktop](apps/desktop/README.md).
+
 **Voice calls:** press the phone in a chat. She listens, answers aloud sentence by sentence, and stops when you start to speak. A question still needs your tap on the screen, so a voice from the television can't say yes for you. Turning speech into text needs an OpenAI or Gemini key, or your own server with OpenAI's speech addresses, such as whisper.cpp. Set it up on the Nyx screen, under Voice.
 
 Models use API keys only. Plan sign-in (OAuth tokens) stays off until you set `NYX_ALLOW_PLAN_SIGN_IN=true`.

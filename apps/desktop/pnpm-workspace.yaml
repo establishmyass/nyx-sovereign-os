@@ -1,0 +1,7 @@
+# The desktop app has its own packages, so the server never installs or loads them.
+packages:
+  - '.'
+
+# Electron's own step fetches the program from its GitHub releases and checks it against the checksums in the package.
+allowBuilds:
+  electron: true

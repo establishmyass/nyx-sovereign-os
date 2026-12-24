@@ -3,6 +3,7 @@
 import { activityScreen } from './activity.js'
 import { load } from './api.js'
 import { chatScreen } from './chat.js'
+import { startDesktopAlerts } from './desktop.js'
 import { devicesScreen } from './devices.js'
 import { h, icon } from './dom.js'
 import { face, herName, setLook } from './face.js'
@@ -79,6 +80,7 @@ if ('serviceWorker' in navigator) {
 // Ask the browser not to throw away what is kept for reading offline.
 void navigator.storage?.persist?.()
 
+startDesktopAlerts()
 show()
 live.connect()
 void countWaiting()

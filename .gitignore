@@ -9,3 +9,4 @@ deploy/vps/backups/
 .nyx-artifacts/
 .nyx-skills/
 *.nyxbak
+apps/desktop/out/
