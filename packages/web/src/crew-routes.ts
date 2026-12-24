@@ -1,0 +1,84 @@
+/**
+ * Her playbooks and her helpers, for the owner to read and change.
+ * @module @nyx-os/web/crew-routes
+ */
+
+import { parseSkillMd, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
+import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
+import type { ModelRoleId } from '@nyx-os/router'
+import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+
+const WEB = ['web_search', 'web_fetch']
+const FILES = [...WEB, 'fs_read', 'fs_list', 'fs_search', 'fs_write', 'fs_edit', 'artifact_publish', 'tracker_make', 'tracker_change', 'library_look', 'memory_recall']
+/** What a helper may use at most. Her rules for each step hold for a helper too. */
+const REACH: Readonly<Record<string, readonly string[]>> = { all: [], files: FILES, web: WEB }
+const ROLES: readonly ModelRoleId[] = ['companion', 'coordinator', 'researcher', 'architect', 'coder']
+
+export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
+  const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
+  const post = (path: string, run: (body: JsonBody) => object): Disposer => http.register({
+    kind: 'exact', method: 'POST', path, auth: 'required',
+    handler: async (req, res) => {
+      await sendJson(res, async () => {
+        const body = await readJson(req, 262_144)
+        try {
+          return run(body)
+        } catch (error) {
+          throw error instanceof RequestError ? error : new RequestError(error instanceof Error ? error.message : String(error))
+        }
+      })
+    },
+  })
+  const reachOf = (allowed: readonly string[]): string => Object.entries(REACH).find(([, tools]) => tools.length === allowed.length && tools.every(tool => allowed.includes(tool)))?.[0] ?? 'own'
+  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, role, job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools) })
+  const showChange = ({ id, name, previousMarkdown, proposedMarkdown }: PendingSkillDiff): object => ({ id, name, before: previousMarkdown, after: proposedMarkdown })
+
+  return [
+    http.register({
+      kind: 'exact', method: 'GET', path: '/api/crew', auth: 'required',
+      handler: (_req, res) => {
+        writeJson(res, 200, {
+          ok: true,
+          playbooks: agent().listSkills().map(({ slug, name, description, triggers, stepsMarkdown }) => ({ id: slug, name, description, words: triggers, steps: stepsMarkdown })),
+          changes: agent().listPendingSkillDiffs().map(showChange),
+          helpers: agent().listTeammates().map(showHelper),
+        })
+      },
+    }),
+    post('/api/crew/playbook', (body) => {
+      const words = Array.isArray(body.words) ? body.words.map(text).filter(Boolean).slice(0, 20) : []
+      const { slug } = agent().saveSkill(text(body.id) || undefined, { name: text(body.name).slice(0, 80), description: text(body.description).slice(0, 1000), triggers: words, stepsMarkdown: text(body.steps).slice(0, 60_000) })
+      return { id: slug }
+    }),
+    // A file as other assistants write it, too. It only fills the form: the owner reads it and saves.
+    post('/api/crew/playbook/read', (body) => {
+      const { name, description, triggers, stepsMarkdown } = parseSkillMd('', text(body.file).slice(0, 60_000), '')
+      return { name, description, words: triggers, steps: stepsMarkdown }
+    }),
+    post('/api/crew/playbook/forget', body => ({ removed: agent().removeSkill(text(body.id)) })),
+    post('/api/crew/playbook/decide', (body) => {
+      if (body.accept !== true && body.accept !== false) throw new RequestError('Say yes or no.')
+      if (agent().decideSkillDiff(text(body.id), body.accept ? 'approve' : 'reject') === undefined) throw new RequestError('This change is gone.', 404)
+      return {}
+    }),
+    post('/api/crew/helper', (body) => {
+      const id = text(body.id)
+      const name = text(body.name).replace(/\s+/g, ' ').slice(0, 40)
+      const job = text(body.job).slice(0, 8000)
+      if (name === '' || job === '') throw new RequestError('A helper needs a name and a job.')
+      const old = agent().listTeammates().find(helper => helper.id === id)
+      if (id !== '' && old === undefined) throw new RequestError('This helper is gone.', 404)
+      if (agent().listTeammates().some(helper => helper.id !== id && helper.name.toLowerCase() === name.toLowerCase())) throw new RequestError(`There is a helper "${name}" already.`)
+      const budget = Number(body.budget)
+      if (!Number.isFinite(budget) || budget < 0) throw new RequestError('Write the limit as a number, or 0 for none.')
+      const reach = REACH[text(body.reach)]
+      const saved = agent().upsertTeammate({
+        ...(old === undefined ? {} : { id }), name, personaPrompt: job, dailyBudgetUsd: budget,
+        role: ROLES.find(role => role === body.role) ?? old?.role ?? 'companion',
+        ...(reach === undefined ? {} : { allowedTools: reach }),
+      })
+      return { id: saved.id }
+    }),
+    post('/api/crew/helper/forget', body => ({ removed: agent().deleteTeammate(text(body.id)) })),
+  ]
+}

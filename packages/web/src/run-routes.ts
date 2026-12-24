@@ -4,7 +4,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isTimeZone, type AgentChatRequest, type NyxAgentService } from '@nyx-os/agent'
+import { isTimeZone, type AgentChatRequest, type NyxAgentService, type TeammateRecord } from '@nyx-os/agent'
 import {
   openSseStream,
   writeJson,
@@ -63,6 +63,12 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
     if (pulse !== undefined && settings.get('quietHours') === undefined) pulse.setQuietHours({ ...pulse.quietHours, timeZone })
   }
 
+  /** A chat with one of her helpers says so in its id. Without the helper, she answers herself. */
+  const helperOf = (sessionId: string): TeammateRecord | undefined => {
+    const id = /^app-with-(.+)--[^-]+$/.exec(sessionId)?.[1]
+    return id === undefined ? undefined : agent().listTeammates().find(helper => helper.id === id)
+  }
+
   return [
     // `clientKey` comes from the device. Sending the same message again, for example after a lost connection,
     // joins the first run and never starts a second one.
@@ -72,11 +78,13 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       if (message === '' && attachments.length === 0) throw new RequestError('Write something first.')
       const sessionId = text(body.sessionId)
       const clientKey = text(body.clientKey)
+      const helper = helperOf(sessionId)
       const effort = text(body.reasoningEffort)
       noteTimeZone(text(body.timeZone))
       const request: AgentChatRequest = {
         message: message || 'Please look at this.',
         ...(sessionId === '' ? {} : { sessionId }),
+        ...(helper === undefined ? {} : { teammateId: helper.id }),
         ...(clientKey === '' ? {} : { clientKey: clientKey.slice(0, 100) }),
         ...(attachments.length === 0 ? {} : { attachments }),
         ...(effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'max' ? { reasoningEffort: effort } : {}),
@@ -152,6 +160,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         openRuns,
         problem,
         isKeyMissing: await agent().isKeyMissing(),
+        helper: helperOf(sessionId)?.name ?? '',
       })
     }),
     get('/api/approvals', (_req, res) => {

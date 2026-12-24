@@ -386,3 +386,11 @@ dialog .danger.plain { justify-self: start; padding-left: 0; }
 .column .three:empty { display: none; }
 .columns-field > button { justify-self: start; }
 @media (max-width: 560px) { .tracker .change { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); } .tracker tr { position: relative; } }
+
+/* ── Playbooks and helpers ─────────────────────────────────────────── */
+.main.bare { border: 0; border-radius: 0; background: none; padding: 0; min-height: 0; text-align: left; font-weight: inherit; }
+.item .main small.short { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.compare { display: grid; gap: 2px; margin-top: 6px; font-size: 14px; overflow-wrap: anywhere; }
+.compare del, .compare ins { padding: 2px 8px; border-radius: 6px; text-decoration: none; }
+.compare del { color: var(--bad); background: var(--bad-soft); text-decoration: line-through; }
+.compare ins { color: var(--good); background: var(--raised); }

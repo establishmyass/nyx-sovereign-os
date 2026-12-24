@@ -68,7 +68,7 @@ import {
   type SessionRecord,
   type StoredMessageRecord,
 } from './session-store.ts'
-import { SkillStore, type PendingSkillDiff, type SkillEntry } from './skills.ts'
+import { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry } from './skills.ts'
 import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 import { searchToolSchemas, selectToolsForTurn } from './tool-router.ts'
 import {
@@ -121,6 +121,7 @@ export {
   isBlockedPrivateIp,
   parseCronExpression,
   parseCsvRows,
+  parseSkillMd,
   readZipEntries,
   repairToolTranscript,
   searchToolSchemas,
@@ -954,6 +955,9 @@ export class NyxAgentService extends BaseNyxService {
     return this.skills.crystallize(input)
   }
   listSkills(): SkillEntry[] { return this.skills.listSkills() }
+  /** Write or change a playbook as the owner wants it. */
+  saveSkill(slug: string | undefined, input: { readonly name: string, readonly description: string, readonly triggers: readonly string[], readonly stepsMarkdown: string }): SkillEntry { return this.skills.save(slug, input) }
+  removeSkill(slug: string): boolean { return this.skills.remove(slug) }
   listPendingSkillDiffs(): PendingSkillDiff[] { return this.skills.listPendingDiffs() }
   decideSkillDiff(diffId: string, decision: 'approve' | 'reject'): PendingSkillDiff | undefined {
     return this.skills.decideDiff(diffId, decision)
@@ -1606,14 +1610,16 @@ export class NyxAgentService extends BaseNyxService {
     const isPrivate = audience === 'private'
     const timeZone = isPrivate ? this.ownerTimeZone() : undefined
     const matchedSkills = isPrivate ? this.skills.matchSkillsForMessage(req.message, 2) : []
+    const otherSkills = isPrivate ? this.skills.listSkills().filter(skill => !matchedSkills.some(matched => matched.slug === skill.slug)).slice(0, 40) : []
     const assembledPrompt = isPrivate && prompts !== undefined ? prompts.assemble() : undefined
     const promptParts = [
       assembledPrompt?.systemPrompt || 'You are Nyx OS.',
       assembledPrompt?.runtimeContext || '',
-      teammate !== undefined ? `## Active Teammate Persona: ${teammate.name}\n${teammate.personaPrompt}\nWorkspace subdir: ${teammate.workspaceSubdir}` : '',
+      teammate !== undefined ? `## Who you are in this conversation\nYou are ${teammate.name}, a helper of the owner with a job of your own. Answer as ${teammate.name}, and do this job:\n${teammate.personaPrompt}\nYour own folder in the workspace: ${teammate.workspaceSubdir}` : '',
       matchedSkills.length > 0
-        ? `## Relevant Learned Playbooks (SKILL.md)\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
+        ? `## Playbooks that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
         : '',
+      otherSkills.length === 0 ? '' : `## More playbooks\nBefore a job that one of these is about, read it with skill_read.\n${otherSkills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
       timeZone === undefined ? '' : `## Time\nThe owner's time zone is ${timeZone}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
       req.spoken === true ? SPOKEN_NOTE : '',
     ].filter(Boolean)
@@ -1785,7 +1791,7 @@ export class NyxAgentService extends BaseNyxService {
 
 function assertWithinBudget(helper: TeammateRecord | undefined): void {
   if (helper !== undefined && helper.dailyBudgetUsd > 0 && helper.spentTodayUsd >= helper.dailyBudgetUsd) {
-    throw new Error(`Teammate "${helper.name}" hit its daily budget cap ($${helper.dailyBudgetUsd.toFixed(2)}).`)
+    throw new Error(`${helper.name} has used up the $${helper.dailyBudgetUsd.toFixed(2)} for today. You can change that under Nyx, Helpers.`)
   }
 }
 
