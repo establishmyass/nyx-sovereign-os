@@ -162,7 +162,7 @@ nyx_main() {
       nyx_say "This server has $memory_mb MB of memory. That is too little for a browser of her own, so she starts without one."
       nyx_say "She can still search and read the web. With 4 GB she gets the browser too."
     fi
-    if [ "$memory_mb" -lt 1700 ]; then nyx_say "Below 2 GB the build may run out of memory."; fi
+    if [ "$memory_mb" -lt 1400 ]; then nyx_say "With less than 1.5 GB the build may run out of memory."; fi
     if [ "$disk_mb" -lt 10000 ]; then nyx_say "Only $disk_mb MB of the disk are free. She needs about 10 GB."; fi
     nyx_say ""
   else
