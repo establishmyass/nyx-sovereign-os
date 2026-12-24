@@ -3,10 +3,23 @@
  * @module @nyx-os/web/app-routes
  */
 
+import { lookup } from 'node:dns/promises'
 import type { NyxAgentService } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { NyxForgeService } from '@nyx-os/forge'
-import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel, SettingsStore, ToolRegistry } from '@nyx-os/kernel'
+import {
+  DOMAIN_SETTING,
+  chosenDomain,
+  parseDomain,
+  publicAddress,
+  writeText,
+  type CredentialsVault,
+  type Disposer,
+  type NyxHttpServer,
+  type NyxKernel,
+  type SettingsStore,
+  type ToolRegistry,
+} from '@nyx-os/kernel'
 import type { NyxLlmService } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
 import type { NyxMeshService } from '@nyx-os/mesh'
@@ -47,6 +60,23 @@ const MAX_RECORDING_BYTES = 8_388_608
 
 const MEMORY_CATEGORIES = new Set(['identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge'])
 
+/** Try the way that a phone takes: the name, the open ports, the certificate, and that it is she who answers. */
+async function testDomain(domain: string): Promise<{ works: boolean, reason?: string }> {
+  try {
+    await lookup(domain)
+  } catch {
+    return { works: false, reason: `Nobody knows ${domain} yet. Where you got the domain, add an A record for it with your server's IP address. It can take a while until it counts everywhere.` }
+  }
+  try {
+    const answer = await fetch(`https://${domain}/api/address/allowed?domain=${domain}`, { redirect: 'error', signal: AbortSignal.timeout(30_000) })
+    if (answer.ok && await answer.text() === 'yes') return { works: true }
+    return { works: false, reason: `Another server answers at ${domain}. Check that its A record has the IP address of this server.` }
+  } catch (error) {
+    const why = error instanceof Error && error.cause instanceof Error ? error.cause.message : String(error)
+    return { works: false, reason: `${domain} is known, but Nyx can't be reached there yet. Check that it leads to this server and that ports 80 and 443 are open. (${why.slice(0, 200)})` }
+  }
+}
+
 export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
   const memory = (): NyxMemoryService => kernel.require<NyxMemoryService>('memory')
@@ -74,6 +104,14 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     const routes = WORKING_ROLES.map(role => [role, router().resolveRolePlan(role).primaryRoute] as const)
     return Object.entries(MODEL_CHOICES).find(([, choice]) => routes.every(([role, route]) => route === choice(role)))?.[0] ?? 'custom'
   }
+
+  const environment = (name: string): string | undefined => kernel.require<CredentialsVault>('vault').resolve(name)
+  const canSetAddress = (): boolean => environment('NYX_DOMAIN_IN_APP') === 'true'
+  const readAddress = (): object => ({
+    canChange: canSetAddress(),
+    domain: chosenDomain(settings()) ?? '',
+    url: publicAddress(settings(), environment('NYX_PUBLIC_URL')) ?? '',
+  })
 
   return [
     get('/api/activity', () => {
@@ -114,6 +152,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         models: {
           choice: readModelChoice(),
           keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
+          dailyLimitUsd: router().dailySummary().dailyBudgetUsd,
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
         search: vault.listSecretStatus(Object.keys(SEARCH_KEYS)).map(entry => ({ name: entry.key, label: SEARCH_KEYS[entry.key], configured: entry.configured })),
@@ -172,6 +211,13 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const out = await kernel.require<ToolRegistry>('tools').get('web_search')?.execute({ query: 'weather forecast', limit: 1 }, { sessionId: 'test-search', actor: 'owner', kernel }) as { results?: unknown[], searchedWith?: string, problems?: string[] } | undefined
       return { works: (out?.results?.length ?? 0) > 0, with: out?.searchedWith ?? '', problems: out?.problems ?? [] }
     }),
+    post('/api/nyx/daily-limit', (body) => {
+      const usd = typeof body.usd === 'number' || text(body.usd) !== '' ? Number(body.usd) : Number.NaN
+      if (!Number.isFinite(usd) || usd < 0 || usd > 10_000) throw new RequestError('Write an amount in dollars, or 0 for no limit.')
+      router().setDailyBudget(usd)
+      settings().set('dailyLimitUsd', usd)
+      return { usd }
+    }),
     // Asks the provider for its list of models, which is free and shows whether the key works.
     post('/api/nyx/test-model', async () => {
       const llm = kernel.require<NyxLlmService>('llm')
@@ -181,6 +227,34 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       } catch (error) {
         return { works: false, reason: error instanceof Error ? error.message.slice(0, 300) : String(error) }
       }
+    }),
+
+    // Her address for the phone. The web server in front of her gets a certificate as soon as the domain is set here.
+    get('/api/address', () => readAddress()),
+    post('/api/address', (body) => {
+      if (!canSetAddress()) throw new RequestError('This server gets its address from its own web server, so it can\'t be changed here.', 409)
+      const typed = text(body.domain)
+      const domain = typed === '' ? '' : parseDomain(typed)
+      if (domain === undefined) throw new RequestError('Write only the name, for example nyx.example.com.')
+      settings().set(DOMAIN_SETTING, domain)
+      return readAddress()
+    }),
+    post('/api/address/test', async () => {
+      const domain = chosenDomain(settings())
+      if (domain === undefined) throw new RequestError('Set a domain first.')
+      return testDomain(domain)
+    }),
+    // The web server in front of her asks this before it gets a certificate for a name.
+    http.register({
+      kind: 'exact',
+      method: 'GET',
+      path: '/api/address/allowed',
+      auth: 'anonymous',
+      handler: (_req, res, url) => {
+        const domain = chosenDomain(settings())
+        const isAllowed = domain !== undefined && url.searchParams.get('domain')?.toLowerCase() === domain
+        writeText(res, isAllowed ? 200 : 404, 'text/plain; charset=utf-8', isAllowed ? 'yes' : 'no')
+      },
     }),
 
     get('/api/computers', () => ({

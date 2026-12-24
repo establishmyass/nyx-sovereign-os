@@ -26,7 +26,15 @@ Repository: [`https://github.com/establishmyass/nyx-sovereign-os`](https://githu
 
 ## Quick Start
 
-You need Node 24 or newer, and pnpm (`npm install -g pnpm`). In her folder:
+**On your own server** with Ubuntu or Debian, sign in with SSH and paste this:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
+```
+
+It installs what she needs, starts her, asks six questions, and ends with the link for your password. You can change every answer in the app later. The same line updates her. The guide is in [deploy/vps](deploy/vps/README.md).
+
+**On your own computer** you need Node 24 or newer, and pnpm (`npm install -g pnpm`). In her folder:
 
 ```bash
 pnpm install
@@ -47,7 +55,7 @@ Then open the app on any device:
 - **Nyx:** her name, face, character and standing instructions, what she may do, what she remembers, the AI model and quiet hours.
 - **Devices:** who is signed in, alerts, password, authenticator app and recovery codes.
 
-On Android, open it in Chrome and choose "Install app" under Devices or in the browser's menu. Chats you opened stay readable without a connection, and a message you write there is sent when the connection is back. Installing needs `https`, so use the server setup in [deploy/vps](deploy/vps/README.md) for your phone. The earlier cockpit with every setting is still there under `/cockpit`.
+On Android, open it in Chrome and choose "Install app" under Devices or in the browser's menu. Chats you opened stay readable without a connection, and a message you write there is sent when the connection is back. Installing needs `https`, so use the server setup with a domain of your own for your phone. The earlier cockpit with every setting is still there under `/cockpit`.
 
 **On Linux, Windows and macOS** there is also an app of its own, with a tray icon, a shortcut from any program and alerts. See [apps/desktop](apps/desktop/README.md).
 
