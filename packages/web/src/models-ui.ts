@@ -439,7 +439,7 @@ export const MODELS_SCRIPT = `
           ) : '';
 
           const oauthInfo = latestOAuthStatuses[p.id];
-          const supportsOAuth = p.id === 'github-copilot' || p.id === 'openai' || p.id === 'anthropic' || p.id === 'google';
+          const supportsOAuth = window.__nyxPlanSignIn === true && (p.id === 'github-copilot' || p.id === 'openai' || p.id === 'anthropic' || p.id === 'google');
           return '<div class="provider-card ' + (p.configured ? 'configured' : '') + '">' +
             '<div class="provider-head">' +
               '<div class="provider-meta">' +

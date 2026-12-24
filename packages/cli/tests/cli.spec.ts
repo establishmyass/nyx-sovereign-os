@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { startDeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
 
 describe('@nyx-os/cli', () => {
@@ -98,6 +99,41 @@ describe('@nyx-os/cli', () => {
     const endpoint = await os.llm.resolveEndpoint('pc-gpu/qwen4-32b')
     expect(endpoint.baseUrl).toBe('http://100.64.0.9:11434/v1')
     expect(endpoint.model).toBe('qwen4-32b')
+  })
+
+  it('finishes a job with tools on DeepSeek using only an API key', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-deepseek-'))
+    writeFileSync(join(tempDir, 'note.txt'), 'The meeting is at nine.')
+    const standin = await startDeepSeekStandin({
+      replies: [
+        { reasoning: 'Read the note.', toolCalls: [{ name: 'fs_read', arguments: { path: join(tempDir, 'note.txt') } }] },
+        { reasoning: 'Now answer.', content: 'At nine.' },
+        { content: 'Yes, nine.' },
+      ],
+    })
+    try {
+      os = await createNyxOs({
+        homeDir: tempDir,
+        workspaceRoot: tempDir,
+        env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl, ANTHROPIC_OAUTH_TOKEN: 'a-plan-token' },
+        enableTelegramPolling: false,
+        watchdogIntervalMs: 0,
+        schedulerIntervalMs: 0,
+        dreamIntervalMs: 0,
+      })
+      // A plan token is ignored, and no plan is assumed to pay for the calls.
+      expect(os.llm.allowPlanSignIn).toBe(false)
+      expect(os.router.fleetStatus().subscriptions).toEqual([])
+
+      const first = await os.agent.chat({ sessionId: 's1', message: 'When is the meeting?' })
+      expect(first).toMatchObject({ text: 'At nine.', steps: 2, routeUsed: 'deepseek/deepseek-flash' })
+      const second = await os.agent.chat({ sessionId: 's1', message: 'Sure?' })
+      expect(second.text).toBe('Yes, nine.')
+      expect(standin.refusals).toEqual([])
+      expect(os.router.dailySummary().totalCostUsd).toBeGreaterThan(0)
+    } finally {
+      await standin.close()
+    }
   })
 
   it('exports and restores encrypted transactional SQLite + Vault snapshots and rejects tampering', async () => {

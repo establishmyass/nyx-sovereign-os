@@ -9,6 +9,8 @@ export interface LlmToolCall {
   readonly id: string
   readonly name: string
   readonly arguments: Record<string, unknown>
+  /** Set when the model sent arguments that could not be read. Such a call must not run. */
+  readonly argumentsError?: string
 }
 
 export type LlmAttachment =

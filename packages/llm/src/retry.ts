@@ -4,7 +4,7 @@
  * @module @nyx-os/llm/retry
  */
 
-export const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504, 529])
+export const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504, 529])
 
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
