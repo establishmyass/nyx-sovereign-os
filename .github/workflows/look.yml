@@ -1,0 +1,24 @@
+name: Look
+on:
+  push:
+    branches: [scratch/server-look]
+permissions:
+  contents: write
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bash look-run.sh
+      - if: always()
+        run: |
+          cd pictures && git init -q -b pictures . && git add -A
+          git -c user.name=establishmyass -c user.email=310002099+establishmyass@users.noreply.github.com commit -qm "Pictures of $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" pictures:scratch/server-pictures
