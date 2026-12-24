@@ -205,6 +205,7 @@ export class NyxCortexService extends BaseNyxService {
 
     if (memory !== undefined) {
       for (const item of memory.listCommitments('open')) {
+        if (this.kernelRef?.get<NyxSentinelService>('sentinel')?.isFromOutside(item.id) === true) continue
         if (item.dueAt === undefined) continue
         if (item.dueAt < now) {
           signals.push({

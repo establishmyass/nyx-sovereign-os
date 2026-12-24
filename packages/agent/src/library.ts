@@ -414,8 +414,8 @@ function readColumns(input: readonly unknown[]): TrackerColumn[] {
 }
 
 /** Read a number the way people write one: "$1,250.50", "0,125", "1.250,5 kg" or "12 000". */
-export function readNumber(words: string): number | undefined {
-  const joined = words.replace(/\u2212/g, '-').replace(/(\d)[\s'\u00A0\u202F](?=\d{3}(?:\D|$))/g, '$1')
+export function readNumber(words: string, unit: string = ''): number | undefined {
+  const joined = words.replace(/\u2212/g, '-').replace(/(\d)[\s'\u2019\u00A0\u202F](?=\d{3}(?:\D|$))/g, '$1')
   const [found, ...more] = joined.match(/[-+]?(?:\d[\d.,]*|[.,]\d+)(?:e[-+]?\d+)?/gi) ?? []
   if (found === undefined || more.length > 0) return undefined
   const isNegative = /-\s*[^\d\s]{0,3}\s*$/.test(joined.slice(0, joined.indexOf(found)))
@@ -424,7 +424,8 @@ export function readNumber(words: string): number | undefined {
   if (comma !== -1 && dot !== -1) digits = comma > dot ? digits.replaceAll('.', '').replace(',', '.') : digits.replaceAll(',', '')
   // A comma before three digits groups them, but nobody writes "0,125" for 125.
   else if (/^[-+]?[1-9]\d{0,2}(?:,\d{3})+$/.test(digits)) digits = digits.replaceAll(',', '')
-  else if (/^[-+]?[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(digits)) digits = digits.replaceAll('.', '')
+  // Money without small coins never has three digits behind a point.
+  else if (/^[-+]?[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(digits) || (/₫|đ|\b(?:vnd|dong|krw|idr|rp|jpy)\b|¥|₩/i.test(`${words} ${unit}`) && /^[-+]?[1-9]\d{0,2}\.\d{3}$/.test(digits))) digits = digits.replaceAll('.', '')
   else digits = digits.replace(',', '.')
   const read = Number(digits)
   return Number.isFinite(read) ? isNegative ? -read : read : undefined
@@ -437,7 +438,7 @@ function readCell(value: unknown, column: TrackerColumn): CellValue | undefined 
   if (words === '') return undefined
   switch (column.type) {
     case 'number': {
-      const read = typeof value === 'number' ? value : readNumber(words)
+      const read = typeof value === 'number' ? value : readNumber(words, column.unit)
       if (read === undefined || !Number.isFinite(read)) throw new Error(`"${words.slice(0, 40)}" is no number for "${column.name}".`)
       return read
     }

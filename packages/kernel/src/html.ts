@@ -36,27 +36,34 @@ const NEW_LINE = new Set(['p', 'div', 'tr', 'section', 'article', 'header', 'h1'
 /** Cut HTML into tags and text. It goes from the start to the end once, so that no page can keep her busy for minutes. */
 function readTokens(source: string): Token[] {
   const html = source.slice(0, MAX_HTML)
-  const low = html.toLowerCase()
-  const hasSameLength = low.length === html.length
+  // Only these letters, because others can get longer that way.
+  const low = html.replace(/[A-Z]+/g, letters => letters.toLowerCase())
   const tokens: Token[] = []
   const add = (value: string): void => { if (value !== '') tokens.push({ tag: '', isEnd: false, value }) }
   const endless = new Set<string>()
+  // Where the next ">" and "-->" are. Looking for them again only behind the last place keeps this quick.
+  const nextOf = { '>': 0, '-->': 0 }
+  const find = (sign: '>' | '-->', from: number): number => {
+    if (nextOf[sign] !== -1 && nextOf[sign] < from) nextOf[sign] = html.indexOf(sign, from)
+    return nextOf[sign]
+  }
   let at = 0
   for (;;) {
     const open = html.indexOf('<', at)
     if (open === -1) { add(html.slice(at)); return tokens }
     const isComment = html.startsWith('<!--', open)
-    const close = html.indexOf(isComment ? '-->' : '>', open + (isComment ? 4 : 1))
+    let close = find(isComment ? '-->' : '>', open + (isComment ? 4 : 1))
     // Without an end, the rest is no tag but text, as in "a < b".
     if (close === -1) { add(html.slice(at, isComment ? open : undefined)); return tokens }
     const name = isComment ? null : /^<(\/?)([a-z][a-z0-9:-]{0,30})/i.exec(html.slice(open, open + 40))
     if (name === null && !/^<[!?/]/.test(html.slice(open, open + 2))) { add(html.slice(at, open + 1)); at = open + 1; continue }
+    if (name !== null) close = endOfTag(html, open, close)
     add(html.slice(at, open))
     at = close + (isComment ? 3 : 1)
     if (name === null) continue
     const tag = (name[2] ?? '').toLowerCase()
     tokens.push({ tag, isEnd: name[1] === '/', value: html.slice(open + name[0].length, Math.min(close, open + 8000)) })
-    if (name[1] === '/' || !RAW.has(tag) || !hasSameLength || endless.has(tag)) continue
+    if (name[1] === '/' || !RAW.has(tag) || endless.has(tag)) continue
     const end = low.indexOf(`</${tag}`, at)
     if (end === -1) { endless.add(tag); continue }
     add(html.slice(at, end))
@@ -64,9 +71,31 @@ function readTokens(source: string): Token[] {
   }
 }
 
+/** A ">" can also stand inside a value, as in `alt="a > b"`. The search goes only a little further, so that a forgotten quote takes no whole page along. */
+function endOfTag(html: string, open: number, close: number): number {
+  for (let tries = 0; tries < 5; tries += 1) {
+    let quote = ''
+    const tag = html.slice(open, Math.min(close, open + 8000))
+    for (let i = 0; i < tag.length; i += 1) {
+      const char = tag[i]
+      if (quote !== '') { if (char === quote) quote = '' }
+      else if ((char === '"' || char === '\'') && /=\s{0,3}$/.test(tag.slice(Math.max(0, i - 4), i))) quote = char
+    }
+    if (quote === '') return close
+    const window = html.slice(close + 1, close + 2000)
+    const end = window.indexOf(quote)
+    const next = end === -1 ? -1 : window.indexOf('>', end)
+    if (next === -1) return close
+    close += 1 + next
+  }
+  return close
+}
+
 const attribute = (tag: Token, name: string): string | undefined => {
-  const match = new RegExp(`(?:^|[\\s"'])${name}\\s{0,9}=\\s{0,9}(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(tag.value)
-  return match === null ? undefined : decodeEntities(match[1] ?? match[2] ?? match[3] ?? '')
+  for (const match of tag.value.matchAll(/([^\s"'>/=]+)(?:\s{0,9}=\s{0,9}(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+    if (match[1]?.toLowerCase() === name) return decodeEntities(match[2] ?? match[3] ?? match[4] ?? '')
+  }
+  return undefined
 }
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
 

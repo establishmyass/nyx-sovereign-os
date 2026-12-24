@@ -72,7 +72,8 @@ export function decodeWords(value: string): string {
     for (const [, charset = '', kind = '', data = ''] of run.matchAll(/=\?([^?*\s]+)(?:\*[^?\s]*)?\?([bq])\?([^?]*)\?=/gi)) {
       const bytes = kind.toLowerCase() === 'b' ? Buffer.from(data, 'base64') : decodeQuotedPrintable(data.replaceAll('_', '=20'))
       const last = pieces.at(-1)
-      if (last?.charset === charset.toLowerCase()) last.bytes.push(bytes)
+      // In the old Japanese ones, each word starts anew.
+      if (last?.charset === charset.toLowerCase() && !/^iso-2022/i.test(charset)) last.bytes.push(bytes)
       else pieces.push({ charset: charset.toLowerCase(), bytes: [bytes] })
     }
     return pieces.map(piece => decodeCharset(Buffer.concat(piece.bytes), piece.charset)).join('')
@@ -129,7 +130,9 @@ interface WrittenAddress {
 }
 
 /** Cut a list at its commas, but not at those inside a name. */
-function splitAddresses(value: string): WrittenAddress[] {
+function splitAddresses(value: string, isStrict: boolean = false): WrittenAddress[] {
+  // A sign that never ends is a part of the name, as in `5" Pipe Co`.
+  const lastOf = { '"': value.lastIndexOf('"'), '(': value.lastIndexOf(')') }
   const found: WrittenAddress[] = []
   let words = ''
   let angled: string | undefined
@@ -157,7 +160,7 @@ function splitAddresses(value: string): WrittenAddress[] {
     } else if (char === '<' && angled === undefined) {
       open = char
       angled = ''
-    } else if (char === '"' || char === '(') {
+    } else if ((char === '"' || char === '(') && (isStrict || lastOf[char] > i)) {
       open = char
       if (char === '"') words += char
       if (angled !== undefined) isOdd = true
@@ -313,7 +316,7 @@ const lines = (data: Buffer): string => data.toString('base64').replace(/(.{76})
 export function parseRecipients(value: unknown): MailAddress[] {
   const text = Array.isArray(value) ? value.join(', ') : typeof value === 'string' ? value : ''
   if (text.length > MAX_HEADER) throw new Error('That are too many addresses.')
-  return splitAddresses(text).map(({ words, angled, isOdd }) => {
+  return splitAddresses(text, true).map(({ words, angled, isOdd }) => {
     const found = { name: angled === undefined ? '' : nameOf(words), address: angled ?? words }
     if (isOdd || !/^[^\s@<>()[\],;:\\"]+@[^\s@<>()[\],;:\\"]+\.[^\s@<>()[\],;:\\"]+$/.test(found.address)) throw new Error(`"${(angled === undefined ? words : `${words} <${angled}>`).trim().slice(0, 100)}" is no mail address.`)
     return found
