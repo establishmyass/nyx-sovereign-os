@@ -10,6 +10,7 @@
 import { AVATAR_CSS, AVATAR_MODALS_HTML, AVATAR_SCRIPT } from './avatar-engine.ts'
 import { NYX_CREST_SVG, PROVIDER_ICONS_SCRIPT } from './brand-icons.ts'
 import { CHAT_CSS, CHAT_SCRIPT, CHAT_TAB_HTML } from './chat-ui.ts'
+import { inEnglish } from './cockpit-english.ts'
 import { MARKETPLACE_CSS, MARKETPLACE_SCRIPT, MARKETPLACE_TAB_HTML } from './marketplace-ui.ts'
 import { MODELS_CSS, MODELS_SCRIPT, MODELS_TAB_HTML, MODEL_PICKER_MODAL_HTML, OAUTH_MODAL_HTML } from './models-ui.ts'
 import { SKYDIVE_SCRIPT, SKYDIVE_TAB_HTML } from './skydive-ui.ts'
@@ -47,11 +48,24 @@ export function buildManifestJson(basePath: string, title: string): string {
   }, null, 2)
 }
 
-export function renderCockpitHtml(options: {
+export type CockpitLanguage = 'en' | 'zh'
+
+export function renderCockpitHtml(options: CockpitOptions, language: CockpitLanguage = 'en'): string {
+  const html = renderChineseCockpit(options)
+  return (language === 'zh' ? html.replace('<html lang="en"', '<html lang="zh-CN"').replace(OTHER_LANGUAGE, '<a class="pill-link" href="?lang=en">English</a>') : inEnglish(html))
+    .replace(OTHER_LANGUAGE, '<a class="pill-link" href="?lang=zh" lang="zh-CN">中文</a>')
+}
+
+/** Where the link to the other language goes. */
+const OTHER_LANGUAGE = '<!-- other language -->'
+
+interface CockpitOptions {
   readonly basePath: string
   readonly title: string
   readonly browserLivePath: string
-}): string {
+}
+
+function renderChineseCockpit(options: CockpitOptions): string {
   const normalizedBase = options.basePath.replace(/\/+$/, '')
   const safeBase = escapeHtmlAttr(normalizedBase)
   const safeTitle = escapeHtmlAttr(options.title)
@@ -619,6 +633,7 @@ ${MARKETPLACE_CSS}
           <button type="button" id="cmd-palette-btn" title="Command Palette (⌘K)">⌘K Commands</button>
           <a class="pill-link" href="${safeVnc}" target="_blank" rel="noopener">Live Browser</a>
           <button id="refresh-btn" type="button">Refresh</button>
+          ${OTHER_LANGUAGE}
         </div>
       </header>
 

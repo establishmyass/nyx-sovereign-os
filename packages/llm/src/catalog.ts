@@ -573,7 +573,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     supportsLiveModels: false,
     docsUrl: 'https://www.volcengine.com/docs/82379/1925114',
     keysUrl: 'https://ark.volcengine.com/region:cn-beijing/apikey',
-    note: '火山方舟 Coding / Agent Plan & Pay-as-you-go',
+    note: 'Volcengine Ark: Coding / Agent Plan & Pay-as-you-go',
     regions: [
       { id: 'coding', name: 'Coding Plan', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', anthropicBaseUrl: 'https://ark.cn-beijing.volces.com/api/coding' },
       { id: 'agent', name: 'Agent Plan', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3', anthropicBaseUrl: 'https://ark.cn-beijing.volces.com/api/plan' },
