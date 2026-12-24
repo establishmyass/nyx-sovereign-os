@@ -1,8 +1,9 @@
 /** One answer from Nyx: her text, and the steps she took on the way. Built from a stream or from saved messages. */
 
-import { h, icon, iconButton } from './dom.js'
+import { h, icon, iconButton, toast } from './dom.js'
 import { copy, markdown } from './markdown.js'
 import { questionCard } from './questions.js'
+import { readAloud } from './speaker.js'
 
 /** What a step is called, its icon, and which argument says the most about it. */
 /** @type {Record<string, [string, any, string?]>} */
@@ -160,26 +161,11 @@ export function createTurn(options = {}) {
       thoughts = undefined
       if (turn.text === '') return
       const tools = h('div.tools', {}, iconButton('copy', 'Copy the answer', () => copy(turn.text)))
-      if ('speechSynthesis' in window) {
-        tools.append(iconButton('speaker', 'Read it aloud', () => readAloud(turn.text)))
-      }
+      tools.append(iconButton('speaker', 'Read it aloud', () => readAloud(turn.text, toast)))
       el.append(tools)
     },
   }
   return turn
-}
-
-/** Uses the device's own voice, so the text goes nowhere. Pressing again stops it. @param {string} text */
-export function readAloud(text) {
-  const wasSpeaking = speechSynthesis.speaking
-  speechSynthesis.cancel()
-  if (wasSpeaking) return
-  const plain = text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*_`#>|]/g, '')
-  const speech = new SpeechSynthesisUtterance(plain)
-  const voice = speechSynthesis.getVoices().find(item => item.voiceURI === localStorage.getItem('nyx.voice'))
-  if (voice !== undefined) speech.voice = voice
-  speech.rate = Number(localStorage.getItem('nyx.rate') ?? 1) || 1
-  speechSynthesis.speak(speech)
 }
 
 /**

@@ -12,3 +12,8 @@ interface Window {
   /** Made by db.js, for the page and the service worker. */
   NyxDb: Record<string, (...args: any[]) => Promise<any>>
 }
+
+declare class AudioWorkletProcessor {
+  readonly port: MessagePort
+}
+declare function registerProcessor(name: string, processor: new () => AudioWorkletProcessor): void
