@@ -27,7 +27,8 @@ jobs:
 
   # Mail and calendar with real servers, because every one of them reads the rules in its own way.
   mail:
-    runs-on: ubuntu-latest
+    # Dovecot 2.3. The settings in servers.sh are written for it.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
