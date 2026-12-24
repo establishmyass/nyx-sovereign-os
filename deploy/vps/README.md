@@ -31,9 +31,16 @@ sudo systemctl status sovereign
 
 The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080` as unprivileged user `sovereign` with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, and `PrivateTmp=true`.
 
-## 3. Unified Nyx OS v4.1 Cockpit PWA (`/` and `/sovereign`)
+## 3. The app (`/`) and the advanced view (`/cockpit`)
 
-Open `https://<your-domain>/` (or `/sovereign`) and sign in (see section 3a). Install it as a mobile PWA with native **RFC 8291/8292 Web Push** notifications (`🔔 开启推送`) and zero external CDN dependencies:
+Open `https://<your-domain>/` and sign in (see section 3a). The app has four screens: Chat, Activity, Nyx and Devices.
+
+- **On Android:** open it in Chrome, go to Devices, and press Install. Then turn on alerts there, so that she can ask you on the lock screen. A short question can be answered on the alert itself. A long one opens the app, because you should see the whole step first.
+- **Without a connection:** the chats you opened last stay readable on the device. Messages you write are kept and sent later. Signing out, or removing the device, deletes that copy the next time the app reaches the server.
+- **Share to Nyx:** once installed, she appears in Android's share menu for text, pictures and documents.
+- **For developers:** the app is plain HTML, CSS and JavaScript in `packages/web/app`, with no build step. The server allows no code from anywhere else, and a changed file makes every phone load the new version.
+
+The earlier cockpit is the advanced view at `/cockpit` (and `/sovereign`). It keeps every setting, and this is what it holds:
 
 ### 3a. Sign-in
 

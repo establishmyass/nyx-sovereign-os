@@ -1,0 +1,157 @@
+/** Turns Nyx's Markdown into page elements. It never creates HTML from text, so an answer can't run code. */
+
+import { h, icon, toast } from './dom.js'
+
+/** @param {string} source @returns {HTMLElement} */
+export function markdown(source) {
+  return h('div.md', { dir: 'auto' }, blocks(source.replace(/\r\n?/g, '\n').split('\n')))
+}
+
+const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)/
+const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/
+
+/** @param {string[]} lines @returns {Node[]} */
+function blocks(lines) {
+  /** @type {Node[]} */
+  const out = []
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i] ?? ''
+    if (line.trim() === '') { i += 1; continue }
+
+    const fence = FENCE.exec(line)
+    if (fence) {
+      const mark = fence[1] ?? '```'
+      const body = []
+      i += 1
+      while (i < lines.length && !(lines[i] ?? '').trim().startsWith(mark)) { body.push(lines[i]); i += 1 }
+      i += 1
+      out.push(codeBlock(body.join('\n'), fence[2] ?? ''))
+      continue
+    }
+
+    const heading = /^(#{1,6})\s+(.*?)\s*#*$/.exec(line)
+    if (heading) {
+      out.push(h((heading[1] ?? '#').length <= 2 ? 'h3' : 'h4', {}, inline(heading[2] ?? '')))
+      i += 1
+      continue
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push(h('hr')); i += 1; continue }
+
+    if (/^\s*>/.test(line)) {
+      const body = []
+      while (i < lines.length && /^\s*>/.test(lines[i] ?? '')) { body.push((lines[i] ?? '').replace(/^\s*> ?/, '')); i += 1 }
+      out.push(h('blockquote', {}, blocks(body)))
+      continue
+    }
+
+    if (ITEM.test(line)) {
+      const [list, next] = readList(lines, i)
+      out.push(list)
+      i = next
+      continue
+    }
+
+    if (line.includes('|') && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1] ?? '')) {
+      const head = cells(line)
+      const rows = []
+      i += 2
+      while (i < lines.length && (lines[i] ?? '').includes('|')) { rows.push(cells(lines[i] ?? '')); i += 1 }
+      out.push(h('div.table', {}, h('table', {},
+        h('thead', {}, h('tr', {}, head.map(cell => h('th', {}, inline(cell))))),
+        h('tbody', {}, rows.map(row => h('tr', {}, row.map(cell => h('td', {}, inline(cell)))))))))
+      continue
+    }
+
+    const words = []
+    while (i < lines.length && (lines[i] ?? '').trim() !== '' && (words.length === 0 || !startsBlock(lines[i] ?? ''))) { words.push(lines[i]); i += 1 }
+    out.push(h('p', {}, words.flatMap((part, index) => [index > 0 ? h('br') : '', inline(part ?? '')])))
+  }
+  return out
+}
+
+/** @param {string} line */
+const startsBlock = line => FENCE.test(line) || ITEM.test(line) || /^(#{1,6}\s|\s*>)/.test(line)
+
+/** @param {string} line */
+const cells = line => line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(cell => cell.trim().replaceAll('\\|', '|'))
+
+/** @param {string[]} lines @param {number} start @returns {[HTMLElement, number]} */
+function readList(lines, start) {
+  const first = ITEM.exec(lines[start] ?? '')
+  const indent = first?.[1]?.length ?? 0
+  const ordered = /\d/.test(first?.[2] ?? '')
+  const list = h(ordered ? 'ol' : 'ul', ordered && first?.[2] !== '1.' ? { start: Number.parseInt(first?.[2] ?? '1', 10) } : {})
+  let i = start
+  while (i < lines.length) {
+    const item = ITEM.exec(lines[i] ?? '')
+    if (!item || (item[1] ?? '').length !== indent || /\d/.test(item[2] ?? '') !== ordered) break
+    const body = [item[3] ?? '']
+    i += 1
+    // Everything that is indented further belongs to this item.
+    while (i < lines.length) {
+      const line = lines[i] ?? ''
+      const depth = /^\s*/.exec(line)?.[0].length ?? 0
+      if (line.trim() === '') {
+        const next = lines[i + 1] ?? ''
+        if (next.trim() === '' || (/^\s*/.exec(next)?.[0].length ?? 0) <= indent) break
+        body.push('')
+      } else if (depth > indent) {
+        body.push(line.slice(Math.min(depth, indent + 2)))
+      } else {
+        break
+      }
+      i += 1
+    }
+    const [head = '', ...rest] = body
+    list.append(h('li', {}, inline(head.replace(/^\[( |x)\]\s/i, (_, mark) => mark === ' ' ? '☐ ' : '☑ ')), rest.length > 0 ? blocks(rest) : []))
+    if ((lines[i] ?? '').trim() === '' && ITEM.test(lines[i + 1] ?? '')) i += 1
+  }
+  return [list, i]
+}
+
+const INLINE = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|(?<![\w*])\*(?!\s)([^*\n]+?)\*(?!\w)|(?<!\w)_(?!\s)([^_\n]+?)_(?!\w)|~~([\s\S]+?)~~|\[([^\]\n]+)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)?)(?:\s+"[^"]*")?\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"*])/g
+
+/** @param {string} text @returns {(Node | string)[]} */
+function inline(text) {
+  /** @type {(Node | string)[]} */
+  const out = []
+  let last = 0
+  for (const match of text.matchAll(INLINE)) {
+    out.push(text.slice(last, match.index))
+    last = match.index + match[0].length
+    const [whole, , code, bold, bold2, italic, italic2, struck, label, target, bare] = match
+    if (code !== undefined) out.push(h('code', {}, code.trim() || code))
+    else if (bold ?? bold2) out.push(h('strong', {}, inline(bold ?? bold2 ?? '')))
+    else if (italic ?? italic2) out.push(h('em', {}, inline(italic ?? italic2 ?? '')))
+    else if (struck) out.push(h('s', {}, inline(struck)))
+    else if (bare) out.push(link(bare, [bare]))
+    else if (label !== undefined && target !== undefined) out.push(link(target, inline(label)) ?? whole)
+    else out.push(whole)
+  }
+  out.push(text.slice(last))
+  return out
+}
+
+/** Only web and mail addresses become links. @param {string} target @param {(Node | string)[]} label */
+function link(target, label) {
+  if (!/^(https?:|mailto:|\/share\/)/i.test(target)) return h('span', {}, label, ` (${target})`)
+  return h('a', { href: target, target: '_blank', rel: 'noopener noreferrer' }, label)
+}
+
+/** @param {string} code @param {string} language */
+function codeBlock(code, language) {
+  return h('div.code', {},
+    h('header', {}, h('span', {}, language || 'text'), h('button.icon', { type: 'button', 'aria-label': 'Copy the code', title: 'Copy', onclick: () => copy(code) }, icon('copy'))),
+    h('pre', { tabindex: 0 }, h('code', {}, code)))
+}
+
+/** @param {string} text */
+export async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast('Copied')
+  } catch {
+    toast('Your browser didn\'t allow copying.')
+  }
+}

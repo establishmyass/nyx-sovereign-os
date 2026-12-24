@@ -22,6 +22,7 @@ export {
   type SecretSourceKind,
   type SecretStatusEntry,
 } from './vault.ts'
+export { SettingsStore } from './settings.ts'
 export {
   SystemPromptRegistry,
   type AssembledPrompt,

@@ -65,7 +65,7 @@ describe('@nyx-os/web', () => {
     const unauth = await fetch(`${http.baseUrl}/`)
     expect(unauth.status).toBe(401)
 
-    const authed = await fetch(`${http.baseUrl}/?token=web-secret-99`)
+    const authed = await fetch(`${http.baseUrl}/cockpit?token=web-secret-99`)
     expect(authed.status).toBe(200)
     const html = await authed.text()
     expect(html).toContain('Nyx Chat')
@@ -263,7 +263,7 @@ describe('@nyx-os/web', () => {
       await kernel.mount(new NyxWebService({}))
       await http.listen()
 
-      const htmlRes = await fetch(`${http.baseUrl}/?token=v41-tok`)
+      const htmlRes = await fetch(`${http.baseUrl}/cockpit?token=v41-tok`)
       const html = await htmlRes.text()
       expect(html).toContain('tab-marketplace')
       expect(html).toContain('oauth-login-modal')
