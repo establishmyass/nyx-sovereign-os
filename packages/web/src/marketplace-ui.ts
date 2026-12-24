@@ -1,6 +1,6 @@
 /**
  * Self-contained HTML/CSS/JS panel for `#tab-marketplace` (`🧩 插件与工坊`)
- * featuring 8 one-click MCP server presets, 6 one-click SKILL.md playbooks,
+ * featuring 3 one-click MCP server presets, 6 one-click SKILL.md playbooks,
  * `.nyxbot.json` bot bundle export/import, and PDF/Office/Markdown KB ingestion.
  * @module @nyx-os/web/marketplace-ui
  */
@@ -87,14 +87,9 @@ export const MARKETPLACE_TAB_HTML = `
 
 export const MARKETPLACE_SCRIPT = `
       const MP_MCP_PRESETS = [
-        { name: 'fetch', title: 'Fetch 网页抓取', desc: '抓取公开网页并转换为干净的 Markdown，适合调研与总结。', command: 'npx', args: ['-y', '@modelcontextprotocol/server-fetch'], tag: '调研' },
         { name: 'filesystem', title: 'Filesystem 工作区', desc: '受控访问指定本地目录，支持检索、读取与整理文件。', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], tag: '文件' },
-        { name: 'github', title: 'GitHub 仓库协作', desc: '读取 Issue、PR 与代码提交（需在 Vault 设置 GITHUB_PERSONAL_ACCESS_TOKEN）。', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], tag: '代码' },
-        { name: 'sqlite', title: 'SQLite 数据分析', desc: '直接查询本地 SQLite 数据库表结构与统计指标。', command: 'npx', args: ['-y', '@modelcontextprotocol/server-sqlite', '--db-path', './data.sqlite'], tag: '数据' },
         { name: 'memory-graph', title: 'Memory 知识图谱', desc: '额外的实体关系图谱存储，辅助复杂项目记忆。', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], tag: '记忆' },
-        { name: 'brave-search', title: 'Brave 联网搜索', desc: '实时网页与新闻搜索（需在 Vault 设置 BRAVE_API_KEY）。', command: 'npx', args: ['-y', '@modelcontextprotocol/server-brave-search'], tag: '搜索' },
         { name: 'sequential-thinking', title: '分步推理助手', desc: '显式拆解多步骤推理与验证假设，降低复杂任务幻觉。', command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequential-thinking'], tag: '推理' },
-        { name: 'postgres', title: 'PostgreSQL 只读分析', desc: '连接只读数据库实例做指标排查（需在 Vault 设置 POSTGRES_URL）。', command: 'npx', args: ['-y', '@modelcontextprotocol/server-postgres'], tag: '数据' },
       ];
 
       const MP_SKILL_PRESETS = [
