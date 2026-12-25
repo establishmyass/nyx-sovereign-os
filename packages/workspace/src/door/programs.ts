@@ -13,21 +13,41 @@ import { END, ERR, OUT, readWanted, writePart, type Wanted } from './line.ts'
 const [FIRST_USER, LAST_USER] = [20_001, 29_999]
 export const isPluginUser = (user: number): boolean => user >= FIRST_USER && user <= LAST_USER
 
-/** The user of a plugin. Its files belong to that number, so it stays the same, and no other plugin ever gets it. */
-export function userOf(list: string, name: string): number {
-  const users = new Map((existsSync(list) ? readFileSync(list, 'utf8').split('\n').filter(Boolean) : []).map((line): [string, number] => {
-    const [, known = '', user] = /^([a-z0-9_]{1,32}) (\d{5})$/.exec(line) ?? []
+/** The plugins with their users. "-" stands for one that was removed: nobody gets its number again. */
+function usersIn(list: string): { readonly name: string, readonly user: number }[] {
+  return (existsSync(list) ? readFileSync(list, 'utf8').split('\n').filter(Boolean) : []).map((line) => {
+    const [, name = '', user] = /^([a-z0-9_]{1,32}|-) (\d{5})$/.exec(line) ?? []
     // Starting to count again would give one plugin the files of another.
     if (!isPluginUser(Number(user))) throw new Error('The list of the plugins\' users in her workspace is damaged, so no program of a plugin starts there.')
-    return [known, Number(user)]
-  }))
-  const known = users.get(name)
-  if (known !== undefined) return known
-  const user = Math.max(FIRST_USER - 1, ...users.values()) + 1
-  if (!isPluginUser(user)) throw new Error('There were too many plugins in her workspace.')
-  writeFileSync(`${list}.new`, [...users.set(name, user)].map(([one, number]) => `${one} ${number}\n`).join(''), { mode: 0o600 })
+    return { name, user: Number(user) }
+  })
+}
+function keepUsers(list: string, users: readonly { readonly name: string, readonly user: number }[]): void {
+  writeFileSync(`${list}.new`, users.map(({ name, user }) => `${name} ${user}\n`).join(''), { mode: 0o600 })
   renameSync(`${list}.new`, list)
+}
+
+/** The user of a plugin. Its files belong to that number, so it stays the same, and no other plugin ever gets it. */
+export function userOf(list: string, name: string): number {
+  const users = usersIn(list)
+  const known = users.find(one => one.name === name)
+  if (known !== undefined) return known.user
+  const user = Math.max(FIRST_USER - 1, ...users.map(one => one.user)) + 1
+  if (!isPluginUser(user)) throw new Error('There were too many plugins in her workspace.')
+  keepUsers(list, [...users, { name, user }])
   return user
+}
+
+/** A plugin was removed. The next one with its name is somebody else: it gets neither its user nor its files. */
+export async function forgetPlugin(list: string, name: string, clear: (user: number) => void): Promise<void> {
+  const before = running.get(name)
+  before?.stop()
+  await before?.isOver
+  const users = usersIn(list)
+  const gone = users.find(one => one.name === name && name !== '-')
+  if (gone === undefined) return
+  clear(gone.user)
+  keepUsers(list, users.map(one => one === gone ? { ...one, name: '-' } : one))
 }
 
 /** Where a program runs, and as whom. */

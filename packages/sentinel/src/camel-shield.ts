@@ -355,23 +355,31 @@ const MAX_ADDRESSES = 4000
 const PUBLIC_SITES = new Set(['wikipedia.org', 'wiktionary.org', 'wikimedia.org', 'openstreetmap.org', 'mozilla.org', 'python.org', 'pypi.org', 'nodejs.org', 'npmjs.com', 'github.com', 'stackoverflow.com', 'open-meteo.com'])
 const NO_HOST = /\.(?:[cm]?[jt]sx?|json[5l]?|html?|css|txt|ya?ml|toml|lock|xml|svg|png|jpe?g|gif|webp|ico|pdf|csv|gz|tgz|xz|bz2|whl|exe|deb|rpm|dmg|cfg|ini|conf)$/i
 
-/** The address that stands inside an address. An archive or a translator opens it for whoever asks. */
-function innerAddress(url: URL): string | undefined {
-  let words = `${url.pathname}${url.search}`
-  for (let i = 0; i < 4; i += 1) try { words = decodeURIComponent(words) } catch { break }
+/** What an address says, without the signs that hide it. One that makes no sense stays as it is. */
+function readable(words: string): string {
+  for (let i = 0; i < 4; i += 1) words = words.replace(/(?:%[\da-f]{2})+/gi, (part) => { try { return decodeURIComponent(part) } catch { return part.replace(/%([2-7][\da-f])/gi, (_, sign: string) => String.fromCharCode(Number.parseInt(sign, 16))) } })
+  return words
+}
+
+/** The address that stands inside an address. An archive or a translator opens it for whoever asks. `isOutside` for a site that outside text named. */
+function innerAddress(url: URL, isOutside: (host: string) => boolean): string | undefined {
+  // A page of bad-site.example comes as bad--site-example.translate.goog.
+  const translated = /^([\w-]+)\.translate\.goog$/i.exec(url.hostname)?.[1]
+  if (translated !== undefined) return `https://${translated.replace(/--|-/g, dash => dash === '--' ? '-' : '.')}${url.pathname}${url.search}`
+  const words = readable(`${url.pathname}${url.search}`)
   const whole = /https?:\/{0,2}([^/\s].*)/i.exec(words)?.[1]
   if (whole !== undefined) return `https://${whole}`
   let at = 0
   for (const part of words.split(/([/?&=#\s]+)/)) {
-    const isHost = /^(?:[\w-]+\.)+[a-z][a-z-]{1,30}\.?(?::\d+)?$/i.test(part) && !NO_HOST.test(part) && !(/\.(?:md|sh|py|rs|zip)$/i.test(part) && part.split('.').length === 2)
-    if (isHost) return `https://${words.slice(at)}`
+    const isFile = NO_HOST.test(part) || (/\.(?:md|sh|py|rs|zip)$/i.test(part) && part.split('.').length === 2)
+    if (/^(?:[\w-]+\.)+[a-z][a-z-]{1,30}\.?(?::\d+)?$/i.test(part) && (!isFile || isOutside(part.replace(/\.?(?::\d+)?$/, '')))) return `https://${words.slice(at)}`
     at += part.length
   }
   return undefined
 }
 
 /** Whether an address on such a site stays between her and that site. It counts for everybody to see how often a file was fetched. */
-const staysPublic = (url: URL): boolean => PUBLIC_SITES.has(domainOf(url.hostname)) && url.username === '' && !/releases\/+download|\/\//.test(url.pathname)
+const staysPublic = (url: URL): boolean => PUBLIC_SITES.has(domainOf(url.hostname)) && url.username === '' && !/releases\/.*(?:download|assets)|\/\//i.test(readable(url.pathname))
 
 /** The part of a host name that one owner controls, roughly: `a.b.example.com` and `example.com` belong together. */
 function domainOf(host: string): string {
@@ -385,6 +393,9 @@ export function tidy(address: string): URL | undefined {
   try {
     const url = new URL(address.replace(/[.,;:!?]+$/, ''))
     url.hash = ''
+    // "bad.example." is bad.example, and a password in front of the name is as good a hiding place as a name there.
+    url.hostname = url.hostname.replace(/\.+$/, '')
+    if (url.password !== '') url.username ||= 'someone'
     return url
   } catch {
     return undefined
@@ -492,9 +503,9 @@ export class AddressBook {
     const isSame = (item: URL): boolean => words.length === 0 || [...item.searchParams].filter(([name]) => !TRACKING.test(name) || url.searchParams.has(name)).map(withoutDay).join('&') === [...url.searchParams].map(withoutDay).join('&')
     const given = [...book.addresses.values()].filter(item => item.host === url.host)
     if (url.username === '' && given.some(item => item.pathname === url.pathname && isSame(item))) return false
-    const inner = innerAddress(url)
+    const inner = innerAddress(url, host => book.outside.has(domainOf(host)))
     if (inner !== undefined && (isCopy(inner) || this.couldCarry(sessionId, inner, isSuspicious, isCopy))) return true
-    if (inner === undefined && staysPublic(url)) return isCopy(`${url.pathname} ${url.search}`)
+    if (staysPublic(url)) return isCopy(`${url.pathname} ${url.search}`)
     if (book.outside.has(site)) {
       // The start page of a site that the owner named, and once she was given a link there, the rest of it.
       const isOwners = book.own.has(url.host.replace(/^(?:www|m|mobile|amp)\./, '')) && ((url.pathname === '/' && words.length === 0) || [...book.addresses.values()].some(item => domainOf(item.hostname) === site))

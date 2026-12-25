@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { DoorStatus } from '../types.ts'
-import { isPluginUser, serveProgram, userOf, type Place } from './programs.ts'
+import { forgetPlugin, isPluginUser, serveProgram, userOf, type Place } from './programs.ts'
 
 const run = promisify(execFile)
 
@@ -210,6 +210,14 @@ function open(): void {
   serve(join(DOOR, 'keeper.sock'), 0o660, APP, async (req, res) => {
     if (req.method === 'GET' && req.url?.startsWith('/status') === true) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(status())); return }
     if (req.method === 'POST' && req.url?.startsWith('/stop') === true) { endHers(); res.end('{}'); return }
+    if (req.method === 'POST' && req.url?.startsWith('/forget') === true) {
+      const name = new URL(req.url, 'http://keeper').searchParams.get('name') ?? ''
+      if (!/^[a-z0-9_]{1,32}$/.test(name)) throw new Error('This is no name of a plugin.')
+      // Nothing of its user runs any more, so nobody can put a link in the way.
+      await forgetPlugin(PLUGIN_USERS, name, (user) => { endAllOf(one => one === user); rmSync(join(PLUGINS, name), { recursive: true, force: true }) })
+      res.end('{}')
+      return
+    }
     res.writeHead(404)
     res.end()
   }).on('upgrade', (req, line, head) => {
