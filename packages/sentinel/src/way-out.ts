@@ -24,6 +24,13 @@ const SENDS: readonly RegExp[] = [
   // A question about a name can carry words in the name.
   /\b(?:dig|nslookup|host|ping|getent)\b[^\n]*(?:\$\(|\$\{?\w|`)/,
 ]
+/** Programs and parts of programs that reach the internet at all. */
+const REACHES = /\b(?:curl|curlie|xh|https?|wget|aria2c|lynx|w3m|links2?|elinks|dig|nslookup|host|drill|whois|ping6?|traceroute|getent|git|requests|httpx|aiohttp|urllib3?|http\.client|socket|axios|fetch|undici|node:(?:https?|net|dns|dgram)|WebSocket|LWP|Net::HTTP|file_get_contents)\b/
+/** Programs that take an address or a name as a word of their own, also without "https://". */
+const ASKS = /^(?:curl|curlie|xh|https?|wget|aria2c|lynx|w3m|links2?|elinks|dig|nslookup|host|drill|whois|ping6?|traceroute|getent|resolvectl)$/
+/** What follows these options is a file, a header or a number, and no address. */
+const HAS_VALUE = /^(?:-[oAbDeKmuHPUTFdX]|--(?:output|output-document|user-agent|cookie|cookie-jar|header|referer|max-time|connect-timeout|retry|config|cacert|cert|key|range|user|directory-prefix|data\S*|form|write-out|limit-rate|proto))$/
+const NAME = /^(?:[^\s/@]+@)?(?:(?:[\w-]+\.)+[a-z][a-z\d-]+|\d{1,3}(?:\.\d{1,3}){3})\.?(?::\d+)?(?:[/?].*)?$/i
 const LOCAL = /^(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[?::1\]?)$/i
 
 /** The hosts that a text names in web addresses. */
@@ -39,6 +46,39 @@ export function sendsOut(script: string): boolean {
   if (!SENDS.some(pattern => pattern.test(text))) return false
   const hosts = hostsIn(text)
   return hosts.length === 0 || hosts.some(host => !LOCAL.test(host))
+}
+
+/** Whether a push or an upload stands there that needs no address, because the place is known already. */
+export function publishes(script: string): boolean { return PUBLISHES.some(pattern => pattern.test(script)) }
+
+/** Whether this could reach the internet at all. */
+export function goesOut(text: string): boolean { return REACHES.test(text) || hostsIn(text).some(host => !LOCAL.test(host)) }
+
+/** Addresses and names that a command asks for without "https://" in front, such as `curl example.com/a` or `dig example.com`. */
+export function bareAddressesIn(command: string): string[] {
+  const found: string[] = []
+  for (const part of command.replaceAll('\\\n', ' ').split(/[;|&\n(){}`]+/)) {
+    const words = part.match(/"[^"]*"|'[^']*'|\S+/g)?.map(word => word.replace(/^["']|["']$/g, '')) ?? []
+    const start = words.findIndex(word => ASKS.test(word.split('/').at(-1) ?? ''))
+    if (start < 0) continue
+    for (let i = start + 1; i < words.length; i += 1) {
+      const word = words[i] ?? ''
+      if (HAS_VALUE.test(word)) i += 1
+      else if (!word.startsWith('-') && NAME.test(word)) found.push(`https://${word.replace(/^[^\s/@]+@/, '')}`)
+    }
+  }
+  return found
+}
+
+/** Names of files that stand in a command or a script, with the most likely ones first. */
+export function filesNamedIn(text: string): string[] {
+  return [...new Set(text.replace(/\bhttps?:\/\/\S+/g, ' ').match(/(?<![\w@:])(?:~|\.{1,2})?\/?[\w][\w./-]*(?<![./])/g) ?? [])].filter(name => name.includes('/') || /\.[a-z]\w{0,5}$/i.test(name)).slice(0, 12)
+}
+/** Whether a command runs this file, and doesn't only look at it. */
+export function runsFile(command: string, name: string): boolean {
+  const isScript = /\.(?:sh|bash|py|m?[jt]s|c[jt]s|rb|pl|php|lua)$/i.test(name) || !/\.\w+$/.test(name)
+  return isScript && (/\b(?:python[\d.]*|node|deno|bun|tsx|npx|uvx?|ruby|perl|php|lua|bash|sh|zsh|dash|source|nohup|setsid|xargs|env|pytest)\b|(?:^|[\s;&|])\.\s/.test(command)
+    || command.split(/[;&|\n]+/).some(part => part.trim().split(/\s/)[0] === name))
 }
 
 export const isThisComputer = (host: string): boolean => LOCAL.test(host)

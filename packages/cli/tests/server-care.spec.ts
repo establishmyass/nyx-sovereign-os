@@ -50,7 +50,7 @@ describe.skipIf(!hasPython)('looking after the server', () => {
 
   const stub = (name: string, body: string): void => { writeFileSync(at('bin', name), `#!/bin/bash\nD='${folder}'\n${body}`); chmodSync(at('bin', name), 0o755) }
   const boot = async (): Promise<void> => {
-    os = await createNyxOs({ homeDir: at('home'), workspaceRoot: at('work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, NYX_SERVER_CARE_SOCKET: at('state/door/care.sock') }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    os = await createNyxOs({ homeDir: at('home'), workspaceRoot: at('work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, NYX_SERVER_CARE_SOCKET: at('state/door/care.sock') }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     os.kernel.on<any>('sentinel:approval-requested', (question) => { questions.push(question) })
     await os.listen()
   }

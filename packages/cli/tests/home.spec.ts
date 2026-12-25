@@ -29,7 +29,7 @@ describe('the first screen, and what the owner brings along', () => {
     answers = [{ content: 'Okay, **done**.' }]
     folder = mkdtempSync(join(tmpdir(), 'nyx-first-screen-'))
     standin = await startDeepSeekStandin({ replies: () => answers.length > 1 ? answers.shift()! : answers[0]! })
-    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     await os.listen()
   })
   afterEach(async () => {
@@ -39,7 +39,7 @@ describe('the first screen, and what the owner brings along', () => {
   })
 
   it('shows the chats with their last words, the helpers with a face, and what waits', async () => {
-    expect(await get('/api/home')).toEqual({ ok: true, chats: [], helpers: [], waiting: 0 })
+    expect(await get('/api/home')).toEqual({ ok: true, chats: [], helpers: [], earlier: '', waiting: 0 })
     const { id } = await post('/api/crew/helper', { name: 'Coach', job: 'Help me run more.', reach: 'web', budget: '0' })
     await talk('app-1', 'Buy flowers')
     await talk(`app-with-${id}--abc`, 'Shall I run today?')

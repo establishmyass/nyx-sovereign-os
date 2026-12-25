@@ -22,7 +22,7 @@ describe('plans', () => {
   const asked = (): string => JSON.stringify(standin.requests.at(-1)?.messages.at(-1))
   async function boot(replies: StandinReply[] | (() => StandinReply) = []): Promise<void> {
     standin = await startDeepSeekStandin({ replies })
-    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     os.pulse.setQuietHours({ startHour: 0, endHour: 0, timeZone: 'UTC' })
     alerts = []
     os.kernel.on<{ title: string, body: string, tags?: string[] }>('pulse:notify', (alert) => { alerts.push(alert) })

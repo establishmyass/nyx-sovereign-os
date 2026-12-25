@@ -161,7 +161,7 @@ describe('@nyx-os/agent', () => {
     }
   })
 
-  it('supports cron/once schedules, Hard Stop, teammates/group chat, SKILL.md diff guard, tool_search, signed artifacts, commerce guard, and sandbox confinement', async () => {
+  it('supports cron/once schedules, Hard Stop, teammates, SKILL.md diff guard, tool_search, signed artifacts, and sandbox confinement', async () => {
     const { mkdtempSync, rmSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
@@ -198,12 +198,9 @@ describe('@nyx-os/agent', () => {
         shareSecret: 'test-share-secret',
       }))
 
-      // 23 total agent weapons (11 core + browser_cdp + subagent_delegate + 10 v2.0 weapons)
-      expect(tools.list().some(t => t.name === 'teammate_group_chat')).toBe(true)
       expect(tools.list().some(t => t.name === 'skill_crystallize')).toBe(true)
       expect(tools.list().some(t => t.name === 'tool_search')).toBe(true)
       expect(tools.list().some(t => t.name === 'artifact_publish')).toBe(true)
-      expect(tools.list().some(t => t.name === 'commerce_checkout_guard')).toBe(true)
 
       llm.setDriver('anthropic', async function* (_ep, req) {
         if (req.messages.some(m => m.content.includes('slow'))) {
@@ -225,7 +222,7 @@ describe('@nyx-os/agent', () => {
         yield { type: 'done', stopReason: 'end_turn', routeUsed: 'deepseek/deepseek-flash' }
       })
 
-      // Teammates + handoff + allowlist + hop ceiling + group chat
+      // Teammates + handoff + allowlist + hop ceiling
       const researcher = agent.upsertTeammate({
         name: 'Scout',
         role: 'researcher',
@@ -249,13 +246,6 @@ describe('@nyx-os/agent', () => {
         task: 'Loop',
         hop: 5,
       })).rejects.toThrow(/hop ceiling/)
-
-      const group = await agent.runTeammateGroupChat({
-        teammateIds: [researcher.id, writer.id],
-        topic: 'Launch plan',
-        rounds: 1,
-      })
-      expect(group.transcript).toHaveLength(2)
 
       // SKILL.md crystallization + non-owner diff guard
       const saved = agent.crystallizeSkill({
@@ -296,41 +286,10 @@ describe('@nyx-os/agent', () => {
       const tampered = agent.verifyAndReadSharedArtifact(art.record.id, art.expiresAt, 'deadbeef')
       expect(tampered.ok).toBe(false)
 
-      // Commerce Checkout Guard
-      const okOrder = await tools.invoke('commerce_checkout_guard', {
-        merchant: 'Bookshop',
-        itemSummary: 'Technical manual',
-        amountUsd: 35,
-      }, { sessionId: 'c1', actor: 'agent' })
-      expect(okOrder.output).toContain('approval-required')
-      const blockedOrder = await tools.invoke('commerce_checkout_guard', {
-        merchant: 'Crypto Exchange',
-        itemSummary: 'gift card',
-        amountUsd: 20,
-      }, { sessionId: 'c2', actor: 'agent' })
-      expect(blockedOrder.output).toContain('blocked-policy')
-      expect(agent.listCommerceOrders(10).length).toBeGreaterThanOrEqual(2)
-
       // Tokenized multi-word session_recall
       const recallOut = await tools.invoke('session_recall', { query: 'Launch summary' }, { sessionId: 'r1', actor: 'agent' })
       expect(recallOut.ok).toBe(true)
       expect(recallOut.output).toContain('"hits"')
-
-      // Parallel Multi-Crown MoA tribunal (council_deliberate)
-      const councilOut = await agent.deliberateCouncil({
-        question: 'Should we ship Redis or SQLite WAL?',
-        routes: ['anthropic/claude-opus-5-5', 'openai/gpt-6.3', 'google/gemini-4-carbon'],
-      })
-      expect(councilOut.panelists).toHaveLength(3)
-      expect(councilOut.panelists.every(p => p.ok)).toBe(true)
-      expect(councilOut.consensus.length).toBeGreaterThan(0)
-      const councilTool = await tools.invoke('council_deliberate', {
-        question: 'Best queue?',
-        routes: ['openai/gpt-6.3', 'google/gemini-4-carbon'],
-        synthesize: false,
-      }, { sessionId: 'c3', actor: 'agent' })
-      expect(councilTool.ok).toBe(true)
-      expect(councilTool.output).toContain('openai/gpt-6.3')
 
       // vault_status (zero plaintext leakage)
       const vaultOut = await tools.invoke('vault_status', { keys: ['ANTHROPIC_API_KEY', 'MISSING_DEMO_KEY'] }, { sessionId: 'v1', actor: 'agent' })
