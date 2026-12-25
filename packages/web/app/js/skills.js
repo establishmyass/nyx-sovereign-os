@@ -5,6 +5,7 @@ import { ask, chooseFrom, h, icon, leaveDialog, say, toast } from './dom.js'
 import { startChat } from './home.js'
 import { t } from './i18n.js'
 import { group, nothing, row } from './parts.js'
+import { earlierButton, goneRow } from './versions.js'
 
 /** Two texts as one, with what went and what is new. Lines that stay the same are left out. @param {string} before @param {string} after */
 function compare(before, after) {
@@ -20,6 +21,7 @@ export function skillsPart(onCount) {
   let closed = false
   const list = h('div.card')
   const ready = h('div')
+  const gone = goneRow('skill', () => refresh())
 
   /** @param {any} skill */
   async function editSkill(skill) {
@@ -30,16 +32,17 @@ export function skillsPart(onCount) {
       title: isNew ? 'New skill' : skill.name,
       fields: [
         h('div', {}, h('label', { for: 'skill-name' }, 'Name'), h('input', { id: 'skill-name', name: 'name', type: 'text', maxlength: 80, required: true, value: skill.name ?? '' })),
-        h('div', {}, h('label', { for: 'skill-description' }, 'What it is for'), h('textarea', { id: 'skill-description', name: 'description', rows: 2, maxlength: 1000, placeholder: 'So that she knows when to use it', value: skill.description ?? '' })),
-        h('div', {}, h('label', { for: 'skill-words' }, 'Use it when I mention'), h('input', { id: 'skill-words', name: 'words', type: 'text', placeholder: 'Like: trip, packing', value: (skill.words ?? []).join(', ') })),
+        h('div', {}, h('label', { for: 'skill-description' }, 'What it is for'), h('textarea', { id: 'skill-description', name: 'description', rows: 2, maxlength: 1000, placeholder: 'What it does and when it helps, in your own words. She decides by this whether to use it.', value: skill.description ?? '' })),
         h('div', {}, h('label', { for: 'skill-steps' }, 'How it is done'), h('textarea', { id: 'skill-steps', name: 'steps', rows: 10, required: true, value: skill.steps ?? '' })),
-        isNew ? '' : h('button.plain.danger', { type: 'button', onclick: (/** @type {any} */ event) => { next = () => ask({ title: `Delete "${skill.name}"?`, about: 'She won\'t know this way of doing it any more.', action: 'Delete', danger: true, submit: () => call('/api/crew/playbook/forget', { id: skill.id }) }); leaveDialog(event) } }, 'Delete this skill'),
+        isNew ? '' : earlierButton('skill', skill.id, refresh),
+        isNew ? '' : h('button.plain.danger', { type: 'button', onclick: (/** @type {any} */ event) => { next = () => ask({ title: `Delete "${skill.name}"?`, about: 'She won\'t know this way of doing it any more. You can bring it back for 30 days.', action: 'Delete', danger: true, submit: () => call('/api/crew/playbook/forget', { id: skill.id }) }); leaveDialog(event) } }, 'Delete this skill'),
       ],
       action: 'Save',
-      submit: form => call('/api/crew/playbook', { id: skill.id, name: form.get('name'), description: form.get('description'), words: String(form.get('words')).split(',').map(word => word.trim()).filter(Boolean), steps: form.get('steps') }),
+      submit: form => call('/api/crew/playbook', { id: skill.id, name: form.get('name'), description: form.get('description'), steps: form.get('steps') }),
     })
     if (!done) await next?.()
     await refresh()
+    await gone.refresh()
   }
 
   async function addSkill() {
@@ -60,7 +63,7 @@ export function skillsPart(onCount) {
   }
 
   /** @param {any} change */
-  const changeCard = change => h('div.row.wrap', {}, h('div.main', {}, h('b', {}, `She wants to change "${change.name}"`), compare(change.before, change.after)),
+  const changeCard = change => h('div.row.wrap', {}, h('div.main', {}, h('b', {}, change.before === '' ? `She would like to keep "${change.name}"` : `She wants to change "${change.name}"`), change.reason === '' ? '' : h('small', {}, h('span', { dir: 'auto' }, change.reason), ' ', 'Read it before you take it. For that job she may have read texts by others.'), compare(change.before, change.after)),
     h('div.buttons', {}, [true, false].map(accept => h(`button.small${accept ? '.primary' : ''}`, { type: 'button', onclick: () => call('/api/crew/playbook/decide', { id: change.id, accept }).then(refresh, say) }, accept ? 'Take it' : 'No'))))
 
   const guarded = (/** @type {() => Promise<unknown>} */ work) => () => { work().catch(say) }
@@ -87,7 +90,7 @@ export function skillsPart(onCount) {
   void refresh()
   return {
     el: h('div.stack', {}, h('section.group', { id: 'skills' }, h('div.label', {}, h('h2', {}, 'How you want things done'), h('button.small', { type: 'button', onclick: guarded(addSkill) }, 'New skill')), list,
-      h('p.note', {}, 'She follows one when it fits, and writes her own when a job went well.')), ready),
+      h('p.note', {}, 'She follows one when it fits, and now and then offers to keep how a job went.')), gone.el, ready),
     close() { closed = true },
   }
 }

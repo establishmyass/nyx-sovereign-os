@@ -8,7 +8,9 @@ import {
   offerAbility,
   defineTool,
   type AbilityRegistry,
+  type Change,
   type Disposer,
+  type Gone,
   type NyxKernel,
   type NyxService,
   type SystemPromptRegistry,
@@ -35,15 +37,15 @@ import type {
   CommitmentInput,
   CommitmentRecord,
   CommitmentStatus,
+  EarlierMemory,
   EntityRecord,
   EntityRelationRecord,
   MemoryCategory,
-  MemoryConsolidationOptions,
-  MemoryConsolidationReport,
   MemoryProfileSnapshot,
   MemoryRecord,
   MemorySearchHit,
   MemorySearchQuery,
+  MemoryState,
   MemoryTrustTier,
   MemoryUpsertInput,
   PersonaProfile,
@@ -119,7 +121,7 @@ export class NyxMemoryService extends BaseNyxService {
       this.opts.maxContentBytes ?? 8192,
     )
     for (const item of this.store.listPinned()) {
-      if (item.source === 'awakening' && RETIRED_SEED_KEYS.includes(item.key ?? '')) this.store.forget(item.id)
+      if (item.source === 'awakening' && RETIRED_SEED_KEYS.includes(item.key ?? '')) this.store.forget(item.id, { by: 'tidying' })
     }
 
     this.disposers.push(offerAbility(kernel, { id: 'memory', order: 60, name: 'Memory', about: 'Remembers you, your people and your plans, and what was said in earlier chats.', tools: /^(?:memory_|session_|persona_)/, isFixed: true, words: /\b(?:forget|forgot|promised?|call (?:me|you|yourself)|your name|my name|you look)\b|忘|答应|承诺|叫我|叫你|你的名字|我的名字/ }))
@@ -176,16 +178,16 @@ export class NyxMemoryService extends BaseNyxService {
               if (kind === 'relation' || (from !== undefined && relation !== undefined && to !== undefined)) return { name: 'memory_entity_link', args: { fromName: from, relation, toName: to, ...(typeof content === 'string' ? { note: content } : {}) } }
               return typeof replaces === 'string' && replaces.trim() !== '' ? { name: 'memory_supersede', args: { ...rest, content, oldIdOrKey: replaces } } : undefined
             },
-            execute: args => this.remember({
+            execute: (args, ctx) => this.remember({
               ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
               category: (args.category as MemoryCategory | undefined) ?? 'knowledge',
               content: String(args.content ?? ''),
               ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
               ...(typeof args.importance === 'number' ? { importance: args.importance } : {}),
               pinned: args.pinned === true,
-              trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'agent-inferred',
+              trustTier: this.trustOf(args, ctx.sessionId),
               source: 'agent',
-            }),
+            }, { by: 'nyx', chat: ctx.sessionId }),
           })),
           tools.register(defineTool({
             name: 'memory_supersede',
@@ -199,14 +201,14 @@ export class NyxMemoryService extends BaseNyxService {
               pinned: { type: 'boolean' },
               trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
             },
-            execute: args => this.supersedeMemory(String(args.oldIdOrKey), {
+            execute: (args, ctx) => this.supersedeMemory(String(args.oldIdOrKey), {
               ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
               category: (args.category as MemoryCategory | undefined) ?? 'knowledge',
               content: String(args.content ?? ''),
               pinned: args.pinned === true,
-              trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'agent-inferred',
+              trustTier: this.trustOf(args, ctx.sessionId),
               source: 'agent',
-            }),
+            }, { by: 'nyx', chat: ctx.sessionId }),
           })),
           tools.register(defineTool({
             name: 'memory_recall',
@@ -247,7 +249,25 @@ export class NyxMemoryService extends BaseNyxService {
               if (isKeptPromise === true) return { name: 'memory_commitment_done', args: { id: idOrKey } }
               return from !== undefined && relation !== undefined && to !== undefined ? { name: 'memory_entity_invalidate', args: { fromName: from, relation, toName: to } } : undefined
             },
-            execute: args => ({ deleted: this.forget(String(args.idOrKey)) }),
+            execute: (args, ctx) => this.forget(String(args.idOrKey), { by: 'nyx', chat: ctx.sessionId })
+              ? { deleted: true, note: 'You don\'t see it any more. The owner can bring it back for 30 days in the app under Memory, or delete it there for good.' }
+              : { deleted: false },
+          })),
+          tools.register(defineTool({
+            name: 'memory_history',
+            description: 'See what you changed lately in your memory and in what you learned, or what one of them said before, and take a change of yours back when it was wrong. What the owner changed, only they bring back, in the app.',
+            parameters: {
+              id: { type: 'string', description: 'The memory (mem_…) or the rule (lrn_…). Without it, your latest changes.' },
+              version: { type: 'integer', description: 'To take back what you did since then: the version that should count again.' },
+            },
+            describe: ({ id, version }) => {
+              const wanted = version === undefined || (this.store.read(String(id)) ?? this.learned.get(String(id))) === undefined ? undefined : [
+                ...this.store.earlier(String(id)).map(({ n, state }) => ({ n, text: state.content })),
+                ...this.learned.earlier(String(id)).map(({ n, state }) => ({ n, text: state?.rule })),
+              ].find(({ n }) => n === version)?.text
+              return wanted === undefined ? undefined : `Bring this back: ${wanted}`
+            },
+            execute: (args, ctx) => this.history(typeof args.id === 'string' ? args.id.trim() : '', typeof args.version === 'number' ? args.version : undefined, ctx.sessionId),
           })),
           tools.register(defineTool({
             name: 'memory_profile',
@@ -375,14 +395,21 @@ export class NyxMemoryService extends BaseNyxService {
   setDenseEmbedder(embedder: import('./embeddings.ts').DenseEmbedder | undefined): void {
     this.store.setDenseEmbedder(embedder)
   }
-  remember(input: MemoryUpsertInput): MemoryRecord { return this.store.remember(input) }
-  rememberAsync(input: MemoryUpsertInput): Promise<MemoryRecord> { return this.store.rememberAsync(input) }
-  supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput): MemoryRecord {
-    return this.store.supersedeMemory(oldIdOrKey, replacement)
+  /** Without a `change`, it counts as hers. */
+  remember(input: MemoryUpsertInput, change?: Change): MemoryRecord { return this.store.remember(input, change) }
+  rememberAsync(input: MemoryUpsertInput, change?: Change): Promise<MemoryRecord> { return this.store.rememberAsync(input, change) }
+  supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput, change?: Change): MemoryRecord {
+    return this.store.supersedeMemory(oldIdOrKey, replacement, change)
   }
   recall(query: MemorySearchQuery): MemorySearchHit[] { return this.store.recall(query) }
   recallAsync(query: MemorySearchQuery): Promise<MemorySearchHit[]> { return this.store.recallAsync(query) }
-  forget(idOrKey: string): boolean { return this.store.forget(idOrKey) }
+  /** One memory, also when another one took its place. */
+  read(id: string): MemoryRecord | undefined { return this.store.read(id) }
+  forget(idOrKey: string, change?: Change): boolean { return this.store.forget(idOrKey, change) }
+  earlier(id: string): EarlierMemory[] { return this.store.earlier(id) }
+  bringBack(id: string, n: number, change: Change): MemoryRecord { return this.store.bringBack(id, n, change) }
+  listGone(): Gone<MemoryState>[] { return this.store.listGone() }
+  forgetForGood(id: string): void { this.store.forgetForGood(id) }
   listPinned(): MemoryRecord[] { return this.store.listPinned() }
   listRecent(limit: number = 50): MemoryRecord[] { return this.store.listRecent(limit) }
   addCommitment(input: CommitmentInput): CommitmentRecord { return this.store.addCommitment(input) }
@@ -407,8 +434,37 @@ export class NyxMemoryService extends BaseNyxService {
   ): { entity: EntityRecord; relations: EntityRelationRecord[] } | undefined {
     return this.store.getEntityGraph(entityName, includeHistorical)
   }
-  consolidateMemories(options: MemoryConsolidationOptions = {}): MemoryConsolidationReport {
-    return this.store.consolidateMemories(options)
+  /** Once a day. It loses nothing that says something of its own. */
+  tidy(now?: number): { readonly same: number, readonly gone: number } { return this.store.tidy(now) }
+
+  /** Where it comes from. In a chat with text from outside, only what the owner said themselves counts as theirs, whatever she says about it. */
+  private trustOf({ content, trustTier }: { readonly content?: unknown, readonly trustTier?: unknown }, sessionId: string): MemoryTrustTier {
+    const sentinel = this.kernelRef?.get<NyxService & { hasOutsideText?(id: string): boolean, isOwnersOwn?(id: string, text: string): boolean }>('sentinel')
+    const isDoubtful = sentinel?.hasOutsideText?.(sessionId) === true && sentinel.isOwnersOwn?.(sessionId, String(content ?? '')) !== true
+    const claimed = (trustTier as MemoryTrustTier | undefined) ?? 'agent-inferred'
+    return claimed === 'owner-verified' && isDoubtful ? 'agent-inferred' : claimed
+  }
+
+  private history(id: string, version: number | undefined, chat: string): object {
+    const at = (time: number): string => new Date(time).toISOString()
+    if (id === '') {
+      const changes = [
+        ...this.store.latestChanges(15).map(({ id: item, n, at: time, state }) => ({ id: item, version: n, at: time, memory: state?.content })),
+        ...this.learned.latestChanges(15).map(({ id: item, n, at: time, state }) => ({ id: item, version: n, at: time, rule: state?.rule, ...(state?.isOn === false ? { takenBack: true } : {}) })),
+      ]
+      return { yourChanges: changes.sort((a, b) => b.at - a.at).slice(0, 15).map(change => ({ ...change, at: at(change.at) })) }
+    }
+    const isRule = id.startsWith('lrn_')
+    // What was deleted is only for the owner to see.
+    if ((isRule ? this.learned.get(id) : this.store.read(id)) === undefined) return { found: false }
+    if (version === undefined) {
+      const before = isRule ? this.learned.earlier(id).map(({ n, at: time, by, state }) => ({ id, version: n, at: at(time), by, rule: state?.rule })) : this.store.earlier(id).map(({ id: item, n, at: time, by, state }) => ({ id: item, version: n, at: at(time), by, memory: state.content }))
+      return { before, ...(before.length === 0 ? { note: 'It never said anything else.' } : {}) }
+    }
+    const store = isRule ? this.learned : this.store
+    if (!store.isHersToTakeBack(id, version)) throw new Error('The owner changed it since then, or it isn\'t yours. They bring back what they want in the app under Memory.')
+    const { id: item, ...now } = store.bringBack(id, version, { by: 'nyx', chat })
+    return { id: item, takenBack: true, now: 'rule' in now ? now.rule : now.content }
   }
   profileSnapshot(): MemoryProfileSnapshot {
     return this.store.profileSnapshot(this.opts.maxPinnedBytes ?? 4096)

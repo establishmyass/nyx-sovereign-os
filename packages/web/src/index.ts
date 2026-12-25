@@ -23,6 +23,7 @@ import { registerCrewRoutes } from './crew-routes.ts'
 import { registerHomeRoutes } from './home-routes.ts'
 import { registerKeyRoutes } from './keys-routes.ts'
 import { registerLearnedRoutes } from './learned-routes.ts'
+import { registerVersionRoutes } from './version-routes.ts'
 import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerLogRoutes } from './log-routes.ts'
 import { registerOwnToolRoutes } from './own-tools-routes.ts'
@@ -181,6 +182,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerCrewRoutes(kernel, http),
       ...registerPluginRoutes(kernel, http),
       ...registerLearnedRoutes(kernel, http),
+      ...registerVersionRoutes(kernel, http),
       ...registerProviderRoutes(kernel, http),
       ...registerKeyRoutes(kernel, http),
       ...registerLogRoutes(kernel, http),

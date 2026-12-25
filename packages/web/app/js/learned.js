@@ -6,6 +6,7 @@ import { startChat } from './home.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
 import { nothing, row, switchRow } from './parts.js'
+import { earlierButton } from './versions.js'
 
 /** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, chat?: string }} Learned */
 
@@ -27,6 +28,7 @@ async function edit(item, done) {
     fields: [
       h('textarea', { name: 'rule', rows: 3, maxlength: 400, required: true, 'aria-label': 'What she should do', placeholder: 'For example: Put the total first when you sum up a bill.', value: item?.rule ?? '' }),
       h('input', { type: 'text', name: 'fits', maxlength: 120, 'aria-label': 'What it is for', placeholder: 'What it is for, or empty for everything', value: item?.fits ?? '' }),
+      item === undefined ? '' : earlierButton('rule', item.id, done),
       item === undefined ? '' : h('button.plain.danger', { type: 'button', onclick: async (/** @type {any} */ event) => {
         const dialog = event.target.closest('dialog')
         try { await switchTo(item.id, false); isTakenBack = true; dialog.close() } catch (error) { say(error) }
@@ -49,8 +51,11 @@ export function learnedGroup() {
   const list = h('div.card')
   const more = h('div.card')
   /** @param {any} data */
-  const draw = ({ rules, offers: ideas, takenBack, looksBack }) => {
-    offers.replaceChildren(...ideas.map((/** @type {Learned} */ idea) => h('div.question', {},
+  const draw = ({ rules, offers: ideas, skills, takenBack, looksBack }) => {
+    offers.replaceChildren(...skills.map((/** @type {{ name: string, reason: string }} */ skill) => h('div.question', {},
+      h('h3', {}, icon('spark'), h('span', {}, `Shall I keep how I did this, as a skill "${skill.name}"?`)),
+      h('small', { dir: 'auto' }, skill.reason),
+      h('div.buttons', {}, h('a.button.primary', { href: '/connections?part=skills', data: { nav: '1' } }, 'Look at it')))), ...ideas.map((/** @type {Learned} */ idea) => h('div.question', {},
       h('h3', {}, icon('spark'), h('span', { dir: 'auto' }, idea.rule)),
       h('small', { dir: 'auto' }, reason(idea)),
       h('div.buttons', {},

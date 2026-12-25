@@ -5,13 +5,19 @@
  */
 
 import type { LiveRuns } from './live-runs.ts'
-import { LOOK_BACK_PROMPT, readLookBack, renderLookBack, type LookBackInput } from './learning.ts'
+import { lookBackPrompt, readLookBack, renderLookBack, type FinishedWork, type LookBackInput } from './learning.ts'
 import { ownerTime } from './owner-time.ts'
 import type { AgentParts } from './parts.ts'
 
 const DAY_MS = 86_400_000
 const ONCE_A_DAY_MS = 20 * 3_600_000
 const BETWEEN_LOOKS_MS = 600_000
+/** Who proposed a skill that nobody asked for. */
+const BY_HERSELF = 'look-back'
+/** She offers a skill by herself this seldom, and later after a no. */
+const QUIET_MS = { afterOffer: 7 * DAY_MS, afterNo: 30 * DAY_MS } as const
+/** A shorter piece of work has no way of doing it that would be worth keeping. */
+const LONG_WORK = 8
 
 export class IdleWork {
   private readonly parts: AgentParts
@@ -30,7 +36,8 @@ export class IdleWork {
     if (memory === undefined || settings === undefined) return
     if (now - Number(settings.get('memoryTidiedAt') ?? 0) > ONCE_A_DAY_MS) {
       settings.set('memoryTidiedAt', now)
-      memory.consolidateMemories({ now })
+      memory.tidy(now)
+      this.parts.skills.tidy(now)
     }
     await this.lookBack(now)
   }
@@ -62,18 +69,38 @@ export class IdleWork {
       ].map(line => line.replace(/\s+/g, ' ').slice(0, 200)).slice(0, 20),
       learned: memory.learned.list(),
       plans: store.listScheduledTasks().filter(plan => plan.enabled).map(plan => (plan.title || plan.prompt).slice(0, 120)).slice(0, 40),
+      work: this.finishedWork(since, now),
+      skills: this.parts.skills.listSkills().map(({ name, description }) => `${name}: ${description.slice(0, 160)}`),
       showTime: at => ownerTime(at, this.parts.ownerTimeZone()),
     }
     const { text } = await llm.complete({
       ...this.parts.routeFor('coordinator'),
-      systemPrompt: LOOK_BACK_PROMPT,
+      systemPrompt: lookBackPrompt(input),
       messages: [{ role: 'user', content: renderLookBack(input) }],
-      maxTokens: 2000,
+      maxTokens: 3000,
       purpose: 'auxiliary',
     })
-    const kept = readLookBack(text, input).filter(item => memory.learned.keep(item).outcome !== 'taken-back')
-    if (kept.length > 0) kernel.emit('agent:learned', { count: kept.length })
-    return kept.length
+    const { learned, skill } = readLookBack(text, input)
+    const kept = learned.filter(item => memory.learned.keep(item).outcome !== 'taken-back')
+    if (skill !== undefined) this.parts.skills.propose({ ...skill, actor: BY_HERSELF, reason: skill.from })
+    const count = kept.length + (skill === undefined ? 0 : 1)
+    if (count > 0) kernel.emit('agent:learned', { count })
+    return count
+  }
+
+  /** The longest pieces of work since the last time, with their steps. None while the owner should be left in peace. */
+  private finishedWork(since: number, now: number): FinishedWork[] {
+    const { runs, skills, store } = this.parts
+    const last = skills.lastOffer(BY_HERSELF)
+    if (now - last.at < QUIET_MS.afterOffer || now - last.refusedAt < QUIET_MS.afterNo) return []
+    return runs.list({ limit: 200 })
+      .filter(run => run.status === 'done' && run.createdAt > since && run.toolCalls >= LONG_WORK && run.parentId === '' && run.actor !== 'scheduler')
+      .sort((a, b) => b.toolCalls - a.toolCalls).slice(0, 3)
+      .map(({ title, sessionId, createdAt, endedAt }) => ({
+        title: title.replace(/\s+/g, ' ').slice(0, 200),
+        steps: store.listMessages(sessionId, 200).filter(message => message.createdAt >= createdAt && message.createdAt <= endedAt).flatMap(message => message.toolCalls)
+          .filter(call => call.name !== 'tool_search').slice(0, 30).map(call => `${call.name} ${JSON.stringify(call.arguments).slice(0, 160)}`),
+      }))
   }
 }
 

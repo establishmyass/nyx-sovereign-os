@@ -1,6 +1,9 @@
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
 export const title = 'She keeps a correction with the owner\'s words, and lets it go when they take it back'
 
-export default async function ({ page, answer, api, wait }) {
+export default async function ({ page, answer, api, wait, folder }) {
   answer(/sum up the bill/, { content: 'Power, water and the internet connection are on it, and in the end it comes to **84 dollars**.' })
   answer(/total first/, { toolCalls: [{ name: 'memory_learn', arguments: { rule: 'Put the total first when you sum up a bill.', from: 'corrected', quote: 'put the total first', fits: 'bills, invoices' } }] }, { content: 'The total first from now on.' })
   for (const size of ['phone', 'desktop']) {
@@ -28,8 +31,51 @@ export default async function ({ page, answer, api, wait }) {
     await wait(300)
     if ((await api('/api/learned')).rules.some(item => item.rule.startsWith('Put the total first'))) throw new Error('The rule still counts.')
     for (const item of (await api('/api/learned')).rules) await api('/api/learned/switch', { id: item.id, on: false })
+
+    // What the owner changes or deletes here, they can have again.
+    await page.press('New memory')
+    await page.press('Write it down')
+    await page.fill('What she should remember', 'My sister Mai lives in Hue')
+    await page.press('Save')
+    await page.press('My sister Mai lives in Hue')
+    await page.fill('What she should remember', 'My sister Mai lives in Hanoi')
+    await page.press('Save')
+    await page.press('My sister Mai lives in Hanoi')
+    await page.shot('40-memory')
+    await page.press('Earlier versions')
+    await page.sees('My sister Mai lives in Hue')
+    await page.shot('41-earlier-memory')
+    await page.press('Bring it back')
+    await page.press('My sister Mai lives in Hue')
+    await page.press('Forget this')
+    await page.sees('You can bring it back for 30 days.')
+    await page.press('Forget')
+    await page.press('Recently deleted')
+    await page.shot('42-deleted-memory')
+    await page.press('Delete for good')
+    await page.sees('Nothing of it is left.')
+    await page.press('Close')
+    await wait(300)
+    if ((await page.text()).includes('Recently deleted')) throw new Error('The line stays although nothing is left.')
   }
+
+  // A skill that she would like to keep, as her daily look back leaves it.
+  const file = new DatabaseSync(join(folder, 'home/state/agent.sqlite'))
+  file.prepare(`INSERT INTO skill_diffs (id, slug, name, description, triggers_json, previous_md, proposed_md, requested_by, reason, created_at) VALUES ('skd_offer', 'monthly-report', 'Monthly report', 'For the report about a month', '[]', '', ?, 'look-back', 'Make the report for December', ?)`)
+    .run('---\nname: Monthly report\ndescription: For the report about a month\n---\n\n1. Read the notes of the last month.\n2. Put the total first.\n', Date.now())
+  file.close()
   await page.size('phone')
+  await page.open('/memory')
+  await page.sees('Shall I keep how I did this, as a skill "Monthly report"?')
+  await page.shot('43-skill-offer')
+  await page.press('Look at it')
+  await page.sees('She would like to keep "Monthly report"')
+  await page.shot('44-skill-offer-steps')
+  await page.press('Take it')
+  await page.press('Monthly report')
+  await page.press('Cancel')
+  await api('/api/crew/playbook/forget', { id: 'monthly-report' })
+
   await page.open('/settings?page=her')
   await page.sees('How she should be')
   await page.press('Tell me when I\'m wrong.')

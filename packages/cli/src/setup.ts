@@ -417,7 +417,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     const taken = new Set(skills.listSkills().map(item => item.name))
     const chosen = await questions.chooseSome(SKILL_PICKS, item => `${item.name.padEnd(28)}${taken.has(item.name) ? 'She knows it already.' : item.about}`, 'Numbers with spaces, or "all" (Enter to skip)')
     const added = chosen.filter(item => !taken.has(item.name))
-    for (const item of added) skills.save(undefined, { name: item.name, description: item.about, triggers: item.words, stepsMarkdown: item.steps })
+    for (const item of added) skills.save(undefined, { name: item.name, description: `${item.about}. ${item.when}`, stepsMarkdown: item.steps })
     if (added.length > 0) report({ state: 'works', words: `She knows ${added.length === 1 ? 'it' : `these ${added.length}`} now. You read and change ${added.length === 1 ? 'it' : 'them'} in the app, under Connections, Skills.` })
   }
 

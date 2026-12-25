@@ -7,6 +7,7 @@ import type { NyxAgentService } from '@nyx-os/agent'
 import type { Disposer, NyxHttpServer, NyxKernel, SettingsStore } from '@nyx-os/kernel'
 import type { LearnedRecord, NyxMemoryService, PersonaProfilePatch } from '@nyx-os/memory'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { OWNER } from './version-routes.ts'
 
 export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
@@ -44,6 +45,8 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
             offers: all.filter(item => item.isOn && item.kind === 'offer').map(show),
             takenBack: all.filter(item => !item.isOn).slice(0, 50).map(show),
             looksBack: settings().get('looksBack') !== false,
+            // A skill that she would like to keep. The owner reads it where the skills are.
+            skills: agent().listPendingSkillDiffs().filter(diff => diff.reason !== '').map(({ id, name, reason }) => ({ id, name, reason })),
           }
         })
       },
@@ -52,12 +55,12 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const id = text(body.id)
       const input = { rule: written(body), fits: text(body.fits), from: 'written' as const }
       const old = memory().learned.get(id)
-      if (old === undefined) return { item: show(memory().learned.keep(input).record) }
+      if (old === undefined) return { item: show(memory().learned.keep(input, OWNER).record) }
       // Another wording of the same rule keeps the words that taught her.
-      return { item: show(memory().learned.change(id, { ...input, from: old.from, quote: old.quote })) }
+      return { item: show(memory().learned.change(id, { ...input, from: old.from, quote: old.quote }, OWNER)) }
     }),
     post('/api/learned/switch', (body) => {
-      if (!memory().learned.switch(text(body.id), body.on === true)) throw new RequestError('This is gone.', 404)
+      if (!memory().learned.switch(text(body.id), body.on === true, OWNER)) throw new RequestError('This is gone.', 404)
       return {}
     }),
     // The owner says under an answer what she should do differently.
@@ -66,7 +69,7 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const sessionId = text(body.sessionId)
       const asked = agent().listMessages(sessionId, 2, Number(body.messageId) || undefined).findLast(message => message.role === 'user')
       const about = body.always === true ? '' : (asked?.content.split('\n\n[Attached Document: ')[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 100)
-      return { item: show(memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId }).record) }
+      return { item: show(memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId }, OWNER).record) }
     }),
     post('/api/learned/look-back', (body) => {
       settings().set('looksBack', body.on === true)

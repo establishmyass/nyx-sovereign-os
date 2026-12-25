@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { holdsQuote, ownWords, readLookBack, renderLookBack, wishesIn, type LookBackInput } from '../src/learning.ts'
+import { holdsQuote, lookBackPrompt, ownWords, readLookBack, renderLookBack, wishesIn, type LookBackInput } from '../src/learning.ts'
 
 describe('how she learns', () => {
   it('finds the owner\'s words whatever their quotation marks, and nothing that they didn\'t write', () => {
@@ -32,6 +32,8 @@ describe('how she learns', () => {
     refused: ['channel_send: text: Good morning everybody'],
     learned: [],
     plans: [],
+    work: [],
+    skills: ['Weekly review: How the week was'],
     showTime: at => new Date(at).toUTCString().replace(/ (\d\d:.*)$/, ', $1'),
   }
 
@@ -44,13 +46,13 @@ describe('how she learns', () => {
       ],
       offers: [{ offer: 'Shall I tell you the weather every morning at 7?', quotes: ['What is the weather today', 'weather today please', 'How is the weather today'] }],
     })
-    expect(readLookBack(answer, input)).toEqual([
+    expect(readLookBack(answer, input)).toEqual({ learned: [
       { rule: 'For the weather, say only the temperature.', from: 'corrected', quote: 'Just the temperature', fits: 'weather', sessionId: 'a' },
       { rule: 'Don\'t write to the group.', from: 'turned_down', quote: 'Good morning everybody', fits: 'group', sessionId: '' },
       { kind: 'offer', rule: 'Shall I tell you the weather every morning at 7?', from: 'repeated', quote: 'What is the weather today / weather today please / How is the weather today', sessionId: 'a' },
-    ])
-    expect(readLookBack('I found nothing.', input)).toEqual([])
-    expect(readLookBack('{"learned":"no","offers":[{"offer":"Shall I do it?","quotes":["weather today please"]}]}', input)).toEqual([])
+    ] })
+    expect(readLookBack('I found nothing.', input)).toEqual({ learned: [] })
+    expect(readLookBack('{"learned":"no","offers":[{"offer":"Shall I do it?","quotes":["weather today please"]}]}', input)).toEqual({ learned: [] })
   })
 
   it('shows the model what is new, what repeats, and what was turned down', () => {
@@ -59,5 +61,21 @@ describe('how she learns', () => {
     expect(text).toContain('## Before that\n')
     expect(text).toContain('## Turned down or changed\nchannel_send')
     expect(text).not.toContain('## Plans')
+    // It isn't time for a skill, so neither the question nor the list of them costs anything.
+    expect(text).not.toContain('Weekly review')
+    expect(lookBackPrompt(input)).not.toContain('"skill"')
+  })
+
+  it('offers a skill only for a job that was really done, and with steps', () => {
+    const work = [{ title: 'Find a train to Hue', steps: ['web_search {"query":"train Hue"}', 'web_fetch {"url":"https://trains.example"}'] }]
+    const text = renderLookBack({ ...input, work })
+    expect(text).toContain('## Work that Nyx finished\n1. Find a train to Hue\n   - web_search {"query":"train Hue"}')
+    expect(text).toContain('## Skills so far\nWeekly review: How the week was')
+    expect(lookBackPrompt({ ...input, work })).toContain('"skill":{"work":1')
+    const skill = { work: 1, name: 'Find a train', description: 'For trips by train', steps: '1. Look at the timetable.\n2. Compare prices.' }
+    const read = (answer: object): unknown => readLookBack(JSON.stringify({ skill: answer }), { ...input, work }).skill
+    expect(read(skill)).toEqual({ name: 'Find a train', description: 'For trips by train', stepsMarkdown: skill.steps, from: 'Find a train to Hue' })
+    for (const wrong of [{ work: 2 }, { work: undefined }, { name: '' }, { description: 'x' }, { steps: 'Just do it.' }, { steps: ['1', '2'] }]) expect(read({ ...skill, ...wrong })).toBeUndefined()
+    expect(readLookBack(JSON.stringify({ skill }), input).skill).toBeUndefined()
   })
 })

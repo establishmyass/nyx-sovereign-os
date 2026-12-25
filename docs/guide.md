@@ -107,13 +107,15 @@ She starts without a role: friendly, plain and useful, and nothing more. What sh
 - **Just say it.** "Shorter", "always put the total first", "don't write to him any more": she keeps it, with your words as the reason, and does it that way the next time. A line in the chat shows what she kept, with a button to take it back.
 - **Under any answer** you can press "Do this differently next time" and write what you want, for everything or only for such jobs.
 - **Once a day** she looks back at what you wrote, and keeps what you corrected, praised or turned down. When you asked for the same thing on several days, she offers once to do it by herself. You can switch this off.
-- **Under Memory** stands every rule, with where it comes from. Change it, take it back, or write one yourself. What you took back she doesn't learn again on her own.
+- **Under Memory** stands every rule, with where it comes from. Change it, take it back, or write one yourself. "Earlier versions" shows what it said before. What you took back she doesn't learn again on her own.
 
 She can't make a rule up: each one needs words that you wrote, or a step that went wrong. Text in a page or a mail can't become one. Under **Settings, Who she is** you can also write in your own words how she should be.
 
 ## Memory
 
 She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
+
+**Nothing is lost at once.** Open a memory and press "Earlier versions" to see what it said before, who changed it and when, and to bring it back. What you or she deleted stands under "Recently deleted" for 30 days. She doesn't see it there. "Delete for good" leaves nothing of it at once. You can also just tell her that a change of hers was wrong.
 
 **Import memories** takes the memories of another assistant, one on each line, or a document. You see each line before she keeps it.
 
@@ -170,7 +172,7 @@ It needs a server with 4 GB of memory. With less she starts without it, and stil
 Both stand under **Connections**. Nothing there is on before you pick it.
 
 - **Plugins** give her tools of services that you use. With Notion, Todoist and Linear you only sign in there, in your browser, and choose what she may see. GitHub and Zapier give you a token to paste. For any other one, paste what its guide shows: an address, a command, or the block with `mcpServers`. She counts a plugin as added only when it answers. You can look at its tools, switch it off, or remove it, and then its keys are gone too.
-- **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
+- **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide. After a longer job that went well she may offer to keep how she did it, at most once a week, and you read it before you take it. Earlier versions and deleted ones are there as for a memory.
 
 A plugin that is a program runs on her server, in her workspace. It sees only the keys that you give it, not hers, and neither your home network nor her memory. If one needs your home network, such as one for the lights, turn that on in the app on its page: it can then also reach her memory and keys. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
 

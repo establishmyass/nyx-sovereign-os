@@ -12,6 +12,7 @@ import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { lookOf } from './crew-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { OWNER } from './version-routes.ts'
 
 /** A document of 6 MB, as text. */
 const MAX_DOCUMENT_BYTES = 8_650_752
@@ -102,7 +103,7 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       if (lines.length > MAX_LINES) throw new RequestError(`At most ${MAX_LINES} things at a time.`)
       const known = new Set(memory().listRecent(1000).map(({ content }) => content.toLowerCase()))
       const fresh = lines.filter(line => !known.has(line.toLowerCase()))
-      for (const content of fresh) memory().remember({ category: 'knowledge', content, pinned: false, source: 'app-import', trustTier: 'owner-verified' })
+      for (const content of fresh) memory().remember({ category: 'knowledge', content, pinned: false, source: 'app-import', trustTier: 'owner-verified' }, OWNER)
       return { count: fresh.length }
     }, 1_048_576),
     post('/api/memories/document', body => rememberDocument(memory(), body), MAX_DOCUMENT_BYTES),

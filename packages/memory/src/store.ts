@@ -8,8 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { brandString } from '@nyx-os/kernel'
-import { NyxError } from '@nyx-os/kernel'
+import { NyxError, VersionLog, atOnce, brandString, type Change, type Gone } from '@nyx-os/kernel'
 import {
   cosineSimilarity,
   deserializeAnyEmbedding,
@@ -42,12 +41,12 @@ import type {
   CommitmentInput,
   CommitmentRecord,
   CommitmentStatus,
+  EarlierMemory,
   EntityId,
   EntityRecord,
   EntityRelationRecord,
   MemoryCategory,
-  MemoryConsolidationOptions,
-  MemoryConsolidationReport,
+  MemoryState,
   MemoryId,
   MemoryProfileSnapshot,
   MemoryRecord,
@@ -171,6 +170,15 @@ function rowToMemory(row: SqlRow): MemoryRecord {
   }
 }
 
+/** What the search by meaning reads. */
+const wordsOf = ({ key, category, content, tags }: MemoryRecord): string => `${key ?? ''} ${category} ${content} ${tags.join(' ')}`
+
+/** The columns that a version keeps. What it was asked for and when is no part of it. */
+const stateOf = (row: SqlRow | undefined): MemoryState | undefined => row === undefined ? undefined : {
+  key: asString(row.key), category: parseCategory(asString(row.category)), content: asString(row.content), tags: parseTags(asString(row.tags, '[]')), importance: asNumber(row.importance, 5),
+  pinned: asNumber(row.pinned, 0) === 1, source: asString(row.source, 'agent'), trustTier: parseTrustTier(asString(row.trust_tier, 'agent-inferred')), supersededBy: asString(row.superseded_by),
+}
+
 function rowToEntity(row: SqlRow): EntityRecord {
   return {
     id: brandString<EntityId>(asString(row.id)),
@@ -276,6 +284,9 @@ function assertCleanSecret(label: string, value: string | undefined): void {
   if (poisoned !== undefined) throw new MemoryPoisoningError(`${poisoned} (${label})`)
 }
 
+/** Without another word, a change is hers. */
+const HERS: Change = { by: 'nyx' }
+
 /** Local SQLite FTS5 + vector similarity store for personal memory and commitments. */
 export class PersonalMemoryStore {
   private readonly db: DatabaseSync
@@ -283,6 +294,7 @@ export class PersonalMemoryStore {
   private denseEmbedder: DenseEmbedder | undefined
   /** What she learned about working with the owner. */
   readonly learned: LearnedStore
+  private readonly versions: VersionLog<MemoryState>
   private closed = false
 
   /**
@@ -302,6 +314,8 @@ export class PersonalMemoryStore {
     this.db.exec('PRAGMA foreign_keys = ON')
     this.initializeSchema()
     this.learned = new LearnedStore(this.db, assertCleanSecret)
+    this.versions = new VersionLog(this.db, 'memory')
+    this.versions.compareWith(new Set((this.db.prepare('SELECT id FROM memories').all() as SqlRow[]).map(row => asString(row.id))))
   }
 
   setDenseEmbedder(embedder: DenseEmbedder | undefined): void {
@@ -448,26 +462,20 @@ export class PersonalMemoryStore {
    * @param input - memory fields to store.
    * @returns the persisted {@link MemoryRecord}.
    */
-  remember(input: MemoryUpsertInput): MemoryRecord {
-    const record = this.rememberInternal(input)
-    if (this.denseEmbedder !== undefined) {
-      const embedInput = `${record.key ?? ''} ${record.category} ${record.content} ${record.tags.join(' ')}`
-      void this.backfillDenseEmbedding(record.id, embedInput)
-    }
+  remember(input: MemoryUpsertInput, change: Change = HERS): MemoryRecord {
+    const record = this.rememberInternal(input, change)
+    if (this.denseEmbedder !== undefined) void this.backfillDenseEmbedding(record.id, wordsOf(record))
     return record
   }
 
   /** Persist a memory and await dense embedding generation before returning. */
-  async rememberAsync(input: MemoryUpsertInput): Promise<MemoryRecord> {
-    const record = this.rememberInternal(input)
-    if (this.denseEmbedder !== undefined) {
-      const embedInput = `${record.key ?? ''} ${record.category} ${record.content} ${record.tags.join(' ')}`
-      await this.backfillDenseEmbedding(record.id, embedInput)
-    }
+  async rememberAsync(input: MemoryUpsertInput, change: Change = HERS): Promise<MemoryRecord> {
+    const record = this.rememberInternal(input, change)
+    if (this.denseEmbedder !== undefined) await this.backfillDenseEmbedding(record.id, wordsOf(record))
     return record
   }
 
-  private rememberInternal(input: MemoryUpsertInput): MemoryRecord {
+  private rememberInternal(input: MemoryUpsertInput, change: Change, freshId = `mem_${randomUUID()}`): MemoryRecord {
     this.ensureOpen()
     if (!VALID_CATEGORIES.has(input.category)) {
       throw new MemoryValidationError(`Unsupported memory category "${input.category}".`)
@@ -482,52 +490,52 @@ export class PersonalMemoryStore {
         `Memory content is ${bytes} UTF-8 bytes, exceeding the configured limit of ${this.maxContentBytes} bytes.`,
       )
     }
-    const key = input.key?.trim() || undefined
+    const known = input.id === undefined ? undefined : this.row(input.id)
+    if (input.id !== undefined && known === undefined) throw new MemoryValidationError('That memory is gone already.')
+    const key = input.key?.trim() || asOptionalString(known?.key)
     const tags = [...new Set((input.tags ?? []).map(tag => tag.trim()).filter(tag => tag.length > 0))]
     assertCleanSecret('content', content)
     assertCleanSecret('key', key)
     for (const tag of tags) assertCleanSecret('tag', tag)
 
     const importance = normalizeImportance(input.importance)
-    const pinned = input.pinned ? 1 : 0
     const source = input.source?.trim() || 'agent'
-    const trustTier = resolveTrustTier(input.trustTier, source)
-    const now = Date.now()
-    const tagsJson = JSON.stringify(tags)
-    const tagsText = tags.join(' ')
-    const embeddingBlob = serializeEmbedding(embedText(`${key ?? ''} ${input.category} ${content} ${tagsText}`))
+    return atOnce(this.db, () => {
+      const existing = known ?? (key === undefined ? undefined : this.db.prepare('SELECT * FROM memories WHERE key = ?').get(key) as SqlRow | undefined)
+      const id = existing === undefined ? freshId : asString(existing.id)
+      this.write(id, { key: key ?? '', category: input.category, content, tags, importance, pinned: input.pinned === true, source, trustTier: resolveTrustTier(input.trustTier, source), supersededBy: '' }, change)
+      return this.need(id)
+    })
+  }
 
-    const existing = key === undefined
-      ? undefined
-      : this.db.prepare('SELECT * FROM memories WHERE key = ?').get(key) as SqlRow | undefined
+  private row(id: string): SqlRow | undefined { return this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as SqlRow | undefined }
 
-    const id = existing !== undefined ? asString(existing.id) : `mem_${randomUUID()}`
-    const createdAt = existing !== undefined ? asNumber(existing.created_at, now) : now
-
-    if (existing !== undefined) {
-      this.db.prepare(`
-        UPDATE memories
-        SET category = ?, content = ?, tags = ?, importance = ?, pinned = ?, source = ?,
-            trust_tier = ?, superseded_by = NULL, updated_at = ?, embedding = ?, dense_embedding = NULL
-        WHERE id = ?
-      `).run(input.category, content, tagsJson, importance, pinned, source, trustTier, now, embeddingBlob, id)
-      this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
-    } else {
-      this.db.prepare(`
-        INSERT INTO memories (
-          id, key, category, content, tags, importance, pinned, source,
-          trust_tier, superseded_by, created_at, updated_at, access_count, embedding, dense_embedding
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?, NULL)
-      `).run(id, key ?? null, input.category, content, tagsJson, importance, pinned, source, trustTier, createdAt, now, embeddingBlob)
-    }
-
-    this.db.prepare(
-      'INSERT INTO memories_fts (id, key, category, content, tags) VALUES (?, ?, ?, ?, ?)',
-    ).run(id, key ?? '', input.category, content, tagsText)
-
-    const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as SqlRow
+  private need(id: string): MemoryRecord {
+    const row = this.row(id)
+    if (row === undefined) throw new MemoryValidationError('That memory is gone already.')
     return rowToMemory(row)
+  }
+
+  /** The one place where a memory changes: the row, what the search reads, and the line that says what it was before. */
+  private write(id: string, state: MemoryState | undefined, change: Change): void {
+    const now = Date.now()
+    const before = this.row(id)
+    this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
+    if (state === undefined) {
+      this.db.prepare('DELETE FROM memories WHERE id = ?').run(id)
+    } else {
+      const { key, category, content, tags, importance, pinned, source, trustTier, supersededBy } = state
+      const tagsText = tags.join(' ')
+      this.db.prepare(`
+        INSERT INTO memories (id, key, category, content, tags, importance, pinned, source, trust_tier, superseded_by, created_at, updated_at, access_count, embedding, dense_embedding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
+        ON CONFLICT(id) DO UPDATE SET key = excluded.key, category = excluded.category, content = excluded.content, tags = excluded.tags, importance = excluded.importance, pinned = excluded.pinned,
+          source = excluded.source, trust_tier = excluded.trust_tier, superseded_by = excluded.superseded_by, updated_at = excluded.updated_at, embedding = excluded.embedding, dense_embedding = NULL
+      `).run(id, key || null, category, content, JSON.stringify(tags), importance, pinned ? 1 : 0, source, trustTier, supersededBy || null, now, now, serializeEmbedding(embedText(`${key} ${category} ${content} ${tagsText}`)))
+      // One that isn't true any more is only found by who asks for those.
+      if (supersededBy === '') this.db.prepare('INSERT INTO memories_fts (id, key, category, content, tags) VALUES (?, ?, ?, ?, ?)').run(id, key, category, content, tagsText)
+    }
+    this.versions.note(id, stateOf(before), state, change, now)
   }
 
   /**
@@ -537,29 +545,23 @@ export class PersonalMemoryStore {
    * @param replacement - replacement memory entry to store.
    * @returns newly persisted replacement {@link MemoryRecord}.
    */
-  supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput): MemoryRecord {
+  supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput, change: Change = HERS): MemoryRecord {
     this.ensureOpen()
     const target = oldIdOrKey.trim()
-    const oldRow = this.db.prepare(
-      'SELECT * FROM memories WHERE id = ? OR key = ?',
-    ).get(target, target) as SqlRow | undefined
-    if (oldRow === undefined) {
-      throw new MemoryValidationError(`Cannot supersede unknown memory "${target}".`)
-    }
-    const oldId = asString(oldRow.id)
-    const oldKey = asOptionalString(oldRow.key)
-    const replacementKey = replacement.key?.trim() || undefined
-    if (oldKey !== undefined && replacementKey === oldKey) {
-      // Free the unique key so the new active row claims it while old history stays intact.
-      this.db.prepare('UPDATE memories SET key = NULL WHERE id = ?').run(oldId)
-    }
-    const created = this.remember(replacement)
-    const now = Date.now()
-    this.db.prepare(
-      'UPDATE memories SET superseded_by = ?, pinned = 0, updated_at = ? WHERE id = ?',
-    ).run(created.id, now, oldId)
-    this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(oldId)
-    return created
+    const old = this.db.prepare('SELECT * FROM memories WHERE id = ? OR key = ?').get(target, target) as SqlRow | undefined
+    const state = stateOf(old)
+    if (old === undefined || state === undefined) throw new MemoryValidationError(`Cannot supersede unknown memory "${target}".`)
+    return atOnce(this.db, () => {
+      const fresh = `mem_${randomUUID()}`
+      // Only one can have a key, so the old one lets go of it first.
+      const retired = { ...state, key: state.key !== '' && replacement.key?.trim() === state.key ? '' : state.key, pinned: false }
+      this.write(asString(old.id), { ...retired, supersededBy: fresh }, change)
+      const created = this.rememberInternal(replacement, change, fresh)
+      // The key belonged to a third one, which has the new words now.
+      if (created.id !== fresh) this.write(asString(old.id), { ...retired, supersededBy: created.id }, change)
+      if (this.denseEmbedder !== undefined) void this.backfillDenseEmbedding(created.id, wordsOf(created))
+      return created
+    })
   }
 
   /**
@@ -789,17 +791,70 @@ export class PersonalMemoryStore {
    * @param idOrKey - memory id or key string.
    * @returns `true` if a row was removed, `false` otherwise.
    */
-  forget(idOrKey: string): boolean {
+  forget(idOrKey: string, change: Change = HERS): boolean {
     this.ensureOpen()
-    const row = this.db.prepare(
-      'SELECT id FROM memories WHERE id = ? OR key = ?',
-    ).get(idOrKey, idOrKey) as SqlRow | undefined
+    const row = this.db.prepare('SELECT id FROM memories WHERE id = ? OR key = ?').get(idOrKey, idOrKey) as SqlRow | undefined
     if (row === undefined) return false
-    const id = asString(row.id)
-    this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
-    this.db.prepare('DELETE FROM memories WHERE id = ?').run(id)
+    atOnce(this.db, () => { this.write(asString(row.id), undefined, change) })
     return true
   }
+
+  read(id: string): MemoryRecord | undefined {
+    this.ensureOpen()
+    const row = this.row(id)
+    return row === undefined ? undefined : rowToMemory(row)
+  }
+
+  /** What a memory was before, the newest first, with the ones whose place it took. */
+  earlier(id: string): EarlierMemory[] {
+    this.ensureOpen()
+    const own = this.versions.of(id).slice(1).flatMap(({ n, at, by, state }): EarlierMemory[] => state === undefined || state.supersededBy !== '' ? [] : [{ id, n, at, by, state }])
+    const replaced = (this.db.prepare('SELECT * FROM memories WHERE superseded_by = ?').all(id) as SqlRow[]).map((row): EarlierMemory => {
+      const oldId = asString(row.id)
+      const last = this.versions.of(oldId).find(version => version.state?.supersededBy === '')
+      return { id: oldId, n: last?.n ?? 0, at: last?.at ?? asNumber(row.updated_at), by: last?.by ?? 'found', state: last?.state ?? { ...stateOf(row) as MemoryState, supersededBy: '' } }
+    })
+    return [...own, ...replaced].sort((a, b) => b.at - a.at || b.n - a.n)
+  }
+
+  /** Whether she may do this by herself, because only she changed it since then, and what took its place. */
+  isHersToTakeBack(id: string, n: number): boolean {
+    return this.versions.isHersToTakeBack(id, n) && this.rivalsOf(id, this.versions.need(id, n)).every(rival => this.versions.of(rival).every(({ by }) => by === 'nyx'))
+  }
+
+  /** What would have to go when this counts again: the one that took its place, and the one with its key. */
+  private rivalsOf(id: string, { key }: MemoryState): string[] {
+    const named = key === '' ? undefined : this.db.prepare('SELECT id FROM memories WHERE key = ?').get(key) as SqlRow | undefined
+    return [...new Set([asString(this.row(id)?.superseded_by), asString(named?.id)])].filter(rival => rival !== '' && rival !== id)
+  }
+
+  /** Make an earlier version count again. What took its place since then goes. */
+  bringBack(id: string, n: number, change: Change): MemoryRecord {
+    this.ensureOpen()
+    return atOnce(this.db, () => {
+      const now = this.row(id)
+      const state = n === 0 ? stateOf(now) : this.versions.need(id, n)
+      if (state === undefined) throw new MemoryValidationError('This version is gone.')
+      for (const rival of this.rivalsOf(id, state)) {
+        const its = stateOf(this.row(rival))
+        if (its !== undefined && its.supersededBy === '') this.write(rival, { ...its, key: '', pinned: false, supersededBy: id }, change)
+        else if (its !== undefined && its.key === state.key) this.write(rival, { ...its, key: '' }, change)
+      }
+      this.write(id, { ...state, supersededBy: '' }, change)
+      const record = this.need(id)
+      if (this.denseEmbedder !== undefined) void this.backfillDenseEmbedding(id, wordsOf(record))
+      return record
+    })
+  }
+
+  listGone(): Gone<MemoryState>[] { return this.versions.gone() }
+  /** Nothing of its text stays, in no version. */
+  forgetForGood(id: string): void {
+    if (this.row(id) !== undefined) throw new MemoryValidationError('Delete it first.')
+    this.versions.empty(id)
+  }
+  /** What she changed lately. */
+  latestChanges(limit: number): ReturnType<VersionLog<MemoryState>['latest']> { return this.versions.latest(limit) }
 
   /**
    * Return all active pinned memories ordered by importance and recency.
@@ -1051,83 +1106,21 @@ export class PersonalMemoryStore {
   }
 
   /**
-   * Run sleep-time memory consolidation: prune stale low-importance unaccessed episodic noise
-   * and merge near-duplicate unpinned memories within the same category while boosting canonical importance.
-   * @param options - similarity threshold, stale age in days, and reference clock.
-   * @returns consolidation counters.
+   * Once a day: two memories with the very same words become one, and the text of what was deleted a month ago goes.
+   * Nothing else, because only the owner knows whether something still matters.
    */
-  consolidateMemories(options: MemoryConsolidationOptions = {}): MemoryConsolidationReport {
+  tidy(now: number = Date.now()): { readonly same: number, readonly gone: number } {
     this.ensureOpen()
-    const similarityThreshold = Math.max(0.5, Math.min(0.999, options.similarityThreshold ?? 0.88))
-    const staleDays = Math.max(1, options.staleDays ?? 45)
-    const now = options.now ?? Date.now()
-    const staleCutoff = now - staleDays * 86_400_000
-
-    const allRows = this.db.prepare(
-      'SELECT * FROM memories WHERE pinned = 0 AND superseded_by IS NULL ORDER BY importance DESC, access_count DESC, updated_at DESC',
-    ).all() as SqlRow[]
-    const scannedCount = allRows.length
-    let prunedStale = 0
-    const survivors: { row: SqlRow; record: MemoryRecord; vec: Float32Array }[] = []
-
-    for (const row of allRows) {
-      const record = rowToMemory(row)
-      if (record.category === 'episodic' && record.importance <= 3 && record.accessCount === 0 && record.updatedAt < staleCutoff) {
-        if (this.forget(record.id)) prunedStale += 1
-        continue
-      }
-      const blob = asBlob(row.embedding)
-      const vec = (blob !== undefined ? deserializeEmbedding(blob) : undefined)
-        ?? embedText(`${record.key ?? ''} ${record.category} ${record.content} ${record.tags.join(' ')}`)
-      survivors.push({ row, record, vec })
+    const rows = this.db.prepare('SELECT * FROM memories WHERE superseded_by IS NULL ORDER BY pinned DESC, importance DESC, updated_at DESC').all() as SqlRow[]
+    const kept = new Set<string>()
+    let same = 0
+    for (const { id, key, category, content, pinned } of rows.map(rowToMemory).sort((a, b) => TRUST_RANK[b.trustTier] - TRUST_RANK[a.trustTier])) {
+      const words = `${category} ${content.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()}`
+      if (kept.has(words) && key === undefined && !pinned && this.forget(id, { by: 'tidying' })) same += 1
+      kept.add(words)
     }
-
-    const removed = new Set<string>()
-    const boosted = new Set<string>()
-    let mergedDuplicates = 0
-
-    for (let i = 0; i < survivors.length; i++) {
-      const canonical = survivors[i]
-      if (canonical === undefined || removed.has(canonical.record.id)) continue
-      const mergedTags = new Set(canonical.record.tags)
-      let nextImportance = canonical.record.importance
-      let changed = false
-
-      for (let j = i + 1; j < survivors.length; j++) {
-        const candidate = survivors[j]
-        if (candidate === undefined || removed.has(candidate.record.id)) continue
-        if (candidate.record.category !== canonical.record.category) continue
-        const sim = cosineSimilarity(canonical.vec, candidate.vec)
-        if (sim < similarityThreshold) continue
-
-        for (const tag of candidate.record.tags) mergedTags.add(tag)
-        nextImportance = Math.min(10, nextImportance + 1)
-        removed.add(candidate.record.id)
-        if (this.forget(candidate.record.id)) {
-          mergedDuplicates += 1
-          changed = true
-        }
-      }
-
-      if (changed) {
-        const tagsList = [...mergedTags]
-        const tagsJson = JSON.stringify(tagsList)
-        const tagsText = tagsList.join(' ')
-        this.db.prepare('UPDATE memories SET tags = ?, importance = ?, updated_at = ? WHERE id = ?')
-          .run(tagsJson, nextImportance, now, canonical.record.id)
-        this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(canonical.record.id)
-        this.db.prepare('INSERT INTO memories_fts (id, key, category, content, tags) VALUES (?, ?, ?, ?, ?)')
-          .run(canonical.record.id, canonical.record.key ?? '', canonical.record.category, canonical.record.content, tagsText)
-        boosted.add(canonical.record.id)
-      }
-    }
-
-    return {
-      scannedCount,
-      mergedDuplicates,
-      prunedStale,
-      boostedCoreCount: boosted.size,
-    }
+    this.learned.tidy(now)
+    return { same, gone: this.versions.tidy(now).length }
   }
 
   /**

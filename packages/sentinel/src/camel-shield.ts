@@ -80,7 +80,7 @@ function isHarmlessPluginStep(toolName: string): boolean {
   return LOOKS.test(name) && !ACTS.test(name)
 }
 /** What she writes here stands in the prompt of every later conversation, so outside text must not get in unseen. */
-const LASTING_PATTERN = /^(?:skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede)$/
+const LASTING_PATTERN = /^(?:skill_crystallize|skill_history|memory_history|teammate_manage|persona_tune|memory_remember|memory_supersede)$/
 /** Outside text counts as fresh for this long. */
 const FRESH_MS = 600_000
 
@@ -185,6 +185,8 @@ export function isHerOwnAnswer({ toolName, args, output, ok }: { readonly toolNa
 export function writesLastingWords(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
   if (!LASTING_PATTERN.test(toolName)) return false
   if (toolName === 'teammate_manage') return args.op === 'create' || args.op === 'update'
+  // Without a version it only looks.
+  if (toolName.endsWith('_history')) return args.version !== undefined
   return !toolName.startsWith('memory_') || args.pinned === true
 }
 

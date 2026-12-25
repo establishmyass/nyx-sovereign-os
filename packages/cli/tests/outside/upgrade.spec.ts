@@ -96,6 +96,38 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
     expect(allWords(nyx.requests.at(-1)!)).toContain('The roses are planted.')
   }, 60_000)
 
+  it('brings back what was changed on either side', async () => {
+    const memories = async (): Promise<Json[]> => (await nyx.get('/api/memories')).memories as Json[]
+    const skills = async (): Promise<Json[]> => (await nyx.get('/api/crew')).playbooks as Json[]
+    await startAs(OLD)
+    await nyx.post('/api/memories/save', { content: 'Bread is in the left drawer.', category: 'knowledge' })
+    await nyx.post('/api/memories/save', { content: 'Salt is in the right drawer.', category: 'knowledge' })
+    await nyx.post('/api/crew/playbook', { name: 'Baking', description: 'For bread', words: ['bread'], steps: 'Wait two hours.' })
+    const [skill] = await skills()
+
+    await startAs(BIN)
+    const bread = (await memories()).find(item => String(item.content).startsWith('Bread'))
+    await nyx.post('/api/memories/save', { id: bread?.id, content: 'Bread is on the shelf.', category: 'knowledge' })
+    await nyx.post('/api/crew/playbook', { id: skill?.id, name: 'Baking', description: 'For bread', steps: 'Wait three hours.' })
+
+    await startAs(OLD)
+    expect((await memories()).map(item => item.content).sort()).toEqual(['Bread is on the shelf.', 'Salt is in the right drawer.'])
+    // The words of the old version stay with it.
+    expect(await skills()).toMatchObject([{ steps: 'Wait three hours.', words: ['bread'] }])
+    await nyx.post('/api/crew/playbook/forget', { id: skill?.id })
+    await nyx.post('/api/memories/forget', { id: bread?.id })
+
+    await startAs(BIN)
+    const [lost] = (await nyx.get('/api/versions/gone?kind=memory')).gone as Json[]
+    expect(lost).toMatchObject({ id: bread?.id, by: 'found', text: 'Bread is on the shelf.' })
+    await nyx.post('/api/versions/back', { kind: 'memory', id: lost?.id, n: lost?.n })
+    const [first] = (await nyx.get(`/api/versions?kind=memory&id=${String(bread?.id)}`)).earlier as Json[]
+    expect(first).toMatchObject({ text: 'Bread is in the left drawer.' })
+    const [gone] = (await nyx.get('/api/versions/gone?kind=skill')).gone as Json[]
+    await nyx.post('/api/versions/back', { kind: 'skill', id: gone?.id, n: gone?.n })
+    expect(await skills()).toMatchObject([{ steps: 'Wait three hours.' }])
+  }, 60_000)
+
   it('takes over a question that still waits, and asks no second time', async () => {
     await startAs(OLD)
     inOrder(command('echo yes >> yes.txt'), { content: 'Done.' })

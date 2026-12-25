@@ -5,6 +5,7 @@ import { ask, chooseFrom, h, icon, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { learnedGroup } from './learned.js'
 import { nothing } from './parts.js'
+import { earlierButton, goneRow } from './versions.js'
 
 /** @type {Record<string, string>} */
 const KINDS = { identity: 'About you', preference: 'What you like', goal: 'Goal', relationship: 'People', project: 'Project', routine: 'Routine', episodic: 'What happened', knowledge: 'Good to know' }
@@ -106,15 +107,16 @@ export function memorySide() {
         h('textarea', { name: 'content', rows: 4, maxlength: 2000, required: true, 'aria-label': 'What she should remember', value: memory?.content ?? '' }),
         h('select', { name: 'category', 'aria-label': 'Kind' }, Object.entries(KINDS).map(([id, label]) => h('option', { value: id, selected: id === (memory?.category ?? 'preference') }, label))),
         h('label.check', {}, h('input', { type: 'checkbox', name: 'pinned', checked: memory?.pinned === true }), h('span', {}, 'Always keep it in mind')),
+        memory === undefined ? '' : earlierButton('memory', memory.id, read),
         memory === undefined ? '' : h('button.plain.danger', { type: 'button', onclick: (/** @type {any} */ event) => {
-          next = () => ask({ title: 'Forget this?', about: memory.content, action: 'Forget', danger: true, submit: () => call('/api/memories/forget', { id: memory.id }) })
+          next = () => ask({ title: 'Forget this?', about: h('p', {}, h('q', { dir: 'auto' }, memory.content), ' ', 'You can bring it back for 30 days.'), action: 'Forget', danger: true, submit: () => call('/api/memories/forget', { id: memory.id }) })
           event.target.closest('dialog').close()
         } }, 'Forget this'),
       ],
       action: 'Save',
-      submit: form => call('/api/memories/save', { id: memory?.id, key: memory?.key, content: form.get('content'), category: form.get('category'), pinned: form.get('pinned') === 'on' }),
+      submit: form => call('/api/memories/save', { id: memory?.id, content: form.get('content'), category: form.get('category'), pinned: form.get('pinned') === 'on' }),
     })
-    if (done || await next?.()) await read()
+    if (done || await next?.()) { await read(); await gone.refresh() }
   }
   const add = () => chooseFrom({
     title: 'Teach her something',
@@ -127,6 +129,7 @@ export function memorySide() {
   let timer
   search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(read, 200) })
   const learned = learnedGroup()
+  const gone = goneRow('memory', read)
   void read()
   const wanted = new URLSearchParams(location.search)
   if (wanted.has('new') || wanted.has('import')) {
@@ -135,7 +138,7 @@ export function memorySide() {
   }
   return {
     el: h('div.stack', {}, learned.el, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she remembers'), h('button.small', { type: 'button', onclick: add }, 'New memory')), field, list,
-      h('p.note', {}, 'She thinks of what fits before every answer. Press one to change it, or to let her forget it.'))),
+      h('p.note', {}, 'She thinks of what fits before every answer. Press one to change it, or to let her forget it.')), gone.el),
     close() { closed = true; clearTimeout(timer); learned.close() },
   }
 }

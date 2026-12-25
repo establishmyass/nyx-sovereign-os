@@ -121,10 +121,18 @@ export interface LookBackInput {
   readonly refused: readonly string[]
   readonly learned: readonly LearnedRecord[]
   readonly plans: readonly string[]
+  /** Longer pieces of work that she finished. Empty while it is too soon for another offer. */
+  readonly work: readonly FinishedWork[]
+  /** The skills that she has, so that she offers none twice. */
+  readonly skills: readonly string[]
   readonly showTime: (at: number) => string
 }
 
-export const LOOK_BACK_PROMPT = `You look back at what one person, the owner, wrote to their assistant Nyx since the last time. Find what Nyx should do differently or keep doing, so that it is right the next time without a word. Most days there is nothing, and empty lists are a good answer.
+export interface FinishedWork { readonly title: string, readonly steps: readonly string[] }
+/** How a kind of job is done, for the owner to look at. */
+export interface SkillOffer { readonly name: string, readonly description: string, readonly stepsMarkdown: string, readonly from: string }
+
+const LOOK_BACK_PROMPT = `You look back at what one person, the owner, wrote to their assistant Nyx since the last time. Find what Nyx should do differently or keep doing, so that it is right the next time without a word. Most days there is nothing, and empty lists are a good answer.
 
 Count only what their words show: a correction, a wish about how something is done, praise for a way of doing it, a step that they turned down, or the same request again and again.
 Leave out:
@@ -142,7 +150,19 @@ Answer only with JSON:
 - fits: the kind of job it is for, in a few words, or "" when it counts for everything
 - offers: something that they asked for on three or more different days, and that Nyx could do by herself at a fixed time. One at most, as a question to them. quotes: the words of each time, copied letter by letter. Nothing that stands under "Plans".`
 
-export function renderLookBack({ messages, earlier, refused, learned, plans, showTime }: LookBackInput): string {
+const SKILL_PART = `
+
+Under "Work that Nyx finished" stand the steps of some longer jobs. If one of them is a kind of job that this owner will most likely want again, and its steps show a way of doing it that isn't obvious, add to the JSON:
+"skill":{"work":1,"name":"","description":"","steps":""}
+- work: the number of the job
+- name: a few words
+- description: what it does and when it helps, with the words that the owner used
+- steps: a numbered list of what to do next time, and what went wrong on the way and how to avoid it. General, without the names, dates, amounts and addresses of this one time.
+Most days there is none. Leave it out when a skill under "Skills so far" is for the same kind of job, and for work that any assistant would do the same way.`
+
+export const lookBackPrompt = ({ work }: LookBackInput): string => work.length === 0 ? LOOK_BACK_PROMPT : `${LOOK_BACK_PROMPT}${SKILL_PART}`
+
+export function renderLookBack({ messages, earlier, refused, learned, plans, work, skills, showTime }: LookBackInput): string {
   const lines = (items: readonly OwnerMessage[], longest: number): string[] => items.map(item => `[${showTime(item.at)}] ${ownWords(item.text).replace(/\s+/g, ' ').slice(0, longest)}`)
   const rules = learned.filter(item => item.kind === 'rule')
   return [
@@ -152,16 +172,18 @@ export function renderLookBack({ messages, earlier, refused, learned, plans, sho
     ['Rules so far', rules.filter(item => item.isOn).map(item => item.rule)],
     ['Taken back', learned.filter(item => !item.isOn).map(item => item.rule)],
     ['Plans', plans],
+    ['Work that Nyx finished', work.map(({ title, steps }, i) => `${i + 1}. ${title}\n${steps.map(step => `   - ${step}`).join('\n')}`)],
+    ['Skills so far', work.length === 0 ? [] : skills],
   ].filter(([, items]) => (items ?? []).length > 0).map(([title, items]) => `## ${String(title)}\n${(items as string[]).join('\n')}`).join('\n\n')
 }
 
-/** What the look back found, without everything that no words of the owner show. */
-export function readLookBack(answer: string, { messages, earlier, refused, showTime }: LookBackInput): LearnInput[] {
-  let found: { learned?: unknown, offers?: unknown }
+/** What the look back found, without everything that no words of the owner show. A skill only goes to the owner, who reads it first. */
+export function readLookBack(answer: string, { messages, earlier, refused, work, showTime }: LookBackInput): { readonly learned: readonly LearnInput[], readonly skill?: SkillOffer } {
+  let found: { learned?: unknown, offers?: unknown, skill?: unknown }
   try {
     found = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)) as typeof found
   } catch {
-    return []
+    return { learned: [] }
   }
   const items = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null) : []
   const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
@@ -179,5 +201,10 @@ export function readLookBack(answer: string, { messages, earlier, refused, showT
     const days = new Set(times.map(message => showTime(message.at).split(',').slice(0, -1).join()))
     return text(item.offer).length < 8 || days.size < 3 ? [] : [{ kind: 'offer', rule: text(item.offer), from: 'repeated', quote: quotes.slice(0, 3).join(' / '), sessionId: times.at(-1)?.sessionId ?? '' }]
   })
-  return [...rules.slice(0, 3), ...offers.slice(0, 1)]
+  const [skill] = items([found.skill]).flatMap((item): SkillOffer[] => {
+    const done = work[Number(item.work) - 1]
+    const [name, description, stepsMarkdown] = [text(item.name).slice(0, 80), text(item.description).slice(0, 1000), text(item.steps).slice(0, 20_000)]
+    return done === undefined || name.length < 3 || description.length < 10 || stepsMarkdown.split('\n').length < 2 ? [] : [{ name, description, stepsMarkdown, from: done.title }]
+  })
+  return { learned: [...rules.slice(0, 3), ...offers.slice(0, 1)], ...(skill === undefined ? {} : { skill }) }
 }
