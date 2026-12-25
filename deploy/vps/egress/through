@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+// Gives ssh a line to a host through the router: ssh starts it with the host and the port, and speaks through it.
+const { request } = require('node:http')
+
+const [host, port] = process.argv.slice(2)
+const door = new URL(process.env.HTTPS_PROXY)
+const goal = `${host.includes(':') ? `[${host}]` : host}:${port}`
+const end = (words) => { process.stderr.write(`${words}\n`); process.exit(1) }
+
+request({ host: door.hostname, port: door.port, method: 'CONNECT', path: goal, headers: { host: goal }, agent: false })
+  .on('error', () => { end('The way out doesn\'t answer.') })
+  .on('connect', (answer, line, first) => {
+    if (answer.statusCode !== 200) {
+      let said = first.toString()
+      line.on('data', (piece) => { said += piece }).on('error', () => undefined).on('close', () => { end(said.trim() || `${host} was not opened.`) })
+      return
+    }
+    process.stdout.write(first)
+    line.on('error', () => { process.exit(1) })
+    line.pipe(process.stdout)
+    process.stdin.pipe(line)
+  })
+  .end()

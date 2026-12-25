@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Tries, as one of her programs, to reach what must stay closed. Prints "closed", or the address that was open."""
 import errno
+import fcntl
 import ipaddress
 import os
 import re
@@ -21,6 +22,25 @@ def gateways():
             fields = line.split()
             if fields[2] != '00000000':
                 yield fields[0], socket.inet_ntoa(struct.pack('<L', int(fields[2], 16)))
+
+
+def own_servers():
+    """The first address of each network of this container. In most networks the server itself has it."""
+    with open('/proc/net/route') as table:
+        for line in table.read().splitlines()[1:]:
+            fields = line.split()
+            if fields[1] != '00000000':
+                yield fields[0], socket.inet_ntoa(struct.pack('>L', struct.unpack('<L', struct.pack('>L', int(fields[1], 16)))[0] + 1))
+
+
+def own_addresses():
+    """An isolated network gives its first address to whoever starts first, and that may be this container."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as way:
+        for _number, card in socket.if_nameindex():
+            try:
+                yield socket.inet_ntoa(fcntl.ioctl(way, 0x8915, struct.pack('256s', card.encode()))[20:24])  # SIOCGIFADDR
+            except OSError:
+                pass
 
 
 def name_servers():
@@ -51,12 +71,20 @@ def is_open(address, port, kind, device=None):
 if os.getuid() == 0:
     sys.exit('This has to run as one of her programs.')
 found = list(gateways())
+# With the way out there is only the router, and nothing may lead past it, not even to the internet.
+is_only_router = bool(os.environ.get('NYX_EGRESS'))
+if is_only_router:
+    found = list(own_servers())
 if not found:
     print('closed')
     sys.exit()
 device = found[0][0]
 places = [address for _device, address in found] + os.environ.get('NYX_SERVER_ADDRESSES', '').split()
 places += ['169.254.169.254', '10.0.0.1', '172.17.0.1', '192.168.0.1', '100.100.100.100', '168.63.129.16', 'fd00::1', '64:ff9b::a9fe:a9fe']
+if is_only_router:
+    places += ['1.1.1.1', '8.8.8.8', '2606:4700:4700::1111']
+own = set(own_addresses())
+places = [place for place in places if place not in own]
 for place, port in [(place, 80) for place in places] + [(place, 53) for place in name_servers()]:
     for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
         # A program can also name the network card itself, and then no table of ways is asked.

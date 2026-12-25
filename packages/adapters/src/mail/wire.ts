@@ -5,6 +5,7 @@
 
 import { connect as connectPlain, isIP, type Socket } from 'node:net'
 import { connect as connectTls } from 'node:tls'
+import { openLine, readWayOut } from '@nyx-os/kernel'
 import { isThisComputer, type MailSignIn, type ServerAddress } from '@nyx-os/slots'
 
 const MAX_BYTES = 40_000_000
@@ -34,8 +35,16 @@ export class Wire {
   static async open(address: ServerAddress, timeoutMs: number = 20_000): Promise<Wire> {
     if (address.security === 'none' && !isThisComputer(address.host)) throw new Error('A connection without encryption works only on this computer.')
     const { host, port } = address
-    const socket = address.security === 'tls' ? connectTls({ host, port, ...nameOf(host) }) : connectPlain({ host, port })
-    await ready(socket, address.security === 'tls' ? 'secureConnect' : 'connect', host, timeoutMs)
+    const isTls = address.security === 'tls'
+    const wayOut = isThisComputer(host) ? undefined : readWayOut()
+    if (wayOut !== undefined) {
+      const line = await openLine(wayOut.owner, { host, port }, { timeoutMs })
+      const socket = isTls ? connectTls({ socket: line, ...nameOf(host) }) : line
+      if (isTls) await ready(socket, 'secureConnect', host, timeoutMs)
+      return new Wire(socket, address, timeoutMs)
+    }
+    const socket = isTls ? connectTls({ host, port, ...nameOf(host) }) : connectPlain({ host, port })
+    await ready(socket, isTls ? 'secureConnect' : 'connect', host, timeoutMs)
     return new Wire(socket, address, timeoutMs)
   }
 

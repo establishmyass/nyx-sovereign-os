@@ -5,7 +5,7 @@
  */
 
 import { NyxAuthService, qrText } from '@nyx-os/auth'
-import { CredentialsVault, NyxKernel, SettingsStore, publicAddress } from '@nyx-os/kernel'
+import { CredentialsVault, NyxKernel, SettingsStore, publicAddress, readWayOut, withReasons } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -20,6 +20,7 @@ import {
 } from './index.ts'
 import { SetupStopped, runSetup } from './setup.ts'
 import { answerApprovalsInTerminal } from './terminal-approvals.ts'
+import { watchWayOut } from './way-out-watch.ts'
 
 function readFlag(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag)
@@ -101,6 +102,8 @@ function workspaceFromEnv(): WorkspaceAddress | undefined {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   const cmd = argv[0] ?? 'up'
+  const router = readWayOut()
+  if (router !== undefined) globalThis.fetch = withReasons(globalThis.fetch, router)
 
   if (cmd === 'version' || cmd === '--version' || cmd === '-v') {
     console.log(`Nyx OS v${NYX_OS_VERSION}`)
@@ -368,6 +371,7 @@ async function main(): Promise<void> {
       : `Set up your sign-in here: ${url}/setup#token=${os.http.authToken}`)
     console.log(`Healthcheck: http://${displayHost}:${actualPort}/api/health`)
     for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`Note: ${line}`)
+    if (router !== undefined) watchWayOut(router, (title, body, urgency) => { void os.pulse.notify({ title, body, urgency, source: 'way-out' }).catch(() => undefined) }, Number(process.env.NYX_EGRESS_LOOK_MS ?? 30_000))
 
     const stop = async (): Promise<void> => {
       await os.shutdown()

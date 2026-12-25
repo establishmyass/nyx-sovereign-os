@@ -5,7 +5,7 @@
 
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, type NyxTool, type Slot } from '@nyx-os/kernel'
+import { defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, readWayOut, type NyxTool, type Slot } from '@nyx-os/kernel'
 import { searchWith, type PageReader, type Reach, type SearchMaker, reachBy } from '@nyx-os/slots'
 import { extractDocumentText, isBinaryDocument } from '@nyx-os/workspace'
 
@@ -29,6 +29,8 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
     }
     return parsed
   }
+  // There the router looks the name up and checks where it leads, when it connects.
+  if (readWayOut() !== undefined) return parsed
   const resolved = await lookup(host, { all: true })
   if (resolved.length === 0) {
     throw new Error(`DNS resolution failed for "${host}".`)

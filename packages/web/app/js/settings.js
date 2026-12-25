@@ -20,6 +20,7 @@ import { LIVE_PAGE } from './questions.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
+import { wayOutPage } from './way-out.js'
 import { whoPage } from './who.js'
 
 const HOME = 'https://github.com/establishmyass/nyx-sovereign-os'
@@ -95,6 +96,7 @@ function index() {
         row({ title: 'Log', sub: 'What she did, and what you allowed', href: '/settings?page=log' }),
         row({ title: 'Backups', href: '/settings?page=backups' }),
         row({ title: 'Her address', sub: 'For reaching her from everywhere', href: '/settings?page=address' }),
+        row({ title: 'Her way out', sub: 'Send sites through a proxy of yours', href: '/settings?page=way-out' }),
         row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
       ]),
       group('More', [
@@ -185,6 +187,7 @@ const PAGES = {
   'sign-in': { title: 'Password and codes', build: ({ isClosed }) => signInPage(isClosed) },
   address: { title: 'Her address', about: 'With a domain of your own you reach her from everywhere, and can install the app on Android.', build: ({ isClosed }) => addressPage(isClosed) },
   server: { title: 'Her server', about: 'She runs locked in, away from the rest of your server. If you want, she can look after it too.', build: ({ isClosed }) => serverPage(isClosed) },
+  'way-out': { title: 'Her way out', about: 'How she, her programs and her browser reach the internet.', build: ({ isClosed }) => wayOutPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
   providers: { title: 'Other providers', about: 'More places to think with, and a model for each kind of work.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
   keys: { title: 'Saved keys', about: 'For her AI models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },

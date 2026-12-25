@@ -16,6 +16,7 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [AI models](#ai-models)
 - [Voice](#voice)
 - [Sign-in and backups](#sign-in-and-backups)
+- [Her way out](#her-way-out)
 - [Your computers](#your-computers)
 - [For developers](#for-developers)
 
@@ -209,6 +210,10 @@ Every device signs in with your password and a code from your authenticator app,
 She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy of everything to keep somewhere else, and `nyx restore <file>` brings it back. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
 
 Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in her folder.
+
+## Her way out
+
+On a server, everything that she opens goes out with the server's address. With a proxy of your own, such as a static residential one, you can choose another address for the AI services, for her browser or for single sites. When that proxy is down, those sites stay closed until it is back, and nothing goes out another way. Turn it on with `nyx egress on`, on the server. After that you change it in the app under **Settings, Her way out**. [How it works](../deploy/vps/README.md#1b-her-way-out)
 
 ## Your computers
 

@@ -38,6 +38,14 @@ const FLOOR = Number(process.env.NYX_WORKSPACE_FLOOR ?? 1_000_000_000)
 /** A name of a package, and nothing that apt reads as an option, a version, a pattern or "remove this". */
 const PACKAGE = /^[a-z0-9](?:[a-z0-9+.-]*[a-z0-9+])?$/
 
+/** The router, where the owner turned it on. Then every program has to go through it, because no other way leads out. */
+const WAY_OUT = process.env.NYX_EGRESS ?? ''
+const NOT_THROUGH_IT = 'localhost,127.0.0.1,::1'
+const throughWayOut: Record<string, string> = WAY_OUT === '' ? {} : {
+  NYX_EGRESS: WAY_OUT, NODE_USE_ENV_PROXY: '1',
+  HTTP_PROXY: WAY_OUT, HTTPS_PROXY: WAY_OUT, NO_PROXY: NOT_THROUGH_IT, http_proxy: WAY_OUT, https_proxy: WAY_OUT, no_proxy: NOT_THROUGH_IT,
+}
+
 const boot = randomBytes(12).toString('hex')
 const here = (name: string): string => fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? `./${name}.ts` : `./${name}.js`, import.meta.url))
 const envOf = (user: string, home: string): Record<string, string> => ({
@@ -45,6 +53,7 @@ const envOf = (user: string, home: string): Record<string, string> => ({
   PATH: `${home}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
   // What a program installs for itself goes into its home, where it stays through an update. The caches are there anyway.
   PIP_USER: '1', PIP_BREAK_SYSTEM_PACKAGES: '1', NPM_CONFIG_PREFIX: `${home}/.local`, PYTHONUNBUFFERED: '1',
+  ...throughWayOut,
 })
 
 let problem = process.env.NYX_NETWORK_PROBLEM ?? 'the network rules were not set'
@@ -57,7 +66,7 @@ const note = (text: string): void => { console.log(`${new Date().toISOString()} 
 async function prove(): Promise<void> {
   if (problem !== '') return
   try {
-    const { stdout } = await run('/usr/local/lib/nyx/try-network', [], { uid: HER, gid: HER, env: { PATH: '/usr/bin:/bin', NYX_SERVER_ADDRESSES: process.env.NYX_SERVER_ADDRESSES ?? '' }, timeout: 60_000 })
+    const { stdout } = await run('/usr/local/lib/nyx/try-network', [], { uid: HER, gid: HER, env: { PATH: '/usr/bin:/bin', NYX_SERVER_ADDRESSES: process.env.NYX_SERVER_ADDRESSES ?? '', NYX_EGRESS: WAY_OUT }, timeout: 60_000 })
     const last = stdout.trim().split('\n').at(-1) ?? ''
     if (last === 'closed') isProven = true
     else problem = `from here she could reach ${last.slice(0, 200)}`
@@ -149,7 +158,7 @@ let installing: Promise<unknown> = Promise.resolve()
 function apt(args: readonly string[]): Promise<string> {
   const next = installing.then(() => new Promise<string>((resolve, reject) => {
     const child = spawn('/usr/bin/apt-get', ['-q', '-y', '--no-remove', '--no-install-recommends', '-o', 'APT::Cmd::Pattern-Only=true', '-o', 'Dpkg::Use-Pty=0', ...args], {
-      cwd: '/', stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/root', LC_ALL: 'C.UTF-8', DEBIAN_FRONTEND: 'noninteractive' },
+      cwd: '/', stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/root', LC_ALL: 'C.UTF-8', DEBIAN_FRONTEND: 'noninteractive', ...throughWayOut },
     })
     let said = ''
     const add = (chunk: Buffer): void => { said = (said + chunk.toString()).slice(-20_000) }

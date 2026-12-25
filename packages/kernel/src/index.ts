@@ -29,6 +29,7 @@ export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
 export { AbilityRegistry, HOW_TO_SWITCH, offerAbility, putFirst, readSlotOrder, type Ability } from './abilities.ts'
 export { Slot, type FirstAnswer, type OwnersKey, type SlotMaker, type SlotOptions } from './slots.ts'
+export { WayOutError, askRouter, lookUpThrough, openLine, readWayOut, withReasons, type WayOut } from './way-out.ts'
 export { guardedFetch, isBlockedPrivateIp, isHostersOwn, isLocalHost, type GuardedRequest } from './guarded-fetch.ts'
 export { DOMAIN_SETTING, chosenDomain, parseDomain, publicAddress } from './address.ts'
 export {
