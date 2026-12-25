@@ -92,7 +92,7 @@ export function homeScreen() {
       : item.kind === 'missing' ? ['She needs an AI model first', 'It takes a few minutes, one step at a time.']
       : item.kind === 'look' ? ['See what works', 'New: she tries every connection for real, and shows what is missing.'] : ['Finish setting her up', 'See what works, and what she still needs.']
     const isOpen = item.kind === 'open' || item.kind === 'look'
-    const line = h(`a.row${isOpen ? '' : '.card'}`, { href: item.step === '' ? '/setup' : `/setup?step=${item.step}`, data: { nav: '1' } }, h(`span.dotted.${item.kind === 'broken' ? 'bad' : 'busy'}`), h('span.main', {}, h('b', {}, title), h('small', {}, words)), isOpen ? '' : icon('arrow'))
+    const line = h(`a.row${isOpen ? '' : '.card'}`, { href: item.step === '' ? '/what-works' : `/what-works?step=${item.step}`, data: { nav: '1' } }, h(`span.dotted.${item.kind === 'broken' ? 'bad' : 'busy'}`), h('span.main', {}, h('b', {}, title), h('small', {}, words)), isOpen ? '' : icon('arrow'))
     notice.replaceChildren(!isOpen ? line : h('div.card.with-end', {}, line, iconButton('close', 'Leave this out', () => { notice.replaceChildren(); void call('/api/setup/hide', {}).catch(() => undefined) })))
   }
   const offs = [onHome(show), live.on('online', show), live.on('agent:run', () => { void showNotice() })]

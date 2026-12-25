@@ -47,7 +47,7 @@ export function connectionsScreen() {
   }
 
   /** @param {any} app */
-  const openApp = app => app.channel === 'telegram' && (!app.connected || app.allowedCount === 0) ? go('/setup?step=telegram') : !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
+  const openApp = app => app.channel === 'telegram' && (!app.connected || app.allowedCount === 0) ? go('/what-works?step=telegram') : !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
     ['edit', 'Change the token or the accounts', () => connectApp(app)],
     ['trash', 'Disconnect', async () => {
       if (await ask({ title: `Disconnect ${APPS[app.channel]}?`, about: 'She forgets the token and no longer answers there. Your chats stay.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/chat-app', { channel: app.channel, remove: true }) })) await refresh()

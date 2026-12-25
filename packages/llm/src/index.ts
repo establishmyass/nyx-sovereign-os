@@ -220,6 +220,8 @@ export class NyxLlmService extends BaseNyxService {
     }
     const preset = findProviderPreset(p)
     if (preset !== undefined) {
+      // A computer at home needs its address. The settings of every server name a key for it, also where there is none.
+      if (preset.id === 'pc-gpu' && preset.baseUrlEnv !== undefined) return Boolean(this.resolveSecret(preset.baseUrlEnv)?.trim())
       if (this.firstConfiguredSecret(preset.oauthTokenEnvs) !== undefined) return true
       if (this.firstConfiguredSecret(preset.apiKeyEnvs) !== undefined) return true
       if (preset.keyOptional === true && preset.baseUrlEnv !== undefined) {

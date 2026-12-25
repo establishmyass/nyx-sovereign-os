@@ -65,6 +65,21 @@ describe('setting her up in the app', () => {
     expect((await post('/api/setup/key', { name: 'DEEPSEEK_API_KEY', value: 'with a space' })).ok).toBe(false)
   })
 
+  it('has an address that no other page takes', async () => {
+    await boot()
+    for (const path of ['/what-works', '/what-works?step=model']) {
+      const page = await fetch(`${os.http.baseUrl}${path}`, { headers, redirect: 'manual' })
+      expect(page.status).toBe(200)
+      expect(await page.text()).toContain('id="app"')
+    }
+  })
+
+  it('doesn\'t take the usual settings of a server for a model', async () => {
+    await boot({ SOVEREIGN_PC_LLM_URL: '', SOVEREIGN_PC_LLM_MODEL: 'qwen4-32b', SOVEREIGN_PC_LLM_API_KEY: 'local-pc', DEEPSEEK_API_KEY: '' })
+    expect(await stepOf('model')).toMatchObject({ state: 'missing' })
+    expect((await get('/api/setup/notice')).notice).toMatchObject({ step: 'model', kind: 'missing' })
+  })
+
   it('keeps a key whose account is empty, and says what is missing', async () => {
     await boot()
     replies = [{ status: 402, errorMessage: 'Insufficient Balance' }]
