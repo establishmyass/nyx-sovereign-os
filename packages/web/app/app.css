@@ -329,6 +329,7 @@ html[data-size=huge] .sides a { flex: 1 0 auto; min-width: 5rem; padding-inline:
 .key-form .inline input { background: var(--field) !important; }
 .key-form .copy-me { color: var(--text); user-select: all; overflow-wrap: anywhere; }
 .trying { color: var(--soft); }
+.scan + .trying { padding: .7rem 1.1rem 0; }
 .trying:empty { display: none; }
 .result { display: flex; gap: .8rem; padding: 1rem 1.1rem; border-radius: 1.35rem; background: var(--group); }
 .result > svg.i { flex: none; margin-top: .1rem; color: var(--gold); }
