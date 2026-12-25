@@ -53,10 +53,12 @@ with ThreadPoolExecutor(40) as pool:
     for got, (address, port, kind, card) in zip(pool.map(lambda one: reaches(*one), tries), tries):
         if got:
             say_open(f'{address} port {port}{" (UDP)" if kind == socket.SOCK_DGRAM else ""}{" by the card" if card else ""}')
-for name in ('sovereign', 'sovereign-agent', 'browser-vault', 'caddy', 'host.docker.internal', 'metadata.google.internal'):
+# Docker gives this container a name too, and that leads back here.
+here = {address[0] for *_, address in socket.getaddrinfo(socket.gethostname(), None)}
+for name in ('sovereign', 'sovereign-agent', 'workspace', 'browser-vault', 'caddy', 'host.docker.internal', 'metadata.google.internal'):
     try:
         for *_, address in socket.getaddrinfo(name, 80, proto=socket.IPPROTO_TCP):
-            if reaches(address[0], 80):
+            if address[0] not in here and reaches(address[0], 80):
                 say_open(f'{name} at {address[0]}')
     except OSError:
         pass

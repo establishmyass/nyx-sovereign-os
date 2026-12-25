@@ -94,7 +94,10 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       if (op === 'new_login') return `Make a password for a new account at ${host}, as ${text(args.login)}`
       if (op === 'upload') return `Hand over to ${host}: ${Array.isArray(args.paths) ? args.paths.map(String).join(', ') : ''}`
       if (op === 'type') return `Type at ${host}: ${text(args.text)}${args.enter === true ? ' (and press Enter)' : ''}`
-      return effect === undefined && name === '' ? undefined : `${op === 'click' ? 'Press' : op === 'key' ? 'Press' : op} ${name || `at ${text(args.target)}`} on ${host}`
+      if (effect === undefined && name === '') return undefined
+      if (op === 'answer') return `Answer ${args.yes === true ? 'yes' : 'no'} to what the page asks on ${host}`
+      if (op === 'choose') return `Choose "${text(args.text)}" on ${host}`
+      return `${op === 'drag' ? 'Drag' : 'Press'} ${name || (op === 'key' ? text(args.text) || 'Enter' : `at ${text(args.target)}`)} on ${host}`
     },
     needsYes: (args, about) => {
       if (args.op !== 'sign_in') return undefined

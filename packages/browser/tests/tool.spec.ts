@@ -76,6 +76,11 @@ describe('what the owner is asked about her browser', () => {
     expect(say({ op: 'click', target: '700,20', effect: 'pays' })).toBe('Press at 700,20 on shop.example')
     expect(say({ op: 'type', target: 3, text: 'See you at 3', enter: true })).toBe('Type at shop.example: See you at 3 (and press Enter)')
     expect(say({ op: 'key', target: 11, text: 'Enter' })).toBe('Press Enter in "Card number", which is "Pay now" on shop.example')
+    // Only she says that these cost money, and then the owner has to see what they are.
+    expect(say({ op: 'key', text: 'Space', effect: 'pays' })).toBe('Press Space on shop.example')
+    expect(say({ op: 'answer', yes: true, effect: 'pays' })).toBe('Answer yes to what the page asks on shop.example')
+    expect(say({ op: 'choose', target: 3, text: 'Express', effect: 'pays' })).toBe('Choose "Express" on shop.example')
+    expect(say({ op: 'drag', target: '10,20', to: '300,20', effect: 'pays' })).toBe('Drag at 10,20 on shop.example')
     expect(say({ op: 'open', url: 'https://other.example/a' })).toBe('Open https://other.example/a')
     expect(say({ op: 'upload', paths: ['a.txt', 'b.txt'] })).toBe('Hand over to shop.example: a.txt, b.txt')
     expect(say({ op: 'sign_in' })).toBe('Sign in at shop.example as sam, with the login that you saved')
