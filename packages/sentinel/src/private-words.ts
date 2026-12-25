@@ -12,14 +12,19 @@ const MOST_SESSIONS = 40
 const RUN = 3
 const OWNERS_RUN = 7
 
-interface Known { readonly runs: Set<number>, readonly marks: Set<string> }
+interface Known {
+  readonly runs: Set<number>
+  readonly marks: Set<string>
+  /** Codes for a sign-in, each with the sites that sent it. */
+  readonly codes: Map<string, Set<string>>
+}
 
 export class PrivateWords {
   private readonly sessions = new Map<string, Known>()
 
   /** `isOwners` for what the owner typed in this conversation. */
   note(sessionId: string, text: string, isOwners = false): void {
-    const known = this.sessions.get(sessionId) ?? { runs: new Set(), marks: new Set() }
+    const known = this.sessions.get(sessionId) ?? { runs: new Set(), marks: new Set(), codes: new Map() }
     this.sessions.delete(sessionId)
     this.sessions.set(sessionId, known)
     if (this.sessions.size > MOST_SESSIONS) this.sessions.delete(this.sessions.keys().next().value ?? '')
@@ -28,12 +33,20 @@ export class PrivateWords {
       known.runs.add(run)
     }
     for (const mark of marksOf(text)) if (known.marks.size < MOST_RUNS) known.marks.add(mark)
+    if (!isOwners) for (const [code, site] of codesIn(text)) if (known.codes.size < MOST_RUNS) known.codes.set(code, new Set([...known.codes.get(code) ?? [], ...(site === '' ? [] : [site])]))
   }
 
-  /** Whether a text repeats some of it: a few words in a row, a phone number or a mail address. */
-  holds(sessionId: string, text: string): boolean {
+  /** Whether a text repeats some of it: a few words in a row, a phone number, a mail address, or a code from a mail. `site` is where it goes: a code may go back to whoever sent it. */
+  holds(sessionId: string, text: string, site: string = ''): boolean {
     const known = this.sessions.get(sessionId)
     if (known === undefined) return false
+    if (known.codes.size > 0) {
+      const parts = plain(text).toUpperCase().match(/[A-Z\d]+/g) ?? []
+      for (let at = 0; at < parts.length; at += 1) for (let many = 1; many <= 3; many += 1) {
+        const senders = known.codes.get(parts.slice(at, at + many).join(''))
+        if (senders !== undefined && ![...senders].some(sender => site === sender || site.endsWith(`.${sender}`) || sender.endsWith(`.${site}`))) return true
+      }
+    }
     for (const run of runsOf(text, RUN)) if (known.runs.has(run)) return true
     for (const run of runsOf(text, OWNERS_RUN)) if (known.runs.has(run)) return true
     for (const mark of marksOf(text)) if (known.marks.has(mark)) return true
@@ -47,6 +60,22 @@ export class PrivateWords {
     const target = this.sessions.get(to)
     for (const run of known.runs) target?.runs.add(run)
     for (const mark of known.marks) target?.marks.add(mark)
+    for (const [code, sites] of known.codes) target?.codes.set(code, new Set([...target.codes.get(code) ?? [], ...sites]))
+  }
+}
+
+const bareCode = (code: string): string => code.replace(/[ -]/g, '').toUpperCase()
+/** Codes such as "Your code is 483920", with the site of whoever sent the mail that holds them. */
+function* codesIn(text: string): Generator<readonly [string, string]> {
+  let mails: unknown
+  try { const said = JSON.parse(text) as { mails?: unknown }; mails = Array.isArray(said.mails) ? said.mails : [said] } catch { mails = [text] }
+  for (const mail of mails as unknown[]) {
+    const from = typeof mail === 'object' && mail !== null && 'from' in mail ? String(mail.from) : ''
+    const site = /@([\w.-]+)/.exec(from)?.[1]?.toLowerCase().replace(/\.+$/, '') ?? ''
+    const words = typeof mail === 'string' ? mail : JSON.stringify(mail)
+    for (const [part] of words.matchAll(/.{0,60}(?:\b(?:code|pin|otp|passcode|password|kod|c[oó]digo)\b|mã|验证码|驗證碼|代码|代碼).{0,120}/gis)) {
+      for (const [code] of part.matchAll(/(?<![\w@./:-])(?=[A-Z\d -]*\d)[A-Z\d]{2,8}(?:[ -]?[A-Z\d]{2,8})?(?![\w@])/g)) if (bareCode(code).length >= 4 && bareCode(code).length <= 12 && !/^(?:19|20)\d\d$/.test(code)) yield [bareCode(code), site]
+    }
   }
 }
 

@@ -15,7 +15,7 @@ import { Connection, PageError, type Answer } from './cdp.ts'
 import { effectOf, stricter, type Effect } from './effects.ts'
 import { heldKeys, pressesOf } from './keys.ts'
 import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
-import { CHOOSE, CLEAR, DRAW, FIELD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, UNDRAW, type Mark, type PageText } from './page-scripts.ts'
+import { CHOOSE, CLEAR, DRAW, FIELD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, UNDRAW, WORDS, type Mark, type PageText } from './page-scripts.ts'
 import { doorSocket, knock, type BrowserAddress } from './wire.ts'
 
 export interface BrowserOptions {
@@ -27,7 +27,9 @@ export interface BrowserOptions {
 /** A place on the page: the number of something, or a point on the picture. */
 export type Target = number | { readonly x: number, readonly y: number }
 export interface View { readonly text: string, readonly picture?: { readonly mimeType: string, readonly dataBase64: string } }
-export interface Frame { readonly mimeType: string, readonly dataBase64: string, readonly url: string, readonly title: string, readonly width: number, readonly height: number, readonly dialog?: Dialog }
+/** What a step does to others, the thing that it presses, and whose site that is. */
+export interface StepEffect { readonly effect: Effect | undefined, readonly name: string, readonly host: string }
+export interface Frame { readonly mimeType: string, readonly dataBase64: string, readonly url: string, readonly title: string, readonly width: number, readonly height: number, readonly dialog?: Dialog, readonly tab: string }
 
 interface FrameAt { readonly session: string, readonly frameId: string, readonly url: string, readonly parents: readonly string[] }
 interface FoundMark extends Mark { readonly frame: FrameAt, readonly index: number, readonly host: string }
@@ -68,6 +70,8 @@ export class HerBrowser {
   private readonly ending = new Set<() => void>()
   /** One step after the other, because there is one mouse and one keyboard. */
   private queue: Promise<unknown> = Promise.resolve()
+  /** Sites where the owner had her browser in hand. They may be signed in there. */
+  private readonly ownersSites = new Set<string>()
   /** The conversation whose tab the owner has in hand. */
   private inHand: string | undefined
   private phone: { readonly width: number, readonly targetId: string } | undefined
@@ -490,7 +494,18 @@ export class HerBrowser {
   click(owner: string, target: Target, how: { readonly button?: 'left' | 'right', readonly count?: number, readonly held?: readonly string[] } = {}): Promise<View> {
     return this.step(owner, async () => {
       const tab = this.tabFor(owner)
+      const before = this.effectOfPress(owner, target).effect
       const at = await this.pointOf(tab, target)
+      // The owner may have thought about it for a while, and a page can put other words on the same button.
+      if (typeof target === 'number') {
+        const { mark, objectId } = await this.elementOf(tab, target)
+        const words = String(await this.onElement(mark.frame.session, objectId, WORDS))
+        if (stricter(before, this.effectOfMark(owner, { ...mark, name: words }).effect) !== before) throw new PageError(`The page changed: number ${target} says "${words}" now. Look again.`)
+      } else {
+        await this.read(tab, true)
+        const now = this.effectOfPress(owner, target)
+        if (stricter(before, now.effect) !== before) throw new PageError(`The page changed: there is ${now.name} now. Look again.`)
+      }
       await this.act(tab, () => this.press(tab, at, how.button, how.count, heldKeys(how.held ?? [])))
       return this.after(tab, `Pressed ${at.name}.`)
     })
@@ -678,7 +693,7 @@ export class HerBrowser {
       if (values.length === 0) throw new LoginError('There is no field for a user name or a password on this page. Go to the page where one signs in.')
       const secrets: string[] = []
       for (const [name, value, isSecret] of values) {
-        const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin.${name}`, false)
+        const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin?.${name}`, false)
         if (typeof objectId !== 'string') throw new PageError('The page changed in the meantime. Try again.')
         if (isSecret) { const type = await this.onElement(frame.session, objectId, NOTE_FILLED); if (name !== 'code' && type !== 'password') throw new LoginError('The field shows what is typed, so the password stays out of it.'); secrets.push(objectId) }
         await this.onElement(frame.session, objectId, SET, [value])
@@ -703,10 +718,11 @@ export class HerBrowser {
       const { frame, fields } = await this.loginFrame(tab, true, url => siteOf(url) === site)
       if (fields.passwords === 0) throw new LoginError('There is no field for a password on this page yet. Go to the page where a new account gets one.')
       const old = this.logins.list().find(login => login.site === site && login.user === user)
+      if (old !== undefined && old.isHers !== true) throw new LoginError(`The owner saved a login for ${user} at ${site} already. A new password would take its place, so use \`sign_in\`, or another name for the new account.`)
       const password = makePassword()
       const login = this.logins.save({ ...(old === undefined ? {} : { id: old.id }), site, user, password, isHers: true })
       for (let i = 0; i < Math.min(3, fields.passwords); i += 1) {
-        const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin.password[${i}]`, false)
+        const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin?.password[${i}]`, false)
         if (typeof objectId !== 'string' || await this.onElement(frame.session, objectId, NOTE_FILLED) !== 'password') continue
         await this.onElement(frame.session, objectId, SET, [password])
       }
@@ -726,9 +742,10 @@ export class HerBrowser {
     let stranger = ''
     for (const frame of await this.framesOf(tab)) {
       const answer = await this.inFrame(frame, `${LOGIN_FIELDS}(${String(isNew)})`).catch(() => undefined)
-      const fields = answer?.value as { hasUser: boolean, passwords: number, hasCode: boolean } | undefined
+      const fields = answer?.value as { page: string, around: string[], hasUser: boolean, passwords: number, hasCode: boolean } | undefined
       if (fields === undefined || (fields.passwords === 0 && !fields.hasCode && !fields.hasUser)) continue
-      const foreign = [frame.url, ...frame.parents].find(url => !isRight(url))
+      // The page itself says where it is, because it may have moved since the frames were listed. Its fields are gone when it moves on.
+      const foreign = [fields.page, ...fields.around, ...frame.parents].find(url => !isRight(url))
       if (foreign !== undefined) { stranger ||= foreign; continue }
       if (best === undefined || (best.fields.passwords === 0 && fields.passwords > 0)) best = { frame, fields }
     }
@@ -748,43 +765,66 @@ export class HerBrowser {
       .toSorted((a, b) => a.width * a.height - b.width * b.height)[0]
   }
 
-  effectOfPress(owner: string, target: Target | undefined): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } {
+  effectOfPress(owner: string, target: Target | undefined): StepEffect {
     const mark = this.lastSeen(owner, target)
-    const host = mark?.host ?? hostOf(this.tabs.get(this.current.get(owner) ?? '')?.url ?? '')
-    return { ...this.effectOfMark(mark), host }
+    return { ...this.effectOfMark(owner, mark), host: mark?.host ?? this.siteFor(owner) }
   }
 
-  private effectOfMark(mark: FoundMark | undefined): { readonly effect: Effect | undefined, readonly name: string } {
-    // A tick sends nothing yet. Only one that agrees to something counts by itself.
-    const isTick = mark !== undefined && /checkbox|radio|switch|option/.test(mark.what)
+  private effectOfMark(owner: string, mark: FoundMark | undefined): Omit<StepEffect, 'host'> {
+    if (mark === undefined) return { effect: undefined, name: '' }
+    const name = `${mark.what} "${mark.name}"`
+    if (/field|choice/.test(mark.what)) return { effect: undefined, name }
+    const said = effectOf(mark.name)
+    // A tick sends nothing yet. Only one that agrees to something counts by itself, or one that is a button in disguise.
+    if (/^(?:checkbox|radio|option)$/.test(mark.what)) return { effect: said === 'accounts' || (said === 'money' && /\bnow\b|place|jetzt|ngay|立即/i.test(mark.name)) ? said : undefined, name }
     // A link to a page is only a way there, unless it says that it does more.
-    const effect = mark === undefined || /field|choice/.test(mark.what) || (isTick && effectOf(mark.name) !== 'accounts') ? undefined : effectOf(mark.name, mark.what === 'link' && !/\b(?:unsubscribe|delete|confirm)\b/i.test(mark.name) && mark.href?.startsWith('http') === true && effectOf(mark.name) === 'messages')
-    return { effect, name: mark === undefined ? '' : `${mark.what} "${mark.name}"` }
+    if (said === 'messages' && mark.what === 'link' && mark.href?.startsWith('http') === true && !/\b(?:unsubscribe|delete|confirm)\b/i.test(mark.name)) return { effect: undefined, name }
+    // Whatever stands on it: this button hands over what was filled in.
+    const byForm = mark.isSender === true ? this.effectOfForm(owner, mark) : undefined
+    return { effect: stricter(said, byForm), name }
+  }
+
+  private effectOfForm(owner: string, mark: FoundMark): Effect | undefined {
+    if (mark.posts !== true) return undefined
+    return this.tabs.get(this.current.get(owner) ?? '')?.marks.some(item => item.isCard === true && item.host === mark.host) === true ? 'money' : 'messages'
+  }
+
+  /** Enter in a field sends the form around it. Without a form it may be a chat, where Enter sends what was typed. */
+  effectOfEnter(owner: string, target: Target | undefined): StepEffect {
+    const tab = this.tabs.get(this.current.get(owner) ?? '')
+    const mark = this.lastSeen(owner, target) ?? tab?.marks.find(item => item.isActive === true && item.what.includes('field')) ?? tab?.marks.find(item => item.sends !== undefined && item.what.includes('field'))
+    const host = mark?.host ?? this.siteFor(owner)
+    if (mark === undefined || !mark.what.includes('field')) return { effect: undefined, name: '', host }
+    if (mark.sends === undefined) return { effect: mark.isSearch === true ? undefined : 'messages', name: `Enter in "${mark.name}"`, host }
+    return { effect: stricter(effectOf(mark.sends, mark.isSearch === true && mark.posts !== true), mark.isSearch === true ? undefined : this.effectOfForm(owner, mark)), name: `Enter in "${mark.name}", which is "${mark.sends}"`, host }
   }
 
   /** Enter and Space press the button that the keyboard is on. */
-  effectOfKey(owner: string, key: string, target: Target | undefined): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } {
+  effectOfKey(owner: string, key: string, target: Target | undefined): StepEffect {
     const tab = this.tabs.get(this.current.get(owner) ?? '')
     const [name = ''] = key.toLowerCase().split('+').slice(-1)
     const on = tab?.marks.filter(mark => mark.isActive === true && !mark.what.includes('field')) ?? []
-    const host = on[0]?.host ?? hostOf(tab?.url ?? '')
-    if (target === undefined && on.length > 0 && /^(?:enter|return|space| ?)$/.test(name)) return on.map(mark => ({ ...this.effectOfMark(mark), host })).reduce((one, other) => stricter(one.effect, other.effect) === one.effect ? one : other)
+    const host = on[0]?.host ?? this.siteFor(owner)
+    if (target === undefined && on.length > 0 && /^(?:enter|return|space| ?)$/.test(name)) return on.map(mark => ({ ...this.effectOfMark(owner, mark), host })).reduce((one, other) => stricter(one.effect, other.effect) === one.effect ? one : other)
     return /^(?:enter|return)$/.test(name) ? this.effectOfEnter(owner, target) : { effect: undefined, name: '', host }
   }
 
   /** Yes to what the page asks does what it asks about. */
-  effectOfYes(owner: string): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } {
-    const tab = this.tabs.get(this.current.get(owner) ?? '')
-    return { effect: effectOf(tab?.dialog?.message ?? ''), name: tab?.dialog === undefined ? '' : `the question "${tab.dialog.message}"`, host: hostOf(tab?.url ?? '') }
+  effectOfYes(owner: string): StepEffect {
+    const message = this.tabs.get(this.current.get(owner) ?? '')?.dialog?.message
+    return { effect: effectOf(message ?? ''), name: message === undefined ? '' : `the question "${message}"`, host: this.siteFor(owner) }
   }
 
-  /** Enter in a field sends the form around it. */
-  effectOfEnter(owner: string, target: Target | undefined): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } {
+  /** The place that text goes to: a page can hold a field of another site. */
+  siteOfTarget(owner: string, target: Target | undefined): string {
     const tab = this.tabs.get(this.current.get(owner) ?? '')
-    const mark = this.lastSeen(owner, target) ?? tab?.marks.find(item => item.sends !== undefined && item.what.includes('field'))
-    const host = mark?.host ?? hostOf(tab?.url ?? '')
-    if (mark?.sends === undefined) return { effect: undefined, name: '', host }
-    return { effect: effectOf(mark.sends, mark.posts !== true && /search|find|such|busca|recherch|搜索|tìm/i.test(`${mark.name} ${mark.sends}`)), name: `Enter in "${mark.name}", which is "${mark.sends}"`, host }
+    return this.lastSeen(owner, target)?.host ?? tab?.marks.find(mark => mark.isActive === true && mark.what.includes('field'))?.host ?? this.siteFor(owner)
+  }
+
+  /** Whether this page may show what is meant for the owner alone: they signed in here, took it in hand, or saved a login for it. */
+  isOwnersPage(owner: string): boolean {
+    const name = URL.parse(this.addressFor(owner))?.hostname ?? ''
+    return this.ownersSites.has(name) || this.logins.list().some(login => login.isHers !== true && this.logins.isFor(login, name))
   }
 
   addressFor(owner: string): string { return this.tabs.get(this.current.get(owner) ?? '')?.url ?? '' }
@@ -795,7 +835,11 @@ export class HerBrowser {
   /** The owner has this conversation's page in hand until the work is done. */
   async inOwnersHands<T>(owner: string, work: () => Promise<T>): Promise<T> {
     await this.step(owner, async () => { this.tabFor(owner); this.inHand = owner })
-    try { return await work() } finally { this.inHand = undefined; await this.usualSize() }
+    try { return await work() } finally {
+      this.inHand = undefined
+      for (const tab of this.tabsOf(owner)) this.ownersSites.add(URL.parse(tab.url)?.hostname ?? '')
+      await this.usualSize()
+    }
   }
 
   private shownTab(): Tab | undefined {
@@ -809,13 +853,13 @@ export class HerBrowser {
     const tab = this.shownTab() ?? await this.newTab('owner')
     // Nothing is drawn while the page waits for an answer.
     const { dialog } = tab
-    if (dialog !== undefined) return { mimeType: 'image/jpeg', dataBase64: '', url: tab.url, title: tab.title, width: 0, height: 0, dialog }
+    if (dialog !== undefined) return { mimeType: 'image/jpeg', dataBase64: '', url: tab.url, title: tab.title, width: 0, height: 0, dialog, tab: tab.targetId }
     await this.toFront(tab)
     if (size !== undefined && this.inHand !== undefined) await this.sizeFor(tab, size)
     const main = (await this.framesOf(tab))[0]
     const [across, down] = main === undefined ? [] : (await this.inFrame(main, '[innerWidth, innerHeight]')).value as number[]
     const { data } = await this.send('Page.captureScreenshot', { format: 'jpeg', quality: 65, captureBeyondViewport: false }, tab.session)
-    return { mimeType: 'image/jpeg', dataBase64: String(data), url: tab.url, title: tab.title, width: across ?? 1280, height: down ?? 800 }
+    return { mimeType: 'image/jpeg', dataBase64: String(data), url: tab.url, title: tab.title, width: across ?? 1280, height: down ?? 800, tab: tab.targetId }
   }
 
   private async sizeFor(tab: Tab, { width, height }: { readonly width: number, readonly height: number }): Promise<void> {
@@ -834,8 +878,10 @@ export class HerBrowser {
   /** A press, a move or a word of the owner. Nothing of it is written down anywhere. */
   async input(input: OwnerInput): Promise<void> {
     await this.line()
-    const tab = this.shownTab()
-    if (tab === undefined) return
+    // What the owner does belongs to the page that they saw, and another one may have come to the front.
+    const tab = this.tabs.get(input.tab ?? '')
+    if (tab === undefined || (this.inHand !== undefined && tab.owner !== this.inHand)) throw new PageError('This page is gone. Look again.')
+    if (tab !== this.shownTab()) await this.toFront(tab)
     const at = { x: Number(input.x) || 0, y: Number(input.y) || 0 }
     switch (input.kind) {
       case 'click': await this.act(tab, () => this.press(tab, at, input.button === 'right' ? 'right' : 'left', input.count === 2 ? 2 : 1)); break
@@ -887,6 +933,8 @@ export interface OwnerInput {
   readonly url?: string
   readonly navAction?: string
   readonly isYes?: boolean
+  /** The page that the owner saw, as `frame` named it. */
+  readonly tab?: string
 }
 
 const isPage = (info: Answer): boolean => info.type === 'page' && !/^(?:devtools|chrome-extension):/.test(String(info.url ?? ''))

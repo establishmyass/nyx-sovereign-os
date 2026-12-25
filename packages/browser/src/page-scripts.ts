@@ -18,6 +18,10 @@ export interface Mark {
   readonly posts?: boolean
   /** This is that button. */
   readonly isSender?: boolean
+  /** A field to look something up. */
+  readonly isSearch?: boolean
+  /** A field for a card. */
+  readonly isCard?: boolean
   readonly href?: string
   /** The keyboard speaks to this one. */
   readonly isActive?: boolean
@@ -104,7 +108,9 @@ ${HELP}
     const state = []
     if (what === 'field' || what === 'password field') {
       const value = el.isContentEditable && el.value === undefined ? el.innerText : el.value
-      state.push(!value ? 'empty' : what === 'password field' || hides(el) ? 'filled' : 'holds "' + tidy(value, 80) + '"')
+      // The owner may have typed a card there.
+      const isCard = /^cc-/.test(el.autocomplete ?? '') || /^(?:\d[ -]?){13,19}$/.test(String(value).trim())
+      state.push(!value ? 'empty' : what === 'password field' || hides(el) || isCard ? 'filled' : 'holds "' + tidy(value, 80) + '"')
     }
     if (what === 'choice') {
       const options = [...el.options].map(option => tidy(option.label, 40))
@@ -133,6 +139,8 @@ ${HELP}
     marks.push({
       what, name, x: box.left, y: box.top, width: box.width, height: box.height,
       ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(form?.method === 'post' && [...form.elements].some(isFilled) ? { posts: true } : {}), ...(sender === el ? { isSender: true } : {}),
+      ...(el.type === 'search' || /^(?:searchbox|combobox)$/.test(el.getAttribute('role') ?? '') || /search|find|filter|such|busca|recherch|cerca|搜|tìm/i.test([name, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')) ? { isSearch: true } : {}),
+      ...(/^cc-(?:number|csc|exp)/.test(el.autocomplete ?? '') ? { isCard: true } : {}),
       ...(el.href && typeof el.href === 'string' ? { href: el.href } : {}), ...(el === el.getRootNode().activeElement ? { isActive: true } : {}),
     })
     const place = el.href && !isScreen && /^https?:/.test(el.href) ? ' ' + tidy(new URL(el.href).origin === location.origin ? new URL(el.href).pathname + new URL(el.href).search : el.href, 90) : ''
@@ -236,6 +244,9 @@ export const FIELD = String.raw`function () {
   const isText = this.isContentEditable || this.localName === 'textarea' || (this.localName === 'input' && !/^(?:button|submit|reset|checkbox|radio|file|image|range|color)$/.test(this.type)) || /^(?:textbox|searchbox|combobox)$/.test(this.getAttribute('role') ?? '')
   return { isText, isRich: this.isContentEditable, isPassword: this.type === 'password' || globalThis.__nyxFilled?.has(this) === true, isEmpty: !(this.isContentEditable && this.value === undefined ? this.innerText : this.value), isDate: /^(?:date|time|month|week|datetime-local|color|range)$/.test(this.type) }
 }`
+
+/** What stands on a button at this moment. */
+export const WORDS = String.raw`function () { return (this.getAttribute('aria-label') || this.innerText || this.value || this.title || '').replace(/\s+/g, ' ').trim().slice(0, 100) }`
 
 /** Dates, times and sliders have parts of their own for typing, so they are set as a whole. */
 export const SET = String.raw`function (value) {

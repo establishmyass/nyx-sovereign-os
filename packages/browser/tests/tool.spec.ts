@@ -113,6 +113,11 @@ describe('what the owner is asked about her browser', () => {
     expect(other.needsYes?.(step, ABOUT)).toMatch(/saved for shop\.example, and this page is login\.shop\.example.*the password goes to this page/)
     await other.execute(step, CONTEXT)
     expect(told.slice(1)).toEqual(['allow a1 at login.shop.example', 'sign in ["one","a1"]'])
+    // A yes counts once, and a no for one page is no yes for it later.
+    await expect(other.execute(step, CONTEXT)).rejects.toThrow('after the owner was asked')
+    other.needsYes?.(step, ABOUT)
+    other.needsYes?.({ op: 'sign_in', login: 'none' }, ABOUT)
+    await expect(other.execute(step, CONTEXT)).rejects.toThrow('after the owner was asked')
   })
 
   it('tells her what became of a page that she handed over', async () => {

@@ -528,8 +528,6 @@ export class NyxAgentService extends BaseNyxService {
     const together = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:together', order: 120, render: () => this.renderTogether() })
     for (const each of [context, together]) if (each !== undefined) this.disposers.push(each)
 
-    const sentinel = kernel.get<NyxSentinelService>('sentinel')
-    if (sentinel !== undefined) sentinel.siteOfBrowser = sessionId => this.browser.siteFor(sessionId)
     this.disposers.push(() => { this.browserInstance?.close(); this.browserInstance = undefined })
 
     if (this.opts.registerTools !== false) {

@@ -21,6 +21,8 @@ export interface StandinPage {
   /** What can be pressed or filled. One stands below the other, 40 pixels apart. */
   readonly marks?: readonly Partial<Mark>[]
   /** What a sign-in finds there. */
+  /** Where the page went right after the browser said where it is. */
+  readonly movedTo?: string
   readonly fields?: { readonly hasUser?: boolean, readonly passwords?: number, readonly hasCode?: boolean }
 }
 
@@ -61,9 +63,9 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   const marks = (): Mark[] => (pages[url()]?.marks ?? []).map((mark, i) => ({ what: 'button', name: '', x: 20, y: 40 * i, width: 200, height: 30, ...mark }))
   const evaluate = (expression: string): Said => {
     if (expression.startsWith('[innerWidth')) return { value: [size.width, size.height] }
-    const thing = /__nyxMarks\?\.\[(\d+)\]|__nyxLogin\.(.+)$/.exec(expression)
+    const thing = /__nyxMarks\?\.\[(\d+)\]|__nyxLogin\?\.(.+)$/.exec(expression)
     if (thing !== null) return { objectId: thing[2] ?? thing[1] }
-    if (expression.startsWith(LOGIN_FIELDS)) return { value: { hasUser: false, passwords: 0, hasCode: false, ...pages[url()]?.fields } }
+    if (expression.startsWith(LOGIN_FIELDS)) return { value: { page: pages[url()]?.movedTo ?? url(), around: [], hasUser: false, passwords: 0, hasCode: false, ...pages[url()]?.fields } }
     if (!expression.startsWith(READ)) return {}
     return { value: { title: 'The page', url: url(), text: pages[url()]?.text ?? '# Are you a human?', marks: marks(), view: { ...size, top: 0, full: size.height }, showsSecret: false } }
   }

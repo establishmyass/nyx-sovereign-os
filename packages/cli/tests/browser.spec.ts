@@ -20,6 +20,8 @@ describe('her browser and the owner', () => {
   const headers = { authorization: 'Bearer app-token-0123456789' }
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
   const post = async (path: string, body: object = {}): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })).json()
+  /** The owner's hand, on the page that they see. */
+  const press = async (input: object): Promise<any> => post('/api/browser/input', { ...input, tab: (await get('/api/browser/frame')).tab })
   /** She takes a step in her browser. `asked` says whether the owner had to answer, and `answer` is what they say. */
   let asked: { toolName: string, reason: string, detail?: string, canTrust?: boolean }[]
   let answer: 'approve' | 'deny' | 'trust'
@@ -86,10 +88,12 @@ describe('her browser and the owner', () => {
     expect(alerts[0]).not.toHaveProperty('approvalCode')
 
     expect(await get('/api/browser/frame?width=390&height=560')).toMatchObject({ ok: true, width: 390, height: 560, url: 'https://shop.example/check?from=1' })
-    await post('/api/browser/input', { kind: 'click', x: 100, y: 150 })
-    await post('/api/browser/input', { kind: 'text', text: 'hi' })
-    await post('/api/browser/input', { kind: 'wheel', x: 5, y: 6, deltaX: 0, deltaY: 120 })
-    for (const kind of ['down', 'move', 'up']) await post('/api/browser/input', { kind, x: 50, y: 60 })
+    // Only on the page that the owner saw.
+    expect(await post('/api/browser/input', { kind: 'text', text: 'a secret', tab: 'another' })).toMatchObject({ ok: false, error: 'This page is gone. Look again.' })
+    await press({ kind: 'click', x: 100, y: 150 })
+    await press({ kind: 'text', text: 'hi' })
+    await press({ kind: 'wheel', x: 5, y: 6, deltaX: 0, deltaY: 120 })
+    for (const kind of ['down', 'move', 'up']) await press({ kind, x: 50, y: 60 })
     expect(browser.hand).toContainEqual(expect.objectContaining({ type: 'mousePressed', x: 100, y: 150 }))
     expect(browser.hand.filter(item => item.type === 'keyDown').map(item => item.text)).toEqual(['h', 'i'])
     expect(browser.hand).toContainEqual(expect.objectContaining({ type: 'mouseWheel', deltaY: 120 }))
@@ -104,15 +108,15 @@ describe('her browser and the owner', () => {
     browser = await startBrowserStandin(join(folder, 'door'))
     await boot()
     const { told } = browser
-    expect(await post('/api/browser/input', { kind: 'navigate', url: 'https://one.example/' })).toEqual({ ok: true })
-    for (const navAction of ['back', 'reload', 'forward']) expect(await post('/api/browser/input', { kind: 'navigate', navAction })).toEqual({ ok: true })
+    expect(await press({ kind: 'navigate', url: 'https://one.example/' })).toEqual({ ok: true })
+    for (const navAction of ['back', 'reload', 'forward']) expect(await press({ kind: 'navigate', navAction })).toEqual({ ok: true })
     expect(told.splice(0).filter(step => /navigateTo|Page\.navigate |reload/.test(step))).toEqual(['Page.navigate {"url":"https://one.example/"}', 'Page.navigateToHistoryEntry {"entryId":0}', 'Page.reload {}', 'Page.navigateToHistoryEntry {"entryId":1}'])
     // There is no page to go on to, and a file is no page.
-    for (const step of [{ navAction: 'forward' }, { url: 'file:///etc/passwd' }, { url: 'chrome://settings' }]) await post('/api/browser/input', { kind: 'navigate', ...step })
+    for (const step of [{ navAction: 'forward' }, { url: 'file:///etc/passwd' }, { url: 'chrome://settings' }]) await press({ kind: 'navigate', ...step })
     expect(told.filter(step => step.includes('avigate'))).toEqual([])
-    await post('/api/browser/input', { kind: 'key', key: 'Tab' })
+    await press({ kind: 'key', key: 'Tab' })
     expect(browser.hand.map(item => `${String(item.type)} ${String(item.key)}`)).toEqual(['rawKeyDown Tab', 'keyUp Tab'])
-    expect(await post('/api/browser/input', { kind: 'evaluate', text: 'document.cookie' })).toMatchObject({ ok: false })
+    expect(await press({ kind: 'evaluate', text: 'document.cookie' })).toMatchObject({ ok: false })
     for (const [path, method] of [['frame', 'GET'], ['input', 'POST']]) expect((await fetch(`${os.http.baseUrl}/api/browser/${path}`, { method: method ?? '' })).status).toBe(401)
   })
 
@@ -140,10 +144,10 @@ describe('her browser and the owner', () => {
       expect(presses()).toBeGreaterThan(0)
       const before = browser?.hand.length
       for (const [args, question] of [
-        [{ op: 'click', target: SEND }, { toolName: 'browser', reason: 'She wants to send something to other people.', detail: 'Press button "Send" on shop.example', canTrust: true }],
-        [{ op: 'type', target: NOTE, text: 'Hi', enter: true }, { toolName: 'browser', detail: 'Type at shop.example: Hi (and press Enter)' }],
-        [{ op: 'click', target: OPEN }, { toolName: 'browser', reason: 'She wants to sign in or open an account on a website.' }],
-        [{ op: 'click', target: BUY }, { toolName: 'browser:money', reason: 'She wants to do something that may cost money.', detail: 'Press button "Buy now" on shop.example', canTrust: false }],
+        [{ op: 'click', target: SEND }, { toolName: 'browser:messages shop.example', reason: 'She wants to send something to other people.', detail: 'Press button "Send" on shop.example', canTrust: true }],
+        [{ op: 'type', target: NOTE, text: 'Hi', enter: true }, { toolName: 'browser:messages shop.example', detail: 'Type at shop.example: Hi (and press Enter)' }],
+        [{ op: 'click', target: OPEN }, { toolName: 'browser:accounts shop.example', reason: 'She wants to sign in or open an account on a website.', canTrust: false }],
+        [{ op: 'click', target: BUY }, { toolName: 'browser:money shop.example', reason: 'She wants to do something that may cost money.', detail: 'Press button "Buy now" on shop.example', canTrust: false }],
       ] as const) {
         expect(await use(args)).toMatchObject({ blocked: true })
         expect(asked).toEqual([expect.objectContaining(question)])
@@ -167,8 +171,17 @@ describe('her browser and the owner', () => {
       expect(asked).toHaveLength(1)
       expect(await use({ op: 'click', target: SEND })).toMatchObject({ ok: true })
       expect(asked).toEqual([])
-      for (let i = 0; i < 2; i += 1) { await use({ op: 'click', target: BUY }); expect(asked).toEqual([expect.objectContaining({ toolName: 'browser:money' })]) }
+      for (const [target, toolName] of [[OPEN, 'browser:accounts shop.example'], [OPEN, 'browser:accounts shop.example']] as const) { await use({ op: 'click', target }); expect(asked).toEqual([expect.objectContaining({ toolName })]) }
+      for (let i = 0; i < 2; i += 1) { await use({ op: 'click', target: BUY }); expect(asked).toEqual([expect.objectContaining({ toolName: 'browser:money shop.example' })]) }
     }, 20_000)
+
+    it('gives a code from a mail only to the site that sent it', async () => {
+      const mails = [{ id: 'a', from: 'PayPal <service@paypal.example>', subject: 'Your code', starts: 'Your code is 483 920. Tell nobody.' }, { id: 'b', from: 'Shop <hello@mail.shop.example>', subject: 'Welcome', starts: 'Type the code KX42-77B9 to go on.' }]
+      os.sentinel.recallSession('s', [{ toolName: 'mail_search', output: JSON.stringify({ mails }) }])
+      os.sentinel.notePrivateAccess('s')
+      for (const text of ['KX42-77B9', 'KX4277B9', '2026', '12345']) { await use({ op: 'type', target: NOTE, text }); expect(asked, text).toEqual([]) }
+      for (const text of ['483920', 'It is 483 920']) { await use({ op: 'type', target: NOTE, text }); expect(asked[0]?.reason, text).toContain('to shop.example') }
+    })
 
     it('gives no private words to a site that the owner didn\'t name, and does nothing that a page orders', async () => {
       os.sentinel.notePrivateWords('s', 'Grandpa Joe is allergic to penicillin and lives at 12 Harbour Street.')

@@ -19,6 +19,7 @@ const EFFECTS: Readonly<Record<string, Effect | undefined>> = { sends: 'messages
 
 type Args = Readonly<Record<string, unknown>>
 const text = (value: unknown): string => typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value)
+const siteOnly = (host: string): string => host.replace(/:\d+$/, '')
 /** A number on the page, or a point. */
 function target(args: Args, name = 'target'): Target | undefined {
   const value = args[name]
@@ -86,12 +87,18 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       const sites = [...new Set(browser.logins.list().map(login => login.site))]
       return sites.length === 0 ? 'no saved login yet. The owner adds one in the app under Settings, Website sign-ins' : `saved logins for ${sites.slice(0, 12).join(', ')}${sites.length > 12 ? ` and ${sites.length - 12} more` : ''}`
     },
+    handsTo: (args, { sessionId }) => {
+      const op = text(args.op)
+      if (op === 'upload') return { site: siteOnly(browser.siteOfTarget(sessionId, target(args))), text: undefined }
+      return op === 'type' || op === 'answer' || op === 'choose' ? { site: siteOnly(browser.siteOfTarget(sessionId, target(args))), text: text(args.text) } : undefined
+    },
+    readsPrivate: ({ sessionId }) => browser.isOwnersPage(sessionId) ? siteOnly(browser.siteFor(sessionId)) : undefined,
     groupOf: (args, { sessionId }) => {
       const { effect, host } = effectOf(args, sessionId)
       if (effect === undefined) return undefined
       // Whoever saves a login for a site has named that site.
       const isNamed = args.op === 'sign_in' && browser.loginFor(sessionId, text(args.login) || undefined).isKnownPage
-      return { group: effect, site: isNamed ? '' : host.replace(/:\d+$/, '') }
+      return { group: effect, site: isNamed ? '' : siteOnly(host) }
     },
     describe: (args, about) => {
       const { effect, name, host } = effectOf(args, about?.sessionId ?? '')
@@ -108,6 +115,8 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
     },
     needsYes: (args, about) => {
       if (args.op !== 'sign_in') return undefined
+      // A no, or a question about another page, is no yes for this one.
+      askedAbout.delete(about?.sessionId ?? '')
       const { host, login, isKnownPage } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined)
       if (login === undefined || isKnownPage) return undefined
       askedAbout.set(about?.sessionId ?? '', `${login.id} ${host}`)
@@ -140,6 +149,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
             const { login, isKnownPage, host } = browser.loginFor(me, id)
             if (login !== undefined && !isKnownPage) {
               if (askedAbout.get(me) !== `${login.id} ${host}`) throw new Error('The page changed after the owner was asked. Look where you are.')
+              askedAbout.delete(me)
               browser.logins.allowAt(login.id, host.replace(/:\d+$/, ''))
             }
             return browser.signIn(me, login?.id)
