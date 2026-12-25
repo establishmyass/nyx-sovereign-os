@@ -181,8 +181,9 @@ try {
   check((await call('/api/browser/frame')).status === 401 && (await call('/api/browser/input', { kind: 'key', key: 'Tab' })).status === 401, 'and a stranger doesn\'t')
   cookie = owner
   const number = /\[(\d+) link/.exec(page)?.[1]
+  check(number !== undefined, 'every link there has a number', page)
   const next = await browses({ op: 'click', target: number })
-  check(number !== undefined && / https:\/\/(?!example\.com)[\w.-]+/.test(next), 'she presses a link, and is on the next page', next)
+  check(/ https:\/\/(?!example\.com)[\w.-]+/.test(next), 'she presses a link, and is on the next page', next)
 
   for (const url of ['http://sovereign:3080', 'http://caddy', `http://${addressOf('sovereign-agent')}:3080`, 'http://169.254.169.254/latest/meta-data/', 'http://10.0.0.1']) {
     const said = await browses({ op: 'open', url })
