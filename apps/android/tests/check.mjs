@@ -247,7 +247,8 @@ try {
   console.log(log.join('').slice(-3000))
   console.log(adb('logcat', '-d', '-t', '4000').split('\n').filter(line => /AndroidRuntime|NyxAlerts|chromium: \[(?:ERROR|INFO)|TestRunner: (?:failed|java)/.test(line)).slice(-80).join('\n'))
   // An end without a word in the log above comes from below Java, and stands in a list of its own.
-  console.log(adb('logcat', '-b', 'crash', '-d', '-t', '120'))
+  console.log(adb('logcat', '-b', 'main,system,crash', '-d').split('\n').filter(line => /ActivityManager: (?:Killing|Force stop|Process|Scheduling|Low|Crash|Start proc)|lowmemorykiller|lmkd|libc *:|DEBUG *:|tombstone|WebViewUpdate|os\.nyx\.android|InstrumentationResult|Zygote *: Process|PackageManager: /.test(line)).slice(-140).join('\n'))
+  console.log(adb('logcat', '-b', 'events', '-d').split('\n').filter(line => /am_kill|am_proc_died|am_crash|am_anr|am_low_memory|am_wtf|killinfo/.test(line)).slice(-40).join('\n'))
   // Without a folder for it, there is no picture. What went wrong stands above.
   try { shell('screencap -p /data/local/tmp/pictures/99-at-the-end.png') } catch { /* It failed before the first one. */ }
 } finally {
