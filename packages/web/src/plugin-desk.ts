@@ -4,8 +4,9 @@
  * @module @nyx-os/web/plugin-desk
  */
 
+import { lookup } from 'node:dns/promises'
 import { PluginHttpError, PluginSignIns, SignInProblem, sanitizeMcpSlug, type McpServerConfig, type McpServerRecord, type McpTransportKind, type NyxForgeService } from '@nyx-os/forge'
-import { isLocalHost, type CredentialsVault } from '@nyx-os/kernel'
+import { isBlockedPrivateIp, isLocalHost, type CredentialsVault } from '@nyx-os/kernel'
 import { RequestError, text, type JsonBody } from './json-route.ts'
 import { PLUGIN_PICKS } from './ready-made.ts'
 
@@ -14,7 +15,18 @@ export const WAY_BACK = '/plugin-signed-in'
 /** Says who she is, for services that read it at an address instead of keeping a list. */
 export const WHO_SHE_IS = '/plugin-client.json'
 const MOST = 40
-const A_QUARTER_OF_AN_HOUR = 15 * 60_000
+/** So long a sign-in stays open. The services themselves allow about the same. */
+const TEN_MINUTES = 10 * 60_000
+
+/** A value that only the owner has. */
+export interface Asked {
+  readonly name: string
+  /** What the guide shows in its place. */
+  readonly example: string
+  readonly isKey: boolean
+  /** The guide leaves it empty, so it may stay so. */
+  readonly mayBeEmpty: boolean
+}
 
 /** What the owner pasted, understood. `asks` are the values that they still have to fill in. */
 export interface PastedPlugin {
@@ -25,11 +37,53 @@ export interface PastedPlugin {
   readonly args?: readonly string[]
   readonly env?: Readonly<Record<string, string>>
   readonly headers?: Readonly<Record<string, string>>
-  readonly asks: readonly string[]
+  readonly asks: readonly Asked[]
 }
 
 /** A value that the guide of a plugin leaves open, such as `<YOUR_TOKEN>` or `ntn_****`. */
-const isBlank = (value: string): boolean => value.trim() === '' || /<[^>]*>|\$\{[^}]*\}|\*{3,}|\byour[-_ ]|_here\b|^x{3,}$|\.\.\.$/i.test(value)
+const isBlank = (value: string): boolean => value.length < 200 && /<[^>]*>|\$\{[^}]*\}|\*{3,}|\byour[-_ ]|_here\b|^x{3,}$|\.\.\.$/i.test(value)
+
+const KEY_NAME = /(?:[a-z]*(?:key|token|secret|passw(?:or)?d|passphrase)s?|(?<![a-z])(?:pass|pwd|auth|authorization|credentials?|cookies?|bearer|pat|jwt))(?![a-z])/i
+const PLAIN_NAME = /(?:^|[^a-z])(?:dir|directory|folder|file|path|root|host|port|user|username|name|email|region|zone|env|level|lang|language|mode|model)$/i
+const KNOWN_KEYS = /^(?:[sprw]k[-_]|gh[a-z]_|github_pat_|glpat-|xox[a-z]-|ntn_|secret_|lin_api_|eyJ|AKIA|AIza|Bearer\s|Basic\s)/
+const PLAIN_VALUE = /^(?:https?:\/\/[^@?]*|[~./].*|[a-z]:\\.*|\d{1,7}|true|false)$/i
+const LOOKS_RANDOM = /^(?=.*\d)(?=.*[a-z])[\w+=-]{24,}$/i
+
+/** Whether a value is a key. What is one is kept in the vault, and blacked out in all that she reads. Other settings stay readable, or a folder's name would be black everywhere. */
+function isKey(name: string, value: string, isFromOwner = false): boolean {
+  if (KNOWN_KEYS.test(value) || /:\/\/[^/\s@]*:[^/\s@]+@/.test(value)) return true
+  if (value === '' || PLAIN_NAME.test(name)) return false
+  return KEY_NAME.test(name.replace(/([a-z])([A-Z])/g, '$1_$2')) || LOOKS_RANDOM.test(value) || isFromOwner && !PLAIN_VALUE.test(value)
+}
+
+/** An address with a key in it, as Zapier and others hand them out. */
+const hasKey = (address: URL): boolean => address.search !== '' || address.username !== '' || address.password !== '' || address.pathname.split('/').some(part => KNOWN_KEYS.test(part) || LOOKS_RANDOM.test(part))
+
+/** The value in a word of a command, with its name: `--api-key=x`, `KEY=x`, `Authorization: x`, or the word after `--api-key`. */
+function valueIn(args: readonly string[], at: number): { readonly name: string, readonly start: string, readonly value: string } {
+  const word = args[at] ?? ''
+  const find = (part: string): RegExpExecArray | null => /^(?:--?)?([A-Za-z][\w-]*)(?:=|:\s+|:(?=\$))(.*)$/s.exec(part)
+  let own = find(word)
+  // As in `--header=X-Key: x`, where the name that matters is the second one.
+  if (own !== null && /^(?:header|env|H|e)$/.test(own[1] ?? '')) own = find(own[2] ?? '') ?? own
+  if (own !== null) return { name: own[1] ?? '', start: word.slice(0, word.length - (own[2] ?? '').length), value: own[2] ?? '' }
+  const before = args[at - 1] ?? ''
+  return { name: /^--?[A-Za-z][\w-]*$/.test(before) && !word.startsWith('-') ? before.replace(/^-+/, '') : '', start: '', value: word }
+}
+
+const askFor = (name: string, value: string): Asked => ({ name, example: value, isKey: isKey(name, '-', value !== ''), mayBeEmpty: value === '' })
+const asksIn = (values: Readonly<Record<string, string>>): Asked[] => Object.entries(values).filter(([, value]) => value === '' || isBlank(value)).map(([name, value]) => askFor(name, value))
+/** A program fills in `${NAME}` itself when it gets NAME. */
+const isOpen = (value: string, env: Readonly<Record<string, string>>): boolean => isBlank(value) && !([...value.matchAll(/\$\{(\w+)\}/g)].some(found => (found[1] ?? '') in env))
+const nameOfBlank = (name: string, value: string): string => name || value.replace(/[<>${}]/g, '').trim()
+const asksInWords = (args: readonly string[], env: Readonly<Record<string, string>>): Asked[] => args.map((_word, at) => valueIn(args, at)).filter(({ value }) => isOpen(value, env)).map(({ name, value }) => askFor(nameOfBlank(name, value), value))
+
+/** What the owner typed, in the place of a blank. `Bearer <TOKEN>` keeps its first word. */
+function fill(example: string, typed: string): string {
+  const scheme = /^(?:Bearer|Basic|Token)\s+/i.exec(example)?.[0] ?? ''
+  const value = typed.trim()
+  return value.toLowerCase().startsWith(scheme.trim().toLowerCase()) ? value : scheme + value
+}
 
 /** A command as a guide shows it, in its words. Nothing in it is run by a shell. */
 export function wordsOfCommand(line: string): string[] {
@@ -58,6 +112,56 @@ function nameOf(words: readonly string[]): string {
 /** `mcp.linear.app` is "linear". */
 const nameOfHost = (host: string): string => /^[\d.]+$|^\[/.test(host) ? 'plugin' : host.replace(/^(?:www|mcp|api|ai)\./, '').split('.')[0] ?? 'plugin'
 
+const isAddress = (word: string): boolean => /^https?:\/\//i.test(word)
+/** The name and the value of a header, as in `Authorization: Bearer x`. */
+const headerIn = (word: string): Record<string, string> => { const found = /^([\w-]+)\s*:\s*(.*)$/s.exec(word); return found === null ? {} : { [found[1] ?? '']: found[2] ?? '' } }
+/** Programs that open a way to a service. She goes there herself, and signs in there herself. */
+const isBridge = (word: string): boolean => /^mcp-remote(?:@[\w.-]+)?$/.test(word)
+
+function online(name: string, address: string, headers: Readonly<Record<string, string>>): PastedPlugin {
+  if (!URL.canParse(address)) throw new RequestError('That is no whole address.')
+  return { name: name || nameOfHost(new URL(address).hostname), transport: 'http', address, headers, asks: asksIn(headers) }
+}
+
+function program(name: string, words: readonly string[], env: Readonly<Record<string, string>>): PastedPlugin {
+  const [command, ...args] = words
+  const bridge = words.findIndex(isBridge)
+  const address = bridge < 0 ? undefined : words.slice(bridge + 1).find(isAddress)
+  if (address !== undefined) {
+    const headers = Object.assign({}, ...words.filter((_word, at) => ['--header', '-H'].includes(words[at - 1] ?? '')).map(headerIn)) as Record<string, string>
+    return online(name, address, Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, value.replace(/\$\{(\w+)\}/g, (all, from: string) => env[from] ?? all)])))
+  }
+  if (command === undefined || !/^[\w@./\\:-]+$/.test(command)) throw new RequestError('Paste an address, a command, or the block from the plugin\'s guide.')
+  return { name: name || nameOf(words), transport: 'stdio', command, args, env, asks: [...asksIn(env), ...asksInWords(args, env)].filter((item, at, all) => all.findIndex(other => other.name === item.name) === at) }
+}
+
+/** `claude mcp add notes https://…` and the like: a line for another assistant, with the plugin in it. */
+function fromAssistant(words: readonly string[]): PastedPlugin | undefined {
+  if (!/^(?:claude|codex|gemini|code|cursor|qwen|droid|amp)$/.test(words[0] ?? '')) return undefined
+  const block = words.findIndex(word => word.startsWith('{'))
+  if (block >= 0) { const found = readPasted(words[block] ?? ''); const before = words[block - 1] ?? ''; return { ...found, name: /^[A-Za-z][\w-]*$/.test(before) && words[1] === 'mcp' ? before : found.name } }
+  const at = words.indexOf('add')
+  if (at < 0) return undefined
+  const plain: string[] = []
+  const headers: Record<string, string> = {}
+  const env: Record<string, string> = {}
+  let address = ''
+  for (let i = at + 1; i < words.length; i += 1) {
+    const word = words[i] ?? ''
+    if (word === '--') { plain.push(...words.slice(i + 1)); break }
+    if (!word.startsWith('-') || plain.length > 1 && !isAddress(plain[1] ?? '')) { plain.push(word); continue }
+    const joined = /^(--[\w-]+)=(.*)$/s.exec(word)
+    const [flag, value] = joined === null ? [word, words[i += 1] ?? ''] : [joined[1] ?? '', joined[2] ?? '']
+    if (flag === '--header' || flag === '-H') Object.assign(headers, headerIn(value))
+    else if (flag === '--env' || flag === '-e') env[value.split('=')[0] ?? ''] = value.split('=').slice(1).join('=')
+    else if (flag === '--url') address = value
+  }
+  const [name = '', ...rest] = plain
+  address ||= isAddress(rest[0] ?? '') ? rest[0] ?? '' : ''
+  if (address !== '') return online(name, address, headers)
+  return rest.length === 0 ? undefined : program(name, rest, env)
+}
+
 /** An address, a command, or the block of settings that most plugins show in their guide. */
 export function readPasted(pasted: string): PastedPlugin {
   const said = pasted.trim()
@@ -69,31 +173,23 @@ export function readPasted(pasted: string): PastedPlugin {
       throw new RequestError('This block isn\'t whole. Copy it once more, from the first { to the last }.')
     }
     const all = (block.mcpServers ?? block.servers ?? (typeof block.mcp === 'object' && block.mcp !== null ? (block.mcp as Record<string, unknown>).servers : undefined) ?? block) as Record<string, unknown>
-    const [name, one] = 'command' in all || 'url' in all ? ['', all] : Object.entries(all)[0] ?? ['', {}]
-    const { command, args, env, url, headers } = (one ?? {}) as Record<string, unknown>
-    if (typeof url === 'string') {
-      if (!URL.canParse(url)) throw new RequestError('That is no whole address.')
-      return { name: name || nameOfHost(new URL(url).hostname), transport: 'http', address: url, headers: texts(headers), asks: Object.entries(texts(headers)).filter(([, value]) => isBlank(value)).map(([key]) => key) }
-    }
+    const [name, one] = 'command' in all || 'url' in all ? [typeof all.name === 'string' ? all.name : '', all] : Object.entries(all)[0] ?? ['', {}]
+    const { command, args, env, url, serverUrl, headers } = (one ?? {}) as Record<string, unknown>
+    const place = typeof url === 'string' ? url : serverUrl
+    if (typeof place === 'string') return online(name, place, texts(headers))
     if (typeof command !== 'string') throw new RequestError('She finds no address and no command in this block.')
-    const words = Array.isArray(args) ? args.map(String) : []
-    return { name: name || nameOf([command, ...words]), transport: 'stdio', command, args: words, env: texts(env), asks: Object.entries(texts(env)).filter(([, value]) => isBlank(value)).map(([key]) => key) }
+    return program(name, [command, ...(Array.isArray(args) ? args.map(String) : [])], texts(env))
   }
-  // Also the address in the middle of a command for another assistant, as in "mcp add … https://…".
-  const address = /^https?:\/\/\S+$/i.exec(said)?.[0] ?? (/\bmcp(?:-remote)?\b.*\bhttps?:\/\//is.test(said) ? /https?:\/\/[^\s"']+/i.exec(said)?.[0] : undefined)
-  if (address !== undefined) {
-    if (!URL.canParse(address)) throw new RequestError('That is no whole address.')
-    return { name: nameOfHost(new URL(address).hostname), transport: 'http', address, headers: {}, asks: [] }
-  }
+  if (/^https?:\/\/\S+$/i.test(said)) return online('', said, {})
   const words = wordsOfCommand(said)
+  const forOther = fromAssistant(words)
+  if (forOther !== undefined) return forOther
   const env: Record<string, string> = {}
   for (let set = /^([A-Za-z_]\w*)=(.*)$/s.exec(words[0] ?? ''); set !== null; set = /^([A-Za-z_]\w*)=(.*)$/s.exec(words[0] ?? '')) {
     env[set[1] ?? ''] = set[2] ?? ''
     words.shift()
   }
-  const [command, ...args] = words
-  if (command === undefined || !/^[\w@./\\:-]+$/.test(command)) throw new RequestError('Paste an address, a command, or the block from the plugin\'s guide.')
-  return { name: nameOf(words), transport: 'stdio', command, args, env, asks: Object.entries(env).filter(([, value]) => isBlank(value)).map(([key]) => key) }
+  return program('', words, env)
 }
 
 /** What went wrong with a plugin, in words that say what to do. */
@@ -129,6 +225,8 @@ export interface PluginView {
   readonly where: string
   readonly isProgram: boolean
   readonly isSignedIn: boolean
+  /** How the owner lets her in there again: by a sign-in, by another token, or not at all. */
+  readonly way: 'sign-in' | 'token' | ''
   readonly pick: string
   readonly tools: readonly { readonly name: string, readonly about: string }[]
 }
@@ -137,7 +235,7 @@ export interface PluginView {
 export interface AddAnswer {
   readonly name?: string
   readonly plugin?: PluginView
-  readonly asks?: readonly string[]
+  readonly asks?: readonly Asked[]
   readonly sure?: string
   readonly signIn?: { readonly url: string, readonly state: string, readonly host: string }
 }
@@ -147,7 +245,7 @@ export class PluginDesk {
   private readonly forge: () => NyxForgeService
   private readonly vault: () => CredentialsVault
   /** What waits for the owner to come back from a service, and how it ended. */
-  private readonly waiting = new Map<string, { readonly name: string, readonly config: McpServerConfig, readonly since: number, readonly address?: string }>()
+  private readonly waiting = new Map<string, { readonly name: string, readonly config: McpServerConfig, readonly secrets: Readonly<Record<string, string>>, readonly since: number }>()
   private readonly ended = new Map<string, SignInEnd>()
   private readonly listeners = new Map<string, () => void>()
 
@@ -158,21 +256,28 @@ export class PluginDesk {
 
   show(plugin: McpServerRecord): PluginView {
     const { config, enabled, lastError, tools, transport } = plugin
-    const isSignedOut = config.isSignedIn === true && lastError.includes(' 401 ')
-    const address = transport === 'http' ? this.vault().resolve(addressName(plugin.name)) ?? config.url ?? '' : ''
+    const way = wayInto(plugin)
+    const isSignedOut = way === 'sign-in' && isRefused(plugin)
+    const address = this.addressOf(plugin)
     return {
       id: plugin.name, name: labelOf(plugin),
       state: !enabled ? 'off' : lastError === '' ? 'works' : isSignedOut ? 'signed-out' : 'broken',
-      words: lastError === '' ? '' : isSignedOut ? 'Your sign-in there ran out.' : wordsForTrouble(errorFrom(lastError), labelOf(plugin)),
-      where: transport === 'http' ? URL.canParse(address) ? new URL(address).host : '' : [config.command, ...config.args ?? []].join(' '),
-      isProgram: transport === 'stdio', isSignedIn: config.isSignedIn === true, pick: PLUGIN_PICKS.find(item => item.address === config.url)?.id ?? '',
+      words: lastError === '' ? '' : isSignedOut ? config.isSignedIn === true ? 'Your sign-in there ran out.' : 'It wants you to sign in there.' : wordsForTrouble(errorFrom(lastError), labelOf(plugin)),
+      where: transport === 'http' ? address?.host ?? '' : lineOf(plugin),
+      isProgram: transport === 'stdio', isSignedIn: config.isSignedIn === true, way, pick: PLUGIN_PICKS.find(item => item.address === config.url)?.id ?? '',
       tools: tools.map(tool => ({ name: tool.name, about: firstWords(tool.description) })),
     }
   }
 
+  private addressOf({ config }: McpServerRecord): URL | undefined {
+    const address = (config.url ?? '').replace(A_KEY, (_all, key: string) => this.vault().resolve(key) ?? '')
+    return URL.canParse(address) ? new URL(address) : undefined
+  }
+
   /** A name that no other plugin has. Adding the same service again changes the one from before. */
   private freeName(wanted: string, isSame: (plugin: McpServerRecord) => boolean): string {
-    const slug = sanitizeMcpSlug(wanted)
+    // One line at most between two words. Two of them stand between the name of a plugin and the name of a key.
+    const slug = sanitizeMcpSlug(wanted).replace(/_{2,}/g, '_')
     const all = this.forge().listMcpServers()
     const same = all.find(isSame)
     if (same !== undefined) return same.name
@@ -197,67 +302,87 @@ export class PluginDesk {
 
   /** @param wayBack where a service may send the owner back to. Without it, only plugins without a sign-in work. */
   async add(body: JsonBody, wayBack?: () => string): Promise<AddAnswer> {
+    if (typeof body.id === 'string') return this.letInAgain(this.known(body.id), tokenIn(body), wayBack)
     const pick = PLUGIN_PICKS.find(item => item.id === body.pick)
     if (body.pick !== undefined && pick === undefined) throw new RequestError('There is no such plugin.')
+    const given = texts(body.values)
+    // A guide must not get at a key that she has for something else.
+    if ([text(body.pasted), ...Object.values(given)].some(words => words.includes('{{'))) throw new RequestError('This asks for a key of hers by its name, so she didn\'t take it.')
     const pasted = pick === undefined ? readPasted(text(body.pasted).slice(0, 20_000)) : undefined
     const label = pick?.name ?? (text(body.name).replace(/\s+/g, ' ').slice(0, 40) || tidy(pasted?.name ?? 'Plugin'))
-    const token = text(body.token)
-    if (/\s/.test(token)) throw new RequestError('A token has no spaces in it. Copy it again.')
-    const given = texts(body.values)
-    const missing = (pasted?.asks ?? []).filter(key => (given[key] ?? '').trim() === '')
+    const token = tokenIn(body)
+    const missing = (pasted?.asks ?? []).filter(({ name, mayBeEmpty }) => mayBeEmpty ? given[name] === undefined : (given[name] ?? '').trim() === '')
     if (missing.length > 0) return { asks: missing, name: label }
-    return pasted?.transport === 'stdio' ? this.addProgram(pasted, label, given, body.isSure === true) : this.addService(pick?.address ?? pasted?.address ?? '', pick?.how, label, token, { ...pasted?.headers, ...only(given, Object.keys(pasted?.headers ?? {})) }, wayBack)
+    return pasted?.transport === 'stdio' ? this.addProgram(pasted, label, given, body.isSure === true) : this.addService(pick?.address ?? pasted?.address ?? '', pick?.how, label, token, filled(pasted?.headers ?? {}, given), new Set(Object.keys(given)), wayBack)
   }
 
   private async addProgram(pasted: PastedPlugin, label: string, given: Readonly<Record<string, string>>, isSure: boolean): Promise<AddAnswer> {
-    const line = [pasted.command, ...pasted.args ?? []].join(' ')
-    if (!isSure) return { sure: line, name: label }
-    const name = this.freeName(label, plugin => plugin.transport === 'stdio' && [plugin.config.command, ...plugin.config.args ?? []].join(' ') === line)
-    const secrets: Record<string, string> = {}
-    const env: Record<string, string> = {}
-    for (const [key, value] of Object.entries({ ...pasted.env, ...only(given, Object.keys(pasted.env ?? {})) })) {
-      const secret = `PLUGIN_${name}_${key}`.toUpperCase().replace(/[^A-Z0-9_]/g, '_')
-      secrets[secret] = value.trim()
-      env[key] = `{{secret:${secret}}}`
+    const env = filled(pasted.env ?? {}, given)
+    const args = (pasted.args ?? []).map((_word, at, all) => {
+      const { name, start, value } = valueIn(all, at)
+      const isAsked = isOpen(value, env)
+      const now = isAsked ? fill(value, given[nameOfBlank(name, value)] ?? '') : value
+      return { name: name || 'word', start, value: now, isKey: isKey(name, now, isAsked) }
+    })
+    const isKeyIn = (key: string): boolean => isKey(key, env[key] ?? '', given[key] !== undefined)
+    const line = [pasted.command, ...args.map(({ start, value, isKey: hides }) => start + (hides ? '…' : value))].join(' ')
+    if (!isSure) return { sure: [...Object.entries(env).map(([key, value]) => `${key}=${isKeyIn(key) ? '…' : value}`), line].join(' '), name: label }
+    const name = this.freeName(label, plugin => plugin.transport === 'stdio' && lineOf(plugin) === line)
+    const keep = keeperFor(name)
+    const config: McpServerConfig = {
+      label, command: pasted.command ?? '',
+      args: args.map(({ name: key, start, value, isKey: hides }) => start + (hides ? keep(key, value) : value)),
+      env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, isKeyIn(key) ? keep(key, value) : value])),
+      // The first start may have to fetch the program.
+      timeoutMs: 120_000,
     }
-    // The first start may have to fetch the program.
-    const config: McpServerConfig = { label, command: pasted.command ?? '', args: pasted.args ?? [], env, timeoutMs: 120_000 }
-    return { plugin: this.show(await this.connectWith(name, 'stdio', config, secrets)) }
+    return { plugin: this.show(await this.connectWith(name, 'stdio', config, keep.secrets)) }
   }
 
-  private async addService(typed: string, how: 'sign-in' | 'token' | undefined, label: string, token: string, own: Readonly<Record<string, string>>, wayBack: (() => string) | undefined): Promise<AddAnswer> {
+  private async addService(typed: string, how: 'sign-in' | 'token' | undefined, label: string, token: string, own: Readonly<Record<string, string>>, isFromOwner: ReadonlySet<string>, wayBack: (() => string) | undefined): Promise<AddAnswer> {
     const address = URL.canParse(typed) ? new URL(typed) : undefined
-    if (address === undefined || address.protocol !== 'https:' && !(address.protocol === 'http:' && isLocalHost(address.hostname))) throw new RequestError('An address on the internet starts with https://.')
-    const isPick = how !== undefined
-    const name = this.freeName(label, plugin => plugin.config.url === address.href || this.vault().resolve(addressName(plugin.name)) === address.href)
-    if (how === 'token' && token === '' && !this.vault().has(PluginSignIns.tokenName(name))) throw new RequestError('Paste the token first.')
-    const secrets: Record<string, string> = {}
-    const headers: Record<string, string> = {}
-    for (const [key, value] of Object.entries(own)) {
-      const secret = `PLUGIN_${name}_${key}`.toUpperCase().replace(/[^A-Z0-9_]/g, '_')
-      secrets[secret] = value.trim()
-      headers[key] = `{{secret:${secret}}}`
-    }
-    if (token !== '') secrets[PluginSignIns.tokenName(name)] = token.replace(/^Bearer\s+/i, '')
-    if (token !== '' || how === 'token') headers.Authorization = `Bearer {{secret:${PluginSignIns.tokenName(name)}}}`
-    // An address of one's own often has a key in it, so it is kept like one.
-    if (!isPick) secrets[addressName(name)] = address.href
-    const config: McpServerConfig = { label, isOwnersChoice: true, url: isPick ? address.href : `{{secret:${addressName(name)}}}`, headers }
+    if (address === undefined || address.protocol !== 'https:' && !(address.protocol === 'http:' && await isAtHome(address.hostname))) throw new RequestError('An address on the internet starts with https://.')
+    const isSame = (plugin: McpServerRecord): boolean => plugin.transport === 'http' && this.addressOf(plugin)?.href === address.href
+    const name = this.freeName(label, isSame)
+    const before = this.forge().listMcpServers().find(isSame)
+    if (before?.config.isSignedIn === true && token === '' && Object.keys(own).length === 0) return this.letInAgain(before, '', wayBack)
+    if (how === 'token' && token === '' && before === undefined) throw new RequestError('Paste the token first.')
+    const keep = keeperFor(name)
+    const headers = Object.fromEntries(Object.entries(own).map(([key, value]) => [key, isKey(key, value, isFromOwner.has(key)) ? keep(key, value) : value]))
+    if (token !== '') { headers.Authorization = `Bearer {{secret:${PluginSignIns.tokenName(name)}}}`; keep.secrets[PluginSignIns.tokenName(name)] = token }
+    // An address of one's own often has a key in it. Then it is kept like one.
+    const url = hasKey(address) ? keep('ADDRESS', address.href) : address.href
+    const config: McpServerConfig = { label, isOwnersChoice: true, url, headers }
     try {
-      return { plugin: this.show(await this.connectWith(name, 'http', config, secrets)) }
+      return { plugin: this.show(await this.connectWith(name, 'http', config, keep.secrets)) }
     } catch (error) {
-      const asksToSignIn = error instanceof PluginHttpError && error.status === 401 && headers.Authorization === undefined && how !== 'token'
-      if (!asksToSignIn) throw error
-      if (wayBack === undefined) throw new RequestError(`You sign in at ${label} in your browser. Add it in her app, under Connections, Plugins.`)
-      const back = wayBack()
-      const { url, state } = await this.forge().beginPluginSignIn({
-        name, address, challenge: error.challenge, returnTo: `${back}${WAY_BACK}`,
-        ...(back.startsWith('https:') ? { clientPage: `${back}${WHO_SHE_IS}` } : {}),
-      })
-      for (const [key, item] of this.waiting) if (item.name === name || Date.now() - item.since > A_QUARTER_OF_AN_HOUR) { this.waiting.delete(key); this.ended.delete(key) }
-      this.waiting.set(state, { name, since: Date.now(), ...(isPick ? {} : { address: address.href }), config: { ...config, isSignedIn: true, headers: { ...headers, Authorization: `Bearer {{secret:${PluginSignIns.tokenName(name)}}}` } } })
-      return { signIn: { url, state, host: new URL(url).host }, name: label }
+      if (!(error instanceof PluginHttpError) || error.status !== 401 || headers.Authorization !== undefined || how === 'token') throw error
+      return this.signIn(name, address, config, keep.secrets, error.challenge, wayBack)
     }
+  }
+
+  /** A new token for a plugin that is there, or another sign-in. The one from before works on until this one does. */
+  private async letInAgain(plugin: McpServerRecord, token: string, wayBack: (() => string) | undefined): Promise<AddAnswer> {
+    const address = this.addressOf(plugin)
+    if (plugin.transport !== 'http' || address === undefined) throw new RequestError('This plugin has no sign-in.')
+    const { isSignedIn: _before, ...config } = plugin.config
+    if (token === '') return this.signIn(plugin.name, address, config, {}, undefined, wayBack)
+    const key = PluginSignIns.tokenName(plugin.name)
+    return { plugin: this.show(await this.connectWith(plugin.name, 'http', { ...config, headers: { ...config.headers, Authorization: `Bearer {{secret:${key}}}` } }, { [key]: token })) }
+  }
+
+  private async signIn(name: string, address: URL, config: McpServerConfig, secrets: Readonly<Record<string, string>>, challenge: string | undefined, wayBack: (() => string) | undefined): Promise<AddAnswer> {
+    const label = config.label ?? name
+    if (wayBack === undefined) throw new RequestError(`You sign in at ${label} in your browser. Add it in her app, under Connections, Plugins.`)
+    const back = wayBack()
+    const { url, state } = await this.forge().beginPluginSignIn({
+      name, address, returnTo: `${back}${WAY_BACK}`, ...(challenge === undefined ? {} : { challenge }),
+      ...(back.startsWith('https:') ? { clientPage: `${back}${WHO_SHE_IS}` } : {}),
+    })
+    for (const [key, item] of this.waiting) if (item.name === name || isOver(item)) this.waiting.delete(key)
+    for (const key of [...this.ended.keys()].slice(0, -20)) this.ended.delete(key)
+    this.waiting.set(state, { name, secrets, since: Date.now(), config: { ...config, isSignedIn: true, headers: { ...config.headers, Authorization: `Bearer {{secret:${PluginSignIns.tokenName(name)}}}` } } })
+    return { signIn: { url, state, host: new URL(url).host }, name: label }
   }
 
   /** The owner is back from the service. */
@@ -269,14 +394,10 @@ export class PluginDesk {
     try {
       const name = await this.forge().finishPluginSignIn({ state, code: url.searchParams.get('code') ?? '', error: url.searchParams.get('error') ?? '', issuer: url.searchParams.get('iss') ?? '' })
       if (open === undefined) throw new SignInProblem('This sign-in is too old. Press "Connect" once more.')
-      if (open.address !== undefined) this.vault().setSecret(addressName(name), open.address)
-      end = { plugin: this.show(await this.forge().connectMcpServer({ name, transport: 'http', config: open.config })) }
+      end = { plugin: this.show(await this.connectWith(name, 'http', open.config, open.secrets)) }
     } catch (error) {
       // Nothing stays of a plugin that never was there.
-      if (open !== undefined && !this.forge().listMcpServers().some(plugin => plugin.name === open.name)) {
-        this.vault().deleteSecret(addressName(open.name))
-        this.forge().removeMcpServer(open.name)
-      }
+      if (open !== undefined && !this.forge().listMcpServers().some(plugin => plugin.name === open.name)) this.forge().removeMcpServer(open.name)
       end = { problem: wordsForTrouble(error, label) }
     }
     this.waiting.delete(state)
@@ -287,7 +408,9 @@ export class PluginDesk {
 
   /** Wait up to 20 seconds for the owner to come back from the service. */
   async wait(state: string): Promise<SignInEnd | undefined> {
-    if (this.waiting.has(state)) await new Promise<void>((resolve) => {
+    const open = this.waiting.get(state)
+    if (open !== undefined && isOver(open)) this.waiting.delete(state)
+    else if (open !== undefined) await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 20_000)
       this.listeners.set(state, () => { clearTimeout(timer); resolve() })
     }).finally(() => { this.listeners.delete(state) })
@@ -305,17 +428,56 @@ export class PluginDesk {
 
   /** Take a plugin out, with every key that only it had. */
   remove(id: string): boolean {
-    const { name, config } = this.known(id)
-    const own = [...JSON.stringify(config).matchAll(/\{\{secret:(PLUGIN_[A-Z0-9_]+)\}\}/g)].map(found => found[1] ?? '')
-    for (const key of [...own, addressName(name)]) this.vault().deleteSecret(key)
-    return this.forge().removeMcpServer(name)
+    return this.forge().removeMcpServer(this.known(id).name)
   }
 }
 
 const labelOf = (plugin: McpServerRecord): string => plugin.config.label ?? plugin.name
-const addressName = (name: string): string => `PLUGIN_${name.toUpperCase()}_ADDRESS`
+const A_KEY = /\{\{secret:([A-Z0-9_]+)\}\}/g
+/** The command of a program as the owner may see it, without its keys. */
+const lineOf = ({ config }: McpServerRecord): string => [config.command, ...config.args ?? []].join(' ').replace(A_KEY, '…')
+const isRefused = ({ lastError }: McpServerRecord): boolean => lastError.startsWith('The plugin answered 401 ')
+const isOver = ({ since }: { readonly since: number }): boolean => Date.now() - since > TEN_MINUTES
+
+function wayInto(plugin: McpServerRecord): PluginView['way'] {
+  const { config, transport } = plugin
+  if (transport !== 'http') return ''
+  if (config.isSignedIn === true) return 'sign-in'
+  // Some services show their tools to everybody, and want a sign-in only when one of them is used.
+  return config.headers?.Authorization !== undefined ? 'token' : isRefused(plugin) ? 'sign-in' : ''
+}
+
+/** Puts keys aside for the vault. In the settings stands only where each one is. */
+function keeperFor(plugin: string): ((name: string, value: string) => string) & { readonly secrets: Record<string, string> } {
+  const secrets: Record<string, string> = {}
+  return Object.assign((name: string, value: string): string => {
+    const wanted = `PLUGIN_${plugin}__${name}`.toUpperCase().replace(/[^A-Z0-9_]/g, '_')
+    // Only the key itself, so that it is also found where it stands without this word.
+    const scheme = /^(?:Bearer|Basic|Token)\s+/i.exec(value)?.[0] ?? ''
+    const own = value.slice(scheme.length)
+    let key = wanted
+    for (let i = 2; secrets[key] !== undefined && secrets[key] !== own; i += 1) key = `${wanted}_${i}`
+    secrets[key] = own
+    return `${scheme}{{secret:${key}}}`
+  }, { secrets })
+}
+
+/** An address in the owner's own network, also under a name of its own. There, many services have no https. */
+async function isAtHome(host: string): Promise<boolean> {
+  if (isLocalHost(host)) return true
+  const found = await lookup(host, { all: true }).catch(() => [])
+  return found.length > 0 && found.every(item => isBlockedPrivateIp(item.address))
+}
+
+function tokenIn(body: JsonBody): string {
+  const token = text(body.token).replace(/^Bearer\s+/i, '')
+  if (/\s/.test(token)) throw new RequestError('A token has no spaces in it. Copy it again.')
+  return token
+}
+
+/** The values with what the owner typed in their blanks. */
+const filled = (values: Readonly<Record<string, string>>, given: Readonly<Record<string, string>>): Record<string, string> => Object.fromEntries(Object.entries(values).map(([key, value]) => [key, given[key] === undefined ? value : fill(value, given[key] ?? '')]))
 /** `home-assistant` as a name to read. */
 const tidy = (name: string): string => { const plain = name.replace(/[-_]+/g, ' ').trim(); return plain.charAt(0).toUpperCase() + plain.slice(1) }
-const only = (values: Readonly<Record<string, string>>, keys: readonly string[]): Record<string, string> => Object.fromEntries(keys.filter(key => (values[key] ?? '').trim() !== '').map(key => [key, values[key] ?? '']))
 /** The error of an earlier try, of which only the words were kept. */
 const errorFrom = (words: string): Error => { const status = /^The plugin answered (\d{3}) to/.exec(words)?.[1]; return status === undefined ? new Error(words) : new PluginHttpError(Number(status), '', '') }

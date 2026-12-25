@@ -251,9 +251,9 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const reasonOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
   /** A key that stays invisible. An empty one goes back. */
-  const askKey = async (label: string): Promise<string> => {
+  const askKey = async (label: string, about = 'Enter to go back'): Promise<string> => {
     for (;;) {
-      const key = await questions.askSecret(`${label} (Enter to go back)`)
+      const key = await questions.askSecret(`${label} (${about})`)
       if (key === '' || (!/\s/.test(key) && key.length >= 8)) return key
       say('That doesn\'t look right. Copy it again, without spaces.')
     }
@@ -419,8 +419,12 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     const answer = await desk.add(wanted)
     if (answer.asks !== undefined) {
       const values: Record<string, string> = {}
-      for (const name of answer.asks) values[name] = await askKey(name)
-      if (Object.values(values).includes('')) return
+      for (const { name, example, isKey, mayBeEmpty } of answer.asks) {
+        const about = mayBeEmpty ? 'Enter leaves it empty' : 'Enter to go back'
+        const value = isKey ? await askKey(name, about) : await questions.ask(`${name}${example === '' ? '' : `, like ${example}`} (${about})`)
+        if (value === '' && !mayBeEmpty) return
+        values[name] = value
+      }
       await addPlugin({ ...wanted, values })
     } else if (answer.sure !== undefined) {
       say(`\nThis runs a program from somebody else on her server:\n\n  ${answer.sure}\n`)

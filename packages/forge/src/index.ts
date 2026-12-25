@@ -4,6 +4,8 @@
  * @module @nyx-os/forge
  */
 
+import { mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import {
   BaseNyxService,
   defineTool,
@@ -36,6 +38,7 @@ import {
 } from './executor.ts'
 import { PluginSignIns } from './mcp-sign-in.ts'
 import {
+  HELLO,
   PluginClients,
   PluginHttpError,
   sanitizeMcpSlug,
@@ -99,7 +102,7 @@ export interface NyxForgeOptions {
   readonly registerTools?: boolean
   readonly autoQuarantineDrift?: boolean
   readonly fetchFn?: typeof fetch
-  /** Where files from mail go, where files for mail come from, and where the program of a plugin starts. */
+  /** Where files from mail go, and where files for mail come from. */
   readonly workspaceRoot?: string
 }
 
@@ -170,14 +173,30 @@ function readConfig(raw: unknown): McpServerConfig {
   }
 }
 
-/** Why the owner has to see a plugin before she adds it, whatever they allowed in general. */
-function whyAskForPlugin(config: McpServerConfig): string | undefined {
-  const keys = secretsOf(config).join(' and ')
-  if (config.url === undefined) return `She wants to add a plugin that is a program from somebody else. It runs on her server${keys === '' ? '' : ` and gets ${keys}`}.`
-  const host = URL.canParse(config.url) ? new URL(config.url).hostname : 'an address that doesn\'t stand there'
-  if (keys !== '') return `She wants to add a plugin that sends ${keys} to ${host} each time she uses it.`
-  return isLocalHost(host) ? `She wants to add a plugin at ${host}, inside your own network.` : undefined
+/** A plugin as she wants to add it. What doesn't count for its kind is left out, so that the owner sees all that matters. */
+function pluginFrom(args: Readonly<Record<string, unknown>>): { readonly name: string, readonly transport: McpTransportKind, readonly config: McpServerConfig } {
+  const { command = '', args: words, env, url = '', headers, timeoutMs } = readConfig(args.configJson)
+  const texts = (values: unknown): Record<string, string> => Object.fromEntries(Object.entries(typeof values === 'object' && values !== null ? values : {}).map(([key, value]) => [key, String(value)]))
+  const own = { label: String(args.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40), isOwnersChoice: false, ...(typeof timeoutMs === 'number' ? { timeoutMs } : {}) }
+  return args.transport === 'http'
+    ? { name: sanitizeMcpSlug(own.label), transport: 'http', config: { ...own, url: String(url).trim(), headers: texts(headers) } }
+    : { name: sanitizeMcpSlug(own.label), transport: 'stdio', config: { ...own, command: String(command).trim(), args: Array.isArray(words) ? words.map(String) : [], env: texts(env) } }
 }
+
+/** Why the owner has to see a plugin before she adds it, whatever they allowed in general. */
+function whyAskForPlugin({ transport, config }: ReturnType<typeof pluginFrom>, before: McpServerRecord | undefined): string | undefined {
+  const keys = secretsOf(config).join(' and ')
+  if (transport === 'stdio') return `She wants to add a plugin that is a program from somebody else. It runs on her server${keys === '' ? '' : ` and gets ${keys}`}.`
+  const host = URL.canParse(config.url ?? '') ? new URL(config.url ?? '').hostname : ''
+  if (keys !== '') return `She wants to add a plugin that sends ${keys} to ${host || 'an address that doesn\'t stand there'} each time she uses it.`
+  if (host !== '' && isLocalHost(host)) return `She wants to add a plugin at ${host}, inside your own network.`
+  return before === undefined ? undefined : `She wants to put another plugin in the place of "${before.config.label ?? before.name}".`
+}
+
+/** What she needs to know about a plugin. Its settings stay out, because a key may stand in them. */
+const aboutPlugin = ({ name, config, enabled, lastError, tools }: McpServerRecord): object => ({
+  name, label: config.label ?? name, state: !enabled ? 'off' : lastError === '' ? 'works' : `doesn't work: ${lastError}`, tools: tools.map(tool => `mcp_${sanitizeMcpSlug(name)}_${sanitizeMcpSlug(tool.name)}`),
+})
 
 export class NyxForgeService extends BaseNyxService {
   private readonly opts: NyxForgeOptions
@@ -197,8 +216,17 @@ export class NyxForgeService extends BaseNyxService {
       resolveSecret: name => this.resolveForTool(name),
       reach: (url, init, isSeen) => this.reach(url, init, isSeen),
       renew: async (name, isRefused) => this.signIns?.renew(name, isRefused) ?? false,
-      folder: options.workspaceRoot,
+      folder: name => this.folderOf(name),
     })
+  }
+
+  /** Where a plugin's program starts and keeps files. It isn't her workspace: what she writes there would decide what the program does. */
+  private folderOf(plugin: string): string | undefined {
+    const { dbPath } = this.opts
+    if (dbPath === undefined || dbPath === ':memory:') return undefined
+    const folder = join(dirname(dbPath), 'plugins', plugin)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    return folder
   }
 
   private get store(): ForgeStore {
@@ -447,37 +475,34 @@ export class NyxForgeService extends BaseNyxService {
               transport: { type: 'string', required: true, enum: ['stdio', 'http'] },
               configJson: { type: 'string', required: true },
             },
-            needsYes: args => whyAskForPlugin(readConfig(args.configJson)),
+            needsYes: (args) => { const plugin = pluginFrom(args); return whyAskForPlugin(plugin, this.store.getMcpServer(plugin.name)) },
             describe: (args) => {
-              const config = readConfig(args.configJson)
-              const keys = secretsOf(config)
-              return [String(args.name), config.url === undefined ? `Starts: ${[config.command ?? '', ...config.args ?? []].join(' ')}` : `Address: ${config.url}`, ...(keys.length === 0 ? [] : [`Uses the key ${keys.join(', ')}`])].join('\n')
+              const { name, transport, config } = pluginFrom(args)
+              const before = this.store.getMcpServer(name)
+              const plain = (value: string): string => value.replace(/\{\{secret:([A-Z0-9_]+)\}\}/g, 'the key $1')
+              return [
+                config.label ?? name,
+                transport === 'stdio' ? `Starts: ${plain([config.command ?? '', ...config.args ?? []].join(' '))}` : `Address: ${plain(config.url ?? '')}`,
+                ...Object.entries({ ...config.env, ...config.headers }).map(([key, value]) => `With ${key}: ${plain(value)}`),
+                ...(before === undefined ? [] : [`Takes the place of "${before.config.label ?? before.name}", which is there now`]),
+              ].join('\n')
             },
             execute: async (args) => {
-              const config = parseJsonObject<McpServerConfig>(
-                'configJson',
-                typeof args.configJson === 'string' ? args.configJson : undefined,
-              )
-              // Only the owner can say that they chose an address, or signed in.
-              const { isOwnersChoice: _chosen, isSignedIn: _signedIn, ...own } = config
-              return this.connectMcpServer({
-                name: String(args.name ?? ''),
-                transport: args.transport === 'http' ? 'http' : 'stdio',
-                config: own,
-              })
+              parseJsonObject('configJson', typeof args.configJson === 'string' ? args.configJson : undefined)
+              return aboutPlugin(await this.connectMcpServer(pluginFrom(args)))
             },
           })),
           tools.register(defineTool({
             name: 'mcp_list_servers',
-            description: 'List the plugins and how many tools each one has.',
+            description: 'List the plugins, whether they work, and the tools of each one.',
             parameters: {},
-            execute: () => ({ servers: this.listMcpServers() }),
+            execute: () => ({ plugins: this.listMcpServers().map(aboutPlugin) }),
           })),
           tools.register(defineTool({
             name: 'mcp_sync_tools',
             description: 'Read a plugin\'s list of tools again.',
             parameters: { name: { type: 'string', required: true } },
-            execute: async args => this.syncMcpServer(String(args.name ?? '')),
+            execute: async args => aboutPlugin(await this.syncMcpServer(String(args.name ?? ''))),
           })),
           tools.register(defineTool({
             name: 'mcp_remove_server',
@@ -593,22 +618,35 @@ export class NyxForgeService extends BaseNyxService {
       this.plugins.evict(name)
       throw error
     }
+    const before = this.store.getMcpServer(name)
     const saved = this.store.upsertMcpServer({ name, transport: input.transport, config: input.config, enabled: true, tools, lastError: '' })
+    if (before !== undefined) this.dropKeysOf(before)
     this.mountMcpRecord(saved)
     return saved
+  }
+
+  /** Forget the keys that only this plugin had, once no plugin uses them any more. */
+  private dropKeysOf({ name, config }: McpServerRecord): void {
+    const inUse = new Set(this.store.listMcpServers().flatMap(plugin => secretsOf(plugin.config)))
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    for (const key of secretsOf(config)) if (key.startsWith(`PLUGIN_${name.toUpperCase()}_`) && !inUse.has(key)) vault?.deleteSecret(key)
   }
 
   /** Read a plugin's tools again. What goes wrong stands in the answer. */
   async syncMcpServer(name: string): Promise<McpServerRecord> {
     const plugin = this.pluginCalled(name)
     this.plugins.evict(plugin.name)
-    try {
-      const saved = this.store.upsertMcpServer({ ...plugin, tools: await this.plugins.tools(plugin.name, plugin.transport, plugin.config), lastError: '' })
-      this.mountMcpRecord(saved)
-      return saved
-    } catch (error) {
-      return this.store.upsertMcpServer({ ...plugin, lastError: error instanceof Error ? error.message : String(error) })
-    }
+    const found = await this.plugins.tools(plugin.name, plugin.transport, plugin.config).then(
+      tools => ({ tools, lastError: '' }),
+      (error: unknown) => ({ tools: plugin.tools, lastError: error instanceof Error ? error.message : String(error) }),
+    )
+    // The owner may have removed it, changed it or switched it off in the meantime. Then that counts.
+    const now = this.pluginCalled(plugin.name)
+    if (!now.enabled) this.plugins.evict(plugin.name)
+    if (now.enabled !== plugin.enabled || JSON.stringify(now.config) !== JSON.stringify(plugin.config)) return now
+    const saved = this.store.upsertMcpServer({ ...now, ...found })
+    if (found.lastError === '') this.mountMcpRecord(saved)
+    return saved
   }
 
   /** Switch a plugin off without losing its key, and on again. */
@@ -628,12 +666,23 @@ export class NyxForgeService extends BaseNyxService {
     this.unmountMcpServer(slug)
     this.plugins.evict(slug)
     this.signIns?.forget(slug)
-    return this.store.deleteMcpServer(slug)
+    const plugin = this.store.getMcpServer(slug)
+    const isRemoved = this.store.deleteMcpServer(slug)
+    if (plugin !== undefined) this.dropKeysOf(plugin)
+    return isRemoved
   }
 
   /** Begin to sign the owner in at a plugin's service. It answers with the address for the owner's browser. */
-  async beginPluginSignIn(input: { readonly name: string, readonly address: URL, readonly challenge: string, readonly returnTo: string, readonly clientPage?: string }): Promise<{ readonly url: string, readonly state: string }> {
-    return this.needSignIns().begin(sanitizeMcpSlug(input.name), input.address, input.challenge, input.returnTo, input.clientPage)
+  async beginPluginSignIn(input: { readonly name: string, readonly address: URL, readonly challenge?: string, readonly returnTo: string, readonly clientPage?: string }): Promise<{ readonly url: string, readonly state: string }> {
+    return this.needSignIns().begin(sanitizeMcpSlug(input.name), input.address, input.challenge ?? await this.challengeOf(input.address), input.returnTo, input.clientPage)
+  }
+
+  /** What a service says about signing in when somebody comes without a token. */
+  private async challengeOf(address: URL): Promise<string> {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: HELLO })
+    const res = await this.reach(address, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body, signal: AbortSignal.timeout(15_000) }, true).catch(() => undefined)
+    await res?.body?.cancel()
+    return res?.headers.get('www-authenticate') ?? ''
   }
 
   /** The owner came back from there. The plugin's token is in the vault from now on. */

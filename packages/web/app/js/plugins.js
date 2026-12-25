@@ -5,7 +5,7 @@ import { ask, go, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { group, nothing, page, row, switchRow } from './parts.js'
 
-/** @typedef {{ id: string, name: string, state: 'works' | 'off' | 'broken' | 'signed-out', words: string, where: string, isProgram: boolean, isSignedIn: boolean, pick: string, tools: { name: string, about: string }[] }} Plugin */
+/** @typedef {{ id: string, name: string, state: 'works' | 'off' | 'broken' | 'signed-out', words: string, where: string, isProgram: boolean, isSignedIn: boolean, way: 'sign-in' | 'token' | '', pick: string, tools: { name: string, about: string }[] }} Plugin */
 /** @typedef {{ id: string, name: string, about: string, how: 'sign-in' | 'token', page?: string, steps?: string[], isAdded: boolean }} Pick */
 
 const LIST = '/connections?part=plugins'
@@ -58,7 +58,9 @@ async function addPlugin(wanted) {
   if (said.asks !== undefined) {
     await ask({
       title: said.name, about: 'This plugin needs these from you. Its guide says where they come from.',
-      fields: said.asks.map((/** @type {string} */ name, /** @type {number} */ at) => secret(`plugin-value-${at}`, name)),
+      fields: said.asks.map((/** @type {{ name: string, example: string, isKey: boolean, mayBeEmpty: boolean }} */ { name, example, isKey, mayBeEmpty }, /** @type {number} */ at) => h('div', {}, h('label', { for: `plugin-value-${at}` }, name),
+        h('input', { id: `plugin-value-${at}`, name, type: isKey ? 'password' : 'text', placeholder: example, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: !mayBeEmpty }),
+        mayBeEmpty ? h('small', {}, 'Leave it empty if you don\'t need it.') : '')),
       action: 'Go on', submit: form => { more = { ...wanted, values: Object.fromEntries(form) } },
     })
   } else {
@@ -94,6 +96,18 @@ async function addPick(pick) {
     action: 'Connect', submit: async form => { plugin = await addPlugin({ pick: pick.id, token: String(form.get('token')).trim() }) },
   })
   return plugin
+}
+
+/** The owner signs in again, or gives another token. @param {Plugin} plugin */
+async function letInAgain(plugin) {
+  if (plugin.way === 'sign-in') return whileTrying(() => addPlugin({ id: plugin.id }))
+  const { picks } = await call('/api/plugins')
+  const pick = picks.find((/** @type {Pick} */ item) => item.id === plugin.pick)
+  if (pick !== undefined) return addPick(pick)
+  /** @type {Plugin | undefined} */
+  let now
+  await ask({ title: plugin.name, fields: [secret('plugin-token', 'token', 'Token')], action: 'Connect', submit: async (form) => { now = await addPlugin({ id: plugin.id, token: String(form.get('token')).trim() }) } })
+  return now
 }
 
 /** @param {string} pasted what the owner had there before */
@@ -170,15 +184,11 @@ export function pluginScreen(id) {
         if (now.state === 'works') toast('It works.')
       } catch (error) { say(error); button.disabled = false }
     }
-    const pick = { id: plugin.pick, name: plugin.name }
     body.replaceChildren(
       group('', [
         switchRow({ title: 'On', sub: plugin.isProgram ? 'Runs on her server' : plugin.where, on: plugin.state !== 'off', change: async (isOn) => { const { plugin: now } = await call('/api/plugins/switch', { id, isOn }); if (!closed) show(now) } }),
         plugin.state === 'off' ? '' : row({ title: 'Try it again', sub: trouble, onclick: again }),
-        plugin.pick === '' ? '' : row({ title: plugin.isSignedIn ? 'Sign in again' : 'Change the token', onclick: adding(async () => {
-          const { picks } = await call('/api/plugins')
-          return addPick(picks.find((/** @type {Pick} */ item) => item.id === pick.id))
-        }, refresh) }),
+        plugin.way === '' ? '' : row({ title: plugin.way === 'token' ? 'Change the token' : plugin.isSignedIn ? 'Sign in again' : 'Sign in', onclick: adding(() => letInAgain(plugin), refresh) }),
       ], { note: plugin.isProgram ? h('code', {}, plugin.where) : '' }),
       group('What it can do', plugin.tools.map(tool => row({ title: tool.name.replace(/[-_]+/g, ' '), sub: tool.about }))),
       group('', [row({ title: 'Remove', danger: true, onclick: async () => {
