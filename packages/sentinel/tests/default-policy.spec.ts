@@ -108,6 +108,13 @@ describe('what Nyx asks about first', () => {
     expect(asked[0]?.detail).toContain('make deploy')
     expect(asked[0]?.reason).toBe('She wants to run a command on the server.')
   })
+  it('asks about a step that needs a yes of its own, whatever the owner allowed', async () => {
+    await boot(buildPolicyRules({ tools: 'allow' }))
+    tools.register(defineTool({ name: 'forge_careful', description: 'x', parameters: { key: { type: 'string' } }, needsYes: args => args.key === undefined ? undefined : 'It gets a key.', execute: () => 'ran' }))
+    expect(await run('forge_careful', {})).toBe(true)
+    expect((await tools.invoke('forge_careful', { key: 'A' }, { sessionId: 's', actor: 'agent' }))).toMatchObject({ ok: false, output: expect.stringContaining('It gets a key.') })
+  })
+
   const choicesOf = (saved: Record<string, unknown>): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }).map(({ id, choice }) => [id, choice]))
 
   it('lets one choice stand for every step that reaches other people, and a choice of its own go before it', () => {

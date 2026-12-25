@@ -154,6 +154,16 @@ export class CredentialsVault {
     return undefined
   }
 
+  /**
+   * A key for a tool that she made or a plugin that she added. What opens Nyx herself, the owner's accounts and their
+   * computers never goes there, and neither does a setting that is no key.
+   */
+  resolveForTool(name: string): string | undefined {
+    const key = name.trim()
+    if (/^(?:NYX|SOVEREIGN|ACCOUNT|LOGIN)_/i.test(key)) return undefined
+    return this.secrets.has(key) || /KEY|TOKEN|SECRET|PASS|AUTH|BEARER|LOGIN|CREDENTIAL/i.test(key) ? this.resolve(key) : undefined
+  }
+
   /** Persist a secret encrypted at rest inside `vault.enc.json`. */
   setSecret(name: string, value: string): void {
     const key = name.trim()

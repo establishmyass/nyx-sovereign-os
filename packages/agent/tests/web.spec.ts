@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { extractReadableHtml, type NyxKernel } from '@nyx-os/kernel'
-import { assertSafeExternalUrl, createWebTools, isBlockedPrivateIp, readDuckDuckGo } from '../src/weapons/web.ts'
+import { assertSafeExternalUrl, createWebTools, readDuckDuckGo } from '../src/weapons/web.ts'
 
 const DUCK = `<div class="serp__results">
 <div class="result results_links results_links_deep result--ad web-result"><h2><a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad_domain=shop.example">Buy now</a></h2></div>
@@ -89,8 +89,6 @@ describe('the web', () => {
   })
 
   it('never opens an address at home, however it is written', async () => {
-    for (const ip of ['127.0.0.1', '10.1.2.3', '::1', '::ffff:127.0.0.1', '::ffff:7f00:1', 'fe80::1', 'febf::1', 'fd00::1']) expect(isBlockedPrivateIp(ip)).toBe(true)
-    expect(isBlockedPrivateIp('2606:4700::1111')).toBe(false)
     for (const url of ['http://[::ffff:127.0.0.1]/', 'http://2130706433/', 'http://localhost./', 'file:///etc/passwd']) await expect(assertSafeExternalUrl(url)).rejects.toThrow()
   })
 })

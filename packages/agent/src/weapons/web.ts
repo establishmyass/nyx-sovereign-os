@@ -3,49 +3,15 @@
  * @module @nyx-os/agent/weapons/web
  */
 
-import { guardedGet } from './guarded-fetch.ts'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { decodeEntities, defineTool, extractReadableHtml, plainText, type NyxTool } from '@nyx-os/kernel'
+import { decodeEntities, defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, plainText, type NyxTool } from '@nyx-os/kernel'
 import { extractDocumentText, isBinaryDocument } from '../doc-extract.ts'
 
 /** Names no version and no owner. A page only needs to know that it isn't a person. */
 const USER_AGENT = 'Mozilla/5.0 (compatible; NyxAssistant)'
 const MAX_DOWNLOAD = 8 * 1024 * 1024
 const PAGE_CHARS = 20_000
-
-/** Return true for loopback, private RFC1918, link-local (169.254.x.x), multicast, or IPv6 ULA/loopback. */
-export function isBlockedPrivateIp(ip: string): boolean {
-  const family = isIP(ip)
-  if (family === 4) {
-    const parts = ip.split('.').map(n => Number.parseInt(n, 10))
-    const a = parts[0] ?? 0
-    const b = parts[1] ?? 0
-    if (a === 0 || a === 10 || a === 127) return true
-    if (a === 169 && b === 254) return true
-    if (a === 172 && b >= 16 && b <= 31) return true
-    if (a === 192 && b === 168) return true
-    if (a === 100 && b >= 64 && b <= 127) return true
-    if (a >= 224) return true
-    return false
-  }
-  if (family === 6) {
-    const norm = ip.toLowerCase()
-    if (norm === '::1' || norm === '::') return true
-    if (norm.startsWith('fc') || norm.startsWith('fd')) return true
-    if (/^fe[89ab]/.test(norm)) return true
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(norm)
-    if (mapped?.[1] !== undefined) return isBlockedPrivateIp(mapped[1])
-    // The same address written in hex, as a URL shows it: [::ffff:7f00:1]
-    const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(norm)
-    if (hex !== null) {
-      const [high, low] = [Number.parseInt(hex[1] ?? '0', 16), Number.parseInt(hex[2] ?? '0', 16)]
-      return isBlockedPrivateIp([high >> 8, high & 255, low >> 8, low & 255].join('.'))
-    }
-    return false
-  }
-  return false
-}
 
 export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
   const parsed = new URL(rawUrl)
@@ -218,7 +184,7 @@ export function createWebTools(options: { readonly secret: (name: string) => str
         let res: Response
         for (;;) {
           const headers = { 'user-agent': USER_AGENT, accept: 'text/html,application/xhtml+xml,application/json,text/plain,application/pdf,*/*;q=0.5', 'accept-language': 'en,*;q=0.5' }
-          res = options.fetchFn === undefined ? await guardedGet(currentUrl, { headers, signal }, isBlockedPrivateIp) : await fetchFn(currentUrl, { redirect: 'manual', headers, signal })
+          res = options.fetchFn === undefined ? await guardedFetch(currentUrl, { headers, signal }) : await fetchFn(currentUrl, { redirect: 'manual', headers, signal })
           if (res.status < 300 || res.status >= 400 || res.status === 304) break
           const location = res.headers.get('location')
           await res.body?.cancel()

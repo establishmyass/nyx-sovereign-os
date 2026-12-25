@@ -357,7 +357,6 @@ export class NyxMeshService extends BaseNyxService {
               kind: { type: 'string', required: true, enum: ['ssh', 'tailscale-peer', 'webhook-device', 'iot-hub'] },
               platform: { type: 'string', required: true, enum: ['macos', 'linux', 'windows', 'ios', 'android', 'iot'] },
               endpoint: { type: 'string', required: true },
-              secretRef: { type: 'string' },
               capabilities: { type: 'array', items: { type: 'string' } },
             },
             execute: args => this.registerNode({
@@ -366,7 +365,6 @@ export class NyxMeshService extends BaseNyxService {
               kind: args.kind as MeshNodeKind,
               platform: args.platform as MeshPlatform,
               endpoint: String(args.endpoint),
-              ...(typeof args.secretRef === 'string' ? { secretRef: args.secretRef } : {}),
               ...(Array.isArray(args.capabilities) ? { capabilities: args.capabilities.map(String) } : {}),
             }),
           })),
