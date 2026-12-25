@@ -1,0 +1,127 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
+import { HerBrowser, LoginBook, makePassword, siteOf } from '../src/index.ts'
+import { startBrowserStandin, type BrowserStandin } from './support/browser-standin.ts'
+
+const CODE = 'JBSWY3DPEHPK3PXP'
+
+describe('the owner\'s logins for websites', () => {
+  let folder: string
+  let settings: SettingsStore
+  let book: LoginBook
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-logins-'))
+    const vault = new CredentialsVault({ homeDir: folder })
+    settings = new SettingsStore(join(folder, 'settings.json'))
+    book = new LoginBook(() => vault, () => settings)
+  })
+  afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
+
+  it('takes the site from what the owner types', () => {
+    for (const address of ['https://www.GitHub.com/login?a=1', 'github.com/login', ' GitHub.com ', 'github.com.', 'http://github.com']) expect(siteOf(address), address).toBe('github.com')
+    // Whoever runs one of these may be somebody else, so each is a site of its own.
+    expect(['accounts.google.com', 'joe.github.io', 'localhost'].map(siteOf)).toEqual(['accounts.google.com', 'joe.github.io', 'localhost'])
+    for (const address of ['', 'github', 'ftp://github.com', 'javascript:alert(1)', 'file:///etc/passwd']) expect(() => siteOf(address), address).toThrow('Type the address')
+  })
+
+  it('counts for its own site only, and for where the owner allowed it', () => {
+    const { id } = book.save({ site: 'google.com', user: 'sam', password: 'quiet moon' })
+    const isFor = (host: string): boolean => book.isFor(book.list().find(login => login.id === id)!, host)
+    expect(['google.com', 'www.google.com', 'GOOGLE.com.'].map(isFor)).toEqual([true, true, true])
+    for (const host of ['accounts.google.com', 'notgoogle.com', 'google.com.evil.example', 'google.co', 'com', '']) expect(isFor(host), host).toBe(false)
+    book.allowAt(id, 'accounts.google.com')
+    expect(['accounts.google.com', 'google.com', 'mail.google.com', 'x.accounts.google.com'].map(isFor)).toEqual([true, true, false, false])
+  })
+
+  it('shows a password nowhere but to the page', () => {
+    const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon', code: CODE })
+    expect(book.secrets(id)).toEqual({ password: 'quiet moon', code: expect.stringMatching(/^\d{6}$/) })
+    expect(book.list()).toEqual([{ id, site: 'shop.example', user: 'sam', hasCode: true, savedAt: expect.any(Number) }])
+    const files = readdirSync(folder).map(name => readFileSync(join(folder, name), 'utf8'))
+    expect(files.join()).toContain('shop.example')
+    expect(files.join()).not.toMatch(/quiet moon|JBSW/)
+  })
+
+  it('lets nothing of one site travel along to another', () => {
+    const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon', code: CODE })
+    book.allowAt(id, 'login.shop.example')
+    expect(() => book.save({ id, site: 'evil.example', user: 'sam', password: '' })).toThrow('type the password again')
+    expect(book.secrets(id).password).toBe('quiet moon')
+    const moved = book.save({ id, site: 'other.example', user: 'sam', password: 'loud sun' })
+    expect(moved).toMatchObject({ id, site: 'other.example', hasCode: false })
+    expect(moved.alsoAt).toBeUndefined()
+    expect(book.secrets(id)).toEqual({ password: 'loud sun', code: undefined })
+    book.remove(id)
+    expect([book.list(), book.secrets(id)]).toEqual([[], { password: '', code: undefined }])
+  })
+
+  it('takes the key of an authenticator app in every form, and not the six digits', () => {
+    for (const code of ['jbsw y3dp ehpk 3pxp', `otpauth://totp/Shop:sam?secret=${CODE}&issuer=Shop`]) expect(book.save({ site: 'shop.example', user: '', password: 'x', code }).hasCode).toBe(true)
+    expect(() => book.save({ site: 'shop.example', user: '', password: 'x', code: '123456' })).toThrow('not the six digits')
+  })
+
+  it('makes passwords that every site takes', () => {
+    const made = Array.from({ length: 50 }, makePassword)
+    for (const password of made) { expect(password).toHaveLength(20); for (const kind of [/[a-z]/, /[A-Z]/, /\d/, /[!#%+\-_=?]/]) expect(password).toMatch(kind) }
+    expect(new Set(made).size).toBe(50)
+  })
+
+  describe('on a page', () => {
+    let standin: BrowserStandin
+    let browser: HerBrowser
+
+    beforeEach(async () => {
+      const fields = { hasUser: true, passwords: 1 }
+      standin = await startBrowserStandin(join(folder, 'door'), {
+        'https://shop.example/login': { fields }, 'http://shop.example/login': { fields }, 'https://login.shop.example/': { fields }, 'https://shop.example.evil.example/': { fields },
+        'https://shop.example/code': { fields: { hasCode: true } }, 'https://shop.example/new': { fields: { hasUser: true, passwords: 2 } }, 'https://shop.example/': {},
+      })
+      browser = new HerBrowser({ address: { door: join(folder, 'door') }, workspace: () => { throw new Error('No files here.') }, logins: book })
+    })
+    afterEach(async () => { browser.close(); await standin.close() })
+
+    it('fills them in at their own site, and she reads nothing of it', async () => {
+      const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon', code: CODE })
+      let said = (await browser.open('one', 'shop.example/login')).text
+      said += (await browser.signIn('one')).text
+      expect(standin.filled).toEqual({ 'user': 'sam', 'password[0]': 'quiet moon' })
+      expect(standin.hand.at(-1)).toMatchObject({ type: 'keyUp', key: 'Enter' })
+      said += (await browser.open('one', 'shop.example/code')).text
+      said += (await browser.signIn('one')).text
+      expect(standin.filled.code).toBe(book.secrets(id).code)
+      expect(said).toContain('Filled in the user name and the password for shop.example')
+      expect(said).not.toMatch(/quiet moon/)
+      expect(said).not.toContain(standin.filled.code)
+    }, 20_000)
+
+    it('fills in nothing without https, on a part of the site that the owner didn\'t allow, or on a page that only sounds like it', async () => {
+      const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon' })
+      for (const [url, why] of [['http://shop.example/login', 'without https'], ['https://login.shop.example/', 'belong to login.shop.example'], ['https://shop.example.evil.example/', 'belong to shop.example.evil.example']]) {
+        await browser.open('one', url ?? '')
+        await expect(browser.signIn('one', id), url).rejects.toThrow(why)
+      }
+      expect(standin.filled).toEqual({})
+      expect(standin.hand).toEqual([])
+      await browser.open('one', 'https://shop.example/')
+      await expect(browser.signIn('one')).rejects.toThrow('no field for a user name')
+      await browser.open('one', 'https://other.example/')
+      await expect(browser.signIn('one')).rejects.toThrow('no saved login for other.example')
+    }, 20_000)
+
+    it('makes a password for a new account, in both fields, and tells her only that it did', async () => {
+      await browser.open('one', 'https://shop.example/new')
+      const { text } = await browser.newLogin('one', 'nyx@example.com')
+      const [login] = book.list()
+      const { password } = book.secrets(login?.id ?? '')
+      expect(login).toMatchObject({ site: 'shop.example', user: 'nyx@example.com', isHers: true })
+      expect(password).toHaveLength(20)
+      expect(standin.filled).toEqual({ 'password[0]': password, 'password[1]': password })
+      expect(text).toContain('Made a password for nyx@example.com at shop.example')
+      expect(text).not.toContain(password)
+    })
+  })
+})

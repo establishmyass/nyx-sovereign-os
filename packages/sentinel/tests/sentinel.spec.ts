@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry, defineTool } from '@nyx-os/kernel'
-import { NyxSentinelService } from '../src/index.ts'
+import { NyxSentinelService, isPrivilegedSinkTool } from '../src/index.ts'
 
 describe('@nyx-os/sentinel', () => {
   let kernel: NyxKernel | undefined
@@ -112,15 +112,9 @@ describe('@nyx-os/sentinel', () => {
     expect(denied.blocked).toBe(true)
   })
 
-  it('exempts read-only browser_cdp ops from Lethal Trifecta / CaMeL holds while keeping mutating ops gated', async () => {
-    const { isExternalEgressSinkTool, isPrivilegedSinkTool } = await import('../src/index.ts')
-    expect(isExternalEgressSinkTool('browser_cdp', { op: 'snapshot' })).toBe(false)
-    expect(isExternalEgressSinkTool('browser_cdp', { op: 'som_mark' })).toBe(false)
-    expect(isExternalEgressSinkTool('browser_cdp', { op: 'screenshot' })).toBe(false)
-    expect(isPrivilegedSinkTool('browser_cdp', { op: 'snapshot' })).toBe(false)
-    expect(isExternalEgressSinkTool('browser_cdp', { op: 'type' })).toBe(true)
-    expect(isExternalEgressSinkTool('browser_cdp', { op: 'evaluate' })).toBe(true)
-    expect(isPrivilegedSinkTool('browser_cdp', { op: 'click_mark' })).toBe(true)
-    expect(isExternalEgressSinkTool('browser_cdp')).toBe(true)
+  it('lets her look around in her browser after outside text, and watches every step that does something', () => {
+    for (const op of ['look', 'read', 'scroll', 'hover', 'tabs', 'back', 'forward', 'reload', 'wait', 'hand_over']) expect(isPrivilegedSinkTool('browser', { op }), op).toBe(false)
+    for (const op of ['open', 'click', 'type', 'key', 'choose', 'drag', 'upload', 'answer', 'new_login', 'something new', undefined]) expect(isPrivilegedSinkTool('browser', { op }), op).toBe(true)
+    expect(isPrivilegedSinkTool('browser')).toBe(true)
   })
 })

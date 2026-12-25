@@ -177,7 +177,7 @@ await check('it goes to no other page, also not into a frame of its own site the
     has(tool.needsYes(step, about), 'saved for localhost', '127.0.0.1')
     // Even after a yes: this page has no https, and the frame has a stranger around it.
     await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { has(error.message, 'isn\'t for that page') })
-    settings.set('websiteLogins', logins.list().map(({ alsoAt: _, ...login }) => login))
+    settings.set('websiteLogins', logins.list().map(login => ({ ...login, alsoAt: [] })))
   }
   if (web.seen.length !== before) throw new Error('Something was sent.')
 })
