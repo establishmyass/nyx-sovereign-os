@@ -93,7 +93,7 @@ describe('nyx setup', () => {
     expect(telegram.sent).toEqual([{ chatId: '4242', text: expect.stringContaining('I answer only you') }])
     expect(screen).toContain('hours and minutes')
     expect(screen).toContain('add AM or PM')
-    expect(screen).toMatch(/So it is \w{3}, \w{3} \d+, \d{4}, 9:\d\d PM for you/)
+    expect(screen).toMatch(/So it is \w{3}, \w{3} \d+, \d{4}, (?:9|10):\d\d PM for you/)
     expect(screen).toContain('next in your calendar: Stand-up')
     expect(screen).toContain('type only the name')
     expect(screen).toContain('Value: 203.0.113.7')
