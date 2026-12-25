@@ -35,6 +35,8 @@ function needed(args: Args, name = 'target'): Target {
 }
 
 export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
+  /** The page that the owner was asked about, before a login goes to one that it wasn't saved for. */
+  const askedAbout = new Map<string, string>()
   /** What this step does to others, going by the page and by what she says herself. The one that weighs more counts. */
   const effectOf = (args: Args, sessionId: string): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } => {
     const op = text(args.op)
@@ -77,7 +79,13 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       reason: { type: 'string', description: 'For hand_over: what the owner should do there, in one sentence.' },
       effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others: sends or posts something, opens or changes an account, or costs money. Say it whenever it does.' },
     },
-    groupOf: (args, { sessionId }) => effectOf(args, sessionId).effect,
+    groupOf: (args, { sessionId }) => {
+      const { effect, host } = effectOf(args, sessionId)
+      if (effect === undefined) return undefined
+      // Whoever saves a login for a site has named that site.
+      const isNamed = args.op === 'sign_in' && browser.loginFor(sessionId, text(args.login) || undefined).isKnownPage
+      return { group: effect, site: isNamed ? '' : host.replace(/:\d+$/, '') }
+    },
     describe: (args, about) => {
       const { effect, name, host } = effectOf(args, about?.sessionId ?? '')
       const op = text(args.op)
@@ -91,7 +99,9 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
     needsYes: (args, about) => {
       if (args.op !== 'sign_in') return undefined
       const { host, login, isKnownPage } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined)
-      return login === undefined || isKnownPage ? undefined : `The login is saved for ${login.site}, and this page is ${host}. Say yes only when both belong together, because the password goes to this page. She may then use it here from now on.`
+      if (login === undefined || isKnownPage) return undefined
+      askedAbout.set(about?.sessionId ?? '', `${login.id} ${host}`)
+      return `The login is saved for ${login.site}, and this page is ${host}. Say yes only when both belong together, because the password goes to this page. She may then use it here from now on.`
     },
     execute: async (args, ctx) => {
       const me = ctx.sessionId
@@ -118,8 +128,10 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
           case 'sign_in': {
             const id = text(args.login) || undefined
             const { login, isKnownPage, host } = browser.loginFor(me, id)
-            // The question before this step was about this very page.
-            if (login !== undefined && !isKnownPage) browser.logins.allowAt(login.id, host.replace(/:\d+$/, ''))
+            if (login !== undefined && !isKnownPage) {
+              if (askedAbout.get(me) !== `${login.id} ${host}`) throw new Error('The page changed after the owner was asked. Look where you are.')
+              browser.logins.allowAt(login.id, host.replace(/:\d+$/, ''))
+            }
             return browser.signIn(me, login?.id)
           }
           case 'new_login': return browser.newLogin(me, text(args.login).trim())

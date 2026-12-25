@@ -4,12 +4,10 @@
  * @module @nyx-os/web
  */
 
+import type { OwnerInput } from '@nyx-os/browser'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   KNOWN_VAULT_SECRET_KEYS,
-  captureRawBrowserFrame,
-  dispatchBrowserRemoteInput,
-  type BrowserRemoteInput,
   type FinishedAnswer,
   type NyxAgentService,
 } from '@nyx-os/agent'
@@ -522,8 +520,8 @@ export class NyxWebService extends BaseNyxService {
               return
             }
             try {
-              const format = url.searchParams.get('format') === 'jpeg' ? 'jpeg' : 'png'
-              const frame = await captureRawBrowserFrame(agent.cdpBaseUrl, { format, quality: 68 })
+              const [width, height] = ['width', 'height'].map(name => Number(url.searchParams.get(name)))
+              const frame = { ok: true, ...await agent.browser.frame(width !== undefined && height !== undefined && width > 0 && height > 0 ? { width, height } : undefined) }
               writeJson(res, 200, frame)
             } catch (error) {
               // Many servers run without a browser. That is no fault, so it is an ordinary answer.
@@ -548,24 +546,8 @@ export class NyxWebService extends BaseNyxService {
               return
             }
             try {
-              const p = asRecord(JSON.parse(raw.toString('utf8')))
-              const validKinds = new Set(['click', 'wheel', 'text', 'key', 'navigate'])
-              const kind = (typeof p.kind === 'string' && validKinds.has(p.kind) ? p.kind : 'click') as BrowserRemoteInput['kind']
-              const navAction = p.navAction === 'back' || p.navAction === 'forward' || p.navAction === 'reload'
-                ? p.navAction
-                : undefined
-              const out = await dispatchBrowserRemoteInput(agent.cdpBaseUrl, {
-                kind,
-                ...(typeof p.x === 'number' ? { x: p.x } : {}),
-                ...(typeof p.y === 'number' ? { y: p.y } : {}),
-                ...(p.button === 'right' || p.button === 'left' ? { button: p.button } : {}),
-                ...(typeof p.deltaX === 'number' ? { deltaX: p.deltaX } : {}),
-                ...(typeof p.deltaY === 'number' ? { deltaY: p.deltaY } : {}),
-                ...(typeof p.text === 'string' ? { text: p.text } : {}),
-                ...(typeof p.key === 'string' ? { key: p.key } : {}),
-                ...(typeof p.url === 'string' ? { url: p.url } : {}),
-                ...(navAction === undefined ? {} : { navAction }),
-              })
+              await agent.browser.input(asRecord(JSON.parse(raw.toString('utf8'))) as unknown as OwnerInput)
+              const out = { ok: true }
               writeJson(res, 200, out)
             } catch (error) {
               writeJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })

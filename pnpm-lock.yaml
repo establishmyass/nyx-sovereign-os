@@ -26,6 +26,9 @@ importers:
 
   packages/agent:
     dependencies:
+      '@nyx-os/browser':
+        specifier: workspace:*
+        version: link:../browser
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -53,6 +56,18 @@ importers:
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
+
+  packages/browser:
+    dependencies:
+      '@nyx-os/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/workspace':
+        specifier: workspace:*
+        version: link:../workspace
 
   packages/channels:
     dependencies:
@@ -199,6 +214,9 @@ importers:
       '@nyx-os/auth':
         specifier: workspace:*
         version: link:../auth
+      '@nyx-os/browser':
+        specifier: workspace:*
+        version: link:../browser
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels

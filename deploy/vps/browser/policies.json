@@ -1,0 +1,17 @@
+{
+  "URLBlocklist": ["file://*", "chrome://*", "devtools://*", "view-source:*", "chrome-extension://*", "ftp://*"],
+  "PasswordManagerEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "AutofillAddressEnabled": false,
+  "ExtensionInstallBlocklist": ["*"],
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "DefaultNotificationsSetting": 2,
+  "DefaultGeolocationSetting": 2,
+  "AudioCaptureAllowed": false,
+  "VideoCaptureAllowed": false,
+  "WebRtcIPHandling": "default_public_interface_only",
+  "ExternalProtocolDialogShowAlwaysOpenCheckbox": false,
+  "PromptForDownloadLocation": false,
+  "MetricsReportingEnabled": false
+}

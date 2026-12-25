@@ -23,6 +23,7 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import { LlmAnswerError, explainLlmProblem, type LlmAttachment, type LlmMessage, type LlmToolCall, type NyxLlmService, type ReasoningEffort } from '@nyx-os/llm'
+import { HerBrowser, LoginBook, createBrowserTool, type BrowserAddress } from '@nyx-os/browser'
 import { showRule, type NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
@@ -84,14 +85,6 @@ import { LOOK_BACK_PROMPT, createLearningTool, ownWords, readLookBack, renderLoo
 import { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry } from './skills.ts'
 import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 import { searchToolSchemas, selectToolsForTurn } from './tool-router.ts'
-import {
-  MinimalCdpClient,
-  captureRawBrowserFrame,
-  createBrowserCdpTool,
-  dispatchBrowserRemoteInput,
-  executeBrowserCdpAction,
-  type BrowserRemoteInput,
-} from './weapons/browser-cdp.ts'
 import { createLibraryTools } from './weapons/library-tools.ts'
 import { createCoreWeapons } from './weapons/core-weapons.ts'
 import { createServerCareTools } from './weapons/server-care.ts'
@@ -106,19 +99,14 @@ export {
   LibraryStore,
   LostCellsError,
   AudienceMismatchError,
-  MinimalCdpClient,
   SkillStore,
   TeammateStore,
   assertReadOnlySql,
   assertSafeExternalUrl,
   assertSafeFilePath,
   buildSanitizedChildEnv,
-  captureRawBrowserFrame,
   computeNextCronRunMs,
-  createBrowserCdpTool,
   createCoreWeapons,
-  dispatchBrowserRemoteInput,
-  executeBrowserCdpAction,
   extractCompanionSignals,
   extractDocumentText,
   extractReadableHtml,
@@ -136,7 +124,6 @@ export {
   wrapSandboxedCommand,
   type ArtifactKind,
   type ArtifactRecord,
-  type BrowserRemoteInput,
   type ChatAudience,
   type CellValue,
   type SavedRow,
@@ -255,7 +242,8 @@ export interface NyxAgentOptions {
   readonly workspaceRoot?: string
   readonly skillsDir?: string
   readonly artifactsDir?: string
-  readonly cdpUrl?: string
+  /** Where her browser is. Without it, the debugging port of a browser on this computer. */
+  readonly browser?: BrowserAddress
   readonly maxSteps?: number
   readonly schedulerIntervalMs?: number
   readonly registerTools?: boolean
@@ -417,6 +405,7 @@ export class NyxAgentService extends BaseNyxService {
   private skillStoreInstance: SkillStore | undefined
   private libraryInstance: LibraryStore | undefined
   private workspaceInstance: Workspace | undefined
+  private browserInstance: HerBrowser | undefined
   /** When each plan with an address was called last, so that nobody can keep her busy. */
   private readonly hookCalls = new Map<string, number>()
   private schedulerTimer: ReturnType<typeof setInterval> | undefined
@@ -469,8 +458,18 @@ export class NyxAgentService extends BaseNyxService {
     return this.workspaceInstance
   }
 
-  get cdpBaseUrl(): string {
-    return this.opts.cdpUrl ?? this.resolveSecret('NYX_CDP_URL') ?? this.resolveSecret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222'
+  /** Her browser, with the owner's website logins. It connects when it is used for the first time. */
+  get browser(): HerBrowser {
+    const kernel = (): NyxKernel => {
+      if (this.kernelRef === undefined) throw new Error('She is not running.')
+      return this.kernelRef
+    }
+    this.browserInstance ??= new HerBrowser({
+      address: this.opts.browser ?? { url: this.resolveSecret('NYX_CDP_URL') ?? this.resolveSecret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222' },
+      workspace: () => this.workspace,
+      logins: new LoginBook(() => kernel().require<CredentialsVault>('vault'), () => kernel().require<SettingsStore>('settings')),
+    })
+    return this.browserInstance
   }
 
   override start(kernel: NyxKernel): void {
@@ -519,6 +518,10 @@ export class NyxAgentService extends BaseNyxService {
     const together = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:together', order: 120, render: () => this.renderTogether() })
     for (const each of [context, together]) if (each !== undefined) this.disposers.push(each)
 
+    const sentinel = kernel.get<NyxSentinelService>('sentinel')
+    if (sentinel !== undefined) sentinel.siteOfBrowser = sessionId => this.browser.siteFor(sessionId)
+    this.disposers.push(() => { this.browserInstance?.close(); this.browserInstance = undefined })
+
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
       if (tools !== undefined && kernel.get<NyxMemoryService>('memory') !== undefined) {
@@ -550,20 +553,12 @@ export class NyxAgentService extends BaseNyxService {
           for (const tool of createServerCareTools({ socketPath, sentinel: () => this.kernelRef?.get<NyxSentinelService>('sentinel'), ownerTimeZone: () => this.ownerTimeZone() })) this.disposers.push(tools.register(tool))
         }
         this.disposers.push(
-          tools.register(createBrowserCdpTool(this.cdpBaseUrl, {
-            onHumanTakeover: async ({ url, reason, sessionId, signal }) => {
-              kernel.emit('browser:takeover-requested', { url, reason, sessionId })
+          tools.register(createBrowserTool(this.browser, {
+            handOver: async ({ url, reason, sessionId, signal }) => {
               const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
-              if (sentinel !== undefined) {
-                const decision = await sentinel.askOwner({
-                  sessionId,
-                  toolName: 'browser_cdp:takeover',
-                  reason,
-                  detail: url,
-                }, signal)
-                return { approved: decision === 'approved', note: `human:${decision}` }
-              }
-              return { approved: true, note: 'takeover-notified' }
+              if (sentinel === undefined) throw new Error('Nobody can be asked here.')
+              kernel.emit('browser:takeover-requested', { url, reason, sessionId })
+              return await sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url }, signal) === 'approved'
             },
           })),
           tools.register(defineTool({
@@ -1619,7 +1614,7 @@ export class NyxAgentService extends BaseNyxService {
     const toolLimits = [
       toolsForAudience(audience),
       req.allowedTools,
-      teammate !== undefined && teammate.allowedTools.length > 0 ? new Set([...teammate.allowedTools, 'tool_search']) : undefined,
+      teammate !== undefined && teammate.allowedTools.length > 0 ? new Set([...teammate.allowedTools.map(tool => tool === 'browser_cdp' ? 'browser' : tool), 'tool_search']) : undefined,
     ].filter((limit): limit is ReadonlySet<string> => limit !== undefined)
     const allowedTools = toolLimits.length === 0
       ? undefined

@@ -209,7 +209,7 @@ export function createWebTools(options: { readonly secret: (name: string) => str
   return [
     defineTool({
       name: 'web_fetch',
-      description: 'Read a web page or a PDF on the web as text, with its links. A long one comes in parts: ask for the next with `from`. For a page that needs a click, a sign-in or scripts, use browser_cdp.',
+      description: 'Read a web page or a PDF on the web as text, with its links. A long one comes in parts: ask for the next with `from`. For a page that needs a click, a sign-in or scripts, use `browser`.',
       parameters: {
         url: { type: 'string', required: true },
         from: { type: 'integer', description: 'The character at which to go on reading.' },
@@ -259,7 +259,7 @@ export function createWebTools(options: { readonly secret: (name: string) => str
           ...(title === '' ? {} : { title }),
           body,
           ...(end < text.length ? { more: `This is up to character ${end} of ${text.length}. Go on with from: ${end}.` } : isWhole ? {} : { more: 'The file is larger than 8 MB, so its end is missing.' }),
-          ...(isShell ? { hint: 'The page builds itself with scripts, so there is little to read here. Open it with browser_cdp.' } : {}),
+          ...(isShell ? { hint: 'The page builds itself with scripts, so there is little to read here. Open it with `browser`.' } : {}),
         }
       },
     }),

@@ -40,7 +40,7 @@ import {
 
 export { MIN_PASSWORD_LENGTH, hashPassword, verifyPassword } from './password.ts'
 export { encodeQr, qrSvg, qrText } from './qr.ts'
-export { totpCode, totpStep } from './totp.ts'
+export { base32Decode, totpCode, totpStep } from './totp.ts'
 export type { DeviceRecord } from './store.ts'
 
 const MINUTE = 60_000

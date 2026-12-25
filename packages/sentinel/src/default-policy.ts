@@ -59,6 +59,23 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     reason: 'She wants to send something to other people.',
   },
   {
+    // Which step in her browser belongs here, the tool itself says: it knows what stands on the button.
+    id: 'accounts',
+    label: 'Sign in to websites, and open accounts there',
+    defaultAction: 'ask',
+    isOutside: true,
+    rules: [],
+    reason: 'She wants to sign in or open an account on a website.',
+  },
+  {
+    // Not part of "Go ahead": that is about writing to people, and this is the owner's money.
+    id: 'money',
+    label: 'Buy, book and pay on websites',
+    defaultAction: 'ask',
+    rules: [],
+    reason: 'She wants to do something that may cost money.',
+  },
+  {
     id: 'mailbox',
     label: 'Sort your mail and change your calendar',
     defaultAction: 'ask',

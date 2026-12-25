@@ -49,7 +49,7 @@ import {
   serializeArgs,
   type CompiledSentinelRule,
 } from './rules.ts'
-import { buildPolicyRules, policyActions } from './default-policy.ts'
+import { DEFAULT_POLICY_GROUPS, buildPolicyRules, policyActions } from './default-policy.ts'
 import { PrivateWords } from './private-words.ts'
 import { bareAddressesIn, filesNamedIn, goesOut, hostsIn, isThisComputer, publishes, runsFile, sendsOut } from './way-out.ts'
 import type {
@@ -127,6 +127,10 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly cleanEdits = new Map<string, string>()
   /** Scripts that she wrote in a chat with outside text, and that send something to a place that the owner didn't name. */
   private readonly privateWords = new PrivateWords()
+  /** Sites that the owner allowed private words for, in one chat. */
+  private readonly approvedSites = new Map<string, Set<string>>()
+  /** The site that her browser shows in a chat. The browser sets this. */
+  siteOfBrowser: ((sessionId: string) => string) | undefined
   private approvalStore: ApprovalStore | undefined
   private shuttingDown = false
   private readonly disposers: Disposer[] = []
@@ -156,6 +160,7 @@ export class NyxSentinelService extends BaseNyxService {
     decisionTag: string,
     reason: string,
     next: (r: ToolPreExecuteRequest) => Promise<ToolPreExecuteDecision>,
+    asName: string = req.toolName,
   ): Promise<ToolPreExecuteDecision> {
     this.recordAudit({
       sessionId: req.ctx.sessionId,
@@ -177,9 +182,9 @@ export class NyxSentinelService extends BaseNyxService {
     const { approval, promise } = earlier === undefined
       ? this.createPendingApproval({
         sessionId: req.ctx.sessionId,
-        toolName: req.toolName,
+        toolName: asName,
         reason,
-        detail: describeStep(kernelTool(this.kernelRef, req.toolName), req.args),
+        detail: describeStep(kernelTool(this.kernelRef, req.toolName), req.args, req.ctx.sessionId),
         runId,
         callId,
         argsHash,
@@ -320,11 +325,13 @@ export class NyxSentinelService extends BaseNyxService {
 
         const tool = kernel.get<ToolRegistry>('tools')?.get(req.toolName)
         const workspaceRoot = this.opts.workspaceRoot ?? this.opts.workspace?.root
-        const ruleMatch = evaluatePolicyRules(this.currentRules(), req.toolName, argsText, {
+        const byName = evaluatePolicyRules(this.currentRules(), req.toolName, argsText, {
           args: req.args,
           runsCommands: tool?.runsCommands === true,
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
         })
+        const ownGroup = tool?.groupOf?.(req.args, { sessionId: req.ctx.sessionId })
+        const ruleMatch = this.ofGroup(ownGroup, req.ctx.sessionId) ?? byName
         if (ruleMatch?.action === 'deny') {
           this.recordAudit({
             sessionId: req.ctx.sessionId,
@@ -374,8 +381,15 @@ export class NyxSentinelService extends BaseNyxService {
           if (others !== undefined) {
             return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next)
           }
+          const site = this.takesPrivateWords(sessionId, req)
+          if (site !== undefined) {
+            return this.handleAskHold(req, 'camel-private-ask', `She wants to hand words from your own data to ${site}, a site that you didn't name in this chat. Check that they may go there.`, (approved) => {
+              this.approvedSites.set(sessionId, new Set([...this.approvedSites.get(sessionId) ?? [], site]))
+              return next(approved)
+            })
+          }
           // A chat app opens the links in a message by itself, to show what is behind them.
-          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
+          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' || (req.toolName === 'browser' && req.args.op === 'open') ? [String(req.args.url ?? '')] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
           if (opens.some(address => this.addresses.couldCarry(sessionId, address, activeTaint.suspicious))) {
             return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', (approved) => {
               // The owner saw this very address, so a plan that opens it again tomorrow needn't ask again.
@@ -386,9 +400,10 @@ export class NyxSentinelService extends BaseNyxService {
           }
         }
 
-        const own = tool?.needsYes?.(req.args)
-        if (own !== undefined || (ruleMatch?.action === 'ask' && !leaseActive)) {
-          return this.handleAskHold(req, 'ask', own ?? ruleMatch?.reason ?? '', next)
+        const own = tool?.needsYes?.(req.args, { sessionId })
+        const isMoney = ownGroup?.group === 'money'
+        if (own !== undefined || (ruleMatch?.action === 'ask' && (!leaseActive || isMoney))) {
+          return this.handleAskHold(req, 'ask', own ?? ruleMatch?.reason ?? '', next, isMoney ? 'browser:money' : req.toolName)
         }
 
         this.recordAudit({
@@ -486,6 +501,24 @@ export class NyxSentinelService extends BaseNyxService {
       actor: entry.actor ?? 'nyx',
       reason: combinedReason,
     })
+  }
+
+  /** What the owner chose for a step that says itself to which group it belongs. */
+  private ofGroup(own: { readonly group: string, readonly site: string } | undefined, sessionId: string): { readonly action: 'allow' | 'ask' | 'deny', readonly reason: string } | undefined {
+    if (own === undefined) return undefined
+    const choice = this.opts.policy?.().find(group => group.id === own.group)?.choice ?? 'ask'
+    const reason = DEFAULT_POLICY_GROUPS.find(group => group.id === own.group)?.reason ?? ''
+    // Text from outside may have led her to a site that the owner knows nothing of.
+    const isStrange = choice === 'allow' && this.taintTracker.inspectSession(sessionId) !== undefined && own.site !== '' && !this.addresses.isOwners(sessionId, own.site)
+    return { action: isStrange ? 'ask' : choice, reason: isStrange ? `${reason} You didn't name ${own.site} in this chat.` : reason }
+  }
+
+  /** The site that a step in her browser gives private words to, when the owner neither named nor allowed it here. */
+  private takesPrivateWords(sessionId: string, { toolName, args }: ToolPreExecuteRequest): string | undefined {
+    if (toolName !== 'browser' || !/^(?:type|answer|upload|choose)$/.test(String(args.op))) return undefined
+    const site = this.siteOfBrowser?.(sessionId).replace(/:\d+$/, '') ?? ''
+    if (this.addresses.isOwners(sessionId, site) || this.approvedSites.get(sessionId)?.has(site) === true) return undefined
+    return args.op === 'upload' || this.privateWords.holds(sessionId, String(args.text ?? '')) ? site : undefined
   }
 
   /** Whether programs in her workspace can reach nothing of Nyx herself and nothing of the owner's network. */
@@ -967,13 +1000,13 @@ function textOf(path: string): string {
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !/^(?:forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change)$/.test(toolName)
+const canTrust = (toolName: string): boolean => !/^(?:forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change|browser:money)$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 
 const kernelTool = (kernel: NyxKernel | undefined, name: string): NyxTool<Record<string, unknown>, unknown> | undefined => kernel?.get<ToolRegistry>('tools')?.get(name)
 
-function describeStep(tool: NyxTool<Record<string, unknown>, unknown> | undefined, args: Record<string, unknown>): string {
-  const words = tool?.describe?.(args)
+function describeStep(tool: NyxTool<Record<string, unknown>, unknown> | undefined, args: Record<string, unknown>, sessionId: string): string {
+  const words = tool?.describe?.(args, { sessionId })
   return words === undefined ? describeAction(args) : describeAction({ '': words }).replace(/^: /, '')
 }

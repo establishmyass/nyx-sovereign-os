@@ -17,7 +17,7 @@ const ENDINGS = {
 
 /** @param {any} question */
 export function questionCard(question) {
-  const title = question.toolName === 'browser_cdp:takeover' ? 'She needs you in her browser' : question.reason
+  const title = question.toolName === 'browser:hand_over' ? 'She needs you in her browser' : question.reason
   const shownAt = Date.now()
   const card = h('div.question', { role: 'group', 'aria-label': 'Nyx asks', id: `question-${question.code}` })
   /** @param {'approve' | 'trust' | 'deny'} decision */
@@ -41,7 +41,7 @@ export function questionCard(question) {
   card.append(
     h('h3', {}, icon('shield'), h('span', {}, title)),
     question.detail ? h('pre', { tabindex: 0, dir: 'auto' }, /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail) : '',
-    question.toolName === 'browser_cdp:takeover' ? h('p', {}, question.reason) : '',
+    question.toolName === 'browser:hand_over' ? h('p', {}, question.reason) : '',
     h('div.buttons', {},
       h('button.primary', { type: 'button', onclick: () => answer('approve') }, 'Approve'),
       h('button', { type: 'button', onclick: () => answer('deny') }, 'Deny'),

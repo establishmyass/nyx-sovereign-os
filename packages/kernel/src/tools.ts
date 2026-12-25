@@ -48,7 +48,7 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   /** Plain words for the owner when they are asked about this step, if its arguments alone don't say what happens. */
   readonly describe?: (args: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined
   /** The group under Settings, Permissions that this very step belongs to, when the tool's name alone doesn't say it. */
-  readonly groupOf?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => string | undefined
+  readonly groupOf?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly group: string, readonly site: string } | undefined
   /** Who else will see what this step changes, such as people with a share link. Undefined when nobody does. */
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */

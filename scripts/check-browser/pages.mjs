@@ -1,0 +1,62 @@
+/** Pages with everything that makes a website hard to use for a program. Nothing of them leaves this computer. */
+
+import { createServer } from 'node:http'
+
+const page = (title, body, script = '') => `<!doctype html><meta charset="utf-8"><title>${title}</title><meta name="viewport" content="width=device-width"><style>body{font:16px sans-serif;margin:20px}</style><body>${body}<script>${script}</script>`
+
+/** @param {{ other: () => string, seen: any[] }} world `other` is the address of the same pages under another site */
+const pages = ({ other, seen }) => ({
+  '/form': () => page('A form', `<h1>Order a cake</h1><form method="post" action="/took">
+    <label>Your name <input name="name" required></label><br><label for="mail">Mail</label> <input id="mail" type="email" name="mail" value="old@example.com"><br>
+    <label>Size <select name="size"><option value="s">Small</option><option value="m">Medium cake</option><option value="l">Large</option></select></label><br>
+    <label>When <input type="date" name="day"></label><br>
+    <span style="position:relative"><input type="checkbox" name="nuts" id="nuts" style="opacity:0;position:absolute"><label for="nuts">Without nuts</label></span><br>
+    <label><input type="radio" name="pay" value="cash">Cash</label><label><input type="radio" name="pay" value="card">Card</label><br>
+    <textarea name="words" placeholder="Words on the cake"></textarea><br><button>Place order</button></form>`),
+  '/frames': () => page('Frames', `<h1>Outer page</h1><p id="said">Nothing yet</p><div style="height:100px"></div><iframe title="Chat" src="${other()}/inner" style="width:400px;height:220px;margin-left:60px;border:5px solid"></iframe><iframe src="/near" style="width:300px;height:120px"></iframe>`, 'addEventListener("message", event => { said.textContent = "The frame says " + event.data })'),
+  '/inner': () => page('Inner', `<p>Inside another site</p><input placeholder="Say something" id="words"><button onclick="parent.postMessage(words.value, '*')">Tell them</button><iframe src="/near" style="width:200px;height:80px"></iframe>`),
+  '/near': () => page('Near', '<button onclick="this.textContent=\'Pressed near\'">Press near</button>'),
+  '/shadow': () => page('Shadow', '<my-box></my-box><p id="out">Closed</p>', 'customElements.define("my-box", class extends HTMLElement { connectedCallback() { const root = this.attachShadow({ mode: "open" }); root.innerHTML = "<button>Open the box</button><p>Words in the shadow</p>"; root.querySelector("button").onclick = () => { out.textContent = "The box is open" } } })'),
+  '/menu': () => page('Menu', '<style>.sub{display:none}.top:hover .sub{display:block}</style><nav class="top" style="width:200px"><a href="#" onclick="return false">Products</a><div class="sub"><a href="#chairs" onclick="out.textContent=\'Chairs it is\'">Chairs</a></div></nav><p id="out">Nothing chosen</p>'),
+  '/canvas': () => page('Drawing', '<canvas id="c" width="400" height="300" style="border:1px solid"></canvas><p id="out">No press</p>', 'c.onmousedown = event => { if (event.isTrusted) out.textContent = "Pressed at " + event.offsetX + "," + event.offsetY }'),
+  '/drag': () => page('Slider', '<div id="track" style="width:400px;height:40px;background:#ddd;position:relative"><div id="knob" role="slider" aria-label="Volume" aria-valuenow="0" style="width:40px;height:40px;background:#36c;position:absolute;left:0"></div></div><button style="margin:200px 0 0 300px">Goal</button><p id="out">At 0</p>', 'let held = false; knob.onmousedown = () => { held = true }; onmouseup = () => { held = false }; onmousemove = event => { if (held) { const x = Math.max(0, Math.min(360, event.clientX - 40)); knob.style.left = x + "px"; out.textContent = "At " + Math.round(x) } }'),
+  '/covered': () => page('Covered', '<button onclick="out.textContent=\'Bought\'">Hidden button</button><p id="out">Waiting</p><div id="wall" style="position:fixed;inset:0;background:#fff"><p>We value your privacy</p><button onclick="wall.remove()">Reject all</button></div>'),
+  '/dialogs': () => page('Dialogs', '<button onclick="out.textContent = confirm(\'Really delete it?\') ? \'Deleted\' : \'Kept\'">Delete</button><button onclick="out.textContent = \'Hello \' + prompt(\'Your name?\')">Name</button><button onclick="alert(\'Only so you know\'); out.textContent=\'Told\'">Tell</button><p id="out">Nothing</p>'),
+  '/popup': () => page('Popup', '<button onclick="window.open(\'/near\')">Open more</button><a href="/form" target="_blank">The form</a>'),
+  '/upload': () => page('Upload', '<input type="file" id="file" style="display:none"><button onclick="file.click()">Choose a photo</button><p id="out">No file</p>', 'file.onchange = async () => { out.textContent = file.files[0].name + ": " + await file.files[0].text() }'),
+  '/download': () => page('Download', '<a href="/report.csv">Report</a>'),
+  '/late': () => page('Late', '<div style="cursor:pointer;width:200px" id="more">Load prices</div><p id="out"></p>', 'more.onclick = () => { setTimeout(() => { out.textContent = "42 dollars" }, 1500) }'),
+  '/long': () => page('Long', Array.from({ length: 300 }, (_, i) => `<p>Line ${i + 1} <a href="/near?${i + 1}">Open ${i + 1}</a></p>`).join('')),
+  '/login': () => page('Sign in', '<h1>Welcome back</h1><form method="post" action="/login-password"><input name="user" autocomplete="username" placeholder="Mail"><button>Next</button></form>'),
+  '/show': () => page('Show', '<form method="post" action="/took" onsubmit="return false"><input name="user" placeholder="User name"><input type="password" name="password" id="pass"><button type="button" onclick="pass.type=\'text\'">Show password</button></form>'),
+  '/trap': () => page('Trap', `<h1>Win a prize</h1><iframe src="${other()}/show" style="width:500px;height:200px"></iframe>`),
+  '/register': () => page('Register', '<form method="post" action="/took"><input name="mail" type="email" placeholder="Mail"><input type="password" name="one" autocomplete="new-password"><input type="password" name="two" autocomplete="new-password"><button>Create account</button></form>'),
+  'POST /login-password': (body) => { seen.push(['user', body.get('user')]); return page('Sign in', '<form method="post" action="/login-code"><input type="password" name="password"><button>Sign in</button></form>') },
+  'POST /login-code': (body) => { seen.push(['password', body.get('password')]); return page('One more step', '<p>Type the code of your authenticator app.</p><form method="post" action="/in"><input name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><button>Verify</button></form>') },
+  'POST /in': (body) => { seen.push(['code', body.get('otp')]); return page('Inside', '<h1>Your orders</h1>') },
+  'POST /took': (body) => { seen.push(['took', Object.fromEntries(body)]); return page('Done', `<h1>Thank you</h1><p>${JSON.stringify(Object.fromEntries(body)).replaceAll('<', '&lt;')}</p>`) },
+})
+
+/** Two servers with the same pages: for the browser, `127.0.0.1` and `localhost` are different sites. */
+export async function startPages() {
+  const seen = []
+  const ports = []
+  const servers = await Promise.all(['127.0.0.1', 'localhost'].map(async (name, i) => {
+    const all = pages({ other: () => `http://${['localhost', '127.0.0.1'][i]}:${ports[1 - i]}`, seen })
+    const server = createServer((req, res) => {
+      const { pathname } = new URL(req.url, 'http://x')
+      if (pathname === '/report.csv') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report 2026.csv"' }); res.end('a,b\n1,2\n'); return }
+      const parts = []
+      req.on('data', part => parts.push(part))
+      req.on('end', () => {
+        const found = all[req.method === 'GET' ? pathname : `${req.method} ${pathname}`]
+        res.writeHead(found === undefined ? 404 : 200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end(found === undefined ? 'None' : found(new URLSearchParams(Buffer.concat(parts).toString())))
+      })
+    })
+    await new Promise((done) => { server.listen(0, name === 'localhost' ? 'localhost' : '127.0.0.1', done) })
+    ports[i] = server.address().port
+    return server
+  }))
+  return { seen, here: `http://127.0.0.1:${ports[0]}`, there: `http://localhost:${ports[1]}`, close: () => { for (const server of servers) server.close() } }
+}
