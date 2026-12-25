@@ -154,7 +154,7 @@ Flat-rate subscriptions and coding plans are billed at \$0 marginal cash against
 - **ChatGPT Pro (\$100)**: `OPENAI_OAUTH_TOKEN` / `OPENAI_API_KEY`
 - **Gemini Ultra (5x)**: `GOOGLE_OAUTH_ACCESS_TOKEN` / `GEMINI_API_KEY`
 - **X Premium**: `XAI_OAUTH_TOKEN` / `XAI_API_KEY`
-- **GitHub Copilot**: sign in with a code, in the app under **Settings**, **How she thinks**, **Other providers**
+- **GitHub Copilot**: sign in with a code, in the app under **Settings**, **AI model**, after you turn on the plan sign-in there
 - **DeepSeek API / Magpie Pool / Kimi Code / GLM Coding / Volcengine Ark / Qwen Token Plan**
 
 ## 6. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
