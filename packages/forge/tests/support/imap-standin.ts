@@ -4,9 +4,10 @@ import { createServer, type AddressInfo, type Socket } from 'node:net'
 
 export interface ImapStandin {
   readonly port: number
-  readonly folders: Map<string, { uid: number, raw: Buffer, flags: Set<string> }[]>
+  readonly folders: Map<string, { uid: number, raw: Buffer, flags: Set<string>, receivedAt: string }[]>
   readonly commands: string[]
-  put(folder: string, raw: string | Buffer): number
+  /** `receivedAt` is written like "24-Dec-2026 09:00:00 -0600". */
+  put(folder: string, raw: string | Buffer, receivedAt?: string): number
   close(): Promise<void>
 }
 
@@ -15,9 +16,9 @@ export async function startImapStandin(): Promise<ImapStandin> {
   const commands: string[] = []
   const sockets = new Set<Socket>()
   let lastUid = 0
-  const put = (folder: string, raw: string | Buffer): number => {
+  const put = (folder: string, raw: string | Buffer, receivedAt: string = '24-Dec-2026 09:00:00 -0600'): number => {
     lastUid += 1
-    folders.get(folder)?.push({ uid: lastUid, raw: Buffer.from(raw as string), flags: new Set() })
+    folders.get(folder)?.push({ uid: lastUid, raw: Buffer.from(raw as string), flags: new Set(), receivedAt })
     return lastUid
   }
   const talk = (socket: Socket): void => {
@@ -45,7 +46,7 @@ export async function startImapStandin(): Promise<ImapStandin> {
         const limit = Number(/<0\.(\d+)>/.exec(about)?.[1] ?? 1e9)
         for (const mail of chosen) {
           const part = mail.raw.subarray(0, limit)
-          socket.write(`* 1 FETCH (UID ${mail.uid} FLAGS (${[...mail.flags].join(' ')}) INTERNALDATE "24-Dec-2026 09:00:00 -0600" RFC822.SIZE ${mail.raw.length} BODY[] {${part.length}}\r\n`)
+          socket.write(`* 1 FETCH (UID ${mail.uid} FLAGS (${[...mail.flags].join(' ')}) INTERNALDATE "${mail.receivedAt}" RFC822.SIZE ${mail.raw.length} BODY[] {${part.length}}\r\n`)
           socket.write(part)
           say(')')
         }

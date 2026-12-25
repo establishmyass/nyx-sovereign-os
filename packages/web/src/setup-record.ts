@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto'
 import type { SearchTrial } from '@nyx-os/agent'
-import type { AccountBook } from '@nyx-os/forge'
+import type { AccountBook, AccountView } from '@nyx-os/forge'
 import type { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
 
 export const STEP_IDS = ['you', 'model', 'search', 'accounts', 'telegram', 'more', 'asks', 'phone', 'first'] as const
@@ -88,21 +88,26 @@ export const OUTSIDE_CHOICES = [
 export const telegramMark = (vault: CredentialsVault): string => createHash('sha256').update(`${vault.resolve('TELEGRAM_BOT_TOKEN') ?? ''} ${vault.resolve('TELEGRAM_ALLOWED_USER_IDS') ?? ''}`).digest('hex').slice(0, 16)
 export const telegramWorks = (bot: string): CheckResult => ({ state: 'works', words: `Write to her at @${bot}. She answers only you.` })
 
+/** Without a mailbox of her own, because having one says nothing about the owner's mail. */
+export const ownersAccounts = (book: AccountBook | undefined): AccountView[] => book?.list().filter(item => !item.isHers) ?? []
+
 /** Read a little from every account, so that the owner sees that it is really theirs. */
 export async function tryAccounts(book: AccountBook): Promise<CheckResult> {
-  const all = book.list()
+  const all = ownersAccounts(book)
   const problems: string[] = []
   const seen: string[] = []
-  if (all.some(item => item.hasMail)) {
+  const mailboxes = all.filter(item => item.hasMail)
+  const counts = await Promise.all(mailboxes.map(async ({ id, address }) => {
     try {
-      const found = await book.search({ unread: true, limit: 1 })
-      const unread = found.mails.length + found.more
-      seen.push(unread === 0 ? 'no unread mail' : unread === 1 ? '1 unread mail' : `${unread} unread mails`)
-      problems.push(...found.problems)
+      const { mails, more } = await book.search({ unread: true, limit: 1, account: id })
+      return mails.length + more
     } catch (error) {
-      problems.push(error instanceof Error ? error.message : String(error))
+      problems.push(`${mailboxes.length === 1 ? '' : `${address}: `}${error instanceof Error ? error.message : String(error)}`)
+      return 0
     }
-  }
+  }))
+  const unread = counts.reduce((sum, count) => sum + count, 0)
+  if (mailboxes.length > problems.length) seen.push(unread === 0 ? 'no unread mail' : unread === 1 ? '1 unread mail' : `${unread} unread mails`)
   if (all.some(item => item.hasCalendar)) {
     const found = await book.events(Date.now(), Date.now() + 7 * 86_400_000)
     const next = found.events.find(event => event.start >= Date.now())?.title ?? ''
