@@ -26,6 +26,7 @@ export {
 } from './vault.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
+export { guardedFetch, isBlockedPrivateIp, isHostersOwn, isLocalHost, type GuardedRequest } from './guarded-fetch.ts'
 export { DOMAIN_SETTING, chosenDomain, parseDomain, publicAddress } from './address.ts'
 export {
   SystemPromptRegistry,

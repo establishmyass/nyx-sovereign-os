@@ -28,7 +28,9 @@ import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './dr
 import {
   ForgeValidationError,
   executeForgedTool,
+  secretsOf,
   validateForgedToolInput,
+  whyAsk,
 } from './executor.ts'
 import {
   StdioMcpPool,
@@ -48,6 +50,8 @@ import type {
   ForgedToolParameter,
   ForgedToolRecord,
   ForgedToolSpec,
+  HttpJsonToolSpec,
+  ShellTemplateToolSpec,
 } from './types.ts'
 
 export { AccountBook, PROVIDERS, type AccountView, type FoundMail, type NewAccount } from './accounts/index.ts'
@@ -108,6 +112,16 @@ function toParameterSchemaMap(
     }
   }
   return map
+}
+
+/** What stands in the arguments of a tool to be, or undefined when it can't be read. Making the tool then says why. */
+function readSpec(raw: unknown): Partial<HttpJsonToolSpec & ShellTemplateToolSpec> | undefined {
+  try {
+    const spec: unknown = JSON.parse(String(raw))
+    return typeof spec === 'object' && spec !== null ? spec : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function parseJsonObject<T>(label: string, raw: string | undefined, fallback?: T): T {
@@ -175,6 +189,12 @@ export class NyxForgeService extends BaseNyxService {
   private resolveSecret(name: string): string | undefined {
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     return vault !== undefined ? vault.resolve(name) : process.env[name]
+  }
+
+  /** For what she made or added herself. Nyx's own keys stay out. */
+  private resolveForTool(name: string): string | undefined {
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    return vault?.resolveForTool(name)
   }
 
   private unmountTool(name: string): void {
@@ -273,7 +293,7 @@ export class NyxForgeService extends BaseNyxService {
               allowShellTemplates: this.opts.allowShellTemplates ?? true,
               timeoutMs: this.opts.timeoutMs ?? 15_000,
               maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
-              resolveSecret: async name => this.resolveSecret(name),
+              resolveSecret: async name => this.resolveForTool(name),
               signal: callCtx.signal,
             },
           )
@@ -338,7 +358,7 @@ export class NyxForgeService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'forge_create_tool',
-            description: 'Make a new tool for yourself, for something that you need again and again: a call to a web service or a command with blanks. Write keys only as {{secret:NAME}}.',
+            description: 'Make a new tool for yourself, for something that you need again and again: a call to a web service or a command with blanks. A key stands there as {{secret:NAME}} and only in http-json; the owner is shown where it goes.',
             parameters: {
               name: { type: 'string', required: true },
               description: { type: 'string', required: true },
@@ -346,6 +366,12 @@ export class NyxForgeService extends BaseNyxService {
               parametersJson: { type: 'string' },
               specJson: { type: 'string', required: true },
               enabled: { type: 'boolean' },
+            },
+            needsYes: args => whyAsk(readSpec(args.specJson)),
+            describe: (args) => {
+              const spec = readSpec(args.specJson)
+              const keys = secretsOf(spec)
+              return [`${String(args.name)}: ${String(args.description)}`, spec?.url === undefined ? `Runs: ${String(spec?.command ?? '')}` : `${String(spec.method)} ${spec.url}`, ...(keys.length === 0 ? [] : [`Uses the key ${keys.join(', ')}`]), ...(spec?.headers === undefined ? [] : [`With ${JSON.stringify(spec.headers)}`]), ...(spec?.bodyTemplate === undefined ? [] : [`Sends ${spec.bodyTemplate}`])].join('\n')
             },
             execute: (args) => {
               const parameters = parseJsonObject<Record<string, ForgedToolParameter>>(

@@ -91,7 +91,7 @@ import {
   type PathConfinementMode,
   type SandboxMode,
 } from './weapons/sandbox.ts'
-import { assertSafeExternalUrl, isBlockedPrivateIp } from './weapons/web.ts'
+import { assertSafeExternalUrl } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
@@ -121,7 +121,6 @@ export {
   extractDocumentText,
   extractReadableHtml,
   isBinaryDocument,
-  isBlockedPrivateIp,
   parseCronExpression,
   parseCsvRows,
   parseSkillMd,
@@ -533,7 +532,6 @@ export class NyxAgentService extends BaseNyxService {
             ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
           })),
           tools.register(createBrowserCdpTool(this.cdpBaseUrl, {
-            resolveVaultSecret: name => this.resolveSecret(name),
             onHumanTakeover: async ({ url, reason, sessionId, signal }) => {
               kernel.emit('browser:takeover-requested', { url, reason, sessionId })
               const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')

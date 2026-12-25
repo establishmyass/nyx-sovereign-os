@@ -32,6 +32,9 @@ const execFileAsync = promisify(execFile)
 /** How often a plan looks for new mail. */
 const MAIL_MINUTES = 5
 
+const SSH_HOST = /^(?:[a-z\d](?:[a-z\d._-]*[a-z\d])?|\[?[\da-f:]+(?:%\w+)?\]?)$/i
+const SSH_USER = /^[a-z_][\w.-]*\$?$/i
+
 interface ManagedProcess {
   readonly id: string
   readonly command: string
@@ -341,14 +344,16 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
       execute: async (args, callCtx) => {
         const host = String(args.host ?? '').trim()
         const user = typeof args.user === 'string' && args.user.trim().length > 0 ? args.user.trim() : undefined
+        // A name that starts with a dash would be an option for ssh, and some options run a program right here.
+        if (!SSH_HOST.test(host) || (user !== undefined && !SSH_USER.test(user))) throw new Error('This is no name of a computer. Write only the host, like server.example.com, and the user on its own.')
         const target = user ? `${user}@${host}` : host
         const port = typeof args.port === 'number' ? String(Math.floor(args.port)) : '22'
         const timeoutMs = Math.max(2000, Math.min(180_000, Number(args.timeoutMs ?? 30_000)))
         const command = String(args.command ?? '')
         const { stdout, stderr } = await execFileAsync(
           'ssh',
-          ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-p', port, target, command],
-          { timeout: timeoutMs, maxBuffer: 512_000, signal: callCtx.signal },
+          ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-p', port, '--', target, command],
+          { timeout: timeoutMs, maxBuffer: 512_000, signal: callCtx.signal, env: buildSanitizedChildEnv(process.env) },
         )
         return { ok: true, target, stdout: stdout.slice(0, 32_768), stderr: stderr.slice(0, 16_384) }
       },
