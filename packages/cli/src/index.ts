@@ -304,10 +304,9 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       const sessionId = `mission:${mission.id}:step:${stepIndex}`
       const words = `${mission.title}\n${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
       sentinel.startMarked(`project:${mission.id}`, sessionId, words)
-      const res = await agent.chat({
-        sessionId,
-        role: 'coder',
-        message: [
+      const work = (message: string, maxSteps: number): Promise<{ readonly text: string }> => agent.chat({ sessionId, role: 'coder', message, actor: 'mission-autopilot', maxSteps, signal })
+      let { text } = await work(
+        [
           `Execute mission step ${stepIndex + 1} of ${mission.steps.length} for "${mission.title}". The owner isn't here, so work on your own.`,
           `Goal of the mission: ${mission.objective}`,
           ...mission.steps.filter(step => step.stepIndex < stepIndex).map(step => `Done before: ${step.title}. ${step.evidence.slice(0, 600)}`),
@@ -316,17 +315,21 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
           rulesBlock.trim(),
           'Do only this step, and check the result with a tool. End with one line that starts with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.',
         ].filter(Boolean).join('\n'),
-        actor: 'mission-autopilot',
-        maxSteps: 8,
-        signal,
-      })
+        24,
+      )
+      // Without her own word that the step is proven, it isn't done.
+      const readVerdict = (): RegExpExecArray | null => /(?:^|\n)\W*(VERIFIED|BLOCKED)\W*:\W*([\s\S]+)$/i.exec(text)
+      // Models sometimes stop before the last line. That is no question for the owner, so she is asked once more.
+      if (readVerdict() === null) {
+        const before = text;
+        ({ text } = await work('You stopped before the last line, so nobody knows how the step ended. If something small is missing, do it now. Then end with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.', 12))
+        if (text.trim() === '') text = before
+      }
       // What the step brought back stands in the next ones.
       sentinel.passMarks(sessionId, `project:${mission.id}`)
-      // Without her own word that the step is proven, it isn't done.
-      const [, verdict, proof = ''] = /(?:^|\n)\W*(VERIFIED|BLOCKED)\W*:\W*([\s\S]+)$/i.exec(res.text) ?? []
-      return verdict?.toUpperCase() === 'VERIFIED'
-        ? { status: 'verified', evidence: proof.trim().slice(0, 1200) }
-        : { status: 'blocked', evidence: (proof.trim() || res.text.trim() || 'The step ended without a result.').slice(0, 1200) }
+      const [, verdict, proof = ''] = readVerdict() ?? []
+      if (verdict?.toUpperCase() === 'VERIFIED') return { status: 'verified', evidence: proof.trim().slice(0, 1200) }
+      return { status: text.trim() === '' ? 'retry' : 'blocked', evidence: (proof.trim() || text.trim() || 'The step ended without a result.').slice(0, 1200) }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       // A restart or a break in the connection is no question for the owner. Their stop is.
