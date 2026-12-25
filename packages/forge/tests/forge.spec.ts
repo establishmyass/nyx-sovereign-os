@@ -14,7 +14,7 @@ describe('@nyx-os/forge', () => {
 
   it('rejects plaintext secrets, hot-mounts custom tools, resolves vault refs, and redacts outputs', async () => {
     kernel = new NyxKernel()
-    const vault = new CredentialsVault({ homeDir: '/tmp/nyx-forge-test-none', env: { DEMO_API_KEY: 'nyx-super-secret-value-99' } })
+    const vault = new CredentialsVault({ homeDir: '/tmp/nyx-forge-test-none', env: { DEMO_API_KEY: 'nyx-super-secret-value-99', NYX_MASTER_KEY: 'the-key-of-everything' } })
     const tools = new ToolRegistry(kernel)
     kernel.provide('vault', vault)
     kernel.provide('tools', tools)
@@ -34,19 +34,47 @@ describe('@nyx-os/forge', () => {
       },
     })).toThrow(ForgeValidationError)
 
-    forge.forgeTool({
-      name: 'custom_echo_secret',
-      description: 'echo test',
-      kind: 'shell-template',
-      parameters: { label: { type: 'string', required: true } },
-      spec: { command: 'printf "%s:%s" {{label}} {{secret:DEMO_API_KEY}}' },
+    const make = (spec: object, name = 'custom_echo_secret'): unknown => forge.forgeTool({ name, description: 'echo test', kind: 'command' in spec ? 'shell-template' : 'http-json', parameters: { label: { type: 'string', required: true } }, spec: spec as never })
+    const { createServer } = await import('node:http')
+    const seen: { url: string, key: string, body: string }[] = []
+    const server = createServer(async (req, res) => {
+      let body = ''
+      for await (const part of req) body += String(part)
+      seen.push({ url: req.url ?? '', key: String(req.headers['x-key'] ?? ''), body })
+      if (req.url === '/away') { res.writeHead(302, { location: `http://localhost:${port}/elsewhere` }); res.end('moved'); return }
+      res.end(`${req.headers['x-key'] ?? ''} ${body}`)
     })
-    expect(tools.get('custom_echo_secret')).toBeDefined()
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+    const { port } = server.address() as { port: number }
+    try {
+      make({ method: 'POST', url: `http://127.0.0.1:${port}/echo/{{label}}`, headers: { 'x-key': '{{secret:DEMO_API_KEY}}' }, bodyTemplate: '{"say":{{label}}}' })
+      const out = await tools.invoke('custom_echo_secret', { label: 'ping' }, { sessionId: 's1', actor: 'agent' })
+      expect(out).toMatchObject({ ok: true, output: expect.stringContaining('ping') })
+      expect(out.output).not.toContain('nyx-super-secret-value-99')
+      expect(seen[0]).toMatchObject({ url: '/echo/ping', key: 'nyx-super-secret-value-99' })
 
-    const out = await tools.invoke('custom_echo_secret', { label: 'ping' }, { sessionId: 's1', actor: 'agent' })
-    expect(out.ok).toBe(true)
-    expect(out.output).toContain('ping:')
-    expect(out.output).not.toContain('nyx-super-secret-value-99')
+      // What fills a blank is never read as a key, and never leads somewhere else.
+      await tools.invoke('custom_echo_secret', { label: '{{secret:DEMO_API_KEY}}' }, { sessionId: 's1', actor: 'agent' })
+      expect(seen[1]).toMatchObject({ url: '/echo/%7B%7Bsecret%3ADEMO_API_KEY%7D%7D', body: '{"say":"{{secret:DEMO_API_KEY}}"}' })
+      expect((await tools.invoke('custom_echo_secret', { label: '..' }, { sessionId: 's1', actor: 'agent' })).ok).toBe(false)
+      expect(seen).toHaveLength(2)
+
+      // A key doesn't follow a redirect, and a key of Nyx herself goes nowhere.
+      make({ method: 'GET', url: `http://127.0.0.1:${port}/away`, headers: { 'x-key': '{{secret:DEMO_API_KEY}}' } }, 'custom_away')
+      expect((await tools.invoke('custom_away', { label: 'x' }, { sessionId: 's1', actor: 'agent' })).output).toContain('302')
+      expect(seen.map(item => item.url)).not.toContain('/elsewhere')
+      make({ method: 'GET', url: `http://127.0.0.1:${port}/own`, headers: { 'x-key': '{{secret:NYX_MASTER_KEY}}' } }, 'custom_own')
+      expect((await tools.invoke('custom_own', { label: 'x' }, { sessionId: 's1', actor: 'agent' })).output).toContain('There is no key')
+      expect(seen).toHaveLength(3)
+    } finally {
+      server.close()
+    }
+    for (const url of ['https://{{label}}.example.com/', 'https://example.com{{label}}/', 'https://me@example.com/', 'https://{{secret:DEMO_API_KEY}}/']) {
+      expect(() => make({ method: 'GET', url }), url).toThrow('has to stand there in full')
+    }
+    expect(() => make({ command: 'curl -H "x: {{secret:DEMO_API_KEY}}" example.com' })).toThrow('can\'t hold a key')
+    forge.deleteTool('custom_away')
+    forge.deleteTool('custom_own')
 
     expect(forge.healthAudit().mountedTools).toBe(1)
     forge.toggleTool('custom_echo_secret', false)
@@ -143,11 +171,11 @@ describe('@nyx-os/forge', () => {
         to: 'boss@example.com',
         subject: 'Daily digest',
         body: 'All systems nominal.',
-      }) as { staged: boolean; draft: { id: string } }
-      expect(staged.staged).toBe(true)
+      }) as { status: string; draftId: string }
+      expect(staged.status).toBe('waits for the owner')
       expect(gmailSent).toBe(false)
 
-      const executed = await forge.decideDraft({ id: staged.draft.id, decision: 'approve', actor: 'telegram:owner' })
+      const executed = await forge.decideDraft({ id: staged.draftId, decision: 'approve', actor: 'telegram:owner' })
       expect(executed.status).toBe('executed')
       expect(gmailSent).toBe(true)
     } finally {
@@ -219,11 +247,11 @@ describe('@nyx-os/forge', () => {
       repo: 'establishmyass/nyx-sovereign-os',
       title: 'Verify v4.0',
       body: 'Auto-staged issue',
-    }) as { staged: boolean; draft: { id: string } }
-    expect(stagedIssue.staged).toBe(true)
+    }) as { status: string; draftId: string }
+    expect(stagedIssue.status).toBe('waits for the owner')
     expect(issuePosted).toBe(false)
 
-    const approved = await forge.decideDraft({ id: stagedIssue.draft.id, decision: 'approve', actor: 'owner' })
+    const approved = await forge.decideDraft({ id: stagedIssue.draftId, decision: 'approve', actor: 'owner' })
     expect(approved.status).toBe('executed')
     expect(issuePosted).toBe(true)
   })

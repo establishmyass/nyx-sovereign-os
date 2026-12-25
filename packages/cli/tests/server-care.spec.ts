@@ -144,7 +144,7 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     const result = use('server_change', { action: 'restart_service', name: 'nginx' })
     const question = await nextQuestion()
     expect(question).toMatchObject({ needsDevice: true, canTrust: false, detail: expect.stringContaining('Restart the service nginx.service') })
-    // A yes without the signature counts nowhere: not from a chat app, the advanced view or the lock screen.
+    // A yes without the signature counts nowhere: not from a chat app or the lock screen.
     for (const decision of ['approve', 'trust']) expect(await post('/api/approvals/decide', { code: question.code, decision })).toMatchObject({ decided: false, status: 'pending' })
     expect(os.sentinel.decidePending(question.code, 'approve', 'telegram:1')).toBe(false)
     expect(done()).toEqual([])

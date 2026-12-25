@@ -9,8 +9,8 @@ import { nothing, row } from './parts.js'
 /** They are called `custom_morning_train`, and shown as "Morning train". @param {string} name */
 const plainName = name => name.replace(/^custom_(.)/, (_all, first) => first.toUpperCase()).replaceAll('_', ' ')
 
-/** All of them, with a way to switch each off or delete it. It loads itself, so it can stand on any page. @param {string} [title] */
-export function toolsGroup(title = 'Tools she made') {
+/** All of them, with a way to switch each off or delete it. */
+export function toolsGroup() {
   const card = h('div.card', {}, nothing('Looking…'))
   const refresh = async () => {
     try {
@@ -41,5 +41,5 @@ export function toolsGroup(title = 'Tools she made') {
     ],
   })
   void refresh()
-  return h('section.group', {}, title === '' ? '' : h('div.label', {}, h('h2', {}, title)), card, h('p.note', {}, 'A tool of her own is a command or a call to a web service, with a name. Your rules under Permissions hold for these too.'))
+  return h('section.group', {}, h('div.label', {}, h('h2', {}, 'Tools she made')), card, h('p.note', {}, 'A tool of her own is a command or a call to a web service, with a name. Your rules under Permissions hold for these too.'))
 }

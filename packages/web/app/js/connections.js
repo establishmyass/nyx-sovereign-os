@@ -1,11 +1,17 @@
-/** Everything outside of her that she can reach: mail, calendars, chat apps, web search and the owner's computers. */
+/**
+ * Everything that she got besides herself, in one place: what she can reach (mail, calendars, chat apps, web search and
+ * the owner's computers), the plugins that give her more tools, and the skills that say how a job is done.
+ */
 
 import { accountsGroup } from './accounts.js'
 import { call, load } from './api.js'
-import { ask, chooseFrom, go, h, say, toast, when } from './dom.js'
+import { ask, chooseFrom, go, h, icon, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { editKey } from './models.js'
+import { toolsGroup } from './own-tools.js'
 import { group, nothing, page, row } from './parts.js'
+import { pluginScreen, pluginsPart } from './plugins.js'
+import { skillsPart } from './skills.js'
 
 /** @type {Record<string, string>} */
 const APPS = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu' }
@@ -19,11 +25,30 @@ const SEARCH = { SEARXNG_URL: 'The most private way: a search program on a compu
 
 const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 
+/** @type {Record<string, [any, string, string, () => { el: HTMLElement, close: () => void }]>} */
+const PARTS = {
+  apps: ['plug', 'Apps', 'What she can reach. You decide what she may do there.', appsPart],
+  plugins: ['plugin', 'Plugins', 'More tools for her, from services that you use.', () => { const part = pluginsPart(); return { ...part, el: h('div.stack', {}, part.el, toolsGroup()) } }],
+  skills: ['book', 'Skills', 'How a kind of job is done, step by step.', skillsPart],
+}
+
 export function connectionsScreen() {
+  const params = new URLSearchParams(location.search)
+  const id = params.get('id')
+  if (id !== null) return pluginScreen(id)
+  const chosen = params.get('part') ?? 'apps'
+  const [, , about, open] = PARTS[Object.hasOwn(PARTS, chosen) ? chosen : 'apps'] ?? []
+  const part = /** @type {() => { el: HTMLElement, close: () => void }} */ (open)()
+  const { el } = page({ title: 'Connections', back: '/', ...(about === undefined ? {} : { about }) },
+    h('nav.sides', { 'aria-label': 'Connections' }, Object.entries(PARTS).map(([name, [image, label]]) => h('a', { href: name === 'apps' ? '/connections' : `/connections?part=${name}`, data: { nav: '1' }, 'aria-current': name === chosen ? 'page' : undefined }, icon(image), h('span', {}, label)))),
+    part.el)
+  return { el, close: part.close }
+}
+
+function appsPart() {
   let closed = false
   const body = h('div.stack')
   const computers = h('div.card')
-  const view = page({ title: 'Connections', about: 'What she can reach. You decide what she may do there.', back: '/' }, body)
 
   /** @param {any} app */
   async function connectApp(app) {
@@ -123,5 +148,5 @@ export function connectionsScreen() {
   }
   void refresh()
   void showComputers()
-  return { el: view.el, close() { closed = true } }
+  return { el: body, close() { closed = true } }
 }
