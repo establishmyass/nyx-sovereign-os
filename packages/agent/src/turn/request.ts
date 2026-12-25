@@ -15,7 +15,8 @@ import { repairToolTranscript, type StoredMessageRecord } from '../session-store
 import { selectTools } from '../tool-router.ts'
 import type { Turn } from './turn.ts'
 
-const SAY_WHERE_IT_STANDS = 'Don\'t call a tool now. Say what you did, what you found and what is left to do.'
+const SAY_WHERE_IT_STANDS = 'No tool runs any more in this turn. Answer the owner in words now: what you did, what you found and what is left to do.'
+const WITHOUT_WORDS = 'Your last answer held no words, so the owner has read nothing yet.'
 const NO_STEPS_LEFT = `You have used all your steps for this turn. ${SAY_WHERE_IT_STANDS}`
 const NO_TIME_LEFT = `You have worked on this for as long as one answer may take. ${SAY_WHERE_IT_STANDS}`
 const goesNowhere = (tool: string): string => `You called ${tool} again and again, and nothing changed. ${SAY_WHERE_IT_STANDS} Say also what is in the way.`
@@ -34,11 +35,11 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
     route: hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route,
     ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
     ...(turn.req.reasoningEffort === undefined ? {} : { reasoningEffort: turn.req.reasoningEffort }),
-    messages: repairToolTranscript([
+    messages: withLastStepNote(turn, repairToolTranscript([
       ...(notes === undefined ? [] : [{ role: 'user' as const, content: presentNotes(notes.text) }]),
       ...toLlmMessages(rows, turn.timeZone),
-    ]),
-    systemPrompt: turn.lastStepNote === undefined ? turn.systemPrompt : `${turn.systemPrompt}\n\n${turn.lastStepNote}`,
+    ])),
+    systemPrompt: turn.systemPrompt,
     ...(tools.length > 0 ? { tools } : {}),
     purpose: turn.role === 'heartbeat-daemon' ? 'auxiliary' : 'interactive',
     sessionId: turn.session.id,
@@ -50,6 +51,13 @@ function whyLast({ repeated, run, steps, maxSteps }: Turn): string | undefined {
   if (repeated.stuckOn !== undefined) return goesNowhere(repeated.stuckOn)
   if (run.clock.workedMs >= run.workLimitMs) return NO_TIME_LEFT
   return steps >= maxSteps && maxSteps > 1 ? NO_STEPS_LEFT : undefined
+}
+
+/** It stands at the very end. Above a long conversation she misses it, and everything below it would be read again for the full price. */
+function withLastStepNote({ lastStepNote, lostAnswers }: Turn, messages: readonly LlmMessage[]): LlmMessage[] {
+  const last = messages.at(-1)
+  if (lastStepNote === undefined || last === undefined) return [...messages]
+  return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n[${lostAnswers > 0 ? `${WITHOUT_WORDS} ` : ''}${lastStepNote}]` }]
 }
 
 /** Read again before each step, because she may have found or made a tool, or added a plugin. */

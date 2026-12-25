@@ -9,6 +9,8 @@ const done = (stopReason = 'end_turn'): LlmStreamEvent => ({ type: 'done', stopR
 const say = (text: string): LlmStreamEvent[] => [{ type: 'text-delta', delta: text }, done()]
 const circle = (): LlmStreamEvent => ({ type: 'thinking-delta', delta: 'Let me think about that once more from the start. ' })
 const runaway = (id = 'r'): LlmStreamEvent[] => Array.from({ length: 4000 }, () => ({ type: 'tool-input-delta', id, name: 'look', delta: 'time ' }))
+/** What the program tells her about her last step, below all that she read before. */
+const lastWords = ({ messages }: LlmStreamRequest): string => messages.at(-1)?.content ?? ''
 let ids = 0
 const call = (name: string, args: Record<string, unknown> = {}): LlmStreamEvent[] => [{ type: 'tool-call', call: { id: `c${ids += 1}`, name, arguments: args } }, done('tool_use')]
 
@@ -36,14 +38,18 @@ describe('one turn', () => {
     tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => { looks += 1; return looks } }))
     const { steps, text } = await agent.chat({ message: 'Look around', maxSteps: 3 })
     expect({ steps, looks }).toEqual({ steps: 3, looks: 2 })
-    expect(requests.map(request => /used all your steps/.test(request.systemPrompt ?? ''))).toEqual([false, false, true])
+    // Another call in place of an answer gets one more try, and only one.
+    expect(requests.map(request => /used all your steps/.test(lastWords(request)))).toEqual([false, false, true, true])
+    expect(requests.map(request => /held no words/.test(lastWords(request)))).toEqual([false, false, false, true])
+    // What comes before stays the same, so the provider doesn't read it all for the full price again.
+    expect(new Set(requests.map(request => request.systemPrompt)).size).toBe(1)
     expect(text).toMatch(/Say "go on"/)
     // The conversation ends with an answer, so the next message fits after it.
     expect(agent.listMessages(agent.listSessions()[0]!.id).at(-1)).toMatchObject({ role: 'assistant', toolCalls: [] })
   })
 
   it('comes to an end when the time for one answer is over, but not while the owner thinks', async () => {
-    const { agent, requests, sentinel, tools } = await boot((request, index) => /as long as one answer may take/.test(request.systemPrompt ?? '') ? say('This is how far I got.') : call(index === 0 ? 'ask' : 'work'), { maxWorkMs: 150 })
+    const { agent, requests, sentinel, tools } = await boot((request, index) => /as long as one answer may take/.test(lastWords(request)) ? say('This is how far I got.') : call(index === 0 ? 'ask' : 'work'), { maxWorkMs: 150 })
     tools.register(defineTool({ name: 'ask', description: '', parameters: {}, execute: async (_args, { sessionId, runId, signal }) => sentinel.askOwner({ sessionId, toolName: 'ask', reason: 'May I?', detail: '', waitMs: 5000, ...(runId === undefined ? {} : { runId }) }, signal) }))
     let worked = 0
     tools.register(defineTool({ name: 'work', description: '', parameters: {}, execute: async () => { worked += 1; await new Promise(end => setTimeout(end, 60)); return worked } }))
@@ -113,12 +119,21 @@ describe('one turn', () => {
   })
 
   it('says where it stands when even the last answer is empty', async () => {
-    const { agent, tools } = await boot((request, index) => /used all your steps/.test(request.systemPrompt ?? '') ? [done()] : call('look', { at: index }))
+    const { agent, tools } = await boot((request, index) => /used all your steps/.test(lastWords(request)) ? [done()] : call('look', { at: index }))
     tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: ({ at }: { at: number }) => at }))
     const { text, saidNothing } = await agent.chat({ message: 'Look', maxSteps: 2 })
     expect(text).toMatch(/Say "go on"/)
     // Whoever works with the text can tell that it isn't from her.
     expect(saidNothing).toBe(true)
+  })
+
+  it('answers with words when she is asked a second time at the end, and nobody reads of the first', async () => {
+    const { agent, tools } = await boot(request => /held no words/.test(lastWords(request)) ? say('I looked twice, and it is saved.') : call('look'))
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => 'seen' }))
+    const { text, steps, sessionId } = await agent.chat({ message: 'Look', maxSteps: 2 })
+    expect({ text, steps }).toEqual({ text: 'I looked twice, and it is saved.', steps: 2 })
+    expect(agent.listMessages(sessionId).map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant'])
+    expect(JSON.stringify(agent.listMessages(sessionId))).not.toMatch(/used all your steps|held no words/)
   })
 
   it('keeps neither a thought that went in circles nor the end of a text without end', async () => {
@@ -153,7 +168,7 @@ describe('one turn', () => {
       const prompts: string[] = []
       const { agent, sentinel, tools } = await boot((request) => {
         const words = JSON.stringify(request.messages)
-        const isLast = /as long as one answer may take/.test(request.systemPrompt ?? '')
+        const isLast = /as long as one answer may take/.test(lastWords(request))
         prompts.push(`${words.includes('For the helper') ? 'helper' : 'she'}${isLast ? ' last' : ''}`)
         if (isLast) return say('This is how far I got.')
         if (words.includes('For the helper')) return call(words.includes('May I') || words.includes('approve') ? 'work' : 'ask')

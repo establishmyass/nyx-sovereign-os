@@ -10,7 +10,7 @@ import { showRule } from '@nyx-os/memory'
 import { renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
 import { cutWords } from '../library.ts'
 import type { LiveRun } from '../live-runs.ts'
-import { zoneName } from '../owner-time.ts'
+import { nextDays, zoneName } from '../owner-time.ts'
 import type { AgentParts } from '../parts.ts'
 import { RECEIVED_LINE } from '../received-files.ts'
 import type { SessionRecord } from '../session-store.ts'
@@ -173,7 +173,7 @@ function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: Ses
     helper === undefined ? '' : `## Who you are in this conversation\nYou are ${helper.name}, a helper of the owner with a job of your own. Answer as ${helper.name}, and do this job:\n${helper.personaPrompt}\nYour own folder in the workspace: ${helper.workspaceSubdir}`,
     fitting.length === 0 ? '' : `## Skills that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${fitting.map(skill => `### ${skill.name}\n${skill.stepsMarkdown}`).join('\n\n')}`,
     others.length === 0 ? '' : `## More skills\nBefore a job that one of these is about, read it with skill_read.\n${others.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
-    `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
+    `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
     req.spoken === true ? SPOKEN_NOTE : '',
   ].filter(Boolean).join('\n\n')
 }

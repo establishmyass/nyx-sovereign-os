@@ -173,7 +173,7 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
 
     defineTool({
       name: 'web_search',
-      description: 'Search the web. You get titles, addresses, short extracts and, where known, dates. Read a page with web_fetch before you rely on it, and check a claim that matters on a second page.',
+      description: 'Search the web, also for what changes, such as news, weather, prices and opening hours. You get titles, addresses, short extracts and, where known, dates. Read a page with web_fetch before you rely on it, and check a claim that matters on a second page.',
       worksWith: () => {
         const { ready } = options.search
         return ready.some(maker => maker.isLastResort !== true) ? ready.map(({ name }) => name).join(', then ') : `only ${ready[0]?.name ?? 'nothing'}, which often turns servers away. ${moreSearch(options)}`.trim()

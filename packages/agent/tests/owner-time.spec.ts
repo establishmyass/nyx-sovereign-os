@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from '../src/owner-time.ts'
+import { isBareZone, isTimeZone, nextDays, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from '../src/owner-time.ts'
 
 describe('the owner\'s clock', () => {
   it('shows a moment in their time zone', () => {
@@ -7,6 +7,16 @@ describe('the owner\'s clock', () => {
     expect(isTimeZone('America/Chicago')).toBe(true)
     expect(isTimeZone('Mars/Base')).toBe(false)
     expect(isTimeZone('')).toBe(false)
+  })
+
+  it('names the next days with their weekdays, on the owner\'s calendar', () => {
+    // Late in the evening in Chicago, and tomorrow already in Berlin.
+    const at = Date.UTC(2026, 11, 26, 4, 30)
+    expect(nextDays(at, 'America/Chicago', 7)).toBe('Today is Fri, Dec 25, 2026. The next days: Sat Dec 26, Sun Dec 27, Mon Dec 28, Tue Dec 29, Wed Dec 30, Thu Dec 31, Fri Jan 1.')
+    expect(nextDays(at, 'Europe/Berlin', 1)).toBe('Today is Sat, Dec 26, 2026. The next days: Sun Dec 27.')
+    // The day on which summer time starts has 23 hours, and none is left out.
+    expect(nextDays(Date.UTC(2027, 2, 14, 5, 59), 'America/Chicago', 2)).toBe('Today is Sat, Mar 13, 2027. The next days: Sun Mar 14, Mon Mar 15.')
+    expect(nextDays(at, 'Pacific/Kiritimati', 1)).toMatch(/^Today is Sat, Dec 26/)
   })
 
   it('reads a time without a zone as theirs, also when the clock changes', () => {
