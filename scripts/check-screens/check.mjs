@@ -21,7 +21,7 @@ const PORT = 3090
 const HOME = `http://localhost:${PORT}`
 const TOKEN = 'a-token-for-this-check-only'
 const PASSWORD = 'quiet moon over water'
-const SIZES = { phone: { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, desktop: { width: 1360, height: 860, deviceScaleFactor: 1, mobile: false } }
+const SIZES = { phone: { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, desktop: { width: 1360, height: 850, deviceScaleFactor: 1.5, mobile: false } }
 const folder = mkdtempSync(join(tmpdir(), 'nyx-screens-home-'))
 const wait = ms => new Promise(done => setTimeout(done, ms))
 mkdirSync(pictures, { recursive: true })
@@ -162,7 +162,7 @@ async function openTab() {
       const { data } = await send('Page.captureScreenshot')
       writeFileSync(join(pictures, `${name}-${tab.sizeName}.png`), Buffer.from(data, 'base64'))
       if (SHOWN !== undefined && SHOWN.test(`${name}-${tab.sizeName}`)) {
-        const small = await send('Page.captureScreenshot', { format: 'jpeg', quality: 45 })
+        const small = { data }
         for (let at = 0; at < small.data.length; at += 8000) console.log(`PICTURE ${name}-${tab.sizeName} ${small.data.slice(at, at + 8000)}`)
       }
       if (wide.length > 0) throw new Error(`${name} is wider than the ${tab.sizeName}: ${wide.join('\n')}`)
