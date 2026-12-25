@@ -155,7 +155,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         const chosen = OUTSIDE_CHOICES.find(item => item.id === settings().get(OUTSIDE_SETTING))
         return chosen === undefined ? { id, state: 'untried', words: 'Whether she asks you before she writes to others.' } : { id, state: 'works', words: chosen.words }
       }
-      case 'you': return isIntroduced() ? { id, state: 'works', words: `She calls you ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'What she calls you.' }
+      case 'you': return isIntroduced() ? { id, state: 'works', words: memory().getPersona().ownerTitle === '' ? 'She calls you by no name yet.' : `She calls you ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'What she calls you.' }
       case 'first': return agent().listScheduledTasks().some(task => task.enabled && task.scheduleKind !== 'once') ? { id, state: 'works', words: 'She does something for you by herself.' } : { id, state: 'missing', words: 'Nothing comes by itself yet, like a brief in the morning.' }
     }
   }

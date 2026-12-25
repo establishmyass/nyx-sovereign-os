@@ -32,7 +32,7 @@ const SCREENS = {
   '/what-works': ['Set her up', setupScreen],
 }
 /** Addresses from before, for alerts and bookmarks that still have them. */
-const MOVED = /** @type {Record<string, string>} */ ({ '/devices': '/settings', '/nyx?go=ai-model': '/settings?page=model', '/nyx?go=accounts': '/connections', '/nyx?go=playbooks': '/connections?part=skills', '/playbooks': '/connections?part=skills', '/nyx?go=helpers': '/helpers' })
+const MOVED = /** @type {Record<string, string>} */ ({ '/devices': '/settings', '/nyx?go=ai-model': '/settings?page=model', '/nyx?go=accounts': '/connections', '/nyx?go=playbooks': '/connections?part=skills', '/playbooks': '/connections?part=skills', '/nyx?go=helpers': '/helpers', '/settings?page=tools': '/connections?part=plugins' })
 
 const main = h('main', { id: 'screen', tabindex: -1 })
 const menu = createMenu(main)

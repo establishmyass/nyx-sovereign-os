@@ -126,7 +126,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     answer(READY, { content: 'Hi! I am here and ready when you are.' })
     await api('/api/setup/check', { id: 'model' })
     await api('/api/nyx/key', { name: 'SEARXNG_URL', value: '' })
-    await api('/api/action', { action: 'persona.update', payload: { ownerTitle: before.ownerTitle } })
+    await api('/api/nyx/her', { ownerTitle: before.ownerTitle })
     await api('/api/nyx/chat-app', { channel: 'telegram', remove: true })
     for (const plan of (await api('/api/plans')).plans) await api('/api/plans/delete', { id: plan.id })
   }
