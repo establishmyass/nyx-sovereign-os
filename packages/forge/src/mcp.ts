@@ -1,11 +1,11 @@
 /**
- * Talks to plugins by the Model Context Protocol: to a service on the internet, or to a program on this computer.
+ * Talks to plugins by the Model Context Protocol: to a service on the internet, or to a program that the workspace starts.
  * Keys stand in the settings of a plugin only as `{{secret:NAME}}`.
  * @module @nyx-os/forge/mcp
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { createInterface } from 'node:readline'
+import type { Readable } from 'node:stream'
+import type { ProgramToStart, RunningProgram } from '@nyx-os/workspace'
 
 export type McpTransportKind = 'stdio' | 'http'
 
@@ -22,6 +22,8 @@ export interface McpServerConfig {
   readonly isSignedIn?: boolean
   /** False when she added it herself. The owner's own may also lie in their network. */
   readonly isOwnersChoice?: boolean
+  /** The owner lets this program run beside her instead of in her workspace, because it needs their own network. It can then read her memory and keys too, so only the app sets this and never she. */
+  readonly isBesideHer?: boolean
   readonly command?: string
   readonly args?: readonly string[]
   readonly env?: Readonly<Record<string, string>>
@@ -124,8 +126,8 @@ export type Reach = (url: URL, init: { readonly method?: string, readonly header
 export interface PluginDoors {
   readonly resolveSecret: (name: string) => string | undefined
   readonly reach: Reach
-  /** The folder where the program of this plugin starts. She must not be able to write there: many programs read settings and code from it. */
-  readonly folder?: ((server: string) => string | undefined) | undefined
+  /** Start the program of a plugin, in the place that the owner chose for it. */
+  readonly startProgram: (program: ProgramToStart, config: McpServerConfig) => Promise<RunningProgram>
   /** Renew the token of a plugin where the owner signed in. False when only the owner can. */
   readonly renew?: ((server: string, isRefused: boolean) => Promise<boolean>) | undefined
 }
@@ -208,17 +210,30 @@ interface PooledStdioClient {
   call(method: string, params: Record<string, unknown> | undefined, timeoutMs: number): Promise<unknown>
 }
 
-/** What a program needs to run. Her keys and passwords are not among it: a plugin gets only what its settings name. */
-const FOR_PROGRAMS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'PATHEXT', 'ComSpec', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'NPM_CONFIG_CACHE', 'npm_config_cache']
+/** The longest line that a program may say, and what may wait until it listens. A picture fits. Without an end, either would fill her memory. */
+const MOST_AT_ONCE = 30_000_000
 
-/**
- * Start the program of a plugin. Everything that a program gets passes here, so that it can run somewhere else one day.
- * @param program `env` holds only what the plugin's own settings name
- */
-function startProgram(program: { readonly command: string, readonly args: readonly string[], readonly env: Readonly<Record<string, string>>, readonly cwd?: string | undefined }): ChildProcessWithoutNullStreams {
-  const env: Record<string, string> = {}
-  for (const key of FOR_PROGRAMS) if (process.env[key] !== undefined) env[key] = process.env[key]
-  return spawn(program.command, program.args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...env, ...program.env }, ...(program.cwd === undefined ? {} : { cwd: program.cwd }) })
+/** Cuts what a program says into lines, until one is too long. */
+function readLines(from: Readable, onLine: (line: string) => void, onTooLong: () => void): void {
+  let [held, size]: [Buffer, number] = [Buffer.alloc(0), 0]
+  const keep = (piece: Buffer): void => {
+    if (size + piece.length > held.length) held = Buffer.concat([held.subarray(0, size)], 2 * (size + piece.length))
+    size += piece.copy(held, size)
+  }
+  const read = (chunk: Buffer): void => {
+    let start = 0
+    for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, start)) {
+      keep(chunk.subarray(start, end))
+      onLine(held.toString('utf8', 0, size))
+      ;[held, size, start] = [Buffer.alloc(0), 0, end + 1]
+    }
+    keep(chunk.subarray(start))
+    if (size <= MOST_AT_ONCE) return
+    held = Buffer.alloc(0)
+    from.off('data', read).resume()
+    onTooLong()
+  }
+  from.on('data', read)
 }
 
 /** @param stop ends the program, also while it still starts */
@@ -228,13 +243,12 @@ async function connectProgram(name: string, config: McpServerConfig, doors: Plug
   const timeoutMs = waitFor(config)
   const env = Object.fromEntries(Object.entries(config.env ?? {}).map(([key, value]) => [key, resolveSecretRefs(value, doors.resolveSecret)]))
   const args = (config.args ?? []).map(word => resolveSecretRefs(word, doors.resolveSecret))
-  const child = startProgram({ command, args, env, cwd: doors.folder?.(name) })
+  const child = await doors.startProgram({ name, command, args, env }, config)
   // A program that ends at once closes its ear while she still speaks. What it says instead comes from "exit".
   child.stdin.on('error', () => undefined)
   // What it says before it ends is often the reason. Unread, it would also stop the program some day.
   let lastWords = ''
   child.stderr.on('data', (chunk: Buffer) => { lastWords = (lastWords + chunk.toString('utf8')).slice(-2000) })
-  const rl = createInterface({ input: child.stdout })
   const waiters = new Map<number, {
     resolve: (v: unknown) => void
     reject: (e: Error) => void
@@ -248,7 +262,7 @@ async function connectProgram(name: string, config: McpServerConfig, doors: Plug
     waiters.clear()
   }
 
-  rl.on('line', (line) => {
+  readLines(child.stdout, (line) => {
     const trimmed = line.trim()
     if (trimmed.length === 0) return
     try {
@@ -267,16 +281,19 @@ async function connectProgram(name: string, config: McpServerConfig, doors: Plug
     } catch {
       // Ignore non-JSON diagnostic lines on stdout.
     }
+  }, () => {
+    failWaiters(new Error('The program of this plugin said more at once than fits, so it was ended.'))
+    child.kill()
   })
 
   const goodbye = (): Error => new Error(stop.aborted ? 'This plugin was removed, changed or switched off in the meantime.' : `The program of this plugin exited. ${lastWords.trim().split('\n').at(-1)?.slice(0, 240) ?? ''}`.trim())
-  child.on('error', (err) => { failWaiters(err instanceof Error ? err : new Error(String(err))) })
-  child.on('exit', () => { failWaiters(goodbye()) })
+  void child.ended.then(({ problem }) => { failWaiters(problem === undefined || stop.aborted ? goodbye() : new Error(problem)) })
 
   const call = (method: string, params: Record<string, unknown> | undefined, callTimeoutMs: number): Promise<unknown> => {
     if (!alive || child.stdin.destroyed) {
       return Promise.reject(goodbye())
     }
+    if (child.stdin.writableLength > MOST_AT_ONCE) return Promise.reject(new Error('The program of this plugin doesn\'t listen any more. The owner can start it again under Connections, Plugins, with "Try it again".'))
     const id = ++seq
     const line = `${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })}\n`
     return new Promise((resolve, reject) => {
@@ -298,12 +315,13 @@ async function connectProgram(name: string, config: McpServerConfig, doors: Plug
 
   const close = (): void => {
     failWaiters(goodbye())
-    rl.close()
-    try { child.kill('SIGTERM') } catch { /* already exited */ }
+    child.kill()
   }
   stop.addEventListener('abort', close, { once: true })
 
   try {
+    // It was ended while it still started.
+    if (stop.aborted) throw goodbye()
     await call('initialize', HELLO, timeoutMs)
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
     return {

@@ -64,7 +64,7 @@ services:
       NYX_SERVER_ADDRESSES: ${NYX_SERVER_ADDRESSES:-}
     volumes:
       - workspace:/workspace
-      # What she installed, her programs' settings, and the list of Debian packages to install again after an update.
+      # What she installed, her programs' settings, the folders of plugins, and the list of Debian packages to install again after an update.
       - workspace_state:/var/lib/nyx-workspace
       - workspace_door:/run/nyx-door
     networks:

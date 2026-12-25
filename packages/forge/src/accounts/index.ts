@@ -1,5 +1,5 @@
 /**
- * The owner's own mail and calendars.
+ * The owner's own mail and calendars, and a mailbox that belongs to her.
  *
  * Reading goes straight from this server to the provider. Passwords stay in the vault and never reach a model.
  * Nothing is sent and no event is made without the owner's yes: those steps become drafts.
@@ -7,6 +7,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
 import type { Workspace } from '@nyx-os/workspace'
 import { CalDav } from './caldav.ts'
@@ -26,6 +27,8 @@ export interface Provider {
   /** The provider keeps its own copy of what was sent. */
   readonly keepsSent?: boolean
   readonly signIn?: 'microsoft'
+  /** Only for a mailbox of her own. */
+  readonly isForHer?: boolean
 }
 
 const tls = (host: string, port: number): ServerAddress => ({ host, port, security: 'tls' })
@@ -37,6 +40,8 @@ export const PROVIDERS: readonly Provider[] = [
   { id: 'icloud', label: 'iCloud', domains: ['icloud.com', 'me.com', 'mac.com'], imap: tls('imap.mail.me.com', 993), smtp: startTls('smtp.mail.me.com'), caldav: 'https://caldav.icloud.com/' },
   { id: 'yahoo', label: 'Yahoo', domains: ['yahoo.com', 'ymail.com', 'aol.com'], imap: tls('imap.mail.yahoo.com', 993), smtp: tls('smtp.mail.yahoo.com', 465), caldav: 'https://caldav.calendar.yahoo.com/', keepsSent: true },
   { id: 'fastmail', label: 'Fastmail', domains: ['fastmail.com', 'fastmail.fm'], imap: tls('imap.fastmail.com', 993), smtp: tls('smtp.fastmail.com', 465), caldav: 'https://caldav.fastmail.com/' },
+  { id: 'agentmail', label: 'AgentMail', domains: ['agentmail.to'], imap: tls('imap.agentmail.to', 993), smtp: tls('smtp.agentmail.to', 465), keepsSent: true, isForHer: true },
+  { id: 'purelymail', label: 'Purelymail', domains: ['purelymail.com'], imap: tls('imap.purelymail.com', 993), smtp: tls('smtp.purelymail.com', 465), isForHer: true },
   { id: 'other', label: 'Another provider', domains: [] },
 ]
 
@@ -47,7 +52,7 @@ interface Account {
   readonly id: string
   readonly provider: string
   readonly label: string
-  /** The owner's name, as others see it on a mail. */
+  /** The name that others see on a mail: the owner's, or hers in her own mailbox. There, nothing means the name she has now. */
   readonly name: string
   readonly address: string
   readonly user: string
@@ -57,6 +62,8 @@ interface Account {
   /** A calendar that is only a link. The link is a secret, so it lies in the vault. */
   readonly isLink?: boolean
   readonly microsoftClient?: string
+  /** Her own mailbox, and not one of the owner's. */
+  readonly isHers?: boolean
 }
 
 export interface AccountView {
@@ -67,6 +74,7 @@ export interface AccountView {
   readonly hasMail: boolean
   readonly hasCalendar: boolean
   readonly canAddEvents: boolean
+  readonly isHers: boolean
   readonly problem: string
 }
 
@@ -81,6 +89,7 @@ export interface NewAccount {
   readonly smtpHost?: string
   readonly caldav?: string
   readonly link?: string
+  readonly isHers?: boolean
 }
 
 export interface AccountOptions {
@@ -88,7 +97,10 @@ export interface AccountOptions {
   readonly vault: CredentialsVault
   readonly workspace: Workspace
   readonly timeZone: () => string
+  /** Her name, and what she calls the owner. */
+  readonly persona?: () => { readonly agentName: string, readonly ownerTitle: string }
   readonly fetchFn?: typeof fetch
+  readonly lookEveryMs?: number
 }
 
 export interface FoundMail {
@@ -101,11 +113,28 @@ export interface FoundMail {
   readonly account?: string
 }
 
+export interface WantedMail extends MailSearch {
+  readonly account?: string
+  readonly folder?: string
+  readonly limit?: number
+  /** Seconds to wait for a new one that fits. */
+  readonly wait?: number
+  readonly signal?: AbortSignal
+}
+
 /** New mails that a plan gets at once. */
 const MOST_NEW = 20
+const MOST_SECONDS = 120
+/** A code can be there before she looks for it. */
+const JUST_NOW = 600_000
 const MAX_CALENDAR = 10_000_000
 const MAX_ATTACHED = 15 * 1024 * 1024
 const pad = (value: number): string => String(value).padStart(2, '0')
+
+const AN_AI = '(?<!\\p{Script=Latin})(?:a\\.?i\\.?|ki|ia|artificial intelligence|人工智能|人工知能)(?!\\p{Script=Latin})'
+const HELPER = '(?:assistant|assistent|asistente|assistente|agent|trợ lý|助手|助理|アシスタント)'
+/** "AI assistant", "KI-Assistentin", "asistente de IA", "AI 助理". */
+const SAYS_WHAT_SHE_IS = new RegExp(`${AN_AI}[\\s-]{0,3}${HELPER}|${HELPER} ?(?:de |d')?${AN_AI}`, 'iu')
 
 /** "Thu 2026-12-24 15:00" on the owner's clock. */
 export function showTime(at: number, zone: string, onlyDay: boolean = false): string {
@@ -129,6 +158,8 @@ export class AccountBook {
   private readonly options: AccountOptions
   private readonly problems = new Map<string, string>()
   private readonly tokens = new Map<string, { readonly token: string, readonly until: number }>()
+  /** Mails that a search showed her. Waiting for a new one leaves them out. */
+  private readonly shown = new Set<string>()
   private readonly signIns = new Map<string, { readonly client: string, readonly address: string, readonly name: string, readonly device: string, readonly until: number }>()
 
   constructor(options: AccountOptions) { this.options = options }
@@ -150,6 +181,7 @@ export class AccountBook {
       hasMail: account.imap !== undefined,
       hasCalendar: account.caldav !== undefined || account.isLink === true,
       canAddEvents: account.caldav !== undefined,
+      isHers: account.isHers === true,
       problem: this.problems.get(account.id) ?? '',
     }))
   }
@@ -181,14 +213,15 @@ export class AccountBook {
     const account: Account = {
       id,
       provider: provider.id,
-      label: input.label?.trim().slice(0, 60) || provider.label,
+      label: input.label?.trim().slice(0, 60) || (input.isHers === true ? 'Her own mailbox' : provider.label),
       name: input.name?.trim().slice(0, 80) ?? '',
       address: address.address,
       user: input.user?.trim() || address.address,
       imap: provider.imap ?? readHost(input.imapHost, 'imap', 993),
       smtp: provider.smtp ?? readHost(input.smtpHost, 'smtp', 465),
-      ...(provider.caldav !== undefined ? { caldav: provider.caldav } : input.caldav?.trim() ? { caldav: input.caldav.trim() } : {}),
+      ...(input.isHers === true ? { isHers: true } : provider.caldav !== undefined ? { caldav: provider.caldav } : input.caldav?.trim() ? { caldav: input.caldav.trim() } : {}),
     }
+    this.checkWhose(account)
     if (account.caldav !== undefined && !/^https?:\/\/[^\s/]+/.test(account.caldav)) throw new Error('The address of the calendar server starts with https://.')
     const who = { user: account.user, password }
     const imap = await Imap.open(account.imap ?? tls('', 0), who)
@@ -206,7 +239,14 @@ export class AccountBook {
     return this.keep(account, password)
   }
 
+  /** One address can't be hers and the owner's. */
+  private checkWhose({ address, isHers = false }: Account): void {
+    const known = this.all().find(item => address !== '' && item.address.toLowerCase() === address.toLowerCase())
+    if (known !== undefined && (known.isHers === true) !== isHers) throw new Error(isHers ? 'This is your own mailbox. Give her an address of her own.' : 'This is her own mailbox. Disconnect it there first.')
+  }
+
   private keep(account: Account, secret: string): AccountView {
+    this.checkWhose(account)
     this.options.vault.setSecret(this.secretName(account.id), secret)
     // The same address again replaces the old entry.
     const others = this.all().filter(item => account.address === '' || item.address !== account.address)
@@ -278,12 +318,53 @@ export class AccountBook {
 
   // ── Mail ─────────────────────────────────────────────────────────────────
 
+  private get mailboxes(): Account[] { return this.all().filter(item => item.imap !== undefined) }
+  private get hers(): Account | undefined { return this.mailboxes.find(item => item.isHers) }
+
+  /** What she reads about a mailbox, so that she never takes one for the other. */
+  private whose(account: Account): string {
+    return account.isHers === true ? 'your own mailbox' : this.hers === undefined ? account.address : `the owner's mailbox ${account.address}`
+  }
+
+  /** One of the owner's, unless she names another one. */
   private mailAccount(which?: string): Account {
-    const accounts = this.all().filter(item => item.imap !== undefined)
-    const wanted = which?.trim().toLowerCase()
-    const found = wanted ? accounts.find(item => [item.id, item.address, item.label].some(name => name.toLowerCase() === wanted)) : accounts[0]
-    if (found === undefined) throw new Error(accounts.length === 0 ? NO_MAIL : `There is no mail account "${which ?? ''}". There are: ${accounts.map(item => item.address).join(', ')}.`)
-    return found
+    const accounts = this.mailboxes
+    const wanted = which?.trim().toLowerCase() || 'owner'
+    const isOwn = /^(?:(?:your|my|her) )?own(?: mailbox)?$/.test(wanted)
+    const found = accounts.find(item => [item.id, item.address, item.label, this.whose(item)].some(name => name.toLowerCase() === wanted))
+      ?? (isOwn ? this.hers : /^(?:the )?owner(?:'s)?(?: mailbox)?$/.test(wanted) ? accounts.find(item => item.isHers !== true) : undefined)
+    if (found !== undefined) return found
+    throw new Error(isOwn ? NO_OWN_MAILBOX : accounts.length === 0 ? NO_MAIL
+      : wanted === 'owner' ? 'Only your own mailbox is connected, and none of the owner. To write as yourself, give account: own.'
+        : `There is no mail account "${which ?? ''}". There are: ${accounts.map(item => item.isHers === true ? `${item.address} (your own)` : item.address).join(', ')}.`)
+  }
+
+  /** What stands about her own mailbox in every private chat. */
+  aboutHers(): string {
+    return this.hers === undefined
+      ? 'You have no mailbox of your own. When one would help, such as for signing up somewhere, say in one sentence that the owner can give you one in the app under Connections, and that there is a free way.'
+      : `You have a mailbox of your own: ${this.hers.address}. Use it with account: own to sign up on websites, to get confirmation codes, and to write to people as yourself, under your own name. All other mailboxes are the owner's, and there you write in the owner's name. Never say or let somebody think that you are human. When a website wants proof of that, or a yes to its terms, the owner does this step.`
+  }
+
+  private nameOn(account: Account): string {
+    return account.isHers === true && account.name === '' ? this.options.persona?.().agentName ?? 'Nyx' : account.name
+  }
+
+  /** The owner's first name. What she calls them counts, unless their mails show that it is only a title. */
+  private ownersFirstName(): string {
+    const called = this.options.persona?.().ownerTitle.trim() ?? ''
+    const names = this.all().filter(item => item.isHers !== true && item.name !== '').map(item => item.name)
+    return names.length === 0 || (called !== '' && names.some(name => ` ${name} `.toLowerCase().includes(` ${called.toLowerCase()} `))) ? called : names[0]?.split(/\s+/)[0] ?? ''
+  }
+
+  /** The first mail from her to somebody new says what she is, also when that line was taken out of the draft. */
+  private async introduce(account: Account, people: readonly string[], text: string): Promise<string> {
+    if (account.isHers !== true || SAYS_WHAT_SHE_IS.test(text)) return text
+    const others = people.filter(address => !this.all().some(item => item.address.toLowerCase() === address.toLowerCase()))
+    if ((await Promise.all(others.map(address => this.hasWrittenTo(address, [account])))).every(Boolean)) return text
+    const [name, owner] = [this.nameOn(account), this.ownersFirstName()]
+    const isChinese = /\p{Script=Han}/u.test(text) && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)
+    return `${text}\n\n${isChinese ? `我是 ${name}，${owner === '' ? '一名' : `${owner} 的`} AI 助理。` : `I'm ${name}, ${owner === '' ? 'an AI assistant' : `the AI assistant of ${owner}`}.`}`
   }
 
   private async withMailbox<T>(account: Account, work: (imap: Imap) => Promise<T>): Promise<T> {
@@ -303,38 +384,81 @@ export class AccountBook {
     }
   }
 
-  async search(input: MailSearch & { readonly account?: string, readonly folder?: string, readonly limit?: number }): Promise<{ readonly mails: FoundMail[], readonly more: number, readonly problems: string[] }> {
-    const accounts = input.account === undefined ? this.all().filter(item => item.imap !== undefined) : [this.mailAccount(input.account)]
+  async search(input: WantedMail): Promise<{ readonly mails: FoundMail[], readonly more: number, readonly problems: string[], readonly isNew?: boolean }> {
+    const accounts = input.account === undefined ? this.mailboxes : [this.mailAccount(input.account)]
     if (accounts.length === 0) throw new Error(NO_MAIL)
     const limit = Math.max(1, Math.min(30, input.limit ?? 12))
-    const zone = this.options.timeZone()
+    if (this.shown.size > 10_000) this.shown.clear()
+    const show = (mails: readonly (FoundMail & { readonly at: number })[]): FoundMail[] => mails.toSorted((a, b) => b.at - a.at).slice(0, limit).map(({ at: _at, ...mail }) => { this.shown.add(mail.id); return mail })
+    if (input.wait !== undefined && input.wait > 0) {
+      const fresh = await this.waitForNew(accounts, input, limit)
+      if (fresh.length > 0) return { mails: show(fresh), more: 0, problems: [], isNew: true }
+    }
     const problems: string[] = []
     let more = 0
     const found = await Promise.all(accounts.map(account => this.withMailbox(account, async (imap) => {
-      const folder = await pickFolder(imap, input.folder ?? 'inbox')
-      await imap.select(folder)
-      const uids = await imap.search(input)
-      more += Math.max(0, uids.length - limit)
-      return (await imap.fetch(uids.slice(0, limit), 24_000)).map((mail) => {
-        const read = parseMail(mail.content)
-        return {
-          at: mail.receivedAt ?? read.date ?? 0,
-          id: `${account.id}:${encodeURIComponent(folder)}:${mail.uid}`,
-          from: read.from.map(showAddress).join(', '),
-          subject: read.subject || '(No subject)',
-          when: showTime(mail.receivedAt ?? read.date ?? 0, zone),
-          unread: !mail.flags.some(flag => flag.toLowerCase() === '\\seen'),
-          starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220),
-          ...(accounts.length > 1 ? { account: account.address } : {}),
-        }
-      })
+      const mails: (FoundMail & { readonly at: number })[] = []
+      for (const folder of await foldersFor(imap, input.folder ?? 'inbox')) {
+        await imap.select(folder)
+        const uids = await imap.search(input)
+        more += Math.max(0, uids.length - limit)
+        mails.push(...await this.look(imap, account, folder, uids.slice(0, limit)))
+      }
+      return mails
     }).catch((error: unknown) => {
       if (accounts.length === 1) throw error
       problems.push(`${account.address}: ${error instanceof Error ? error.message : String(error)}`)
       return []
     })))
-    const mails = found.flat().sort((a, b) => b.at - a.at)
-    return { mails: mails.slice(0, limit).map(({ at: _at, ...mail }) => mail), more: more + Math.max(0, mails.length - limit), problems }
+    const mails = found.flat()
+    return { mails: show(mails), more: more + Math.max(0, mails.length - limit), problems }
+  }
+
+  /** A first look at some mails of the open folder. */
+  private async look(imap: Imap, account: Account, folder: string, uids: readonly number[]): Promise<(FoundMail & { readonly at: number })[]> {
+    const zone = this.options.timeZone()
+    return (await imap.fetch(uids, 24_000)).map((mail) => {
+      const read = parseMail(mail.content)
+      const at = mail.receivedAt ?? read.date ?? 0
+      return {
+        at,
+        id: `${account.id}:${encodeURIComponent(folder)}:${mail.uid}`,
+        from: read.from.map(showAddress).join(', '),
+        subject: read.subject || '(No subject)',
+        when: showTime(at, zone),
+        unread: !mail.flags.some(flag => flag.toLowerCase() === '\\seen'),
+        starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220),
+        ...(this.mailboxes.length > 1 || account.isHers === true ? { account: this.whose(account) } : {}),
+      }
+    })
+  }
+
+  /** Wait for a mail that fits and that she hasn't seen, such as one with a code. The first one ends it, in whatever mailbox. */
+  private async waitForNew(accounts: readonly Account[], input: WantedMail, limit: number): Promise<(FoundMail & { readonly at: number })[]> {
+    const startedAt = Date.now()
+    const isThere = new AbortController()
+    const isOver = AbortSignal.any([isThere.signal, AbortSignal.timeout(Math.ceil(Math.min(MOST_SECONDS, input.wait ?? 0) * 1000)), ...(input.signal === undefined ? [] : [input.signal])])
+    const found = await Promise.all(accounts.map(account => this.withMailbox(account, async (imap) => {
+      // Whatever is new comes into the inbox first.
+      const folder = await pickFolder(imap, input.folder === undefined || /^all$/i.test(input.folder) ? 'inbox' : input.folder)
+      let known: ReadonlySet<number> | undefined
+      for (;;) {
+        // Opening it again shows what came since.
+        await imap.select(folder)
+        const uids = await imap.search(input)
+        const before = known
+        const mails = await this.look(imap, account, folder, uids.filter(uid => before?.has(uid) !== true).slice(0, limit))
+        const fresh = before === undefined ? mails.filter(mail => mail.at > startedAt - JUST_NOW && !this.shown.has(mail.id)) : mails
+        if (fresh.length > 0) isThere.abort()
+        if (fresh.length > 0 || isOver.aborted) return fresh
+        known = new Set(uids)
+        await sleep(this.options.lookEveryMs ?? 5000, undefined, { signal: isOver }).catch(() => undefined)
+      }
+    }).catch((error: unknown) => {
+      if (accounts.length === 1) throw error
+      return []
+    })))
+    return found.flat()
   }
 
   private place(id: string): { readonly account: Account, readonly folder: string, readonly uid: number } {
@@ -355,7 +479,7 @@ export class AccountBook {
   }
 
   async read(id: string, attachment?: number): Promise<Record<string, unknown>> {
-    const { mail } = await this.open(id)
+    const { mail, account } = await this.open(id)
     if (attachment !== undefined) {
       const file = mail.attachments[attachment - 1]
       if (file === undefined) throw new Error(`This mail has ${mail.attachments.length} files.`)
@@ -365,6 +489,7 @@ export class AccountBook {
     const checks = mail.headers.get('authentication-results') ?? ''
     const words = readableText(mail)
     return {
+      ...(this.hers === undefined ? {} : { account: this.whose(account) }),
       from: mail.from.map(showAddress).join(', '),
       ...(mail.replyTo.length > 0 && mail.replyTo[0]?.address.toLowerCase() !== mail.from[0]?.address.toLowerCase() ? { answersGoTo: mail.replyTo.map(showAddress).join(', ') } : {}),
       to: mail.to.map(showAddress).join(', '),
@@ -405,7 +530,7 @@ export class AccountBook {
   }
 
   /** Put a mail together for the owner to look at. */
-  async prepareMail(input: { readonly to?: unknown, readonly cc?: unknown, readonly bcc?: unknown, readonly subject?: string, readonly text: string, readonly answers?: string, readonly account?: string, readonly files?: readonly string[] }): Promise<{ readonly title: string, readonly target: string, readonly payload: Record<string, unknown>, readonly people: readonly string[] }> {
+  async prepareMail(input: { readonly to?: unknown, readonly cc?: unknown, readonly bcc?: unknown, readonly subject?: string, readonly text: string, readonly answers?: string, readonly account?: string, readonly files?: readonly string[] }): Promise<{ readonly title: string, readonly target: string, readonly payload: Record<string, unknown>, readonly people: readonly string[], readonly from: string }> {
     const original = input.answers === undefined || input.answers === '' ? undefined : await this.open(input.answers)
     const account = input.account === undefined && original !== undefined ? original.account : this.mailAccount(input.account)
     const given = parseRecipients(input.to)
@@ -416,17 +541,20 @@ export class AccountBook {
     const subject = input.subject?.trim() || (original === undefined ? '' : /^re:/i.test(original.mail.subject) ? original.mail.subject : `Re: ${original.mail.subject}`)
     const files = await Promise.all((input.files ?? []).map(async (path) => { const { content, name } = await this.attach(path); return { path, name, size: content.length, sha256: createHash('sha256').update(content).digest('hex') } }))
     const show = (list: readonly MailAddress[]): string => list.map(showAddress).join(', ')
+    const people = [to, parseRecipients(input.cc), parseRecipients(input.bcc)].flat().map(item => item.address)
     return {
-      people: [to, parseRecipients(input.cc), parseRecipients(input.bcc)].flat().map(item => item.address),
+      people,
+      from: this.whose(account),
       title: subject || 'Mail without a subject',
       target: show(to),
       payload: {
-        from: account.address,
+        // In hers, the owner sees under which name it goes out.
+        from: account.isHers === true ? showAddress({ name: this.nameOn(account), address: account.address }) : account.address,
         to: show(to),
         ...(parseRecipients(input.cc).length === 0 ? {} : { cc: show(parseRecipients(input.cc)) }),
         ...(parseRecipients(input.bcc).length === 0 ? {} : { bcc: show(parseRecipients(input.bcc)) }),
         subject,
-        text: input.text.trim(),
+        text: await this.introduce(account, people, input.text.trim()),
         ...(files.length === 0 ? {} : { files }),
         ...(original === undefined ? {} : { inReplyTo: original.mail.messageId, references: original.mail.references }),
       },
@@ -435,10 +563,10 @@ export class AccountBook {
 
   private attach(path: string): Promise<{ readonly content: Buffer, readonly name: string }> { return this.options.workspace.take(path, MAX_ATTACHED) }
 
-  /** Whether a mail from one of the owner's accounts went to this address before. */
-  async hasWrittenTo(address: string): Promise<boolean> {
+  /** Whether a mail from one of these mailboxes went to this address before. */
+  async hasWrittenTo(address: string, mailboxes: readonly Account[] = this.mailboxes): Promise<boolean> {
     const wanted = address.toLowerCase()
-    const seen = await Promise.all(this.all().filter(item => item.imap !== undefined).map(account => this.withMailbox(account, async (imap) => {
+    const seen = await Promise.all(mailboxes.map(account => this.withMailbox(account, async (imap) => {
       await imap.select(await pickFolder(imap, 'sent'))
       // The server also finds a part of an address, so the whole one is compared here.
       const mails = await imap.fetch((await imap.search({ to: address })).slice(0, 5), 8000)
@@ -449,7 +577,7 @@ export class AccountBook {
 
   /** Send what the owner said yes to, or what they let her send by herself. */
   async send(payload: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
-    const account = this.mailAccount(String(payload.from ?? ''))
+    const account = this.mailAccount(parseRecipients(payload.from)[0]?.address)
     if (account.smtp === undefined) throw new Error('This account can\'t send mail.')
     const [to, cc, bcc] = [payload.to, payload.cc, payload.bcc].map(parseRecipients)
     if (to === undefined || to.length === 0) throw new Error('Nobody is named who gets this mail.')
@@ -458,16 +586,17 @@ export class AccountBook {
       if (createHash('sha256').update(content).digest('hex') !== file.sha256) throw new Error(`"${name}" changed after the owner saw this mail, so it wasn't sent.`)
       return { filename: name, mimeType: 'application/octet-stream', content }
     }))
+    const people = [...new Set([...to, ...cc ?? [], ...bcc ?? []].map(item => item.address))]
     const { raw, messageId } = buildMail({
-      from: { name: account.name, address: account.address },
+      from: { name: this.nameOn(account), address: account.address },
       to, cc: cc ?? [], bcc: bcc ?? [],
       subject: String(payload.subject ?? ''),
-      text: String(payload.text ?? ''),
+      text: await this.introduce(account, people, String(payload.text ?? '')),
       attachments: files,
       ...(typeof payload.inReplyTo === 'string' && payload.inReplyTo !== '' ? { inReplyTo: payload.inReplyTo } : {}),
       ...(typeof payload.references === 'string' && payload.references !== '' ? { references: payload.references } : {}),
     })
-    await sendMail(account.smtp, await this.signInOf(account), { from: account.address, to: [...new Set([...to, ...cc ?? [], ...bcc ?? []].map(item => item.address))], raw })
+    await sendMail(account.smtp, await this.signInOf(account), { from: account.address, to: people, raw })
     // It is out now. A missing copy must not look like a failure, or it would go out twice.
     let note = ''
     if (PROVIDERS.find(item => item.id === account.provider)?.keepsSent !== true) {
@@ -491,7 +620,7 @@ export class AccountBook {
       const now = uids.slice(-MOST_NEW)
       const mails = (await imap.fetch(now, 24_000)).map((mail) => {
         const read = parseMail(mail.content)
-        return { id: `${account.id}:INBOX:${mail.uid}`, from: read.from.map(showAddress).join(', '), address: read.from[0]?.address ?? '', subject: read.subject || '(No subject)', when: showTime(mail.receivedAt ?? 0, zone), unread: !mail.flags.includes('\\Seen'), starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220), account: account.address }
+        return { id: `${account.id}:INBOX:${mail.uid}`, from: read.from.map(showAddress).join(', '), address: read.from[0]?.address ?? '', subject: read.subject || '(No subject)', when: showTime(mail.receivedAt ?? 0, zone), unread: !mail.flags.includes('\\Seen'), starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220), account: this.whose(account) }
       })
       return { mark: `${imap.uidValidity}/${uids.length > now.length ? now[0] ?? last : Math.max(uids[0] ?? 0, imap.uidNext - 1)}`, mails }
     })
@@ -602,6 +731,7 @@ export class AccountBook {
 }
 
 export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Connections.'
+const NO_OWN_MAILBOX = 'You have no mailbox of your own. The owner can give you one in the app under Connections.'
 export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Connections.'
 
 async function pickFolder(imap: Imap, wanted: string): Promise<string> {
@@ -613,4 +743,12 @@ async function pickFolder(imap: Imap, wanted: string): Promise<string> {
     ?? (low === 'archive' ? folders.find(item => item.use === 'all') : undefined)
   if (found === undefined) throw new Error(`There is no folder "${wanted}". There are: ${folders.map(item => item.name).join(', ').slice(0, 600)}.`)
   return found.name
+}
+
+/** Only a few providers, such as Gmail, have one folder with everything. Elsewhere "all" is each folder but trash, spam and drafts. */
+async function foldersFor(imap: Imap, wanted: string): Promise<string[]> {
+  if (wanted.trim().toLowerCase() !== 'all') return [await pickFolder(imap, wanted)]
+  const folders = await imap.folders()
+  const everything = folders.find(item => item.use === 'all')
+  return everything !== undefined ? [everything.name] : folders.filter(item => !['trash', 'junk', 'drafts'].includes(item.use)).map(item => item.name)
 }

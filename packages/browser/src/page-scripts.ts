@@ -17,6 +17,8 @@ export interface Mark {
   readonly sends?: string
   readonly posts?: boolean
   readonly href?: string
+  /** The keyboard speaks to this one. */
+  readonly isActive?: boolean
 }
 
 export interface PageText {
@@ -127,7 +129,7 @@ ${HELP}
     marks.push({
       what, name, x: box.left, y: box.top, width: box.width, height: box.height,
       ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(form?.method === 'post' ? { posts: true } : {}),
-      ...(el.href && typeof el.href === 'string' ? { href: el.href } : {}),
+      ...(el.href && typeof el.href === 'string' ? { href: el.href } : {}), ...(el === el.getRootNode().activeElement ? { isActive: true } : {}),
     })
     const place = el.href && !isScreen && /^https?:/.test(el.href) ? ' ' + tidy(new URL(el.href).origin === location.origin ? new URL(el.href).pathname + new URL(el.href).search : el.href, 90) : ''
     text += '[' + (first + marks.length - 1) + ' ' + what + ' "' + name + '"' + place + stateOf(el, what).map(part => ', ' + part).join('') + ']'
@@ -228,7 +230,7 @@ export const CHOOSE = String.raw`function (wanted) {
 /** Get a field ready for typing. Says whether something is in it. */
 export const FIELD = String.raw`function () {
   const isText = this.isContentEditable || this.localName === 'textarea' || (this.localName === 'input' && !/^(?:button|submit|reset|checkbox|radio|file|image|range|color)$/.test(this.type)) || /^(?:textbox|searchbox|combobox)$/.test(this.getAttribute('role') ?? '')
-  return { isText, isPassword: this.type === 'password' || globalThis.__nyxFilled?.has(this) === true, isEmpty: !(this.isContentEditable && this.value === undefined ? this.innerText : this.value), isDate: /^(?:date|time|month|week|datetime-local|color|range)$/.test(this.type) }
+  return { isText, isRich: this.isContentEditable, isPassword: this.type === 'password' || globalThis.__nyxFilled?.has(this) === true, isEmpty: !(this.isContentEditable && this.value === undefined ? this.innerText : this.value), isDate: /^(?:date|time|month|week|datetime-local|color|range)$/.test(this.type) }
 }`
 
 /** Dates, times and sliders have parts of their own for typing, so they are set as a whole. */

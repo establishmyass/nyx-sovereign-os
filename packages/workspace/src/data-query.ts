@@ -150,7 +150,8 @@ export function queryData(args: Readonly<Record<string, unknown>>, place: (path:
   const sql = assertReadOnlySql(String(args.sql ?? ''))
   const tableName = typeof args.tableName === 'string' && TABLE_NAME_RE.test(args.tableName.trim())
     ? args.tableName.trim()
-    : 'dataset'
+    // Whatever the question calls the table, it means this one.
+    : /\bfrom\s+["`[]?((?!sqlite_)[A-Za-z_]\w{0,62})/i.exec(sql)?.[1] ?? 'dataset'
   const limit = Math.max(1, Math.min(500, Math.floor(Number(args.limit ?? 100))))
 
   const filePathRaw = typeof args.filePath === 'string' && args.filePath.trim().length > 0 ? args.filePath.trim() : undefined

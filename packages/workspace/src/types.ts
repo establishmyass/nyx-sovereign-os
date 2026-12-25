@@ -3,7 +3,7 @@
  * @module @nyx-os/workspace/types
  */
 
-import type { Readable } from 'node:stream'
+import type { Readable, Writable } from 'node:stream'
 
 /** What her tools can have done in the workspace. */
 export const JOBS = ['bash_exec', 'process_manage', 'fs_read', 'fs_write', 'fs_edit', 'fs_list', 'fs_search', 'git_ops', 'data_query'] as const
@@ -30,6 +30,28 @@ export interface KeptFile {
   readonly content: AsyncIterable<Buffer>
 }
 
+/** A program of somebody else, such as one of a plugin. */
+export interface ProgramToStart {
+  /** Whose it is, in small letters, digits and "_". In a container it has a user and a folder of its own by this name. */
+  readonly name: string
+  readonly command: string
+  readonly args: readonly string[]
+  /** What it gets besides what every program needs. Its keys stand here too. */
+  readonly env: Readonly<Record<string, string>>
+  /** Where it starts and keeps files on this computer. Into a container these come along, the first time. */
+  readonly folder?: string | undefined
+}
+
+/** One that runs. It waits while nobody reads what it says. */
+export interface RunningProgram {
+  readonly stdin: Writable
+  readonly stdout: Readable
+  readonly stderr: Readable
+  /** Comes at its end. The problem says why it couldn't start, or why nobody hears it any more. */
+  readonly ended: Promise<{ readonly code: number, readonly problem?: string }>
+  kill(): void
+}
+
 export interface Workspace {
   /** The folder as her programs see it. */
   readonly root: string
@@ -37,6 +59,8 @@ export interface Workspace {
   isSeparate(): boolean
   /** Do the work of a tool. What comes back can hold anything that a program there wrote. */
   run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown>
+  /** Start a program of somebody else. In a container of her own, hers can't get at its keys and files there. */
+  startProgram(program: ProgramToStart): Promise<RunningProgram>
   /** Put a new file into a folder. It never replaces one, so the path that comes back can have another name. */
   save(folder: string, name: string, content: Buffer): Promise<string>
   /** Take a file with all that is in it. Only from the workspace, and at most so many bytes. */

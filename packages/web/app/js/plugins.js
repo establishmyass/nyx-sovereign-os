@@ -5,7 +5,7 @@ import { ask, go, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { group, nothing, page, row, switchRow } from './parts.js'
 
-/** @typedef {{ id: string, name: string, state: 'works' | 'off' | 'broken' | 'signed-out', words: string, where: string, isProgram: boolean, isSignedIn: boolean, way: 'sign-in' | 'token' | '', pick: string, tools: { name: string, about: string }[] }} Plugin */
+/** @typedef {{ id: string, name: string, state: 'works' | 'off' | 'broken' | 'signed-out', words: string, where: string, isProgram: boolean, place: 'workspace' | 'beside-her' | '', isSignedIn: boolean, way: 'sign-in' | 'token' | '', pick: string, tools: { name: string, about: string }[] }} Plugin */
 /** @typedef {{ id: string, name: string, about: string, how: 'sign-in' | 'token', page?: string, steps?: string[], isAdded: boolean }} Pick */
 
 const LIST = '/connections?part=plugins'
@@ -66,8 +66,11 @@ async function addPlugin(wanted) {
   } else {
     await ask({
       title: `Start ${said.name}?`, about: 'This runs a program from somebody else on her server. Add it only if you trust who made it.',
-      fields: [h('div.code', {}, h('pre', {}, h('code', {}, said.sure)))],
-      action: 'Start it', submit: () => { more = { ...wanted, isSure: true } },
+      fields: [
+        h('div.code', {}, h('pre', {}, h('code', {}, said.sure))),
+        said.needsHome !== true ? '' : h('label.check', {}, h('input', { type: 'checkbox', name: 'home' }), h('span', {}, 'It needs your home network. Let it reach that, and with it also her memory and keys.')),
+      ],
+      action: 'Start it', submit: form => { more = { ...wanted, isSure: true, ...(said.needsHome === true ? { isBesideHer: form.has('home') } : {}) } },
     })
   }
   return more === undefined ? undefined : whileTrying(() => addPlugin(/** @type {Record<string, unknown>} */ (more)))
@@ -184,12 +187,19 @@ export function pluginScreen(id) {
         if (now.state === 'works') toast('It works.')
       } catch (error) { say(error); button.disabled = false }
     }
+    /** @param {Plugin} plugin @param {boolean} isOn */
+    const place = async (plugin, isOn) => {
+      const isSure = !isOn || await ask({ title: `Let ${plugin.name} out of her workspace?`, about: 'It can then reach your home network, and also her memory and keys. Only let it if you trust who made it.', action: 'Let it', danger: true, submit: () => undefined })
+      const now = isSure ? (await call('/api/plugins/place', { id, isBesideHer: isOn })).plugin : plugin
+      if (!closed) show(now)
+    }
     body.replaceChildren(
       group('', [
-        switchRow({ title: 'On', sub: plugin.isProgram ? 'Runs on her server' : plugin.where, on: plugin.state !== 'off', change: async (isOn) => { const { plugin: now } = await call('/api/plugins/switch', { id, isOn }); if (!closed) show(now) } }),
+        switchRow({ title: 'On', sub: plugin.place === 'workspace' ? 'Runs in her workspace, away from her memory and keys' : plugin.isProgram ? 'Runs on her server' : plugin.where, on: plugin.state !== 'off', change: async (isOn) => { const { plugin: now } = await call('/api/plugins/switch', { id, isOn }); if (!closed) show(now) } }),
         plugin.state === 'off' ? '' : row({ title: 'Try it again', sub: trouble, onclick: again }),
+        plugin.place === '' ? '' : switchRow({ title: 'Let it reach your home network', sub: 'It can then also reach her memory and keys.', on: plugin.place === 'beside-her', change: isOn => place(plugin, isOn) }),
         plugin.way === '' ? '' : row({ title: plugin.way === 'token' ? 'Change the token' : plugin.isSignedIn ? 'Sign in again' : 'Sign in', onclick: adding(() => letInAgain(plugin), refresh) }),
-      ], { note: plugin.isProgram ? h('code', {}, plugin.where) : '' }),
+      ], { note: plugin.isProgram ? h('span', {}, h('code', {}, plugin.where), plugin.place === 'workspace' && plugin.where.includes('…') ? ' Its key stands in the command, where other programs in her workspace can see it.' : '') : '' }),
       group('What it can do', plugin.tools.map(tool => row({ title: tool.name.replace(/[-_]+/g, ' '), sub: tool.about }))),
       group('', [row({ title: 'Remove', danger: true, onclick: async () => {
         if (await ask({ title: `Remove ${plugin.name}?`, about: 'She loses its tools and forgets its keys. What is in the service itself stays.', action: 'Remove', danger: true, submit: () => call('/api/plugins/remove', { id }) })) go(LIST)
