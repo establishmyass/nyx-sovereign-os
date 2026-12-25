@@ -54,6 +54,7 @@ export function questionCard(question) {
   }
   const close = (/** @type {string} */ status) => {
     card.className = 'question answered'
+    card.dataset.at = String(Date.now())
     card.replaceChildren(h('small', {}, question.reason, ' ', h('b', {}, endingOf(question, status))))
   }
   const until = when(question.expiresAt).replace('Tomorrow', 'tomorrow')
