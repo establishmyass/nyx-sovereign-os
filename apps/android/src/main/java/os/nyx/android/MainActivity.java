@@ -202,7 +202,7 @@ public final class MainActivity extends Activity {
         if (Address.isBeforeSignIn(url, server) || Server.signIn(server) == null) return;
         // Write the sign-in down at once. Android may end the app at any moment.
         CookieManager.getInstance().flush();
-        // The advanced view has no messages to put it into.
+        // Only the first screen has a field to put it into.
         JSONObject waiting = url.equals(server + "/") ? shared.next() : null;
         if (waiting != null) tell(waiting);
         if (prefs.wasAskedAboutAlerts()) AlertService.sync(this);

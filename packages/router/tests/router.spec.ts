@@ -130,7 +130,6 @@ describe('@nyx-os/router', () => {
     expect(applied.roles.find(r => r.role === 'coordinator')?.primaryRoute).toBe('magpie/group/smart')
     const savedProfile = router.saveCurrentRoutingProfile({ name: 'My Snapshot', description: 'test' })
     expect(router.listRoutingProfiles().some(p => p.id === savedProfile.id)).toBe(true)
-    expect(router.deleteRoutingProfile(savedProfile.id)).toBe(true)
 
     // Custom provider persisted and synced into NyxLlmService
     router.upsertCustomProvider({

@@ -29,7 +29,7 @@ import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelServ
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
-/** Keys that the app may set. Everything else stays in the advanced view. */
+/** Keys that the app may set. The other keys have pages of their own. */
 const APP_KEYS: Readonly<Record<string, string>> = {
   DEEPSEEK_API_KEY: 'DeepSeek',
   OPENAI_API_KEY: 'OpenAI',

@@ -1,6 +1,6 @@
 /**
  * Her characters: a night animal in front of its own moon. The moon has the color, the animal is a dark shape, and the
- * eyes are two small moons whose phase shows the mood. The app, the advanced view and the server's icon all use this file.
+ * eyes are two small moons whose phase shows the mood. The app and the server's icon both use this file.
  * The names of the shapes and colors are older than the drawings. They stand in saved data, so they stay.
  */
 
