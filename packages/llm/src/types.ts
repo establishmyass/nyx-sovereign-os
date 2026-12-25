@@ -29,6 +29,7 @@ export interface LlmMessage {
 }
 
 export interface LlmUsage {
+  /** What the model read for the full price. What it had read before stands in `cacheReadTokens`, and only there. */
   readonly inputTokens: number
   readonly outputTokens: number
   readonly cacheReadTokens: number
