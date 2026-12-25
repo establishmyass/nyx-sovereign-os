@@ -134,6 +134,15 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       if (leave === undefined) finish()
       else res.once('close', leave)
     }),
+    get('/api/sessions', async (_req, res) => { await sendJson(res, () => ({ sessions: agent().listSessions(50) })) }),
+    get('/api/sessions/search', async (_req, res, url) => { await sendJson(res, () => ({ hits: agent().searchSessions(url.searchParams.get('q') ?? '', 20) })) }),
+    http.register({
+      kind: 'exact',
+      method: 'DELETE',
+      path: '/api/sessions',
+      auth: 'required',
+      handler: async (_req, res, url) => { await sendJson(res, () => ({ deleted: agent().deleteSession(url.searchParams.get('id') ?? '') })) },
+    }),
     post('/api/sessions/rename', (body) => {
       const title = text(body.title).replace(/\s+/g, ' ').slice(0, 100)
       if (title === '') throw new RequestError('Write a name.')

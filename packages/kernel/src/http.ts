@@ -158,7 +158,7 @@ function parseCookieHeader(header: string | undefined): Record<string, string> {
   return out
 }
 
-/** Shared HTTP server hosting Nyx OS Cockpit, APIs, webhooks, and bridge endpoints. */
+/** The one HTTP server for the app, its API, webhooks and the owner's other computers. */
 export class NyxHttpServer {
   private readonly host: string
   private readonly requestedPort: number

@@ -21,7 +21,7 @@ const isChat = (session: SessionRecord): boolean => session.audience === 'privat
 const isHidden = (content: string): boolean => content.trim() === '' || content.trim() === 'NOTHING_TO_TELL' || content.startsWith('[Scheduled Task')
 
 /** Read a document into her memory, in pieces that she can find again. */
-export function rememberDocument(memory: NyxMemoryService, payload: JsonBody): { filename: string, documentKind: string, chars: number, chunksStored: number } {
+function rememberDocument(memory: NyxMemoryService, payload: JsonBody): { filename: string, documentKind: string, chars: number, chunksStored: number } {
   const filename = text(payload.filename) || 'document.txt'
   const mimeType = text(payload.mimeType) || 'application/octet-stream'
   if (typeof payload.dataBase64 !== 'string' || payload.dataBase64 === '') throw new RequestError('dataBase64 is required.')
