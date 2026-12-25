@@ -1,0 +1,112 @@
+/**
+ * The owner's data through a change of version, and back again. It needs the program of the other version:
+ *
+ *   NYX_OLD_BIN=/path/to/main/packages/cli/dist/bin.js pnpm exec vitest run packages/cli/tests/outside/upgrade.spec.ts
+ *
+ * GitHub runs it for every change, with `main` as the other version.
+ */
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { BIN, Outside, allWords, command, use, until, type Json, type Reply } from './support/nyx.ts'
+
+const OLD = process.env.NYX_OLD_BIN ?? ''
+
+describe.skipIf(OLD === '')('from the other version to this one, and back', () => {
+  let nyx: Outside
+  beforeEach(() => { nyx = new Outside() })
+  afterEach(async () => { await nyx.end() })
+  const inOrder = (...replies: Reply[]): void => { let next = 0; nyx.answer = () => replies[next++] }
+  const startAs = async (bin: string): Promise<void> => { await nyx.stop(); nyx.bin = bin; await nyx.start() }
+
+  /** An owner's first week with her, as far as it leaves something behind. */
+  async function live(): Promise<void> {
+    nyx.answer = () => ({ content: 'The blue bike.' })
+    await nyx.talk('Which bike did we choose?')
+    await nyx.post('/api/memories/save', { content: 'The owner rides a blue bike.', category: 'knowledge' })
+    await nyx.post('/api/learned/save', { rule: 'Never book anything before 10 in the morning.' })
+    await nyx.post('/api/crew/playbook', { name: 'Weekly review', description: 'When the owner wants to look back at a week', words: ['review'], steps: '1. Ask what went well.' })
+    await nyx.post('/api/crew/helper', { name: 'Coach', job: 'You help with habits.', budget: 1, reach: 'all', role: 'companion' })
+    await nyx.post('/api/plans/save', { title: 'Plants', prompt: 'Say what to water', when: { kind: 'days', time: '18:00', days: [1, 3] }, timeZone: 'UTC' })
+    await nyx.post('/api/nyx/daily-limit', { usd: 7 })
+    await nyx.post('/api/nyx/policy', { id: 'sharing', choice: 'deny' })
+    await nyx.post('/api/nyx/key', { name: 'TAVILY_API_KEY', value: 'tvly-key-of-the-owner-1234' })
+    inOrder(use('artifact_publish', { title: 'Trip to Rome', kind: 'markdown-report', content: '# Rome\n\nBring good shoes.' }), use('fs_write', { path: 'notes.md', content: 'Buy paint.' }), { content: 'Saved.' })
+    await nyx.talk('Make a page', { sessionId: 'rome' })
+  }
+
+  /** What an owner looks for first after an update. */
+  async function look(): Promise<Json> {
+    const [sessions, memories, learned, crew, plans, library, state, approvals] = await Promise.all(['/api/sessions', '/api/memories', '/api/learned', '/api/crew', '/api/plans', '/api/library', '/api/nyx', '/api/approvals'].map(path => nyx.get(path))) as [Json, Json, Json, Json, Json, Json, Json, Json]
+    const page = (library.items as Json[]).find(item => item.title === 'Trip to Rome')
+    return {
+      chats: (sessions.sessions as Json[]).map(({ id, title }) => ({ id, title })).sort((a, b) => String(a.id).localeCompare(String(b.id))),
+      messages: (await nyx.messages()).map(message => message.content),
+      memories: (memories.memories as Json[]).map(item => item.content).sort(),
+      rules: (learned.rules as Json[]).map(item => item.rule),
+      skills: (crew.playbooks as Json[]).map(({ name, description, steps }) => ({ name, description, steps })),
+      helpers: (crew.helpers as Json[]).map(({ name, job, budget }) => ({ name, job, budget })),
+      plans: (plans.plans as Json[]).map(({ title, prompt, when, enabled }) => ({ title, prompt, when, enabled })),
+      page: await (await nyx.call(`/api/library/view?id=${String(page?.id)}`)).text(),
+      limit: state.dailyLimitUsd ?? state.budget ?? null,
+      waiting: (approvals.pending as Json[]).map(item => item.detail),
+      file: nyx.file('notes.md'),
+    }
+  }
+
+  it('keeps everything, on the way there and on the way back', async () => {
+    await startAs(OLD)
+    await live()
+    const before = await look()
+    expect(before).toMatchObject({ messages: ['Which bike did we choose?', 'The blue bike.'], rules: ['Never book anything before 10 in the morning.'], file: 'Buy paint.' })
+
+    await startAs(BIN)
+    expect(await look()).toEqual(before)
+    nyx.answer = () => ({ content: 'With the new one.' })
+    expect(await nyx.talk('And now?')).toBe('With the new one.')
+    expect(allWords(nyx.requests.at(-1)!)).toContain('The blue bike.')
+    await nyx.post('/api/memories/save', { content: 'The owner has a new helmet.', category: 'knowledge' })
+
+    await startAs(OLD)
+    const back = await look()
+    expect(back).toEqual({ ...before, messages: [...before.messages, 'And now?', 'With the new one.'], memories: [...before.memories, 'The owner has a new helmet.'].sort() })
+    nyx.answer = () => ({ content: 'With the old one.' })
+    expect(await nyx.talk('Still there?')).toBe('With the old one.')
+  }, 60_000)
+
+  it('takes over a question that still waits, and asks no second time', async () => {
+    await startAs(OLD)
+    inOrder(command('echo yes >> yes.txt'), { content: 'Done.' })
+    const { runId } = await nyx.send('Go')
+    const question = await nyx.waitsFor(runId)
+    await startAs(BIN)
+    expect(await nyx.waitsFor(runId)).toMatchObject({ code: question.code, detail: question.detail })
+    await nyx.decide(question.code, 'approve')
+    expect((await nyx.over(runId)).status).toBe('done')
+    expect(nyx.linesIn('yes.txt')).toBe(1)
+  }, 30_000)
+
+  it('goes on with an answer that the update cut off', async () => {
+    await startAs(OLD)
+    nyx.answer = () => ({ content: 'A long answer, word for word, that takes its time.', chunkSize: 4, chunkDelayMs: 50 })
+    const { runId } = await nyx.send('Explain')
+    await until('she is speaking', async () => (await nyx.runOf(runId)).status === 'running')
+    nyx.answer = () => ({ content: 'The whole answer.' })
+    await startAs(BIN)
+    expect((await nyx.over(runId)).status).toBe('done')
+    expect((await nyx.messages()).map(message => message.content)).toEqual(['Explain', 'The whole answer.'])
+  }, 30_000)
+
+  it('brings back a backup of the other version', async () => {
+    await startAs(OLD)
+    await live()
+    const before = await look()
+    await nyx.stop()
+    const file = join(nyx.folder, 'copy.nyxbak')
+    expect(nyx.run('backup', '--out', file, '--passphrase', 'a long passphrase').code).toBe(0)
+    nyx.home = join(nyx.folder, 'other-server')
+    nyx.bin = BIN
+    expect(nyx.run('restore', file, '--passphrase', 'a long passphrase').code).toBe(0)
+    await nyx.start()
+    expect(await look()).toEqual(before)
+  }, 60_000)
+})
