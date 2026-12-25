@@ -1,6 +1,6 @@
 # The images for your own server.
 # `runtime` is Nyx herself. She runs as a user without rights (10001).
-# `workspace` is where she runs programs and keeps files. It holds nothing of hers, and her programs run as another user (10003).
+# `workspace` is where she runs programs and keeps files. It holds nothing of hers, and her programs run as another user (10003). Each plugin's program has a user of its own there.
 
 FROM node:24-trixie-slim AS builder
 

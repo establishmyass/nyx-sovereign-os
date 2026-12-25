@@ -208,6 +208,7 @@ export function wordsForTrouble(error: unknown, label: string): string {
   if (status === 404 || status === 405) return `Nothing at this address answers as a plugin. Look at the address in the guide of ${label} again.`
   if (status === 429) return `${label} says that it was asked too often. Try it again in a few minutes.`
   if (status >= 500) return `${label} has trouble itself right now. Try it again later.`
+  if (said.startsWith('Her workspace doesn\'t answer')) return 'Her workspace isn\'t running yet, and this plugin needs it. Try it again a little later in the app.'
   if (/ENOTFOUND|EAI_AGAIN/.test(code + said)) return 'There is no such address, or the server has no internet right now.'
   if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH/.test(code + said)) return `Nobody answers at the address of ${label}.`
   if (error instanceof Error && error.name === 'TimeoutError') return `${label} gave no answer in time.`
@@ -229,6 +230,8 @@ export interface PluginView {
   readonly words: string
   readonly where: string
   readonly isProgram: boolean
+  /** Where its program runs. Empty where the owner has no choice. */
+  readonly place: 'workspace' | 'beside-her' | ''
   readonly isSignedIn: boolean
   /** How the owner lets her in there again: by a sign-in, by another token, or not at all. */
   readonly way: 'sign-in' | 'token' | ''
@@ -242,6 +245,10 @@ export interface AddAnswer {
   readonly plugin?: PluginView
   readonly asks?: readonly Asked[]
   readonly sure?: string
+  /** It names something in the owner's own network, and reaches that only beside her. */
+  readonly needsHome?: boolean
+  /** A key stands in the command itself, where other programs beside it can read it. */
+  readonly showsKey?: boolean
   readonly signIn?: { readonly url: string, readonly state: string, readonly host: string }
 }
 export interface SignInEnd { readonly plugin?: PluginView, readonly problem?: string }
@@ -267,9 +274,9 @@ export class PluginDesk {
     return {
       id: plugin.name, name: labelOf(plugin),
       state: !enabled ? 'off' : lastError === '' ? 'works' : isSignedOut ? 'signed-out' : 'broken',
-      words: lastError === '' ? '' : isSignedOut ? config.isSignedIn === true ? 'Your sign-in there ran out.' : 'It wants you to sign in there.' : wordsForTrouble(errorFrom(lastError), labelOf(plugin)),
+      words: lastError === '' ? '' : isSignedOut ? config.isSignedIn === true ? 'Your sign-in there ran out.' : 'It wants you to sign in there.' : this.forge().staysOutside(plugin, lastError) ? 'It needs something in your home network, and can\'t reach that from her workspace.' : wordsForTrouble(errorFrom(lastError), labelOf(plugin)),
       where: transport === 'http' ? address?.host ?? '' : lineOf(plugin),
-      isProgram: transport === 'stdio', isSignedIn: config.isSignedIn === true, way, pick: PLUGIN_PICKS.find(item => item.address === config.url)?.id ?? '',
+      isProgram: transport === 'stdio', place: transport !== 'stdio' || !this.forge().keepsProgramsApart ? '' : config.isBesideHer === true ? 'beside-her' : 'workspace', isSignedIn: config.isSignedIn === true, way, pick: PLUGIN_PICKS.find(item => item.address === config.url)?.id ?? '',
       tools: tools.map(tool => ({ name: tool.name, about: firstWords(tool.description) })),
     }
   }
@@ -318,7 +325,7 @@ export class PluginDesk {
     const token = tokenIn(body)
     const missing = (pasted?.asks ?? []).filter(({ name, mayBeEmpty }) => mayBeEmpty ? given[name] === undefined : (given[name] ?? '').trim() === '')
     if (missing.length > 0) return { asks: missing, name: label }
-    if (pasted?.transport === 'stdio') return this.addProgram(pasted, label, given, body.isSure === true)
+    if (pasted?.transport === 'stdio') return this.addProgram(pasted, label, given, body)
     const [address, own, isFromOwner] = [pick?.address ?? pasted?.address ?? '', filled(pasted?.headers ?? {}, given), new Set(Object.keys(given))]
     // Many guides still show the old way in, `/sse`. Beside it is mostly the new one, and she speaks only that.
     const newWay = address.replace(/\/sse\/?$/, '/mcp')
@@ -330,7 +337,7 @@ export class PluginDesk {
     return this.addService(address, pick?.how, label, token, own, isFromOwner, wayBack)
   }
 
-  private async addProgram(pasted: PastedPlugin, label: string, given: Readonly<Record<string, string>>, isSure: boolean): Promise<AddAnswer> {
+  private async addProgram(pasted: PastedPlugin, label: string, given: Readonly<Record<string, string>>, { isSure, isBesideHer }: JsonBody): Promise<AddAnswer> {
     const env = filled(pasted.env ?? {}, given)
     const args = (pasted.args ?? []).map((_word, at, all) => {
       const { name, start, value } = valueIn(all, at)
@@ -340,9 +347,13 @@ export class PluginDesk {
     })
     const isKeyIn = (key: string): boolean => isKey(key, env[key] ?? '', given[key] !== undefined)
     // The owner sees all of it before they say yes, but for the keys that they typed just now.
-    if (!isSure) return { sure: [...Object.entries(env).map(([key, value]) => `${key}=${given[key] !== undefined && isKeyIn(key) ? '…' : value}`), pasted.command, ...args.map(({ start, value, isAsked, isKey: hides }) => start + (isAsked && hides ? '…' : value))].join(' '), name: label }
+    const needsHome = this.forge().staysOutside({ transport: 'stdio', config: { args: args.map(({ value }) => value), env } })
+    if (isSure !== true) return { ...(needsHome ? { needsHome } : {}), ...(args.some(word => word.isKey) ? { showsKey: true } : {}), sure: [...Object.entries(env).map(([key, value]) => `${key}=${given[key] !== undefined && isKeyIn(key) ? '…' : value}`), pasted.command, ...args.map(({ start, value, isAsked, isKey: hides }) => start + (isAsked && hides ? '…' : value))].join(' '), name: label }
     const line = [pasted.command, ...args.map(({ start, value, isKey: hides }) => start + (hides ? '…' : value))].join(' ')
-    const name = this.freeName(label, plugin => plugin.transport === 'stdio' && lineOf(plugin) === line)
+    const isSame = (plugin: McpServerRecord): boolean => plugin.transport === 'stdio' && lineOf(plugin) === line
+    const name = this.freeName(label, isSame)
+    // With new keys it stays where the owner put it.
+    const before = this.forge().listMcpServers().find(isSame)?.config.isBesideHer
     const keep = keeperFor(name)
     const config: McpServerConfig = {
       label, command: pasted.command ?? '',
@@ -350,6 +361,7 @@ export class PluginDesk {
       env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, isKeyIn(key) ? keep(key, value) : value])),
       // The first start may have to fetch the program.
       timeoutMs: 120_000,
+      ...(this.forge().keepsProgramsApart && (isBesideHer ?? before) === true ? { isBesideHer: true } : {}),
     }
     return { plugin: this.show(await this.connectWith(name, 'stdio', config, keep.secrets)) }
   }
@@ -439,6 +451,12 @@ export class PluginDesk {
     const plugin = this.forge().listMcpServers().find(item => item.name === id)
     if (plugin === undefined) throw new RequestError('This plugin is gone.', 404)
     return plugin
+  }
+
+  /** Let the program of a plugin run beside her, or in her workspace again. */
+  async place(id: string, isBesideHer: boolean): Promise<PluginView> {
+    if (!this.forge().keepsProgramsApart) throw new RequestError('Here every program runs beside her.')
+    return this.show(await this.forge().placeMcpServer(this.known(id).name, isBesideHer))
   }
 
   /** Take a plugin out, with every key that only it had. */
