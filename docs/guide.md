@@ -9,6 +9,7 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [Memory](#memory)
 - [Plans, helpers and projects](#plans-helpers-and-projects)
 - [Mail, calendar and web search](#mail-calendar-and-web-search)
+- [Her browser](#her-browser)
 - [Plugins and skills](#plugins-and-skills)
 - [Library](#library)
 - [Chat apps](#chat-apps)
@@ -123,6 +124,24 @@ Under **Connections** you connect Gmail, Outlook, iCloud, Yahoo, Fastmail or any
 
 She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
 
+## Her browser
+
+For forms, shops, bookings and everything behind a sign-in she has a browser of her own on the server. She opens pages in it, presses, types and scrolls as you would, hands over files from her workspace and saves what she downloads there. It reaches only the internet, and nothing in your home network.
+
+It needs a server with 4 GB of memory. With less she starts without it, and still searches and reads the web. [deploy/vps](../deploy/vps/README.md#2-by-hand-docker-compose) says how to turn it on or off.
+
+**What she asks:** looking around needs no question. She asks before she presses something that sends or posts, opens an account or signs in, or costs money. The question shows the button and the site. "Go ahead" and "Allow for 30 minutes" never count for money, so she asks each time. She goes by the words on the page and may misjudge one, so don't leave her alone with a shop that keeps your card.
+
+**Website sign-ins:** under **Settings, Website sign-ins** you save the user name and password for a site, and if you like the key of its authenticator app. She fills them in for you and never sees them. They go only to the site that you saved them for. When a site signs in at another address, she asks you once and names both. For a new account she makes a password herself and saves it there too.
+
+**When she needs you:** at a check for humans, a payment or a code on your phone she hands the page over. You get an alert, and a card in the chat.
+
+1. Press **Open the page**. It fits your phone. Tap, scroll and type as usual. **Drag** holds what your finger touches, for sliders and puzzles.
+2. What you type goes only to the page, and not into the chat. The eye beside the field hides it on your screen.
+3. Press **Done, go on**, or **I won't do this**. She waits for 20 minutes.
+
+**Settings, Her browser** shows at any time what she has open, and you can use it there too. The sites keep you signed in as in any browser, until you or the site end that.
+
 ## Plugins and skills
 
 Both stand under **Connections**. Nothing there is on before you pick it.
@@ -184,6 +203,6 @@ pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm run build &&
 
 **Try her without a key:** `node packages/llm/tests/support/deepseek-standin.ts --queue /tmp/nyx-queue` starts a stand-in for the DeepSeek API on port 4010. Point Nyx at it with `DEEPSEEK_BASE_URL=http://127.0.0.1:4010/v1` and `DEEPSEEK_API_KEY=standin-key`. Each request appears as `000.request.json`, and she answers with what you write to `000.reply.json`, for example `{"content":"Hello"}`.
 
-**Where things stand:** the commands that run without a question are in `packages/sentinel/src/look-only.ts`. What counts as sending something out is in `packages/sentinel/src/way-out.ts`. Her workspace is the container behind `NYX_WORKSPACE_DOOR`, or without one the folder in `NYX_WORKSPACE`, or the one you started her in. A plan's secret address takes `POST /hooks/…`.
+**Where things stand:** the commands that run without a question are in `packages/sentinel/src/look-only.ts`. What counts as sending something out is in `packages/sentinel/src/way-out.ts`. Her workspace is the container behind `NYX_WORKSPACE_DOOR`, or without one the folder in `NYX_WORKSPACE`, or the one you started her in. Her browser is the container behind `NYX_BROWSER_DOOR`, or without one a Chrome on this computer that you start with `--remote-debugging-port=9222` and a `--user-data-dir` of its own. Another address goes into `NYX_CDP_URL`. Which words on a button count as sending or buying is in `packages/browser/src/effects.ts`. A plan's secret address takes `POST /hooks/…`.
 
 **The API of the app:** `POST /api/messages` starts a turn, `GET /api/runs/stream?id=…` follows it, and a browser that loses its connection goes on from the last event. A message that is sent twice with the same `clientKey` is answered once.

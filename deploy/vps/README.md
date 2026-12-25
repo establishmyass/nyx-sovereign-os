@@ -45,11 +45,14 @@ Then open Settings, Her server in the app on your phone or computer, and type th
 
 **Backups:** she makes one every night and keeps the last seven in her own storage. In case the server itself breaks, save a copy to your phone or computer under Settings, Backups. `nyx restore <file>` brings a copy back, also on a new server, and asks for its passphrase. `nyx restore` alone lists her nights, and `nyx restore <name>` goes back to one.
 
-**Memory:** with less than about 4 GB she starts without a browser of her own. She can still search and read the web. After an upgrade of the server, set `COMPOSE_PROFILES=browser` in `/opt/nyx/deploy/vps/.env` and run `nyx build && nyx start`.
+**Memory:** with less than about 4 GB she starts without a browser of her own. She can still search and read the web. The setup decides that once, by the memory that the server has then. You can change it at any time in `/opt/nyx/deploy/vps/.env`:
+
+- **On,** for example after an upgrade of the server: `COMPOSE_PROFILES=browser`, then `nyx build && nyx start`.
+- **Off:** `COMPOSE_PROFILES=`, then `nyx start`. The sites where she was signed in stay in its storage for the next time.
 
 **The command `nyx`** on the server is `sovereignctl` below, so `nyx help`, `nyx link`, `nyx logs`, `nyx backup` and the others work from every folder.
 
-**Take her off the server:** `nyx server-care off`, `nyx stop` and `systemctl disable --now nyx-web-ports.path`, then delete `/opt/nyx`, `/usr/local/bin/nyx` and `/etc/systemd/system/nyx-web-ports.*`. The firewall stays on. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data`, and then it is gone for good.
+**Take her off the server:** `nyx server-care off`, `nyx stop` and `systemctl disable --now nyx-web-ports.path`, then delete `/opt/nyx`, `/usr/local/bin/nyx` and `/etc/systemd/system/nyx-web-ports.*`. The firewall stays on. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data sovereign_workspace sovereign_workspace_state sovereign_browser_profile`, and then it is gone for good.
 
 GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a restart, an update and a domain added later (`scripts/check-one-line`). It also looks from outside at what is open: with SSH on another port, with firewall rules of your own, and after an update from the last version without a firewall. On each of them she also looks after the server: updates, a restart of a service and of the server, and an update of herself, with a yes signed like in the app, and with tries to do it without one. Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
 
@@ -99,11 +102,16 @@ chmod 600 .env
 
 The domain has to lead to your server, and ports 80 and 443 have to be open. Caddy then gets the certificate by itself. Run as root, `start` looks after the firewall as in section 1. With `SOVEREIGN_DOMAIN=localhost` these two ports answer on the server itself only.
 
-GitHub starts this setup for every pull request and uses it: sign-in, a page in her browser, a command after a yes, a home PC, a crash, an update and a backup (`scripts/check-server.mjs`).
+GitHub starts this setup for every pull request and uses it: sign-in, her workspace, pages in her browser and ways out of both, a home PC, a crash, an update and a backup (`scripts/check-server.mjs`).
 
 **Update:** `git pull`, then `./install.sh --mode docker` again. Make a backup first with `./sovereignctl backup`.
 
-**Her browser** locks every website in, and needs user namespaces on the server for that. Most servers have them. Where they are missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
+**Her browser** is the container `sovereign-browser-vault`, with a real Chromium. `COMPOSE_PROFILES=browser` in `.env` turns it on, and an empty one turns it off, as in section 1 under Memory.
+
+- **What keeps it apart:** a network of its own, from where she reaches only the internet, as in her workspace. It listens at no port. Only the app gets to it, through a socket.
+- **What it needs:** about 2 GB of memory, so a server with 4 GB, and user namespaces to lock every website in. Most servers have them. Where something is missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
+- **How you see it:** in the app, under Settings, Her browser. The page at `/browser-live` and its password are gone. `VNC_PASSWORD` and `BROWSER_RESOLUTION` in an older `.env` do nothing any more. Where she was signed in, she stays signed in.
+- **Another size of its screen:** `BROWSER_SIZE=1600x900` in `.env`.
 
 **Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
 
@@ -193,6 +201,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ./sovereignctl backup                  # her memory, settings and files in one archive (0600)
 ./sovereignctl restore <file.tar.gz>   # put them back
 ./sovereignctl logs workspace          # what happened in her workspace
+./sovereignctl logs browser-vault      # why her browser is off, or when it started again
 ./sovereignctl logs sovereign          # tail live logs
 ./sovereignctl setup-link              # link to set your password and authenticator app
 ./sovereignctl auth status             # devices and recovery codes
