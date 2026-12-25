@@ -116,14 +116,6 @@ export interface NyxAgentOptions {
   readonly autoCaptureMemory?: boolean
 }
 
-/** Chats where the messages come from helpers, projects and calls from outside, and not from the owner. */
-export const MACHINE_CHATS = /^(?:tm|grp|mission|event):|:sub:/
-
-/** The owner, in the app or through one of their own accounts on a chat app. */
-export function isOwnerActor(actor: string): boolean {
-  return actor === 'owner' || actor.startsWith('web-') || /^(?:telegram|whatsapp|slack|discord|feishu):/.test(actor)
-}
-
 /** Without the parts that can't be written down, or that the conversation keeps already. */
 export function storable(req: AgentChatRequest, { withFiles }: { readonly withFiles: boolean }): StoredRequest {
   const { signal: _signal, onEvent: _onEvent, clientKey: _clientKey, forRunId: _forRunId, allowedTools, attachments, ...plain } = req

@@ -5,12 +5,14 @@
 
 import { randomUUID } from 'node:crypto'
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
-import type { ModelRoleId } from '@nyx-os/router'
 import type { Helpers } from '../helpers.ts'
 import type { AgentParts } from '../parts.ts'
 import type { TeammateRecord, UpsertTeammateInput } from '../teammates.ts'
+import { THINKS, readThinks, thinksOf, workFor } from '../thinking.ts'
 
-const VALID_ROLES = ['coordinator', 'architect', 'coder', 'researcher', 'vision-gui', 'companion', 'heartbeat-daemon', 'private-local'] as const
+const HOW_WELL = '"strong" for hard work, which costs more. "at home" only when the owner has a model on a computer of their own, and nothing may leave it.'
+
+const show = ({ role, ...helper }: TeammateRecord): object => ({ ...helper, thinks: thinksOf(role) })
 
 export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelper: (input: UpsertTeammateInput) => TeammateRecord): NyxTool[] {
   return [
@@ -18,24 +20,23 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelpe
       name: 'subagent_delegate',
       description: 'Give a clear part of a job to a helper that works on its own and reports back. Several that you call at once work side by side. Say everything it needs, because it doesn\'t see this conversation.',
       parameters: {
-        role: { type: 'string', required: true, enum: VALID_ROLES, description: 'The kind of work. It decides which AI model does it.' },
-        task: { type: 'string', required: true },
+        task: { type: 'string', required: true, description: 'What it does, what it needs to know for that, and what it brings back.' },
+        thinks: { type: 'string', enum: THINKS, description: HOW_WELL },
         maxSteps: { type: 'integer', description: '6 without it, 12 at most.' },
       },
       execute: async (args, callCtx) => {
-        const role = String(args.role ?? 'coder') as ModelRoleId
         const task = String(args.task ?? '')
         const result = await helpers.chatFor(callCtx.sessionId, {
-          sessionId: `${callCtx.sessionId}:sub:${role}:${randomUUID().slice(0, 8)}`,
+          sessionId: `${callCtx.sessionId}:sub:${randomUUID().slice(0, 8)}`,
           ...(callCtx.runId === undefined ? {} : { parentRunId: callCtx.runId }),
-          role,
+          role: workFor(readThinks(args.thinks) ?? 'usual'),
           message: task,
           maxSteps: Math.max(1, Math.min(12, Number(args.maxSteps ?? 6))),
-          actor: `subagent:${role}`,
+          actor: 'subagent',
           ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
           ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
         })
-        return { ok: true, role, routeUsed: result.routeUsed, steps: result.steps, reply: result.text }
+        return { ok: true, routeUsed: result.routeUsed, steps: result.steps, reply: result.text }
       },
     }),
     defineTool({
@@ -45,15 +46,15 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelpe
         op: { type: 'string', required: true, enum: ['create', 'list', 'update', 'delete'] },
         id: { type: 'string', description: 'For update and delete: from op: list.' },
         name: { type: 'string' },
-        role: { type: 'string', enum: VALID_ROLES, description: 'Decides which AI model it thinks with.' },
-        personaPrompt: { type: 'string', description: 'Its job, in full sentences to it.' },
+        personaPrompt: { type: 'string', description: 'Its job, in full sentences to it. Nothing else says what it is.' },
+        thinks: { type: 'string', enum: THINKS, description: HOW_WELL },
         allowedTools: { type: 'array', items: { type: 'string' }, description: 'Names of tools. Without it, all of yours.' },
         dailyBudgetUsd: { type: 'number', description: 'Dollars that it may use in a day. 5 without it, and 0 is no limit.' },
         handoffTargets: { type: 'array', items: { type: 'string' }, description: 'Ids of the helpers to which it may hand work on. Without it, all.' },
       },
       execute: (args) => {
         const op = String(args.op ?? 'list')
-        if (op === 'list') return { teammates: parts.teammates.list() }
+        if (op === 'list') return { teammates: parts.teammates.list().map(show) }
         if (op === 'delete') return { deleted: parts.teammates.delete(String(args.id ?? '')) }
         const known = parts.teammates.list()
         const old = known.find(helper => helper.id === args.id || helper.name.toLowerCase() === String(args.name ?? args.id ?? '').trim().toLowerCase())
@@ -62,13 +63,13 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelpe
         const saved = saveHelper({
           ...(old === undefined ? typeof args.id === 'string' && args.id !== '' ? { id: args.id } : {} : { id: old.id }),
           name: String(args.name ?? old?.name ?? args.id ?? 'Helper'),
-          role: (typeof args.role === 'string' ? args.role : old?.role ?? 'coordinator') as ModelRoleId,
+          role: readThinks(args.thinks) === undefined ? old?.role ?? workFor('usual') : workFor(readThinks(args.thinks) ?? 'usual'),
           personaPrompt: String(args.personaPrompt ?? old?.personaPrompt ?? ''),
           ...(Array.isArray(args.allowedTools) ? { allowedTools: args.allowedTools.map(String) } : {}),
           ...(typeof args.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: args.dailyBudgetUsd } : {}),
           ...(Array.isArray(args.handoffTargets) ? { handoffTargets: args.handoffTargets.map(String) } : {}),
         })
-        return { teammate: saved }
+        return { teammate: show(saved) }
       },
     }),
     defineTool({

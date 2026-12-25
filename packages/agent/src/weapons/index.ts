@@ -4,7 +4,7 @@
  */
 
 import { createBrowserTool, type HerBrowser } from '@nyx-os/browser'
-import type { Disposer, NyxTool, ToolRegistry } from '@nyx-os/kernel'
+import { MACHINE_CHATS, type Disposer, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
 import type { AbsentTool } from '../abilities.ts'
 import type { Helpers } from '../helpers.ts'
 import { createLearningTool, ownWords } from '../learning.ts'
@@ -14,7 +14,6 @@ import type { AgentParts } from '../parts.ts'
 import { createReceivedFilesTool } from '../received-files.ts'
 import type { TeammateRecord, UpsertTeammateInput } from '../teammates.ts'
 import { PLAN_START } from '../turn/marks.ts'
-import { MACHINE_CHATS } from '../types.ts'
 import { createCoreWeapons } from './core-weapons.ts'
 import { createFindTools } from './find-tools.ts'
 import { createHelperTools } from './helper-tools.ts'

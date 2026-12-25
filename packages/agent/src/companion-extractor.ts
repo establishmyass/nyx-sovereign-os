@@ -18,7 +18,7 @@ const SKIP_PREFIXES = [
   '[Scheduled Task',
   '[Reactive Webhook',
   '[Handoff hop',
-  'Execute mission step',
+  '[Goal',
 ]
 
 function stableAutoKey(category: MemoryCategory, content: string): string {

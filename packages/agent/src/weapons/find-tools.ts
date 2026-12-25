@@ -3,13 +3,12 @@
  * @module @nyx-os/agent/weapons/find-tools
  */
 
-import { defineTool, toolToJsonSchema, type AbilityRegistry, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, toolToJsonSchema, type AbilityRegistry, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
 import { showAbilities, stateOf, type AbsentTool } from '../abilities.ts'
 import type { AgentParts } from '../parts.ts'
 import { abilityNamed, inFront, searchToolSchemas } from '../tool-router.ts'
 import { DOCUMENT_START } from '../turn/files.ts'
 import { PLAN_START } from '../turn/marks.ts'
-import { MACHINE_CHATS } from '../types.ts'
 
 /** The owner typed this message, and it brings no file along. */
 function isOwnersMessage({ store }: AgentParts, { sessionId, messageId }: { readonly sessionId: string, readonly messageId: number }): boolean {

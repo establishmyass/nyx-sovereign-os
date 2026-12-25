@@ -27,6 +27,7 @@ export {
 export { HiddenSecrets, findSecret, hideSecrets } from './hidden-secrets.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
+export { MACHINE_CHATS, isOwnerActor } from './chats.ts'
 export { AbilityRegistry, HOW_TO_SWITCH, offerAbility, putFirst, readSlotOrder, type Ability } from './abilities.ts'
 export { Slot, type FirstAnswer, type OwnersKey, type SlotMaker, type SlotOptions } from './slots.ts'
 export { WayOutError, askRouter, lookUpThrough, openLine, readWayOut, withReasons, type WayOut } from './way-out.ts'

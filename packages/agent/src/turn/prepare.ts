@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/prepare
  */
 
-import type { NyxTool } from '@nyx-os/kernel'
+import { isOwnerActor, type NyxTool } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { showRule } from '@nyx-os/memory'
 import { renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
@@ -16,7 +16,7 @@ import { RECEIVED_LINE } from '../received-files.ts'
 import type { SessionRecord } from '../session-store.ts'
 import type { TeammateRecord } from '../teammates.ts'
 import { listAbilities, toolsForMessage, toolsNamedIn } from '../tool-router.ts'
-import { isOwnerActor, storable, type AgentChatRequest } from '../types.ts'
+import { storable, type AgentChatRequest } from '../types.ts'
 import { DOCUMENT_START, filePart, keepFiles, readFiles } from './files.ts'
 import { RepeatedCalls } from './guards.ts'
 import { recallMarks } from './marks.ts'

@@ -152,35 +152,45 @@ describe('when something goes wrong', () => {
     expect(os.agent.searchSessions('secret')).toEqual([])
   })
 
-  it('goes on with a project after a restart, and lets go of one that the owner gave up', async () => {
-    await boot(() => ({ content: 'VERIFIED: ok', delayMs: 400 }))
-    const dropped = os.missions.createMission({ title: 'Dropped', objective: 'o', steps: [{ title: 'one' }] })
-    const step = os.missions.runAutopilotStep(dropped.id)
+  it('goes on with a goal after a restart, knows what was cut off, and lets go of one that the owner gave up', async () => {
+    const isLook = (words: string): boolean => words.includes('MET:')
+    let first = true
+    await boot((request) => {
+      const words = JSON.stringify(request.messages)
+      if (isLook(words)) return { content: 'MET: it is there' }
+      if (words.includes('Dropped')) return { content: 'Working.', delayMs: 400 }
+      if (words.includes('"tool"') && first) { first = false; return { content: 'x', delayMs: 2000 } }
+      return first ? { toolCalls: [{ name: 'fs_write', arguments: { path: 'half.txt', content: 'one' } }] } : words.includes('goal_update') && words.includes('kept') ? { content: 'Done.' } : { toolCalls: [{ name: 'goal_update', arguments: { state: 'done', text: 'It is there.' } }] }
+    })
+    const dropped = os.goals.begin({ title: 'Dropped', wish: 'Dropped' })
+    const turn = os.goals.workOnce(dropped.id)
     await vi.waitFor(() => { expect(standin.requests).toHaveLength(1) })
-    os.missions.dropMission(dropped.id)
-    await step
-    expect(os.missions.getMission(dropped.id)).toMatchObject({ status: 'failed' })
+    os.goals.drop(dropped.id)
+    expect((await turn).outcome).toBe('let-go')
+    expect(os.goals.need(dropped.id)).toMatchObject({ status: 'dropped' })
     expect(alerts).toEqual([])
 
-    const kept = os.missions.createMission({ title: 'Kept', objective: 'o', steps: [{ title: 'one' }] })
-    const cut = os.missions.runAutopilotStep(kept.id)
-    await vi.waitFor(() => { expect(standin.requests).toHaveLength(2) })
+    const kept = os.goals.begin({ title: 'Kept', wish: 'One file' })
+    const cut = os.goals.workOnce(kept.id)
+    await vi.waitFor(() => { expect(standin.requests).toHaveLength(3) })
     await os.shutdown()
-    await cut
+    expect((await cut).outcome).toBe('cut-off')
     await start()
-    expect(os.missions.getMission(kept.id)).toMatchObject({ status: 'active' })
-    await os.missions.runAutopilotStep(kept.id)
-    expect(os.missions.getMission(kept.id)).toMatchObject({ status: 'completed' })
+    expect(os.goals.need(kept.id)).toMatchObject({ status: 'active', failures: 0 })
+    expect((await os.goals.workOnce(kept.id)).outcome).toBe('done')
+    const again = JSON.stringify(standin.requests[3]?.messages)
+    expect(again).toContain('cut off')
+    expect(again).toContain('half.txt')
   })
 
-  it('asks the owner about a project only when it keeps failing', async () => {
+  it('asks the owner about a goal only when it keeps failing', async () => {
     await boot(() => ({ status: 401, errorMessage: 'down' }))
-    const mission = os.missions.createMission({ title: 'Trip', objective: 'o', steps: [{ title: 'one' }] })
-    await os.missions.runAutopilotStep(mission.id)
-    await os.missions.runAutopilotStep(mission.id)
-    expect(os.missions.getMission(mission.id)?.status).toBe('active')
-    await os.missions.runAutopilotStep(mission.id)
-    expect(os.missions.getMission(mission.id)?.status).toBe('blocked')
+    const goal = os.goals.begin({ title: 'Trip', wish: 'o' })
+    await os.goals.workOnce(goal.id)
+    await os.goals.workOnce(goal.id, later(2))
+    expect(os.goals.need(goal.id).status).toBe('active')
+    await os.goals.workOnce(goal.id, later(8))
+    expect(os.goals.need(goal.id).status).toBe('asking')
     expect(alerts).toHaveLength(1)
   })
 })

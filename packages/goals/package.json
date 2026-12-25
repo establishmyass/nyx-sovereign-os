@@ -1,7 +1,7 @@
 {
-  "name": "@nyx-os/missions",
+  "name": "@nyx-os/goals",
   "version": "4.1.0",
-  "description": "Projects: jobs with several steps that go on in the background, each step with its proof.",
+  "description": "What she works on in the background until it is done: goals in the owner's words, with notes, limits and a second look at the end.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

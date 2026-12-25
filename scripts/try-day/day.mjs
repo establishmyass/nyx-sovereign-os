@@ -31,7 +31,7 @@ const os = await createNyxOs({
   homeDir: join(place, 'home'), workspaceRoot: work, workspace: new ServerWorkspace({ root: work }), port: 0, authToken: 'app-token-0123456789',
   // The meter knows the key. This opens nothing anywhere else.
   env: { DEEPSEEK_API_KEY: 'through-the-meter', ...(process.env.DEEPSEEK_BASE_URL === undefined ? {} : { DEEPSEEK_BASE_URL: process.env.DEEPSEEK_BASE_URL }), PATH: process.env.PATH, HOME: work },
-  enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 3000, missionAutopilotIntervalMs: 5000,
+  enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 3000, goalsEveryMs: 5000,
 })
 await os.listen()
 os.kernel.require('settings').set('timeZone', 'America/Chicago')
@@ -106,7 +106,7 @@ She asked for a yes ${asked} times.
 Mails sent: ${JSON.stringify(smtp.mails.map(mail => String(mail.raw ?? mail.data ?? JSON.stringify(mail)).slice(0, 1200)))}
 Remembered: ${JSON.stringify(os.memory.listRecent(40).map(memory => memory.content))}
 Plans: ${JSON.stringify(os.agent.listScheduledTasks().map(task => [task.title, task.prompt, task.scheduleKind, task.cronExpr, new Date(task.nextRunAt).toISOString()]))}
-Projects: ${JSON.stringify(os.missions.listMissions().map(mission => [mission.title, mission.status, mission.steps.map(step => [step.title, step.status, step.evidence?.slice(0, 200)])]))}
+Goals: ${JSON.stringify(os.goals.list().map(goal => [goal.title, goal.status, goal.why, goal.result, `${goal.turns} turns, $${goal.usedUsd.toFixed(4)}`, goal.notes, os.goals.events(goal.id).map(event => `${event.kind}: ${event.text.slice(0, 200)}`)]))}
 Lists: ${JSON.stringify(os.agent.library.listTrackers().map(tracker => tracker.title))}
 What she thinks it cost: ${JSON.stringify(os.router.dailySummary().totalCostUsd)}`)
 await os.shutdown()

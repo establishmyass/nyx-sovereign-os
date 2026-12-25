@@ -5,13 +5,14 @@
  */
 
 import { timingSafeEqual } from 'node:crypto'
+import { MACHINE_CHATS } from '@nyx-os/kernel'
 import type { LiveRuns } from './live-runs.ts'
 import { fits, isFrom } from './mail-match.ts'
 import { ownerTime } from './owner-time.ts'
 import type { AgentParts } from './parts.ts'
 import type { ScheduledTaskRecord } from './session-store.ts'
 import { PLAN_START, recallMarks } from './turn/marks.ts'
-import { MACHINE_CHATS, TookTooLongError, type AgentChatRequest, type AgentChatResult } from './types.ts'
+import { TookTooLongError, type AgentChatRequest, type AgentChatResult } from './types.ts'
 
 /** So often a plan is tried before the owner hears that it failed. */
 const MAX_FAILURES = 3

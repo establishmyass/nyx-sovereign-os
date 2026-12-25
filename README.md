@@ -53,7 +53,7 @@ More ways to run her, on your own computer or with Docker, are in the [guide](do
 - **Uses websites:** she fills in forms, books and signs in with a browser of her own, and hands the page to your phone when it needs you. That takes a server with 4 GB of memory.
 - **Library:** reports, dashboards, slides and trackers that you keep together, such as habits or spending.
 - **Helpers:** a scout that looks things up, an editor for your texts, a coach for your habits, or your own idea. Each has a face, a job, a chat and a daily limit.
-- **Projects:** jobs with many steps go on in the background, and she asks when she is stuck.
+- **Goals:** you say what you want to have in the end, and she works on it in the background until it is there. She asks when she needs you, and stops at a limit of money.
 - **Your services and your way of working:** plugins connect her to Notion, GitHub, Todoist, Linear, Zapier and others. Skills tell her how you want a kind of job done. You pick them, and nothing is on before.
 - **Everywhere:** in the app, on Telegram, Discord, Slack, WhatsApp and Feishu, and as a [desktop app](apps/desktop/README.md) that you put on your computer by hand for now.
 

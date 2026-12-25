@@ -6,6 +6,7 @@
 import { extractDocumentText, isBinaryDocument, type NyxAgentService, type RunRecord, type SessionRecord } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { NyxForgeService } from '@nyx-os/forge'
+import type { NyxGoalsService } from '@nyx-os/goals'
 import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
@@ -17,7 +18,7 @@ const MAX_DOCUMENT_BYTES = 8_650_752
 const MAX_LINES = 300
 
 /** Conversations that belong to her own jobs don't stand among the chats. */
-const isChat = (session: SessionRecord): boolean => session.audience === 'private' && !/^(?:mission|event|a2a|tm|grp|job):|:sub:/.test(session.id)
+const isChat = (session: SessionRecord): boolean => session.audience === 'private' && !/^(?:mission|goal|event|a2a|tm|grp|job):|:sub:/.test(session.id)
 const isHidden = (content: string): boolean => content.trim() === '' || content.trim() === 'NOTHING_TO_TELL' || content.startsWith('[Scheduled Task')
 
 /** Read a document into her memory, in pieces that she can find again. */
@@ -88,7 +89,8 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
             chats: agent().listSessions(200).filter(isChat).slice(0, 80).map(session => showChat(session, open)),
             helpers: agent().listTeammates().map(({ id, name, personaPrompt }) => ({ id, name, job: personaPrompt, look: lookOf(memory(), id) })),
             earlier: memory().getPersona().earlier?.label ?? '',
-            waiting: (kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals().length ?? 0) + (kernel.get<NyxForgeService>('forge')?.listDrafts('pending').length ?? 0),
+            waiting: (kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals().length ?? 0) + (kernel.get<NyxForgeService>('forge')?.listDrafts('pending').length ?? 0)
+              + (kernel.get<NyxGoalsService>('goals')?.list().filter(goal => goal.status === 'asking').length ?? 0),
           }
         })
       },

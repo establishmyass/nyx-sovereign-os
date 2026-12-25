@@ -6,6 +6,7 @@ import { draftCard } from './drafts.js'
 import { ask, h, icon, iconButton, say, when } from './dom.js'
 import { locale, t } from './i18n.js'
 import * as live from './live.js'
+import { markdown } from './markdown.js'
 import { group, nothing, row } from './parts.js'
 import { questionCard } from './questions.js'
 import { planOf } from './turn.js'
@@ -24,8 +25,11 @@ const OPEN = ['queued', 'running', 'waiting']
 
 /** @param {string} title What her own jobs are about, without the words that start them. */
 function runTitle(title) {
-  const step = /^Execute mission step (\d+) of \d+ for "(.+?)"/.exec(title)
-  if (step !== null) return `${step[2]}, ${t(`step ${step[1]}`)}`
+  // The first of these is from before there were goals.
+  const step = /^Execute mission step (?<n>\d+) of \d+ for "(?<name>.+?)"/.exec(title) ?? /^\[Goal\] "(?<name>.+?)", turn \d+/.exec(title)
+  if (step?.groups?.n !== undefined) return `${step.groups.name}, ${t(`step ${step.groups.n}`)}`
+  if (step?.groups !== undefined) return step.groups.name
+  if (title.startsWith('[Goal check]')) return t('Looks a goal over')
   return (planOf(title) ?? title) || 'A task'
 }
 
@@ -45,6 +49,8 @@ export function activitySide() {
   let data
   /** How many days stand open. The owner's own choice stays when something new comes. @type {Map<string, boolean>} */
   const opened = new Map()
+  /** The same for the goals. @type {Map<string, boolean>} */
+  const goalsOpened = new Map()
   const el = h('div.stack')
 
   /** @param {any} run */
@@ -66,20 +72,43 @@ export function activitySide() {
     return isOpen ? h('div.with-end', {}, link, iconButton('stop', 'Stop this', async () => { try { await call('/api/runs/stop', { runId: run.id }); await refresh() } catch (error) { say(error) } })) : link
   }
 
-  /** @param {any} mission */
-  const project = (mission) => {
-    const answer = async () => {
-      if (await ask({ title: mission.title, about: mission.blockerReason, fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, 'aria-label': 'Your answer', placeholder: 'Your answer, or leave it empty to let her try again' })], action: 'Go on', submit: form => call('/api/activity/mission', { id: mission.id, answer: form.get('answer') }) })) await refresh()
-    }
-    const drop = async () => {
-      if (await ask({ title: 'Give this project up?', about: `"${mission.title}" stops. What is done already stays.`, action: 'Give up', danger: true, submit: () => call('/api/activity/mission', { id: mission.id, drop: true }) })) await refresh()
-    }
-    const finished = mission.steps.filter((/** @type {any} */ step) => step.status === 'verified').length
-    return h('details.fold', { open: mission.status === 'blocked' },
-      h('summary.row', {}, h(`span.mark.${mission.status === 'active' ? 'busy' : 'bad'}`, {}, icon(mission.status === 'active' ? 'spark' : 'alert')),
-        h('span.main', {}, h('b', {}, mission.title), h('small', {}, mission.blockerReason || `${finished} of ${mission.steps.length} steps done`)), icon('arrow')),
-      mission.steps.map((/** @type {any} */ step) => h('div.row.sub', {}, h(`span.dotted${step.status === 'verified' ? '.good' : step.status === 'blocked' ? '.bad' : step.status === 'in_progress' ? '.busy' : ''}`), h('span.main', {}, h('b', {}, step.title), step.evidence ? h('small', {}, step.evidence) : ''))),
-      h('div.row.sub', {}, mission.status === 'blocked' ? h('button.small.primary', { type: 'button', onclick: answer }, 'Answer') : '', h('button.small', { type: 'button', onclick: drop }, 'Give up')))
+  /** @type {Record<string, [string, string]>} its icon and its tone */
+  const GOALS = { active: ['spark', 'busy'], waiting: ['clock', ''], asking: ['alert', 'bad'], paused: ['stop', ''] }
+  /** @type {Record<string, string>} */
+  const HAPPENED = { refused: 'Looked it over, and it isn\'t done:', answer: 'You:', limits: 'Your new limit:' }
+
+  /** @param {any} goal */
+  const goalFold = (goal) => {
+    const decide = (/** @type {object} */ body) => call('/api/activity/goal', { id: goal.id, ...body })
+    const now = async (/** @type {object} */ body) => { try { await decide(body); await refresh() } catch (error) { say(error) } }
+    const then = async (/** @type {any} */ question) => { if (await ask({ title: goal.title, ...question })) await refresh() }
+    const goOn = () => then({
+      about: goal.why, action: 'Go on', submit: (/** @type {FormData} */ form) => decide({ decision: 'go-on', answer: form.get('answer') }),
+      fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, 'aria-label': 'Your answer', placeholder: goal.question === 'limit' ? 'Anything to add?' : 'Your answer, or leave it empty to let her try again' })],
+    })
+    const setLimit = () => then({
+      about: 'When it has cost this much, she stops and asks you.', action: 'Save', submit: (/** @type {FormData} */ form) => decide({ decision: 'limit', limitUsd: form.get('limitUsd') }),
+      fields: [h('div', {}, h('label', { for: 'goal-limit' }, 'Dollars for this goal'), h('input', { id: 'goal-limit', type: 'text', name: 'limitUsd', inputmode: 'decimal', value: goal.limitUsd.toFixed(2), required: true }))],
+    })
+    const drop = () => then({ title: 'Give this goal up?', about: `"${goal.title}" stops. What is done already stays.`, action: 'Give up', danger: true, submit: () => decide({ decision: 'drop' }) })
+    const [image = 'spark', tone = ''] = GOALS[goal.status] ?? []
+    const how = goal.status === 'asking' ? goal.why
+      : goal.status === 'waiting' ? [t(`Looks again ${when(goal.waitUntil)}.`), goal.why].filter(Boolean).join(' ')
+        : t(goal.status === 'paused' ? 'Put aside' : goal.isWorking ? 'She works on it now' : 'Goes on soon')
+    const button = (/** @type {string} */ words, /** @type {() => unknown} */ onclick, isFirst = false) => h(`button.small${isFirst ? '.primary' : ''}`, { type: 'button', onclick }, words)
+    const isStill = goal.status === 'asking' || goal.status === 'paused'
+    return h('details.fold', { open: goalsOpened.get(goal.id) ?? goal.status === 'asking', ontoggle: (/** @type {any} */ event) => { goalsOpened.set(goal.id, event.target.open) } },
+      h('summary.row', {}, h(`span.mark${tone === '' ? '' : `.${tone}`}`, {}, icon(/** @type {any} */ (image))), h('span.main', {}, h('b', { dir: 'auto' }, goal.title), h('small', { dir: 'auto' }, how)), icon('arrow')),
+      h('div.fold-body', {},
+        h('h3', {}, 'What you want'), h('p.as-written', { dir: 'auto' }, goal.wish),
+        ...goal.notes === '' ? [] : [h('h3', {}, 'Her notes'), markdown(goal.notes)],
+        ...goal.happened.length === 0 ? [] : [h('h3', {}, 'What happened'), ...goal.happened.map((/** @type {any} */ item) => h('p', { dir: 'auto' }, h('small', {}, `${when(item.at)} `), [t(HAPPENED[item.kind] ?? ''), item.kind === 'answer' && item.text === '' ? t('Go on') : item.text].filter(Boolean).join(' ')))],
+        h('p.note', {}, `$${goal.usedUsd.toFixed(2)} of $${goal.limitUsd.toFixed(2)} used.`),
+        h('div.buttons', {},
+          button(goal.status === 'asking' && goal.question !== 'limit' ? 'Answer' : isStill ? 'Go on' : 'Add something', goOn, isStill),
+          goal.status === 'asking' ? button('It\'s done', () => now({ decision: 'done' })) : '',
+          isStill ? '' : button('Put aside', () => now({ decision: 'pause' })),
+          button('Limit', setLimit), button('Give up', drop))))
   }
 
   function show() {
@@ -97,7 +126,7 @@ export function activitySide() {
     el.replaceChildren(...[
       waiting.length === 0 ? '' : h('section.group.asks', {}, h('div.label', {}, h('h2', {}, 'Waiting for you')), waiting),
       open.length === 0 ? '' : group('Working on', open.map(runRow)),
-      data.missions.length === 0 ? '' : group('Projects', data.missions.map(project)),
+      data.goals.length === 0 ? '' : group('Goals', data.goals.map(goalFold)),
       data.commitments.length === 0 ? '' : group('Promised', data.commitments.map((/** @type {any} */ item) => row({
         title: item.title, sub: [item.dueAt ? t(`Due ${when(item.dueAt)}`) : '', item.note].filter(Boolean).join(' · '),
         end: iconButton('check', 'Mark as done', async () => { try { await call('/api/activity/finish-commitment', { id: item.id }); await refresh() } catch (error) { say(error) } }),
@@ -121,7 +150,7 @@ export function activitySide() {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
   const soon = () => { clearTimeout(timer); timer = setTimeout(refresh, 250) }
-  const offs = ['agent:run', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'online'].map(name => live.on(name, soon))
+  const offs = ['agent:run', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'goals:changed', 'online'].map(name => live.on(name, soon))
   void refresh()
   return { el, close() { closed = true; clearTimeout(timer); for (const off of offs) off() } }
 }

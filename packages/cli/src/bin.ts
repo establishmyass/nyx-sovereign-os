@@ -353,11 +353,11 @@ async function main(): Promise<void> {
     const host = readFlag(argv, '--host')
     const portStr = readFlag(argv, '--port')
     const port = portStr !== undefined ? Number(portStr) : undefined
-    const autopilotMs = Number(process.env.NYX_MISSION_AUTOPILOT_MS ?? '60000')
+    const goalsEveryMs = Number(process.env.NYX_GOALS_EVERY_MS ?? '30000')
     const os = await createNyxOs({
       ...(host === undefined ? {} : { host }),
       ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
-      ...(Number.isFinite(autopilotMs) && autopilotMs >= 0 ? { missionAutopilotIntervalMs: autopilotMs } : {}),
+      ...(Number.isFinite(goalsEveryMs) && goalsEveryMs >= 0 ? { goalsEveryMs } : {}),
     })
     await os.listen()
     const displayHost = (host ?? process.env.NYX_HOST ?? '127.0.0.1') === '0.0.0.0'

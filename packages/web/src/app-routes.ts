@@ -22,10 +22,10 @@ import {
   type SettingsStore,
   type AbilityRegistry,
 } from '@nyx-os/kernel'
+import { isOpen, type NyxGoalsService } from '@nyx-os/goals'
 import type { NyxLlmService } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
 import type { NyxMeshService } from '@nyx-os/mesh'
-import type { NyxMissionsService } from '@nyx-os/missions'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
@@ -85,7 +85,7 @@ async function inWords<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** An answer without a step stands in the chat. Here it would only hide what she did. */
-const isWorthShowing = (run: RunRecord): boolean => run.parentId === '' && (run.status !== 'done' || run.toolCalls > 0 || /^\[Scheduled Task|^Execute mission step/.test(run.title))
+const isWorthShowing = (run: RunRecord): boolean => run.parentId === '' && !(run.status === 'done' && run.title.startsWith('[Goal check]')) && (run.status !== 'done' || run.toolCalls > 0 || /^\[(?:Scheduled Task|Goal\])/.test(run.title))
 
 /** How a finished turn ended, in her own words. */
 function outcomeOf(agent: NyxAgentService, run: RunRecord): string {
@@ -134,12 +134,15 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   return [
     get('/api/activity', () => {
       const today = router().dailySummary()
-      const missions = kernel.get<NyxMissionsService>('missions')
+      const goals = kernel.get<NyxGoalsService>('goals')
       return {
         approvals: kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals() ?? [],
         drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
         runs: agent().listRuns({ limit: 200 }).filter(isWorthShowing).slice(0, 60).map(run => ({ ...run, outcome: outcomeOf(agent(), run) })),
-        missions: (missions?.listMissions() ?? []).filter(mission => mission.status !== 'completed' && mission.status !== 'failed').slice(0, 20),
+        goals: (goals?.list() ?? []).filter(isOpen).map(({ id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns }) => ({
+          id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns, isWorking: goals?.isWorkingOn(id) === true,
+          happened: goals?.events(id, 40).filter(event => ['turn', 'refused', 'answer', 'limits'].includes(event.kind)).slice(-6).map(({ at, kind, text: words }) => ({ at, kind, text: words.slice(0, 600) })),
+        })),
         commitments: memory().listCommitments('open').slice(0, 30),
         spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
       }
@@ -156,13 +159,21 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }, 1_048_576),
     post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id)) })),
 
-    post('/api/activity/mission', (body) => {
-      const missions = kernel.require<NyxMissionsService>('missions')
+    post('/api/activity/goal', (body) => {
+      const goals = kernel.require<NyxGoalsService>('goals')
       const id = text(body.id)
-      if (missions.getMission(id) === undefined) throw new RequestError('That project is gone.', 404)
-      if (body.drop === true) missions.dropMission(id)
-      else missions.resumeMission(id, text(body.answer).slice(0, 4000))
-      return {}
+      if (goals.get(id) === undefined) throw new RequestError('That goal is gone.', 404)
+      return inWords(async () => {
+        switch (body.decision) {
+          case 'go-on': goals.answer(id, text(body.answer).slice(0, 4000)); break
+          case 'pause': goals.pause(id); break
+          case 'drop': goals.drop(id); break
+          case 'done': goals.finish(id); break
+          case 'limit': goals.setLimit(id, Number(text(body.limitUsd).replace(',', '.'))); break
+          default: throw new Error('Say what to do with it.')
+        }
+        return {}
+      })
     }),
 
     get('/api/nyx', () => {

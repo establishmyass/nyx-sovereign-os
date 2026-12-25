@@ -4,8 +4,9 @@
  */
 
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
-import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
 import { buildSanitizedChildEnv, type Workspace } from '@nyx-os/workspace'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
 import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
@@ -18,6 +19,9 @@ const MAIL_MINUTES = 5
 
 const SSH_HOST = /^(?:[a-z\d](?:[a-z\d._-]*[a-z\d])?|\[?[\da-f:]+(?:%\w+)?\]?)$/i
 const SSH_USER = /^[a-z_][\w.-]*\$?$/i
+
+/** A plan that she made while she worked alone has a chat of its own, because that work ends one day and the plan doesn't. */
+const chatForPlan = (sessionId: string): string => MACHINE_CHATS.test(sessionId) ? `job:${randomUUID().slice(0, 8)}` : sessionId
 
 export interface CoreWeaponsContext {
   readonly workspace: Workspace
@@ -174,7 +178,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
 
     defineTool({
       name: 'schedule_manage',
-      description: 'Plan something for later: a reminder or a job that you do at that time. When it is due, you get the prompt as a message and your answer reaches the owner. Use `once` with `at` for one time, `cron` for days and times that repeat, `interval` for every so many minutes, `mail` for whenever new mail comes into a connected mailbox. Also lists, changes, pauses, resumes, starts and deletes plans. For a job that begins now there is mission_create.',
+      description: 'Plan something for later: a reminder or a job that you do at that time. When it is due, you get the prompt as a message and your answer reaches the owner. Use `once` with `at` for one time, `cron` for days and times that repeat, `interval` for every so many minutes, `mail` for whenever new mail comes into a connected mailbox. Also lists, changes, pauses, resumes, starts and deletes plans. For bigger work that begins now there is goal_start.',
       parameters: {
         op: { type: 'string', required: true, enum: ['create', 'list', 'update', 'pause', 'resume', 'run', 'delete'] },
         id: { type: 'string', description: 'The plan, for everything but create and list.' },
@@ -236,7 +240,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
           if (kind === 'mail' && !ctx.hasMail()) throw new Error('No mail account is connected. The owner connects one in the app under Connections.')
           if (kind === 'cron' && cronExpr === '') throw new Error('Say in `cronExpr` when.')
           const plan = {
-            sessionId: callCtx.sessionId,
+            sessionId: chatForPlan(callCtx.sessionId),
             title: words(args.title) || (old?.title ?? ''),
             prompt,
             scheduleKind: kind,

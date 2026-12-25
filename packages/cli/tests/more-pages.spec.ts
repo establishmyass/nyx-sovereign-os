@@ -58,12 +58,15 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     expect((await post('/api/models/own', { id: 'own-at-home', name: 'At home', address: 'http://127.0.0.1:9/v1', model: 'deepseek-flash' })).ok).toBe(false)
     expect((await post('/api/models/test', { id: 'own-at-home' })).works).toBe(true)
 
-    expect(await workOf('researcher')).toMatchObject({ route: 'deepseek/deepseek-v4-pro', isUsual: true })
-    expect((await post('/api/models/work', { id: 'researcher', route: 'own-at-home/deepseek-flash' })).ok).toBe(true)
-    expect(await workOf('researcher')).toMatchObject({ route: 'own-at-home/deepseek-flash', provider: 'At home', isUsual: false })
+    expect(await workOf('architect')).toMatchObject({ route: 'deepseek/deepseek-v4-pro', isUsual: true })
+    expect((await post('/api/models/work', { id: 'architect', route: 'own-at-home/deepseek-flash' })).ok).toBe(true)
+    expect(await workOf('architect')).toMatchObject({ route: 'own-at-home/deepseek-flash', provider: 'At home', isUsual: false })
+    // A helper from before may still have the work that was called research. It is hard thinking too.
+    expect(os.router.resolveRolePlan('researcher').primaryRoute).toBe('own-at-home/deepseek-flash')
     expect(await workOf('coordinator')).toMatchObject({ isUsual: true })
-    await post('/api/models/work', { id: 'researcher', route: '' })
-    expect(await workOf('researcher')).toMatchObject({ route: 'deepseek/deepseek-v4-pro', isUsual: true })
+    await post('/api/models/work', { id: 'architect', route: '' })
+    expect(os.router.resolveRolePlan('researcher').primaryRoute).toBe('deepseek/deepseek-v4-pro')
+    expect(await workOf('architect')).toMatchObject({ route: 'deepseek/deepseek-v4-pro', isUsual: true })
 
     await post('/api/models/work', { id: 'all', route: 'own-at-home/deepseek-flash' })
     expect((await get('/api/nyx')).models).toMatchObject({ choice: 'custom', thinksWith: 'At home' })
