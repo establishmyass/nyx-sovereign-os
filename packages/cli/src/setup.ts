@@ -13,7 +13,7 @@ import { SkillStore, trySearch } from '@nyx-os/agent'
 import { qrText } from '@nyx-os/auth'
 import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/channels'
 import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
-import { LocalWorkspace } from '@nyx-os/workspace'
+import { LocalWorkspace, openWorkspace } from '@nyx-os/workspace'
 import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
 import { NyxMemoryService } from '@nyx-os/memory'
@@ -239,7 +239,11 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     },
   }))
   const accounts = new AccountBook({ settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => 'UTC' })
-  const forge = await kernel.mount(new NyxForgeService({ dbPath: join(state, 'forge.sqlite'), registerTools: false }))
+  const forge = await kernel.mount(new NyxForgeService({
+    dbPath: join(state, 'forge.sqlite'), registerTools: false,
+    // Where she has a container for programs, those of plugins start there from the first moment on.
+    ...(env.NYX_WORKSPACE_DOOR?.trim() ? { workspace: openWorkspace({ root: env.NYX_WORKSPACE ?? homeDir, door: env.NYX_WORKSPACE_DOOR.trim() }, { watches: false }) } : {}),
+  }))
   const desk = new PluginDesk(() => forge, () => vault)
   const skills = new SkillStore({ skillsDir: join(homeDir, 'skills') })
   const record = new SetupRecord(() => settings, () => wasInUse)
@@ -427,7 +431,9 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       await addPlugin({ ...wanted, values })
     } else if (answer.sure !== undefined) {
       say(`\nThis runs a program from somebody else on her server:\n\n  ${answer.sure}\n`)
-      if (await questions.askYes('Do you trust who made it?', false)) await addPlugin({ ...wanted, isSure: true })
+      if (!await questions.askYes('Do you trust who made it?', false)) return
+      const place = answer.needsHome === true ? { isBesideHer: await questions.askYes('It needs your home network. Let it reach that? Then it can also reach her memory and keys.', false) } : {}
+      await addPlugin({ ...wanted, isSure: true, ...place })
     } else if (answer.plugin !== undefined) {
       const { name, tools } = answer.plugin
       report({ state: 'works', words: `${name} is connected, with ${tools.length === 1 ? '1 tool' : `${tools.length} tools`}.` })
