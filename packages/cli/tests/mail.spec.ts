@@ -1,11 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { SettingsStore } from '@nyx-os/kernel'
+import type { SettingsStore, SystemPromptRegistry } from '@nyx-os/kernel'
+import type { NyxMemoryService } from '@nyx-os/memory'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startCalDavStandin } from '../../forge/tests/support/caldav-standin.ts'
 import { startImapStandin, type ImapStandin } from '../../forge/tests/support/imap-standin.ts'
 import { startSmtpStandin, type SmtpStandin } from '../../forge/tests/support/smtp-standin.ts'
+import { parseMail } from '../../forge/src/accounts/mime.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 describe('the owner\'s mail and calendar', () => {
@@ -197,6 +199,103 @@ describe('the owner\'s mail and calendar', () => {
     expect(dav.files.size).toBe(2)
     await post('/api/drafts/decide', { id: gone, decision: 'approve' })
     expect([...dav.files.keys()]).toEqual(['/dav/me/holidays/x.ics'])
+  })
+
+  describe('with a mailbox of her own', () => {
+    let hers: ImapStandin
+    const giveHers = (more: object = {}): Promise<any> => post('/api/nyx/account', { provider: 'other', address: 'nyx@example.org', password: 'app-pass', imapHost: `127.0.0.1:${hers.port}`, smtpHost: `127.0.0.1:${smtp.port}`, isHers: true, ...more })
+    const approve = async (draftId: string, changes: object = {}): Promise<any> => (await post('/api/drafts/decide', { id: draftId, decision: 'approve', changes })).draft
+    const letterOf = async (draftId: string): Promise<any> => JSON.parse((await get(`/api/drafts?ids=${draftId}`)).drafts[0].payloadJson)
+    const lastMail = (): { from: string, text: string } => {
+      const { from: [from], text } = parseMail(Buffer.from(smtp.mails.at(-1)?.raw ?? '', 'latin1'))
+      return { from: `${from?.name} ${from?.address}`, text }
+    }
+    beforeEach(async () => { hers = await startImapStandin() })
+    afterEach(() => hers.close())
+
+    it('says of every mail whose mailbox it is in', async () => {
+      const about = (): string => os.kernel.get<SystemPromptRegistry>('prompts')?.assemble().runtimeContext ?? ''
+      expect(about()).toContain('no mailbox of your own')
+      await connect({ caldav: '' })
+      imap.put('INBOX', LETTER)
+      expect((await use('mail_search')).mails[0].account).toBeUndefined()
+      expect(await use('mail_search', { account: 'own' })).toContain('no mailbox of your own')
+      expect(await giveHers({ caldav: dav.url })).toMatchObject({ account: { address: 'nyx@example.org', isHers: true, hasMail: true, hasCalendar: false } })
+      expect(about()).toContain('mailbox of your own: nyx@example.org')
+      hers.put('INBOX', 'From: Shop <no-reply@shop.example>\r\nSubject: Your code\r\n\r\nYour code is 123456.')
+      const { mails } = await use('mail_search')
+      expect(mails.map((mail: any) => [mail.subject, mail.account]).toSorted()).toEqual([['Sunday', 'the owner\'s mailbox owner@example.com'], ['Your code', 'your own mailbox']])
+      for (const account of ['own', 'your own mailbox', 'nyx@example.org']) expect((await use('mail_search', { account })).mails.map((mail: any) => mail.subject)).toEqual(['Your code'])
+      for (const account of ['owner', 'the owner\'s mailbox owner@example.com']) expect((await use('mail_search', { account })).mails.map((mail: any) => mail.subject)).toEqual(['Sunday'])
+      expect(await use('mail_read', { id: (await use('mail_search', { account: 'own' })).mails[0].id })).toMatchObject({ account: 'your own mailbox', text: 'Your code is 123456.' })
+      // Her mail comes from outside like the owner's.
+      expect(os.sentinel.hasOutsideText('s')).toBe(true)
+      // The step "your mail" of the setup is about the owner's.
+      expect((await get('/api/setup')).accounts).toMatchObject([{ address: 'owner@example.com' }])
+      expect((await post('/api/setup/check', { id: 'accounts' })).step.words).toContain('1 unread mail')
+    })
+
+    it('keeps her address and the owner\'s apart', async () => {
+      await connect({ caldav: '' })
+      expect(await giveHers({ address: 'Owner@example.com' })).toMatchObject({ ok: false, error: expect.stringContaining('your own mailbox') })
+      await giveHers()
+      expect(await connect({ address: 'nyx@example.org' })).toMatchObject({ ok: false, error: expect.stringContaining('her own mailbox') })
+      expect((await get('/api/nyx')).accounts.map((account: any) => [account.address, account.isHers])).toEqual([['owner@example.com', false], ['nyx@example.org', true]])
+    })
+
+    it('writes from it as herself, and tells somebody new what she is', async () => {
+      await connect({ caldav: '', name: 'Quyen Tran' })
+      await giveHers()
+      // Without a word about it, a new mail is the owner's.
+      const { draftId: theirs } = await use('mail_draft', { to: 'lan@example.com', text: 'Hi Lan' })
+      expect(await letterOf(theirs)).toMatchObject({ from: 'owner@example.com', text: 'Hi Lan' })
+      await approve(theirs)
+      expect(lastMail()).toEqual({ from: 'Quyen Tran owner@example.com', text: 'Hi Lan' })
+
+      const { draftId, from, status } = await use('mail_draft', { to: 'lan@example.com', text: 'Hi Lan,\n\nis the table free?\n\nNyx', account: 'own' })
+      expect([from, status]).toEqual(['your own mailbox', 'waits for the owner'])
+      expect(await letterOf(draftId)).toMatchObject({ from: 'Nyx <nyx@example.org>', text: 'Hi Lan,\n\nis the table free?\n\nNyx\n\nI\'m Nyx, the AI assistant of Quyen.' })
+      // It is no secret, even when the line gets lost.
+      await approve(draftId, { text: 'Hi Lan' })
+      expect(lastMail()).toEqual({ from: 'Nyx nyx@example.org', text: 'Hi Lan\n\nI\'m Nyx, the AI assistant of Quyen.' })
+      expect(smtp.mails.at(-1)?.from).toBe('nyx@example.org')
+      expect(hers.folders.get('Sent')).toHaveLength(1)
+
+      // Lan knows it now. Others get the line once, in Chinese too, and not when the mail says it itself.
+      const write = async (to: string, text: string): Promise<string> => (await letterOf((await use('mail_draft', { to, text, account: 'own' })).draftId)).text
+      expect(await write('lan@example.com', 'And one more')).toBe('And one more')
+      expect(await write('wei@example.com', '你好，明天有空吗？')).toBe('你好，明天有空吗？\n\n我是 Nyx，Quyen 的 AI 助理。')
+      for (const text of ['This is Nyx, an AI assistant.', 'Ich bin Nyx, die KI-Assistentin von Quyen.', '我是Quyen的AI助理。', 'Em là trợ lý AI của Quyen.']) expect(await write('wei@example.com', text)).toBe(text)
+      expect(await write('wei@example.com', 'Ai đến?')).toContain('I\'m Nyx, the AI assistant of Quyen.')
+      expect(await write('owner@example.com', 'Your ticket')).toBe('Your ticket')
+    })
+
+    it('answers from the mailbox where the mail came in, by the owner\'s same choice', async () => {
+      await connect({ caldav: '' })
+      await giveHers()
+      hers.put('INBOX', LETTER.replace('owner@example.com', 'nyx@example.org'))
+      const { mails: [mail] } = await use('mail_search', { account: 'own' })
+      const answer = { answers: mail.id, text: 'He comes at ten.\n\nNyx, AI assistant' }
+      expect(await use('mail_draft', answer)).toMatchObject({ from: 'your own mailbox', status: 'waits for the owner' })
+      settings.set('outsideSteps', 'go')
+      await use('mail_read', { id: mail.id })
+      // She read outside text, and nobody named Lan yet.
+      expect((await use('mail_draft', answer)).status).toBe('waits for the owner')
+      hers.put('Sent', 'From: nyx@example.org\r\nTo: lan@example.com\r\nSubject: Hi\r\n\r\nHello')
+      os.kernel.require<NyxMemoryService>('memory').updatePersona({ agentName: 'Luna' })
+      expect(await use('mail_draft', answer)).toMatchObject({ from: 'your own mailbox', done: true })
+      expect(lastMail().from).toBe('Luna nyx@example.org')
+      settings.set('policy', { messages: 'ask' })
+      expect((await use('mail_draft', answer)).status).toBe('waits for the owner')
+    })
+
+    it('never writes as the owner when only her own mailbox is there', async () => {
+      await giveHers({ name: 'Nyx the helper' })
+      expect(await use('mail_draft', { to: 'lan@example.com', text: 'Hi' })).toContain('account: own')
+      const { draftId } = await use('mail_draft', { to: 'lan@example.com', text: 'Hi', account: 'own' })
+      expect(await letterOf(draftId)).toMatchObject({ from: 'Nyx the helper <nyx@example.org>', text: 'Hi\n\nI\'m Nyx the helper, an AI assistant.' })
+      expect((await get('/api/setup')).steps.find((step: any) => step.id === 'accounts').state).toBe('missing')
+    })
   })
 
   it('has none of it where others can read', async () => {

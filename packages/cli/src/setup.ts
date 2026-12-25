@@ -18,7 +18,7 @@ import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomai
 import { NyxLlmService } from '@nyx-os/llm'
 import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxRouterService } from '@nyx-os/router'
-import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SEARCH_SERVICES, SKILL_PICKS, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, readModelChoice, telegramMark, telegramWorks, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
+import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SEARCH_SERVICES, SKILL_PICKS, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, ownersAccounts, readModelChoice, telegramMark, telegramWorks, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 
 const LONGEST_NAME = 40
 
@@ -373,9 +373,9 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   async function setUpAccounts(): Promise<void> {
     for (;;) {
       const provider = await questions.choose(
-        [...PROVIDERS.filter(item => item.signIn === undefined), { id: 'link', label: 'Calendar link' }],
+        [...PROVIDERS.filter(item => item.signIn === undefined && item.isForHer !== true), { id: 'link', label: 'Calendar link' }],
         item => item.id === 'link' ? 'Calendar link, such as Google\'s "Secret address in iCal format". She can read it, but not add to it.' : item.id === 'gmail' ? 'Gmail. Its calendar comes as a link, the last one here.' : item.label,
-        accounts.list().length === 0 ? 'Number (Enter to skip)' : 'Another one? Number (Enter to go on)',
+        ownersAccounts(accounts).length === 0 ? 'Number (Enter to skip)' : 'Another one? Number (Enter to go on)',
       )
       if (provider === undefined) return
       try {
@@ -397,7 +397,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
           say('Signing in…')
           await accounts.add({ provider: provider.id, address, password, ...hosts })
         }
-        report(record.keep('accounts', await tryAccounts(accounts), accounts.list().map(item => item.id).join()))
+        report(record.keep('accounts', await tryAccounts(accounts), ownersAccounts(accounts).map(item => item.id).join()))
       } catch (error) {
         say(`! ${reasonOf(error)}`)
       }
@@ -490,7 +490,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     {
       title: 'Mail and calendar', run: setUpAccounts,
       about: ['Then she can tell you what needs you today, find things, and prepare answers. For Outlook, Microsoft wants', 'a few steps in a browser, so connect it in the app.'],
-      now: () => accounts.list().map(item => item.address || item.label).join(', '),
+      now: () => ownersAccounts(accounts).map(item => item.address || item.label).join(', '),
     },
     {
       title: 'Skills', run: setUpSkills,
