@@ -145,8 +145,19 @@ export function decodeGmailMessage(rawMsg: unknown): Record<string, unknown> {
   }
 }
 
-function bearerHeaders(token: string | undefined, extra: Record<string, string> = {}): Record<string, string> {
-  if (!token) throw new Error('Missing connector OAuth/API credential in Vault.')
+/** How the owner connects each of these. Without it she makes up a way that doesn't exist. */
+const HOW_TO_CONNECT: Readonly<Record<ProductivityConnectorKind, string>> = {
+  gmail: 'Gmail isn\'t connected here. The owner connects it in the app under Connections, Mail and calendar. After that, use the mail tools.',
+  google_calendar: 'Google Calendar isn\'t connected here. The owner connects it in the app under Connections, Mail and calendar. After that, use the calendar tools.',
+  google_drive: 'Google Drive isn\'t connected. The app has no way of its own for it yet. The plugin of Zapier reaches it, under Connections, Plugins.',
+  notion: 'Notion isn\'t connected. The owner presses Notion in the app under Connections, Plugins, and signs in there. No key is needed. After that, its tools are yours.',
+  linear: 'Linear isn\'t connected. The owner presses Linear in the app under Connections, Plugins, and signs in there. No key is needed. After that, its tools are yours.',
+  github: 'GitHub isn\'t connected. The owner presses GitHub in the app under Connections, Plugins, which says where the token comes from. After that, its tools are yours.',
+  x: 'X isn\'t connected. It needs a bearer token of the owner\'s own app at X, saved in the app under Settings, Saved keys, with the name X_BEARER_TOKEN.',
+}
+
+function bearerHeaders(connector: ProductivityConnectorKind, token: string | undefined, extra: Record<string, string> = {}): Record<string, string> {
+  if (!token) throw new Error(HOW_TO_CONNECT[connector])
   return {
     authorization: `Bearer ${token}`,
     'content-type': 'application/json',
@@ -181,7 +192,7 @@ export async function runProductivityConnector(
 
   if (connector === 'gmail') {
     const token = await resolveGoogleAccessToken(ctx, fetchFn, timeoutMs, 'GMAIL_ACCESS_TOKEN')
-    const headers = bearerHeaders(token)
+    const headers = bearerHeaders(connector, token)
     if (op === 'list_unread') {
       const q = encodeURIComponent(typeof params.query === 'string' ? params.query : 'is:unread')
       const max = Math.max(1, Math.min(25, Number(params.limit ?? 10)))
@@ -209,7 +220,7 @@ export async function runProductivityConnector(
 
   if (connector === 'google_calendar') {
     const token = await resolveGoogleAccessToken(ctx, fetchFn, timeoutMs, 'GCAL_ACCESS_TOKEN')
-    const headers = bearerHeaders(token)
+    const headers = bearerHeaders(connector, token)
     const calId = encodeURIComponent(typeof params.calendarId === 'string' ? params.calendarId : 'primary')
     if (op === 'list_events' || op === 'check_conflicts') {
       const timeMin = encodeURIComponent(typeof params.timeMin === 'string' ? params.timeMin : new Date().toISOString())
@@ -248,7 +259,7 @@ export async function runProductivityConnector(
 
   if (connector === 'google_drive') {
     const token = await resolveGoogleAccessToken(ctx, fetchFn, timeoutMs)
-    const headers = bearerHeaders(token)
+    const headers = bearerHeaders(connector, token)
     if (op === 'search_files') {
       const q = encodeURIComponent(typeof params.query === 'string' ? params.query : "trashed = false")
       return fetchJson(fetchFn, `https://www.googleapis.com/drive/v3/files?q=${q}&pageSize=15&fields=files(id,name,mimeType,modifiedTime)`, { headers }, timeoutMs)
@@ -270,7 +281,7 @@ export async function runProductivityConnector(
 
   if (connector === 'notion') {
     const token = ctx.resolveSecret('NOTION_API_KEY')
-    const headers = bearerHeaders(token, { 'Notion-Version': '2022-06-28' })
+    const headers = bearerHeaders(connector, token, { 'Notion-Version': '2022-06-28' })
     if (op === 'search') {
       return fetchJson(fetchFn, 'https://api.notion.com/v1/search', {
         method: 'POST',
@@ -301,7 +312,7 @@ export async function runProductivityConnector(
   if (connector === 'linear') {
     const token = ctx.resolveSecret('LINEAR_API_KEY')
     const headers = { authorization: token ?? '', 'content-type': 'application/json' }
-    if (!token) throw new Error('Missing LINEAR_API_KEY in Vault.')
+    if (!token) throw new Error(HOW_TO_CONNECT.linear)
     if (op === 'list_issues') {
       return fetchJson(fetchFn, 'https://api.linear.app/graphql', {
         method: 'POST',
@@ -329,7 +340,7 @@ export async function runProductivityConnector(
 
   if (connector === 'github') {
     const token = ctx.resolveSecret('GITHUB_TOKEN') ?? ctx.resolveSecret('GH_TOKEN')
-    const headers = bearerHeaders(token, {
+    const headers = bearerHeaders(connector, token, {
       accept: 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28',
       'user-agent': 'NyxOS/4.0',
@@ -378,7 +389,7 @@ export async function runProductivityConnector(
 
   if (connector === 'x') {
     const token = ctx.resolveSecret('X_BEARER_TOKEN') ?? ctx.resolveSecret('XAI_OAUTH_TOKEN')
-    const headers = bearerHeaders(token)
+    const headers = bearerHeaders(connector, token)
     if (op === 'search_recent') {
       const q = encodeURIComponent(String(params.query ?? 'ai'))
       return fetchJson(fetchFn, `https://api.x.com/2/tweets/search/recent?query=${q}&max_results=10`, { headers }, timeoutMs)

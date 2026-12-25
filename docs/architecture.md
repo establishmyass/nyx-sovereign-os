@@ -47,11 +47,12 @@ Text from mail, web pages, files and other services is marked as information. A 
 
 ## Her workspace
 
-On a server her programs run in a container of their own (`deploy/vps/workspace`, `packages/workspace`). What must never leave isn't in there: no memory, no key, no sign-in, no Docker. So she needs no question for what happens inside.
+On a server her programs run in a container of their own (`deploy/vps/workspace`, `packages/workspace`). What must never leave isn't in there: none of her memory, keys or sign-ins, and no Docker. So she needs no question for what happens inside.
 
 - **The door:** the two containers share a folder with two sockets. The app calls through them and is never called. It takes every answer for text from a stranger, limits its size and time, and follows no link in it.
 - **The keeper** (`door/keeper.ts`) is the only program there with rights. It starts the worker as user 10003, installs Debian packages by name, and stops her programs when they use up the disk or start without end.
 - **The network:** `close-network` closes the way to every private address before anything of hers starts, and then the right to change that is given away for good. `try-network` tries as her user whether it holds. Only then does the app stop asking.
+- **Plugins:** the program of a plugin is somebody else's, so it runs there too, each as a user of its own (20001 and up) with a folder of its own (`door/programs.ts`). The app speaks with it over a line through the keeper, and the program ends when the app lets go of the line. Its folder isn't in a backup, like all that is installed there. A plugin that needs the owner's own network runs in the app's container when the owner says so (`isBesideHer`), and can then read her memory and keys.
 - **What still asks:** `sentinel` reads each command, and the scripts that it runs, for what hands something to others (`way-out.ts`), and for a copy of the owner's private words on its way out (`private-words.ts`). A program can hide that from it. So a file in the workspace, such as an attachment that she saved, is only as safe as the programs that she runs there.
 
 `scripts/break-out.py` tries to get out of it in every pull request.

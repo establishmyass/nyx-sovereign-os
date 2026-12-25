@@ -43,7 +43,11 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
     const said = EFFECTS[text(args.effect)]
     const at = target(args)
     const seen = op === 'click' ? browser.effectOfPress(sessionId, at)
-      : (op === 'type' && args.enter === true) || (op === 'key' && /(?:^|\+)(?:enter|return)$/i.test(text(args.text))) ? browser.effectOfEnter(sessionId, at)
+      : op === 'type' && args.enter === true ? browser.effectOfEnter(sessionId, at)
+      : op === 'key' ? browser.effectOfKey(sessionId, text(args.text), at)
+      // Without a field, what is typed goes to where the keyboard is, and a space there may press a button.
+      : op === 'type' && at === undefined && /\s/.test(text(args.text)) ? browser.effectOfKey(sessionId, 'Space', undefined)
+      : op === 'answer' && args.yes === true ? browser.effectOfYes(sessionId)
         : { effect: undefined, name: '', host: browser.siteFor(sessionId) }
     const byKind: Effect | undefined = op === 'sign_in' || op === 'new_login' ? 'accounts' : op === 'upload' ? 'messages' : undefined
     return { ...seen, effect: stricter(stricter(seen.effect, said), byKind) }

@@ -137,9 +137,9 @@ await check('files go up, and come down into her workspace', async () => {
   let said = await use({ op: 'open', url: `${web.here}/upload` })
   has(await use({ op: 'upload', target: numberOf(said, 'Choose a photo'), paths: ['cat.txt'] }), 'cat.txt: meow')
   said = await use({ op: 'open', url: `${web.here}/download` })
-  await use({ op: 'click', target: numberOf(said, 'Report') })
+  said = await use({ op: 'click', target: numberOf(said, 'Report') })
   await wait(1000)
-  has(await use({ op: 'look' }), 'Downloaded: ', 'report 2026.csv')
+  has(said + await use({ op: 'look' }), 'Downloaded: ', 'report 2026.csv')
   has(readFileSync(join(folder, 'downloads/report 2026.csv'), 'utf8'), '1,2')
 })
 await check('she waits for what comes later, and reads a long page in parts', async () => {
@@ -174,7 +174,8 @@ await check('it goes to no other page, also not into a frame of its own site the
     await wait(500)
     const step = { op: 'sign_in', login: logins.list()[0].id }
     await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { if (!/Nothing was filled in|after the owner was asked/.test(error.message)) throw error })
-    has(tool.needsYes(step, about), 'saved for localhost', '127.0.0.1')
+    // In the frame of its own site there is nothing to ask: with a stranger around it, no yes helps.
+    if (url.endsWith('/show')) has(tool.needsYes(step, about), 'saved for localhost', '127.0.0.1')
     // Even after a yes: this page has no https, and the frame has a stranger around it.
     await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { has(error.message, 'isn\'t for that page') })
     settings.set('websiteLogins', logins.list().map(login => ({ ...login, alsoAt: [] })))

@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import type { Workspace } from '@nyx-os/workspace'
 import { Connection, PageError, type Answer } from './cdp.ts'
-import { effectOf, type Effect } from './effects.ts'
+import { effectOf, stricter, type Effect } from './effects.ts'
 import { heldKeys, pressesOf } from './keys.ts'
 import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
 import { CHOOSE, CLEAR, DRAW, FIELD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, UNDRAW, type Mark, type PageText } from './page-scripts.ts'
@@ -444,11 +444,12 @@ export class HerBrowser {
     for (const event of pressesOf(combination)) await this.send('Input.dispatchKeyEvent', { ...event, nativeVirtualKeyCode: event.windowsVirtualKeyCode }, tab.session)
   }
 
-  private async typeText(tab: Tab, text: string): Promise<void> {
+  /** A new line in a text sends nothing: only Enter as a key of its own does. */
+  private async typeText(tab: Tab, text: string, isRich = false): Promise<void> {
     // Key by key, as many pages expect it. A long text goes in as if it was pasted.
     if (text.length > 400) { await this.send('Input.insertText', { text }, tab.session); return }
     for (const sign of text.replace(/\r\n?/g, '\n')) {
-      if (sign === '\n') await this.keys(tab, 'Enter')
+      if (sign === '\n' && isRich) await this.keys(tab, 'Shift+Enter')
       else if (/^[\x20-\x7e]$/.test(sign)) await this.keys(tab, sign === ' ' ? 'Space' : sign)
       else await this.send('Input.insertText', { text: sign }, tab.session)
     }
@@ -508,20 +509,23 @@ export class HerBrowser {
   type(owner: string, text: string, how: { readonly into?: Target, readonly isAdded?: boolean, readonly withEnter?: boolean } = {}): Promise<View> {
     return this.step(owner, async () => {
       const tab = this.tabFor(owner)
-      let name = 'what has the cursor'
+      let [name, isRich] = ['what has the cursor', false]
       if (how.into !== undefined) {
         const found = typeof how.into === 'number' ? await this.elementOf(tab, how.into) : undefined
-        const field = found === undefined ? undefined : await this.onElement(found.mark.frame.session, found.objectId, FIELD) as { isText: boolean, isPassword: boolean, isEmpty: boolean, isDate: boolean }
+        const field = found === undefined ? undefined : await this.onElement(found.mark.frame.session, found.objectId, FIELD) as { isText: boolean, isRich: boolean, isPassword: boolean, isEmpty: boolean, isDate: boolean }
         if (field?.isDate === true && found !== undefined) {
           const value = await this.onElement(found.mark.frame.session, found.objectId, SET, [text])
           return this.after(tab, value === '' ? `"${found.mark.name}" didn't take "${text}". Write a date as 2026-12-31, and a time as 18:30.` : `Set "${found.mark.name}" to ${String(value)}.`)
         }
+        // On a button, a space would press it.
+        if (field?.isText === false) throw new PageError(`"${found?.mark.name ?? ''}" is no field for text.`)
         const at = await this.pointOf(tab, how.into)
         name = at.name
+        isRich = field?.isRich === true
         await this.press(tab, at)
         if (how.isAdded !== true && field?.isEmpty !== true) { await this.keys(tab, 'Control+A'); if (text === '') await this.keys(tab, 'Delete') }
       }
-      await this.act(tab, async () => { await this.typeText(tab, text); if (how.withEnter === true) await this.keys(tab, 'Enter') })
+      await this.act(tab, async () => { await this.typeText(tab, text, isRich); if (how.withEnter === true) await this.keys(tab, 'Enter') })
       return this.after(tab, `Typed into ${name}${how.withEnter === true ? ' and pressed Enter' : ''}.`)
     })
   }
@@ -734,9 +738,31 @@ export class HerBrowser {
   effectOfPress(owner: string, target: Target | undefined): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } {
     const mark = this.lastSeen(owner, target)
     const host = mark?.host ?? hostOf(this.tabs.get(this.current.get(owner) ?? '')?.url ?? '')
+    return { ...this.effectOfMark(mark), host }
+  }
+
+  private effectOfMark(mark: FoundMark | undefined): { readonly effect: Effect | undefined, readonly name: string } {
+    // A tick sends nothing yet. Only one that agrees to something counts by itself.
+    const isTick = mark !== undefined && /checkbox|radio|switch|option/.test(mark.what)
     // A link to a page is only a way there, unless it says that it does more.
-    const effect = mark === undefined || /field|choice/.test(mark.what) ? undefined : effectOf(mark.name, mark.what === 'link' && !/\b(?:unsubscribe|delete|confirm)\b/i.test(mark.name) && mark.href?.startsWith('http') === true && effectOf(mark.name) === 'messages')
-    return { effect, name: mark === undefined ? '' : `${mark.what} "${mark.name}"`, host }
+    const effect = mark === undefined || /field|choice/.test(mark.what) || (isTick && effectOf(mark.name) !== 'accounts') ? undefined : effectOf(mark.name, mark.what === 'link' && !/\b(?:unsubscribe|delete|confirm)\b/i.test(mark.name) && mark.href?.startsWith('http') === true && effectOf(mark.name) === 'messages')
+    return { effect, name: mark === undefined ? '' : `${mark.what} "${mark.name}"` }
+  }
+
+  /** Enter and Space press the button that the keyboard is on. */
+  effectOfKey(owner: string, key: string, target: Target | undefined): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } {
+    const tab = this.tabs.get(this.current.get(owner) ?? '')
+    const [name = ''] = key.toLowerCase().split('+').slice(-1)
+    const on = tab?.marks.filter(mark => mark.isActive === true && !mark.what.includes('field')) ?? []
+    const host = on[0]?.host ?? hostOf(tab?.url ?? '')
+    if (target === undefined && on.length > 0 && /^(?:enter|return|space| ?)$/.test(name)) return on.map(mark => ({ ...this.effectOfMark(mark), host })).reduce((one, other) => stricter(one.effect, other.effect) === one.effect ? one : other)
+    return /^(?:enter|return)$/.test(name) ? this.effectOfEnter(owner, target) : { effect: undefined, name: '', host }
+  }
+
+  /** Yes to what the page asks does what it asks about. */
+  effectOfYes(owner: string): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } {
+    const tab = this.tabs.get(this.current.get(owner) ?? '')
+    return { effect: effectOf(tab?.dialog?.message ?? ''), name: tab?.dialog === undefined ? '' : `the question "${tab.dialog.message}"`, host: hostOf(tab?.url ?? '') }
   }
 
   /** Enter in a field sends the form around it. */

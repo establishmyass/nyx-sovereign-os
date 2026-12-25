@@ -7,7 +7,7 @@ const CONTEXT = { ...ABOUT, actor: 'agent' } as NyxToolCallContext
 const LOGIN: SavedLogin = { id: 'a1', site: 'shop.example', user: 'sam', hasCode: false, savedAt: 1 }
 
 /** Her browser as she last saw it, without a real one: a page of the shop, with a form that posts and one that only searches. */
-function standIn(url: string, told: string[]): HerBrowser {
+function standIn(url: string, told: string[], state: { active?: string, dialog?: { type: string, message: string } } = {}): HerBrowser {
   const host = new URL(url).host
   const marks = [
     { what: 'field', name: 'Search', sends: 'Go', y: 0 }, { what: 'button', name: 'Go', y: 40 },
@@ -15,7 +15,7 @@ function standIn(url: string, told: string[]): HerBrowser {
     { what: 'button', name: 'Place order', y: 160 }, { what: 'button', name: 'Create account', y: 200 },
     { what: 'link', name: 'Share your idea', href: 'https://shop.example/ideas', y: 240 }, { what: 'link', name: 'Delete', href: 'https://shop.example/delete/7', y: 280 },
     { what: 'checkbox', name: 'Gift wrap', y: 320 }, { what: 'button', name: '', y: 360 }, { what: 'field', name: 'Card number', sends: 'Pay now', posts: true, y: 400 },
-  ].map(mark => ({ x: 20, width: 200, height: 30, host, ...mark }))
+  ].map(mark => ({ x: 20, width: 200, height: 30, host, ...mark, isActive: mark.name === state.active }))
   const logins = {
     list: () => [LOGIN],
     isFor: (login: SavedLogin, at: string) => login.site === at || login.alsoAt?.includes(at) === true,
@@ -23,7 +23,7 @@ function standIn(url: string, told: string[]): HerBrowser {
   } as unknown as LoginBook
   const browser = new HerBrowser({ address: { door: '/nowhere' }, workspace: () => { throw new Error('No files here.') }, logins })
   // What the last look left behind.
-  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks }]]), current: new Map([['one', 'page']]) })
+  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks, dialog: state.dialog }]]), current: new Map([['one', 'page']]) })
   const say = (what: string) => (...args: unknown[]) => { told.push(`${what} ${JSON.stringify(args)}`); return Promise.resolve({ text: 'done' }) }
   return Object.assign(browser, { signIn: say('sign in'), click: say('click'), look: say('look'), inOwnersHands: async (_owner: string, work: () => Promise<boolean>) => work() })
 }
@@ -44,6 +44,18 @@ describe('what the owner is asked about her browser', () => {
       expect(tool.groupOf?.(args, ABOUT), JSON.stringify(args)).toBeUndefined()
       expect(tool.needsYes?.(args, ABOUT)).toBeUndefined()
     }
+  })
+
+  it('counts a key for what it presses, and yes for what the page asks', () => {
+    const groupAt = (state: object, args: object): string | undefined => createBrowserTool(standIn('https://shop.example/x', told, state), { handOver: async () => true }).groupOf?.(args as Record<string, unknown>, ABOUT)?.group
+    for (const key of ['Enter', 'Space', ' ']) expect(groupAt({ active: 'Place order' }, { op: 'key', text: key })).toBe('money')
+    expect(groupAt({ active: 'Place order' }, { op: 'type', text: 'a b' })).toBe('money')
+    expect(groupAt({ active: 'Place order' }, { op: 'key', text: 'Tab' })).toBeUndefined()
+    expect(groupAt({ active: 'Gift wrap' }, { op: 'key', text: 'Space' })).toBeUndefined()
+    expect(groupAt({ active: 'Message' }, { op: 'key', text: 'Space' })).toBeUndefined()
+    const dialog = { type: 'confirm', message: 'Delete all your photos?' }
+    expect(groupAt({ dialog }, { op: 'answer', yes: true })).toBe('messages')
+    expect(groupAt({ dialog }, { op: 'answer', yes: false })).toBeUndefined()
   })
 
   it('puts a press into the group of what it does to others, with the site', () => {

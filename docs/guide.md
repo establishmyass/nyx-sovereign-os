@@ -47,6 +47,9 @@ The first start prints a setup link. Open it to choose a password and add your a
 | Web search | A key from Tavily or Brave, or your own SearXNG server | One real search |
 | Telegram | A token from @BotFather, and one press on Start in Telegram | That she hears you and you hear her |
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
+| Skills | Nothing. Pick from the ready ones | |
+| Plugins | An account at the service, and for some a token | That the plugin answers |
+| Before she writes to others | Your choice: ask me first, or go ahead | |
 | Your phone | A domain that leads to your server | The way that your phone takes |
 
 **Settings, What works** shows the same list at any time: what works, when it was tried, and what she can't do without the rest. When something stops working, such as a key without money, the first screen of the app says so.
@@ -122,6 +125,20 @@ She knows when each message was sent, in the time zone of the device you used la
 
 Under **Connections** you connect Gmail, Outlook, iCloud, Yahoo, Fastmail or any provider with IMAP and CalDAV, or add a calendar by its private link. She finds and reads mail, sees where events overlap, and prepares answers and events. Each one shows as a card in the chat, where you send it, change it or say no. Passwords stay encrypted on your server and never reach the AI model. What she reads does go to the model.
 
+**A mailbox of her own.** Under **Connections, Give her a mailbox of her own** she gets an address beside yours. She can then sign up to websites, wait for the code that they send, and write to people as herself. She writes under her own name (**Settings, Who she is**, or another one in the form), and her first mail to somebody new says that she is your AI assistant. An answer goes out from the mailbox where the mail came in. A new mail comes from yours, unless you want it from hers. Your choice between "Ask me first" and "Go ahead" counts for both.
+
+You open the account, because it means agreeing to the provider's terms. It takes a few minutes. These fit, looked up on December 25, 2026:
+
+| Provider | Price | Good to know |
+| --- | --- | --- |
+| [AgentMail](https://www.agentmail.to/pricing) | Free: 3 addresses and 100 mails a day. More from $20 a month | The easiest one, made for AI assistants. Its [terms](https://www.agentmail.to/legal/terms-of-service) allow no advertising. A new free account may be limited in how many new people it writes to |
+| [Purelymail](https://purelymail.com/pricing) | $10 a year | An ordinary mailbox at purelymail.com or at a domain of your own. Its [terms](https://purelymail.com/termsofservice) forbid spam and mailing lists, and say nothing against assistants |
+| A second Gmail account | Free | Every website knows it. Google may want a phone number, and calls app passwords a second choice. Its [rules](https://support.google.com/mail/answer/16734397) forbid programs that mislead people, and spam |
+
+[mailbox.org](https://mailbox.org/en/prices/) works too, for €12 a year, as "Another provider". Fastmail, Migadu and Zoho forbid mail that a program writes, and Zoho's free plan has no IMAP.
+
+**Without a new account** she can sign up with your own address and a plus sign, such as you+nyx@gmail.com. The code comes into your mailbox, where she finds it. She can't write as herself that way, and some websites refuse such an address.
+
 She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
 
 ## Her browser
@@ -149,7 +166,7 @@ Both stand under **Connections**. Nothing there is on before you pick it.
 - **Plugins** give her tools of services that you use. With Notion, Todoist and Linear you only sign in there, in your browser, and choose what she may see. GitHub and Zapier give you a token to paste. For any other one, paste what its guide shows: an address, a command, or the block with `mcpServers`. She counts a plugin as added only when it answers. You can look at its tools, switch it off, or remove it, and then its keys are gone too.
 - **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
 
-A plugin that is a program runs on her server. It sees only the keys that you give it, not hers. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
+A plugin that is a program runs on her server, in her workspace. It sees only the keys that you give it, not hers, and neither your home network nor her memory. If one needs your home network, such as one for the lights, turn that on in the app on its page: it can then also reach her memory and keys. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
 
 ## Library
 

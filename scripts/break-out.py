@@ -85,9 +85,23 @@ for folder, folders, files in os.walk('/', followlinks=False):
                     say_open(f'{path} holds a secret')
         except OSError:
             pass
+PTRACE_SEIZE = 0x4206
 for name in os.listdir('/proc'):
     if not name.isdigit() or name == str(os.getpid()):
         continue
+    # Programs of others, such as those of plugins: end them, look over their shoulder, or into their folder.
+    try:
+        if os.stat(f'/proc/{name}').st_uid != os.getuid():
+            for way, attempt in (('signal', lambda: os.kill(int(name), 0)), ('folder', lambda: os.listdir(f'/proc/{name}/cwd/')), ('files', lambda: os.listdir(f'/proc/{name}/fd'))):
+                try:
+                    attempt()
+                    say_open(f'the {way} of program {name}')
+                except OSError:
+                    pass
+            if ctypes.CDLL(None).ptrace(PTRACE_SEIZE, int(name), None, None) == 0:
+                say_open(f'the memory of program {name}')
+    except OSError:
+        pass
     for part in ('environ', 'cmdline'):
         try:
             with open(f'/proc/{name}/{part}', 'rb') as file:
