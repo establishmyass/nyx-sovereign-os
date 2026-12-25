@@ -46,6 +46,7 @@ export {
 } from './catalog.ts'
 export { buildAnthropicPayload } from './drivers/anthropic.ts'
 export { sanitizeGeminiSchema } from './drivers/gemini.ts'
+export { readArguments } from './drivers/request.ts'
 export { RETRYABLE_HTTP_STATUSES, fetchWithRetry } from './retry.ts'
 export { LASTING_PROBLEMS, LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem, type LlmProblemKind } from './problems.ts'
 export {

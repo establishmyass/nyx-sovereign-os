@@ -16,7 +16,8 @@ export class WorkClock {
   private since = 0
   private waited = 0
 
-  constructor(now: () => number = Date.now) {
+  /** The clock stands still while the computer sleeps. */
+  constructor(now: () => number = () => performance.now()) {
     this.now = now
     this.startedAt = now()
   }

@@ -44,8 +44,11 @@ const LOOP_WINDOW = 32 * 1024
 const LOOP_END = 200
 const LOOP_SPAN = 4000
 const LOOP_TIMES = 4
+/** A short passage can be an empty row of a table or a board that she thinks about. So it has to go on for longer. */
+const SHORT_PASSAGE = 200
+const SHORT_LOOP_SPAN = 16 * 1024
 
-/** Whether a text ends in one passage that is repeated word for word, at least four times and over at least 4,000 characters. */
+/** Whether a text ends in one passage that is repeated word for word, at least four times and for a long stretch. */
 export function goesInCircles(text: string): boolean {
   const tail = text.slice(-LOOP_WINDOW)
   const { length } = tail
@@ -56,7 +59,16 @@ export function goesInCircles(text: string): boolean {
   let at = length - passage - 1
   while (at >= 0 && tail.charCodeAt(at) === tail.charCodeAt(at + passage)) at -= 1
   const span = length - (at + 1)
-  return span >= LOOP_SPAN && span >= LOOP_TIMES * passage
+  return span >= (passage < SHORT_PASSAGE ? SHORT_LOOP_SPAN : LOOP_SPAN) && span >= LOOP_TIMES * passage
+}
+
+/** A text that ends in one piece without end, with that piece only a few times. */
+export function withoutRepeats(text: string): string {
+  const piece = repeatedPiece(text)
+  if (piece === undefined) return text
+  let start = text.length - piece.length
+  while (start > 0 && text.charCodeAt(start - 1) === text.charCodeAt(start - 1 + piece.length)) start -= 1
+  return `${text.slice(0, start + 3 * piece.length)}…`
 }
 
 /** Reads a text that grows, and looks at it only now and then. */

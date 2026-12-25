@@ -1,9 +1,9 @@
 // Parts adapted from Alma, MIT, Copyright (c) 2025-2026 yetone. See NOTICE.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkClock } from '../src/turn/clock.ts'
-import { AnswerWatch, RUNAWAY_WINDOW, RepeatedCalls, SAME_CALL_MAX, goesInCircles, quotePiece, repeatedPiece } from '../src/turn/guards.ts'
+import { AnswerWatch, RUNAWAY_WINDOW, RepeatedCalls, SAME_CALL_MAX, goesInCircles, quotePiece, repeatedPiece, withoutRepeats } from '../src/turn/guards.ts'
 
-const passage = 'Okay, so the user wants the summary table. I should list each file with its size and then sort by date. Let me write the table now and double-check the columns.\n\n'
+const passage = 'Okay, so the user wants the summary table. I should list each file with its size and then sort by date. Let me write the table now and double-check the columns, so that nothing is counted twice in the totals at the end.\n\n'
 function varied(length: number): string {
   let text = ''
   for (let i = 0; text.length < length; i += 1) text += `Step ${i}: check the ${(i * 7) % 13}-th branch of the parser; the case at line ${40 + i * 3} reads token ${(i * i) % 97}.\n`
@@ -27,6 +27,11 @@ describe('a text that repeats one piece', () => {
     expect(repeatedPiece(Array.from({ length: 4000 }, (_, i) => `<td>${i}</td>`).join('\n'))).toBeUndefined()
   })
 
+  it('is kept only a few times, with the words before it', () => {
+    expect(withoutRepeats(`Here is the list: ${'time '.repeat(4000)}`)).toBe('Here is the list: time time time…')
+    expect(withoutRepeats(varied(30_000))).toBe(varied(30_000))
+  })
+
   it('is quoted in a few signs', () => {
     expect(quotePiece('a\n')).toBe('"a\\n"')
     expect(quotePiece('x'.repeat(300)).length).toBeLessThan(50)
@@ -36,8 +41,10 @@ describe('a text that repeats one piece', () => {
 describe('a thought that goes round in circles', () => {
   it.each([
     ['a paragraph', varied(3000) + passage.repeat(30), true],
-    ['a short phrase', varied(500) + 'I will now proceed. '.repeat(300), true],
-    ['one character', `Thinking${'='.repeat(5000)}`, true],
+    ['a short phrase', varied(500) + 'I will now proceed. '.repeat(900), true],
+    ['one character', `Thinking${'='.repeat(17_000)}`, true],
+    ['an empty board that she thinks about', `Level 3 looks like this:\n${'....................\n'.repeat(400)}`, false],
+    ['a table with empty rows', `| a | b |\n${'|   |   |\n'.repeat(1000)}`, false],
     ['nothing twice', varied(40_000), false],
     ['too few times', varied(3000) + passage.repeat(3), false],
     ['a long passage, three times', varied(3000) + varied(1500).repeat(3), false],
@@ -72,9 +79,10 @@ describe('one answer while it comes in', () => {
 
   it('notices a circle in a thought, and an endless line in the answer', () => {
     const watch = new AnswerWatch()
+    const calm = new AnswerWatch()
     expect(pieces(varied(2000) + passage.repeat(40), 11).map(part => watch.thought(part)).find(Boolean)).toEqual({ at: 'thinking' })
     expect(pieces('ha '.repeat(8000), 11).map(part => watch.words(part)).find(Boolean)).toEqual({ at: 'text', piece: 'ha ' })
-    expect(pieces(varied(100_000), 11).map(part => new AnswerWatch().words(part)).find(Boolean)).toBeUndefined()
+    expect(pieces(varied(100_000), 11).map(part => calm.words(part) ?? calm.thought(part)).find(Boolean)).toBeUndefined()
   })
 })
 

@@ -39,6 +39,24 @@ describe('files that the owner attaches', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('show her no key that stands in them, but she can work with it', async () => {
+    const key = `ghp_${'A1b2C3d4E5'.repeat(4).slice(0, 36)}`
+    await boot([{ content: 'I see a key in it.' }])
+    await say('What is this?', { attachments: [{ kind: 'document', mimeType: 'text/plain', filename: 'notes.txt', dataBase64: Buffer.from(`Deploy with ${key}\nEnd`).toString('base64') }] })
+    expect(seen(0)).toMatch(/Deploy with (ghp_)?…\[hidden, \d+ characters; write \{\{hidden:[0-9a-f]{10}\}\}/)
+    expect(seen(0)).not.toContain(key)
+    const sign = /\{\{hidden:[0-9a-f]{10}\}\}/.exec(seen(0))![0]
+    const step = os.tools.invoke('bash_exec', { command: `printf %s '${sign}' | wc -c` }, { sessionId: 's', actor: 'owner' })
+    // A file can come from anyone, so she asks before a command. The question shows the sign and says what it stands for.
+    for (let i = 0; i < 400 && os.sentinel.pendingApprovals().length === 0; i += 1) await new Promise(end => setTimeout(end, 5))
+    const [question] = os.sentinel.pendingApprovals()
+    expect(question?.detail).toContain(sign)
+    expect(question?.detail).toMatch(/a key that she found and can't read herself/)
+    expect(question?.detail).not.toContain(key)
+    os.sentinel.decidePending(question?.code ?? '', 'approve')
+    expect((await step).output).toContain('40')
+  })
+
   it('get into her workspace as they are, when she wants to work on them', async () => {
     await boot([
       { content: 'Hi.' },

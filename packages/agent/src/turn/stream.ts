@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/stream
  */
 
-import type { LlmStreamRequest, LlmToolCall } from '@nyx-os/llm'
+import { readArguments, type LlmStreamRequest, type LlmToolCall } from '@nyx-os/llm'
 import { AnswerWatch, quotePiece, type Stuck } from './guards.ts'
 import type { Answer, Turn, TurnContext } from './turn.ts'
 
@@ -15,6 +15,8 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
   const { run, req } = turn
   const watch = new AnswerWatch()
   const calls: LlmToolCall[] = []
+  /** What has come of each call. Some providers send whole calls only at the end of the answer. */
+  const begun = new Map<string, { readonly name: string, readonly input: string }>()
   let text = ''
   let thinking = ''
   let stopReason = ''
@@ -30,6 +32,7 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
         ctx.publish(run, req, event)
         stuck = watch.thought(event.delta)
       } else if (event.type === 'tool-input-delta') {
+        begun.set(event.id, { name: event.name, input: (begun.get(event.id)?.input ?? '') + event.delta })
         stuck = watch.call(event.id, event.name, event.delta)
       } else if (event.type === 'tool-call') {
         calls.push(event.call)
@@ -48,7 +51,11 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
     keepWhatWasRead(ctx, turn, text, thinking)
     turn.signal.throwIfAborted()
   }
-  if (stuck?.at === 'call') calls.push({ id: stuck.id, name: stuck.tool, arguments: {}, argumentsError: ranAway(stuck.piece) })
+  if (stuck?.at === 'call') {
+    // The calls before it are as good as in any other answer.
+    for (const [id, { name, input }] of begun) if (id !== stuck.id && !calls.some(call => call.id === id)) calls.push({ id, name, ...readArguments(input) })
+    calls.push({ id: stuck.id, name: stuck.tool, arguments: {}, argumentsError: ranAway(stuck.piece) })
+  }
   return { text, thinking, calls, stopReason, ...(stuck === undefined ? {} : { wasStuck: stuck.at }) }
 }
 

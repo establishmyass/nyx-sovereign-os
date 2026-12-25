@@ -41,6 +41,24 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 
 Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by area, with what is connected and what is missing (`packages/agent/src/abilities.ts`). A new tool belongs to one of these areas.
 
+## How one answer comes about
+
+Every message goes through the same five phases, each in a file of its own under `packages/agent/src/turn`. They hand one `Turn` from one to the next, and nothing else remembers what is going on.
+
+1. **Prepare** finds the chat, the model, what she knows about the subject and the files that came with the message, and writes the message down.
+2. **Request** puts together what the model gets to read, shortens an old conversation, and decides whether this is the last step.
+3. **Stream** reads the answer while it comes in and passes it on to every screen that is open.
+4. **Finish** writes the answer down, runs the steps in it at the same time, and says whether there is another round.
+5. **After** learns from the conversation once the answer is out, so nobody waits for that.
+
+`live-runs.ts` stands around them: one turn at a time in each chat, a list of who reads along, and a run that goes on after a restart where it stopped.
+
+- **A model that is stuck** (`guards.ts`): a call whose arguments repeat one piece without end, a thought that goes round in circles, and the same call with the same result again and again. The answer is stopped where that is seen, the model hears why, and after a few times the owner does.
+- **The time limit** (`clock.ts`) counts only her own work, two hours for one answer. While she waits for a yes, her own or a helper's, the clock stands still.
+- **Keys in what she reads** (`packages/kernel/src/hidden-secrets.ts`): a token in a file or in what a program prints is replaced by a sign before a model, the database or a log sees it. She can write the sign into a command or a file of her workspace. The shield judges the step with the real key, and the owner sees the sign.
+
+A few files here come from Alma. `NOTICE` names each one, and `pnpm run verify:pure` checks that the list is right.
+
 ## How a step gets its yes
 
 A tool call passes through `sentinel` before it runs. The rules put it into one of the groups that stand under Settings, Permissions. For "ask", the run stops and is saved. The question goes to the app, as an alert and to Telegram, and any of them can answer. The step runs only if what the owner saw is exactly what would run, and only once.
@@ -78,5 +96,7 @@ For pages that need more than reading she has a real Chromium. On a server it ru
 `scripts/check-browser` uses it on pages that are hard for programs, with a real Chrome, and `scripts/check-server.mjs` tries the container.
 
 ## Checks
+
+`packages/cli/tests/outside` starts the finished program and uses it only from outside: the web page's API, the chat apps, a stand-in for the AI model, and a restart in the middle. These tests know nothing of how she is built, so they hold any two versions against each other: `NYX_OUTSIDE_BIN` names another build to test, and `NYX_OLD_BIN` an older one for the tests of an update and the way back.
 
 `.github/workflows/ci.yml` runs types, lint, tests, the mail tests against a real mail server, the one-line install on four systems, and the desktop app on Linux and Windows. `screens.yml` uses the app in a real browser with a stand-in for the AI model, on a phone and a computer, and keeps the pictures.

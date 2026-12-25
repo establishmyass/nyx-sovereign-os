@@ -275,7 +275,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       const isLast = mission.steps.every(step => step.stepIndex === stepIndex || step.status === 'verified')
       const words = `${mission.title}\n${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
       sentinel.startMarked(`project:${mission.id}`, sessionId, words)
-      const work = (message: string, maxSteps: number): Promise<{ readonly text: string }> => agent.chat({ sessionId, role: 'coder', message, actor: 'mission-autopilot', maxSteps, signal })
+      const work = (message: string, maxSteps: number): Promise<{ readonly text: string }> => agent.chat({ sessionId, role: 'coder', message, actor: 'mission-autopilot', maxSteps, signal }).then(result => ({ text: result.saidNothing === true ? '' : result.text }))
       let { text } = await work(
         [
           `Execute mission step ${stepIndex + 1} of ${mission.steps.length} for "${mission.title}". The owner isn't here, so work on your own.`,

@@ -7,8 +7,8 @@
 import type { AgentParts } from '../parts.ts'
 import { DOCUMENT_START, filePart, ownPart } from './files.ts'
 
-/** How the message of a plan begins. */
-export const PLAN_START = '[Scheduled Task]'
+/** How the message of a plan begins. In old conversations the id of the plan follows, so the bracket isn't closed here. */
+export const PLAN_START = '[Scheduled Task'
 
 export function recallMarks({ sentinel, store }: AgentParts, sessionId: string, isOwners: boolean): void {
   if (sentinel === undefined) return

@@ -42,6 +42,29 @@ describe('@nyx-os/router', () => {
     }
   })
 
+  it('counts an answer that was stopped in the middle, and what the model had read before at its own price', async () => {
+    kernel = new NyxKernel()
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
+    llm.setDriver('deepseek', async function* () {
+      yield { type: 'text-delta', delta: 'x'.repeat(400) }
+      yield { type: 'text-delta', delta: 'never read' }
+    })
+    const first = { role: 'user', content: 'y'.repeat(40_000) } as const
+    const ask = async (messages: Parameters<typeof llm.stream>[0]['messages']): Promise<void> => {
+      for await (const _event of llm.stream({ route: 'deepseek/deepseek-flash', messages })) break
+    }
+    await ask([first])
+    const one = router.dailySummary()
+    expect(one.totalOutputTokens).toBe(100)
+    expect(one.totalCacheReadTokens).toBe(0)
+    expect(one.totalInputTokens).toBeGreaterThan(10_000)
+    await ask([first, { role: 'assistant', content: 'Go on.' }, { role: 'user', content: 'And?' }])
+    const two = router.dailySummary()
+    expect(two.totalInputTokens - one.totalInputTokens).toBeLessThan(100)
+    expect(two.totalCacheReadTokens).toBeGreaterThan(10_000)
+  })
+
   it('stops at the daily limit, but not a plan with a flat rate, and leaves a provider alone after too many requests', async () => {
     kernel = new NyxKernel()
     const tools = new ToolRegistry(kernel)

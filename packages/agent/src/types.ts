@@ -41,6 +41,16 @@ export interface AgentChatResult {
   readonly thinking: string
   readonly routeUsed: string
   readonly steps: number
+  /** She had to stop and said nothing about it, so `text` isn't from her. */
+  readonly saidNothing?: boolean
+}
+
+/** Work that took longer than one answer may take. Nobody stopped it, so it counts as failed. */
+export class TookTooLongError extends Error {
+  constructor() {
+    super('This took longer than one answer may take, so it was stopped. What was done until then stays done.')
+    this.name = 'TookTooLongError'
+  }
 }
 
 /** A run in this process, as a screen needs it to join in. */
@@ -74,12 +84,14 @@ export interface AgentChatRequest {
   /** A key from the device that sent the message. Sending it again joins the first run. */
   readonly clientKey?: string
   readonly parentRunId?: string
+  /** The run that waits for this one. While the owner is asked something here, no time passes there either. */
+  readonly forRunId?: string
   readonly signal?: AbortSignal
   readonly onEvent?: (event: AgentChatEvent) => void
 }
 
 /** A run's request as it is kept on disk. */
-export type StoredRequest = Omit<AgentChatRequest, 'signal' | 'onEvent' | 'clientKey' | 'allowedTools'> & { readonly allowedTools?: readonly string[] }
+export type StoredRequest = Omit<AgentChatRequest, 'signal' | 'onEvent' | 'clientKey' | 'forRunId' | 'allowedTools'> & { readonly allowedTools?: readonly string[] }
 
 export interface NyxAgentOptions {
   readonly dbPath?: string
@@ -114,7 +126,7 @@ export function isOwnerActor(actor: string): boolean {
 
 /** Without the parts that can't be written down, or that the conversation keeps already. */
 export function storable(req: AgentChatRequest, { withFiles }: { readonly withFiles: boolean }): StoredRequest {
-  const { signal: _signal, onEvent: _onEvent, clientKey: _clientKey, allowedTools, attachments, ...plain } = req
+  const { signal: _signal, onEvent: _onEvent, clientKey: _clientKey, forRunId: _forRunId, allowedTools, attachments, ...plain } = req
   return {
     ...plain,
     ...(withFiles && attachments !== undefined ? { attachments } : {}),

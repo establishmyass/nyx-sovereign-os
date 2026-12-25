@@ -65,6 +65,11 @@ export class AgentParts {
   get mail(): MailSource | undefined { return this.kernel.get<MailSource & NyxService>('forge') }
   get llm(): NyxLlmService { return this.kernel.require<NyxLlmService>('llm') }
 
+  /** Take keys out of a text that comes from elsewhere without a tool, such as a mail or a file. */
+  hideKeys(sessionId: string, text: string): string {
+    return this.tools?.hideKeys(sessionId, text) ?? text
+  }
+
   secret(name: string): string | undefined {
     const { vault } = this
     return vault !== undefined ? vault.resolve(name) : process.env[name]
