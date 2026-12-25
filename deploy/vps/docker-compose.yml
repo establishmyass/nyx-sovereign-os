@@ -117,8 +117,10 @@ services:
     cap_drop:
       - ALL
     cap_add:
-      # Only until the way out is limited. Chromium and everything else runs without any.
+      # Only until the way out is limited. Chromium and everything else runs without any. KILL is for the container's own
+      # first program: it tells Chromium to close, and Chromium writes the last sign-ins down.
       - CHOWN
+      - KILL
       - NET_ADMIN
       - SETGID
       - SETPCAP
