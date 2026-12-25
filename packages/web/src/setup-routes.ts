@@ -144,7 +144,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         const url = address()
         return url.startsWith('https:') ? { id, state: 'works', words: `Your phone reaches her at ${url.replace(/^https:\/\//, '')}.` } : { id, state: 'missing', words: 'Without an address of her own you reach her only from this computer.' }
       }
-      case 'you': return isIntroduced() ? { id, state: 'works', words: `She calls you ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'What she calls you.' }
+      case 'you': return isIntroduced() ? { id, state: 'works', words: memory().getPersona().ownerTitle === '' ? 'She calls you by no name yet.' : `She calls you ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'What she calls you.' }
       case 'first': return agent().listScheduledTasks().some(task => task.enabled && task.scheduleKind !== 'once') ? { id, state: 'works', words: 'She does something for you by herself.' } : { id, state: 'missing', words: 'Nothing comes by itself yet, like a brief in the morning.' }
     }
   }
