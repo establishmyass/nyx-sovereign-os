@@ -94,19 +94,6 @@ export class NyxMeshService extends BaseNyxService {
     return { code, ...entry }
   }
 
-  /** List active unexpired pairing codes. */
-  listPairingCodes(): MeshPairingCode[] {
-    const now = Date.now()
-    const out: MeshPairingCode[] = []
-    for (const [code, v] of this.pairingCodes) {
-      if (v.expiresAt <= now) {
-        this.pairingCodes.delete(code)
-        continue
-      }
-      out.push({ code, ...v })
-    }
-    return out.sort((a, b) => b.createdAt - a.createdAt)
-  }
 
   private get store(): MeshStore {
     if (this.storeInstance === undefined) {
@@ -422,11 +409,6 @@ export class NyxMeshService extends BaseNyxService {
     return dispatchWebhookDevice(node, input.command ?? 'dispatch', input.payload ?? {}, opts)
   }
 
-  async isHomeAssistantConfigured(): Promise<boolean> {
-    const url = this.resolveSecret(this.opts.homeAssistantUrlRef ?? 'HOME_ASSISTANT_URL')
-    const token = this.resolveSecret(this.opts.homeAssistantTokenRef ?? 'HOME_ASSISTANT_TOKEN')
-    return Boolean(url && token)
-  }
 
   async controlIot(input: IotControlInput): Promise<unknown> {
     const baseUrl = this.resolveSecret(this.opts.homeAssistantUrlRef ?? 'HOME_ASSISTANT_URL') ?? ''

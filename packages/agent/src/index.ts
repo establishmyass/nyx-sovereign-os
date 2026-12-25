@@ -963,14 +963,6 @@ export class NyxAgentService extends BaseNyxService {
     return { record, expiresAt: until, signature, sharePath: path }
   }
   listArtifacts(): ArtifactRecord[] { return this.library.listPages(50) }
-  listArtifactsWithShareLinks(ttlHours: number = 24): (ArtifactRecord & { sharePath: string })[] {
-    const secret = this.resolveShareSecret()
-    const exp = Math.floor(Date.now() / 1000) + Math.round(ttlHours * 3600)
-    return this.listArtifacts().map(record => ({
-      ...record,
-      sharePath: `/share/${record.id}?exp=${exp}&sig=${signShareToken(record.id, exp, secret, this.library.shareOf(record.id).round)}`,
-    }))
-  }
   /** Open something in the library to everybody who has the link. */
   shareItem(id: string, hours: number) {
     const link = this.library.share(id, hours, this.resolveShareSecret())
