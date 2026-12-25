@@ -95,20 +95,20 @@ export class NyxMissionsService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'mission_create',
-            description: 'Start a job with several steps that goes on in the background, also after this conversation. You do its steps there one by one, so don\'t start them here. For something that you can finish now, just do it.',
+            description: 'Start a job with several steps that goes on in the background, also after this conversation. You do its steps there one by one, so don\'t start them here. The owner hears when it is done or stuck. For something that you can finish now, just do it. For a set time there is schedule_manage.',
             parameters: {
-              title: { type: 'string', required: true, description: 'Concise mission title.' },
-              objective: { type: 'string', required: true, description: 'Concrete end-state objective.' },
-              priority: { type: 'integer', description: 'Priority from 1 (low) to 5 (critical). Defaults to 3.' },
+              title: { type: 'string', required: true, description: 'A few words.' },
+              objective: { type: 'string', required: true, description: 'What is there or true when it is done.' },
+              priority: { type: 'integer', description: 'From 1 (can wait) to 5 (first). 3 without it.' },
               steps: {
                 type: 'array',
                 required: true,
-                description: 'Ordered execution steps.',
+                description: 'In their order. A step sees what the ones before it brought, but not this chat.',
                 items: {
                   type: 'object',
                   properties: {
                     title: { type: 'string', required: true },
-                    verification: { type: 'string' },
+                    verification: { type: 'string', description: 'How to see that it is done.' },
                   },
                 },
               },
@@ -130,12 +130,12 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_step_update',
-            description: 'Note how far a step of a mission is, with the proof that it is done.',
+            description: 'Note how far a step of a mission is, with the proof that it is done. In the background that happens by itself, so this is for a step that you did in a chat.',
             parameters: {
               missionId: { type: 'string', required: true },
-              stepIndex: { type: 'integer', required: true },
+              stepIndex: { type: 'integer', required: true, description: 'The first step is 0.' },
               status: { type: 'string', required: true, enum: ['pending', 'in_progress', 'verified', 'blocked'] },
-              evidence: { type: 'string', description: 'Command output, URL, commit hash, or test summary.' },
+              evidence: { type: 'string', description: 'What shows it: the output of a command, an address, a file.' },
             },
             execute: args => this.updateStep({
               missionId: String(args.missionId ?? ''),
@@ -158,11 +158,11 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_complete',
-            description: 'Finish a mission after all its steps are proven, and tell the owner the result.',
+            description: 'Finish a mission after all its steps are proven, and tell the owner the result. The last step in the background does it by itself.',
             parameters: {
               missionId: { type: 'string', required: true },
               summary: { type: 'string', required: true },
-              force: { type: 'boolean', description: 'Force completion even if steps remain unverified.' },
+              force: { type: 'boolean', description: 'Finish it although steps are open, because the owner wants that.' },
             },
             execute: async args => this.completeMission({
               missionId: String(args.missionId ?? ''),
@@ -172,7 +172,7 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_list',
-            description: 'List missions and how far they are.',
+            description: 'List missions, how far their steps are, and what one is stuck on.',
             parameters: {
               status: { type: 'string', enum: ['active', 'blocked', 'paused', 'completed', 'failed'] },
             },
@@ -194,9 +194,9 @@ export class NyxMissionsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mission_autopilot_step',
-            description: 'Work on the next open step of a mission now.',
+            description: 'Work on the next open step of a mission now, and wait for it. Without this the background does it within a minute or so.',
             parameters: {
-              missionId: { type: 'string' },
+              missionId: { type: 'string', description: 'Without it, the most important one.' },
             },
             execute: async args => this.runAutopilotStep(
               typeof args.missionId === 'string' && args.missionId.trim().length > 0 ? args.missionId.trim() : undefined,

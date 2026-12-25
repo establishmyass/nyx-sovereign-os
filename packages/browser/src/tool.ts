@@ -56,14 +56,12 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
   return defineTool({
     name: 'browser',
     description: [
-      'Your own browser, for pages that need more than reading: forms, menus, sign-ins, shops, maps, web apps. You use it with mouse and keyboard, as a person does.',
-      'Start with `open`. Every answer shows the screen as text, with a number at each thing that you can press or fill, such as [4 button "Search"]. Use these numbers as `target` in the next step. They change with the page.',
-      'Set `picture` in `look` when the text isn\'t enough, as on maps, games and drawings, and press at a point such as "640,300".',
-      'A saved login is filled in with `sign_in`, and `new_login` makes a password for a new account. You never see passwords, and never ask for them in the chat. At a check for humans, a payment, or a step that only the owner can do, use `hand_over`: they get the page on their phone and give it back.',
-      'To only read a page, web_fetch is faster.',
+      'Your own browser, with mouse and keyboard: for forms, sign-ins, new accounts, shops, maps and web apps. To only read a page, web_fetch is faster.',
+      'Start with `open`. Each answer shows the screen as text, with a number at each thing that you can press or fill, such as [4 button "Search"]. Take the newest number as `target`. Where the text isn\'t enough, `look` with `picture` and press at a point such as "640,300".',
+      '`sign_in` fills in a saved login, and `new_login` makes a password for a new account. You never see passwords, and never ask for them. For a check for humans, a payment or a code that only the owner has, `hand_over` gives them the page on their phone.',
     ].join(' '),
     parameters: {
-      op: { type: 'string', required: true, enum: OPS, description: 'open: an address. look: the screen. read: the whole page as text. click, hover: a target. type: text into a target. key: a key such as Enter, Escape or Control+A. scroll: down or up. choose: from a list. drag: from target to `to`. upload: files of your workspace. tabs: list, go to or close. answer: a question that the page asks. wait: for seconds or for a text.' },
+      op: { type: 'string', required: true, enum: OPS, description: 'open: an address. look: the screen. read: the whole page as text. click, hover: a target. type: text into a target. key: a key such as Enter, Escape or Control+A. scroll: down or up. choose: from a list. drag: from target to `to`. upload: files of your workspace. What you download lands there in the folder downloads. tabs: list, go to or close. answer: a question that the page asks. wait: for seconds or for a text.' },
       url: { type: 'string', description: 'For open.' },
       target: { type: 'string', description: 'A number from the page, or a point such as "640,300".' },
       to: { type: 'string', description: 'For drag: where to.' },
@@ -82,6 +80,11 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       login: { type: 'string', description: 'For sign_in: which saved login, when a site has several. For new_login: the user name or mail address.' },
       reason: { type: 'string', description: 'For hand_over: what the owner should do there, in one sentence.' },
       effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others: sends or posts something, opens or changes an account, or costs money. Say it whenever it does.' },
+    },
+    missing: () => browser.missing(),
+    worksWith: () => {
+      const sites = [...new Set(browser.logins.list().map(login => login.site))]
+      return sites.length === 0 ? 'no saved login yet. The owner adds one in the app under Settings, Website sign-ins' : `saved logins for ${sites.slice(0, 12).join(', ')}${sites.length > 12 ? ` and ${sites.length - 12} more` : ''}`
     },
     groupOf: (args, { sessionId }) => {
       const { effect, host } = effectOf(args, sessionId)

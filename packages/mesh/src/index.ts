@@ -21,12 +21,13 @@ import {
 } from '@nyx-os/kernel'
 import {
   MeshError,
+  NO_HOME,
   dispatchSshCommand,
   dispatchWebhookDevice,
   executeHomeAssistant,
   verifyMeshHeartbeatAuth,
 } from './dispatch.ts'
-import { MeshStore } from './store.ts'
+import { MeshStore, ONLY_TELLS } from './store.ts'
 import type {
   IotControlInput,
   MeshNodeKind,
@@ -64,6 +65,9 @@ export interface NyxMeshOptions {
 const PC_HEADER = 'x-nyx-node'
 /** The vault takes only letters, digits and `_` in a name. */
 const pcKeyName = (id: string): string => `NYX_PC_KEY_${Buffer.from(id).toString('hex')}`
+
+const HOW_TO_ADD = 'With the address that the owner gives you, mesh_register_node adds one: a computer that lets in the user who runs Nyx on the server over SSH, or a device that listens at a web address.'
+const NO_NODE = `There is no computer or device on the list that takes commands. ${HOW_TO_ADD}`
 
 export class NyxMeshService extends BaseNyxService {
   private readonly opts: NyxMeshOptions
@@ -265,14 +269,14 @@ export class NyxMeshService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'mesh_register_node',
-            description: 'Add a computer or device of the owner.',
+            description: 'Add a computer or device of the owner, so that mesh_dispatch reaches it: a computer that takes SSH, or a device that listens at a web address. One for an AI model at home the owner connects in the app under Connections, Connect a computer.',
             parameters: {
-              id: { type: 'string', required: true },
+              id: { type: 'string', required: true, description: 'Small letters, digits, - and _, such as home-pc.' },
               name: { type: 'string', required: true },
-              kind: { type: 'string', required: true, enum: ['ssh', 'tailscale-peer', 'webhook-device', 'iot-hub'] },
+              kind: { type: 'string', required: true, enum: ['ssh', 'tailscale-peer', 'webhook-device', 'iot-hub'], description: 'The first two take SSH, the last two a web address.' },
               platform: { type: 'string', required: true, enum: ['macos', 'linux', 'windows', 'ios', 'android', 'iot'] },
-              endpoint: { type: 'string', required: true },
-              capabilities: { type: 'array', items: { type: 'string' } },
+              endpoint: { type: 'string', required: true, description: 'For SSH user@host or user@host:22. Otherwise an address with http:// or https://.' },
+              capabilities: { type: 'array', items: { type: 'string' }, description: 'What it can do, in a word or two each.' },
             },
             execute: args => this.registerNode({
               id: String(args.id),
@@ -285,23 +289,25 @@ export class NyxMeshService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mesh_remove_node',
-            description: 'Remove a computer or device of the owner.',
-            parameters: { id: { type: 'string', required: true } },
+            description: 'Remove a computer or device from the list. Its key stops working at once.',
+            parameters: { id: { type: 'string', required: true, description: 'From mesh_list_nodes.' } },
             execute: args => ({ id: String(args.id), removed: this.removeNode(String(args.id)) }),
           })),
           tools.register(defineTool({
             name: 'mesh_list_nodes',
-            description: 'List the owner\'s other computers and devices, and which are online.',
+            description: 'List the owner\'s other computers and devices, when each was last seen, and which AI models run there.',
+            worksWith: () => this.listNodes().map(node => `${node.name} (${node.status}${this.takesCommands(node) ? '' : ', only for its AI model'})`).slice(0, 12).join(', ') || undefined,
             parameters: {},
             execute: () => ({ nodes: this.listNodes(), pcGpuNodes: this.listOnlinePcGpuNodes() }),
           })),
           tools.register(defineTool({
             name: 'mesh_dispatch',
-            description: 'Run a command on one of the owner\'s other computers, or trigger an action of a device.',
+            description: 'Run a command on a computer from mesh_list_nodes over SSH, or send an action to a device there. A computer has to let in the user who runs you on the server, with an SSH key. One that the owner connected for its AI model takes no commands. When it fails, `output` says why.',
+            missing: () => this.listNodes().some(node => this.takesCommands(node)) ? undefined : NO_NODE,
             parameters: {
-              nodeId: { type: 'string', required: true },
-              command: { type: 'string' },
-              payload: { type: 'object' },
+              nodeId: { type: 'string', required: true, description: 'From mesh_list_nodes.' },
+              command: { type: 'string', description: 'For a computer the command, for a device the name of the action.' },
+              payload: { type: 'object', description: 'For a device: what goes along with the action.' },
             },
             execute: async args => this.dispatch({
               nodeId: String(args.nodeId),
@@ -311,13 +317,14 @@ export class NyxMeshService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mesh_iot_control',
-            description: 'See or switch the smart home through Home Assistant: lights, heating, sensors, locks.',
+            description: 'See the smart home or change it through Home Assistant: turn lights on or off, set the heating, read sensors, lock doors. `list_states` shows what there is and how each thing is called.',
+            missing: () => this.homeKeys().includes('') ? NO_HOME : undefined,
             parameters: {
-              mode: { type: 'string', required: true, enum: ['list_states', 'get_state', 'call_service'] },
-              domain: { type: 'string' },
-              service: { type: 'string' },
-              entityId: { type: 'string' },
-              data: { type: 'object' },
+              mode: { type: 'string', required: true, enum: ['list_states', 'get_state', 'call_service'], description: 'call_service changes something.' },
+              domain: { type: 'string', description: 'For call_service: the kind of thing, such as light or climate.' },
+              service: { type: 'string', description: 'For call_service: what to do, such as turn_on or set_temperature.' },
+              entityId: { type: 'string', description: 'The thing, such as light.desk.' },
+              data: { type: 'object', description: 'For call_service: more about it, such as {"brightness_pct": 40}.' },
             },
             execute: async args => this.controlIot({
               mode: args.mode as IotControlInput['mode'],
@@ -396,6 +403,7 @@ export class NyxMeshService extends BaseNyxService {
   async dispatch(input: { nodeId: string; command?: string; payload?: Record<string, unknown> }): Promise<unknown> {
     const node = this.store.getNode(input.nodeId)
     if (node === undefined) throw new MeshError(`Mesh node "${input.nodeId}" not found.`, 'MESH_NODE_NOT_FOUND')
+    if (!this.takesCommands(node)) throw new MeshError(`"${node.name}" is connected only for the AI model that runs there, so it takes no commands. ${HOW_TO_ADD}`, 'MESH_INVALID_INPUT')
     const opts = {
       timeoutMs: this.opts.timeoutMs ?? 20_000,
       maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
@@ -407,10 +415,15 @@ export class NyxMeshService extends BaseNyxService {
     return dispatchWebhookDevice(node, input.command ?? 'dispatch', input.payload ?? {}, opts)
   }
 
+  private takesCommands(node: MeshNodeRecord): boolean { return node.endpoint !== ONLY_TELLS }
+
+  /** The address and the token of Home Assistant. Empty where there is none. */
+  private homeKeys(): string[] {
+    return [this.opts.homeAssistantUrlRef ?? 'HOME_ASSISTANT_URL', this.opts.homeAssistantTokenRef ?? 'HOME_ASSISTANT_TOKEN'].map(name => this.resolveSecret(name)?.trim() ?? '')
+  }
 
   async controlIot(input: IotControlInput): Promise<unknown> {
-    const baseUrl = this.resolveSecret(this.opts.homeAssistantUrlRef ?? 'HOME_ASSISTANT_URL') ?? ''
-    const token = this.resolveSecret(this.opts.homeAssistantTokenRef ?? 'HOME_ASSISTANT_TOKEN') ?? ''
+    const [baseUrl, token] = this.homeKeys()
     return executeHomeAssistant(input, baseUrl, token, {
       timeoutMs: this.opts.timeoutMs ?? 20_000,
       maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,

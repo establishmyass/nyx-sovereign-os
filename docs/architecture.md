@@ -2,7 +2,7 @@
 
 Nyx is one Node.js program in TypeScript, made of 16 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85 tools. She sees about 30 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85 tools. She sees about 40 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
 
 ## The packages
 
@@ -36,6 +36,10 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 - `face-drawing.js` draws the characters: a night animal in front of a moon, with eyes that change like the moon. The icons use the same file.
 - `zh.js` has the Chinese words. English is the key, so a missing entry shows in English. A check in `scripts/check-screens` fails when a screen still has some.
 - `sw.js` keeps the app and the last chats on the device, and sends what was written without a connection.
+
+## How she knows what she can do
+
+Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by area, with what is connected and what is missing (`packages/agent/src/abilities.ts`). A new tool belongs to one of these areas.
 
 ## How a step gets its yes
 

@@ -26,6 +26,8 @@ export const SSH_ENDPOINT_PATTERN = /^(?:[a-zA-Z0-9_][a-zA-Z0-9._-]*@)?[a-zA-Z0-
 const HA_DOMAIN_PATTERN = /^[a-z][a-z0-9_]{1,40}$/
 const HA_ENTITY_PATTERN = /^[a-z][a-z0-9_]{1,40}\.[a-z0-9_]{1,80}$/
 
+export const NO_HOME = 'Home Assistant isn\'t connected, so there is no way to the smart home. The owner adds its address and a token in the app under Settings, Saved keys, Smart home.'
+
 /** Raised on invalid device IDs, endpoints, protocols, or unsafe dispatch inputs. */
 export class MeshError extends NyxError {
   constructor(message: string, code: string = 'MESH_ERROR') {
@@ -298,7 +300,7 @@ export async function executeHomeAssistant(
     return {
       ok: false,
       status: 0,
-      output: 'Home Assistant is not configured (set HOME_ASSISTANT_URL and HOME_ASSISTANT_TOKEN).',
+      output: NO_HOME,
       truncated: false,
     }
   }
