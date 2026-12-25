@@ -1,0 +1,161 @@
+/**
+ * Her tool for a whole computer. The owner says yes to the machine, the apps and the time. Within that she works alone,
+ * except for steps that send something, sign in or cost money, and for those where nobody can tell what they do.
+ * @module @nyx-os/computer/tools
+ */
+
+import { stricter, type Effect } from '@nyx-os/browser'
+import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import type { ComputerAct, ScreenThing, Spot } from '@nyx-os/slots'
+import type { SeenScreen } from './guard.ts'
+import type { NyxComputerService } from './index.ts'
+import { effectHere, isField, isQuietKey, saysNothing } from './words.ts'
+
+type Args = Readonly<Record<string, unknown>>
+const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+/** For a question to the owner: nothing in it may look like another line of it. */
+const oneLine = (value: string, most = 300): string => { const line = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim(); return line.length > most ? `${line.slice(0, most)}…` : line }
+const EFFECTS: Readonly<Record<string, Effect | undefined>> = { sends: 'messages', account: 'accounts', pays: 'money' }
+const ACTS = ['press', 'type', 'keys', 'scroll', 'drag', 'open_app'] as const
+const isAct = (op: string): boolean => (ACTS as readonly string[]).includes(op)
+const MOST_MINUTES = 60
+const minutesIn = (args: Args): number => Math.max(1, Math.min(MOST_MINUTES, Math.round(Number(args.minutes) || 15)))
+const appsIn = (args: Args): readonly string[] => Array.isArray(args.apps) ? args.apps.map(String) : []
+
+function spotIn(value: unknown): Spot | undefined {
+  const said = words(value)
+  if (said === '') return undefined
+  const [, x, y] = /^(\d{1,5}),\s*(\d{1,5})$/.exec(said) ?? []
+  return x === undefined || y === undefined ? { thing: said } : { x: Number(x), y: Number(y) }
+}
+
+function actIn(args: Args): ComputerAct {
+  const at = spotIn(args.target)
+  const need = (): Spot => { if (at === undefined) throw new Error('Say in target where.'); return at }
+  switch (args.op) {
+    case 'press': return { do: 'press', at: need(), ...(args.button === 'right' ? { button: 'right' } : {}), ...(args.twice === true ? { times: 2 } : {}) }
+    case 'type': return { do: 'type', text: String(args.text ?? ''), ...(at === undefined ? {} : { at }) }
+    case 'keys': return { do: 'keys', keys: words(args.text) }
+    case 'scroll': return { do: 'scroll', by: Number(args.amount) || 1, ...(at === undefined ? {} : { at }) }
+    case 'drag': { const to = spotIn(args.to); if (to === undefined) throw new Error('Say in `to` where to.'); return { do: 'drag', at: need(), to } }
+    default: return { do: 'open', app: words(args.app) }
+  }
+}
+
+const show = ({ n, app, title, things }: SeenScreen, isAllowed: boolean): string => [
+  `Screen ${n}, ${app}: ${isAllowed ? `"${title}"` : 'the owner didn\'t allow this app, so nothing of it is shown.'}`,
+  ...things.map(({ id, kind, name, value, takesSecret }) => `[${id} ${kind} "${name}"]${takesSecret === true ? ' (only for the owner)' : value === undefined || value === '' ? '' : ` ${value}`}`),
+].join('\n').slice(0, 20_000)
+
+/** What a step does to others, going by what stands there and by what she says herself. */
+interface Judged {
+  readonly effect: Effect | undefined
+  /** Nobody can tell. */
+  readonly isBlind: boolean
+}
+
+export function createComputerTools(computer: NyxComputerService): NyxTool[] {
+  const thingIn = (value: unknown, sessionId: string): ScreenThing | undefined => computer.peek(sessionId)?.thingAt(spotIn(value))
+  const judge = (args: Args, sessionId: string): Judged => {
+    const said = EFFECTS[words(args.effect)]
+    const [op, thing] = [words(args.op), thingIn(args.target, sessionId)]
+    const press = (at: ScreenThing | undefined): Judged => ({ effect: stricter(said, at === undefined ? undefined : effectHere(at.name)), isBlind: at === undefined || saysNothing(at.name) })
+    switch (op) {
+      case 'press': return press(thing)
+      // Into a field, words are only words. A new line in them is a press on Enter, and a tab leads on to something else.
+      case 'type': return thing !== undefined && !isField(thing.kind) ? press(thing) : { effect: said, isBlind: /\p{Cc}/u.test(String(args.text ?? '')) }
+      case 'keys': return { effect: said, isBlind: !isQuietKey(words(args.text)) }
+      case 'drag': return { effect: stricter(press(thing).effect, press(thingIn(args.to, sessionId)).effect), isBlind: true }
+      default: return { effect: said, isBlind: false }
+    }
+  }
+  const screenFor = (sessionId: string, screen: SeenScreen): string => show(screen, computer.peek(sessionId)?.about.apps.includes(screen.app) === true)
+
+  return [
+    defineTool({
+      name: 'computer',
+      description: 'Use the apps on a computer that the owner connected, with mouse and keyboard. Only where nothing else reaches: a tool or the browser is faster and safer. Begin with `open`: the owner says yes to the computer, the apps and the time. Each answer shows the screen as text, with a number for the screen and an id at each thing, such as [b4 button "Save"]. The id is the `target`. A point such as "640,300" works too, after a `look` with `picture`. One step for each screen.',
+      parameters: {
+        op: { type: 'string', required: true, enum: ['list', 'open', 'look', ...ACTS, 'hand_over', 'close'], description: 'list: the computers and their apps. hand_over: the owner does something there, such as a password. close: when you are done.' },
+        computer: { type: 'string', description: 'For open: its id.' },
+        apps: { type: 'array', items: { type: 'string' }, description: 'For open: only the ones that you need.' },
+        minutes: { type: 'integer', description: `For open: 15 without it, ${MOST_MINUTES} at most.` },
+        reason: { type: 'string', description: 'For open: what you want to do there. For hand_over: what the owner should do.' },
+        screen: { type: 'integer', description: 'For every step: the number of the screen that you saw last.' },
+        target: { type: 'string', description: 'An id from the screen, or a point.' },
+        to: { type: 'string', description: 'For drag: where to.' },
+        text: { type: 'string', description: 'For type: what to write. For keys: such as Enter or Control+S.' },
+        app: { type: 'string', description: 'For open_app.' },
+        amount: { type: 'number', description: 'For scroll: screens, less than 0 for up.' },
+        twice: { type: 'boolean' },
+        button: { type: 'string', enum: ['left', 'right'] },
+        picture: { type: 'boolean', description: 'For look: a picture too.' },
+        effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others. Say it whenever it does something.' },
+      },
+      touches: ['outside-text', 'private-data'],
+      isOneByOne: true,
+      missing: (args = {}, about) => {
+        const none = computer.missing()
+        if (none !== undefined || about === undefined || !isAct(words(args.op))) return none
+        const guard = computer.peek(about.sessionId)
+        if (guard === undefined) return undefined
+        // A step that can't work anyway is no question for the owner.
+        try { return guard.whyNot(actIn(args), Number(args.screen)) } catch (error) { return error instanceof Error ? error.message : String(error) }
+      },
+      groupOf: (args, { sessionId }) => {
+        const op = words(args.op)
+        if (op === 'open') return { group: 'devices', site: words(args.computer), isOnce: true }
+        if (!isAct(op)) return undefined
+        const guard = computer.peek(sessionId)
+        const site = guard?.about.target.id ?? ''
+        const { effect, isBlind } = judge(args, sessionId)
+        if (effect !== undefined) return { group: effect, site, isOnce: true }
+        // Half an hour of trust counts where nothing much can happen. With "Pay" on the screen, a press somewhere may be on that.
+        const isRisky = guard?.screen?.things.some(({ name }) => effectHere(name) !== undefined) === true
+        return isBlind ? { group: 'devices', site, ...(isRisky ? { isOnce: true } : {}) } : undefined
+      },
+      // What she writes there leaves this server, also one sign at a time.
+      handsTo: (args, { sessionId }) => args.op === 'type' || (args.op === 'keys' && !isQuietKey(words(args.text))) ? { site: computer.peek(sessionId)?.about.target.id ?? 'computer', text: String(args.text ?? '') } : undefined,
+      needsYes: args => args.op === 'open' ? `She wants to use ${oneLine(appsIn(args).join(', '))} on ${oneLine(computer.nameOf(words(args.computer)), 80)}.` : undefined,
+      describe: (args, about) => {
+        const op = words(args.op)
+        const sessionId = about?.sessionId ?? ''
+        if (op === 'open') return `On: ${oneLine(computer.nameOf(words(args.computer)), 80)}\nApps: ${oneLine(appsIn(args).join(', '))}\nFor: ${minutesIn(args)} minutes\nTo do: ${oneLine(words(args.reason)) || 'She didn\'t say.'}`
+        if (!isAct(op)) return undefined
+        const guard = computer.peek(sessionId)
+        const at = (value: unknown): string => { const name = oneLine(thingIn(value, sessionId)?.name ?? '', 100); return name === '' ? `at ${oneLine(words(value), 40)}` : `"${name}"` }
+        const place = words(args.target) === '' ? '' : ` ${at(args.target)}`
+        const press = args.button === 'right' ? 'Press with the right button' : args.twice === true ? 'Press twice' : 'Press'
+        const what: Readonly<Record<string, () => string>> = {
+          press: () => `${press}${place}`,
+          type: () => `Type${place === '' ? '' : ` into${place}`}: ${oneLine(String(args.text ?? ''), 2000)}`,
+          keys: () => `Press the keys ${oneLine(words(args.text), 100)}`,
+          drag: () => `Drag${place} to ${at(args.to)}`,
+          scroll: () => 'Scroll',
+          open_app: () => `Open ${oneLine(words(args.app), 80)}`,
+        }
+        return `${what[op]?.() ?? op}\nIn: ${oneLine(guard?.screen?.app ?? 'an app', 80)}, on ${guard?.about.target.name ?? 'a computer'}`
+      },
+      execute: async (args, { sessionId, signal }) => {
+        const op = words(args.op)
+        if (op === 'list') return { computers: await computer.targets() }
+        if (op === 'close') { await computer.close(sessionId); return { closed: true } }
+        if (op === 'open') {
+          const guard = await computer.begin(words(args.computer), appsIn(args), minutesIn(args), sessionId)
+          return { until: new Date(guard.about.until).toISOString(), screen: screenFor(sessionId, await guard.look(false, signal)) }
+        }
+        const guard = computer.of(sessionId)
+        if (op === 'hand_over') {
+          if (!await computer.handOver(sessionId, words(args.reason), signal)) return { ownerIsDone: false, note: 'They still have mouse and keyboard. Do something else, and ask again with op: hand_over when it matters.' }
+          return { ownerIsDone: true, screen: screenFor(sessionId, await guard.look(false, signal)) }
+        }
+        if (op === 'look') {
+          const screen = await guard.look(args.picture === true, signal)
+          return screen.picture === undefined ? { screen: screenFor(sessionId, screen) } : { screen: screenFor(sessionId, screen), __nyxAttachments: [{ kind: 'image', mimeType: screen.picture.mimeType, dataBase64: screen.picture.bytes.toString('base64') }] }
+        }
+        const { result, note, screen } = await guard.act(actIn(args), Number(args.screen), signal)
+        return { result, ...(note === '' ? {} : { note }), screen: screenFor(sessionId, screen) }
+      },
+    }),
+  ]
+}

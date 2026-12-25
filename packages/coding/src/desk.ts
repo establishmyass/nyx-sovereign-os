@@ -1,0 +1,270 @@
+/**
+ * Hands a task to a coding agent and brings its work back. The agent runs as a user of its own in her workspace's
+ * container, in a folder of its own, with a key or a sign-in that is for it alone. Nothing of hers is in there.
+ * @module @nyx-os/coding/desk
+ */
+
+import { randomBytes } from 'node:crypto'
+import type { ToolOutcome } from '@nyx-os/kernel'
+import { NotSignedInError, type AgentStep, type CodingAgent, type ProgramCall, type ProgramLine } from '@nyx-os/slots'
+import type { Workspace } from '@nyx-os/workspace'
+import { folderThere, landWork, needParcel, packProject, packUpThere, unpackThere } from './parcel.ts'
+import type { CodingStore } from './store.ts'
+import type { CodingJob } from './types.ts'
+
+const MOST_WORDS = 6000
+const TICK_MS = 1000
+/** A question to the owner can take a day. After that, a job is over in any case. */
+const LONGEST_MS = 26 * 3_600_000
+/** More than this nobody can judge, and no command of an honest agent is that long. */
+const MOST_IN_A_STEP = 8000
+/** The log keeps a line for each step that she looks at. */
+const MOST_STEPS = { inAMinute: 60, atOnce: 8 } as const
+const MOST_NOTES = 20
+const ON_AGAIN = 'Nyx was started again in the middle of it. With op: go_on it goes on from what stands in its copy.'
+
+export interface JobLimits {
+  readonly minutes: number
+  /** Only what a key pays for counts. */
+  readonly usd: number
+}
+
+export interface DeskDoors {
+  readonly store: CodingStore
+  readonly workspace: Workspace
+  /** What the owner gave for this agent, or nothing when they signed in with its own program. */
+  readonly keyOf: (agent: CodingAgent) => string
+  /** The agent didn't know them, so whatever was noted about a sign-in is over. */
+  readonly signedOut: (agent: CodingAgent) => void
+  /** Hold one step of an agent against the owner's rules, and ask them where those say so. */
+  readonly ask: (job: CodingJob, agent: CodingAgent, step: AgentStep, callId: string, signal: AbortSignal) => Promise<ToolOutcome>
+  /** Count what the owner pays for. False when no more may be spent today. */
+  readonly spend: (job: CodingJob, agent: CodingAgent, usd: number) => boolean
+  readonly ended: (job: CodingJob, wasAwaited: boolean) => void
+}
+
+interface Running {
+  readonly job: CodingJob
+  readonly stop: AbortController
+  readonly over: Promise<CodingJob>
+  /** Whoever waits for its end now. */
+  waiting: number
+  /** What it says and does now. */
+  now: string
+}
+
+/** The name under which its program runs. No plugin can have one that begins like this, so none gets at its sign-in. */
+export const programName = ({ id }: CodingAgent): string => `_agent_${id}`
+export const startAs = (workspace: Workspace, agent: CodingAgent) => async (program: ProgramCall): Promise<ProgramLine> => {
+  // The container can have come back with its network open since the job began.
+  if (!workspace.isSeparate()) throw new Error('Her workspace isn\'t apart from the rest of the server right now, so no other program starts there.')
+  return workspace.startProgram({ name: programName(agent), ...program })
+}
+
+const FRAME = 'You work in a copy of the project, in the folder where you start. When you stop, what stands in that folder is taken over for a review, so commit nothing, push nothing and publish nothing. Nobody answers questions while you work: where something is open, take the simplest way that fits and say so. At the end say in a few sentences what you changed, how you checked it, and what is left.'
+
+export class CodingDesk {
+  private readonly doors: DeskDoors
+  private readonly running = new Map<string, Running>()
+  /** She shuts down. What the agents made stays in their copies, because there is no time to fetch it. */
+  private isClosing = false
+
+  constructor(doors: DeskDoors) { this.doors = doors }
+
+  workOf(agentId: string): CodingJob | undefined { return [...this.running.values()].find(({ job }) => job.agent === agentId)?.job }
+  nowOf(id: string): string { return this.running.get(id)?.now ?? '' }
+
+  /** Begin, and don't wait for the end. */
+  begin(agent: CodingAgent, wanted: { readonly project: string, readonly task: string, readonly sessionId: string }, limits: JobLimits): CodingJob {
+    this.needFree(agent)
+    const job = this.doors.store.add({ agent: agent.id, ...wanted }, Date.now())
+    this.set(agent, job, wanted.task, limits, true)
+    return job
+  }
+
+  /** Give an agent more to do on what it made before. */
+  goOn(agent: CodingAgent, job: CodingJob, task: string, sessionId: string, limits: JobLimits): CodingJob {
+    this.needFree(agent)
+    if (job.given === '') throw new Error('This job never got as far as the project. Start a new one.')
+    const again = this.doors.store.change(job.id, { state: 'working', sessionId, report: '', note: '', endedAt: 0 })
+    this.set(agent, again, `You worked on this copy before. The task was: ${job.task}\n\nWhat you said at the end: ${job.report || 'nothing'}\n\nNow: ${task}`, limits, false)
+    return again
+  }
+
+  /**
+   * When the owner stops the chat that waits, the job stops too, but only one of this very chat.
+   * @returns the job as it stands when it ends, or after this time
+   */
+  async wait(id: string, ms: number, sessionId: string, signal?: AbortSignal): Promise<CodingJob> {
+    const running = this.running.get(id)
+    if (running === undefined) return this.doors.store.need(id)
+    running.waiting += 1
+    let timer: NodeJS.Timeout | undefined
+    let leave = (): void => undefined
+    const stop = (): void => { if (running.job.sessionId === sessionId) running.stop.abort(); else leave() }
+    try {
+      return await Promise.race([running.over, new Promise<CodingJob>((done) => {
+        leave = () => { done(running.job) }
+        timer = setTimeout(leave, ms)
+        signal?.addEventListener('abort', stop, { once: true })
+        if (signal?.aborted === true) stop()
+      })])
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
+      running.waiting -= 1
+    }
+  }
+
+  async stop(id: string): Promise<CodingJob> {
+    const running = this.running.get(id)
+    running?.stop.abort()
+    return running === undefined ? this.doors.store.need(id) : running.over
+  }
+
+  /** For the end of the program. It ends theirs at once, and fetches nothing. */
+  async close(): Promise<void> { this.isClosing = true; await this.stopAll() }
+  async stopAll(): Promise<void> { await Promise.all([...this.running.keys()].map(async id => this.stop(id))) }
+
+  private needFree(agent: CodingAgent): void {
+    const now = this.workOf(agent.id)
+    if (now !== undefined) throw new Error(`${agent.name} still works on ${now.id} (${now.project}). It does one thing at a time.`)
+  }
+
+  private set(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean): void {
+    const stop = new AbortController()
+    const running: Running = { job, stop, waiting: 0, now: 'It starts.', over: Promise.resolve(job) }
+    const over = this.work(agent, job, task, limits, isNew, running).then((change) => {
+      const ended = this.doors.store.change(job.id, { ...change, endedAt: Date.now() })
+      const wasAwaited = running.waiting > 0
+      this.running.delete(job.id)
+      this.doors.ended(ended, wasAwaited)
+      return ended
+    })
+    this.running.set(job.id, Object.assign(running, { over }))
+  }
+
+  private async work(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean, running: Running): Promise<Pick<CodingJob, 'state' | 'report' | 'branch' | 'changed' | 'note' | 'usd'>> {
+    const { store, workspace, keyOf, ask, spend, signedOut } = this.doors
+    const { signal } = running.stop
+    const programs = new Set<ProgramLine>()
+    const start = async (program: ProgramCall): Promise<ProgramLine> => {
+      const line = await startAs(workspace, agent)(program)
+      programs.add(line)
+      void line.ended.then(() => { programs.delete(line) })
+      if (signal.aborted && !isAtWork) line.kill()
+      return line
+    }
+    const notes: string[] = []
+    const note = (words: string): void => { if (notes.length < MOST_NOTES) notes.push(words) }
+    // One round after the other has questions of its own, so no answer from before counts for a new one.
+    const round = randomBytes(6).toString('hex')
+    const over = new AbortController()
+    const began = Date.now()
+    const asked: number[] = []
+    let [report, steps, asking, usd, counted, workedMs] = ['', 0, 0, 0, 0, 0]
+    let isBusy = false
+    let given = job.given
+    let isStep = false
+    let why = ''
+    const halt = (reason: string): void => { why ||= reason; running.stop.abort() }
+    /** Count what it cost since the last time. It says so itself, and no more than twice the limit can be true. */
+    const settle = (): void => {
+      const due = Math.min(usd, limits.usd * 2) - counted
+      if (due <= 0) return
+      counted += due
+      if (!spend(job, agent, due)) halt('What may be spent on one day is used up.')
+      else if (counted >= limits.usd) halt(`It cost $${counted.toFixed(2)}, which is as much as one job may.`)
+    }
+    // The time in which it only waits for the owner's answer doesn't count.
+    const clock = setInterval(() => {
+      if (asking === 0 || isBusy) workedMs += TICK_MS
+      isBusy = false
+      settle()
+      if (workedMs >= limits.minutes * 60_000 || Date.now() - began > LONGEST_MS) halt(`It had ${limits.minutes} minutes, and they are over.`)
+    }, TICK_MS)
+    clock.unref()
+    // Until it is at work, nothing in it listens to a stop.
+    const onStop = (): void => { if (!isAtWork || this.isClosing) for (const program of programs) program.kill() }
+    signal.addEventListener('abort', onStop, { once: true })
+    const key = keyOf(agent)
+    let state: CodingJob['state'] = 'failed'
+    let isAtWork = false
+    try {
+      let folder: string | undefined
+      if (isNew) {
+        const packed = await packProject(workspace, job.project, job.id, signal)
+        ;({ given } = packed)
+        folder = await unpackThere(start, job.id, packed, signal)
+        store.change(job.id, { given })
+      } else {
+        await needParcel(workspace, job.project, job.id, signal)
+        folder = await folderThere(start, job.id, signal)
+        if (folder === undefined) throw new Error('Its copy of the project is gone, because it is too old or was removed. Start a new job.')
+      }
+      const session = await agent.open({
+        folder, key, start, usd: limits.usd,
+        heard: (event) => {
+          isBusy = true
+          if (event.is === 'says') { report = ((isStep ? '' : report) + event.text).slice(-MOST_WORDS); isStep = false; running.now = report.slice(-300) }
+          else if (event.is === 'step') { isStep = true; steps += 1; running.now = event.title }
+          else if (key !== '' && event.usd > usd) ({ usd } = event)
+        },
+        mayI: async (step) => {
+          if (step.what === 'inside') return true
+          const now = Date.now()
+          while (asked[0] !== undefined && asked[0] < now - 60_000) asked.shift()
+          const isLong = step.command.length > MOST_IN_A_STEP || step.title.length > MOST_IN_A_STEP
+          if (isLong || asked.length >= MOST_STEPS.inAMinute || asking >= MOST_STEPS.atOnce) {
+            note(`Not allowed: ${step.title.slice(0, 200)} (${isLong ? 'It is too long for anybody to judge.' : 'It asked for too much at once.'})`)
+            return false
+          }
+          asked.push(now)
+          asking += 1
+          try {
+            const { ok, output } = await ask(job, agent, step, `${job.id}:${round}:${++steps}`, AbortSignal.any([signal, over.signal]))
+            if (!ok && !signal.aborted) note(`Not allowed: ${step.title.slice(0, 200)} (${output.slice(0, 200)})`)
+            return ok
+          } finally { asking -= 1 }
+        },
+      })
+      isAtWork = true
+      if (signal.aborted) onStop()
+      try {
+        const end = await session.work(`${FRAME}\n\n${task}`, signal)
+        state = end === 'done' ? 'done' : end === 'stopped' ? 'stopped' : 'failed'
+        if (end === 'stopped') notes.unshift(why || 'It was stopped.')
+        if (end === 'refused') notes.unshift('It refused to do this.')
+        if (end === 'ran-out') notes.unshift('It ran out of room before it was done. With op: go_on it can go on.')
+      } finally {
+        await session.close()
+      }
+    } catch (error) {
+      state = signal.aborted ? 'stopped' : 'failed'
+      if (error instanceof NotSignedInError) signedOut(agent)
+      notes.unshift(signal.aborted ? why || 'It was stopped.' : error instanceof NotSignedInError
+        ? `${agent.name} doesn't know the owner (any more). They sign in again in the app under Settings, Coding agents.`
+        : `${agent.name} ${isAtWork ? 'broke off' : 'could not start'}: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      clearInterval(clock)
+      signal.removeEventListener('abort', onStop)
+      over.abort()
+      settle()
+    }
+    if (this.isClosing) return { state: 'stopped', report: report.trim(), branch: job.branch, changed: job.changed, note: ON_AGAIN, usd: job.usd + counted }
+
+    // Half of the work is worth having too, also after a stop.
+    let landed: { readonly branch: string, readonly changed: string, readonly left: string } | undefined
+    if (isAtWork) {
+      try {
+        landed = await landWork(workspace, job.project, job.id, agent.name, await packUpThere(startAs(workspace, agent), job.id, given))
+        if (landed !== undefined && landed.left !== '') notes.push(`Left out, because a file like this belongs to the owner alone or Git ignores it here: ${landed.left}`)
+      } catch (error) {
+        state = 'failed'
+        notes.push(`Its work could not be brought back: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    // What came back in an earlier round is still there when this one brought nothing.
+    return { state, report: report.trim(), branch: landed?.branch ?? job.branch, changed: landed?.changed ?? job.changed, note: notes.join('\n').slice(0, 4000), usd: job.usd + counted }
+  }
+}

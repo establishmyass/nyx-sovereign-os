@@ -1,23 +1,27 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 18 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 22 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 76 tools, of which 11 are off until the owner wants them. Twelve are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77 tools, of which 12 are off until the owner wants them. Twelve are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
 
 ## The packages
 
 | Package | What it does |
 | --- | --- |
 | `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, her abilities and their switches, the slots, the web server with live events, limits on wrong sign-ins, the versions of what changes, and backups. |
-| `slots` | The contracts: what a service for web search, a reader of pages, a way to mail or a host of models has to do. |
+| `slots` | The contracts: what a service for web search, a reader of pages, a way to mail, a host of models, a coding agent, a way to pay, a voice or a driver for a computer has to do. |
 | `adapters` | What fills the slots, one small file for each service. Only `cli` knows that it exists. |
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
-| `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, moves to another model before the first word, and turns speech into text and back. |
+| `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
 | `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
 | `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
 | `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
+| `coding` | Gives work in a project to a coding agent such as Claude Code, on a copy, and brings the result back as a branch. |
+| `payments` | The ledger for payments, and the rules that every way to pay has to keep. |
+| `computer` | The guard between her and a driver for a whole computer. |
+| `voice` | Turns speech into text and back, with a provider or a program of the owner. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
 | `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
@@ -59,12 +63,31 @@ For some things the best service changes every few months. Each of them has a sl
 | `reader` | Reads a page that a plain request can't, because a program in it writes the text or the site turns servers away | Firecrawl, Tavily |
 | `mail-ways` | Opens mailboxes and hands mails over | IMAP with SMTP |
 | `model-hosts` | Runs an AI model on a computer of the owner | The paired computers |
+| `coding-agents` | Works on a task in a project, over the Agent Client Protocol | Claude Code, Codex, Gemini CLI |
+| `voice` | Turns speech into text, and text into speech | Programs that speak Wyoming, servers with OpenAI's speech addresses, OpenAI, Gemini |
+| `payments` | Makes an offer, pays it once, and says what became of it | None yet |
+| `computer` | Shows the screen of a computer as text and pictures, and does one step on it | None yet |
 
 The slot asks the makers one after the other, in the owner's order, and only those that have what they need. When one fails, the next one is asked, and she hears why the first brought nothing.
 
 **To add one,** write a file that exports a maker and put it into the list in `packages/adapters/src/index.ts`. Its key then shows up in the setup, in the app and in `vault_status` by itself. What keeps the owner safe stays outside of the slots. A maker gets its own key and one way out, which has a time limit and never takes the key to another computer. It doesn't decide whether a step needs a yes. A page goes to a reader only when anybody may know its address, so no private link from a mail does. And a way to mail has to say for sure that a mail didn't go out, or she takes it for sent.
 
 A tool of a new ability says what it `touches`: text of strangers, private data, other people, money, devices, or what lasts. The shield goes by that and by the rules for its name, and the strictest one counts. For money she asks every time, also with "Always".
+
+The last two slots are empty for now. Everything around them is there and tested with stand-ins, and as long as no maker is connected, she has no such tool and the app shows nothing of it.
+
+- **Payments** (`packages/payments`): first an offer, which costs nothing, then the payment. The owner's yes counts for one offer, with the site, the sum in all and the purpose, and the question is written from the ledger and not from her words. Each payment is tried once. When the answer gets lost, it counts as spent until the maker says otherwise, and she looks again by herself. There is a limit for one payment and one for 24 hours, and without limits nothing can be paid. The ledger only grows, and no card number gets into it. When more money left than was agreed, everything stops until the owner looks.
+- **Computer** (`packages/computer`): the owner says yes to one computer, to the apps and to the time, each time. A step names the screen that she saw last, so nothing happens on one that she hasn't read. It goes only to an app that was allowed, and of any other app she sees only the name. She never writes into a field for a password, also not by keys. What sends, signs in or costs money asks again, and so does whatever could be anything: a point in a picture, "OK", or Enter. The owner can take mouse and keyboard at any moment. What was under way then counts for nothing, and she sees nothing until they say that they are done.
+
+## Coding agents
+
+An agent such as Claude Code is the program of its maker. It runs in her workspace like the program of a plugin does, as a user of its own, so it can't get to her files there, her memory or any key but its own (`packages/coding`). She speaks with it over the Agent Client Protocol, with a small client of her own (`packages/adapters/src/coding/acp.ts`).
+
+- **A copy goes in, a branch comes out** (`parcel.ts`). The project travels as a Git bundle with one commit, which holds the files as they are now and nothing of the history. What Git ignores stays behind, and so do `.env` files and files that hold keys by their name. A project whose own Git settings start programs isn't handed over at all. The result comes back as a bundle too, and becomes the branch `agent/…`. Nothing in the project changes until she or the owner merges it. What a merge would replace without a word, such as an ignored `.env`, isn't in the branch, and a branch that somebody went on with is left alone.
+- **What it wants to do goes past the shield.** Inside its copy it works freely. For a command that reaches others, the owner's rules hold as for hers. When nobody can tell what a step does, the owner is asked, whatever they allowed in general. It is judged by everything that the agent said about it, and what is too long to judge gets a no.
+- **The owner's yes** is needed once for each agent and project, because its company gets to read the project. It counts for the folder itself, and not for one that a link leads to.
+- **Limits:** half an hour for a job unless she says otherwise, three hours at most, and $5 for a job that is paid by use. An agent that floods her with questions or never reads an answer is ended.
+- **Plans** such as Claude Max stay inside the company's own program. The sign-in happens there, and Nyx neither sees nor keeps it.
 
 ## How one answer comes about
 

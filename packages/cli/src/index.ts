@@ -11,7 +11,9 @@ import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
 import { NyxChannelsService, type ChannelAccessStatus } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import { NyxGoalsService } from '@nyx-os/goals'
-import { MAIL_WAYS, PAGE_READERS, SEARCH_MAKERS } from '@nyx-os/adapters'
+import { CODING_AGENTS, COMPUTER_DRIVERS, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
+import { NyxCodingService } from '@nyx-os/coding'
+import { NyxComputerService } from '@nyx-os/computer'
 import {
   AbilityRegistry,
   CredentialsVault,
@@ -25,9 +27,11 @@ import {
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
 import { EARLIER_CHARACTERS, NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
+import { NyxPaymentsService } from '@nyx-os/payments'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService } from '@nyx-os/router'
-import { MAIL_SLOT, MODELS_SLOT, READER_SLOT, SEARCH_SLOT, type ModelHost, type ModelHosts } from '@nyx-os/slots'
+import { CODING_SLOT, MAIL_SLOT, MODELS_SLOT, READER_SLOT, SEARCH_SLOT, type ModelHost, type ModelHosts, type Recording } from '@nyx-os/slots'
+import { NyxVoiceService } from '@nyx-os/voice'
 import { openWorkspace, type Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
@@ -80,6 +84,10 @@ export interface NyxOsInstance {
   readonly mesh: NyxMeshService
   readonly router: NyxRouterService
   readonly goals: NyxGoalsService
+  readonly coding: NyxCodingService
+  readonly payments: NyxPaymentsService
+  readonly computer: NyxComputerService
+  readonly voice: NyxVoiceService
   readonly forge: NyxForgeService
   readonly channels: NyxChannelsService
   readonly agent: NyxAgentService
@@ -224,6 +232,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     receivedDir: join(homeDir, 'received'),
     schedulerIntervalMs: options.schedulerIntervalMs ?? 30_000,
   }))
+  const coding = await kernel.mount(new NyxCodingService({ dbPath: join(dbDir, 'coding.sqlite'), workspace }))
+  const payments = await kernel.mount(new NyxPaymentsService({ dbPath: join(dbDir, 'payments.sqlite') }))
+  const voice = await kernel.mount(new NyxVoiceService())
+  const computer = await kernel.mount(new NyxComputerService())
   const web = await kernel.mount(new NyxWebService({}))
 
   // What fills the slots. Everything before this line works without knowing any of them.
@@ -231,6 +243,14 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   fill(SEARCH_SLOT, SEARCH_MAKERS)
   fill(READER_SLOT, PAGE_READERS)
   fill(MAIL_SLOT, MAIL_WAYS)
+  fill(CODING_SLOT, CODING_AGENTS)
+  for (const way of PAYMENT_WAYS) payments.connect(way)
+  for (const driver of COMPUTER_DRIVERS) computer.connect(driver)
+  const writeDown = async ({ mimeType, bytes }: Recording, signal: AbortSignal): Promise<string> => (await llm.complete({
+    route: 'google/gemini-3.8-flash', purpose: 'auxiliary', signal,
+    messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words.', attachments: [{ kind: 'audio', mimeType, dataBase64: bytes.toString('base64') }] }],
+  })).text
+  for (const maker of [...VOICE_MAKERS, geminiVoice(writeDown)]) voice.connect(maker)
   abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
   if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
 
@@ -310,15 +330,11 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       let effectiveText = text
       for (const item of media) {
         if (item.kind === 'audio') {
-          const transcript = await llm.transcribeAudio({ dataBase64: item.dataBase64, mimeType: item.mimeType })
-            .then(r => r.text)
-            .catch(() => undefined)
-          if (transcript) {
-            effectiveText = `${effectiveText}\n[Voice]: ${transcript}`.trim()
-            attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64, transcript })
-          } else {
-            attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64 })
-          }
+          const { words, why, mayGoOn } = await voice.take({ bytes: Buffer.from(item.dataBase64, 'base64'), mimeType: item.mimeType })
+          if (words !== '') effectiveText = `${effectiveText}\n[Voice]: ${words}`.trim()
+          // The owner's own speech program is the only one that gets their voice. The provider of the model isn't.
+          else if (!mayGoOn) effectiveText = `${effectiveText}\n[A voice message that couldn't be turned into words. ${why}]`.trim()
+          if (mayGoOn) attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64, ...(words === '' ? {} : { transcript: words }) })
         } else if (item.kind === 'image') {
           attachments.push({ kind: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 })
         } else {
@@ -439,6 +455,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     mesh,
     router,
     goals,
+    coding,
+    payments,
+    computer,
+    voice,
     forge,
     channels,
     agent,

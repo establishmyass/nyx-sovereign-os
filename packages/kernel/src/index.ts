@@ -24,6 +24,7 @@ export {
   openVault,
   vaultKeyFrom,
 } from './vault.ts'
+export { answered } from './answered.ts'
 export { HiddenSecrets, findSecret, hideSecrets } from './hidden-secrets.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
@@ -53,6 +54,7 @@ export {
   type ToolPreExecuteDecision,
   type ToolPreExecuteRequest,
   type ToolTouch,
+  type ToolOutcome,
 } from './tools.ts'
 export {
   NyxHttpServer,

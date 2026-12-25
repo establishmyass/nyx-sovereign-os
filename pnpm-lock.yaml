@@ -111,6 +111,12 @@ importers:
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels
+      '@nyx-os/coding':
+        specifier: workspace:*
+        version: link:../coding
+      '@nyx-os/computer':
+        specifier: workspace:*
+        version: link:../computer
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
@@ -129,6 +135,9 @@ importers:
       '@nyx-os/mesh':
         specifier: workspace:*
         version: link:../mesh
+      '@nyx-os/payments':
+        specifier: workspace:*
+        version: link:../payments
       '@nyx-os/pulse':
         specifier: workspace:*
         version: link:../pulse
@@ -141,12 +150,51 @@ importers:
       '@nyx-os/slots':
         specifier: workspace:*
         version: link:../slots
+      '@nyx-os/voice':
+        specifier: workspace:*
+        version: link:../voice
       '@nyx-os/web':
         specifier: workspace:*
         version: link:../web
       '@nyx-os/workspace':
         specifier: workspace:*
         version: link:../workspace
+
+  packages/coding:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/pulse':
+        specifier: workspace:*
+        version: link:../pulse
+      '@nyx-os/router':
+        specifier: workspace:*
+        version: link:../router
+      '@nyx-os/sentinel':
+        specifier: workspace:*
+        version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@nyx-os/workspace':
+        specifier: workspace:*
+        version: link:../workspace
+
+  packages/computer:
+    dependencies:
+      '@nyx-os/browser':
+        specifier: workspace:*
+        version: link:../browser
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/sentinel':
+        specifier: workspace:*
+        version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
 
   packages/forge:
     dependencies:
@@ -208,6 +256,21 @@ importers:
         specifier: workspace:*
         version: link:../slots
 
+  packages/payments:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/pulse':
+        specifier: workspace:*
+        version: link:../pulse
+      '@nyx-os/sentinel':
+        specifier: workspace:*
+        version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
+
   packages/pulse:
     dependencies:
       '@nyx-os/kernel':
@@ -244,6 +307,15 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/voice:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
+
   packages/web:
     dependencies:
       '@nyx-os/agent':
@@ -258,6 +330,9 @@ importers:
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels
+      '@nyx-os/coding':
+        specifier: workspace:*
+        version: link:../coding
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
@@ -288,6 +363,9 @@ importers:
       '@nyx-os/slots':
         specifier: workspace:*
         version: link:../slots
+      '@nyx-os/voice':
+        specifier: workspace:*
+        version: link:../voice
 
   packages/workspace:
     dependencies:

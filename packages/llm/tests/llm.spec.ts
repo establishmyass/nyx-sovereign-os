@@ -152,16 +152,6 @@ describe('@nyx-os/llm', () => {
     expect(oai.length).toBe(3) // user + tool + follow-up visual frame user message
     const oaiVisual = oai[2]?.content as { type: string }[]
     expect(oaiVisual.some(p => p.type === 'image_url')).toBe(true)
-
-    const llm = new NyxLlmService()
-    llm.setAudioTranscriber(async input => ({ text: `decoded:${input.mimeType}`, provider: 'mock-stt' }))
-    llm.setSpeechSynthesizer(async input => ({ mimeType: 'audio/mpeg', dataBase64: Buffer.from(input.text).toString('base64'), provider: 'mock-tts' }))
-
-    const stt = await llm.transcribeAudio({ dataBase64: 'AAAA', mimeType: 'audio/ogg' })
-    expect(stt).toEqual({ text: 'decoded:audio/ogg', provider: 'mock-stt' })
-    const tts = await llm.synthesizeSpeech({ text: 'Hello Nyx' })
-    expect(tts.provider).toBe('mock-tts')
-    expect(Buffer.from(tts.dataBase64, 'base64').toString('utf8')).toBe('Hello Nyx')
   })
 
   it('attaches Anthropic ephemeral cache_control headers and retries transient 503 while honoring AbortSignal', async () => {

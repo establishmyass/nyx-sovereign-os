@@ -1,0 +1,170 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { CodingAgent } from '@nyx-os/slots'
+import { DoorWorkspace } from '@nyx-os/workspace'
+import { openAcp } from '../../adapters/src/index.ts'
+import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
+import { startDoorStandin, type DoorStandin } from '../../workspace/tests/support/door-standin.ts'
+import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+
+const PROGRAM = fileURLToPath(new URL('../../coding/tests/support/agent.mjs', import.meta.url))
+const DO = (...acts: object[]): string => `Do this. DO:${JSON.stringify(acts)}`
+const use = (name: string, args: object): StandinReply => ({ toolCalls: [{ name, arguments: args as Record<string, unknown> }] })
+const answersIn = (request: StandinRequest): string[] => request.messages.filter(message => message.role === 'tool').map(message => JSON.stringify(message.content))
+
+const standinAgent: CodingAgent = {
+  id: 'standin', name: 'Standin', company: 'Standin Inc', key: { name: 'CODING_STANDIN_KEY', label: 'Standin', page: 'https://keys.example.com' },
+  signIn: { plan: 'Standin plan', sites: ['example.com'], command: process.execPath, args: ['-e', 'console.log("https://login.example.com/device"); process.stdin.once("data", () => process.exit(0))'], env: {} },
+  open: place => openAcp({ command: process.execPath, args: [PROGRAM], env: place.key === '' ? {} : { KEY: place.key } }, place),
+}
+
+describe('a coding agent among everything else that she does', () => {
+  let folder: string
+  let door: DoorStandin
+  let model: DeepSeekStandin
+  let os: NyxOsInstance
+  let answer: (request: StandinRequest) => StandinReply
+  let asked: { sessionId: string, toolName: string, code: string, reason: string }[]
+  const headers = { authorization: 'Bearer app-token-0123456789' }
+  const api = async (path: string, body?: object): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, body === undefined ? { headers } : { method: 'POST', headers: { ...headers, origin: os.http.baseUrl }, body: JSON.stringify(body) })).json()
+  const git = (...args: string[]): string => execFileSync('git', args, { cwd: join(folder, 'work', 'site'), encoding: 'utf8' }).trim()
+
+  const yes = (): void => { os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { setTimeout(() => os.sentinel.decidePending(code, 'approve'), 1) }) }
+
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-coding-'))
+    mkdirSync(join(folder, 'work', 'site'), { recursive: true })
+    writeFileSync(join(folder, 'work', 'site', 'index.js'), 'one\n')
+    git('init', '-q', '-b', 'main')
+    door = await startDoorStandin(folder, join(folder, 'work'))
+    model = await startDeepSeekStandin({ replies: request => answer(request) })
+    os = await createNyxOs({
+      homeDir: join(folder, 'home'), workspace: new DoorWorkspace({ root: join(folder, 'work'), door: door.door }), port: 0, authToken: 'app-token-0123456789',
+      env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
+    })
+    await os.listen()
+    await (os.workspace as DoorWorkspace).look()
+    os.abilities.slot('coding-agents')?.fill(standinAgent)
+    asked = []
+    os.kernel.on<(typeof asked)[number]>('sentinel:approval-requested', (question) => { asked.push(question) })
+  })
+  afterEach(async () => {
+    await os.shutdown()
+    await model.close()
+    door.close()
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  it('works for her after the owner\'s yes, is asked about what leaves the workspace, and brings a branch back', async () => {
+    expect(os.tools.list().some(({ name }) => name === 'coding_agent')).toBe(false)
+    await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
+    expect(os.tools.list().some(({ name }) => name === 'coding_agent')).toBe(true)
+
+    const task = DO({ ask: { kind: 'execute', title: 'Run the tests', rawInput: { command: 'npm test' } } }, { ask: { kind: 'execute', title: 'Publish it', rawInput: { command: 'npm publish' } } }, { env: 1 }, { write: ['index.js', 'two\n'] })
+    answer = request => answersIn(request).length === 0 ? use('coding_agent', { op: 'start', project: 'site', task }) : { content: 'It is on a branch.' }
+    const chat = os.agent.chat({ sessionId: 'talk', message: 'Let the agent change index.js' })
+    await expect.poll(() => asked.length).toBe(1)
+    expect(asked[0]).toMatchObject({ sessionId: 'talk', toolName: 'coding_agent', reason: expect.stringContaining('She wants to give Standin a copy of the project "site", so Standin Inc gets to see it.') as string })
+    expect(existsSync(door.plugins)).toBe(false)
+    os.sentinel.decidePending(asked[0]?.code ?? '', 'approve')
+    await expect.poll(() => asked.length).toBe(2)
+    const [question] = os.sentinel.pendingApprovals()
+    expect(question).toMatchObject({ toolName: expect.stringContaining('coding_agent_step') as string, reason: 'She wants to send something to other people.', detail: expect.stringContaining('Standin wants to do this in its copy of the project:\nnpm publish') as string })
+    os.sentinel.decidePending(question?.code ?? '', 'deny')
+    expect((await chat).text).toBe('It is on a branch.')
+
+    const [job] = os.coding.list()
+    expect(job).toMatchObject({ state: 'done', branch: `agent/${job?.id}` })
+    expect(git('show', `${job?.branch}:index.js`)).toBe('two')
+    // Its own key went to it, and neither hers nor its own comes back to her.
+    expect(job?.report).toContain('"KEY":"key-for-the-agent"')
+    expect(job?.report).not.toContain('standin-key')
+    const heard = answersIn(model.requests.at(-1) as StandinRequest).join()
+    expect(heard).toContain('Run the tests')
+    expect(heard).not.toContain('key-for-the-agent')
+    expect(os.sentinel.hasOutsideText('talk')).toBe(true)
+    expect(JSON.stringify(await api('/api/coding'))).not.toContain('key-for-the-agent')
+  })
+
+  it('never gets a key that was hidden from her', async () => {
+    await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
+    writeFileSync(join(folder, 'work', 'notes.txt'), 'token: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n')
+    yes()
+    const run = (tool: string, args: Record<string, unknown>): Promise<{ output: string }> => os.tools.invoke(tool, args, { sessionId: 'talk', actor: 'nyx' })
+    const { output } = await run('fs_read', { path: 'notes.txt' })
+    expect(output).not.toContain('ghp_abc')
+    const sign = /token: ([^\\"]+)/.exec(output)?.[1] ?? ''
+    expect(sign.length).toBeGreaterThan(3)
+    await run('coding_agent', { op: 'start', project: 'site', task: DO({ say: `The token is ${sign}` }) })
+    expect(os.coding.list()[0]).toMatchObject({ state: 'done', report: `The token is ${sign}` })
+    expect(os.coding.list()[0]?.task).not.toContain('ghp_abc')
+  })
+
+  it('asks the owner once for a project, and after that only about what leaves the workspace', async () => {
+    await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
+    yes()
+    const run = async (args: object): Promise<any> => JSON.parse((await os.tools.invoke('coding_agent', args as Record<string, unknown>, { sessionId: 'talk', actor: 'nyx' })).output.replace(/^<<<.*>>>$/gm, ''))
+    const { id } = await run({ op: 'start', project: 'site', task: DO() })
+    expect(asked).toHaveLength(1)
+    // This chat has words from outside in it now, and that changes nothing for a step inside of the copy.
+    expect(os.sentinel.hasOutsideText('talk')).toBe(true)
+    await run({ op: 'start', project: 'site', task: DO({ ask: { kind: 'execute', title: 'Test', rawInput: { command: 'npm test' } } }) })
+    for (const args of [{ op: 'list' }, { op: 'wait', id }, { op: 'stop', id }, { op: 'go_on', id, task: DO({ ask: { kind: 'execute', title: 'Test', rawInput: { command: 'npm test' } } }) }]) await run(args)
+    expect(asked).toHaveLength(1)
+    const push = DO({ ask: { kind: 'execute', title: 'Push', rawInput: { command: 'git push' } } })
+    await run({ op: 'go_on', id, task: push })
+    await run({ op: 'go_on', id, task: push })
+    expect(asked).toHaveLength(3)
+    // A command that nobody could judge in time.
+    const before = Date.now()
+    await run({ op: 'go_on', id, task: DO({ ask: { kind: 'execute', title: 'x', rawInput: { command: `rm -${'rf'.repeat(3900)}!` } } }) })
+    expect(Date.now() - before).toBeLessThan(4000)
+  })
+
+  it('counts what a key pays for on the day and on the goal', async () => {
+    await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
+    os.router.setDailyBudget(2)
+    const before = os.router.dailySummary().totalCostUsd
+    yes()
+    await os.tools.invoke('coding_agent', { op: 'start', project: 'site', waitMinutes: 0, task: DO({ cost: 0.5 }, { cost: 2.5 }, { wait: 60_000 }) }, { sessionId: 'talk', actor: 'nyx' })
+    expect(await os.coding.wait(os.coding.list()[0]?.id ?? '', 20_000, 'talk')).toMatchObject({ state: 'stopped', usd: 2.5, note: 'What may be spent on one day is used up.' })
+    expect(os.router.dailySummary().totalCostUsd).toBeCloseTo(before + 2.5, 6)
+  })
+
+  it('is connected, shown and stopped in the app', async () => {
+    const find = (state: any): any => state.agents.find(({ id }: { id: string }) => id === 'standin')
+    const first = await api('/api/coding')
+    expect(first).toMatchObject({ ok: true, isPossible: true, isOn: false, signIn: null, jobs: [] })
+    expect(first.agents.map(({ name }: { name: string }) => name)).toEqual(['Claude Code', 'Codex', 'Gemini CLI', 'Standin'])
+    expect(find(first)).toMatchObject({ plan: 'Standin plan', isReady: false })
+    expect(await api('/api/coding/sign-in', { agent: 'gemini' })).toEqual({ ok: false, error: 'Gemini CLI works with a key only.' })
+    expect(await api('/api/coding/sign-in', { agent: 'nobody' })).toEqual({ ok: false, error: 'There is no such agent.' })
+
+    await api('/api/coding/sign-in', { agent: 'standin' })
+    await expect.poll(async () => (await api('/api/coding')).signIn?.links).toEqual(['https://login.example.com/device'])
+    await api('/api/coding/sign-in/say', { words: 'ABCD-1234' })
+    await expect.poll(async () => (await api('/api/coding')).signIn?.state).toBe('done')
+    expect(find(await api('/api/coding/sign-in/stop', {}))).toMatchObject({ isSignedIn: true, isReady: true })
+    // The code stands nowhere.
+    for (const file of ['settings.json', 'state/coding.sqlite', 'state/coding.sqlite-wal']) expect(readFileSync(join(folder, 'home', file), 'latin1')).not.toContain('ABCD-1234')
+
+    yes()
+    await os.tools.invoke('coding_agent', { op: 'start', project: 'site', waitMinutes: 0, task: DO({ wait: 60_000 }) }, { sessionId: 'talk', actor: 'nyx' })
+    const [{ id } = { id: '' }] = os.coding.list()
+    expect((await api('/api/coding')).jobs[0]).toMatchObject({ id, agent: 'Standin', project: 'site', state: 'working' })
+    expect((await api('/api/coding/stop', { id })).jobs[0]).toMatchObject({ id, state: 'stopped' })
+    expect(find(await api('/api/coding/sign-out', { agent: 'standin' }))).toMatchObject({ isReady: false })
+    for (const path of ['/api/coding', '/api/coding/sign-in']) expect((await fetch(`${os.http.baseUrl}${path}`, { method: path.endsWith('in') ? 'POST' : 'GET' })).status).toBe(401)
+  })
+
+  it('is gone for her while the owner has it switched off', async () => {
+    await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
+    os.abilities.turn('coding-agents', false)
+    expect(await os.tools.invoke('coding_agent', { op: 'start', project: 'site', task: DO() }, { sessionId: 'talk', actor: 'nyx' })).toMatchObject({ ok: false, output: expect.stringContaining('"Coding agents" is switched off') as string })
+    expect(os.coding.list()).toEqual([])
+  })
+})
