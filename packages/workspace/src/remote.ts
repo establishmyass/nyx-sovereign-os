@@ -6,7 +6,7 @@
 
 import { lstatSync } from 'node:fs'
 import { request, type IncomingMessage } from 'node:http'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { PassThrough, Transform } from 'node:stream'
 import { isInsidePath, readFrames } from './door/frames.ts'
 import type { DoorStatus, JobName, KeptFile, OpenFile, Workspace, WorkspaceAddress, WorkspaceFile } from './types.ts'
@@ -157,15 +157,20 @@ export class DoorWorkspace implements Workspace {
 
   async save(folder: string, name: string, content: Buffer): Promise<string> {
     const { path } = await this.json({ method: 'POST', path: '/save', query: { folder, name }, body: content })
-    return String(path).slice(0, 5000)
+    // The name is the app's own, with a number before it when it was taken.
+    const [place, plain] = [`${folder.replace(/\/+$/, '')}/`.replace(/^\.?\//, ''), basename(name).replace(/^\.+/, '') || 'file']
+    const number = String(path).startsWith(place) && String(path).endsWith(plain) ? String(path).slice(place.length, -plain.length) : '?'
+    if (!/^(?:\d{1,6} )?$/.test(number)) throw new WorkspaceAwayError('it saved the file under another name')
+    return `${place}${number}${plain}`
   }
 
   async makeFolder(path: string): Promise<void> { await this.json({ method: 'POST', path: '/folder', query: { path } }) }
 
   async take(path: string, most: number): Promise<{ readonly name: string, readonly content: Buffer }> {
     const answer = await this.work({ path: '/take', query: { path, most: String(most) } })
-    if (answer.statusCode !== 200) throw new Error(String((JSON.parse((await readAll(answer, 10_000)).toString('utf8')) as { error?: unknown }).error).slice(0, 1000))
-    return { name: nameOf(answer), content: await readAll(answer, most) }
+    // Why is for the container to say, and a program there could say anything.
+    if (answer.statusCode !== 200) { answer.destroy(); throw new Error(`"${path}" can't be taken from her workspace. It isn't there, it is no file of the workspace, or it is too large.`) }
+    return { name: basename(path), content: await readAll(answer, most) }
   }
 
   async open(path: string): Promise<OpenFile | undefined> {
