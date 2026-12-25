@@ -29,13 +29,14 @@ import {
   executeForgedTool,
   validateForgedToolInput,
 } from './executor.ts'
+import { PluginSignIns } from './mcp-sign-in.ts'
 import {
-  StdioMcpPool,
-  callMcpServerTool,
-  listMcpServerTools,
+  PluginClients,
+  PluginHttpError,
   sanitizeMcpSlug,
   type McpServerConfig,
   type McpServerRecord,
+  type McpToolDescriptor,
   type McpTransportKind,
 } from './mcp.ts'
 import { ForgeStore } from './store.ts'
@@ -62,15 +63,14 @@ export {
 } from './connectors.ts'
 export {
   MCP_PROTOCOL_VERSION,
-  StdioMcpPool,
-  callMcpServerTool,
-  listMcpServerTools,
+  PluginHttpError,
   sanitizeMcpSlug,
   type McpServerConfig,
   type McpServerRecord,
   type McpToolDescriptor,
   type McpTransportKind,
 } from './mcp.ts'
+export { PluginSignIns, SignInProblem, isAtHome, whoSheIs } from './mcp-sign-in.ts'
 export {
   FORGED_TOOL_NAME_PATTERN,
   ForgeExecutionError,
@@ -148,7 +148,12 @@ export class NyxForgeService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private readonly mountedDisposers = new Map<string, Disposer>()
   private readonly mcpDisposers = new Map<string, Disposer[]>()
-  private readonly stdioPool = new StdioMcpPool()
+  private readonly plugins = new PluginClients({
+    resolveSecret: name => this.resolveSecret(name),
+    fetchFn: (input, init) => (this.opts.fetchFn ?? fetch)(input, init),
+    renew: async (name, isRefused) => this.signIns?.renew(name, isRefused) ?? false,
+  })
+  private signIns: PluginSignIns | undefined
   private storeInstance: ForgeStore | undefined
   private toolsRegistry: ToolRegistry | undefined
   private book: AccountBook | undefined
@@ -202,21 +207,11 @@ export class NyxForgeService extends BaseNyxService {
       const mountedName = `mcp_${srvSlug}_${sanitizeMcpSlug(tool.name)}`
       const dispose = registry.register(defineTool({
         name: mountedName,
-        description: `[MCP:${record.name}] ${tool.description}`,
+        description: `[${record.config.label ?? record.name}] ${tool.description}`,
         parameters: {},
         rawInputSchema: tool.inputSchema,
         execute: async (args) => {
-          const raw = await callMcpServerTool(
-            record.transport,
-            record.config,
-            tool.name,
-            args,
-            name => this.resolveSecret(name),
-            this.opts.fetchFn ?? fetch,
-            this.stdioPool,
-            record.name,
-          )
-          const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? null)
+          const text = await this.usePlugin(record, tool.name, args)
           const vault = this.kernelRef?.get<CredentialsVault>('vault')
           return vault === undefined ? text : vault.redact(text)
         },
@@ -313,6 +308,7 @@ export class NyxForgeService extends BaseNyxService {
     const vault = kernel.get<CredentialsVault>('vault')
     const timeZone = (): string => kernel.get<{ ownerTimeZone?: () => string } & NyxService>('agent')?.ownerTimeZone?.() ?? 'UTC'
     if (vault !== undefined) {
+      this.signIns = new PluginSignIns({ vault, fetchFn: this.opts.fetchFn ?? fetch })
       this.book = new AccountBook({
         settings: kernel.get<SettingsStore>('settings') ?? new SettingsStore(),
         vault,
@@ -514,7 +510,7 @@ export class NyxForgeService extends BaseNyxService {
   override stop(): void {
     while (this.disposers.length > 0) this.disposers.pop()?.()
     this.unmountAll()
-    this.stdioPool.closeAll()
+    this.plugins.closeAll()
     this.toolsRegistry = undefined
     this.storeInstance?.close()
     this.storeInstance = undefined
@@ -522,66 +518,46 @@ export class NyxForgeService extends BaseNyxService {
     super.stop()
   }
 
+  /** Add a plugin, or change one. It is kept only when it answers with its tools. */
   async connectMcpServer(input: {
     readonly name: string
     readonly transport: McpTransportKind
     readonly config: McpServerConfig
   }): Promise<McpServerRecord> {
-    const cleanName = sanitizeMcpSlug(input.name)
-    this.stdioPool.evict(cleanName)
-    const discovered = await listMcpServerTools(
-      input.transport,
-      input.config,
-      name => this.resolveSecret(name),
-      this.opts.fetchFn ?? fetch,
-      this.stdioPool,
-      cleanName,
-    )
-    const saved = this.store.upsertMcpServer({
-      name: cleanName,
-      transport: input.transport,
-      config: input.config,
-      enabled: true,
-      tools: discovered,
-      lastError: '',
-    })
+    const name = sanitizeMcpSlug(input.name)
+    this.plugins.evict(name)
+    let tools: readonly McpToolDescriptor[]
+    try {
+      tools = await this.plugins.tools(name, input.transport, input.config)
+    } catch (error) {
+      // What was tried stays open under the plugin's name. The one from before has to work on.
+      this.plugins.evict(name)
+      throw error
+    }
+    const saved = this.store.upsertMcpServer({ name, transport: input.transport, config: input.config, enabled: true, tools, lastError: '' })
     this.mountMcpRecord(saved)
     return saved
   }
 
+  /** Read a plugin's tools again. What goes wrong stands in the answer. */
   async syncMcpServer(name: string): Promise<McpServerRecord> {
-    const existing = this.store.getMcpServer(sanitizeMcpSlug(name))
-    if (existing === undefined) throw new ForgeValidationError(`MCP server "${name}" not found.`)
-    this.stdioPool.evict(existing.name)
+    const plugin = this.pluginCalled(name)
+    this.plugins.evict(plugin.name)
     try {
-      const discovered = await listMcpServerTools(
-        existing.transport,
-        existing.config,
-        key => this.resolveSecret(key),
-        this.opts.fetchFn ?? fetch,
-        this.stdioPool,
-        existing.name,
-      )
-      const saved = this.store.upsertMcpServer({
-        name: existing.name,
-        transport: existing.transport,
-        config: existing.config,
-        enabled: existing.enabled,
-        tools: discovered,
-        lastError: '',
-      })
+      const saved = this.store.upsertMcpServer({ ...plugin, tools: await this.plugins.tools(plugin.name, plugin.transport, plugin.config), lastError: '' })
       this.mountMcpRecord(saved)
       return saved
     } catch (error) {
-      return this.store.upsertMcpServer({
-        name: existing.name,
-        transport: existing.transport,
-        config: existing.config,
-        enabled: existing.enabled,
-        tools: existing.tools,
-        lastError: error instanceof Error ? error.message : String(error),
-      })
+      return this.store.upsertMcpServer({ ...plugin, lastError: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  /** Switch a plugin off without losing its key, and on again. */
+  async switchMcpServer(name: string, isOn: boolean): Promise<McpServerRecord> {
+    const plugin = this.store.upsertMcpServer({ ...this.pluginCalled(name), enabled: isOn })
+    this.plugins.evict(plugin.name)
+    this.mountMcpRecord(plugin)
+    return isOn ? this.syncMcpServer(plugin.name) : plugin
   }
 
   listMcpServers(): McpServerRecord[] {
@@ -591,8 +567,51 @@ export class NyxForgeService extends BaseNyxService {
   removeMcpServer(name: string): boolean {
     const slug = sanitizeMcpSlug(name)
     this.unmountMcpServer(slug)
-    this.stdioPool.evict(slug)
+    this.plugins.evict(slug)
+    this.signIns?.forget(slug)
     return this.store.deleteMcpServer(slug)
+  }
+
+  /** Begin to sign the owner in at a plugin's service. It answers with the address for the owner's browser. */
+  async beginPluginSignIn(input: { readonly name: string, readonly address: URL, readonly challenge: string, readonly returnTo: string, readonly clientPage?: string }): Promise<{ readonly url: string, readonly state: string }> {
+    return this.needSignIns().begin(sanitizeMcpSlug(input.name), input.address, input.challenge, input.returnTo, input.clientPage)
+  }
+
+  /** The owner came back from there. The plugin's token is in the vault from now on. */
+  async finishPluginSignIn(back: { readonly state: string, readonly code: string, readonly error: string, readonly issuer: string }): Promise<string> {
+    return this.needSignIns().finish(back)
+  }
+
+  private needSignIns(): PluginSignIns {
+    if (this.signIns === undefined) throw new ForgeValidationError('Signing in needs a place for keys.')
+    return this.signIns
+  }
+
+  private pluginCalled(name: string): McpServerRecord {
+    const plugin = this.store.getMcpServer(sanitizeMcpSlug(name))
+    if (plugin === undefined) throw new ForgeValidationError(`There is no plugin "${name}".`)
+    return plugin
+  }
+
+  private async usePlugin(plugin: McpServerRecord, tool: string, args: Record<string, unknown>): Promise<string> {
+    try {
+      const said = await this.plugins.use(plugin.name, plugin.transport, plugin.config, tool, args)
+      this.notePluginTrouble(plugin.name, '')
+      return said
+    } catch (error) {
+      if (!(error instanceof PluginHttpError) || error.status !== 401) throw error
+      // The owner sees it on the page Connections, and she can say what to do.
+      this.notePluginTrouble(plugin.name, error.message)
+      const label = plugin.config.label ?? plugin.name
+      throw new Error(plugin.config.isSignedIn === true
+        ? `${label} doesn't know the owner's sign-in any more. The owner can sign in again under Connections, Plugins.`
+        : `${label} refused its token. The owner can change it under Connections, Plugins.`)
+    }
+  }
+
+  private notePluginTrouble(name: string, lastError: string): void {
+    const plugin = this.store.getMcpServer(name)
+    if (plugin !== undefined && plugin.lastError !== lastError) this.store.upsertMcpServer({ ...plugin, lastError })
   }
 
   stageDraft(input: StageDraftInput): ActionDraftRecord {

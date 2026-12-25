@@ -173,7 +173,7 @@ export class SkillStore {
       const slug = asStr(row.slug)
       const dir = join(this.skillsDir, slug)
       const path = join(dir, 'SKILL.md')
-      if ((existsSync(path) ? readFileSync(path, 'utf8') : '') !== asStr(row.previous_md)) throw new Error('This playbook changed after she wrote this, so nothing was replaced. Say no to it, and ask her again.')
+      if ((existsSync(path) ? readFileSync(path, 'utf8') : '') !== asStr(row.previous_md)) throw new Error('This skill changed after she wrote this, so nothing was replaced. Say no to it, and ask her again.')
       mkdirSync(dir, { recursive: true })
       writeFileSync(path, asStr(row.proposed_md), 'utf8')
     }
@@ -210,11 +210,11 @@ export class SkillStore {
 
   /** What the owner wrote or changed themselves. */
   save(slug: string | undefined, input: { readonly name: string, readonly description: string, readonly triggers: readonly string[], readonly stepsMarkdown: string }): SkillEntry {
-    if (input.name.trim() === '' || input.stepsMarkdown.trim() === '') throw new Error('A playbook needs a name and its steps.')
+    if (input.name.trim() === '' || input.stepsMarkdown.trim() === '') throw new Error('A skill needs a name and its steps.')
     const known = slug === undefined ? undefined : this.listSkills().find(skill => skill.slug === slug)
-    if (slug !== undefined && known === undefined) throw new Error('This playbook is gone.')
+    if (slug !== undefined && known === undefined) throw new Error('This skill is gone.')
     const other = this.called(input.name)
-    if (other !== undefined && other.slug !== known?.slug) throw new Error(`There is a playbook "${other.name}" already.`)
+    if (other !== undefined && other.slug !== known?.slug) throw new Error(`There is a skill "${other.name}" already.`)
     const folder = known?.slug ?? this.freeSlug(input.name)
     const path = join(this.skillsDir, folder, 'SKILL.md')
     const rendered = renderSkillMd(input)
