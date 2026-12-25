@@ -55,6 +55,8 @@ export default async function ({ page, api, answer, until, wait, folder }) {
       else await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...spot([0.5, 0.5]), deltaX: 0, deltaY: 200 })
       await arrives('The page moves', item => item.type === 'mouseWheel' && item.deltaY > 50)
 
+      // The page glides on for a moment.
+      for (let before = -1; before !== browser.hand.length; await wait(400)) before = browser.hand.length
       browser.hand.length = 0
       await page.press('Drag', '.keys')
       await move([0.1, 0.5], [0.5, 0.5], [0.9, 0.5])
