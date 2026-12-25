@@ -99,7 +99,7 @@ export interface NyxForgeOptions {
   readonly registerTools?: boolean
   readonly autoQuarantineDrift?: boolean
   readonly fetchFn?: typeof fetch
-  /** Where files from mail go, and where files for mail come from. */
+  /** Where files from mail go, where files for mail come from, and where the program of a plugin starts. */
   readonly workspaceRoot?: string
 }
 
@@ -184,11 +184,7 @@ export class NyxForgeService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private readonly mountedDisposers = new Map<string, Disposer>()
   private readonly mcpDisposers = new Map<string, Disposer[]>()
-  private readonly plugins = new PluginClients({
-    resolveSecret: name => this.resolveForTool(name),
-    reach: (url, init, isSeen) => this.reach(url, init, isSeen),
-    renew: async (name, isRefused) => this.signIns?.renew(name, isRefused) ?? false,
-  })
+  private readonly plugins: PluginClients
   private signIns: PluginSignIns | undefined
   private storeInstance: ForgeStore | undefined
   private toolsRegistry: ToolRegistry | undefined
@@ -197,6 +193,12 @@ export class NyxForgeService extends BaseNyxService {
   constructor(options: NyxForgeOptions = {}) {
     super('forge')
     this.opts = options
+    this.plugins = new PluginClients({
+      resolveSecret: name => this.resolveForTool(name),
+      reach: (url, init, isSeen) => this.reach(url, init, isSeen),
+      renew: async (name, isRefused) => this.signIns?.renew(name, isRefused) ?? false,
+      folder: options.workspaceRoot,
+    })
   }
 
   private get store(): ForgeStore {
