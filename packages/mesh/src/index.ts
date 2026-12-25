@@ -355,9 +355,9 @@ export class NyxMeshService extends BaseNyxService {
   /** All three start off: most people have none of this, and what is connected switches itself on. */
   private abilities(hosts: Slot<ModelHosts>): readonly Ability[] {
     return [
-      { id: 'computers', order: 130, name: 'Your other computers', about: 'Runs commands on other computers and devices of yours.', tools: /^(?:ssh_|mesh_(?!iot_))/, startsOff: true, isInUse: () => this.listNodes().some(node => this.takesCommands(node)) },
+      { id: 'computers', order: 130, name: 'Your other computers', about: 'Runs commands on other computers and devices of yours.', tools: /^(?:ssh_|mesh_(?!iot_))/, words: /\b(?:ssh|my (?:pc|laptop|mac|computer|desktop|phone)|other computer)\b|我的电脑|另一台/, startsOff: true, isInUse: () => this.listNodes().some(node => this.takesCommands(node)) },
       {
-        id: 'home', order: 140, name: 'Smart home', about: 'Sees and changes lights, heating, sensors and locks through Home Assistant.', tools: /^mesh_iot_control$/, startsOff: true, isInUse: () => !this.homeKeys().includes(''),
+        id: 'home', order: 140, name: 'Smart home', about: 'Sees and changes lights, heating, sensors and locks through Home Assistant.', tools: /^mesh_iot_control$/, words: /\b(?:lights?|lamps?|heating|thermostat|temperature|locks?|unlock|garage|blinds|sensors?|at home)\b|灯|暖气|空调|温度|门锁|窗帘|家里/, startsOff: true, isInUse: () => !this.homeKeys().includes(''),
         keys: [{ name: 'HOME_ASSISTANT_URL', label: 'Home Assistant: address' }, { name: 'HOME_ASSISTANT_TOKEN', label: 'Home Assistant: token' }],
       },
       {

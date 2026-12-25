@@ -21,6 +21,10 @@ export interface Ability {
   readonly about: string
   /** The names of its tools. */
   readonly tools?: RegExp
+  /** Words in a message that say that she will need it. They only spare her a step: what they miss, she looks up. */
+  readonly words?: RegExp
+  /** What is in it right now, such as the names of the plugins, for the one line about it that she always sees. */
+  readonly now?: () => string
   /** Off until the owner wants it, because most people never need it. */
   readonly startsOff?: boolean
   /** The owner has connected something for it. That says as much as switching it on. */

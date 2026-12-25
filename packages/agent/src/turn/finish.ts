@@ -4,7 +4,9 @@
  * @module @nyx-os/agent/turn/finish
  */
 
+import { toolToJsonSchema, type NyxTool } from '@nyx-os/kernel'
 import { LlmAnswerError, type LlmAttachment, type LlmToolCall } from '@nyx-os/llm'
+import { howItWorks } from '../tool-router.ts'
 import { filesOf } from './files.ts'
 import { withoutRepeats } from './guards.ts'
 import { resultOf, type Answer, type Turn, type TurnContext } from './turn.ts'
@@ -92,14 +94,24 @@ function keepResult(ctx: TurnContext, turn: Turn, call: LlmToolCall, output: str
   ctx.keep(turn.run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: output, ...(files.length > 0 ? { attachments: files } : {}) })
 }
 
+/** She can know the name of a tool from an old conversation, without having seen how it works. A guess at that doesn't run. */
+function explainUnseen({ tools, foundTools }: TurnContext['parts'], { session, shownTools, allowedTools }: Turn, { name, arguments: args }: LlmToolCall): string | undefined {
+  const tool = tools?.list().find(item => item.name === name)
+  if (tool === undefined || shownTools === undefined || shownTools.has(name) || allowedTools?.has(name) === false) return undefined
+  foundTools.add(session.id, [tool.behind ?? name])
+  // Behind another one, it is a name from before. It still means the same step.
+  return tool.behind === undefined ? howItWorks(toolToJsonSchema(tool as NyxTool<never, unknown>), args) : undefined
+}
+
 /** `callId` stays the same after a restart, unlike the ids of some models, which repeat within a run. */
 async function runTool(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: string): Promise<void> {
   const { parts } = ctx
   const { run, req } = turn
   if (parts.tools === undefined) return
   ctx.publish(run, req, { type: 'tool-start', call })
-  const result = call.argumentsError !== undefined
-    ? { ok: false, output: `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
+  const unseen = call.argumentsError === undefined ? explainUnseen(parts, turn, call) : undefined
+  const result = call.argumentsError !== undefined || unseen !== undefined
+    ? { ok: false, output: unseen ?? `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
     : await parts.tools.invoke(call.name, call.arguments, {
       sessionId: turn.session.id,
       actor: turn.actor,
@@ -111,7 +123,7 @@ async function runTool(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: 
     })
   // This step ends after the restart, so leave it open.
   if (parts.isStopping && run.durable) return
-  if (/^memory_(?:remember|supersede)$/.test(call.name)) turn.hasRemembered = true
+  if (/^memory_(?:remember|supersede)$/.test(parts.tools.stepOf(call.name, call.arguments).name)) turn.hasRemembered = true
   if (call.name === 'memory_learn' && result.ok) turn.hasLearned = true
   const output = result.output + turn.repeated.note(call.name, call.arguments, result.output)
   ctx.publish(run, req, { type: 'tool-end', call, ok: result.ok, ...(result.blocked === true ? { blocked: true } : {}), output })

@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/request
  */
 
-import type { NyxToolSchema } from '@nyx-os/kernel'
+import { toolToJsonSchema, type NyxTool, type NyxToolSchema } from '@nyx-os/kernel'
 import type { LlmMessage, LlmStreamRequest } from '@nyx-os/llm'
 import { NOTES_PROMPT, chooseCut, historyLimit, isTooLong, presentNotes, renderForNotes, roughNotes, squeezeTurn, trimOldTurns, type ConversationNotes } from '../context.ts'
 import { assertWithinBudget } from '../helpers.ts'
@@ -12,7 +12,7 @@ import { ownerTime } from '../owner-time.ts'
 import type { AgentParts, Route } from '../parts.ts'
 import { ATTACHED_FILE } from '../received-files.ts'
 import { repairToolTranscript, type StoredMessageRecord } from '../session-store.ts'
-import { selectToolsForTurn } from '../tool-router.ts'
+import { selectTools } from '../tool-router.ts'
 import type { Turn } from './turn.ts'
 
 const SAY_WHERE_IT_STANDS = 'Don\'t call a tool now. Say what you did, what you found and what is left to do.'
@@ -28,6 +28,7 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   const { route, fallbackRoute } = turn.route
   const { notes, rows } = await readConversation(parts, turn)
   const tools = toolsFor(parts, turn)
+  turn.shownTools = new Set(tools.map(({ name }) => name))
   return {
     // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
     route: hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route,
@@ -51,18 +52,19 @@ function whyLast({ repeated, run, steps, maxSteps }: Turn): string | undefined {
   return steps >= maxSteps && maxSteps > 1 ? NO_STEPS_LEFT : undefined
 }
 
-/** Read again before each step, because she may have made a tool or added a plugin. */
-function toolsFor(parts: AgentParts, { session, role, helper, allowedTools }: Turn): NyxToolSchema[] {
-  const usable = (parts.tools?.toJsonSchemas() ?? [])
-    .filter(({ name }) => allowedTools === undefined || allowedTools.has(name))
-    // Most chats have no file, so there it would only cost attention.
-    .filter(({ name }) => name !== ATTACHED_FILE || (parts.received?.list(session.id).length ?? 0) > 0)
-  return selectToolsForTurn(usable, {
-    role,
-    mode: parts.options.toolLoadingMode ?? 'role-smart',
-    sessionUnlocked: parts.foundTools.get(session.id) ?? new Set<string>(),
-    ...(helper !== undefined && helper.allowedTools.length > 0 ? { allowedTools: helper.allowedTools } : {}),
-  })
+/** Read again before each step, because she may have found or made a tool, or added a plugin. */
+function toolsFor({ tools, received, foundTools, abilities, options }: AgentParts, turn: Turn): NyxToolSchema[] {
+  const { session, allowedTools, toolsThere } = turn
+  const all = tools?.list() ?? []
+  // What her last step brought, a tool of her own or a plugin, she wants to use now.
+  if (toolsThere !== undefined) foundTools.add(session.id, all.map(({ name }) => name).filter(name => !toolsThere.has(name)).slice(0, 16))
+  turn.toolsThere = new Set(all.map(({ name }) => name))
+  // Most chats have no file, so there it would only cost attention.
+  const hasFile = (received?.list(session.id).length ?? 0) > 0
+  const usable = all.filter(({ name }) => (allowedTools === undefined || allowedTools.has(name)) && (name !== ATTACHED_FILE || hasFile))
+  if (hasFile) foundTools.add(session.id, [ATTACHED_FILE])
+  const shown = options.toolLoadingMode === 'all' ? usable : selectTools(usable, foundTools.in(session.id), allowedTools !== undefined, name => abilities.ofTool(name) !== undefined)
+  return shown.slice(0, 128).map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>))
 }
 
 const hasPicture = (rows: readonly StoredMessageRecord[]): boolean => rows.some(row => row.attachments?.some(item => item.kind === 'image') === true)

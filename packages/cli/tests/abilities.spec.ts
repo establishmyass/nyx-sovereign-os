@@ -110,7 +110,8 @@ describe('what she knows about her own tools', () => {
     await boot()
     switchAllOn()
     const text = (await use('tool_search', { query: ' ' })).output
-    for (const { name } of all()) expect(text).toContain(name)
+    // A step behind another tool isn't one more thing to know.
+    for (const { name, behind } of all()) expect(new RegExp(`\\b${name}\\b`).test(text), name).toBe(behind === undefined)
     expect(text.length).toBeLessThan(6000)
     expect(text).toMatch(/Missing for server_look, server_change: .*set up on a server with Docker/)
     expect(await search('restart the server')).toContainEqual(expect.objectContaining({ name: 'server_change', missing: expect.stringContaining('on a server with Docker') }))

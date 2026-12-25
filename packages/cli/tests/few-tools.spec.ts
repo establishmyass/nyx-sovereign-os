@@ -1,0 +1,163 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ALWAYS_THERE } from '@nyx-os/agent'
+import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
+import { stepBehind } from '../../web/app/js/steps.js'
+import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+
+describe('the few tools that are always there, and the way to the others', () => {
+  let folder: string
+  let os: NyxOsInstance
+  let model: DeepSeekStandin
+
+  async function boot(replies: readonly StandinReply[] = []): Promise<void> {
+    model = await startDeepSeekStandin({ replies: [...replies, ...Array.from({ length: 20 }, () => ({ content: 'Done.' }))] })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
+    os.memory.updatePersona({ ownerTitle: 'Sam' })
+  }
+  const say = (message: string, more: object = {}): Promise<unknown> => os.agent.chat({ message, sessionId: 's', ...more })
+  const seen = (index: number): string[] => (model.requests.at(index)?.tools ?? []).map(tool => tool.function.name)
+  const prompt = (): string => String(model.requests.at(-1)?.messages[0]?.content)
+  const lastResult = (): string => String(model.requests.at(-1)?.messages.findLast(message => message.role === 'tool')?.content)
+  const made: string[] = []
+  const add = (name: string, more: Partial<NyxTool> = {}): void => { os.tools.register(defineTool({ name, description: `Does ${name}.`, parameters: {}, execute: () => { made.push(name); return 'ran' }, ...more })) }
+
+  beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-few-')); made.length = 0 })
+  afterEach(async () => {
+    await os.shutdown()
+    await model.close()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('sends twelve tools with a message that needs none, and one line for every other ability', async () => {
+    await boot()
+    await say('hello')
+    expect(seen(-1)).toEqual(ALWAYS_THERE)
+    expect(ALWAYS_THERE).toHaveLength(12)
+    expect(JSON.stringify(model.requests.at(-1)?.tools).length + prompt().length).toBeLessThan(18_000)
+    const lines = [...prompt().matchAll(/^- ([a-z-]+): /gm)].map(([, id]) => id)
+    // Every ability that is on and has more to offer stands there, and what is off is only named.
+    const more = os.abilities.list().filter(({ id }) => os.abilities.isOn(id) && os.tools.list().some(({ name, behind }) => behind === undefined && !ALWAYS_THERE.includes(name) && os.abilities.ofTool(name)?.id === id)).map(({ id }) => id)
+    expect(lines).toEqual(more)
+    expect(more.length).toBeGreaterThan(10)
+    expect(prompt()).toMatch(/switched off: .*Smart home/)
+    // Everything that she has is reached from there, in one step.
+    const reached = new Set(ALWAYS_THERE)
+    for (const id of more) for (const { name } of (JSON.parse((await os.tools.invoke('tool_search', { query: id }, { sessionId: 'x', actor: 'owner' })).output) as { found: { name: string }[] }).found) reached.add(name)
+    expect(os.tools.list().filter(({ behind }) => behind === undefined).map(({ name }) => name).filter(name => !reached.has(name))).toEqual([])
+  })
+
+  it.each([
+    ['Any new mail today?', 'mail_search'], ['今天有什么会议？', 'calendar_look'], ['Tell Anna on Telegram that I am late', 'channel_send'], ['Track my workouts', 'tracker_make'], ['Forget what I said about Bob', 'memory_forget'], ['Buy the blue one', 'browser'], ['What did you spend this week?', 'router_status'],
+  ])('has at hand what a message is about: %s', async (message, tool) => {
+    await boot()
+    await say(message)
+    expect(seen(-1)).toContain(tool)
+    expect(seen(-1).slice(0, 12)).toEqual(ALWAYS_THERE)
+    expect(seen(-1).length).toBeLessThan(26)
+  })
+
+  it('keeps what she found for the whole conversation, also after a restart, and for no other one', async () => {
+    await boot([{ toolCalls: [{ name: 'tool_search', arguments: { query: 'plans to look at the drafts' } }] }, { toolCalls: [{ name: 'draft_list', arguments: {} }] }])
+    await say('What waits for me?')
+    expect(seen(1)).toContain('draft_list')
+    await say('Thanks')
+    expect(seen(-1)).toContain('draft_list')
+    await say('hello', { sessionId: 'other' })
+    expect(seen(-1)).toEqual(ALWAYS_THERE)
+    await os.shutdown()
+    await model.close()
+    await boot()
+    await say('And now?')
+    expect(seen(-1)).toEqual([...ALWAYS_THERE, 'draft_list'])
+  })
+
+  it('has every tool that a skill or a rule of the owner names', async () => {
+    await boot()
+    os.agent.saveSkill(undefined, { name: 'Weekly look', description: 'How the week is closed', stepsMarkdown: 'Look at router_status, then at library_look.', triggers: ['weekly look'] })
+    await say('Do the weekly look')
+    expect(seen(-1)).toEqual(expect.arrayContaining(['router_status', 'library_look']))
+  })
+
+  it('runs a step that she knows from before when it is asked for in the right way, and explains it otherwise', async () => {
+    await boot([
+      { toolCalls: [{ name: 'lamp_turn', arguments: { colour: 'red' } }] },
+      { toolCalls: [{ name: 'lamp_turn', arguments: { on: true } }] },
+      { content: 'It is on.' },
+      { toolCalls: [{ name: 'lamp_dim', arguments: { on: true } }] },
+    ])
+    os.abilities.add({ id: 'lamps', order: 500, name: 'Lamps', about: 'Turns lamps.', tools: /^lamp_/ })
+    const parameters = { on: { type: 'boolean', required: true, description: 'Whether it shines.' } } as const
+    add('lamp_turn', { parameters }); add('lamp_dim', { parameters })
+    await say('hello')
+    expect(seen(0)).not.toContain('lamp_turn')
+    expect(String(model.requests[1]?.messages.at(-1)?.content)).toMatch(/had not seen yet how "lamp_turn" works[\s\S]*Whether it shines/)
+    expect(seen(1)).toContain('lamp_turn')
+    expect(made).toEqual(['lamp_turn'])
+    await say('dim it')
+    expect(made).toEqual(['lamp_turn', 'lamp_dim'])
+  })
+
+  it('shows a helper or a plan with a few tools exactly those, and reaches nothing behind them that they may not use', async () => {
+    await boot([{ toolCalls: [{ name: 'memory_recall', arguments: { where: 'chats', query: 'bank' } }] }])
+    const allowedTools = new Set(['memory_recall', 'fs_list', 'draft_list'])
+    await say('hello', { allowedTools })
+    expect(seen(0).sort()).toEqual(['draft_list', 'fs_list', 'memory_recall'])
+    expect(prompt()).not.toContain('What else you can do')
+    expect(lastResult()).toContain('"session_recall" is not available in this conversation')
+    const ctx = { sessionId: 's', actor: 'owner' as const, allowedTools }
+    expect(await os.tools.invoke('fs_read', { path: 'x', list: true }, ctx)).toMatchObject({ ok: false, blocked: true })
+    expect(await os.tools.invoke('fs_list', {}, ctx)).toMatchObject({ ok: true })
+  })
+
+  it('does through four tools for her memory what twelve did, and the shield and the log see the same steps as before', async () => {
+    await boot()
+    const use = async (name: string, args: Record<string, unknown>): Promise<any> => {
+      const { ok, output } = await os.tools.invoke(name, args, { sessionId: 's', actor: 'owner' })
+      return ok ? JSON.parse(output) : output
+    }
+    const steps = (): string[] => os.sentinel.recentAudit(50).map(({ toolName }) => toolName).reverse()
+    const { id: old } = await use('memory_remember', { content: 'Sam lives in Hue.', key: 'owner.home', category: 'identity' })
+    await use('memory_remember', { content: 'Sam lives in Da Nang.', replaces: old })
+    await use('memory_remember', { content: 'Anna', from: 'Anna', relation: 'sister of', to: 'Sam' })
+    const { id: promise } = await use('memory_remember', { kind: 'promise', content: 'Send the photos' })
+    expect(JSON.stringify(await use('memory_recall', { query: 'Where does Sam live' }))).toContain('Da Nang')
+    expect(JSON.stringify(await use('memory_recall', { about: 'Anna' }))).toContain('sister of')
+    expect(await use('memory_recall', { where: 'promises' })).toMatchObject([{ title: 'Send the photos' }])
+    expect(await use('memory_forget', { idOrKey: promise, isKeptPromise: true })).toEqual({ updated: true })
+    expect(await use('memory_recall', { where: 'promises' })).toEqual([])
+    expect(await use('memory_forget', { from: 'Anna', relation: 'sister of', to: 'Sam' })).toEqual({ invalidated: true })
+    expect(await use('memory_recall', { where: 'pinned' })).toHaveProperty('bytes')
+    expect(await use('memory_recall', { where: 'chats', query: 'photos' })).toHaveProperty('hits')
+    expect(steps()).toEqual([
+      'memory_remember', 'memory_supersede', 'memory_entity_link', 'memory_commitment_add', 'memory_recall', 'memory_entity_graph', 'memory_commitment_list', 'memory_commitment_done', 'memory_commitment_list', 'memory_entity_invalidate', 'memory_profile', 'session_recall',
+    ])
+    // The names from before still work, for a skill or a plan that the owner wrote with them.
+    expect(await use('memory_commitment_add', { title: 'Call Bob' })).toHaveProperty('id')
+  })
+
+  it('tells the shield after a restart which steps those were', async () => {
+    await boot([{ toolCalls: [{ name: 'memory_recall', arguments: { where: 'chats', query: 'orchids' } }, { name: 'memory_recall', arguments: { query: 'orchids' } }, { name: 'fs_read', arguments: { list: true } }] }])
+    await say('What did we say about orchids?')
+    await os.shutdown()
+    await model.close()
+    await boot()
+    const told = vi.spyOn(os.sentinel, 'recallSession')
+    await say('And?')
+    expect(told.mock.calls[0]?.[1].map(({ toolName }) => toolName).sort()).toEqual(['fs_list', 'memory_recall', 'session_recall'])
+  })
+
+  it('names a step on the screen as the server does', async () => {
+    await boot()
+    const calls: [string, Record<string, unknown>][] = [
+      ['fs_read', { path: 'a' }], ['fs_read', {}], ['fs_read', { path: 'a', list: true }], ['fs_read', { path: 'a', find: 'x' }], ['fs_read', { path: '' }], ['fs_write', { path: 'a' }],
+      ['memory_recall', { query: 'x' }], ['memory_recall', { where: 'memory', query: 'x' }], ['memory_recall', { where: 'chats', query: 'x' }], ['memory_recall', { where: 'promises' }], ['memory_recall', { where: 'pinned' }], ['memory_recall', { about: 'Ana' }],
+      ['memory_remember', { content: 'x' }], ['memory_remember', { content: 'x', kind: 'fact' }], ['memory_remember', { content: 'x', kind: 'promise' }], ['memory_remember', { from: 'a', relation: 'b', to: 'c' }], ['memory_remember', { kind: 'relation', from: 'a', relation: 'b', to: 'c' }], ['memory_remember', { content: 'x', replaces: 'y' }],
+      ['memory_forget', { idOrKey: 'x' }], ['memory_forget', { idOrKey: 'x', isKeptPromise: true }], ['memory_forget', { from: 'a', relation: 'b', to: 'c' }],
+    ]
+    for (const [name, args] of calls) expect(stepBehind(name, args)[0], JSON.stringify([name, args])).toBe(os.tools.stepOf(name, args).name)
+  })
+})
