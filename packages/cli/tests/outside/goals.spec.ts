@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Outside, allWords, command, lastWords, until, use, type Json } from './support/nyx.ts'
 
-describe('working on a goal while the owner does something else', () => {
+// The version before had projects with fixed steps in their place.
+describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined)('working on a goal while the owner does something else', () => {
   let nyx: Outside
   beforeEach(async () => { nyx = new Outside(); nyx.env = { NYX_GOALS_EVERY_MS: '100' }; await nyx.start() })
   afterEach(async () => { await nyx.end() })
