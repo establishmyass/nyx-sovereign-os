@@ -1,12 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
-import { createServer as listenPlain, connect, type Server as PlainServer } from 'node:net'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { serveWorkspace } from '../src/door/worker.ts'
-import { DoorWorkspace, LocalWorkspace, type DoorStatus, type KeptFile, type Workspace } from '../src/index.ts'
+import { DoorWorkspace, LocalWorkspace, type KeptFile, type Workspace } from '../src/index.ts'
+import { startDoorStandin, type DoorStandin } from './support/door-standin.ts'
 
 const all = async (stream: AsyncIterable<Buffer>): Promise<string> => { let out = ''; for await (const part of stream) out += part.toString(); return out }
 async function kept(files: AsyncGenerator<KeptFile, number>): Promise<{ names: Record<string, string>, leftOut: number }> {
@@ -22,21 +22,11 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
   let folder: string
   let root: string
   let workspace: Workspace
-  let servers: (Server | PlainServer)[]
-  let status: DoorStatus
+  let standin: DoorStandin
 
-  /** As the container does it: a worker, and in front of it a program that only passes things on. */
   async function openDoor(): Promise<DoorWorkspace> {
-    const door = join(folder, 'door')
-    mkdirSync(door)
-    const inner = join(folder, 'inner.sock')
-    status = { isSeparate: true, problem: '', boot: 'first', freeBytes: 1, packages: ['jq'] }
-    const worker = serveWorkspace(new LocalWorkspace({ root }), 'first')
-    const keeper = createServer((_req, res) => { res.end(JSON.stringify(status)) })
-    const front = listenPlain({ allowHalfOpen: true }, (app) => { const way = connect({ path: inner, allowHalfOpen: true }); way.on('error', () => app.destroy()); app.on('error', () => way.destroy()); app.pipe(way).pipe(app) })
-    servers = [worker, keeper, front]
-    for (const [server, path] of [[worker, inner], [keeper, join(door, 'keeper.sock')], [front, join(door, 'work.sock')]] as const) await new Promise<void>((done) => { server.listen(path, done) })
-    const opened = new DoorWorkspace({ root, door })
+    standin = await startDoorStandin(folder, root)
+    const opened = new DoorWorkspace({ root, door: standin.door })
     await opened.look()
     return opened
   }
@@ -46,12 +36,11 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     root = join(folder, 'work')
     mkdirSync(root)
     writeFileSync(join(folder, 'secret.txt'), 'outside')
-    servers = []
     workspace = kind === 'door' ? await openDoor() : new LocalWorkspace({ root })
   })
   afterEach(async () => {
     await workspace.close()
-    for (const server of servers) { if ('closeAllConnections' in server) server.closeAllConnections(); server.close() }
+    if (kind === 'door') standin.close()
     rmSync(folder, { recursive: true, force: true })
   })
 
@@ -134,21 +123,22 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
   it('is apart only while the container says so, and goes on with a new one only when nothing got worse', async () => {
     expect(workspace.isSeparate()).toBe(true)
     // The container started again. The new one knows no old question.
-    servers[0]?.close()
+    standin.servers[0]?.close()
     const next = serveWorkspace(new LocalWorkspace({ root }), 'second')
-    servers.push(next)
+    standin.servers.push(next)
     rmSync(join(folder, 'inner.sock'), { force: true })
     await new Promise<void>((done) => { next.listen(join(folder, 'inner.sock'), done) })
-    status = { ...status, boot: 'second' }
+    standin.status = { ...standin.status, boot: 'second' }
     expect(await workspace.run('bash_exec', { command: 'echo again' })).toMatchObject({ stdout: 'again\n' })
-    status = { ...status, boot: 'third', isSeparate: false, problem: 'x' }
+    standin.status = { ...standin.status, boot: 'third', isSeparate: false, problem: 'x' }
     await (workspace as DoorWorkspace).look()
     expect(workspace.isSeparate()).toBe(false)
     await expect(workspace.run('bash_exec', { command: 'echo no' })).rejects.toThrow('doesn\'t answer')
   })
 
   it('does nothing in here when the container is away, and follows no link to another program', async () => {
-    for (const server of servers) { if ('closeAllConnections' in server) server.closeAllConnections(); server.close() }
+    standin.close()
+    mkdirSync(standin.door)
     await (workspace as DoorWorkspace).look()
     expect(workspace.isSeparate()).toBe(false)
     await expect(workspace.run('bash_exec', { command: 'touch /tmp/never' })).rejects.toThrow('nothing was done')
@@ -162,10 +152,10 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
 
   it('believes nothing that a container in strange hands says', async () => {
     const say = async (answer: (path: string) => { head?: Record<string, string>, body: Buffer | string }): Promise<DoorWorkspace> => {
-      servers[2]?.close()
+      standin.servers[2]?.close()
       rmSync(join(folder, 'door', 'work.sock'), { force: true })
       const evil = createServer((req, res) => { const { head = {}, body } = answer(new URL(req.url ?? '/', 'http://x').pathname); res.writeHead(200, head); res.end(body) })
-      servers[2] = evil
+      standin.servers[2] = evil
       await new Promise<void>((done) => { evil.listen(join(folder, 'door', 'work.sock'), done) })
       return workspace as DoorWorkspace
     }
