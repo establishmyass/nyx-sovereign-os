@@ -861,6 +861,8 @@ const ZH = {
   'Read your mail': '读取你的邮件',
   'Look for mail': '查找邮件',
   'Read a mail': '阅读邮件',
+  'Get your file into her workspace': '把你的文件放进她的工作区',
+  'Give you a file': '给你一个文件',
   'Write a mail': '写邮件',
   'Sort your mail': '整理邮件',
   'Look in your calendar': '查看你的日历',
