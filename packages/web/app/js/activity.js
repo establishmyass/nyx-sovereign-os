@@ -149,8 +149,17 @@ export function activitySide() {
   }
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
-  const soon = () => { clearTimeout(timer); timer = setTimeout(refresh, 250) }
-  const offs = ['agent:run', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'goals:changed', 'online'].map(name => live.on(name, soon))
+  const soon = (ms = 250) => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      // What the owner just answered stays long enough to read how it ended.
+      const answered = [...el.querySelectorAll('.question.answered')].map(card => Number(card.dataset.at))
+      const left = Math.max(0, ...answered) + 2500 - Date.now()
+      if (left > 0) soon(left)
+      else void refresh()
+    }, ms)
+  }
+  const offs = ['agent:run', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'goals:changed', 'online'].map(name => live.on(name, () => soon()))
   void refresh()
   return { el, close() { closed = true; clearTimeout(timer); for (const off of offs) off() } }
 }
