@@ -27,6 +27,8 @@ const STARTS_PROGRAMS = new Set([
   'packages/mesh/src/dispatch.ts',
   // Plugins that the owner added.
   'packages/forge/src/mcp.ts',
+  // Chromium and its screen. This part runs in the container of her browser, where nothing else of her is.
+  'packages/browser/src/door/keeper.ts',
 ])
 
 const violations = []

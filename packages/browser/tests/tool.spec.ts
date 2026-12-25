@@ -1,0 +1,114 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { NyxToolCallContext } from '@nyx-os/kernel'
+import { HerBrowser, createBrowserTool, type LoginBook, type SavedLogin } from '../src/index.ts'
+
+const ABOUT = { sessionId: 'one' }
+const CONTEXT = { ...ABOUT, actor: 'agent' } as NyxToolCallContext
+const LOGIN: SavedLogin = { id: 'a1', site: 'shop.example', user: 'sam', hasCode: false, savedAt: 1 }
+
+/** Her browser as she last saw it, without a real one: a page of the shop, with a form that posts and one that only searches. */
+function standIn(url: string, told: string[]): HerBrowser {
+  const host = new URL(url).host
+  const marks = [
+    { what: 'field', name: 'Search', sends: 'Go', y: 0 }, { what: 'button', name: 'Go', y: 40 },
+    { what: 'field', name: 'Message', sends: 'Send', posts: true, y: 80 }, { what: 'button', name: 'Send', y: 120 },
+    { what: 'button', name: 'Place order', y: 160 }, { what: 'button', name: 'Create account', y: 200 },
+    { what: 'link', name: 'Share your idea', href: 'https://shop.example/ideas', y: 240 }, { what: 'link', name: 'Delete', href: 'https://shop.example/delete/7', y: 280 },
+    { what: 'checkbox', name: 'Gift wrap', y: 320 }, { what: 'button', name: '', y: 360 }, { what: 'field', name: 'Card number', sends: 'Pay now', posts: true, y: 400 },
+  ].map(mark => ({ x: 20, width: 200, height: 30, host, ...mark }))
+  const logins = {
+    list: () => [LOGIN],
+    isFor: (login: SavedLogin, at: string) => login.site === at || login.alsoAt?.includes(at) === true,
+    allowAt: (id: string, at: string) => { told.push(`allow ${id} at ${at}`) },
+  } as unknown as LoginBook
+  const browser = new HerBrowser({ address: { door: '/nowhere' }, workspace: () => { throw new Error('No files here.') }, logins })
+  // What the last look left behind.
+  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks }]]), current: new Map([['one', 'page']]) })
+  const say = (what: string) => (...args: unknown[]) => { told.push(`${what} ${JSON.stringify(args)}`); return Promise.resolve({ text: 'done' }) }
+  return Object.assign(browser, { signIn: say('sign in'), click: say('click'), look: say('look'), inOwnersHands: async (_owner: string, work: () => Promise<boolean>) => work() })
+}
+
+describe('what the owner is asked about her browser', () => {
+  let told: string[]
+  const toolAt = (url = 'https://shop.example/x') => createBrowserTool(standIn(url, told), { handOver: async () => true })
+  beforeEach(() => { told = [] })
+
+  it('asks nothing for looking around, typing and choosing', () => {
+    const tool = toolAt()
+    for (const args of [
+      { op: 'open', url: 'https://other.example' }, { op: 'look', picture: true }, { op: 'read' }, { op: 'scroll', amount: 2 }, { op: 'tabs' }, { op: 'back' }, { op: 'wait', text: 'x' }, { op: 'hover', target: 5 }, { op: 'hand_over', reason: 'x' },
+      { op: 'type', target: 3, text: 'Buy now' }, { op: 'type', target: 1, text: 'teapot', enter: true }, { op: 'key', text: 'Tab' }, { op: 'click', target: 2 }, { op: 'click', target: 1 }, { op: 'click', target: 9 }, { op: 'click', target: 10 }, { op: 'click', target: 99 },
+      // A link that only leads somewhere, whatever it is called.
+      { op: 'click', target: 7 },
+    ]) {
+      expect(tool.groupOf?.(args, ABOUT), JSON.stringify(args)).toBeUndefined()
+      expect(tool.needsYes?.(args, ABOUT)).toBeUndefined()
+    }
+  })
+
+  it('puts a press into the group of what it does to others, with the site', () => {
+    const tool = toolAt('https://shop.example:8443/x')
+    const groupOf = (args: object): string | undefined => { const found = tool.groupOf?.(args as Record<string, unknown>, ABOUT); return found && `${found.group} ${found.site}` }
+    expect(groupOf({ op: 'click', target: 4 })).toBe('messages shop.example')
+    expect(groupOf({ op: 'click', target: '[5]' })).toBe('money shop.example')
+    expect(groupOf({ op: 'click', target: 6 })).toBe('accounts shop.example')
+    expect(groupOf({ op: 'click', target: 8 })).toBe('messages shop.example')
+    // A point counts for the thing that lies there.
+    expect(groupOf({ op: 'click', target: '100,175' })).toBe('money shop.example')
+    // Enter sends the form around the field.
+    expect(groupOf({ op: 'type', target: 3, text: 'hi', enter: true })).toBe('messages shop.example')
+    expect(groupOf({ op: 'key', target: 11, text: 'Enter' })).toBe('money shop.example')
+    expect(groupOf({ op: 'new_login', login: 'x' })).toBe('accounts shop.example')
+    expect(groupOf({ op: 'upload', paths: ['a.txt'] })).toBe('messages shop.example')
+  })
+
+  it('believes her when she says that a step does more than the page shows, and never less', () => {
+    const tool = toolAt()
+    expect(tool.groupOf?.({ op: 'click', target: 10, effect: 'pays' }, ABOUT)?.group).toBe('money')
+    expect(tool.groupOf?.({ op: 'click', target: '700,20', effect: 'sends' }, ABOUT)?.group).toBe('messages')
+    for (const effect of ['none', 'sends', 'anything']) expect(tool.groupOf?.({ op: 'click', target: 5, effect }, ABOUT)?.group, effect).toBe('money')
+  })
+
+  it('says in plain words what a yes would do, and where', () => {
+    const tool = toolAt()
+    const say = (args: object): string | undefined => tool.describe?.(args as Record<string, unknown>, ABOUT)
+    expect(say({ op: 'click', target: 5 })).toBe('Press button "Place order" on shop.example')
+    expect(say({ op: 'click', target: '700,20', effect: 'pays' })).toBe('Press at 700,20 on shop.example')
+    expect(say({ op: 'type', target: 3, text: 'See you at 3', enter: true })).toBe('Type at shop.example: See you at 3 (and press Enter)')
+    expect(say({ op: 'key', target: 11, text: 'Enter' })).toBe('Press Enter in "Card number", which is "Pay now" on shop.example')
+    expect(say({ op: 'open', url: 'https://other.example/a' })).toBe('Open https://other.example/a')
+    expect(say({ op: 'upload', paths: ['a.txt', 'b.txt'] })).toBe('Hand over to shop.example: a.txt, b.txt')
+    expect(say({ op: 'sign_in' })).toBe('Sign in at shop.example as sam, with the login that you saved')
+    expect(say({ op: 'new_login', login: 'nyx@example.com' })).toBe('Make a password for a new account at shop.example, as nyx@example.com')
+  })
+
+  it('takes the saving of a login for the naming of its site, and asks about any other page', async () => {
+    const own = toolAt()
+    expect(own.groupOf?.({ op: 'sign_in' }, ABOUT)).toEqual({ group: 'accounts', site: '' })
+    expect(own.needsYes?.({ op: 'sign_in' }, ABOUT)).toBeUndefined()
+    await own.execute({ op: 'sign_in' }, CONTEXT)
+    expect(told).toEqual(['sign in ["one","a1"]'])
+
+    const other = toolAt('https://login.shop.example/x')
+    const step = { op: 'sign_in', login: 'a1' }
+    await expect(other.execute(step, CONTEXT)).rejects.toThrow('The page changed after the owner was asked')
+    expect(other.groupOf?.(step, ABOUT)).toEqual({ group: 'accounts', site: 'login.shop.example' })
+    expect(other.needsYes?.(step, ABOUT)).toMatch(/saved for shop\.example, and this page is login\.shop\.example.*the password goes to this page/)
+    await other.execute(step, CONTEXT)
+    expect(told.slice(1)).toEqual(['allow a1 at login.shop.example', 'sign in ["one","a1"]'])
+  })
+
+  it('tells her what became of a page that she handed over', async () => {
+    for (const [isDone, words] of [[true, 'gave the page back'], [false, 'nobody answered in time']] as const) {
+      const tool = createBrowserTool(standIn('https://shop.example/x', told), { handOver: async ({ url, reason }) => { told.push(`${reason} ${url}`); return isDone } })
+      expect(await tool.execute({ op: 'hand_over', reason: 'Show that you are a human.' }, CONTEXT)).toContain(words)
+    }
+    expect(told[0]).toBe('Show that you are a human. https://shop.example/x')
+  })
+
+  it('says what is missing in a step', async () => {
+    const run = async (args: Record<string, unknown>): Promise<unknown> => toolAt().execute(args, CONTEXT)
+    await expect(run({ op: 'click', target: 'the button' })).rejects.toThrow('a number from the page, or a point')
+    await expect(run({ op: 'evaluate' })).rejects.toThrow('no step "evaluate"')
+  })
+})

@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 import { NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
@@ -11,21 +9,8 @@ import {
   NyxAgentService,
   assertSafeExternalUrl,
   createCoreWeapons,
-  executeBrowserCdpAction,
   repairToolTranscript,
 } from '../src/index.ts'
-
-function encodeWsTextFrame(text: string): Buffer {
-  const payload = Buffer.from(text, 'utf8')
-  if (payload.length < 126) {
-    return Buffer.concat([Buffer.from([0x81, payload.length]), payload])
-  }
-  const header = Buffer.alloc(4)
-  header[0] = 0x81
-  header[1] = 126
-  header.writeUInt16BE(payload.length, 2)
-  return Buffer.concat([header, payload])
-}
 
 describe('@nyx-os/agent', () => {
   let kernel: NyxKernel | undefined
@@ -50,7 +35,7 @@ describe('@nyx-os/agent', () => {
     const agent = await kernel.mount(new NyxAgentService({ dbPath: ':memory:', schedulerIntervalMs: 0 }))
 
     expect(tools.list().some(t => t.name === 'bash_exec')).toBe(true)
-    expect(tools.list().some(t => t.name === 'browser_cdp')).toBe(true)
+    expect(tools.list().some(t => t.name === 'browser')).toBe(true)
     expect(tools.list().some(t => t.name === 'subagent_delegate')).toBe(true)
 
     let calls = 0
@@ -95,69 +80,6 @@ describe('@nyx-os/agent', () => {
     const ssh = createCoreWeapons({ workspace: new LocalWorkspace({ root: tmpdir() }) } as never).find(tool => tool.name === 'ssh_exec')
     for (const args of [{ host: '-oProxyCommand=touch /tmp/x' }, { host: 'a b' }, { host: 'example.com', user: '-oProxyCommand=x' }, { host: 'x@y' }, { host: '' }]) {
       await expect((async () => ssh?.execute({ command: 'uptime', ...args }, {} as never))(), JSON.stringify(args)).rejects.toThrow('no name of a computer')
-    }
-  })
-
-  it('speaks CDP over a zero-dep Node 24 WebSocket server', async () => {
-    let port = 0
-    const server = createServer((req, res) => {
-      if (req.url === '/json/list') {
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify([{ id: '1', type: 'page', title: 'Test', url: 'https://example.com', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/1` }]))
-        return
-      }
-      res.writeHead(404)
-      res.end()
-    })
-
-    server.on('upgrade', (req, socket) => {
-      const key = String(req.headers['sec-websocket-key'] ?? '')
-      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
-      socket.write([
-        'HTTP/1.1 101 Switching Protocols',
-        'Upgrade: websocket',
-        'Connection: Upgrade',
-        `Sec-WebSocket-Accept: ${accept}`,
-        '\r\n',
-      ].join('\r\n'))
-
-      let buf = Buffer.alloc(0)
-      socket.on('data', (chunk) => {
-        buf = Buffer.concat([buf, chunk])
-        while (buf.length >= 2) {
-          const opcode = (buf[0] ?? 0) & 0x0f
-          const masked = ((buf[1] ?? 0) & 0x80) !== 0
-          let len = (buf[1] ?? 0) & 0x7f
-          let offset = 2
-          if (len === 126 && buf.length >= 4) { len = buf.readUInt16BE(2); offset = 4 }
-          else if (len === 126) return
-          const maskLen = masked ? 4 : 0
-          if (buf.length < offset + maskLen + len) return
-          const mask = buf.subarray(offset, offset + maskLen)
-          const raw = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len))
-          if (masked) {
-            for (let i = 0; i < raw.length; i += 1) raw[i] = (raw[i] ?? 0) ^ (mask[i % 4] ?? 0)
-          }
-          buf = buf.subarray(offset + maskLen + len)
-          if (opcode === 0x08 || opcode !== 0x01 || raw.length === 0) continue
-          const msg = JSON.parse(raw.toString('utf8')) as { id: number; method: string }
-          const reply = msg.method === 'Runtime.evaluate'
-            ? { id: msg.id, result: { result: { value: JSON.stringify({ title: 'MockPage', url: 'https://example.com', text: 'hello cdp' }) } } }
-            : { id: msg.id, result: {} }
-          socket.write(encodeWsTextFrame(JSON.stringify(reply)))
-        }
-      })
-    })
-
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
-    const addr = server.address()
-    port = typeof addr === 'object' && addr !== null ? addr.port : 0
-    try {
-      const snap = await executeBrowserCdpAction({ op: 'snapshot' }, `http://127.0.0.1:${port}`)
-      expect(snap.ok).toBe(true)
-      expect((snap.snapshot as { title: string }).title).toBe('MockPage')
-    } finally {
-      server.close()
     }
   })
 
@@ -419,7 +341,7 @@ describe('@nyx-os/agent', () => {
         content: '',
         toolCalls: [
           { id: 'c1', name: 'sentinel_status', arguments: {} },
-          { id: 'c2', name: 'browser_cdp', arguments: { op: 'snapshot' } },
+          { id: 'c2', name: 'browser', arguments: { op: 'look' } },
         ],
       },
       { role: 'tool', toolCallId: 'c1', toolName: 'sentinel_status', content: '{"ok":true}' },
@@ -446,7 +368,7 @@ describe('@nyx-os/agent', () => {
     expect(repaired[3]).toMatchObject({
       role: 'tool',
       toolCallId: 'c2',
-      toolName: 'browser_cdp',
+      toolName: 'browser',
       content: '[Tool execution interrupted before completion]',
     })
     expect(repaired[4]).toMatchObject({ role: 'user', content: 'continue please' })
