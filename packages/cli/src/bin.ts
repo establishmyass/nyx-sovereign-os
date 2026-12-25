@@ -7,6 +7,7 @@
 import { NyxAuthService, qrText } from '@nyx-os/auth'
 import { CredentialsVault, NyxKernel, SettingsStore, publicAddress } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
+import type { WorkspaceAddress } from '@nyx-os/workspace'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
@@ -89,6 +90,12 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
   } finally {
     await kernel.shutdown()
   }
+}
+
+/** Where her files are, as the server's setup says it. */
+function workspaceFromEnv(): WorkspaceAddress | undefined {
+  const { NYX_WORKSPACE: root, NYX_WORKSPACE_DOOR: door } = process.env
+  return root === undefined ? undefined : { root, ...(door ? { door } : {}) }
 }
 
 async function main(): Promise<void> {
@@ -237,7 +244,7 @@ async function main(): Promise<void> {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const outPath = readFlag(argv, '--out') ?? join(process.cwd(), `nyx-backup-${stamp}.nyxbak`)
     const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
-    const res = await exportSovereignBackup({ homeDir, outPath, passphrase, workspace: process.env.NYX_WORKSPACE })
+    const res = await exportSovereignBackup({ homeDir, outPath, passphrase, workspace: workspaceFromEnv() })
     console.log(`Backup written: ${res.outPath} (${res.fileCount} files, ${res.bytes} bytes${res.leftOut === 0 ? '' : `, without ${res.leftOut} files that were too large or could not be read`})`)
     return
   }

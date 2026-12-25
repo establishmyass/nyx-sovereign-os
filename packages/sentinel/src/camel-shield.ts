@@ -135,6 +135,36 @@ export function isUntrustedSourceTool(toolName: string, args?: Readonly<Record<s
   return /^(?:fs_read|fs_search|data_query)$/.test(toolName) && /(?:^|[\s"'./\\])mail[/\\]/.test(`${JSON.stringify(args ?? {})}\n${output}`)
 }
 
+/** The names of the fields and the fixed words in what the workspace answers about files. */
+const FILE_FIELDS = new Set(['path', 'documentKind', 'totalLines', 'startLine', 'endLine', 'content', 'ok', 'bytes', 'replaced', 'now', 'entries', 'name', 'type', 'size', 'more', 'hits', 'file', 'line', 'text', 'dir', 'other'])
+/** What went wrong with a file, in the workspace's own words, with the path left out. */
+const FILE_PROBLEMS = /^(?:oldText doesn't stand in PATH\. Read the file again, and copy it character for character\.|oldText stands more than once in PATH\. Take more of the lines around it, or set allowMultiple to true\.|(?:ENOENT: no such file or directory|EISDIR: illegal operation on a directory|ENOTDIR: not a directory), (?:open|stat|scandir|read)(?: 'PATH')?)$/
+
+/**
+ * Whether an answer of a workspace that is apart from the rest holds only her own words. A program in there can change
+ * what the workspace says and how files are called, so every word has to be known already: from this very step, from a
+ * file that she wrote herself, or as the name of one.
+ * @param hers.texts - the files that are still as she wrote them.
+ * @param hers.paths - the whole paths of files that she made, and of their folders.
+ * @param hers.asked - what stands in the step itself.
+ */
+export function isHerOwnAnswer(output: string, hers: { readonly texts: Iterable<string>, readonly paths: ReadonlySet<string>, readonly asked: readonly string[] }): boolean {
+  const lines = new Set<string>()
+  for (const text of hers.texts) for (const line of text.split(/\r?\n/)) lines.add(line.trim())
+  // A very long line comes without its end.
+  const isLine = (line: string): boolean => [line.trim(), line.replace(/^\d+: /, '').trim()].some(words => lines.has(words) || (words.length > 200 && [...lines].some(own => own.startsWith(words))))
+  const isKnown = (value: string): boolean => hers.paths.has(value) || hers.asked.includes(value) || FILE_FIELDS.has(value) || value.split(/\r?\n/).every(isLine)
+  const holdsOnlyHers = (value: unknown, folder: string): boolean => {
+    if (typeof value === 'string') return isKnown(value) || hers.paths.has(`${folder.replace(/\/$/, '')}/${value}`)
+    if (typeof value !== 'object' || value === null) return true
+    const inside = !Array.isArray(value) && 'path' in value && typeof value.path === 'string' ? value.path : folder
+    return Object.entries(value).every(([key, item]) => (Array.isArray(value) || FILE_FIELDS.has(key)) && holdsOnlyHers(item, inside))
+  }
+  try { return holdsOnlyHers(JSON.parse(output), '') } catch { /* what went wrong is no JSON */ }
+  const known = [...hers.paths, ...hers.asked].filter(path => /^\/./.test(path)).toSorted((one, other) => other.length - one.length)
+  return FILE_PROBLEMS.test(known.reduce((text, path) => text.replaceAll(path, 'PATH'), output))
+}
+
 /** Whether a step writes something that every later conversation starts with. */
 export function writesLastingWords(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
   if (!LASTING_PATTERN.test(toolName)) return false
@@ -264,6 +294,8 @@ export class CaMeLTaintTracker {
     if (this.privateAccess.has(from)) this.markPrivateAccess(to, this.privateReads.has(from))
   }
 
+  keysWith(start: string): string[] { return [...this.marks.keys()].filter(key => key.startsWith(start)).map(key => key.slice(start.length)) }
+
   inspectSession(sessionId: string): SessionTaintSnapshot | undefined {
     const mark = this.marks.get(sessionId)
     return mark === undefined ? undefined : { sessionId, sourceTool: mark.source, suspicious: mark.rule !== '', ...(mark.rule === '' ? {} : { matchedRule: mark.rule }), taintedAt: mark.at }
@@ -280,7 +312,7 @@ export class CaMeLTaintTracker {
 
   /** The conversations with outside text, newest first. */
   listActive(limit: number = 100): SessionTaintSnapshot[] {
-    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item|file|own):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
+    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item|file|own|clean):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
       .sort((x, y) => y.taintedAt - x.taintedAt).slice(0, limit)
   }
 }
@@ -417,6 +449,12 @@ export class AddressBook {
     for (const site of source.own) book.own.add(site)
   }
 
+  /** The owner named this site themselves, or one that it belongs to. */
+  isOwners(sessionId: string, host: string): boolean {
+    const name = host.toLowerCase().replace(/^www\./, '')
+    return [...this.of(sessionId).own].some(site => name === site || name.endsWith(`.${site}`))
+  }
+
   /** Whether an address could carry something away: nobody gave it to her, and it has room for private words. */
   couldCarry(sessionId: string, address: string, isSuspicious: boolean): boolean {
     const url = tidy(address)
@@ -429,19 +467,27 @@ export class AddressBook {
     const isSame = (item: URL): boolean => words.length === 0 || [...item.searchParams].filter(([name]) => !TRACKING.test(name) || url.searchParams.has(name)).map(withoutDay).join('&') === [...url.searchParams].map(withoutDay).join('&')
     const given = [...book.addresses.values()].filter(item => item.host === url.host)
     if (url.username === '' && given.some(item => item.pathname === url.pathname && isSame(item))) return false
+    // An archive or a translator opens the address inside this address, and whoever put that one there sees it.
+    const inner = /^\/save\/(?!https?:)(.+)|(https?(?::|%3a).*)/i.exec(`${url.pathname}${url.search}`)
+    if (inner !== null) {
+      const words = inner[2] ?? `https://${inner[1]}`
+      let plain = words
+      try { plain = decodeURIComponent(words) } catch { /* as it is */ }
+      if (this.couldCarry(sessionId, plain, isSuspicious)) return true
+    }
+    if (PUBLIC_SITES.has(site) && url.username === '') return false
     if (book.outside.has(site)) {
       // The start page of a site that the owner named, and once she was given a link there, the rest of it.
       const isOwners = book.own.has(url.host.replace(/^(?:www|m|mobile|amp)\./, '')) && ((url.pathname === '/' && words.length === 0) || [...book.addresses.values()].some(item => domainOf(item.hostname) === site))
       // On a site that only a mail or a page named, a path of her own could spell anything. The start page, a folder of a
       // given link and what most sites have can't.
       const folder = url.pathname.replace(USUAL_PAGE, '/').replace(/\/*$/, '/')
-      const isKnownHost = url.username === '' && (isOwners || (PUBLIC_SITES.has(site) && given.length > 0) || given.some(item => `${item.pathname}/`.startsWith(folder)))
+      const isKnownHost = url.username === '' && (isOwners || given.some(item => `${item.pathname}/`.startsWith(folder)))
       const isOnlyPaging = [...url.searchParams].every(([name, value]) => /^(?:p|pg|page|paged|pagenum|start|offset|from|skip|limit|size|per_?page|n|count)$/i.test(name) && /^\d{0,2}$/.test(value)) && words.length < 2
       const isPlain = isOwners && words.length < 4 && [...url.searchParams].every(([name, value]) => (name.length < 16 && /^\d{0,2}$/.test(value)) || (/date|day|from|to|when|start|end/i.test(name) && isNearDay(value)))
       return !isKnownHost || !(isOnlyPaging || isPlain) || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8 || part.includes('@', isOwners ? 1 : 0))
     }
     // No outside text named this site, so she knows it by herself. Then only room for private words counts.
-    if (PUBLIC_SITES.has(site)) return false
     let all = `${url.pathname} ${[...url.searchParams].flat().join(' ')}`
     try { all = decodeURIComponent(all) } catch { /* as it is */ }
     return all.length > 90 || /\d{5}|@/.test(all) || all.split(/[\s/_+.,-]+/).some(part => part.length > 28) || all.split(/[\s_+-]+/).length > 9

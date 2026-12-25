@@ -1,0 +1,44 @@
+#!/bin/sh
+# Closes the way from this container to everything but the internet: the server itself, the other containers, the owner's
+# own network and tailnet, and the service where a hosting company keeps the keys of a server. It needs NET_ADMIN, which
+# the container gives away afterwards, so nothing in it can open the way again. It prints nothing, or what went wrong.
+set -u
+
+# This container's own network, also when Docker was set up with unusual addresses, and what sovereignctl found on the server.
+four="$(ip -o -4 addr show scope global 2>/dev/null | awk '{ print $4 }' | tr '\n' ',')"
+six="$(ip -o -6 addr show scope global 2>/dev/null | awk '{ print $4 }' | tr '\n' ',')"
+for address in ${NYX_SERVER_ADDRESSES:-}; do
+  case "$address" in
+    *[!0-9a-fA-F.:]*) ;;
+    *:*) six="$six$address," ;;
+    *.*) four="$four$address," ;;
+  esac
+done
+# Docker answers questions about names itself, and may ask a server in the provider's own network for that. It asks as
+# root. Her programs never may go there.
+names="$(sed -n 's/^# ExtServers: \[\(.*\)\]$/\1/p' /etc/resolv.conf 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | tr '\n' ',')"
+
+# $1: what happens to a question that goes there. With "reject" a program hears the no at once.
+rules() {
+  echo 'table inet nyx {'
+  echo '  set inside4 { type ipv4_addr; flags interval; auto-merge; elements = {'
+  echo "    $four 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 168.63.129.16, 224.0.0.0/3 } }"
+  echo '  set inside6 { type ipv6_addr; flags interval; auto-merge; elements = {'
+  echo "    $six ::/96, ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 2002::/16, fc00::/7, fe80::/10, ff00::/8 } }"
+  echo '  chain out {'
+  echo '    type filter hook output priority 0; policy accept;'
+  echo '    oif "lo" accept'
+  # IPv6 finds its way with these. Her programs can't send them.
+  echo '    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } accept'
+  if [ -n "$names" ]; then
+    echo "    ip daddr { $names } meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept"
+  fi
+  echo "    ip daddr @inside4 $1"
+  echo "    ip6 daddr @inside6 $1"
+  echo '  }'
+  echo '}'
+}
+
+if ! rules 'reject with icmpx type admin-prohibited' | nft -f - >/dev/null 2>&1 && ! said="$(rules drop | nft -f - 2>&1)"; then
+  printf 'the network rules could not be set (%s)' "$(printf '%s' "$said" | head -n 1 | cut -c1-150)"
+fi

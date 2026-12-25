@@ -477,6 +477,11 @@ export class AgentSessionStore {
     return row.since === null ? undefined : { ...row, since: row.since }
   }
 
+  getMessage(id: number): StoredMessageRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as SqlRow | undefined
+    return row === undefined ? undefined : toMessage(row)
+  }
+
   searchMessages(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
     const tokens = query.match(/[\p{L}\p{N}_]+/gu)
     if (!tokens || tokens.length === 0) return []

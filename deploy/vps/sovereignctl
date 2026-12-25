@@ -16,6 +16,15 @@ if [ -f "$ENV_FILE" ] && ! grep -q '^COMPOSE_PROFILES=' "$ENV_FILE"; then
   export COMPOSE_PROFILES="${COMPOSE_PROFILES:-browser}"
 fi
 
+# What the walls around her workspace have to know. The addresses of the server itself stay closed to her programs, and a
+# program that needs too much memory ends before the server gets into trouble. Your own value in .env goes before this.
+NYX_SERVER_ADDRESSES="$(ip -o addr show scope global 2>/dev/null | awk '$2 !~ /^(docker|br-|veth)/ && !/temporary/ { sub(/\/.*/, "", $4); print $4 }' | sort -u | tr '\n' ' ' || true)"
+export NYX_SERVER_ADDRESSES
+if ! grep -qs '^NYX_WORKSPACE_MEMORY=' "$ENV_FILE"; then
+  NYX_WORKSPACE_MEMORY="$(awk '/^MemTotal:/ { mb = int($2 / 1024 / 3); if (mb < 700) mb = 700; if (mb > 8192) mb = 8192; print mb "m" }' /proc/meminfo 2>/dev/null || true)"
+  if [ -n "$NYX_WORKSPACE_MEMORY" ]; then export NYX_WORKSPACE_MEMORY; else unset NYX_WORKSPACE_MEMORY; fi
+fi
+
 compose() {
   if [ -f "$ENV_FILE" ]; then
     docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
@@ -68,6 +77,26 @@ note_address() {
   if [ "$(read_env NYX_SERVER_ADDRESS)" != "$found" ]; then set_env NYX_SERVER_ADDRESS "$found"; fi
 }
 
+# Her files stood beside her memory once, and a backup still brings them back there. They belong into the workspace. No
+# container ever sees both places: one reads the files, and another one writes them down, as the user of her programs.
+move_files() {
+  local old=/data/sovereign/workspace count
+  compose run --rm --no-deps -T sovereign sh -c "[ -d $old ] && [ ! -L $old ]" </dev/null >/dev/null 2>&1 || return 0
+  echo "Bringing her files into her workspace…"
+  compose stop sovereign workspace >/dev/null 2>&1 || true
+  # What is there now makes room, and stays in a hidden folder beside the files.
+  compose run --rm --no-deps -T --user 10003:10003 workspace bash -c '
+    cd /workspace && shopt -s dotglob nullglob && files=(*) && [ ${#files[@]} -eq 0 ] && exit 0
+    aside=".before-$(date -u +%Y%m%dT%H%M%SZ)" && mkdir "$aside" && for file in "${files[@]}"; do case "$file" in .before-*) ;; *) mv -- "$file" "$aside/" ;; esac; done' </dev/null || true
+  if compose run --rm --no-deps -T sovereign tar -C "$old" -cf - . </dev/null | compose run --rm --no-deps -T --user 10003:10003 workspace tar -C /workspace --no-same-owner --no-overwrite-dir -xf - \
+    && count="$(compose run --rm --no-deps -T sovereign sh -c "find $old -type f | wc -l" </dev/null)" \
+    && [ "$(compose run --rm --no-deps -T --user 10003:10003 workspace sh -c "find /workspace -path '/workspace/.before-*' -prune -o -type f -print | wc -l" </dev/null)" -ge "$count" ]; then
+    compose run --rm --no-deps -T sovereign rm -rf "$old" </dev/null
+  else
+    echo "Her files could not be moved, so they are still in the old place too. Look at the free space on this server, and start her again." >&2
+  fi
+}
+
 start_her() {
   take_turn
   note_address
@@ -77,6 +106,7 @@ start_her() {
     set_web_ports || true
   fi
   if [ "$(id -u)" -eq 0 ] && care_is_on; then care_start; fi
+  move_files
   compose up -d "$@"
   # Its settings are a file that an update replaces, and only a new container reads the new one.
   compose up -d --force-recreate --no-deps caddy
@@ -160,7 +190,7 @@ case "$cmd" in
     compose down "$@"
     ;;
   restart)
-    compose restart sovereign
+    compose restart sovereign workspace
     wait_for_her
     ;;
   build)
@@ -243,12 +273,18 @@ case "$cmd" in
     stamp="$(date -u +%Y%m%dT%H%M%SZ)"
     out="$BACKUP_DIR/sovereign-backup-${stamp}.tar.gz"
     # Hold her still for a moment, so that no file changes while it is copied.
-    compose pause sovereign >/dev/null 2>&1 && trap 'compose unpause sovereign >/dev/null 2>&1' EXIT
+    trap 'compose unpause sovereign workspace >/dev/null 2>&1 || true' EXIT
+    compose pause sovereign >/dev/null 2>&1 || true
+    compose pause workspace >/dev/null 2>&1 || true
+    # Her files stand in it where they stood before they had a container of their own.
+    volume=() part=''
+    if docker volume inspect sovereign_workspace >/dev/null 2>&1; then volume=(-v sovereign_workspace:/files/sovereign/workspace:ro) part='-C /files sovereign/workspace'; fi
     docker run --rm \
       -v sovereign_sovereign_data:/data/sovereign:ro \
+      ${volume[@]+"${volume[@]}"} \
       -v "$BACKUP_DIR":/backups \
       debian:trixie-slim \
-      sh -c "umask 077 && tar -czf '/backups/sovereign-backup-${stamp}.tar.gz' -C /data sovereign && chown $(id -u):$(id -g) '/backups/sovereign-backup-${stamp}.tar.gz'"
+      sh -c "umask 077 && tar -czf '/backups/sovereign-backup-${stamp}.tar.gz' -C /data sovereign $part && chown $(id -u):$(id -g) '/backups/sovereign-backup-${stamp}.tar.gz'"
     echo "Backup created: $out"
     ;;
   restore)
@@ -286,7 +322,7 @@ case "$cmd" in
       -v sovereign_sovereign_data:/data/sovereign \
       -v "$abs_dir":/backups:ro \
       debian:trixie-slim \
-      sh -c "find /data/sovereign -mindepth 1 -delete && tar -xzf '/backups/${base_name}' -C /data"
+      sh -c "find /data/sovereign -mindepth 1 -delete && tar -xzf '/backups/${base_name}' -C /data && if [ -d /data/sovereign/workspace ]; then chown -Rh 10001:10001 /data/sovereign/workspace; fi"
     echo "Restored backup from $archive. Start her with: $ME start"
     ;;
   doctor)
