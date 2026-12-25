@@ -45,7 +45,7 @@ describe('setting her up in the app', () => {
     await boot()
     expect((await get('/api/setup/notice')).notice).toMatchObject({ step: 'model', kind: 'missing' })
     const setup = await get('/api/setup')
-    expect(setup.steps.map((step: { id: string }) => step.id)).toEqual(['you', 'model', 'search', 'accounts', 'telegram', 'phone', 'first'])
+    expect(setup.steps.map((step: { id: string }) => step.id)).toEqual(['you', 'model', 'search', 'accounts', 'telegram', 'more', 'asks', 'phone', 'first'])
     const deepseek = setup.model.providers[0]
     expect(deepseek).toMatchObject({ id: 'deepseek', key: 'DEEPSEEK_API_KEY', page: 'https://platform.deepseek.com/api_keys', configured: false })
     expect(deepseek.dayUsd).toBeGreaterThan(0.05)
