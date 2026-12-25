@@ -149,7 +149,7 @@ For forms, shops, bookings and everything behind a sign-in she has a browser of 
 
 It needs a server with 4 GB of memory. With less she starts without it, and still searches and reads the web. [deploy/vps](../deploy/vps/README.md#2-by-hand-docker-compose) says how to turn it on or off.
 
-**What she asks:** looking around needs no question. She asks before she presses something that sends or posts, opens an account or signs in, or costs money. The question shows the button and the site. "Go ahead" and "Allow for 30 minutes" never count for money, so she asks each time. She goes by the words on the page and may misjudge one, so don't leave her alone with a shop that keeps your card.
+**What she asks:** looking around needs no question. She asks before she presses something that sends or posts, opens an account or signs in, or costs money. The question shows the button and the site. "Go ahead" and "Allow for 30 minutes" never count for money, so she asks each time. She always asks too on a page that gives an app or a device access to an account, such as "Continue" at Google, and for a button like "Confirm" that doesn't say what comes of it. "Next", "Add to cart" and links to other pages need no question. She goes by the words on the page and may misjudge one, so don't leave her alone with a shop that keeps your card.
 
 **Website sign-ins:** under **Settings, Website sign-ins** you save the user name and password for a site, and if you like the key of its authenticator app. She fills them in for you and never sees them. They go only to the site that you saved them for. When a site signs in at another address, she asks you once and names both. For a new account she makes a password herself and saves it there too.
 
@@ -159,7 +159,7 @@ It needs a server with 4 GB of memory. With less she starts without it, and stil
 2. What you type goes only to the page, and not into the chat. The eye beside the field hides it on your screen.
 3. Press **Done, go on**, or **I won't do this**. She waits for 20 minutes.
 
-**Settings, Her browser** shows at any time what she has open, and you can use it there too. The sites keep you signed in as in any browser, until you or the site end that.
+**Settings, Her browser** shows at any time what she has open, and you can use it there too. What stands on a site that you used there, or saved a sign-in for, counts as private: she asks before she writes it into another site. The sites keep you signed in as in any browser, until you or the site end that.
 
 ## Plugins and skills
 
