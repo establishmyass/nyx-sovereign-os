@@ -1,7 +1,7 @@
 /** One answer from Nyx: her text, and the steps she took on the way. Built from a stream or from saved messages. */
 
-import { h, icon, iconButton, toast } from './dom.js'
-import { locale } from './i18n.js'
+import { h, icon, iconButton, siteOf, toast } from './dom.js'
+import { locale, t } from './i18n.js'
 import { copy, markdown } from './markdown.js'
 import { draftSlot } from './drafts.js'
 import { learnedLine } from './learned.js'
@@ -35,7 +35,7 @@ const STEPS = {
   git_ops: ['Work with Git', 'terminal', 'op'],
   web_search: ['Search the web', 'globe', 'query'],
   web_fetch: ['Read a page', 'globe', 'url'],
-  browser: ['Use the browser', 'globe', 'url'],
+  browser: ['Use the browser', 'globe'],
   browser_cdp: ['Use the browser', 'globe', 'url'],
   memory_learn: ['Learn how you want it', 'memory', 'rule'],
   memory_remember: ['Remember something', 'spark', 'content'],
@@ -107,6 +107,33 @@ const STEPS = {
   skill_decide_diff: ['Change a skill', 'file'],
   teammate_manage: ['Change a helper', 'edit'],
 }
+
+/** Her browser has many steps in one tool: what each is called, how it reads when it's done, and which argument says the most about it. */
+/** @type {Record<string, [string, string, string?]>} */
+const IN_BROWSER = {
+  open: ['Open', 'Opened', 'url'],
+  look: ['Look at the page', 'Looked at the page'],
+  read: ['Read the page', 'Read the page'],
+  click: ['Press something', 'Pressed something'],
+  type: ['Type', 'Typed', 'text'],
+  key: ['Press a key', 'Pressed a key', 'text'],
+  scroll: ['Scroll', 'Scrolled'],
+  choose: ['Choose from a list', 'Chose from a list', 'text'],
+  hover: ['Point at something', 'Pointed at something'],
+  drag: ['Drag something', 'Dragged something'],
+  upload: ['Hand over a file', 'Handed over a file', 'paths'],
+  tabs: ['Look at the open pages', 'Looked at the open pages'],
+  back: ['Go back', 'Went back'],
+  forward: ['Go forward', 'Went forward'],
+  reload: ['Load the page again', 'Loaded the page again'],
+  wait: ['Wait for the page', 'Waited for the page', 'text'],
+  answer: ['Answer the page', 'Answered the page', 'text'],
+  sign_in: ['Sign in', 'Signed in'],
+  new_login: ['Make a password for a new account', 'Made a password for a new account', 'login'],
+  hand_over: ['Ask you to take over', 'Asked you to take over', 'reason'],
+}
+/** @param {string} name @param {any} args @returns {[string, string, string?] | undefined} */
+const browserStep = (name, args) => name === 'browser' && Object.hasOwn(IN_BROWSER, args.op) ? IN_BROWSER[args.op] : undefined
 
 const MAKES_ITEMS = new Set(['artifact_publish', 'tracker_make', 'tracker_change'])
 const MAKES_DRAFTS = new Set(['mail_draft', 'calendar_draft', 'calendar_remove', 'draft_stage', 'connector_execute'])
@@ -217,12 +244,14 @@ export function createTurn(options = {}) {
     /** @param {any} call */
     startStep(call) {
       endWords()
-      const [, image = 'spark', key] = STEPS[call.name] ?? []
       const args = call.arguments ?? {}
-      const about = key === undefined ? '' : String(args[key] ?? '')
+      const [, image = 'spark', usual] = STEPS[call.name] ?? []
+      const [title = stepName(call.name), , key = usual] = browserStep(call.name, args) ?? []
+      const said = key === undefined ? '' : String(args[key] ?? '')
+      const about = call.name === 'browser' && key === 'url' ? siteOf(said) || said : said
       const input = Object.entries(args).map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}`).join('\n')
       const step = h('details.step', { data: { state: 'running' } },
-        h('summary', {}, icon(image), h('span.what', {}, h('b', {}, stepName(call.name)), about === '' ? '' : ` ${about}`), h('span.end', {}, '…')),
+        h('summary', {}, icon(image), h('span.what', {}, h('b', {}, title), about === '' ? '' : ` ${about}`), h('span.end', {}, '…')),
         input === '' ? '' : h('pre', {}, input))
       el.append(step)
       steps.push({ id: call.id, name: call.name, args, el: step, done: false })
@@ -235,6 +264,8 @@ export function createTurn(options = {}) {
       step.done = true
       step.el.dataset.state = ok ? 'done' : 'failed'
       step.el.querySelector('.end').replaceChildren(ok ? icon('check') : blocked ? 'Not done' : 'Didn\'t work')
+      const done = browserStep(step.name, step.args)?.[1]
+      if (ok && done !== undefined) step.el.querySelector('.what b').textContent = t(done)
       step.el.append(h('pre', {}, readable(output).slice(0, 20_000)))
       if (ok && MAKES_DRAFTS.has(step.name)) for (const [, draft] of output.matchAll(/"(?:draftId|id)":\s*"(drf_[0-9a-f]{8})"/g)) drafts.set(draft, steps.indexOf(step))
       if (ok && MAKES_ITEMS.has(step.name)) {

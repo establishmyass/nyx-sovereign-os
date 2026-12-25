@@ -1,6 +1,7 @@
 /** The few pieces that every screen is made of: the bar on top, groups, and rows. */
 
-import { buzz, h, icon, say, toast } from './dom.js'
+import { buzz, h, icon, iconButton, say, toast } from './dom.js'
+import { t } from './i18n.js'
 
 /**
  * The top of a screen. On a phone the left button opens the menu or goes back.
@@ -81,6 +82,26 @@ export function selectRow({ title, sub, label = title, options, value, change, q
 export function textRow({ title, id, value, maxlength = 40, placeholder, change }) {
   const input = h('input', { id, type: 'text', maxlength, placeholder, value, autocomplete: 'off', onchange: async () => { try { await change(input.value.trim()); toast('Saved') } catch (error) { say(error) } } })
   return h('label.row.write', { for: id }, h('span.main', {}, h('b', {}, title)), input)
+}
+
+/**
+ * A field with an eye that hides or shows what is typed. The browser never offers to fill it in.
+ * @param {Record<string, unknown>} props @param {boolean} [isHidden] how it begins
+ */
+export function secretField(props, isHidden = true) {
+  const input = h('input', { autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', ...props })
+  const eye = iconButton('eye', 'Show what is typed', () => { isHidden = !isHidden; show() })
+  const show = () => {
+    const words = t(isHidden ? 'Show what is typed' : 'Hide what is typed')
+    input.type = isHidden ? 'password' : 'text'
+    // With "off", browsers still fill in the password for this address, which is the one for Nyx.
+    input.setAttribute('autocomplete', isHidden ? 'new-password' : 'off')
+    eye.replaceChildren(icon(isHidden ? 'eye' : 'hide'))
+    eye.setAttribute('aria-label', words)
+    eye.title = words
+  }
+  show()
+  return { el: h('div.secret', {}, input, eye), input }
 }
 
 /** What stands in a list that has nothing yet. @param {unknown} words */

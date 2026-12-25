@@ -4,6 +4,7 @@ import { h, say } from './dom.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
 import { row } from './parts.js'
+import { LIVE_PAGE, isHandOver } from './questions.js'
 
 const desktop = window.nyxDesktop
 
@@ -18,7 +19,10 @@ export function startDesktopAlerts() {
     // The app shows it only when its window isn't the one in use.
     desktop.notify({ title, body, url }).catch(() => undefined)
   }
-  live.on('sentinel:approval-requested', question => alert('Nyx needs your answer', [question.reason, question.detail].filter(Boolean).join('\n'), '/activity'))
+  live.on('sentinel:approval-requested', (question) => {
+    if (isHandOver(question)) alert('Nyx needs you in her browser', question.reason, LIVE_PAGE)
+    else alert('Nyx needs your answer', [question.reason, question.detail].filter(Boolean).join('\n'), '/activity')
+  })
   live.on('forge:draft-staged', draft => alert('Nyx prepared something for you', draft.title ?? '', '/activity'))
   live.on('pulse:notify', message => alert(message.title ?? 'Nyx', message.body ?? '', chatOf(message.tags) ?? '/activity'))
   live.on('agent:answer', (answer) => {
