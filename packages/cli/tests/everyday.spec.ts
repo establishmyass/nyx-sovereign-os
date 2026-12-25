@@ -61,6 +61,22 @@ describe('what she sees and does every day', () => {
     expect(second?.messages.slice(0, 2)).toEqual(first?.messages)
   })
 
+  it('takes the owner\'s clock from the first look into the app, and keeps their nights quiet after a restart', async () => {
+    await boot([])
+    const call = async (path: string, body?: object): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers: { authorization: 'Bearer day-token-0123456789' }, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) })).json()
+    // The setup knows only how far the owner's clock is from UTC.
+    os.kernel.require<{ set(key: string, value: unknown): void }>('settings').set('timeZone', 'Etc/GMT+6')
+    expect(await call('/api/nyx')).toMatchObject({ needsTimeZone: true })
+    await call('/api/nyx/time-zone', { timeZone: 'America/Chicago' })
+    expect(await call('/api/nyx')).toMatchObject({ needsTimeZone: false, quietHours: { startHour: 23, endHour: 8, timeZone: 'America/Chicago' } })
+    // Only a message moves her clock from then on, not every open window.
+    await call('/api/nyx/time-zone', { timeZone: 'Asia/Tokyo' })
+    expect(os.agent.ownerTimeZone()).toBe('America/Chicago')
+    await os.shutdown()
+    await boot([])
+    expect(os.pulse.quietHours).toEqual({ startHour: 23, endHour: 8, timeZone: 'America/Chicago' })
+  })
+
   it('reminds the owner on their own clock, also in the quiet hours, and stays silent when there is nothing to tell', async () => {
     await boot([
       { toolCalls: [{ name: 'schedule_manage', arguments: { op: 'create', scheduleKind: 'once', at: '2030-01-08T23:30', prompt: 'Remind the owner to check in.' } }] },
