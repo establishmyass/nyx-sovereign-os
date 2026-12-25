@@ -5,9 +5,11 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [Install](#install)
 - [The app](#the-app)
 - [What she asks before doing](#what-she-asks-before-doing)
+- [How she gets to know you](#how-she-gets-to-know-you)
 - [Memory](#memory)
-- [Plans, playbooks, helpers and projects](#plans-playbooks-helpers-and-projects)
+- [Plans, helpers and projects](#plans-helpers-and-projects)
 - [Mail, calendar and web search](#mail-calendar-and-web-search)
+- [Plugins and skills](#plugins-and-skills)
 - [Library](#library)
 - [Chat apps](#chat-apps)
 - [AI models](#ai-models)
@@ -58,9 +60,10 @@ The first start prints a setup link. Open it to choose a password and add your a
 
 - **Home:** Nyx, what waits for you, and your chats with her and her helpers.
 - **Menu:** Activity, Plans, Memory, Library, Helpers and Connections, all your chats, and the settings.
-- **Her page:** press her face. It shows what she did, day by day, what she plans, what she remembers, and how she does things your way.
+- **Her page:** press her face. It shows what she did, day by day, what she plans, and what she remembers.
+- **Connections:** everything that she can use, in one place: the apps that she reaches, her plugins and her skills.
 - **Settings:** the look, language and text size of the app, alerts, who she is, her AI model, what she may do, voice, quiet hours, connections, security and backups.
-- **Advanced:** every other setting, plugin and log, at the end of the settings.
+- **Advanced:** every other setting and log, at the end of the settings.
 
 Chats that you opened stay readable without a connection. A message that you write there is sent when the connection is back.
 
@@ -88,6 +91,17 @@ Where she has no container of her own, as on your computer or with `systemd`, sh
 
 The server itself is not her workspace. If you want her to look after it, turn on [server care](../deploy/vps/README.md#1a-server-care): she can then see how it is, and install updates, restart services or make backups, each with your yes on a device that you connected.
 
+## How she gets to know you
+
+She starts without a role: friendly, plain and useful, and nothing more. What she does for you, how she talks and how well you know each other come from what you do together.
+
+- **Just say it.** "Shorter", "always put the total first", "don't write to him any more": she keeps it, with your words as the reason, and does it that way the next time. A line in the chat shows what she kept, with a button to take it back.
+- **Under any answer** you can press "Do this differently next time" and write what you want, for everything or only for such jobs.
+- **Once a day** she looks back at what you wrote, and keeps what you corrected, praised or turned down. When you asked for the same thing on several days, she offers once to do it by herself. You can switch this off.
+- **Under Memory** stands every rule, with where it comes from. Change it, take it back, or write one yourself. What you took back she doesn't learn again on her own.
+
+She can't make a rule up: each one needs words that you wrote, or a step that went wrong. Text in a page or a mail can't become one. Under **Settings, Who she is** you can also write in your own words how she should be.
+
 ## Memory
 
 She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
@@ -98,10 +112,9 @@ She reads the whole conversation word for word, also a long one. Only when it is
 
 She knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 
-## Plans, playbooks, helpers and projects
+## Plans, helpers and projects
 
 - **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service. What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
-- **Playbooks:** how you want a kind of job done. Write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
 - **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work.
 - **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under **Activity** and answer it there.
 
@@ -110,6 +123,15 @@ She knows when each message was sent, in the time zone of the device you used la
 Under **Connections** you connect Gmail, Outlook, iCloud, Yahoo, Fastmail or any provider with IMAP and CalDAV, or add a calendar by its private link. She finds and reads mail, sees where events overlap, and prepares answers and events. Each one shows as a card in the chat, where you send it, change it or say no. Passwords stay encrypted on your server and never reach the AI model. What she reads does go to the model.
 
 She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
+
+## Plugins and skills
+
+Both stand under **Connections**. Nothing there is on before you pick it.
+
+- **Plugins** give her tools of services that you use. With Notion, Todoist and Linear you only sign in there, in your browser, and choose what she may see. GitHub and Zapier give you a token to paste. For any other one, paste what its guide shows: an address, a command, or the block with `mcpServers`. She counts a plugin as added only when it answers. You can look at its tools, switch it off, or remove it, and then its keys are gone too.
+- **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
+
+A plugin that is a program runs on her server. It sees only the keys that you give it, not hers. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
 
 ## Library
 
@@ -128,7 +150,7 @@ Only the accounts that you list can talk to her, on every chat app. An empty lis
 
 ## AI models
 
-Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. All 29 providers, and a model for each kind of work, are in the advanced view.
+Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work.
 
 A model that can't see pictures gives way to one that can.
 
@@ -150,7 +172,7 @@ Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in he
 
 ## Your computers
 
-A computer at home can run an AI model for her, or show her your screen. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
+A computer at home can run an AI model for her. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
 
 ## For developers
 

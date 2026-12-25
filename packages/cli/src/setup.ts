@@ -9,16 +9,16 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 import { Writable } from 'node:stream'
-import { trySearch } from '@nyx-os/agent'
+import { SkillStore, trySearch } from '@nyx-os/agent'
 import { qrText } from '@nyx-os/auth'
 import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/channels'
+import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
 import { LocalWorkspace } from '@nyx-os/workspace'
-import { AccountBook, PROVIDERS } from '@nyx-os/forge'
 import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
-import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
+import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxRouterService } from '@nyx-os/router'
-import { CHOICE_IDS, PROVIDER_TIERS, SEARCH_SERVICES, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, readModelChoice, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from '@nyx-os/web'
+import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SEARCH_SERVICES, SKILL_PICKS, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, readModelChoice, telegramMark, telegramWorks, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 
 const LONGEST_NAME = 40
 
@@ -122,6 +122,19 @@ class Questions {
     })
   }
 
+  /** Any of a few lines. */
+  async chooseSome<T>(options: readonly T[], show: (option: T) => string, question: string): Promise<readonly T[]> {
+    this.say(`\n${options.map((option, index) => `  ${index + 1}. ${show(option)}`).join('\n')}\n`)
+    for (;;) {
+      const answer = (await this.ask(question)).toLowerCase()
+      if (answer === '') return []
+      if (answer === 'all') return options
+      const chosen = answer.split(/[\s,]+/).filter(Boolean).map(word => /^\d+$/.test(word) ? options[Number(word) - 1] : undefined)
+      if (chosen.every(option => option !== undefined)) return [...new Set(chosen)]
+      this.say(`Please type numbers from 1 to ${options.length} with spaces between them, "all", or press Enter.`)
+    }
+  }
+
   /** One of a few lines, or nothing when the owner leaves it out. */
   async choose<T>(options: readonly T[], show: (option: T) => string, question: string): Promise<T | undefined> {
     this.say(`\n${options.map((option, index) => `  ${index + 1}. ${show(option)}`).join('\n')}\n`)
@@ -187,7 +200,6 @@ export interface SetupOptions {
 }
 
 interface Part {
-  readonly id: StepId
   readonly title: string
   /** What it is good for, before the owner decides. */
   readonly about: readonly string[]
@@ -217,7 +229,6 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   kernel.provide('settings', settings)
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
-  const archetype = vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE')
   const llm = await kernel.mount(new NyxLlmService())
   const router = await kernel.mount(new NyxRouterService({ dbPath: join(state, 'router.sqlite') }))
   const memory = await kernel.mount(new NyxMemoryService({
@@ -225,10 +236,12 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
-      ...(archetype === undefined ? {} : { archetype: archetype as PersonaArchetype }),
     },
   }))
   const accounts = new AccountBook({ settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => 'UTC' })
+  const forge = await kernel.mount(new NyxForgeService({ dbPath: join(state, 'forge.sqlite'), registerTools: false }))
+  const desk = new PluginDesk(() => forge, () => vault)
+  const skills = new SkillStore({ skillsDir: join(homeDir, 'skills') })
   const record = new SetupRecord(() => settings, () => wasInUse)
   const questions = new Questions(options.input ?? process.stdin, options.output ?? process.stdout)
   const say = (text: string): void => { questions.say(text) }
@@ -237,9 +250,9 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const reasonOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
   /** A key that stays invisible. An empty one goes back. */
-  const askKey = async (label: string): Promise<string> => {
+  const askKey = async (label: string, about = 'Enter to go back'): Promise<string> => {
     for (;;) {
-      const key = await questions.askSecret(`${label} (Enter to go back)`)
+      const key = await questions.askSecret(`${label} (${about})`)
       if (key === '' || (!/\s/.test(key) && key.length >= 8)) return key
       say('That doesn\'t look right. Copy it again, without spaces.')
     }
@@ -368,33 +381,109 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     }
   }
 
+  async function setUpSkills(): Promise<void> {
+    const taken = new Set(skills.listSkills().map(item => item.name))
+    const chosen = await questions.chooseSome(SKILL_PICKS, item => `${item.name.padEnd(28)}${taken.has(item.name) ? 'She knows it already.' : item.about}`, 'Numbers with spaces, or "all" (Enter to skip)')
+    const added = chosen.filter(item => !taken.has(item.name))
+    for (const item of added) skills.save(undefined, { name: item.name, description: item.about, triggers: item.words, stepsMarkdown: item.steps })
+    if (added.length > 0) report({ state: 'works', words: `She knows ${added.length === 1 ? 'it' : `these ${added.length}`} now. You read and change ${added.length === 1 ? 'it' : 'them'} in the app, under Connections, Skills.` })
+  }
+
+  async function setUpPlugins(): Promise<void> {
+    for (;;) {
+      const other = { id: '', name: 'Any other', about: 'From the address or the command in its guide' }
+      const line = await questions.choose([...PLUGIN_PICKS.filter(item => item.how === 'token'), other], item => `${item.name.padEnd(15)}${item.about}`, forge.listMcpServers().length === 0 ? 'Number (Enter to skip)' : 'Another one? Number (Enter to go on)')
+      if (line === undefined) return
+      const pick = PLUGIN_PICKS.find(item => item.id === line.id)
+      let wanted: Record<string, unknown>
+      if (pick === undefined) {
+        const pasted = await questions.ask('Address or command, in one line (Enter to go back)')
+        if (pasted === '') continue
+        wanted = { pasted, token: await questions.askSecret('Token, if it needs one (Enter for none)') }
+      } else {
+        steps([`Open ${pick.page} and sign in.`, ...pick.steps ?? []])
+        const token = await askKey(`${pick.name} token`)
+        if (token === '') continue
+        wanted = { pick: pick.id, token }
+      }
+      try {
+        await addPlugin(wanted)
+      } catch (error) {
+        say(`! ${wordsForTrouble(error, pick?.name ?? 'This plugin')}`)
+      }
+    }
+  }
+  async function addPlugin(wanted: Record<string, unknown>): Promise<void> {
+    say('Trying it…')
+    const answer = await desk.add(wanted)
+    if (answer.asks !== undefined) {
+      const values: Record<string, string> = {}
+      for (const { name, example, isKey, mayBeEmpty } of answer.asks) {
+        const about = mayBeEmpty ? 'Enter leaves it empty' : 'Enter to go back'
+        const value = isKey ? await askKey(name, about) : await questions.ask(`${name}${example === '' ? '' : `, like ${example}`} (${about})`)
+        if (value === '' && !mayBeEmpty) return
+        values[name] = value
+      }
+      await addPlugin({ ...wanted, values })
+    } else if (answer.sure !== undefined) {
+      say(`\nThis runs a program from somebody else on her server:\n\n  ${answer.sure}\n`)
+      if (await questions.askYes('Do you trust who made it?', false)) await addPlugin({ ...wanted, isSure: true })
+    } else if (answer.plugin !== undefined) {
+      const { name, tools } = answer.plugin
+      report({ state: 'works', words: `${name} is connected, with ${tools.length === 1 ? '1 tool' : `${tools.length} tools`}.` })
+    }
+  }
+
+  async function setUpAsking(): Promise<void> {
+    const now = settings.get(OUTSIDE_SETTING) === 'go' ? 'go' : 'ask'
+    const chosen = await questions.choose(OUTSIDE_CHOICES, item => `${item.label.padEnd(15)}${item.about}${item.id === now ? ' (now)' : ''}`, 'Number (Enter leaves it as it is)')
+    settings.set(OUTSIDE_SETTING, chosen?.id ?? now)
+    record.pass('asks')
+    report({ state: 'works', words: OUTSIDE_CHOICES.find(item => item.id === (chosen?.id ?? now))?.words ?? '' })
+  }
+
   async function setUpAddress(): Promise<void> {
     settings.set(DOMAIN_SETTING, await askDomain(questions, chosenDomain(settings), vault.resolve('NYX_SERVER_ADDRESS') ?? '', options.findAddresses))
   }
 
   const parts: readonly Part[] = [
     {
-      id: 'model', title: 'AI model', run: setUpModel,
+      title: 'AI model', run: setUpModel,
       about: ['It does the thinking, so she can\'t answer without one. You use a key from your own account, and pay the provider', 'only for what she uses. The amount is what a busy day costs. What you write goes to the provider that you choose.'],
       now: () => llm.isProviderConfigured(activePair(router, llm).provider) ? activePair(router, llm).label : '',
     },
     {
-      id: 'search', title: 'Web search', run: setUpSearch,
+      title: 'Web search', run: setUpSearch,
       about: ['For news, prices, opening hours and everything else that changes. You need only one of these.', 'Without one she asks DuckDuckGo, which often turns away servers.'],
       now: () => SEARCH_SERVICES.filter(item => vault.has(item.key)).map(item => item.label).join(', '),
     },
     {
-      id: 'telegram', title: 'Telegram', run: setUpTelegram,
+      title: 'Telegram', run: setUpTelegram,
       about: ['You write to her there like to anyone else, also without her app. She answers only you, and asks you there', 'when something needs your yes. You find Discord and others in the app, under Connections.'],
       now: () => vault.has('TELEGRAM_BOT_TOKEN') && vault.has('TELEGRAM_ALLOWED_USER_IDS') ? 'your own bot' : '',
     },
     {
-      id: 'accounts', title: 'Mail and calendar', run: setUpAccounts,
+      title: 'Mail and calendar', run: setUpAccounts,
       about: ['Then she can tell you what needs you today, find things, and prepare answers. For Outlook, Microsoft wants', 'a few steps in a browser, so connect it in the app.'],
       now: () => accounts.list().map(item => item.address || item.label).join(', '),
     },
     {
-      id: 'phone', title: 'Her address', run: setUpAddress,
+      title: 'Skills', run: setUpSkills,
+      about: ['A skill says how a kind of job is done, step by step. She follows it when it fits. These are ready to take,', 'and in the app you change them, write your own or show her how you do something.'],
+      now: () => skills.listSkills().map(item => item.name).join(', '),
+    },
+    {
+      title: 'Plugins', run: setUpPlugins,
+      about: ['With a plugin she works in a service that you use. For Notion, Todoist and Linear you sign in with your browser,', 'so you add them in her app, under Connections, Plugins. The others work from here.'],
+      now: () => forge.listMcpServers().map(item => item.config.label ?? item.name).join(', '),
+    },
+    {
+      title: 'Before she writes to others', run: setUpAsking,
+      about: ['This counts for mail, messages, posts and links.'],
+      now: () => OUTSIDE_CHOICES.find(item => item.id === settings.get(OUTSIDE_SETTING))?.label ?? '',
+    },
+    {
+      title: 'Her address', run: setUpAddress,
       about: ['Your phone reaches her app at a domain of your own, for example nyx.example.com.', 'Without one you open the app from your computer, and Telegram still works on the phone.'],
       now: () => chosenDomain(settings) ?? '',
     },
@@ -418,7 +507,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     }
     for (;;) {
       questions.title('What she can use')
-      const part = await questions.choose(parts, item => `${item.title.padEnd(20)}${item.now() || 'not set up'}`, 'Number to set up or change one, or Enter when you are done')
+      const part = await questions.choose(parts, item => `${item.title.padEnd(29)}${item.now() || 'not set up'}`, 'Number to set up or change one, or Enter when you are done')
       if (part === undefined) break
       await setUp(part)
     }

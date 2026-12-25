@@ -1,9 +1,8 @@
 /**
  * @nyx-os/agent — Autonomous ReAct runtime v4.1 with multimodal attachments,
  * mid-flight Hard Stop (`abortSession`), timezone-aware Cron, visual SoM browser + takeover,
- * persistent Named Teammates & Group Chat, `SKILL.md` crystallization, dynamic `tool_search`,
- * Artifact Studio signed sharing, Commerce Checkout spend-envelope guard,
- * cross-session FTS5 `session_recall`, Multi-Crown MoA `council_deliberate`, `vault_status`,
+ * lasting helpers, `SKILL.md` crystallization, dynamic `tool_search`,
+ * signed sharing of pages, cross-session FTS5 `session_recall`, `vault_status`,
  * secret-guarded `git_ops`, read-only SQLite/CSV/JSON `data_query`, and living companion auto-memory capture.
  * @module @nyx-os/agent
  */
@@ -24,7 +23,7 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import { LlmAnswerError, explainLlmProblem, type LlmAttachment, type LlmMessage, type LlmToolCall, type NyxLlmService, type ReasoningEffort } from '@nyx-os/llm'
-import type { NyxMemoryService } from '@nyx-os/memory'
+import { showRule, type NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
@@ -45,7 +44,6 @@ import {
   type Workspace,
   type WorkspaceFile,
 } from '@nyx-os/workspace'
-import { CommerceStore, type CommerceOrderCheck } from './commerce.ts'
 import { LibraryStore, LostCellsError, cutWords, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
 import { isTimeZone, ownerTime } from './owner-time.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
@@ -82,6 +80,7 @@ import {
   type SessionRecord,
   type StoredMessageRecord,
 } from './session-store.ts'
+import { LOOK_BACK_PROMPT, createLearningTool, ownWords, readLookBack, renderLookBack, wishesIn, type LookBackInput } from './learning.ts'
 import { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry } from './skills.ts'
 import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 import { searchToolSchemas, selectToolsForTurn } from './tool-router.ts'
@@ -104,7 +103,6 @@ export { trySearch, type SearchTrial } from './weapons/web.ts'
 export { SERVER_CARE_OFF, askServerCare, createServerCareTools } from './weapons/server-care.ts'
 export {
   AgentSessionStore,
-  CommerceStore,
   LibraryStore,
   LostCellsError,
   AudienceMismatchError,
@@ -141,7 +139,6 @@ export {
   type BrowserRemoteInput,
   type ChatAudience,
   type CellValue,
-  type CommerceOrderCheck,
   type SavedRow,
   type TrackerColumn,
   type TrackerRecord,
@@ -275,6 +272,7 @@ interface MailSource {
     list(): readonly { readonly id: string, readonly hasMail: boolean }[]
     newMail(id: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: readonly { readonly from: string, readonly address: string, readonly subject: string }[] }>
   }
+  listDrafts?(status: 'rejected'): readonly { readonly title: string, readonly decidedAt?: number }[]
 }
 
 /** Whether something fits one of the owner's words. No words fit everything. */
@@ -303,6 +301,8 @@ function isFrom(word: string, { from, address }: { readonly from: string, readon
 
 const isSame = (a: string | undefined, b: string): boolean => a !== undefined && a.length === b.length && a.length >= 32 && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
+/** Chats where the messages come from helpers, projects and calls from outside, and not from the owner. */
+const MACHINE_CHATS = /^(?:tm|grp|mission|event):|:sub:/
 /** Steps that leave nothing behind. She needn't hear about them again when the owner changes a message. */
 const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|tool_search|skill_read|data_query|fs_(?:read|list|search))/
 
@@ -408,12 +408,13 @@ export class NyxAgentService extends BaseNyxService {
   private readonly workingHelpers = new Map<string, string>()
   private readonly runningTasks = new Set<string>()
   /** Planned tasks that failed and are tried again. */
+  /** When to look again whether there is something to tidy or to learn. */
+  private nextLook = 0
   private readonly failedTasks = new Map<string, { readonly count: number, readonly dueAt: number }>()
   private readonly sessionUnlockedTools = new Map<string, Set<string>>()
   private storeInstance: AgentSessionStore | undefined
   private teammateStoreInstance: TeammateStore | undefined
   private skillStoreInstance: SkillStore | undefined
-  private commerceInstance: CommerceStore | undefined
   private libraryInstance: LibraryStore | undefined
   private workspaceInstance: Workspace | undefined
   /** When each plan with an address was called last, so that nobody can keep her busy. */
@@ -440,10 +441,6 @@ export class NyxAgentService extends BaseNyxService {
     return this.skillStoreInstance
   }
 
-  private get commerce(): CommerceStore {
-    if (this.commerceInstance === undefined) throw new Error('NyxAgentService has not been started.')
-    return this.commerceInstance
-  }
   /** Her pages and the trackers that she keeps with the owner. */
   get library(): LibraryStore {
     if (this.libraryInstance === undefined) throw new Error('NyxAgentService has not been started.')
@@ -501,7 +498,6 @@ export class NyxAgentService extends BaseNyxService {
     )
     this.teammateStoreInstance = new TeammateStore(dbPath)
     this.skillStoreInstance = new SkillStore({ skillsDir, dbPath })
-    this.commerceInstance = new CommerceStore({ dbPath })
     this.libraryInstance = new LibraryStore({ artifactsDir, dbPath })
 
     const place = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({
@@ -520,10 +516,22 @@ export class NyxAgentService extends BaseNyxService {
         return trackers.length === 0 ? '' : `Trackers that you keep with the owner. When they mention something that belongs into one, add it with tracker_change and say so in a few words.\n${trackers.map(({ id, title, columns }) => this.kernelRef?.get<NyxSentinelService>('sentinel')?.isFromOutside(id) === true ? `- ${id}: see library_look for what it is about` : `- ${id} "${title.slice(0, 60)}": ${columns.map(column => column.name).join(', ').slice(0, 200)}`).join('\n')}`
       },
     })
-    if (context !== undefined) this.disposers.push(context)
+    const together = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:together', order: 120, render: () => this.renderTogether() })
+    for (const each of [context, together]) if (each !== undefined) this.disposers.push(each)
 
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
+      if (tools !== undefined && kernel.get<NyxMemoryService>('memory') !== undefined) {
+        this.disposers.push(tools.register(createLearningTool({
+          learned: () => kernel.require<NyxMemoryService>('memory').learned,
+          wordsOf: sessionId => this.store.getSession(sessionId)?.audience === 'private' && !MACHINE_CHATS.test(sessionId)
+            ? this.store.listMessages(sessionId, 200).filter(message => message.role === 'user' && !message.content.startsWith('[Scheduled Task')).map(message => ownWords(message.content))
+            : [],
+          answersOf: sessionId => this.store.listMessages(sessionId, 100).filter(message => message.role === 'tool').map(message => message.content),
+          hasOutsideText: sessionId => kernel.get<NyxSentinelService>('sentinel')?.hasOutsideText(sessionId) ?? false,
+          isInTheirWords: (sessionId, sentence) => kernel.get<NyxSentinelService>('sentinel')?.isOwnersOwn(sessionId, sentence) ?? false,
+        })))
+      }
       if (tools !== undefined) {
         const core = createCoreWeapons({
           workspace: this.workspace,
@@ -637,25 +645,8 @@ export class NyxAgentService extends BaseNyxService {
             }),
           })),
           tools.register(defineTool({
-            name: 'teammate_group_chat',
-            description: 'Let several of your lasting helpers discuss a topic, and get a summary.',
-            parameters: {
-              teammateIds: { type: 'array', required: true, items: { type: 'string' } },
-              topic: { type: 'string', required: true },
-              rounds: { type: 'integer' },
-            },
-            execute: async (args, callCtx) => this.runTeammateGroupChat({
-              teammateIds: Array.isArray(args.teammateIds) ? args.teammateIds.map(String) : [],
-              topic: String(args.topic ?? ''),
-              rounds: typeof args.rounds === 'number' ? args.rounds : 1,
-              forSession: callCtx.sessionId,
-              ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
-              ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
-            }),
-          })),
-          tools.register(defineTool({
             name: 'skill_crystallize',
-            description: 'Save how you did a job that worked as a playbook for the next time.',
+            description: 'Save how you did a job that worked as a skill for the next time.',
             parameters: {
               name: { type: 'string', required: true },
               description: { type: 'string', required: true },
@@ -672,19 +663,19 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skill_list',
-            description: 'List your playbooks and changes to them that wait for the owner.',
+            description: 'List your skills and changes to them that wait for the owner.',
             parameters: {},
             execute: () => ({ skills: this.listSkills(), pendingDiffs: this.listPendingSkillDiffs() }),
           })),
           tools.register(defineTool({
             name: 'skill_read',
-            description: 'Read one of your playbooks: how a kind of job was done well before.',
+            description: 'Read one of your skills: how a kind of job was done well before.',
             parameters: { name: { type: 'string', required: true } },
             execute: args => this.skills.readSkill(String(args.name ?? '')) ?? { found: false },
           })),
           tools.register(defineTool({
             name: 'skill_decide_diff',
-            description: 'Accept or refuse a waiting change to a playbook, as the owner said.',
+            description: 'Accept or refuse a waiting change to a skill, as the owner said.',
             parameters: {
               diffId: { type: 'string', required: true },
               decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
@@ -700,7 +691,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'tool_search',
-            description: 'Find more tools by saying in a few words what you want to do. You see only the everyday tools. There are others for: long jobs in the background (missions), helpers with their own role (teammates), the owner\'s other computers, smart home, Git, screen sharing, plugins and own tools, playbooks (skills), drafts and purchases, models and their cost, and security. You can use the tools it finds from your next step on.',
+            description: 'Find more tools by saying in a few words what you want to do. You see only the everyday tools. There are others for: long jobs in the background (missions), helpers with their own role (teammates), the owner\'s other computers, smart home, Git, screen sharing, plugins and own tools, skills (how the owner wants a kind of job done), drafts and purchases, models and their cost, and security. You can use the tools it finds from your next step on.',
             parameters: {
               query: { type: 'string', required: true },
               limit: { type: 'integer' },
@@ -728,30 +719,6 @@ export class NyxAgentService extends BaseNyxService {
             changed: (id) => { this.noteLibraryChange(id) },
           }).map(tool => tools.register(tool)),
           tools.register(defineTool({
-            name: 'commerce_checkout_guard',
-            description: 'Check a purchase against the owner\'s limits and ask for their yes. Always use it before you buy anything.',
-            parameters: {
-              merchant: { type: 'string', required: true },
-              itemSummary: { type: 'string', required: true },
-              amountUsd: { type: 'number', required: true },
-              currency: { type: 'string' },
-            },
-            execute: (args) => {
-              const check = this.commerce.evaluateCommerceCheckout({
-                merchant: String(args.merchant ?? ''),
-                itemSummary: String(args.itemSummary ?? ''),
-                amountUsd: Number(args.amountUsd ?? 0),
-                ...(typeof args.currency === 'string' ? { currency: args.currency } : {}),
-                maxTxUsd: Number(this.resolveSecret('NYX_MAX_TX_USD') ?? '50'),
-                dailyCapUsd: Number(this.resolveSecret('NYX_DAILY_COMMERCE_USD') ?? '100'),
-              })
-              if (check.status === 'approval-required') {
-                kernel.emit('commerce:checkout-staged', check)
-              }
-              return check
-            },
-          })),
-          tools.register(defineTool({
             name: 'session_recall',
             description: 'Search the text of earlier conversations, in every app.',
             parameters: {
@@ -762,22 +729,7 @@ export class NyxAgentService extends BaseNyxService {
               hits: this.searchSessions(
                 String(args.query ?? ''),
                 typeof args.limit === 'number' ? args.limit : 15,
-              ),
-            }),
-          })),
-          tools.register(defineTool({
-            name: 'council_deliberate',
-            description: 'Ask several different AI models the same hard question and get one weighed answer. It costs several times a normal answer.',
-            parameters: {
-              question: { type: 'string', required: true },
-              routes: { type: 'array', items: { type: 'string' } },
-              synthesize: { type: 'boolean' },
-            },
-            execute: async (args, callCtx) => this.deliberateCouncil({
-              question: String(args.question ?? ''),
-              ...(Array.isArray(args.routes) ? { routes: args.routes.map(String) } : {}),
-              ...(typeof args.synthesize === 'boolean' ? { synthesize: args.synthesize } : {}),
-              ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
+              ).map(hit => ({ ...hit, ...(this.isOwnersMessage(hit) ? { from: 'owner' } : {}) })),
             }),
           })),
           tools.register(defineTool({
@@ -811,6 +763,7 @@ export class NyxAgentService extends BaseNyxService {
     if (intervalMs > 0) {
       this.schedulerTimer = setInterval(() => {
         void this.runDueScheduledTasks().catch(() => undefined)
+        void this.lookAfterHerself().catch(() => undefined)
       }, intervalMs)
       this.schedulerTimer.unref?.()
     }
@@ -832,8 +785,6 @@ export class NyxAgentService extends BaseNyxService {
     // One that came from outside is closed by whoever made it.
     if (this.opts.workspace === undefined) void this.workspaceInstance?.close()
     this.workspaceInstance = undefined
-    this.commerceInstance?.close()
-    this.commerceInstance = undefined
     this.libraryInstance?.close()
     this.libraryInstance = undefined
     this.skillStoreInstance?.close()
@@ -951,6 +902,12 @@ export class NyxAgentService extends BaseNyxService {
   searchSessions(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
     return this.store.searchMessages(query, limit)
   }
+  /** The owner typed this message, and it brings no file along. */
+  private isOwnersMessage({ sessionId, messageId }: { readonly sessionId: string, readonly messageId: number }): boolean {
+    if (this.store.getSession(sessionId)?.audience !== 'private' || MACHINE_CHATS.test(sessionId)) return false
+    const message = this.store.getMessage(messageId)
+    return message?.role === 'user' && !message.content.startsWith('[Scheduled Task') && !message.content.includes('\n\n[Attached Document: ')
+  }
   deleteSession(sessionId: string): boolean {
     for (const run of this.liveRuns.values()) if (run.sessionId === sessionId) run.isForgotten = true
     this.abortSession(sessionId)
@@ -1009,7 +966,7 @@ export class NyxAgentService extends BaseNyxService {
     return this.skills.crystallize(input)
   }
   listSkills(): SkillEntry[] { return this.skills.listSkills() }
-  /** Write or change a playbook as the owner wants it. */
+  /** Write or change a skill as the owner wants it. */
   saveSkill(slug: string | undefined, input: { readonly name: string, readonly description: string, readonly triggers: readonly string[], readonly stepsMarkdown: string }): SkillEntry { return this.skills.save(slug, input) }
   removeSkill(slug: string): boolean { return this.skills.remove(slug) }
   listPendingSkillDiffs(): PendingSkillDiff[] { return this.skills.listPendingDiffs() }
@@ -1045,94 +1002,10 @@ export class NyxAgentService extends BaseNyxService {
   noteLibraryChange(id: string): void { this.kernelRef?.emit('agent:library', { id }) }
   listFiles(limit?: number): Promise<WorkspaceFile[]> { return this.workspace.list(limit) }
   openFile(path: string): Promise<OpenFile | undefined> { return this.workspace.open(path) }
-  listCommerceOrders(limit: number = 25): CommerceOrderCheck[] {
-    return this.commerce.listCommerceOrders(limit)
-  }
   verifyAndReadSharedArtifact(id: string, expSec: number, sig: string): { readonly ok: true, readonly title: string, readonly html: string } | { readonly ok: false, readonly reason: string } {
     if (!this.library.isLinkGood(id, expSec, sig, this.resolveShareSecret())) return { ok: false, reason: 'invalid_or_expired_signature' }
     const page = this.library.render(id)
     return page === undefined ? { ok: false, reason: 'artifact_not_found' } : { ok: true, ...page }
-  }
-
-  /** Convene a parallel Multi-Crown Mixture-of-Agents tribunal and synthesize an adversarial consensus. */
-  async deliberateCouncil(input: {
-    readonly question: string
-    readonly routes?: readonly string[] | undefined
-    readonly synthesize?: boolean | undefined
-    readonly signal?: AbortSignal | undefined
-  }): Promise<{
-    question: string
-    panelists: { route: string; ok: boolean; opinion: string }[]
-    consensus: string
-  }> {
-    const question = input.question.trim()
-    if (question.length === 0) throw new Error('Council question cannot be empty.')
-    const llm = this.kernel.require<NyxLlmService>('llm')
-    const router = this.kernelRef?.get<NyxRouterService>('router')
-    let routes: string[] = input.routes !== undefined && input.routes.length > 0
-      ? [...new Set(input.routes.map(r => r.trim()).filter(Boolean))]
-      : []
-    if (routes.length === 0) {
-      if (router !== undefined) {
-        routes = [...new Set([
-          router.resolveRolePlan('architect').primaryRoute,
-          router.resolveRolePlan('researcher').primaryRoute,
-          router.resolveRolePlan('coder').primaryRoute,
-        ])]
-      }
-      if (routes.length < 3) {
-        for (const fb of ['anthropic/claude-opus-5-5', 'openai/gpt-6.2-astra', 'google/gemini-4-neon']) {
-          if (!routes.includes(fb)) routes.push(fb)
-        }
-      }
-      routes = routes.slice(0, 3)
-    }
-
-    const settled = await Promise.allSettled(routes.map(async (route) => {
-      const out = await llm.complete({
-        route,
-        systemPrompt: 'You are an independent expert panelist in a Mixture-of-Agents council. Provide a rigorous, concise analysis highlighting risks, trade-offs, and your clear recommendation.',
-        messages: [{ role: 'user', content: question }],
-        maxTokens: 1200,
-        purpose: 'interactive',
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-      })
-      return { route, opinion: out.text.trim() }
-    }))
-
-    const panelists = settled.map((item, idx) => {
-      if (item.status === 'fulfilled') {
-        return { route: item.value.route, ok: true, opinion: item.value.opinion }
-      }
-      return {
-        route: routes[idx] ?? 'unknown',
-        ok: false,
-        opinion: item.reason instanceof Error ? item.reason.message : String(item.reason),
-      }
-    })
-
-    const successful = panelists.filter(p => p.ok)
-    let consensus = ''
-    if (input.synthesize !== false && successful.length > 0) {
-      const synthPlan = this.resolveRoute('coordinator')
-      const panelText = successful.map((p, i) => `### Panelist ${i + 1} (${p.route})\n${p.opinion}`).join('\n\n')
-      const synth = await llm.complete({
-        route: synthPlan.route,
-        ...(synthPlan.fallbackRoute === undefined ? {} : { fallbackRoute: synthPlan.fallbackRoute }),
-        systemPrompt: 'You are the presiding Chief Justice of the Nyx OS MoA Council. Compare all expert opinions, resolve contradictions, and emit a crisp final verdict and concrete action checklist.',
-        messages: [{ role: 'user', content: `Question:\n${question}\n\n${panelText}` }],
-        maxTokens: 1500,
-        purpose: 'interactive',
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-      })
-      consensus = synth.text.trim()
-    } else if (successful.length === 0) {
-      consensus = 'Council failed: no panelist route returned a successful opinion.'
-    } else {
-      consensus = successful.map(p => `[${p.route}] ${p.opinion}`).join('\n\n')
-    }
-
-    return { question, panelists, consensus }
   }
 
   /** A turn that is part of another conversation. What the shield knows about outside text goes there and comes back. */
@@ -1186,40 +1059,6 @@ export class NyxAgentService extends BaseNyxService {
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
     return { ok: true, teammateId: target.id, hop, reply: res.text, routeUsed: res.routeUsed }
-  }
-
-  async runTeammateGroupChat(input: {
-    readonly teammateIds: readonly string[]
-    readonly topic: string
-    readonly rounds?: number
-    readonly forSession?: string
-    readonly allowedTools?: ReadonlySet<string>
-    readonly signal?: AbortSignal
-  }): Promise<{ topic: string; transcript: { teammateId: string; name: string; message: string }[]; summary: string }> {
-    const rounds = Math.max(1, Math.min(3, input.rounds ?? 1))
-    const members = input.teammateIds
-      .map(id => this.teammates.get(id))
-      .filter((t): t is TeammateRecord => t !== undefined)
-    if (members.length === 0) throw new Error('No valid teammateIds supplied for group chat.')
-    const transcript: { teammateId: string; name: string; message: string }[] = []
-    for (let r = 0; r < rounds; r += 1) {
-      for (const m of members) {
-        const recent = transcript.slice(-6).map(t => `${t.name}: ${t.message}`).join('\n')
-        const res = await this.chatFor(input.forSession, {
-      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
-          sessionId: `grp:${m.id}:${randomUUID().slice(0, 8)}`,
-          teammateId: m.id,
-          role: m.role,
-          message: `Group topic: ${input.topic}\n${recent ? `\nDiscussion so far:\n${recent}\n` : ''}\nContribute concisely from your specialty (${m.name}).`,
-          actor: `teammate:${m.id}`,
-          maxSteps: 4,
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
-        })
-        transcript.push({ teammateId: m.id, name: m.name, message: res.text })
-      }
-    }
-    const summary = transcript.map(t => `- **${t.name}**: ${t.message.slice(0, 240)}`).join('\n')
-    return { topic: input.topic, transcript, summary }
   }
 
   async runDueScheduledTasks(now: number = Date.now()): Promise<number> {
@@ -1602,6 +1441,73 @@ export class NyxAgentService extends BaseNyxService {
     return [fallbackRoute, vision?.primaryRoute, vision?.fallbackRoute].find((item): item is string => item !== undefined && llm.seesPictures(item)) ?? route
   }
 
+  /** How long they know each other, from the chats themselves, so that she neither forgets it nor makes it up. */
+  private renderTogether(): string {
+    const time = this.store.timeTogether()
+    if (time === undefined || time.messages <= 1) return 'This is the first time that the owner writes to you. You know nothing about them beyond what stands here.'
+    const [, day, year] = ownerTime(time.since, this.ownerTimeZone()).split(',')
+    return `The owner writes to you since${day},${year}, ${time.days === 1 ? 'all on one day' : `on ${time.days} different days`}.`
+  }
+
+  /** While nobody needs her: tidy her memory, and once a day look back at what the owner's words teach her. */
+  private async lookAfterHerself(now: number = Date.now()): Promise<void> {
+    if (now < this.nextLook || this.liveRuns.size > 0) return
+    this.nextLook = now + 600_000
+    const memory = this.kernelRef?.get<NyxMemoryService>('memory')
+    const settings = this.kernelRef?.get<SettingsStore>('settings')
+    if (memory === undefined || settings === undefined) return
+    if (now - Number(settings.get('memoryTidiedAt') ?? 0) > 20 * 3_600_000) {
+      settings.set('memoryTidiedAt', now)
+      memory.consolidateMemories({ now })
+    }
+    await this.lookBack(now)
+  }
+
+  /**
+   * Read what the owner wrote since the last time, and keep what she should do differently. It is one question to the
+   * same model that answers them, and none on a day without at least a few messages.
+   */
+  async lookBack(now: number = Date.now(), { isAsked = false }: { readonly isAsked?: boolean } = {}): Promise<number> {
+    const memory = this.kernel.require<NyxMemoryService>('memory')
+    const settings = this.kernelRef?.get<SettingsStore>('settings')
+    const last = settings?.get('lookedBack') as { readonly at?: number, readonly upTo?: number } | undefined
+    const messages = this.store.listOwnerMessages({ after: last?.upTo ?? 0, limit: 60 })
+    const newest = messages.at(-1)
+    if (newest === undefined) return 0
+    if (!isAsked) {
+      const isTime = now - (last?.at ?? 0) > 20 * 3_600_000 && now - newest.at > 3_600_000 && messages.length >= 4
+      if (settings?.get('looksBack') === false || !isTime || await this.isKeyMissing()) return 0
+    }
+    settings?.set('lookedBack', { at: now, upTo: newest.id })
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const forge = this.kernelRef?.get<MailSource & NyxService>('forge')
+    const since = Math.min(last?.at ?? now - 14 * 86_400_000, now - 86_400_000)
+    const input: LookBackInput = {
+      messages,
+      earlier: this.store.listOwnerMessages({ before: messages[0]?.id ?? 0, limit: 80 }).filter(message => now - message.at < 30 * 86_400_000),
+      // The words of a step can come from a mail or a page. Then they teach nothing.
+      refused: [
+        ...(sentinel?.recentApprovals(200) ?? []).filter(item => item.status === 'denied' && item.decidedAt > since && !sentinel?.hasOutsideText(item.sessionId)).map(item => `${item.toolName}: ${item.detail}`),
+        ...(forge?.listDrafts?.('rejected') ?? []).filter(item => (item.decidedAt ?? 0) > since).map(item => `Draft: ${item.title}`),
+      ].map(line => line.replace(/\s+/g, ' ').slice(0, 200)).slice(0, 20),
+      learned: memory.learned.list(),
+      plans: this.listScheduledTasks().filter(task => task.enabled).map(task => (task.title || task.prompt).slice(0, 120)).slice(0, 40),
+      showTime: at => ownerTime(at, this.ownerTimeZone()),
+    }
+    const { route, fallbackRoute } = this.resolveRoute('coordinator')
+    const { text } = await this.kernel.require<NyxLlmService>('llm').complete({
+      route,
+      ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
+      systemPrompt: LOOK_BACK_PROMPT,
+      messages: [{ role: 'user', content: renderLookBack(input) }],
+      maxTokens: 2000,
+      purpose: 'auxiliary',
+    })
+    const kept = readLookBack(text, input).filter(item => memory.learned.keep(item).outcome !== 'taken-back')
+    if (kept.length > 0) this.kernelRef?.emit('agent:learned', { count: kept.length })
+    return kept.length
+  }
+
   /** Execute one full autonomous ReAct conversation turn with multimodal attachments, streaming, Hard Stop, and parallel tool calls. */
   private async executeRun(run: LiveRun, req: AgentChatRequest, resumed: { readonly messageSaved: boolean, readonly round: number } | undefined): Promise<AgentChatResult> {
     const { signal } = run.controller
@@ -1614,7 +1520,6 @@ export class NyxAgentService extends BaseNyxService {
     const llm = this.kernel.require<NyxLlmService>('llm')
     const tools = this.kernelRef?.get<ToolRegistry>('tools')
     const prompts = this.kernelRef?.get<SystemPromptRegistry>('prompts')
-    const router = this.kernelRef?.get<NyxRouterService>('router')
 
     const teammate = req.teammateId !== undefined ? this.teammates.get(req.teammateId) : undefined
     const session = this.store.getSession(run.sessionId)
@@ -1684,7 +1589,17 @@ export class NyxAgentService extends BaseNyxService {
       if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
       // One that she wrote down from a mail or a page is outside text in this chat too.
       for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
-      const context = [...alreadyDone, ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`)].join('\n')
+      const learned = audience === 'private' ? memory?.learned.fitting(req.message) ?? [] : []
+      if (learned.length > 0) memory?.learned.noteUse(learned.map(item => item.id))
+      const offer = isOwnerTurn && teammate === undefined ? memory?.learned.openOffers()[0] : undefined
+      if (offer !== undefined) memory?.learned.noteUse([offer.id])
+      const context = [
+        ...alreadyDone,
+        ...learned.map(item => `- How they want it [${item.id}]: ${showRule(item)}`),
+        ...(offer === undefined ? [] : [`- After your answer to this message, ask them one thing: ${offer.rule} They brought it up on several days (${offer.quote}). Only ask it, and do nothing for it now.`]),
+        ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`),
+      ].join('\n')
+      sentinel?.notePrivateWords(session.id, inMind.map(item => item.content).join('\n'))
       const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,
@@ -1716,14 +1631,15 @@ export class NyxAgentService extends BaseNyxService {
     const matchedSkills = isPrivate ? this.skills.matchSkillsForMessage(req.message, 2) : []
     const otherSkills = isPrivate ? this.skills.listSkills().filter(skill => !matchedSkills.some(matched => matched.slug === skill.slug)).slice(0, 40) : []
     const assembledPrompt = isPrivate && prompts !== undefined ? prompts.assemble() : undefined
+    sentinel?.notePrivateWords(session.id, assembledPrompt?.runtimeContext ?? '')
     const promptParts = [
       assembledPrompt?.systemPrompt || 'You are Nyx OS.',
       assembledPrompt?.runtimeContext || '',
       teammate !== undefined ? `## Who you are in this conversation\nYou are ${teammate.name}, a helper of the owner with a job of your own. Answer as ${teammate.name}, and do this job:\n${teammate.personaPrompt}\nYour own folder in the workspace: ${teammate.workspaceSubdir}` : '',
       matchedSkills.length > 0
-        ? `## Playbooks that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
+        ? `## Skills that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
         : '',
-      otherSkills.length === 0 ? '' : `## More playbooks\nBefore a job that one of these is about, read it with skill_read.\n${otherSkills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
+      otherSkills.length === 0 ? '' : `## More skills\nBefore a job that one of these is about, read it with skill_read.\n${otherSkills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
       timeZone === undefined ? '' : `## Time\nThe owner's time zone is ${timeZone}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
       req.spoken === true ? SPOKEN_NOTE : '',
     ].filter(Boolean)
@@ -1738,8 +1654,8 @@ export class NyxAgentService extends BaseNyxService {
     /** How often the same call brought the same result in this turn. */
     const repeats = new Map<string, number>()
     let hasRemembered = false
+    let hasLearned = false
     let wasEmpty = false
-    const startedAt = performance.now()
 
     const saveToolResult = (call: LlmToolCall, output: string, attachments: readonly LlmAttachment[] = []): void => {
       this.keep(run, {
@@ -1769,6 +1685,7 @@ export class NyxAgentService extends BaseNyxService {
       if (this.stopping && run.durable) return
       let output = stripInternalAttachmentField(res.output)
       if (/^memory_(?:remember|supersede)$/.test(call.name)) hasRemembered = true
+      if (call.name === 'memory_learn' && res.ok) hasLearned = true
       const key = JSON.stringify([call.name, call.arguments, output])
       const count = (repeats.get(key) ?? 0) + 1
       repeats.set(key, count)
@@ -1898,13 +1815,12 @@ export class NyxAgentService extends BaseNyxService {
           void memory?.rememberAsync({ ...item, trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }).catch(() => undefined)
         }
       }
-      router?.recordFeedback(routeUsed, 0.9, Math.round(performance.now() - startedAt))
-      return { sessionId: session.id, runId: run.id, text: finalText, thinking: finalThinking, routeUsed, steps }
-    } catch (error) {
-      if (!signal.aborted) {
-        router?.recordFeedback(routeUsed, 0.1, Math.round(performance.now() - startedAt))
+      if (isOwnerTurn && !hasLearned && teammate === undefined) {
+        for (const wish of wishesIn(req.message)) {
+          try { memory?.learned.keep({ rule: wish, from: 'said', quote: wish, sessionId: session.id }) } catch { /* It holds a password, or it is no rule. */ }
+        }
       }
-      throw error
+      return { sessionId: session.id, runId: run.id, text: finalText, thinking: finalThinking, routeUsed, steps }
     } finally {
       this.workingHelpers.delete(session.id)
     }

@@ -26,10 +26,10 @@ import {
   AVATAR_SHAPES,
   DEFAULT_PERSONA_PROFILE,
   DEFAULT_PRIMARY_AVATAR,
-  PERSONA_ARCHETYPES,
-  PERSONA_MOODS,
-  clampIntimacyLevel,
+  EARLIER_CHARACTERS,
+  EARLIER_TITLE,
 } from './persona.ts'
+import { LearnedStore } from './learned.ts'
 import { detectEmbeddedSecret, detectMemoryPoisoning, MemoryPoisoningError, MemorySecretError } from './secret-guard.ts'
 import type {
   AvatarAccessoryId,
@@ -56,7 +56,6 @@ import type {
   MemoryTrustTier,
   MemoryUpsertInput,
   PersonaArchetype,
-  PersonaMood,
   PersonaProfile,
   PersonaProfilePatch,
 } from './types.ts'
@@ -282,6 +281,8 @@ export class PersonalMemoryStore {
   private readonly db: DatabaseSync
   private readonly maxContentBytes: number
   private denseEmbedder: DenseEmbedder | undefined
+  /** What she learned about working with the owner. */
+  readonly learned: LearnedStore
   private closed = false
 
   /**
@@ -300,6 +301,7 @@ export class PersonalMemoryStore {
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA foreign_keys = ON')
     this.initializeSchema()
+    this.learned = new LearnedStore(this.db, assertCleanSecret)
   }
 
   setDenseEmbedder(embedder: DenseEmbedder | undefined): void {
@@ -1195,85 +1197,55 @@ export class PersonalMemoryStore {
     }
   }
 
-  /**
-   * Read the persisted persona profile, falling back to `defaults` or {@link DEFAULT_PERSONA_PROFILE}.
-   * @param defaults - optional config defaults applied before a row is persisted.
-   * @returns active persona profile.
-   */
+  /** Who she is: what the owner saved, and before that the defaults. */
   getPersona(defaults?: PersonaProfilePatch): PersonaProfile {
     this.ensureOpen()
     const row = this.db.prepare('SELECT * FROM persona_profile WHERE id = ?').get('default') as SqlRow | undefined
+    const earlierOf = (id: string): Pick<PersonaProfile, 'earlier'> => Object.hasOwn(EARLIER_CHARACTERS, id) ? { earlier: EARLIER_CHARACTERS[id as PersonaArchetype] } : {}
+    // That name came with the character. Nobody chose it for themselves.
+    const titleOf = (title: string): string => title === EARLIER_TITLE ? '' : title
     if (row !== undefined) {
-      const rawArchetype = asString(row.archetype)
-      const rawMood = asString(row.mood)
-      const archetype: PersonaArchetype = PERSONA_ARCHETYPES.includes(rawArchetype as PersonaArchetype)
-        ? rawArchetype as PersonaArchetype
-        : DEFAULT_PERSONA_PROFILE.archetype
-      const mood: PersonaMood = PERSONA_MOODS.includes(rawMood as PersonaMood)
-        ? rawMood as PersonaMood
-        : DEFAULT_PERSONA_PROFILE.mood
       return {
         agentName: asString(row.agent_name, DEFAULT_PERSONA_PROFILE.agentName),
-        ownerTitle: asString(row.owner_title, DEFAULT_PERSONA_PROFILE.ownerTitle),
-        archetype,
-        mood,
-        intimacyLevel: clampIntimacyLevel(asNumber(row.intimacy_level, DEFAULT_PERSONA_PROFILE.intimacyLevel)),
-        customCharter: asString(row.custom_charter, ''),
+        ownerTitle: titleOf(asString(row.owner_title)),
+        customCharter: asString(row.custom_charter),
+        ...earlierOf(asString(row.archetype)),
         updatedAt: asNumber(row.updated_at, 0),
       }
     }
     return {
       agentName: defaults?.agentName?.trim() || DEFAULT_PERSONA_PROFILE.agentName,
-      ownerTitle: defaults?.ownerTitle?.trim() || DEFAULT_PERSONA_PROFILE.ownerTitle,
-      archetype: defaults?.archetype ?? DEFAULT_PERSONA_PROFILE.archetype,
-      mood: defaults?.mood ?? DEFAULT_PERSONA_PROFILE.mood,
-      intimacyLevel: clampIntimacyLevel(defaults?.intimacyLevel ?? DEFAULT_PERSONA_PROFILE.intimacyLevel),
+      ownerTitle: titleOf(defaults?.ownerTitle?.trim() ?? ''),
       customCharter: defaults?.customCharter?.trim() ?? DEFAULT_PERSONA_PROFILE.customCharter,
+      ...earlierOf(defaults?.archetype ?? ''),
       updatedAt: 0,
     }
   }
 
-  /**
-   * Persist partial updates to the active persona profile. Rejects plaintext secrets.
-   * @param patch - persona fields to update.
-   * @returns saved persona profile.
-   */
-  updatePersona(patch: PersonaProfilePatch): PersonaProfile {
+  /** Save what the owner decided about her. Passwords and keys are refused. */
+  updatePersona(patch: PersonaProfilePatch, defaults?: PersonaProfilePatch): PersonaProfile {
     this.ensureOpen()
-    const current = this.getPersona()
-    const agentName = patch.agentName !== undefined ? patch.agentName.trim() : current.agentName
-    const ownerTitle = patch.ownerTitle !== undefined ? patch.ownerTitle.trim() : current.ownerTitle
-    const customCharter = patch.customCharter !== undefined ? patch.customCharter.trim() : current.customCharter
-    if (agentName.length === 0) throw new MemoryValidationError('Persona agentName cannot be empty.')
-    if (ownerTitle.length === 0) throw new MemoryValidationError('Persona ownerTitle cannot be empty.')
+    const current = this.getPersona(defaults)
+    const agentName = patch.agentName?.trim() ?? current.agentName
+    const ownerTitle = patch.ownerTitle?.trim() ?? current.ownerTitle
+    const customCharter = patch.customCharter?.trim() ?? current.customCharter
+    if (agentName.length === 0) throw new MemoryValidationError('She needs a name.')
     assertCleanSecret('persona.agentName', agentName)
     assertCleanSecret('persona.ownerTitle', ownerTitle)
     assertCleanSecret('persona.customCharter', customCharter)
-    const archetype: PersonaArchetype = patch.archetype !== undefined && PERSONA_ARCHETYPES.includes(patch.archetype)
-      ? patch.archetype
-      : current.archetype
-    const mood: PersonaMood = patch.mood !== undefined && PERSONA_MOODS.includes(patch.mood)
-      ? patch.mood
-      : current.mood
-    const intimacyLevel = patch.intimacyLevel !== undefined
-      ? clampIntimacyLevel(patch.intimacyLevel)
-      : current.intimacyLevel
-    const updatedAt = Date.now()
-
+    const saved = this.db.prepare('SELECT archetype FROM persona_profile WHERE id = ?').get('default')?.archetype
+    const archetype = patch.archetype ?? (typeof saved === 'string' ? saved : defaults?.archetype ?? 'none')
     this.db.prepare(`
       INSERT INTO persona_profile (id, agent_name, owner_title, archetype, mood, intimacy_level, custom_charter, updated_at)
-      VALUES ('default', ?, ?, ?, ?, ?, ?, ?)
+      VALUES ('default', ?, ?, ?, 'balanced', 1, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         agent_name = excluded.agent_name,
         owner_title = excluded.owner_title,
         archetype = excluded.archetype,
-        mood = excluded.mood,
-        intimacy_level = excluded.intimacy_level,
         custom_charter = excluded.custom_charter,
         updated_at = excluded.updated_at
-    `).run(agentName, ownerTitle, archetype, mood, intimacyLevel, customCharter, updatedAt)
-
-    return { agentName, ownerTitle, archetype, mood, intimacyLevel, customCharter, updatedAt }
+    `).run(agentName, ownerTitle, archetype, customCharter, Date.now())
+    return this.getPersona()
   }
 
   private rowToBotAvatar(row: SqlRow): BotAvatarProfile {
@@ -1291,7 +1263,8 @@ export class PersonalMemoryStore {
       accessory: AVATAR_ACCESSORIES.includes(rawAcc as AvatarAccessoryId)
         ? rawAcc as AvatarAccessoryId
         : DEFAULT_PRIMARY_AVATAR.accessory,
-      label: asString(row.label, ''),
+      // The words of an earlier default, which nobody chose.
+      label: asString(row.label) === 'Your private partner' ? '' : asString(row.label),
       customImage: asString(row.custom_image, ''),
       updatedAt: asNumber(row.updated_at, 0),
     }

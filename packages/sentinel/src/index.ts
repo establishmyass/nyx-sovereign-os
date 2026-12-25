@@ -7,6 +7,7 @@
 
 import { readFileSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { resolve } from 'node:path'
 import {
   BaseNyxService,
   defineTool,
@@ -49,7 +50,8 @@ import {
   type CompiledSentinelRule,
 } from './rules.ts'
 import { buildPolicyRules, policyActions } from './default-policy.ts'
-import { hostsIn, isThisComputer, sendsOut } from './way-out.ts'
+import { PrivateWords } from './private-words.ts'
+import { bareAddressesIn, filesNamedIn, goesOut, hostsIn, isThisComputer, publishes, runsFile, sendsOut } from './way-out.ts'
 import type {
   ApprovalDecisionAction,
   AuditEntry,
@@ -124,7 +126,7 @@ export class NyxSentinelService extends BaseNyxService {
   /** Changes to files that were hers alone before. */
   private readonly cleanEdits = new Map<string, string>()
   /** Scripts that she wrote in a chat with outside text, and that send something to a place that the owner didn't name. */
-  private readonly sendingFiles = new Map<string, Set<string>>()
+  private readonly privateWords = new PrivateWords()
   private approvalStore: ApprovalStore | undefined
   private shuttingDown = false
   private readonly disposers: Disposer[] = []
@@ -350,13 +352,13 @@ export class NyxSentinelService extends BaseNyxService {
           return this.handleAskHold(req, 'camel-ask', reason, next)
         }
 
-        if (activeTaint !== undefined && writesLastingWords(req.toolName, req.args) && !leaseActive) {
+        if (activeTaint !== undefined && writesLastingWords(req.toolName, req.args) && !leaseActive && !this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? '')) {
           return this.handleAskHold(req, 'camel-lasting-ask', `She read outside content in this chat (${activeTaint.sourceTool}), and now wants to write something that she will keep in mind in every chat. Check that you want all of it.`, next)
         }
 
         if (this.isWorkspaceSeparate() && req.toolName === 'fs_edit') await this.rememberClean(req)
         if (activeTaint !== undefined && !leaseActive && isInside && this.taintTracker.hasPrivateAccess(sessionId)) {
-          const way = this.wayOut(sessionId, String(req.args.command ?? ''), activeTaint.suspicious)
+          const way = await this.wayOut(sessionId, req.args, activeTaint.suspicious)
           if (way !== undefined) {
             return this.handleAskHold(req, way.tag, `She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${way.what}. Check that it holds nothing private.`, (approved) => {
               this.trustAddresses(way.addresses.join('\n'))
@@ -406,11 +408,12 @@ export class NyxSentinelService extends BaseNyxService {
           this.startedSteps.delete(step)
           this.approvals.move(code, 'started', 'finished')
         }
+        this.notePrivateOutput(event.ctx.sessionId, event.toolName, event.output)
         const texts = await this.textsOf(event)
         this.carryMark(event, texts)
         this.pickUpMarks(event, texts)
         // What her own tools say is no proof that somebody gave her an address: she may have written it herself.
-        if (!isUntrustedSourceTool(event.toolName, event.args, event.output) && !this.isFromPrograms(event, texts)) return next(event)
+        if (!this.isFromOthers(event.toolName, event.args, event.output) && !this.isFromPrograms(event, texts)) return next(event)
         // What went wrong repeats what she typed.
         if (event.ok) this.noteOutput(event.ctx.sessionId, event.toolName, event.output, [...texts.values()])
         else this.addresses.note(event.ctx.sessionId, event.output, true, () => false)
@@ -489,13 +492,41 @@ export class NyxSentinelService extends BaseNyxService {
   isWorkspaceSeparate(): boolean { return this.opts.workspace?.isSeparate() === true }
 
   /** How a command could carry private words away, in words for the owner. Undefined when it stays in the workspace. */
-  private wayOut(sessionId: string, command: string, isSuspicious: boolean): { readonly tag: string, readonly what: string, readonly addresses: readonly string[] } | undefined {
-    const script = [...this.sendingFiles.get(sessionId) ?? []].find(name => command.includes(name))
-    const hosts = hostsIn(command).filter(host => !isThisComputer(host))
-    if (script !== undefined) return { tag: 'camel-trifecta-ask', what: `run "${script}", which sends something out`, addresses: [] }
-    if (sendsOut(command) && (hosts.length === 0 || !hosts.every(host => this.addresses.isOwners(sessionId, host)))) return { tag: 'camel-trifecta-ask', what: 'send something out with a command', addresses: [] }
-    const addresses = this.addresses.links(command).filter(address => !hostsIn(address).every(isThisComputer) && this.addresses.couldCarry(sessionId, address, isSuspicious))
-    return addresses.length === 0 ? undefined : { tag: 'camel-address-ask', what: 'open an address that she put together herself. An address can carry data away', addresses }
+  private async wayOut(sessionId: string, args: Readonly<Record<string, unknown>>, isSuspicious: boolean): Promise<{ readonly tag: string, readonly what: string, readonly addresses: readonly string[] } | undefined> {
+    const command = String(args.command ?? '')
+    const files = await this.filesNamed(command, String(args.cwd ?? ''))
+    const code = files.filter(({ name }) => runsFile(command, name))
+    if (![command, ...code.map(({ text }) => text)].some(goesOut) && !publishes(command)) return undefined
+
+    const bare = bareAddressesIn(command)
+    const isOwners = (text: string): boolean => {
+      const hosts = hostsIn(`${text} ${bare.join(' ')}`).filter(host => !isThisComputer(host))
+      return hosts.length > 0 && hosts.every(host => this.addresses.isOwners(sessionId, host))
+    }
+    if (sendsOut(command) && !isOwners(command)) return { tag: 'camel-trifecta-ask', what: 'send something out with a command', addresses: [] }
+    // An app that she writes may call itself. Only a place out there counts.
+    const script = code.find(({ text }) => publishes(text) || (sendsOut(text) && hostsIn(`${text} ${command}`).some(host => !isThisComputer(host)) && !isOwners(`${text} ${command}`)))
+    if (script !== undefined) return { tag: 'camel-trifecta-ask', what: `run "${script.name}", which sends something out`, addresses: [] }
+
+    const addresses = [...this.addresses.links(command), ...bare].filter(address => !hostsIn(address).every(isThisComputer) && this.addresses.couldCarry(sessionId, address, isSuspicious))
+    if (addresses.length > 0) return { tag: 'camel-address-ask', what: 'open an address that she put together herself. An address can carry data away', addresses }
+
+    // What a script reads may go along too.
+    const inside = (await Promise.all(code.map(({ text }) => this.filesNamed(text, String(args.cwd ?? ''))))).flat()
+    const isCopy = [command, ...[...files, ...inside].map(({ text }) => text)].some(text => this.privateWords.holds(sessionId, this.withoutGivenLinks(sessionId, text)))
+    return isCopy && !isOwners([command, ...code.map(({ text }) => text)].join(' ')) ? { tag: 'camel-private-ask', what: 'run something that reaches the internet and holds words from your own data', addresses: [] } : undefined
+  }
+
+  /** The files in her workspace that a command or a script names, and what stands in them. */
+  private async filesNamed(text: string, folder: string): Promise<{ readonly name: string, readonly text: string }[]> {
+    const moved = /^\s*cd\s+([\w./-]+)\s*(?:&&|;)/.exec(text)?.[1] ?? '.'
+    const files = await Promise.all(filesNamedIn(text).map(async name => ({ name, text: (await this.textOf(resolve(this.opts.workspace?.root ?? '/', folder, moved, name))).slice(0, 200_000) })))
+    return files.filter(file => file.text !== '')
+  }
+
+  /** A text without the links that were given to her, because they carry nothing away. */
+  private withoutGivenLinks(sessionId: string, text: string): string {
+    return this.addresses.links(text).reduce((rest, link) => this.addresses.couldCarry(sessionId, link, false) ? rest : rest.replaceAll(link, ' '), text)
   }
 
   /** The text of the files that a step was about, as they stand now. */
@@ -591,7 +622,7 @@ export class NyxSentinelService extends BaseNyxService {
     const isMarked = this.taintTracker.inspectSession(ctx.sessionId) !== undefined
     const mark = (key: string): void => { this.taintTracker.pass(ctx.sessionId, key) }
     // A change of a part of a file or a page answers with what stands there now.
-    if (isMarked && !isUntrustedSourceTool(toolName, args)) this.noteHerWords(ctx.sessionId, `${collectArgumentText(args)}\n${/^(?:fs_edit|artifact_publish)$/.test(toolName) ? output.replaceAll('\\n', '\n') : ''}`)
+    if (isMarked && !this.isFromOthers(toolName, args, output)) this.noteHerWords(ctx.sessionId, `${collectArgumentText(args)}\n${/^(?:fs_edit|artifact_publish)$/.test(toolName) ? output.replaceAll('\\n', '\n') : ''}`)
     if (toolName === 'fs_write' || toolName === 'fs_edit') {
       const path = pathsIn(output)[0] ?? ''
       const key = `file:${path}`
@@ -602,13 +633,6 @@ export class NyxSentinelService extends BaseNyxService {
         this.cleanEdits.delete(step)
         this.taintTracker.clearTaint(`clean:${path}`)
         if (!isMarked && text !== '' && text === expected) this.taintTracker.markTainted({ sessionId: `clean:${path}`, sourceTool: fingerprint(text), suspicious: false })
-        const name = path.split('/').at(-1) ?? ''
-        const hosts = hostsIn(text).filter(host => !isThisComputer(host))
-        const names = this.sendingFiles.get(ctx.sessionId) ?? new Set<string>()
-        if (isMarked && name !== '' && sendsOut(text) && (hosts.length === 0 || !hosts.every(host => this.addresses.isOwners(ctx.sessionId, host)))) names.add(name)
-        else names.delete(name)
-        if (this.sendingFiles.size > 500) this.sendingFiles.delete(this.sendingFiles.keys().next().value ?? '')
-        this.sendingFiles.set(ctx.sessionId, names)
       }
       if (isMarked) mark(key)
       // Nothing of the old file is left.
@@ -622,7 +646,6 @@ export class NyxSentinelService extends BaseNyxService {
     } else if (toolName.startsWith('mission_') && toolName !== 'mission_list') {
       const project = id ?? String(args.missionId ?? args.id ?? '')
       if (project !== '') mark(`project:${project}`)
-      if (toolName === 'mission_reflect' && project !== '') mark(`item:${project}`)
     } else if (toolName === 'memory_entity_link') {
       for (const key of relationsIn(output)) mark(key)
     } else if (id !== undefined && KEEPS_WORDS.test(toolName) && args.pinned !== true && !(toolName === 'tracker_change' && args.title === undefined && args.columns === undefined)) {
@@ -638,7 +661,7 @@ export class NyxSentinelService extends BaseNyxService {
     const marked = keysIn(toolName, output).filter(key => this.taintTracker.inspectSession(key) !== undefined)
     for (const key of marked) this.passMarks(key, ctx.sessionId)
     // A file or a memory of the owner's own can hold links, and those are given too.
-    if ((marked.length > 0 || /^(?:fs_read|memory_recall)$/.test(toolName)) && !isUntrustedSourceTool(toolName, args, output)) this.noteFromHers(ctx.sessionId, output, marked.length > 0, toolName, [...texts.values()])
+    if ((marked.length > 0 || /^(?:fs_read|memory_recall)$/.test(toolName)) && !this.isFromOthers(toolName, args, output)) this.noteFromHers(ctx.sessionId, output, marked.length > 0, toolName, [...texts.values()])
   }
 
   /**
@@ -687,7 +710,11 @@ export class NyxSentinelService extends BaseNyxService {
     this.taintTracker.clearTaint(`project:${id}`)
   }
 
-  private isOwnersOwn(sessionId: string, content: string): boolean {
+  /** Whether a chat holds text that anyone may have written. */
+  hasOutsideText(sessionId: string): boolean { return this.taintTracker.inspectSession(sessionId) !== undefined }
+
+  /** Whether a sentence says no more than the owner said in this chat. */
+  isOwnersOwn(sessionId: string, content: string): boolean {
     if (/\w\.\w|:\/\//.test(content)) return false
     const said = wordsIn(this.ownerWords.get(sessionId) ?? '')
     const known = new Set(said)
@@ -714,6 +741,7 @@ export class NyxSentinelService extends BaseNyxService {
   passMarks(from: string, to: string): void {
     this.taintTracker.pass(from, to)
     this.addresses.pass(from, to)
+    this.privateWords.pass(from, to)
   }
 
   /** Text that anyone may have written came into a conversation without a tool, such as a file or a call from outside. */
@@ -725,11 +753,31 @@ export class NyxSentinelService extends BaseNyxService {
   /** The conversation holds something private now, so the shield watches what leaves it together with outside content. */
   notePrivateAccess(sessionId: string, hasRead: boolean = true): void { this.taintTracker.markPrivateAccess(sessionId, hasRead) }
 
+  /** What the owner's memory and lists say, as it stands in the prompt of this conversation. */
+  notePrivateWords(sessionId: string, text: string): void { this.privateWords.note(sessionId, text) }
+
+  private notePrivateOutput(sessionId: string, toolName: string, output: string): void {
+    // What stands in her workspace is no secret to the programs there.
+    if (isPrivateDataSourceTool(toolName) && !(this.isWorkspaceSeparate() && toolName.startsWith('fs_'))) this.privateWords.note(sessionId, output)
+  }
+
+  /** Whether the answer of a tool holds text that anyone may have written. What the owner typed in an unmarked chat is theirs. */
+  private isFromOthers(toolName: string, args: Readonly<Record<string, unknown>> | undefined, output: string): boolean {
+    if (toolName !== 'session_recall') return isUntrustedSourceTool(toolName, args, output)
+    try {
+      const { hits } = JSON.parse(output) as { readonly hits: readonly { readonly sessionId: string, readonly from?: string }[] }
+      return hits.some(hit => hit.from !== 'owner' || this.taintTracker.inspectSession(hit.sessionId) !== undefined) || detectIndirectPromptInjection(output) !== undefined
+    } catch {
+      return true
+    }
+  }
+
   /** Addresses that the owner wrote themselves are theirs to open. */
   noteOwnerWords(sessionId: string, text: string): void {
     this.trustAddresses(text)
     this.addresses.note(sessionId, text, false)
     if (this.ownerWords.size > 500) this.ownerWords.delete(this.ownerWords.keys().next().value ?? '')
+    this.privateWords.note(sessionId, text, true)
     this.ownerWords.set(sessionId, `${this.ownerWords.get(sessionId) ?? ''}\n${text}`.slice(-20_000))
   }
 
@@ -743,7 +791,8 @@ export class NyxSentinelService extends BaseNyxService {
   recallSession(sessionId: string, results: readonly { readonly toolName: string, readonly output: string }[]): void {
     for (const { toolName, output } of results) {
       if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId, true)
-      if (!isUntrustedSourceTool(toolName, undefined, output)) continue
+      this.notePrivateOutput(sessionId, toolName, output)
+      if (!this.isFromOthers(toolName, undefined, output)) continue
       this.noteOutput(sessionId, toolName, output)
       const match = detectIndirectPromptInjection(output)
       this.taintTracker.markTainted({
@@ -885,7 +934,14 @@ const KEEPS_WORDS = /^(?:memory_remember|memory_supersede|memory_commitment_add|
 const MAIL_ADDRESS = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu
 const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.filter(word => word.length > 2 || /\d/.test(word)) ?? []
 /** Words that she adds herself when she writes down what the owner said. */
-const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'user', 'remember', 'remind', 'reminder', 'nyx'])
+const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'user', 'remember', 'remind', 'reminder', 'nyx', 'name', 'named', 'called'])
+/** The words that a step wants to keep, when it is a short note or a name. Undefined for anything longer, such as a skill. */
+function wordsToKeep(toolName: string, args: Readonly<Record<string, unknown>>): string | undefined {
+  if (toolName === 'persona_tune') return [args.agentName, args.ownerTitle].filter(Boolean).join('. ')
+  if (!toolName.startsWith('memory_')) return undefined
+  const labels = [args.key, ...(Array.isArray(args.tags) ? args.tags : [])].filter(label => label !== undefined)
+  return labels.every(label => /^[\p{L}\p{N}_:. -]{0,40}$/u.test(String(label))) ? String(args.content ?? '') : undefined
+}
 /** Relations have no id, so what they say names them. */
 const relationsIn = (output: string): string[] => [...output.matchAll(/"fromEntityId":\s*"([^"]+)"[\s\S]*?"relation":\s*"([^"]*)"[\s\S]*?"toEntityId":\s*"([^"]+)"/g)].map(([, from, relation, to]) => `item:relation:${from}:${relation}:${to}`)
 /** Everything in the answer of a step that could carry a mark. */
@@ -911,7 +967,7 @@ function textOf(path: string): string {
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !/^(?:forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skydive_confirm_action|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change)$/.test(toolName)
+const canTrust = (toolName: string): boolean => !/^(?:forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change)$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 

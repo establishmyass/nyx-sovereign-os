@@ -24,7 +24,7 @@ describe('setting her up in the app', () => {
     os = await createNyxOs({
       homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789',
       env: { DEEPSEEK_BASE_URL: standin.baseUrl.replace('127.0.0.1', 'localhost'), ...env },
-      enableTelegramPolling: env.NYX_TEST_TELEGRAM === 'on', watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0,
+      enableTelegramPolling: env.NYX_TEST_TELEGRAM === 'on', watchdogIntervalMs: 0, schedulerIntervalMs: 0,
     })
     await os.listen()
   }
@@ -45,7 +45,7 @@ describe('setting her up in the app', () => {
     await boot()
     expect((await get('/api/setup/notice')).notice).toMatchObject({ step: 'model', kind: 'missing' })
     const setup = await get('/api/setup')
-    expect(setup.steps.map((step: { id: string }) => step.id)).toEqual(['you', 'model', 'search', 'accounts', 'telegram', 'phone', 'first'])
+    expect(setup.steps.map((step: { id: string }) => step.id)).toEqual(['you', 'model', 'search', 'accounts', 'telegram', 'more', 'asks', 'phone', 'first'])
     const deepseek = setup.model.providers[0]
     expect(deepseek).toMatchObject({ id: 'deepseek', key: 'DEEPSEEK_API_KEY', page: 'https://platform.deepseek.com/api_keys', configured: false })
     expect(deepseek.dayUsd).toBeGreaterThan(0.05)

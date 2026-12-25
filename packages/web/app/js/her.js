@@ -1,4 +1,4 @@
-/** Her page: who she is, and four sides of her: what she did, what she plans, what she remembers, and how she works. */
+/** Her page: who she is, and three sides of her: what she did, what she plans, and what she remembers. */
 
 import { activitySide } from './activity.js'
 import { load } from './api.js'
@@ -10,14 +10,12 @@ import * as live from './live.js'
 import { memorySide } from './memory.js'
 import { bar } from './parts.js'
 import { plansSide } from './plans.js'
-import { playbooksSide } from './playbooks.js'
 
 /** @type {Record<string, [any, string, () => { el: HTMLElement, close: () => void }]>} */
 const SIDES = {
   activity: ['activity', 'Activity', activitySide],
   plans: ['clock', 'Plans', plansSide],
   memory: ['memory', 'Memory', memorySide],
-  playbooks: ['book', 'Playbooks', playbooksSide],
 }
 
 /** @param {keyof typeof SIDES} side */

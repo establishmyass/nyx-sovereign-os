@@ -47,24 +47,8 @@
 		reverse_proxy sovereign:3080
 	}
 
-	# Skydive desktop co-pilot bridges (verified inside @nyx-os/skydive).
-	handle /nyx/skydive/bridge {
-		reverse_proxy sovereign:3080
-	}
-	handle /sovereign/skydive/bridge {
-		reverse_proxy sovereign:3080
-	}
-
 	# Signed Artifact Studio links (HMAC-SHA256 + opaque-origin sandbox CSP inside @nyx-os/web).
 	handle /share/* {
-		reverse_proxy sovereign:3080
-	}
-
-	# Linux Foundation A2A Protocol v1.0.0 discovery & JSON-RPC 2.0 (Bearer/HMAC verified inside @nyx-os/mesh).
-	handle /.well-known/agent-card.json {
-		reverse_proxy sovereign:3080
-	}
-	handle /a2a/jsonrpc {
 		reverse_proxy sovereign:3080
 	}
 

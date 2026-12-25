@@ -74,8 +74,6 @@ export interface IotControlResult {
   readonly truncated: boolean
 }
 
-export type { A2AAgentCard, A2ADelegateInput, A2ADelegateResult, A2AInterface, A2ASkill } from './a2a.ts'
-
 /** Live local-PC GPU LLM bridge discovered from verified mesh heartbeats. */
 export interface PcGpuNodeEndpoint {
   readonly nodeId: string
@@ -84,24 +82,5 @@ export interface PcGpuNodeEndpoint {
   readonly llmEndpoint: string
   readonly models: readonly string[]
   readonly vramFreeMb?: number
-  readonly skydiveReady: boolean
   readonly lastSeenAt: number
-}
-
-/** Plugin configuration for `@nyx-os/mesh`. */
-export interface SovereignMeshConfig {
-  readonly dbPath: string
-  readonly heartbeatRoutePath: string
-  readonly meshSecretRef: string
-  readonly fallbackSecretRef: string
-  readonly homeAssistantUrlRef: string
-  readonly homeAssistantTokenRef: string
-  readonly timeoutMs: number
-  readonly maxResponseBytes: number
-  readonly maxBodyBytes: number
-  readonly registerTools: boolean
-  readonly injectContext: boolean
-  readonly a2aCardPath?: string | undefined
-  readonly a2aPublicCard?: boolean | undefined
-  readonly agentName?: string | undefined
 }

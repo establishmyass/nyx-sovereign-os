@@ -112,7 +112,7 @@ async function main(): Promise<void> {
       `Nyx OS v${NYX_OS_VERSION} — Sovereign Personal AI Agent OS`,
       '',
       'Usage:',
-      '  nyx up [--host 127.0.0.1] [--port 3080]       Start Cockpit PWA, APIs, A2A RPC & channels',
+      '  nyx up [--host 127.0.0.1] [--port 3080]       Start her: the app and the chat apps',
       '  nyx setup                                     Pick what she can use: AI model, web search, Telegram, mail, address',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
@@ -151,7 +151,6 @@ async function main(): Promise<void> {
       nodeId?: string
       meshSecret?: string
       heartbeatPath?: string
-      skydiveBridgePath?: string
       error?: string
     }
     if (!res.ok || data.ok !== true || !data.meshSecret) {
@@ -167,13 +166,11 @@ async function main(): Promise<void> {
       platform,
       meshSecret: data.meshSecret,
       heartbeatPath: data.heartbeatPath ?? '/nyx/mesh/heartbeat',
-      skydiveBridgePath: data.skydiveBridgePath ?? '/nyx/skydive/bridge',
       pairedAt: Date.now(),
     }, null, 2), { mode: 0o600 })
     try { chmodSync(cachePath, 0o600) } catch {}
     console.log(`Paired node "${data.nodeId ?? nodeId}" with ${vpsUrl}. Credentials cached at ${cachePath} (0600).`)
     console.log('Now start: node deploy/vps/pc-agent/sovereign-pc-bridge.mjs')
-    console.log('Add --enable-skydive only if she may see this screen, and click or type here after your yes.')
     return
   }
 
@@ -275,7 +272,6 @@ async function main(): Promise<void> {
       enableFeishuWs: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
     })
     try {
       const checks: [string, boolean, string][] = [
@@ -330,7 +326,6 @@ async function main(): Promise<void> {
       enableFeishuWs: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
       // With nobody to answer, a risky step is refused at once instead of waiting for an approval.
       sentinelBlockOnAsk: canAnswer,
     })

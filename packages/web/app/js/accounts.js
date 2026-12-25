@@ -120,5 +120,5 @@ export function accountsGroup({ accounts }, refresh) {
       onclick: () => chooseFrom({ title: account.address || account.label, options: [['trash', 'Disconnect', () => remove(account), { danger: true }]] }),
     })),
     row({ title: accounts.length === 0 ? 'Connect an account' : 'Another account', sub: accounts.length === 0 ? 'Gmail, Outlook, iCloud, Yahoo, Fastmail and others' : '', lead: 'plus', onclick: add }),
-  ], { note: 'She reads them only when it helps you. Before she sends or adds anything, you see it and decide. What she reads goes to your AI model.', id: 'accounts' })
+  ], { note: 'She reads them only when it helps you. She sends nothing without your yes, unless you allow it. What she reads goes to your AI model.', id: 'accounts' })
 }

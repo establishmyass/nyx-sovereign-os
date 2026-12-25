@@ -8,10 +8,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { STANDIN_TOKEN, startTelegramStandin, type TelegramStandin } from '../../channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin, type DeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+import { startServiceStandin } from '../../forge/tests/support/service-standin.ts'
 import { SetupStopped, runSetup } from '../src/setup.ts'
 
 /** Leave out every part, and be done. */
-const NOTHING = ['', '', '', '', '', '', '']
+const NOTHING = Array.from({ length: 10 }, () => '')
 const CALENDAR = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Stand-up\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n'
 
 describe('nyx setup', () => {
@@ -60,7 +61,7 @@ describe('nyx setup', () => {
     return screen
   }
   async function withNyx<T>(look: (os: NyxOsInstance) => T): Promise<T> {
-    const os = await createNyxOs({ homeDir, workspaceRoot: homeDir, env, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    const os = await createNyxOs({ homeDir, workspaceRoot: homeDir, env, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     try {
       return look(os)
     } finally {
@@ -76,6 +77,9 @@ describe('nyx setup', () => {
       '3', 'my search', site,
       'no-token', STANDIN_TOKEN,
       '6', `${site}/calendar.ics`, '',
+      '9', '1 2, 1',
+      '',
+      '2',
       'my server', 'https://Nyx.Localhost/', 'n',
       '',
     )
@@ -92,7 +96,7 @@ describe('nyx setup', () => {
     expect(screen).toContain('Value: 203.0.113.7')
     expect(screen).toContain('leads to 127.0.0.1, but this server has 203.0.113.7')
     // The list at the end names what is set up now.
-    expect(screen).toMatch(/AI model +DeepSeek[\s\S]*Web search +Your own SearXNG server[\s\S]*Telegram +your own bot[\s\S]*Her address +nyx\.localhost/)
+    expect(screen).toMatch(/AI model +DeepSeek[\s\S]*Web search +Your own SearXNG server[\s\S]*Telegram +your own bot[\s\S]*Skills +Go through my mail, Plan my day[\s\S]*Before she writes to others +Go ahead[\s\S]*Her address +nyx\.localhost/)
 
     expect(screen).not.toContain('standin-key')
     expect(screen).not.toContain(STANDIN_TOKEN)
@@ -100,20 +104,21 @@ describe('nyx setup', () => {
     expect(stored).not.toContain('standin-key')
     expect(statSync(join(homeDir, 'vault.enc.json')).mode & 0o777).toBe(0o600)
     expect(statSync(join(homeDir, 'settings.json')).mode & 0o777).toBe(0o600)
-    expect(readSettings()).toMatchObject({ domain: 'nyx.localhost', dailyLimitUsd: 7.5, setup: { isOlder: false, passed: ['you'], checks: { model: { state: 'works' }, search: { state: 'works' }, accounts: { state: 'works' } } } })
+    expect(readSettings()).toMatchObject({ domain: 'nyx.localhost', dailyLimitUsd: 7.5, outsideSteps: 'go', setup: { isOlder: false, passed: ['you', 'asks'], checks: { model: { state: 'works' }, search: { state: 'works' }, accounts: { state: 'works' } } } })
     await withNyx((os) => {
       expect(os.memory.getPersona().ownerTitle).toBe('Sam')
       expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
       expect(os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('4242')
       expect(os.router.dailySummary().dailyBudgetUsd).toBe(7.5)
       expect(os.forge.accounts.list()).toHaveLength(1)
+      expect(os.agent.listSkills().map(skill => skill.name)).toEqual(['Go through my mail', 'Plan my day'])
     })
   })
 
   it('leaves everything as it was when the owner only presses Enter, and doesn\'t count as undone', async () => {
     const screen = await answer(...NOTHING)
-    expect(screen.match(/not set up/g)).toHaveLength(5)
-    expect(readSettings()).toMatchObject({ domain: '', setup: { isOlder: false } })
+    expect(screen.match(/not set up/g)).toHaveLength(7)
+    expect(readSettings()).toMatchObject({ domain: '', outsideSteps: 'ask', setup: { isOlder: false } })
     await withNyx((os) => {
       expect(os.vault.has('DEEPSEEK_API_KEY')).toBe(false)
       expect(os.router.dailySummary().dailyBudgetUsd).toBe(10)
@@ -121,12 +126,32 @@ describe('nyx setup', () => {
   })
 
   it('goes to one part at once when something is set up already', async () => {
-    await answer('', '1', 'standin-key', '3', '', '', '', '', '')
-    const screen = await answer('perhaps', '9', '1', '1', '', '', '5', 'nyx.localhost', 'n', '')
+    await answer('', '1', 'standin-key', '3', '', '', '', '', '', '', '', '')
+    const screen = await answer('perhaps', '9', '1', '1', '', '', '8', 'nyx.localhost', 'n', '')
     expect(screen).not.toContain('What should she call you')
-    expect(screen).toContain('Please type a number from 1 to 5')
+    expect(screen).toContain('Please type a number from 1 to 8')
     expect(screen).toMatch(/AI model +DeepSeek/)
     expect(readSettings()).toMatchObject({ domain: 'nyx.localhost', dailyLimitUsd: 3 })
+  })
+
+  it('adds a plugin with its token, and a program only after the owner saw its command', async () => {
+    await answer(...NOTHING)
+    const notes = await startServiceStandin({ token: 'right-token' })
+    const signIn = await startServiceStandin()
+    try {
+      const screen = await answer('6', '3', notes.address, 'wrong-token', '3', notes.address, 'right-token', '3', signIn.address, '', '3', 'KEY=<YOUR_KEY> npx some-plugin', '', 'a-key-1234', 'n', '', '')
+      expect(screen).toContain('or refused this one')
+      expect(screen).toContain('is connected, with 2 tools.')
+      expect(screen).toContain('in your browser. Add it in her app')
+      expect(screen).toContain('npx some-plugin')
+      expect(screen).toMatch(/Plugins +Plugin/)
+      expect(screen).not.toContain('right-token')
+      expect(screen).not.toContain('a-key-1234')
+      await withNyx((os) => { expect(os.forge.listMcpServers()).toHaveLength(1) })
+    } finally {
+      await notes.close()
+      await signIn.close()
+    }
   })
 
   it('keeps what worked when the owner leaves in the middle', async () => {
@@ -139,7 +164,7 @@ describe('nyx setup', () => {
 
   it('keeps a key that can\'t be tried right now, and says so', async () => {
     await standin.close()
-    const screen = await answer('', '1', 'standin-key', 'ten', '-1', '0', '', '', '', '', '')
+    const screen = await answer('', '1', 'standin-key', 'ten', '-1', '0', '', '', '', '', '', '', '', '')
     expect(screen).toContain('can\'t reach DeepSeek right now')
     expect(screen).toContain('Please type a number, for example 10.')
     await withNyx((os) => {

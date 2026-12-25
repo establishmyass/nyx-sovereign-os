@@ -1,32 +1,25 @@
 /** Settings: one short list, and one level below it. */
 
-import { act, call, callPatiently, load } from './api.js'
+import { call, callPatiently, load } from './api.js'
 import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
 import { ask, buzz, h, say, toast } from './dom.js'
 import { face, herName, setLook } from './face.js'
 import { getLangMode, isZh, locale, setLangMode, t } from './i18n.js'
+import { keysPage } from './keys.js'
+import { logPage } from './log.js'
 import { lookPicker } from './look.js'
 import { browserSpeechCtor } from './mic.js'
 import { modelPage } from './models.js'
-import { group, nothing, page, row, selectRow, switchRow, textRow } from './parts.js'
+import { group, nothing, page, row, selectRow, switchRow } from './parts.js'
+import { providersPage } from './providers.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
+import { whoPage } from './who.js'
 
 const HOME = 'https://github.com/establishmyass/nyx-sovereign-os'
 
-/** @type {[string, string, string][]} */
-export const CHARACTERS = [
-  ['warm-companion', 'Warm companion', 'Close, caring and easy to talk with'],
-  ['chief-of-staff', 'Chief of staff', 'Organized, direct and one step ahead'],
-  ['hacker-girlfriend', 'Clever partner', 'Playful, technical and on your side'],
-  ['shadow-operator', 'Quiet operator', 'Few words, gets things done'],
-]
-/** @type {[string, string][]} */
-const MOODS = [['balanced', 'Balanced'], ['playful', 'Playful'], ['tender', 'Gentle'], ['passionate', 'Lively'], ['focused', 'Focused']]
-/** @type {[string, string][]} */
-const CLOSENESS = [['1', 'Polite'], ['2', 'Friendly'], ['3', 'Familiar'], ['4', 'Quite close'], ['5', 'Very close']]
 /** @type {[string, string][]} */
 const THEMES = [['', 'Same as device'], ['dark', 'Dark'], ['light', 'Light']]
 /** @type {[string, string][]} */
@@ -64,10 +57,9 @@ function index() {
     const { persona, models, policy, quietHours, accounts, connections } = data
     setLook(data.avatar, persona.agentName)
     const asks = policy.filter((/** @type {any} */ item) => item.choice === 'ask').length
-    const provider = models.providers?.find((/** @type {any} */ item) => item.id === models.activeProvider)?.label
     const count = accounts.length + connections.filter((/** @type {any} */ item) => item.connected).length
     body.replaceChildren(
-      h('div.card', {}, h('a.row.person', { href: '/settings?page=her', data: { nav: '1' } }, face(56), h('span.main', {}, h('b', { dir: 'auto' }, persona.agentName), h('small', {}, CHARACTERS.find(([id]) => id === persona.archetype)?.[1] ?? '')), h('span.value', {}, 'Edit'))),
+      h('div.card', {}, h('a.row.person', { href: '/settings?page=her', data: { nav: '1' } }, face(56), h('span.main', {}, h('b', { dir: 'auto' }, persona.agentName), h('small', {}, 'Her name, and how she should be')), h('span.value', {}, 'Edit'))),
       group('General', [
         alerts.el,
         selectRow({ title: 'Appearance', options: THEMES, value: localStorage.getItem('nyx.theme') ?? '', quiet: true, change: value => dress('theme', value) }),
@@ -78,7 +70,7 @@ function index() {
         ...desktopRows(),
       ]),
       group(persona.agentName, [
-        row({ title: 'AI model', value: provider ?? 'No key yet', href: '/settings?page=model' }),
+        row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
         row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Voice', href: '/settings?page=voice' }),
         row({ title: 'Quiet hours', value: `${showHour(quietHours.startHour)} – ${showHour(quietHours.endHour)}`, href: '/settings?page=quiet' }),
@@ -92,6 +84,8 @@ function index() {
       group('Security', [
         row({ title: 'Signed-in devices', href: '/settings?page=devices' }),
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
+        row({ title: 'Saved keys', href: '/settings?page=keys' }),
+        row({ title: 'Log', sub: 'What she did, and what you allowed', href: '/settings?page=log' }),
         row({ title: 'Backups', href: '/settings?page=backups' }),
         row({ title: 'Her address', sub: 'For reaching her from everywhere', href: '/settings?page=address' }),
         row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
@@ -114,11 +108,11 @@ function index() {
   return { el: view.el, close() { closed = true; install.close() } }
 }
 
-/** @param {{ title: string, about?: string, build: (tools: { isClosed: () => boolean, refresh: () => Promise<void> }) => any[] | ((data: any) => any[]) }} options */
-function below({ title, about, build }) {
+/** @param {{ title: string, about?: string, back?: string, build: (tools: { isClosed: () => boolean, refresh: () => Promise<void> }) => any[] | ((data: any) => any[]) }} options */
+function below({ title, about, back = '/settings', build }) {
   let closed = false
   const body = h('div.stack')
-  const view = page({ title, back: '/settings', ...(about === undefined ? {} : { about }) }, body)
+  const view = page({ title, back, ...(about === undefined ? {} : { about }) }, body)
   view.el.classList.add('settings')
   const refresh = async () => {
     // The copy from last time would overwrite a field that is being filled in, so only the first one counts.
@@ -139,35 +133,13 @@ function below({ title, about, build }) {
 
 /** @type {Record<string, Parameters<typeof below>[0]>} */
 const PAGES = {
-  her: { title: 'Who she is', build: () => ({ persona, avatar }) => {
-    const save = async (/** @type {object} */ patch) => {
-      const { result } = await act('persona.update', patch)
-      Object.assign(persona, result)
-      setLook(avatar, persona.agentName)
-      about.textContent = t(CHARACTERS.find(([id]) => id === persona.archetype)?.[2] ?? '')
-    }
-    const about = h('p.note', {}, CHARACTERS.find(([id]) => id === persona.archetype)?.[2] ?? '')
-    const charter = h('textarea', { id: 'charter', rows: 5, maxlength: 4000, placeholder: 'For example: Keep answers short. Ask before you change my calendar.', 'aria-label': 'What she should always keep in mind', value: persona.customCharter,
-      onchange: () => save({ customCharter: charter.value.trim() }).then(() => toast('Saved'), say) })
-    return [
-      h('div.center', {}, h('a.look', { href: '/settings?page=look', data: { nav: '1' }, 'aria-label': 'Change her look', title: 'Change her look' }, face(104)), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Change her look')),
-      group('', [
-        textRow({ title: 'Her name', id: 'her-name', value: persona.agentName, change: value => save({ agentName: value }) }),
-        textRow({ title: 'She calls you', id: 'your-name', value: persona.ownerTitle, change: value => save({ ownerTitle: value }) }),
-      ]),
-      h('section.group', {}, h('div.card', {},
-        selectRow({ title: 'Character', options: CHARACTERS.map(([id, label]) => [id, label]), value: persona.archetype, change: value => save({ archetype: value }) }),
-        selectRow({ title: 'Mood', options: MOODS, value: persona.mood, change: value => save({ mood: value }) }),
-        selectRow({ title: 'How close she is with you', options: CLOSENESS, value: String(persona.intimacyLevel), change: value => save({ intimacyLevel: Number(value) }) })), about),
-      h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she should always keep in mind')), h('div.card.write-card', {}, charter), h('p.note', {}, 'She reads this before every answer.')),
-    ]
-  } },
+  her: { title: 'Who she is', build: ({ refresh }) => data => whoPage(data, refresh) },
   look: { title: 'Her look', build: () => (data) => {
     const draft = { ...data.avatar }
     const button = h('button.primary.wide', { type: 'button', disabled: true, onclick: async () => {
       button.disabled = true
       try {
-        await act('avatar.update', { botId: 'primary', shape: draft.shape, color: draft.color, expression: draft.expression, accessory: draft.accessory, label: draft.label, customImage: draft.customImage })
+        await call('/api/nyx/look', { shape: draft.shape, color: draft.color, expression: draft.expression, accessory: draft.accessory, customImage: draft.customImage })
         setLook(draft)
         buzz()
         toast('Saved')
@@ -210,6 +182,9 @@ const PAGES = {
   address: { title: 'Her address', about: 'With a domain of your own you reach her from everywhere, and can install the app on Android.', build: ({ isClosed }) => addressPage(isClosed) },
   server: { title: 'Her server', about: 'She runs locked in, away from the rest of your server. If you want, she can look after it too.', build: ({ isClosed }) => serverPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
+  providers: { title: 'Other providers', about: 'More places to think with, and a model for each kind of work.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
+  keys: { title: 'Saved keys', about: 'For her AI models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },
+  log: { title: 'Log', about: 'Each step that she took, and whether she was allowed to.', build: ({ isClosed }) => logPage(isClosed) },
 }
 
 /** @param {any} data @param {() => unknown} refresh */

@@ -27,7 +27,7 @@ describe('@nyx-os/missions', () => {
     }))
     pulse.registerPushHook((msg) => { notices.push(msg.title) })
     const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
-    expect(tools.list().length).toBe(11) // 2 pulse + 9 missions
+    expect(tools.list().length).toBe(9) // 2 pulse + 7 missions
 
     const m = missions.createMission({
       title: 'Deploy TLS edge',
@@ -39,16 +39,8 @@ describe('@nyx-os/missions', () => {
       ],
     })
     missions.updateStep({ missionId: m.id, stepIndex: 0, status: 'verified', evidence: 'ok' })
-    missions.recordReflection({
-      missionId: m.id,
-      triggerPattern: 'Caddy HTTPS proxy TLS',
-      failureSummary: 'Port 443 blocked',
-      rootCause: 'Firewall rule missing',
-      preventiveRule: 'Open TCP 443 before starting Caddy TLS edge.',
-    })
     const ctx = prompts.assemble().runtimeContext
     expect(ctx).toContain('Deploy TLS edge')
-    expect(missions.recallReflections('Caddy TLS', 3).length).toBeGreaterThan(0)
 
     await missions.escalateBlocker({ missionId: m.id, reason: 'Waiting for DNS A record' })
     expect(notices.some(t => t.includes('Stuck'))).toBe(true)
@@ -90,21 +82,13 @@ describe('@nyx-os/missions', () => {
     expect(executed).toEqual([0, 1])
   })
 
-  it('guards runAutopilotStep with re-entrancy mutex and injects Reflexion lessons', async () => {
+  it('works on one step at a time', async () => {
     kernel = new NyxKernel()
     const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
 
-    missions.recordReflection({
-      triggerPattern: 'Deploy database migration',
-      failureSummary: 'Locked table',
-      rootCause: 'No backup',
-      preventiveRule: 'Always snapshot SQLite before running schema migration.',
-    })
-    let seenLessons: readonly string[] = []
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
-    missions.setStepExecutor(async ({ lessons }) => {
-      seenLessons = lessons ?? []
+    missions.setStepExecutor(async () => {
       await gate
       return { status: 'verified', evidence: 'ok' }
     })
@@ -121,6 +105,26 @@ describe('@nyx-os/missions', () => {
     release()
     const done = await first
     expect(done.outcome).toBe('completed')
-    expect(seenLessons.some(l => l.includes('Always snapshot SQLite'))).toBe(true)
+  })
+
+  it('begins a job at once, and goes on from step to step without a pause', async () => {
+    kernel = new NyxKernel()
+    // A round every hour. Whatever happens in this test doesn't wait for one.
+    const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:', autopilotIntervalMs: 3_600_000 }))
+    const done: string[] = []
+    missions.setStepExecutor(async ({ stepTitle }) => {
+      done.push(stepTitle)
+      return stepTitle === 'Ask' && done.length === 2 ? { status: 'blocked', evidence: 'Which colour?' } : { status: 'verified', evidence: 'ok' }
+    })
+    const statusOf = async (wanted: string, id: string): Promise<void> => {
+      for (let i = 0; i < 100 && missions.getMission(id)?.status !== wanted; i += 1) await new Promise(resolve => setTimeout(resolve, 20))
+      expect(missions.getMission(id)?.status).toBe(wanted)
+    }
+    const { id } = missions.createMission({ title: 'Paint', objective: 'A blue door', steps: [{ title: 'Look' }, { title: 'Ask' }, { title: 'Paint' }] })
+    await statusOf('blocked', id)
+    expect(done).toEqual(['Look', 'Ask'])
+    missions.resumeMission(id, 'Blue')
+    await statusOf('completed', id)
+    expect(done).toEqual(['Look', 'Ask', 'Ask', 'Paint'])
   })
 })
