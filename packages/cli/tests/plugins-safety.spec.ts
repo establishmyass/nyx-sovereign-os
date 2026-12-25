@@ -84,8 +84,8 @@ describe('her plugins, when something is wrong', () => {
     expect(asks).toEqual([{ name: 'PROXY', example: '', isKey: false, mayBeEmpty: true }, { name: 'X-Key', example: '<YOUR_KEY>', isKey: true, mayBeEmpty: false }])
     const values = { PROXY: '', 'X-Key': 'typed-by-the-owner' }
     const { sure } = await post('/api/plugins/add', { pasted, values })
-    expect(sure).toBe(`MODE=production DATA_DIR=${folder} SERVICE_TOKEN=… PROXY= ${process.execPath} ${script} --api-key … --header=X-Key: … -e GH_TOKEN=…`)
-    expect((await post('/api/plugins/add', { pasted, values, isSure: true })).plugin).toMatchObject({ state: 'works' })
+    expect(sure).toBe(`MODE=production DATA_DIR=${folder} SERVICE_TOKEN=another-key-here PROXY= ${process.execPath} ${script} --api-key abcdefgh-the-key --header=X-Key: … -e GH_TOKEN=ghp_0123456789`)
+    expect((await post('/api/plugins/add', { pasted, values, isSure: true })).plugin).toMatchObject({ state: 'works', where: `${process.execPath} ${script} --api-key … --header=X-Key: … -e GH_TOKEN=…` })
 
     const saved = JSON.stringify(forge().listMcpServers())
     for (const key of ['abcdefgh-the-key', 'typed-by-the-owner', 'ghp_0123456789', 'another-key-here']) {

@@ -53,7 +53,7 @@ const LOOKS_RANDOM = /^(?=.*\d)(?=.*[a-z])[\w+=-]{24,}$/i
 function isKey(name: string, value: string, isFromOwner = false): boolean {
   if (KNOWN_KEYS.test(value) || /:\/\/[^/\s@]*:[^/\s@]+@/.test(value)) return true
   if (value === '' || PLAIN_NAME.test(name)) return false
-  return KEY_NAME.test(name.replace(/([a-z])([A-Z])/g, '$1_$2')) || LOOKS_RANDOM.test(value) || isFromOwner && !PLAIN_VALUE.test(value)
+  return KEY_NAME.test(name.replace(/([a-z])([A-Z])/g, '$1_$2')) || name !== '' && LOOKS_RANDOM.test(value) || isFromOwner && !PLAIN_VALUE.test(value)
 }
 
 /** An address with a key in it, as Zapier and others hand them out. */
@@ -309,7 +309,7 @@ export class PluginDesk {
     // A guide must not get at a key that she has for something else.
     if ([text(body.pasted), ...Object.values(given)].some(words => words.includes('{{'))) throw new RequestError('This asks for a key of hers by its name, so she didn\'t take it.')
     const pasted = pick === undefined ? readPasted(text(body.pasted).slice(0, 20_000)) : undefined
-    const label = pick?.name ?? (text(body.name).replace(/\s+/g, ' ').slice(0, 40) || tidy(pasted?.name ?? 'Plugin'))
+    const label = pick?.name ?? (text(body.name).replace(/\s+/g, ' ').slice(0, 40) || tidy(pasted?.name ?? 'Plugin').slice(0, 40))
     const token = tokenIn(body)
     const missing = (pasted?.asks ?? []).filter(({ name, mayBeEmpty }) => mayBeEmpty ? given[name] === undefined : (given[name] ?? '').trim() === '')
     if (missing.length > 0) return { asks: missing, name: label }
@@ -322,11 +322,12 @@ export class PluginDesk {
       const { name, start, value } = valueIn(all, at)
       const isAsked = isOpen(value, env)
       const now = isAsked ? fill(value, given[nameOfBlank(name, value)] ?? '') : value
-      return { name: name || 'word', start, value: now, isKey: isKey(name, now, isAsked) }
+      return { name: name || 'word', start, value: now, isAsked, isKey: isKey(name, now, isAsked) }
     })
     const isKeyIn = (key: string): boolean => isKey(key, env[key] ?? '', given[key] !== undefined)
+    // The owner sees all of it before they say yes, but for the keys that they typed just now.
+    if (!isSure) return { sure: [...Object.entries(env).map(([key, value]) => `${key}=${given[key] !== undefined && isKeyIn(key) ? '…' : value}`), pasted.command, ...args.map(({ start, value, isAsked, isKey: hides }) => start + (isAsked && hides ? '…' : value))].join(' '), name: label }
     const line = [pasted.command, ...args.map(({ start, value, isKey: hides }) => start + (hides ? '…' : value))].join(' ')
-    if (!isSure) return { sure: [...Object.entries(env).map(([key, value]) => `${key}=${isKeyIn(key) ? '…' : value}`), line].join(' '), name: label }
     const name = this.freeName(label, plugin => plugin.transport === 'stdio' && lineOf(plugin) === line)
     const keep = keeperFor(name)
     const config: McpServerConfig = {
