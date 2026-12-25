@@ -36,9 +36,11 @@ Sign in to the server with SSH and paste this:
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 ```
 
-It installs what she needs, asks a few questions, and ends with a link. Open the link, choose a password and add your authenticator app. **The same line updates her later** and keeps everything that she knows.
+It builds her, and then offers the parts that she can use, one after the other: an AI model, web search, a Telegram bot, your mail and calendar, and an address for your phone. For each it says what it is for and where to get it, and tries it for real. Enter leaves a part out. It ends with a link. Open it, choose a password and add your authenticator app. **The same line updates her later** and keeps everything that she knows.
 
-**On your phone:** set your domain under **Settings, Her address**. Then open that address on the phone and choose **Settings, Install the app**. Without a domain you reach her only from a computer, through SSH. The setup shows you the line for it.
+**What you left out** waits in the app, with the same steps. **Settings, What works** shows what is connected, when it was tried and what is missing.
+
+**On your phone:** she needs a domain that leads to your server. The app shows how, and a code to scan with the phone. Without a domain you reach her only from a computer, through SSH. The installer shows you the line for it.
 
 More ways to run her, on your own computer or with Docker, are in the [guide](docs/guide.md#install).
 

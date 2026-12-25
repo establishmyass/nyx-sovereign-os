@@ -19,6 +19,7 @@ import { streamAnthropic } from './drivers/anthropic.ts'
 import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
 import { OAuthSubscriptionBridge } from './oauth.ts'
+import { LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem } from './problems.ts'
 import {
   LlmHttpError,
   splitRoute,
@@ -57,6 +58,7 @@ export {
 export { buildAnthropicPayload } from './drivers/anthropic.ts'
 export { sanitizeGeminiSchema } from './drivers/gemini.ts'
 export { RETRYABLE_HTTP_STATUSES, fetchWithRetry } from './retry.ts'
+export { LASTING_PROBLEMS, LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem, type LlmProblemKind } from './problems.ts'
 export {
   LlmHttpError,
   splitRoute,
@@ -112,6 +114,11 @@ export function resolveLiveProductionModel(
   return candidate !== undefined && candidate !== requestedModel ? candidate : undefined
 }
 
+/** What came out of a real question to a model. */
+export type ModelTrial =
+  | { readonly works: true, readonly provider: string, readonly model: string, readonly text: string, readonly ms: number }
+  | { readonly works: false, readonly provider: string, readonly model: string, readonly problem: LlmProblem, readonly ms: number }
+
 export type DynamicEndpointResolver = (model: string) => Promise<ResolvedEndpoint | undefined> | ResolvedEndpoint | undefined
 export type StreamDriver = (endpoint: ResolvedEndpoint, req: LlmStreamRequest) => AsyncGenerator<LlmStreamEvent, void>
 export type AudioTranscriber = (input: {
@@ -142,6 +149,7 @@ export class NyxLlmService extends BaseNyxService {
   private readonly customProviders = new Map<string, CustomProviderRecord>()
   private readonly liveModelsCache = new Map<string, DiscoveredModelsResult>()
   private readonly verifiedModelAliases = new Map<string, string>()
+  private readonly problems = new Map<string, LlmProblem & { readonly at: number }>()
   private audioTranscriber: AudioTranscriber | undefined
   private speechSynthesizer: SpeechSynthesizer | undefined
 
@@ -212,6 +220,8 @@ export class NyxLlmService extends BaseNyxService {
     }
     const preset = findProviderPreset(p)
     if (preset !== undefined) {
+      // A computer at home needs its address. The settings of every server name a key for it, also where there is none.
+      if (preset.id === 'pc-gpu' && preset.baseUrlEnv !== undefined) return Boolean(this.resolveSecret(preset.baseUrlEnv)?.trim())
       if (this.firstConfiguredSecret(preset.oauthTokenEnvs) !== undefined) return true
       if (this.firstConfiguredSecret(preset.apiKeyEnvs) !== undefined) return true
       if (preset.keyOptional === true && preset.baseUrlEnv !== undefined) {
@@ -499,18 +509,70 @@ export class NyxLlmService extends BaseNyxService {
     return isOwnServer ? undefined : preset.shortName
   }
 
-  private async* openDriverStream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
+  /** The last thing that went wrong with a provider, until it answers again. */
+  problemOf(provider: string): (LlmProblem & { readonly at: number }) | undefined {
+    return this.problems.get(provider.trim().toLowerCase())
+  }
+
+  /**
+   * Ask a model for one short sentence, the way a real question goes. Only an answer shows that the key, the money on
+   * the account and the model are all right.
+   * @param options `apiKey` tries a key before it is saved.
+   */
+  async tryRoute(route: string, options: { readonly apiKey?: string, readonly words?: string, readonly patienceMs?: number, readonly signal?: AbortSignal } = {}): Promise<ModelTrial> {
+    const { provider, model } = splitRoute(route)
+    const startedAt = Date.now()
+    let text = ''
+    try {
+      const stream = this.openDriverStream({
+        route,
+        messages: [{ role: 'user', content: options.words ?? 'Say in one short, friendly sentence that you are ready.' }],
+        maxRetries: 0,
+        patienceMs: options.patienceMs ?? 45_000,
+        reasoningEffort: 'low',
+        purpose: 'auxiliary',
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }, options.apiKey)
+      for await (const event of stream) if (event.type === 'text-delta') text += event.delta
+      if (text.trim() === '') throw new LlmAnswerError('empty', `${providerLabel(provider)} sent an empty answer.`)
+      return { works: true, provider, model, text: text.trim().slice(0, 300), ms: Date.now() - startedAt }
+    } catch (error) {
+      if (options.signal?.aborted === true) throw error
+      const problem = explainLlmProblem(error) ?? { kind: 'other' as const, words: error instanceof Error ? error.message.slice(0, 300) : String(error) }
+      return { works: false, provider, model, problem, ms: Date.now() - startedAt }
+    }
+  }
+
+  /** Remember what is wrong with a provider, so that the app can say it before the owner finds out. */
+  private async* watchProblems(provider: string, stream: AsyncIterable<LlmStreamEvent>, isTrial: boolean): AsyncGenerator<LlmStreamEvent, void> {
+    try {
+      yield* stream
+      if (!isTrial) this.problems.delete(provider)
+    } catch (error) {
+      const problem = explainLlmProblem(error)
+      if (problem !== undefined && !isTrial) this.problems.set(provider, { ...problem, at: Date.now() })
+      throw error
+    }
+  }
+
+  /** @param triedKey a key that the owner just pasted. It isn't saved yet, so what happens with it says nothing about her. */
+  private openDriverStream(req: LlmStreamRequest, triedKey?: string): AsyncGenerator<LlmStreamEvent, void> {
+    return this.watchProblems(splitRoute(req.route).provider, this.runDriver(req, triedKey), triedKey !== undefined)
+  }
+
+  private async* runDriver(req: LlmStreamRequest, triedKey: string | undefined): AsyncGenerator<LlmStreamEvent, void> {
     const { provider: rawProvider } = splitRoute(req.route)
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     if (this.allowPlanSignIn) await this.oauth.ensureFreshToken(rawProvider, vault).catch(() => false)
-    const endpoint = await this.resolveEndpoint(req.route)
+    const { oauthToken, ...rest } = await this.resolveEndpoint(req.route)
+    const endpoint: ResolvedEndpoint = triedKey !== undefined ? { ...rest, apiKey: triedKey } : { ...rest, ...(oauthToken === undefined ? {} : { oauthToken }) }
     const custom = this.customDrivers.get(endpoint.provider)
     if (custom !== undefined) {
       yield* custom(endpoint, req)
       return
     }
     const missing = await this.missingKey(req.route, endpoint)
-    if (missing !== undefined) throw new Error(`No API key for an AI model is set. She looked for one from ${missing}. Add one in the app under Settings, AI model.`)
+    if (missing !== undefined) throw new LlmAnswerError('no-key', 'She has no key for an AI model yet, so she can\'t think. Add one in Settings, under AI model.')
     const { model: requestedModel } = splitRoute(req.route)
     const aliased = this.verifiedModelAliases.get(`${endpoint.provider}/${requestedModel}`)
     const activeEndpoint: ResolvedEndpoint = aliased !== undefined ? { ...endpoint, model: aliased } : endpoint

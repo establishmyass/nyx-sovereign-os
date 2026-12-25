@@ -18,16 +18,16 @@ import {
   type NyxHttpServer,
   type NyxKernel,
   type SettingsStore,
-  type ToolRegistry,
 } from '@nyx-os/kernel'
 import type { NyxLlmService } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
 import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxMissionsService } from '@nyx-os/missions'
 import type { NyxPulseService } from '@nyx-os/pulse'
-import type { ModelRoleId, NyxRouterService, SubscriptionPlanId } from '@nyx-os/router'
+import type { NyxRouterService, SubscriptionPlanId } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId } from './model-choice.ts'
 
 /** Keys that the app may set. Everything else stays in the advanced view. */
 const APP_KEYS: Readonly<Record<string, string>> = {
@@ -73,46 +73,8 @@ function parsePlanSubscriptions(raw: string | undefined): SubscriptionPlanId[] {
 /** Where she searches the web. Without any of them she asks DuckDuckGo, which often refuses programs. */
 const SEARCH_KEYS: Readonly<Record<string, string>> = { SEARXNG_URL: 'Your own SearXNG server', BRAVE_API_KEY: 'Brave Search', TAVILY_API_KEY: 'Tavily' }
 
-/** The roles that talk with the owner or work for them. Background jobs always use the cheapest model. */
 /** She always asks before she says yes to something of her own, so there is nothing to choose. */
 const HIDDEN_GROUPS = new Set(DEFAULT_POLICY_GROUPS.filter(group => group.isHidden === true).map(group => group.id))
-const WORKING_ROLES: readonly ModelRoleId[] = ['coordinator', 'architect', 'coder', 'researcher', 'companion']
-
-type ModelChoiceId = 'fast' | 'mixed' | 'best'
-
-interface ProviderTierPair {
-  readonly provider: string
-  readonly label: string
-  readonly fast: string
-  readonly best: string
-}
-
-const PROVIDER_TIERS: readonly ProviderTierPair[] = [
-  { provider: 'deepseek', label: 'DeepSeek', fast: 'deepseek/deepseek-flash', best: 'deepseek/deepseek-v4-pro' },
-  { provider: 'anthropic', label: 'Anthropic', fast: 'anthropic/claude-sonnet-5-5', best: 'anthropic/claude-opus-5-5' },
-  { provider: 'openai', label: 'OpenAI', fast: 'openai/gpt-6-luna', best: 'openai/gpt-6.2-astra' },
-  { provider: 'google', label: 'Google Gemini', fast: 'google/gemini-3.8-flash', best: 'google/gemini-4-neon' },
-  { provider: 'xai', label: 'xAI', fast: 'xai/grok-4.3', best: 'xai/grok-4.7' },
-  { provider: 'openrouter', label: 'OpenRouter', fast: 'openrouter/deepseek/deepseek-v4.1-flash-1017', best: 'openrouter/anthropic/claude-opus-5.5' },
-  { provider: 'github-copilot', label: 'GitHub Copilot', fast: 'github-copilot/claude-sonnet-5.5', best: 'github-copilot/claude-opus-5.5' },
-  { provider: 'magpie', label: 'Magpie', fast: 'magpie/group/smart', best: 'magpie/group/opus-anywhere' },
-]
-
-function normalizeTierProvider(provider: string): string {
-  const lower = provider.trim().toLowerCase()
-  if (lower === 'gemini' || lower === 'google-ai-ultra') return 'google'
-  if (lower === 'copilot') return 'github-copilot'
-  if (lower === 'deepseek-official') return 'deepseek'
-  return lower
-}
-
-function routeForChoice(pair: ProviderTierPair, choice: ModelChoiceId, role: ModelRoleId): string {
-  if (choice === 'fast') return pair.fast
-  if (choice === 'best') return pair.best
-  return role === 'architect' || role === 'researcher' ? pair.best : pair.fast
-}
-
-const CHOICE_IDS: readonly ModelChoiceId[] = ['fast', 'mixed', 'best']
 
 /** About three minutes of speech, as the app sends it. */
 const MAX_RECORDING_BYTES = 8_388_608
@@ -120,7 +82,7 @@ const MAX_RECORDING_BYTES = 8_388_608
 const MEMORY_CATEGORIES = new Set(['identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge'])
 
 /** Try the way that a phone takes: the name, the open ports, the certificate, and that it is she who answers. */
-async function testDomain(domain: string): Promise<{ works: boolean, reason?: string }> {
+export async function testDomain(domain: string): Promise<{ works: boolean, reason?: string }> {
   try {
     await lookup(domain)
   } catch {
@@ -181,25 +143,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     handler: async (req, res) => { await sendJson(res, async () => run(await readJson(req, maxBytes))) },
   })
 
-  const activePair = (): ProviderTierPair => {
-    const llm = kernel.get<NyxLlmService>('llm')
-    const currentProv = normalizeTierProvider(router().resolveRolePlan('coordinator').primaryRoute.split('/')[0] ?? '')
-    const current = PROVIDER_TIERS.find(entry => entry.provider === currentProv)
-    if (current !== undefined && llm?.isProviderConfigured(current.provider) === true) return current
-    return PROVIDER_TIERS.find(entry => llm?.isProviderConfigured(entry.provider) === true) ?? (PROVIDER_TIERS[0] as ProviderTierPair)
-  }
-
-  const readModelChoice = (): string => {
-    // What really answers, because a route without a key gives way to another one.
-    const routes = WORKING_ROLES.map(role => [role, router().resolveRolePlan(role).primaryRoute] as const)
-    for (const pair of PROVIDER_TIERS) {
-      for (const choice of CHOICE_IDS) {
-        if (routes.every(([role, route]) => route === routeForChoice(pair, choice, role))) return choice
-      }
-    }
-    return 'custom'
-  }
-
   const accounts = (): AccountBook | undefined => kernel.get<NyxForgeService>('forge')?.accounts
   const needAccounts = (): AccountBook => {
     const book = accounts()
@@ -252,7 +195,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const vault = kernel.require<CredentialsVault>('vault')
       const channels = kernel.get<NyxChannelsService>('channels')
       const llm = kernel.get<NyxLlmService>('llm')
-      const active = activePair()
+      const active = activePair(router(), llm)
       return {
         persona: memory().getPersona(),
         avatar: memory().getBotAvatar('primary'),
@@ -260,7 +203,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         policy: readPolicy(settings()).filter(group => !HIDDEN_GROUPS.has(group.id)),
         quietHours: pulse().quietHours,
         models: {
-          choice: readModelChoice(),
+          choice: readModelChoice(router()),
           activeProvider: active.provider,
           providers: PROVIDER_TIERS.filter(entry => llm?.isProviderConfigured(entry.provider) === true).map(entry => ({ id: entry.provider, label: entry.label })),
           keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
@@ -313,19 +256,16 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const requestedProvider = text(body.provider)
       const pair = requestedProvider !== ''
         ? PROVIDER_TIERS.find(entry => entry.provider === normalizeTierProvider(requestedProvider))
-        : activePair()
+        : activePair(router(), kernel.get<NyxLlmService>('llm'))
       if (pair === undefined) throw new RequestError('Unknown provider.')
       const rawChoice = text(body.choice)
-      const currentChoice = readModelChoice()
+      const currentChoice = readModelChoice(router())
       const name = rawChoice !== ''
         ? rawChoice
         : (requestedProvider !== '' ? (CHOICE_IDS.includes(currentChoice as ModelChoiceId) ? currentChoice : 'mixed') : '')
       if (!CHOICE_IDS.includes(name as ModelChoiceId)) throw new RequestError('Choose fast, mixed or best.')
       const choice = name as ModelChoiceId
-      for (const role of WORKING_ROLES) {
-        const primaryRoute = routeForChoice(pair, choice, role)
-        router().setRoleRoute(role, { primaryRoute, fallbackRoute: primaryRoute === pair.fast ? pair.best : pair.fast })
-      }
+      chooseModels(router(), pair, choice)
       return { provider: pair.provider, choice }
     }),
     post('/api/nyx/plan-sign-in', (body) => {
@@ -357,10 +297,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     post('/api/nyx/account/microsoft', async body => inWords(() => needAccounts().startMicrosoft({ client: text(body.client), address: text(body.address), name: text(body.name) }))),
     post('/api/nyx/account/microsoft/finish', async body => ({ account: await inWords(() => needAccounts().finishMicrosoft(text(body.id))) ?? null })),
     post('/api/nyx/account/remove', body => ({ removed: needAccounts().remove(text(body.id)) })),
-    post('/api/nyx/test-search', async () => {
-      const out = await kernel.require<ToolRegistry>('tools').get('web_search')?.execute({ query: 'weather forecast', limit: 1 }, { sessionId: 'test-search', actor: 'owner', kernel }) as { results?: unknown[], searchedWith?: string, problems?: string[] } | undefined
-      return { works: (out?.results?.length ?? 0) > 0, with: out?.searchedWith ?? '', problems: out?.problems ?? [] }
-    }),
     post('/api/nyx/daily-limit', (body) => {
       const usd = typeof body.usd === 'number' || text(body.usd) !== '' ? Number(body.usd) : Number.NaN
       if (!Number.isFinite(usd) || usd < 0 || usd > 10_000) throw new RequestError('Write an amount in dollars, or 0 for no limit.')
@@ -368,18 +304,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       settings().set('dailyLimitUsd', usd)
       return { usd }
     }),
-    // Asks the provider for its list of models, which is free and shows whether the key works.
-    post('/api/nyx/test-model', async (body) => {
-      const llm = kernel.require<NyxLlmService>('llm')
-      const target = text(body.provider) ? normalizeTierProvider(text(body.provider)) : activePair().provider
-      try {
-        const { models } = await llm.discoverProviderModels(target, { force: true })
-        return { works: true, provider: target, models: models.length }
-      } catch (error) {
-        return { works: false, provider: target, reason: error instanceof Error ? error.message.slice(0, 300) : String(error) }
-      }
-    }),
-
     // Her address for the phone. The web server in front of her gets a certificate as soon as the domain is set here.
     get('/api/address', () => readAddress()),
     post('/api/address', (body) => {
