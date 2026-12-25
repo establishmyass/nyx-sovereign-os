@@ -46,6 +46,9 @@ The first start prints a setup link. Open it to choose a password and add your a
 | Web search | A key from Tavily or Brave, or your own SearXNG server | One real search |
 | Telegram | A token from @BotFather, and one press on Start in Telegram | That she hears you and you hear her |
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
+| Skills | Nothing. Pick from the ready ones | |
+| Plugins | An account at the service, and for some a token | That the plugin answers |
+| Before she writes to others | Your choice: ask me first, or go ahead | |
 | Your phone | A domain that leads to your server | The way that your phone takes |
 
 **Settings, What works** shows the same list at any time: what works, when it was tried, and what she can't do without the rest. When something stops working, such as a key without money, the first screen of the app says so.
@@ -72,7 +75,9 @@ In a chat you can change your last message, have her answer again, rename the ch
 
 ## What she asks before doing
 
-She asks you before she runs a command, makes a Git commit, controls another device, changes a file outside her workspace, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
+On a server she has a workspace of her own: a container where she runs programs, installs them, and writes and deletes files without asking. Nothing else is in there. Your memory, keys, sign-ins and home network can't be reached from it, only the internet. The files in it can, so a program that she installs could read an attachment that she saved there.
+
+She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
 
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
 
@@ -82,9 +87,11 @@ In a conversation with you the question waits for up to a day, also through a re
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
 
-Commands that only show the state of the server, such as `df -h` or `uptime`, run without a question. The list of them is short and strict.
+In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you chose "Go ahead". In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name, or takes words from your mail, memory or calendar out to the internet.
 
-On a server, commands run inside her own container, away from the rest. If you want her to look after the server itself, turn on [server care](../deploy/vps/README.md#1a-server-care): she can then see how it is, and install updates, restart services or make backups, each with your yes on a device that you connected.
+Where she has no container of her own, as on your computer or with `systemd`, she asks before each command and before she changes a file outside her folder. Only commands that show the state of the computer, such as `df -h` or `uptime`, run without a question. The list of them is short and strict.
+
+The server itself is not her workspace. If you want her to look after it, turn on [server care](../deploy/vps/README.md#1a-server-care): she can then see how it is, and install updates, restart services or make backups, each with your yes on a device that you connected.
 
 ## How she gets to know you
 
@@ -180,6 +187,6 @@ pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm run build &&
 
 **Try her without a key:** `node packages/llm/tests/support/deepseek-standin.ts --queue /tmp/nyx-queue` starts a stand-in for the DeepSeek API on port 4010. Point Nyx at it with `DEEPSEEK_BASE_URL=http://127.0.0.1:4010/v1` and `DEEPSEEK_API_KEY=standin-key`. Each request appears as `000.request.json`, and she answers with what you write to `000.reply.json`, for example `{"content":"Hello"}`.
 
-**Where things stand:** the commands that run without a question are in `packages/sentinel/src/look-only.ts`. Her workspace is the folder in `NYX_WORKSPACE`, or the one you started her in. A plan's secret address takes `POST /hooks/…`.
+**Where things stand:** the commands that run without a question are in `packages/sentinel/src/look-only.ts`. What counts as sending something out is in `packages/sentinel/src/way-out.ts`. Her workspace is the container behind `NYX_WORKSPACE_DOOR`, or without one the folder in `NYX_WORKSPACE`, or the one you started her in. A plan's secret address takes `POST /hooks/…`.
 
 **The API of the app:** `POST /api/messages` starts a turn, `GET /api/runs/stream?id=…` follows it, and a browser that loses its connection goes on from the last event. A message that is sent twice with the same `clientKey` is answered once.

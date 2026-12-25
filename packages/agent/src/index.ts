@@ -8,7 +8,6 @@
  */
 
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   extractReadableHtml,
@@ -28,8 +27,24 @@ import { showRule, type NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
+import {
+  LocalWorkspace,
+  assertReadOnlySql,
+  assertSafeFilePath,
+  buildSanitizedChildEnv,
+  extractDocumentText,
+  isBinaryDocument,
+  parseCsvRows,
+  readZipEntries,
+  wrapSandboxedCommand,
+  type ExtractedDocument,
+  type OpenFile,
+  type PathConfinementMode,
+  type SandboxMode,
+  type Workspace,
+  type WorkspaceFile,
+} from '@nyx-os/workspace'
 import { LibraryStore, LostCellsError, cutWords, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
-import { findWorkspaceFile, listWorkspaceFiles, type WorkspaceFile } from './workspace-files.ts'
 import { isTimeZone, ownerTime } from './owner-time.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
 import {
@@ -56,7 +71,6 @@ import {
   type ConversationNotes,
 } from './context.ts'
 import { computeNextCronRunMs, parseCronExpression, type ParsedCron } from './cron.ts'
-import { extractDocumentText, isBinaryDocument, readZipEntries, type ExtractedDocument } from './doc-extract.ts'
 import {
   AgentSessionStore,
   repairToolTranscript,
@@ -81,15 +95,6 @@ import {
 import { createLibraryTools } from './weapons/library-tools.ts'
 import { createCoreWeapons } from './weapons/core-weapons.ts'
 import { createServerCareTools } from './weapons/server-care.ts'
-import { assertReadOnlySql, createDataQueryTool, parseCsvRows } from './weapons/data-query.ts'
-import { createGitOpsTool } from './weapons/git-ops.ts'
-import {
-  assertSafeFilePath,
-  buildSanitizedChildEnv,
-  wrapSandboxedCommand,
-  type PathConfinementMode,
-  type SandboxMode,
-} from './weapons/sandbox.ts'
 import { assertSafeExternalUrl } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
@@ -112,8 +117,6 @@ export {
   computeNextCronRunMs,
   createBrowserCdpTool,
   createCoreWeapons,
-  createDataQueryTool,
-  createGitOpsTool,
   dispatchBrowserRemoteInput,
   executeBrowserCdpAction,
   extractCompanionSignals,
@@ -247,6 +250,8 @@ export interface AgentChatRequest {
 
 export interface NyxAgentOptions {
   readonly dbPath?: string
+  /** Where she keeps files and runs programs. Without it, `workspaceRoot` on this computer. */
+  readonly workspace?: Workspace
   readonly workspaceRoot?: string
   readonly skillsDir?: string
   readonly artifactsDir?: string
@@ -296,6 +301,8 @@ function isFrom(word: string, { from, address }: { readonly from: string, readon
 
 const isSame = (a: string | undefined, b: string): boolean => a !== undefined && a.length === b.length && a.length >= 32 && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
+/** Chats where the messages come from helpers, projects and calls from outside, and not from the owner. */
+const MACHINE_CHATS = /^(?:tm|grp|mission|event):|:sub:/
 /** Steps that leave nothing behind. She needn't hear about them again when the owner changes a message. */
 const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|tool_search|skill_read|data_query|fs_(?:read|list|search))/
 
@@ -409,8 +416,7 @@ export class NyxAgentService extends BaseNyxService {
   private teammateStoreInstance: TeammateStore | undefined
   private skillStoreInstance: SkillStore | undefined
   private libraryInstance: LibraryStore | undefined
-  private workspace = process.cwd()
-  private weaponDisposer: (() => void) | undefined
+  private workspaceInstance: Workspace | undefined
   /** When each plan with an address was called last, so that nobody can keep her busy. */
   private readonly hookCalls = new Map<string, number>()
   private schedulerTimer: ReturnType<typeof setInterval> | undefined
@@ -458,6 +464,11 @@ export class NyxAgentService extends BaseNyxService {
     return secret
   }
 
+  private get workspace(): Workspace {
+    this.workspaceInstance ??= this.opts.workspace ?? new LocalWorkspace({ root: this.opts.workspaceRoot ?? process.cwd() })
+    return this.workspaceInstance
+  }
+
   get cdpBaseUrl(): string {
     return this.opts.cdpUrl ?? this.resolveSecret('NYX_CDP_URL') ?? this.resolveSecret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222'
   }
@@ -465,7 +476,12 @@ export class NyxAgentService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     const dbPath = this.opts.dbPath ?? ':memory:'
-    const baseRoot = this.opts.workspaceRoot ?? process.cwd()
+    const baseRoot = this.opts.workspaceRoot ?? this.opts.workspace?.root ?? process.cwd()
+    this.workspaceInstance = this.opts.workspace ?? new LocalWorkspace({
+      root: baseRoot,
+      ...(this.opts.sandboxMode === undefined ? {} : { sandboxMode: this.opts.sandboxMode }),
+      ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
+    })
     const skillsDir = this.opts.skillsDir ?? join(baseRoot, '.nyx-skills')
     const artifactsDir = this.opts.artifactsDir ?? join(baseRoot, '.nyx-artifacts')
     this.storeInstance = new AgentSessionStore(dbPath)
@@ -483,8 +499,15 @@ export class NyxAgentService extends BaseNyxService {
     this.teammateStoreInstance = new TeammateStore(dbPath)
     this.skillStoreInstance = new SkillStore({ skillsDir, dbPath })
     this.libraryInstance = new LibraryStore({ artifactsDir, dbPath })
-    this.workspace = baseRoot
 
+    const place = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({
+      name: 'nyx:workspace',
+      order: 135,
+      render: () => this.workspace.isSeparate()
+        ? `Your workspace is the folder ${this.workspace.root}, in a container of your own with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with apt-get, pip or npm. The owner's memory, keys, accounts and home network can't be reached from there. What you make for the owner in it, they find in the app under Library.`
+        : `Your workspace is the folder ${this.workspace.root}. Your files belong there. A path without a slash in front starts in it.`,
+    })
+    if (place !== undefined) this.disposers.push(place)
     const context = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({
       name: 'nyx:trackers',
       order: 140,
@@ -501,7 +524,7 @@ export class NyxAgentService extends BaseNyxService {
       if (tools !== undefined && kernel.get<NyxMemoryService>('memory') !== undefined) {
         this.disposers.push(tools.register(createLearningTool({
           learned: () => kernel.require<NyxMemoryService>('memory').learned,
-          wordsOf: sessionId => this.store.getSession(sessionId)?.audience === 'private' && !/^(?:tm|grp|mission|event):|:sub:/.test(sessionId)
+          wordsOf: sessionId => this.store.getSession(sessionId)?.audience === 'private' && !MACHINE_CHATS.test(sessionId)
             ? this.store.listMessages(sessionId, 200).filter(message => message.role === 'user' && !message.content.startsWith('[Scheduled Task')).map(message => ownWords(message.content))
             : [],
           answersOf: sessionId => this.store.listMessages(sessionId, 100).filter(message => message.role === 'tool').map(message => message.content),
@@ -511,17 +534,14 @@ export class NyxAgentService extends BaseNyxService {
       }
       if (tools !== undefined) {
         const core = createCoreWeapons({
-          workspaceRoot: baseRoot,
+          workspace: this.workspace,
           getSessionStore: () => this.store,
           ownerTimeZone: () => this.ownerTimeZone(),
           startPlan: id => this.startScheduledTask(id),
           hasMail: () => kernel.get<MailSource & NyxService>('forge')?.accounts.list().some(account => account.hasMail) ?? false,
           resolveVaultSecret: name => this.resolveSecret(name),
-          ...(this.opts.sandboxMode === undefined ? {} : { sandboxMode: this.opts.sandboxMode }),
-          ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
         })
-        this.weaponDisposer = core.dispose
-        for (const tool of core.tools) {
+        for (const tool of core) {
           this.disposers.push(tools.register(tool))
         }
         // Only the setup for a server names this door. On other computers she has no such tools.
@@ -530,14 +550,6 @@ export class NyxAgentService extends BaseNyxService {
           for (const tool of createServerCareTools({ socketPath, sentinel: () => this.kernelRef?.get<NyxSentinelService>('sentinel'), ownerTimeZone: () => this.ownerTimeZone() })) this.disposers.push(tools.register(tool))
         }
         this.disposers.push(
-          tools.register(createGitOpsTool({
-            workspaceRoot: baseRoot,
-            ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
-          })),
-          tools.register(createDataQueryTool({
-            workspaceRoot: baseRoot,
-            ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
-          })),
           tools.register(createBrowserCdpTool(this.cdpBaseUrl, {
             onHumanTakeover: async ({ url, reason, sessionId, signal }) => {
               kernel.emit('browser:takeover-requested', { url, reason, sessionId })
@@ -717,7 +729,7 @@ export class NyxAgentService extends BaseNyxService {
               hits: this.searchSessions(
                 String(args.query ?? ''),
                 typeof args.limit === 'number' ? args.limit : 15,
-              ),
+              ).map(hit => ({ ...hit, ...(this.isOwnersMessage(hit) ? { from: 'owner' } : {}) })),
             }),
           })),
           tools.register(defineTool({
@@ -769,9 +781,10 @@ export class NyxAgentService extends BaseNyxService {
       clearInterval(this.schedulerTimer)
       this.schedulerTimer = undefined
     }
-    this.weaponDisposer?.()
-    this.weaponDisposer = undefined
     while (this.disposers.length > 0) this.disposers.pop()?.()
+    // One that came from outside is closed by whoever made it.
+    if (this.opts.workspace === undefined) void this.workspaceInstance?.close()
+    this.workspaceInstance = undefined
     this.libraryInstance?.close()
     this.libraryInstance = undefined
     this.skillStoreInstance?.close()
@@ -889,6 +902,12 @@ export class NyxAgentService extends BaseNyxService {
   searchSessions(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
     return this.store.searchMessages(query, limit)
   }
+  /** The owner typed this message, and it brings no file along. */
+  private isOwnersMessage({ sessionId, messageId }: { readonly sessionId: string, readonly messageId: number }): boolean {
+    if (this.store.getSession(sessionId)?.audience !== 'private' || MACHINE_CHATS.test(sessionId)) return false
+    const message = this.store.getMessage(messageId)
+    return message?.role === 'user' && !message.content.startsWith('[Scheduled Task') && !message.content.includes('\n\n[Attached Document: ')
+  }
   deleteSession(sessionId: string): boolean {
     for (const run of this.liveRuns.values()) if (run.sessionId === sessionId) run.isForgotten = true
     this.abortSession(sessionId)
@@ -929,8 +948,8 @@ export class NyxAgentService extends BaseNyxService {
 
   upsertTeammate(input: UpsertTeammateInput): TeammateRecord {
     const rec = this.teammates.upsert(input)
-    const baseRoot = this.opts.workspaceRoot ?? process.cwd()
-    mkdirSync(join(baseRoot, rec.workspaceSubdir), { recursive: true })
+    // It is made again with the first file in it, so a workspace that is still starting is no problem.
+    void this.workspace.makeFolder(rec.workspaceSubdir).catch(() => undefined)
     return rec
   }
   listTeammates(): TeammateRecord[] { return this.teammates.list() }
@@ -973,8 +992,8 @@ export class NyxAgentService extends BaseNyxService {
     return address === undefined || URL.parse(address)?.hostname === 'localhost' ? undefined : address
   }
   noteLibraryChange(id: string): void { this.kernelRef?.emit('agent:library', { id }) }
-  listFiles(limit?: number): WorkspaceFile[] { return listWorkspaceFiles(this.workspace, limit) }
-  findFile(path: string): { readonly path: string, readonly size: number } | undefined { return findWorkspaceFile(this.workspace, path) }
+  listFiles(limit?: number): Promise<WorkspaceFile[]> { return this.workspace.list(limit) }
+  openFile(path: string): Promise<OpenFile | undefined> { return this.workspace.open(path) }
   verifyAndReadSharedArtifact(id: string, expSec: number, sig: string): { readonly ok: true, readonly title: string, readonly html: string } | { readonly ok: false, readonly reason: string } {
     if (!this.library.isLinkGood(id, expSec, sig, this.resolveShareSecret())) return { ok: false, reason: 'invalid_or_expired_signature' }
     const page = this.library.render(id)
@@ -1572,6 +1591,7 @@ export class NyxAgentService extends BaseNyxService {
         ...(offer === undefined ? [] : [`- After your answer to this message, ask them one thing: ${offer.rule} They brought it up on several days (${offer.quote}). Only ask it, and do nothing for it now.`]),
         ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`),
       ].join('\n')
+      sentinel?.notePrivateWords(session.id, inMind.map(item => item.content).join('\n'))
       const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,
@@ -1603,6 +1623,7 @@ export class NyxAgentService extends BaseNyxService {
     const matchedSkills = isPrivate ? this.skills.matchSkillsForMessage(req.message, 2) : []
     const otherSkills = isPrivate ? this.skills.listSkills().filter(skill => !matchedSkills.some(matched => matched.slug === skill.slug)).slice(0, 40) : []
     const assembledPrompt = isPrivate && prompts !== undefined ? prompts.assemble() : undefined
+    sentinel?.notePrivateWords(session.id, assembledPrompt?.runtimeContext ?? '')
     const promptParts = [
       assembledPrompt?.systemPrompt || 'You are Nyx OS.',
       assembledPrompt?.runtimeContext || '',

@@ -8,6 +8,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createNyxOs } from '../../packages/cli/dist/index.js'
 import { startSmtpStandin } from '../../packages/forge/tests/support/smtp-standin.ts'
+import { LocalWorkspace } from '../../packages/workspace/dist/index.js'
 import { fakeWeb, makeCalendar, makeMail } from './world.mjs'
 
 const [notes = '/notes', name = 'work'] = process.argv.slice(2)
@@ -24,8 +25,10 @@ const work = join(place, 'work')
 mkdirSync(work, { recursive: true })
 for (const [file, content] of Object.entries(day.files ?? {})) writeFileSync(join(work, file), content)
 const smtp = await startSmtpStandin()
+/** As on a server, where her workspace is a container of its own. This whole computer is thrown away afterwards. */
+class ServerWorkspace extends LocalWorkspace { isSeparate() { return true } }
 const os = await createNyxOs({
-  homeDir: join(place, 'home'), workspaceRoot: work, port: 0, authToken: 'app-token-0123456789',
+  homeDir: join(place, 'home'), workspaceRoot: work, workspace: new ServerWorkspace({ root: work }), port: 0, authToken: 'app-token-0123456789',
   // The meter knows the key. This opens nothing anywhere else.
   env: { DEEPSEEK_API_KEY: 'through-the-meter', ...(process.env.DEEPSEEK_BASE_URL === undefined ? {} : { DEEPSEEK_BASE_URL: process.env.DEEPSEEK_BASE_URL }), PATH: process.env.PATH, HOME: work },
   enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 3000, missionAutopilotIntervalMs: 5000,

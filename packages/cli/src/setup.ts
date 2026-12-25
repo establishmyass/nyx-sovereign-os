@@ -13,6 +13,7 @@ import { SkillStore, trySearch } from '@nyx-os/agent'
 import { qrText } from '@nyx-os/auth'
 import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/channels'
 import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
+import { LocalWorkspace } from '@nyx-os/workspace'
 import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
 import { NyxMemoryService } from '@nyx-os/memory'
@@ -237,7 +238,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
     },
   }))
-  const accounts = new AccountBook({ settings, vault, workspace: homeDir, timeZone: () => 'UTC' })
+  const accounts = new AccountBook({ settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => 'UTC' })
   const forge = await kernel.mount(new NyxForgeService({ dbPath: join(state, 'forge.sqlite'), registerTools: false }))
   const desk = new PluginDesk(() => forge, () => vault)
   const skills = new SkillStore({ skillsDir: join(homeDir, 'skills') })

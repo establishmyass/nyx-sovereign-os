@@ -8,6 +8,7 @@ import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync, statSync,
 import { join } from 'node:path'
 import { pipeline } from 'node:stream'
 import { Worker } from 'node:worker_threads'
+import type { WorkspaceAddress } from '@nyx-os/workspace'
 import type { NyxAuthService } from '@nyx-os/auth'
 import { readBoundedBody, writeJson, type Disposer, type NyxHttpServer, type SettingsStore } from '@nyx-os/kernel'
 import type { BackupResult } from './backup.ts'
@@ -20,7 +21,7 @@ const MIN_PASSPHRASE = 12
 
 export interface BackupKeeperOptions {
   readonly homeDir: string
-  readonly workspace: string
+  readonly workspace: WorkspaceAddress
   readonly http: NyxHttpServer
   readonly auth: NyxAuthService
   readonly settings: SettingsStore
@@ -108,7 +109,8 @@ export class BackupKeeper {
     const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: this.options.timeZone(), hour: 'numeric', hourCycle: 'h23' }).format(now))
     if (this.working !== undefined || age < 20 * HOUR || (age < 30 * HOUR && !QUIET_HOURS.includes(hour))) return false
     try {
-      await this.make(now)
+      const { isWithoutFiles } = await this.make(now)
+      if (isWithoutFiles) throw new Error('The last backup holds her memory, chats and settings, but not her files, because her workspace didn\'t answer.')
       this.options.settings.set('backupProblem', '')
       return true
     } catch (error) {
@@ -130,7 +132,8 @@ export class BackupKeeper {
   private async makeCopy(passphrase: string): Promise<{ readonly id: string, readonly size: number, readonly leftOut: number }> {
     const id = randomBytes(24).toString('base64url')
     const path = join(this.folder, `copy-${id}.nyxbak`)
-    const { bytes, leftOut } = await this.write({ outPath: path, passphrase })
+    const { bytes, leftOut, isWithoutFiles } = await this.write({ outPath: path, passphrase })
+    if (isWithoutFiles) { rmSync(path, { force: true }); throw new Error('Her workspace doesn\'t answer right now, and a copy without her files would be only half of it. Try again in a minute.') }
     // An hour is enough to save it.
     const timer = setTimeout(() => { this.drop(id) }, HOUR)
     timer.unref()
