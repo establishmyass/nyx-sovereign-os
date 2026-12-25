@@ -94,7 +94,9 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
         if (from === 'mistake') throw new Error('You read text from outside in this chat, so only the owner\'s own words can become a rule here.')
         rule = quote.length >= 12 ? quote : shows.slice(0, 300)
         // What a rule is for may stay, as far as they spoke of it themselves.
-        fits = fits.split(/[,;，、]/).map(part => part.trim()).filter(part => part !== '' && isInTheirWords(sessionId, part)).join(', ')
+        const theirs = (part: string): boolean => part !== '' && isInTheirWords(sessionId, part)
+        // Of "weather forecasts" stays "weather", when only that is theirs. With nothing left, the rule would count for everything.
+        fits = fits.split(/[,;，、]/).map(part => part.trim()).map(part => theirs(part) ? part : part.split(/\s+/).filter(word => word.length > 3 && theirs(word)).join(' ')).filter(Boolean).join(', ')
         isShortened = true
       }
       const input: LearnInput = { rule, from, quote, fits, sessionId }

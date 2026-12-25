@@ -50,7 +50,7 @@ The first start prints a setup link. Open it to choose a password and add your a
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
 | Skills | Nothing. Pick from the ready ones | |
 | Plugins | An account at the service, and for some a token | That the plugin answers |
-| More that she can do | Nothing. Smart home, your other computers, tools of her own and a model on your own computer are off until you want them | |
+| More that she can do | Nothing. Smart home, your other computers, tools of her own, a model on your own computer and coding agents are off until you want them | |
 | Before she writes to others | Your choice: ask me first, or go ahead | |
 | Your phone | A domain that leads to your server | The way that your phone takes |
 
