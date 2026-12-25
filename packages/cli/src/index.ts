@@ -197,13 +197,12 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(webhookSecret === undefined ? {} : { webhookSecret }),
     watchdogIntervalMs: options.watchdogIntervalMs ?? 300_000,
   }))
-  const quietHours = settings.get('quietHours')
-  if (quietHours !== undefined) {
-    try {
-      pulse.setQuietHours(quietHours as QuietHoursWindow)
-    } catch {
-      // A setting that makes no sense leaves the usual hours in place.
-    }
+  // Hours that the owner chose, or the usual ones on the owner's own clock.
+  const quietHours = settings.get('quietHours') ?? { ...pulse.quietHours, timeZone: settings.get('timeZone') ?? pulse.quietHours.timeZone }
+  try {
+    pulse.setQuietHours(quietHours as QuietHoursWindow)
+  } catch {
+    // A setting that makes no sense leaves the usual hours in place.
   }
   const mesh = await kernel.mount(new NyxMeshService({
     dbPath: join(dbDir, 'mesh.sqlite'),
