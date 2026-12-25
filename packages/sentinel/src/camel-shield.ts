@@ -62,7 +62,7 @@ const PRIVILEGED_SINK_PATTERN = new RegExp(
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
   + 'persona_tune)',
 )
-const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look|attached_document|attached_file)/
+const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_history|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look|attached_document|attached_file)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|mesh_iot_control|channel_send|library_share|custom_|mcp_|forge_create_tool)',
@@ -80,7 +80,7 @@ function isHarmlessPluginStep(toolName: string): boolean {
   return LOOKS.test(name) && !ACTS.test(name)
 }
 /** What she writes here stands in the prompt of every later conversation, so outside text must not get in unseen. */
-const LASTING_PATTERN = /^(?:skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede)$/
+const LASTING_PATTERN = /^(?:skill_crystallize|skill_history|memory_history|teammate_manage|persona_tune|memory_remember|memory_supersede)$/
 /** Outside text counts as fresh for this long. */
 const FRESH_MS = 600_000
 
@@ -185,6 +185,8 @@ export function isHerOwnAnswer({ toolName, args, output, ok }: { readonly toolNa
 export function writesLastingWords(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
   if (!LASTING_PATTERN.test(toolName)) return false
   if (toolName === 'teammate_manage') return args.op === 'create' || args.op === 'update'
+  // Without a version it only looks.
+  if (toolName.endsWith('_history')) return args.version !== undefined
   return !toolName.startsWith('memory_') || args.pinned === true
 }
 

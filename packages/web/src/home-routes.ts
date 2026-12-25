@@ -12,6 +12,7 @@ import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { lookOf } from './crew-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { OWNER } from './version-routes.ts'
 
 /** A document of 6 MB, as text. */
 const MAX_DOCUMENT_BYTES = 8_650_752
@@ -36,7 +37,7 @@ function rememberDocument(memory: NyxMemoryService, payload: JsonBody): { filena
   for (let i = 0; i < clean.length && chunks.length < 12; i += 1500) chunks.push(clean.slice(i, i + 1500))
   const slug = filename.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 48)
   chunks.forEach((chunk, i) => {
-    memory.remember({ key: `kb:${slug}:${i + 1}`, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, pinned: false, source: 'kb-ingest' })
+    memory.remember({ key: `kb:${slug}:${i + 1}`, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, pinned: false, source: 'kb-ingest' }, OWNER)
   })
   return { filename, documentKind: kind, chars: clean.length, chunksStored: chunks.length }
 }
@@ -102,7 +103,7 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       if (lines.length > MAX_LINES) throw new RequestError(`At most ${MAX_LINES} things at a time.`)
       const known = new Set(memory().listRecent(1000).map(({ content }) => content.toLowerCase()))
       const fresh = lines.filter(line => !known.has(line.toLowerCase()))
-      for (const content of fresh) memory().remember({ category: 'knowledge', content, pinned: false, source: 'app-import', trustTier: 'owner-verified' })
+      for (const content of fresh) memory().remember({ category: 'knowledge', content, pinned: false, source: 'app-import', trustTier: 'owner-verified' }, OWNER)
       return { count: fresh.length }
     }, 1_048_576),
     post('/api/memories/document', body => rememberDocument(memory(), body), MAX_DOCUMENT_BYTES),

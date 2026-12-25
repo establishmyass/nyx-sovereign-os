@@ -361,6 +361,8 @@ html[data-size=huge] .sides a { flex: 1 0 auto; min-width: 5rem; padding-inline:
 .fold-body .note { padding-inline: 0; }
 .fold-body { display: grid; gap: .8rem; padding: .25rem 1.1rem 1.1rem; }
 .as-written { white-space: pre-wrap; overflow-wrap: anywhere; }
+.versions { max-height: 60vh; overflow-y: auto; }
+.versions .as-written { margin-top: .2rem; }
 .create .page { gap: 1.3rem; padding-bottom: 1rem; }
 .create .preview { margin-top: -1rem; }
 .create textarea { background: var(--group); border-radius: 1.35rem; padding: .85rem 1.1rem; }

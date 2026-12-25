@@ -8,13 +8,13 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 76
 
 | Package | What it does |
 | --- | --- |
-| `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, her abilities and their switches, the slots, the web server with live events, limits on wrong sign-ins, and backups. |
+| `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, her abilities and their switches, the slots, the web server with live events, limits on wrong sign-ins, the versions of what changes, and backups. |
 | `slots` | The contracts: what a service for web search, a reader of pages, a way to mail or a host of models has to do. |
 | `adapters` | What fills the slots, one small file for each service. Only `cli` knows that it exists. |
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, moves to another model before the first word, and turns speech into text and back. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
-| `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. |
+| `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
 | `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
 | `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
@@ -103,6 +103,19 @@ Everything that happens to a goal is a line in `goal_events`, and the database r
 Helpers have no roles. What a helper is stands in its job, in words. The only thing to choose from a list is how well it thinks (`packages/agent/src/thinking.ts`), and the owner decides which model that means.
 
 Projects from an earlier version are taken over as goals, with their steps as notes. Their old file stays as it is, apart from a note that one ended, so going back to that version loses nothing.
+
+## How a change is taken back
+
+Every change of a memory, a rule or a skill writes a line into the table `versions` (`packages/kernel/src/versions.ts`), in the same step as the change itself: what it says now, who did it, and in which chat. The database refuses to change such a line or to delete it. Only its text can be emptied.
+
+- **Bringing one back** is a new change with the old words, so nothing gets lost by going back either.
+- **Changed elsewhere,** by hand in a `SKILL.md` or by another version of Nyx: at the start, and before every change, what stands there is compared with the last version and noted as `found`. The first start after an update notes everything in this way.
+- **Deleted things** are out of her reach at once: no search in her memory, no prompt and no tool shows them. A memory takes the older ones with it whose place it had taken. The owner can bring them back for 30 days. Then the text is emptied in every version and wiped from the file of the database. The owner can do that at once too, also for a single version. The chat in which something was said keeps its words, and so does a backup from before.
+- **The other files of a skill's folder** wait in the database meanwhile, not in a folder that her file tools could read.
+- **She herself** sees and takes back only what she did since the owner's last change (`memory_history`, `skill_history`). In a chat with text from outside she asks first, with the words in the question.
+- **At night** only memories with the very same words are put together, and of those only one that nobody but her ever wrote goes. Nothing is thrown away because it seems old or similar.
+
+A skill is a folder with a `SKILL.md`. She sees the name and the description of each one, and reads the steps when a job needs them. A change that she wants to one that is there waits for the owner. After the daily look back, a second question to the model may turn a longer job that went well into the offer of one new skill. It is a question of its own because her steps can hold words from a page or a mail, and those must not stand beside the question that makes rules. The offer waits like a change does, with every word of it on the screen. It comes at most once a week, and after a no she keeps still for a month.
 
 ## How a step gets its yes
 

@@ -1116,7 +1116,7 @@ const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file
 /** Stands behind the name of a step when the question is about this one step alone. */
 const ONCE = ':once'
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over))$/.test(toolName)
+const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|skill_history|teammate_manage|persona_tune|memory_remember|memory_supersede|memory_history|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over))$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 

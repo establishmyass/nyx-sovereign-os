@@ -32,6 +32,7 @@ import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelServ
 import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
 import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { OWNER } from './version-routes.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
 /** Keys that the app may set. The other keys have pages of their own. */
@@ -327,11 +328,15 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const category = MEMORY_CATEGORIES.has(text(body.category)) ? text(body.category) as MemoryCategory : 'knowledge'
       const input = { category, content, pinned: body.pinned === true, source: 'app', trustTier: 'owner-verified' as const }
       const id = text(body.id)
-      // A correction replaces the old entry, so she can't recall both.
-      if (id !== '' && !memory().forget(id)) throw new RequestError('That memory is gone already.', 404)
-      return { memory: memory().remember({ ...input, ...(text(body.key) === '' ? {} : { key: text(body.key) }) }) }
+      if (id === '') return { memory: memory().remember(input, OWNER) }
+      return inWords(async () => {
+        const saved = memory().remember({ ...input, id }, OWNER)
+        // They read it and wrote it, so it is theirs now.
+        kernel.get<NyxSentinelService>('sentinel')?.trustItem(id)
+        return { memory: saved }
+      })
     }),
-    post('/api/memories/forget', body => ({ forgotten: memory().forget(text(body.id)) })),
+    post('/api/memories/forget', body => ({ forgotten: memory().forget(text(body.id), OWNER) })),
 
     // Speech services on the owner's own computers, so that no recording leaves the house.
     post('/api/nyx/voice', (body) => {
