@@ -143,6 +143,7 @@ const readAddresses = (domain: string): Promise<string[]> => lookup(domain, { al
 
 async function askDomain(questions: Questions, current: string | undefined, serverAddress: string, findAddresses: (domain: string) => Promise<string[]> = readAddresses): Promise<string> {
   questions.say([
+    '',
     '  1. If you have no domain yet, any domain shop sells one for about $10 a year.',
     '  2. Where you got it, open its DNS settings and add an A record.',
     `     Name: nyx     Value: ${serverAddress || 'the IP address of this server, which your provider shows you'}`,
