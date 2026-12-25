@@ -54,6 +54,10 @@ export interface Turn {
   readonly signal: AbortSignal
   readonly repeated: RepeatedCalls
 
+  /** The tools that she sees in the step in progress. */
+  shownTools: ReadonlySet<string> | undefined
+  /** All tools that there were then. */
+  toolsThere: ReadonlySet<string> | undefined
   /** Steps so far, the one in progress included. */
   steps: number
   /** Why this step has to be the last one. She reads it instead of getting more tools. */

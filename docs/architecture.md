@@ -2,7 +2,7 @@
 
 Nyx is one Node.js program in TypeScript, made of 18 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 87 tools, of which 11 are off until the owner wants them. She sees about 40 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 76 tools, of which 11 are off until the owner wants them. Twelve are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
 
 ## The packages
 
@@ -44,6 +44,10 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 87
 Every package that brings an ability, such as mail, the browser or plans, says so in one place: its name, what it is for, which tools belong to it, and whether it starts off (`offerAbility` in `packages/kernel/src/abilities.ts`). The app shows the same list with switches under Settings, What she can do. An ability that is off is gone for her, tools and all. She only knows that it exists, so she can say when it would help. What the owner connects something for, or used before it started off, is on.
 
 Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by ability, with what is connected, what is missing and what is off (`packages/agent/src/abilities.ts`).
+
+**Which tools she sees** (`tool-router.ts`): twelve that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
+
+**One tool in front of several steps:** `memory_recall`, `memory_remember`, `memory_forget` and `fs_read` each stand for several steps that were tools of their own. `stepOf` says which step a call means, and from there on everything goes by the name of that step: the shield, the log, the rules of the owner and the short list of a helper. So the four are only a shorter way to say the same, and the names from before still work.
 
 ## Slots: where a better one next month fits in
 

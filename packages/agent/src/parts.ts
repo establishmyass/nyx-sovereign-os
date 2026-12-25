@@ -19,6 +19,7 @@ import type { RunStore } from './runs.ts'
 import type { AgentSessionStore } from './session-store.ts'
 import type { SkillStore } from './skills.ts'
 import type { TeammateStore } from './teammates.ts'
+import { FoundTools } from './tool-router.ts'
 import type { NyxAgentOptions } from './types.ts'
 
 export interface Route {
@@ -36,8 +37,7 @@ export class AgentParts {
   readonly library: LibraryStore
   readonly received: ReceivedFiles | undefined
   readonly workspace: Workspace
-  /** Tools that she found in a conversation, beside the everyday ones. */
-  readonly foundTools = new Map<string, Set<string>>()
+  readonly foundTools: FoundTools
   /** What she can do. Where nobody provides one, she has her own list, and everything in it is on. */
   readonly abilities: AbilityRegistry
   /** Nyx shuts down. What goes on after the start writes nothing more. */
@@ -53,6 +53,7 @@ export class AgentParts {
     this.library = all.library
     this.received = all.received
     this.workspace = all.workspace
+    this.foundTools = new FoundTools(id => all.store.listMessages(id, 100).flatMap(({ toolCalls }) => toolCalls.map(({ name }) => name)))
     this.abilities = all.kernel.get<AbilityRegistry>('abilities') ?? new AbilityRegistry()
   }
 

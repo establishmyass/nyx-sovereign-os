@@ -256,7 +256,7 @@ export class NyxChannelsService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.disposers.push(offerAbility(kernel, {
-      id: 'messages', order: 50, name: 'Messages and alerts', about: 'Writes to you, and to others through your chat apps. Keeps drafts until you say yes.', tools: /^(?:channel_|pulse_notify$|draft_)/, isFixed: true,
+      id: 'messages', order: 50, name: 'Messages and alerts', about: 'Writes to you, and to others through your chat apps. Keeps drafts until you say yes.', tools: /^(?:channel_|pulse_notify$|draft_)/, isFixed: true, words: /\b(?:telegram|discord|slack|whatsapp|feishu|messages?|drafts?|notify|alerts?|(?:tell|write|text|send|let) (?!me\b|you\b)\w+)\b|消息|草稿|通知|告诉|发给|微信|飞书/,
       keys: [
         { name: 'TELEGRAM_BOT_TOKEN', label: 'Telegram: token of her bot' },
         { name: 'TELEGRAM_ALLOWED_USER_IDS', label: 'Telegram: accounts that she answers' },

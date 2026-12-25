@@ -8,6 +8,7 @@ import { learnedLine } from './learned.js'
 import { fileCard, libraryCard } from './library.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
+import { stepBehind } from './steps.js'
 
 /** What a planned job is called, or what it is about when it has no name. Undefined for the owner's own words. @param {string} content */
 export function planOf(content) {
@@ -249,9 +250,10 @@ export function createTurn(options = {}) {
     startStep(call) {
       endWords()
       const args = call.arguments ?? {}
-      const [, image = 'spark', usual] = STEPS[call.name] ?? []
-      const [title = stepName(call.name), , key = usual] = browserStep(call.name, args) ?? []
-      const said = key === undefined ? '' : String(args[key] ?? '')
+      const [behind, words] = stepBehind(call.name, args)
+      const [, image = 'spark', usual] = STEPS[behind] ?? []
+      const [title = stepName(behind), , key = usual] = browserStep(call.name, args) ?? []
+      const said = words ?? (key === undefined ? '' : String(args[key] ?? ''))
       const about = call.name === 'browser' && key === 'url' ? siteOf(said) || said : said
       const input = Object.entries(args).map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}`).join('\n')
       const step = h('details.step', { data: { state: 'running' } },

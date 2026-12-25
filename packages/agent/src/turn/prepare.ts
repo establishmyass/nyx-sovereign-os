@@ -4,15 +4,18 @@
  * @module @nyx-os/agent/turn/prepare
  */
 
+import type { NyxTool } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { showRule } from '@nyx-os/memory'
 import { renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
 import { cutWords } from '../library.ts'
 import type { LiveRun } from '../live-runs.ts'
 import { zoneName } from '../owner-time.ts'
+import type { AgentParts } from '../parts.ts'
 import { RECEIVED_LINE } from '../received-files.ts'
 import type { SessionRecord } from '../session-store.ts'
 import type { TeammateRecord } from '../teammates.ts'
+import { listAbilities, toolsForMessage, toolsNamedIn } from '../tool-router.ts'
 import { isOwnerActor, storable, type AgentChatRequest } from '../types.ts'
 import { DOCUMENT_START, filePart, keepFiles, readFiles } from './files.ts'
 import { RepeatedCalls } from './guards.ts'
@@ -43,6 +46,9 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   // She has the owner's memory and files here, so what goes out together with outside text gets a second look.
   if (isPrivate) parts.sentinel?.notePrivateAccess(session.id, false)
   if (resumed?.messageSaved !== true) saveMessage(ctx, { run, req, session, helper, isOwners, route: route.route })
+  const allowedTools = toolLimit(req, session, helper)
+  const systemPrompt = isPrivate ? writePrompt(ctx, req, session, helper, allowedTools) : renderNonPrivatePrompt(session.audience, parts.memory?.getPersona().agentName ?? 'Nyx')
+  bringTools(parts, session.id, req.message, systemPrompt)
 
   return {
     run,
@@ -54,11 +60,13 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     route,
     isOwners,
     timeZone: isPrivate ? parts.ownerTimeZone() : undefined,
-    allowedTools: toolLimit(req, session, helper),
-    systemPrompt: isPrivate ? writePrompt(ctx, req, session, helper) : renderNonPrivatePrompt(session.audience, parts.memory?.getPersona().agentName ?? 'Nyx'),
+    allowedTools,
+    systemPrompt,
     maxSteps: Math.max(1, Math.min(MOST_STEPS, req.maxSteps ?? parts.options.maxSteps ?? DEFAULT_STEPS)),
     signal: run.controller.signal,
     repeated: new RepeatedCalls(),
+    shownTools: undefined,
+    toolsThere: undefined,
     steps: 0,
     lastStepNote: undefined,
     lostAnswers: 0,
@@ -144,14 +152,23 @@ function toolLimit(req: AgentChatRequest, session: SessionRecord, helper: Teamma
   return first === undefined ? undefined : new Set([...first].filter(name => limits.every(limit => limit.has(name))))
 }
 
+/** Have at hand what this message will most likely need, and every tool that a text in front of her names. */
+function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: string, message: string, systemPrompt: string): void {
+  if (tools === undefined) return
+  const all = tools.list()
+  foundTools.add(sessionId, [...toolsNamedIn(`${systemPrompt}\n${message}`, all), ...toolsForMessage(message, abilities, all as NyxTool<never, unknown>[])])
+}
+
 /** What she is told about herself and the owner in a private conversation. */
-function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined): string {
+function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, limit: ReadonlySet<string> | undefined): string {
   const fitting = parts.skills.matchSkillsForMessage(req.message, 2)
   const others = parts.skills.listSkills().filter(skill => !fitting.some(({ slug }) => slug === skill.slug)).slice(0, 40)
   const assembled = parts.prompts?.assemble()
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
   return [
     assembled?.systemPrompt || 'You are Nyx OS.',
+    // With a few tools of its own, a helper needn't hear what the others are.
+    limit === undefined && parts.tools !== undefined ? listAbilities(parts.abilities, parts.tools.list()) : '',
     assembled?.runtimeContext ?? '',
     helper === undefined ? '' : `## Who you are in this conversation\nYou are ${helper.name}, a helper of the owner with a job of your own. Answer as ${helper.name}, and do this job:\n${helper.personaPrompt}\nYour own folder in the workspace: ${helper.workspaceSubdir}`,
     fitting.length === 0 ? '' : `## Skills that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${fitting.map(skill => `### ${skill.name}\n${skill.stepsMarkdown}`).join('\n\n')}`,

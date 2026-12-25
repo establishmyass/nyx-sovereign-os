@@ -51,12 +51,24 @@ export interface NyxToolSchema {
  */
 export type ToolTouch = 'outside-text' | 'private-data' | 'others' | 'money' | 'devices' | 'lasting'
 
+export interface ToolStep {
+  readonly name: string
+  readonly args: Record<string, unknown>
+}
+
 export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly name: string
   readonly description: string
   readonly parameters: Readonly<Record<string, NyxToolParameter>>
   readonly rawInputSchema?: Readonly<Record<string, unknown>>
   readonly touches?: readonly ToolTouch[]
+  /**
+   * One tool can stand in front of several steps, so that she has fewer to choose from. This says which step a call
+   * means. The shield, the log and the rules of the owner see that step by its own name. Without an answer it is this tool.
+   */
+  readonly stepOf?: (args: Readonly<Record<string, unknown>>) => ToolStep | undefined
+  /** The tool in front of this one. She calls that, and doesn't see this one unless she may not use the other. */
+  readonly behind?: string
   /** The tool starts a shell or another program on this server. */
   readonly runsCommands?: boolean
   /** It works in her own workspace. So it may get a key back that was hidden from her. See `hidden-secrets.ts`. */
@@ -217,13 +229,21 @@ export class ToolRegistry {
   }
 
   /** Invoke a registered tool through pre-execute guards, vault redaction, and post-execute hooks. */
-  async invoke(name: string, rawArgs: Record<string, unknown>, ctx: Omit<NyxToolCallContext, 'kernel'>): Promise<ToolOutcome> {
+  async invoke(asked: string, askedArgs: Record<string, unknown>, ctx: Omit<NyxToolCallContext, 'kernel'>): Promise<ToolOutcome> {
+    const { name, args: rawArgs } = this.stepOf(asked, askedArgs)
+    // Where only some tools are allowed, a step behind one of them has to be allowed by its own name.
+    if (name !== asked && ctx.allowedTools?.has(asked) === false) return { ok: false, blocked: true, output: `Tool "${asked}" is not available in this conversation.` }
     if (this.tools.get(name)?.isOneByOne !== true) return this.run(name, rawArgs, ctx)
     const line = `${name} ${ctx.sessionId}`
     const next = (this.lines.get(line) ?? Promise.resolve()).then(() => ctx.signal?.aborted === true ? { ok: false, output: 'This step was stopped before it began.' } : this.run(name, rawArgs, ctx))
     const end = next.then(() => undefined, () => undefined).then(() => { if (this.lines.get(line) === end) this.lines.delete(line) })
     this.lines.set(line, end)
     return next
+  }
+
+  /** The step that a call means, by its own name. */
+  stepOf(name: string, args: Record<string, unknown>): ToolStep {
+    return this.tools.get(name)?.stepOf?.(args) ?? { name, args }
   }
 
   /** Hide the keys in a text that comes into a conversation without a tool, such as a mail that starts a plan. */

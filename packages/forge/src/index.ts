@@ -406,7 +406,7 @@ export class NyxForgeService extends BaseNyxService {
     const vault = kernel.get<CredentialsVault>('vault')
     const settings = kernel.get<SettingsStore>('settings') ?? new SettingsStore()
     const ways = new Slot<MailWay>({ id: MAIL_SLOT, secret: name => vault?.resolve(name) })
-    for (const ability of forgeAbilities({ ways, hasOwnTools: () => this.listTools().length > 0 })) this.disposers.push(offerAbility(kernel, ability))
+    for (const ability of forgeAbilities({ ways, hasOwnTools: () => this.listTools().length > 0, pluginNames: () => this.listMcpServers().filter(({ enabled }) => enabled).slice(0, 20).map(({ name }) => name).join(', '), ownToolNames: () => this.listTools().slice(0, 30).map(({ name }) => name).join(', ') })) this.disposers.push(offerAbility(kernel, ability))
     const timeZone = (): string => kernel.get<{ ownerTimeZone?: () => string } & NyxService>('agent')?.ownerTimeZone?.() ?? 'UTC'
     if (vault !== undefined) {
       this.signIns = new PluginSignIns({ vault, reach: (url, init, isSeen) => this.reach(url, init, isSeen) })

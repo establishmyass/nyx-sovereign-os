@@ -122,7 +122,7 @@ export class NyxMemoryService extends BaseNyxService {
       if (item.source === 'awakening' && RETIRED_SEED_KEYS.includes(item.key ?? '')) this.store.forget(item.id)
     }
 
-    this.disposers.push(offerAbility(kernel, { id: 'memory', order: 60, name: 'Memory', about: 'Remembers you, your people and your plans, and what was said in earlier chats.', tools: /^(?:memory_|session_|persona_)/, isFixed: true }))
+    this.disposers.push(offerAbility(kernel, { id: 'memory', order: 60, name: 'Memory', about: 'Remembers you, your people and your plans, and what was said in earlier chats.', tools: /^(?:memory_|session_|persona_)/, isFixed: true, words: /\b(?:forget|forgot|promised?|call (?:me|you|yourself)|your name|my name|you look)\b|忘|答应|承诺|叫我|叫你|你的名字|我的名字/ }))
     if (this.opts.injectPrompt !== false) {
       const prompts = kernel.get<SystemPromptRegistry>('prompts')
       if (prompts !== undefined) {
@@ -157,19 +157,28 @@ export class NyxMemoryService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'memory_remember',
-            description: 'Remember something for all later conversations: who the owner is, what they like, people, plans, decisions. Write one fact as a full sentence that makes sense alone, in the words that the owner used. Set pinned only for what matters in nearly every conversation, such as the owner\'s name. Never store passwords or keys.',
+            description: 'Remember something for all later conversations: who the owner is, what they like, people, plans, decisions. Write one fact as a full sentence that makes sense alone, in the words that the owner used. It also notes a promise to come back to, and how two people or things belong together. Never store passwords or keys.',
             parameters: {
-              key: { type: 'string', description: 'A short name, such as owner.birthday. The same key again replaces what stood there.' },
-              category: { type: 'string', required: true, enum: CATEGORIES },
-              content: { type: 'string', required: true },
-              tags: { type: 'array', items: { type: 'string' } },
-              importance: { type: 'integer', description: '1 to 10. 5 without it.' },
-              pinned: { type: 'boolean' },
+              content: { type: 'string', required: true, description: 'The fact, or what was promised.' },
+              kind: { type: 'string', enum: ['fact', 'promise', 'relation'], description: 'A fact without it. A promise is something to come back to, without an alarm: for that there is schedule_manage. A relation needs from, relation and to.' },
+              category: { type: 'string', enum: CATEGORIES, description: 'For a fact.' },
+              key: { type: 'string', description: 'For a fact: a short name, such as owner.birthday. The same key again replaces what stood there.' },
+              replaces: { type: 'string', description: 'The id or key of a memory that isn\'t true any more, from memory_recall.' },
+              pinned: { type: 'boolean', description: 'Only for what matters in nearly every conversation, such as the owner\'s name.' },
               trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
+              dueAt: { type: 'integer', description: 'For a promise, in milliseconds since 1970. From 12 hours before, every chat reminds you of it.' },
+              from: { type: 'string', description: 'For a relation, such as Anna.' },
+              relation: { type: 'string', description: 'Such as "sister of".' },
+              to: { type: 'string', description: 'Such as Ben.' },
+            },
+            stepOf: ({ kind, content, replaces, from, relation, to, dueAt, ...rest }) => {
+              if (kind === 'promise') return { name: 'memory_commitment_add', args: { title: content, ...(dueAt === undefined ? {} : { dueAt }) } }
+              if (kind === 'relation' || (from !== undefined && relation !== undefined && to !== undefined)) return { name: 'memory_entity_link', args: { fromName: from, relation, toName: to, ...(typeof content === 'string' ? { note: content } : {}) } }
+              return typeof replaces === 'string' && replaces.trim() !== '' ? { name: 'memory_supersede', args: { ...rest, content, oldIdOrKey: replaces } } : undefined
             },
             execute: args => this.remember({
               ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
-              category: args.category as MemoryCategory,
+              category: (args.category as MemoryCategory | undefined) ?? 'knowledge',
               content: String(args.content ?? ''),
               ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
               ...(typeof args.importance === 'number' ? { importance: args.importance } : {}),
@@ -180,6 +189,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_supersede',
+            behind: 'memory_remember',
             description: 'Replace a memory that is no longer true with the new fact.',
             parameters: {
               oldIdOrKey: { type: 'string', required: true, description: 'From memory_recall.' },
@@ -191,7 +201,7 @@ export class NyxMemoryService extends BaseNyxService {
             },
             execute: args => this.supersedeMemory(String(args.oldIdOrKey), {
               ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
-              category: args.category as MemoryCategory,
+              category: (args.category as MemoryCategory | undefined) ?? 'knowledge',
               content: String(args.content ?? ''),
               pinned: args.pinned === true,
               trustTier: (args.trustTier as MemoryTrustTier | undefined) ?? 'agent-inferred',
@@ -200,13 +210,20 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_recall',
-            description: 'Look in your long-term memory. Do it before you ask the owner something that they may have told you already. The very words of a chat are in session_recall.',
+            description: 'Look in your long-term memory, or in the text of earlier chats. Do it before you ask the owner something that they may have told you already.',
             parameters: {
-              query: { type: 'string', required: true },
+              query: { type: 'string', description: 'A few words. Without it only for promises, pinned and about.' },
+              where: { type: 'string', enum: ['memory', 'chats', 'promises', 'pinned'], description: 'What you noted, without it. `chats` searches the very words of earlier conversations in every app, `promises` lists the open ones, and `pinned` shows what is always in mind.' },
+              about: { type: 'string', description: 'The name of a person or thing, to see all that you know about it and how it belongs to others.' },
               category: { type: 'string', enum: CATEGORIES },
               limit: { type: 'integer' },
-              minTrustTier: { type: 'string', enum: TRUST_TIERS },
-              includeSuperseded: { type: 'boolean' },
+              includeSuperseded: { type: 'boolean', description: 'Also what isn\'t true any more.' },
+            },
+            stepOf: ({ query, where, about, limit, includeSuperseded }) => {
+              if (where === 'chats') return { name: 'session_recall', args: { query, ...(limit === undefined ? {} : { limit }) } }
+              if (where === 'promises') return { name: 'memory_commitment_list', args: includeSuperseded === true ? {} : { status: 'open' } }
+              if (where === 'pinned') return { name: 'memory_profile', args: {} }
+              return typeof about === 'string' && about.trim() !== '' ? { name: 'memory_entity_graph', args: { entityName: about, ...(includeSuperseded === true ? { includeHistorical: true } : {}) } } : undefined
             },
             execute: args => this.recall({
               query: String(args.query ?? ''),
@@ -218,18 +235,30 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_forget',
-            description: 'Delete a memory, when the owner asks for it or it was wrong.',
-            parameters: { idOrKey: { type: 'string', required: true, description: 'From memory_recall.' } },
+            description: 'Delete a memory, when the owner asks for it or it was wrong. It also takes a promise off the list that is kept, and marks a relation as over.',
+            parameters: {
+              idOrKey: { type: 'string', description: 'Of the memory or the promise, from memory_recall.' },
+              isKeptPromise: { type: 'boolean', description: 'True for a promise that you or the owner kept.' },
+              from: { type: 'string', description: 'For a relation that is over, with relation and to, as memory_recall shows them.' },
+              relation: { type: 'string' },
+              to: { type: 'string' },
+            },
+            stepOf: ({ idOrKey, isKeptPromise, from, relation, to }) => {
+              if (isKeptPromise === true) return { name: 'memory_commitment_done', args: { id: idOrKey } }
+              return from !== undefined && relation !== undefined && to !== undefined ? { name: 'memory_entity_invalidate', args: { fromName: from, relation, toName: to } } : undefined
+            },
             execute: args => ({ deleted: this.forget(String(args.idOrKey)) }),
           })),
           tools.register(defineTool({
             name: 'memory_profile',
+            behind: 'memory_recall',
             description: 'See the memories that are always in mind, open promises and numbers about your memory.',
             parameters: {},
             execute: () => this.profileSnapshot(),
           })),
           tools.register(defineTool({
             name: 'memory_commitment_add',
+            behind: 'memory_remember',
             description: 'Note a promise or something to follow up on, without an alarm. For something that should happen at a time, use schedule_manage.',
             parameters: { title: { type: 'string', required: true }, note: { type: 'string' }, dueAt: { type: 'integer', description: 'In milliseconds since 1970. From 12 hours before, every chat reminds you of it.' } },
             execute: args => this.addCommitment({
@@ -240,12 +269,14 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_commitment_done',
+            behind: 'memory_forget',
             description: 'Mark a promise as kept.',
-            parameters: { id: { type: 'string', required: true, description: 'From memory_commitment_list.' } },
+            parameters: { id: { type: 'string', required: true, description: 'From memory_recall, with where: promises.' } },
             execute: args => ({ updated: this.completeCommitment(String(args.id)) }),
           })),
           tools.register(defineTool({
             name: 'memory_commitment_list',
+            behind: 'memory_recall',
             description: 'List open or kept promises.',
             parameters: { status: { type: 'string', enum: ['open', 'done'] } },
             execute: args => this.listCommitments(args.status as CommitmentStatus | undefined),
@@ -284,6 +315,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_entity_link',
+            behind: 'memory_remember',
             description: 'Note how two people or things are related, such as "Anna is the sister of Ben". For any other fact, use memory_remember.',
             parameters: {
               fromName: { type: 'string', required: true, description: 'Such as Anna.' },
@@ -300,9 +332,10 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_entity_invalidate',
+            behind: 'memory_forget',
             description: 'Mark a relation between two people or things as over.',
             parameters: {
-              fromName: { type: 'string', required: true, description: 'As it stands in memory_entity_graph.' },
+              fromName: { type: 'string', required: true, description: 'As memory_recall shows it.' },
               relation: { type: 'string', required: true },
               toName: { type: 'string', required: true },
             },
@@ -316,6 +349,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_entity_graph',
+            behind: 'memory_recall',
             description: 'See what you know about a person or thing and its relations.',
             parameters: {
               entityName: { type: 'string', required: true },
@@ -410,7 +444,7 @@ export class NyxMemoryService extends BaseNyxService {
     const isFromOutside = (id: string): boolean => this.kernelRef?.get<NyxService & { isFromOutside?(id: string): boolean }>('sentinel')?.isFromOutside?.(id) === true
     const due = this.listCommitments('open').filter(item => item.dueAt !== undefined && item.dueAt - now <= 12 * 3_600_000).slice(0, 8)
     // Words that came out of a mail or a page stay out of the prompt. That the promise is due does not.
-    return due.length === 0 ? '' : `## Promises that are due\nBring one up when it fits, and note it as kept with memory_commitment_done.\n${due.map(item => `- [${item.id}] ${isFromOutside(item.id) ? 'something that you wrote down from a mail or a page, see memory_commitment_list' : item.title}: ${(item.dueAt ?? 0) < now ? 'overdue' : 'due within 12 hours'}`).join('\n')}`
+    return due.length === 0 ? '' : `## Promises that are due\nBring one up when it fits, and note it as kept with memory_forget.\n${due.map(item => `- [${item.id}] ${isFromOutside(item.id) ? 'something that you wrote down from a mail or a page, see memory_recall with where: promises' : item.title}: ${(item.dueAt ?? 0) < now ? 'overdue' : 'due within 12 hours'}`).join('\n')}`
   }
 
   renderPinnedContext(): string {

@@ -80,7 +80,7 @@ export class NyxMissionsService extends BaseNyxService {
     super.start(kernel)
     this.storeInstance = new MissionStore(this.opts.dbPath ?? ':memory:')
 
-    this.disposers.push(offerAbility(kernel, { id: 'projects', order: 85, name: 'Long jobs', about: 'Works on a job with several steps in the background, and proves each one.', tools: /^mission_/ }))
+    this.disposers.push(offerAbility(kernel, { id: 'projects', order: 85, name: 'Long jobs', about: 'Works on a job with several steps in the background, and proves each one.', tools: /^mission_/, words: /\b(?:projects?|missions?|background|long job)\b|项目|后台/ }))
     if (this.opts.injectContext !== false) {
       const prompts = kernel.get<SystemPromptRegistry>('prompts')
       if (prompts !== undefined) {

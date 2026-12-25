@@ -59,11 +59,18 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'fs_read',
-      description: 'Read a file. PDF, Word, Excel and PowerPoint files come as their text. Of a long one you get the first 400 lines, and `totalLines` says how many there are.',
+      description: 'Read a file, list a folder, or find a text in all files of a folder. PDF, Word, Excel and PowerPoint files come as their text. Of a long one you get the first 400 lines, and `totalLines` says how many there are.',
       parameters: {
-        path: { type: 'string', required: true },
+        path: { type: 'string', description: 'The file or folder. Without it, your workspace.' },
         startLine: { type: 'integer' },
         endLine: { type: 'integer', description: 'Default: 400 lines from startLine.' },
+        list: { type: 'boolean', description: 'True for a folder: what is in it, with sizes, up to 500 entries.' },
+        find: { type: 'string', description: 'Plain text, no pattern. You get the lines that hold it from all files under the folder, without files over 500 KB, PDF and Office files.' },
+      },
+      stepOf: ({ path, list, find }) => {
+        const place = typeof path === 'string' && path.trim() !== '' ? { path } : {}
+        if (typeof find === 'string' && find !== '') return { name: 'fs_search', args: { ...place, query: find } }
+        return list === true || !('path' in place) ? { name: 'fs_list', args: place } : undefined
       },
       execute: (args, { signal }) => ctx.workspace.run('fs_read', args, signal),
     }),
@@ -91,12 +98,14 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'fs_list',
+      behind: 'fs_read',
       description: 'List a folder with types and sizes, up to 500 entries.',
       parameters: { path: { type: 'string', description: 'Default: your workspace.' } },
       execute: (args, { signal }) => ctx.workspace.run('fs_list', args, signal),
     }),
     defineTool({
       name: 'fs_search',
+      behind: 'fs_read',
       description: 'Find the lines with a text in all files under a folder. It leaves out files over 500 KB, and PDF and Office files.',
       parameters: {
         query: { type: 'string', required: true, description: 'Plain text, no pattern.' },

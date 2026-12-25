@@ -10,9 +10,14 @@ import { DOCUMENT_START, filePart, ownPart } from './files.ts'
 /** How the message of a plan begins. In old conversations the id of the plan follows, so the bracket isn't closed here. */
 export const PLAN_START = '[Scheduled Task'
 
-export function recallMarks({ sentinel, store }: AgentParts, sessionId: string, isOwners: boolean): void {
+export function recallMarks({ sentinel, store, tools }: AgentParts, sessionId: string, isOwners: boolean): void {
   if (sentinel === undefined) return
-  sentinel.recallSession(sessionId, store.listMessages(sessionId, 300).filter(message => message.role === 'tool').map(message => ({ toolName: message.toolName ?? '', output: message.content })))
+  let asked: ReadonlyMap<string, Record<string, unknown>> = new Map()
+  sentinel.recallSession(sessionId, store.listMessages(sessionId, 300).flatMap(({ role, toolCalls, toolCallId = '', toolName = '', content }) => {
+    if (role === 'assistant') asked = new Map(toolCalls.map(call => [call.id, call.arguments]))
+    // The shield knows a step by its own name, and here stands the one that she called.
+    return role === 'tool' ? [{ toolName: tools?.stepOf(toolName, asked.get(toolCallId) ?? {}).name ?? toolName, output: content }] : []
+  }))
   // What the owner said long ago still counts.
   for (const { role, content, context } of store.listMessagesAfter(sessionId, 0)) {
     if (role !== 'user') continue
