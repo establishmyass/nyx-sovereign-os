@@ -246,7 +246,7 @@ try {
   console.log('ok  her browser runs')
 
   // ── What the app changes ──
-  await call('/api/action', { action: 'persona.update', payload: { agentName: 'Stella' } })
+  await call('/api/nyx/her', { agentName: 'Stella' })
   check((await call('/api/nyx/daily-limit', { usd: 6 })).data.ok, 'the app changes the daily limit')
 
   // ── The server restarts ──

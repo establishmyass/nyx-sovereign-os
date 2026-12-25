@@ -42,6 +42,7 @@ export function homeScreen() {
   const state = h('small', { role: 'status' })
   const hero = h('a.hero', { href: '/nyx', data: { nav: '1' } }, herFace, name, state)
   const waiting = h('div.waits-card')
+  const before = h('div.waits-card')
   const notice = h('div.waits-card')
   const list = h('nav.chats', { 'aria-label': 'Chats' })
   const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search your chats', oninput: () => { clearTimeout(timer); timer = setTimeout(show, 180) } })
@@ -54,7 +55,7 @@ export function homeScreen() {
   const start = h('div.start', {}, h('div.composer', {}, h('div.box', {}, words, iconButton('send', 'Send', begin, '.send'))),
     h('div.starters', {}, STARTERS.map(starter => h('button', { type: 'button', onclick: () => { words.value = t(starter); words.focus() } }, starter))))
   const el = h('div.home', {},
-    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, waiting, notice, start, list),
+    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, waiting, notice, before, start, list),
     h('div.dock', {}, h('label.search', {}, icon('search'), search), iconButton('compose', 'New chat', () => startChat(), '.round.strong')))
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
@@ -66,6 +67,7 @@ export function homeScreen() {
     name.textContent = herName()
     state.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : home.waiting > 0 ? 'Waiting for your answer' : busy ? 'Working on it' : 'Here for you')
     setMood(herFace, home.waiting > 0 ? 'attention' : busy ? 'thinking' : 'idle')
+    before.replaceChildren(home.earlier === undefined || home.earlier === '' ? '' : h('a.card.row', { href: '/settings?page=her', data: { nav: '1' } }, h('span.main', {}, h('b', {}, 'She starts without a character now'), h('small', {}, 'Keep it like this, or bring the old one back.')), icon('arrow')))
     waiting.replaceChildren(...home.waiting === 0 ? [] : [h('a.card.row', { href: '/activity', data: { nav: '1' } }, h('span.badge', {}, String(home.waiting)), h('span.main', {}, h('b', {}, home.waiting === 1 ? 'Something waits for your answer' : `${home.waiting} things wait for your answer`)), icon('arrow'))])
     if (query !== '') {
       const found = await searchChats(query)
@@ -92,7 +94,7 @@ export function homeScreen() {
       : item.kind === 'missing' ? ['She needs an AI model first', 'It takes a few minutes, one step at a time.']
       : item.kind === 'look' ? ['See what works', 'New: she tries every connection for real, and shows what is missing.'] : ['Finish setting her up', 'See what works, and what she still needs.']
     const isOpen = item.kind === 'open' || item.kind === 'look'
-    const line = h(`a.row${isOpen ? '' : '.card'}`, { href: item.step === '' ? '/setup' : `/setup?step=${item.step}`, data: { nav: '1' } }, h(`span.dotted.${item.kind === 'broken' ? 'bad' : 'busy'}`), h('span.main', {}, h('b', {}, title), h('small', {}, words)), isOpen ? '' : icon('arrow'))
+    const line = h(`a.row${isOpen ? '' : '.card'}`, { href: item.step === '' ? '/what-works' : `/what-works?step=${item.step}`, data: { nav: '1' } }, h(`span.dotted.${item.kind === 'broken' ? 'bad' : 'busy'}`), h('span.main', {}, h('b', {}, title), h('small', {}, words)), isOpen ? '' : icon('arrow'))
     notice.replaceChildren(!isOpen ? line : h('div.card.with-end', {}, line, iconButton('close', 'Leave this out', () => { notice.replaceChildren(); void call('/api/setup/hide', {}).catch(() => undefined) })))
   }
   const offs = [onHome(show), live.on('online', show), live.on('agent:run', () => { void showNotice() })]

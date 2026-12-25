@@ -138,7 +138,7 @@ try {
   })
   for (const stream of [bridge.stdout, bridge.stderr]) stream.on('data', data => { said.push(String(data)) })
   await until('The first sign of life of the PC', () => said.join('').includes('Heartbeat ok'), 20).catch((error) => { throw new Error(`${error.message}\n${said.join('')}`) })
-  const pcs = (await call('/api/overview')).text
+  const pcs = (await call('/api/computers')).text
   check(pcs.includes('Home PC'), 'a PC pairs with six digits and shows up')
   bridge.kill()
 

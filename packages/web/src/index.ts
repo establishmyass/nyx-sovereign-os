@@ -14,7 +14,6 @@ import {
   type NyxAgentService,
 } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
-import type { NyxCortexService } from '@nyx-os/cortex'
 import {
   isHttpJsonSpec,
   isShellTemplateSpec,
@@ -43,8 +42,6 @@ import type {
   AvatarShapeId,
   MemoryCategory,
   NyxMemoryService,
-  PersonaArchetype,
-  PersonaMood,
 } from '@nyx-os/memory'
 import type { MeshNodeKind, MeshPlatform, NyxMeshService } from '@nyx-os/mesh'
 import type { NyxMissionsService } from '@nyx-os/missions'
@@ -67,6 +64,7 @@ import { registerOwnToolRoutes } from './own-tools-routes.ts'
 import { registerProviderRoutes } from './provider-routes.ts'
 import { registerHomeRoutes, rememberDocument } from './home-routes.ts'
 import { registerServerCareRoutes } from './server-care-routes.ts'
+import { registerLearnedRoutes } from './learned-routes.ts'
 import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerPlanRoutes } from './plan-routes.ts'
 import { registerSetupRoutes } from './setup-routes.ts'
@@ -214,7 +212,7 @@ export class NyxWebService extends BaseNyxService {
       }),
     )
 
-    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http), ...registerCrewRoutes(kernel, http), ...registerHomeRoutes(kernel, http), ...registerServerCareRoutes(kernel, http), ...registerSetupRoutes(kernel, http), ...registerProviderRoutes(kernel, http), ...registerKeyRoutes(kernel, http), ...registerLogRoutes(kernel, http), ...registerOwnToolRoutes(kernel, http))
+    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http), ...registerCrewRoutes(kernel, http), ...registerHomeRoutes(kernel, http), ...registerServerCareRoutes(kernel, http), ...registerSetupRoutes(kernel, http), ...registerLearnedRoutes(kernel, http), ...registerProviderRoutes(kernel, http), ...registerKeyRoutes(kernel, http), ...registerLogRoutes(kernel, http), ...registerOwnToolRoutes(kernel, http))
 
     // The app lives at `/`. The cockpit is the advanced view. Its API also answers at `/`, for programs that use it.
     for (const base of ['', '/cockpit', '/sovereign']) {
@@ -590,6 +588,7 @@ export class NyxWebService extends BaseNyxService {
               'agent:run',
               'agent:answer',
               'agent:library',
+              'agent:learned',
             ].map(name => kernel.on(name, (data) => { sse.send(name, data) }))
             res.on('close', () => {
               for (const off of offs) off()
@@ -615,7 +614,6 @@ export class NyxWebService extends BaseNyxService {
     const forge = this.kernelRef?.get<NyxForgeService>('forge')
     const channels = this.kernelRef?.get<NyxChannelsService>('channels')
     const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
-    const cortex = this.kernelRef?.get<NyxCortexService>('cortex')
     const agent = this.kernelRef?.get<NyxAgentService>('agent')
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     const llm = this.kernelRef?.get<NyxLlmService>('llm')
@@ -653,7 +651,6 @@ export class NyxWebService extends BaseNyxService {
       customProviders: router === undefined ? [] : router.listCustomProviders(),
       modelCatalog: llm === undefined ? [] : llm.listProviderStatuses(),
       missions: missions === undefined ? null : missions.listMissions(),
-      missionsReflections: missions === undefined ? [] : missions.listReflections(15),
       forge: forge === undefined ? null : forge.listTools(),
       forgeHealth: forge === undefined ? null : forge.healthAudit(),
       mcpServers: forge === undefined ? [] : forge.listMcpServers(),
@@ -667,11 +664,6 @@ export class NyxWebService extends BaseNyxService {
       mesh: mesh === undefined ? null : {
         nodes: mesh.listNodes(),
         iotConfigured: await mesh.isHomeAssistantConfigured(),
-      },
-      cortex: cortex === undefined ? null : {
-        status: cortex.cognitiveStatus(),
-        anticipation: cortex.anticipateNeeds(),
-        dreams: cortex.listDreams(10),
       },
       sessions: agent === undefined ? [] : agent.listSessions(20),
       teammates: agent === undefined ? [] : agent.listTeammates(),
@@ -951,25 +943,6 @@ export class NyxWebService extends BaseNyxService {
       })
     }
 
-    if (action === 'mission.reflect') {
-      const missions = this.kernel.require<NyxMissionsService>('missions')
-      const triggerPattern = asString(payload.triggerPattern)
-      const failureSummary = asString(payload.failureSummary)
-      const rootCause = asString(payload.rootCause)
-      const preventiveRule = asString(payload.preventiveRule)
-      if (!triggerPattern || !failureSummary || !rootCause || !preventiveRule) {
-        throw new Error('mission.reflect requires triggerPattern, failureSummary, rootCause, and preventiveRule.')
-      }
-      const missionId = asString(payload.missionId)
-      return missions.recordReflection({
-        ...(missionId === undefined ? {} : { missionId }),
-        triggerPattern,
-        failureSummary,
-        rootCause,
-        preventiveRule,
-      })
-    }
-
     if (action === 'forge.create') {
       const forge = this.kernel.require<NyxForgeService>('forge')
       const name = asString(payload.name)
@@ -1004,16 +977,10 @@ export class NyxWebService extends BaseNyxService {
       const memory = this.kernel.require<NyxMemoryService>('memory')
       const agentName = asString(payload.agentName)
       const ownerTitle = asString(payload.ownerTitle)
-      const archetype = asString(payload.archetype)
-      const mood = asString(payload.mood)
       const customCharter = typeof payload.customCharter === 'string' ? payload.customCharter : undefined
-      const intimacyLevel = typeof payload.intimacyLevel === 'number' ? payload.intimacyLevel : undefined
       return memory.updatePersona({
         ...(agentName === undefined ? {} : { agentName }),
         ...(ownerTitle === undefined ? {} : { ownerTitle }),
-        ...(archetype === undefined ? {} : { archetype: archetype as PersonaArchetype }),
-        ...(mood === undefined ? {} : { mood: mood as PersonaMood }),
-        ...(intimacyLevel === undefined ? {} : { intimacyLevel }),
         ...(customCharter === undefined ? {} : { customCharter }),
       })
     }
@@ -1093,11 +1060,6 @@ export class NyxWebService extends BaseNyxService {
         ...(entityId === undefined ? {} : { entityId }),
         data: asRecord(payload.data),
       })
-    }
-
-    if (action === 'cortex.dream') {
-      const cortex = this.kernel.require<NyxCortexService>('cortex')
-      return cortex.runDreamCycle({ trigger: 'manual', notifyDigest: payload.notify === true })
     }
 
     if (action === 'router.setRole') {
@@ -1265,11 +1227,6 @@ export class NyxWebService extends BaseNyxService {
       const id = asString(payload.id)
       if (id === undefined) throw new Error('Teammate id is required.')
       return { id, deleted: agent.deleteTeammate(id) }
-    }
-
-    if (action === 'cortex.selfHeal') {
-      const cortex = this.kernel.require<NyxCortexService>('cortex')
-      return cortex.runSelfHeal()
     }
 
     if (action === 'vault.set') {

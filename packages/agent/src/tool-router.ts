@@ -21,6 +21,7 @@ const EVERYDAY_TOOLS = new Set<string>([
   'fs_list',
   'fs_search',
   'data_query',
+  'memory_learn',
   'memory_remember',
   'memory_recall',
   'memory_supersede',

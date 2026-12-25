@@ -25,6 +25,8 @@ const SIZES = { phone: { width: 390, height: 844, deviceScaleFactor: 2, mobile: 
 const folder = mkdtempSync(join(tmpdir(), 'nyx-screens-home-'))
 const wait = ms => new Promise(done => setTimeout(done, ms))
 mkdirSync(pictures, { recursive: true })
+/** Pictures that also stand in the log, for somebody who can read only that. */
+const SHOWN = process.env.NYX_PICTURES_IN_LOG ? new RegExp(process.env.NYX_PICTURES_IN_LOG) : undefined
 
 async function until(what, attempt, seconds = 12) {
   let problem
@@ -159,6 +161,10 @@ async function openTab() {
       })()`)
       const { data } = await send('Page.captureScreenshot')
       writeFileSync(join(pictures, `${name}-${tab.sizeName}.png`), Buffer.from(data, 'base64'))
+      if (SHOWN !== undefined && SHOWN.test(`${name}-${tab.sizeName}`)) {
+        const small = await send('Page.captureScreenshot', { format: 'jpeg', quality: 45 })
+        for (let at = 0; at < small.data.length; at += 8000) console.log(`PICTURE ${name}-${tab.sizeName} ${small.data.slice(at, at + 8000)}`)
+      }
       if (wide.length > 0) throw new Error(`${name} is wider than the ${tab.sizeName}: ${wide.join('\n')}`)
     },
   }

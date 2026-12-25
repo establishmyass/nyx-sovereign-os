@@ -27,7 +27,7 @@ describe('@nyx-os/missions', () => {
     }))
     pulse.registerPushHook((msg) => { notices.push(msg.title) })
     const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
-    expect(tools.list().length).toBe(11) // 2 pulse + 9 missions
+    expect(tools.list().length).toBe(9) // 2 pulse + 7 missions
 
     const m = missions.createMission({
       title: 'Deploy TLS edge',
@@ -39,16 +39,8 @@ describe('@nyx-os/missions', () => {
       ],
     })
     missions.updateStep({ missionId: m.id, stepIndex: 0, status: 'verified', evidence: 'ok' })
-    missions.recordReflection({
-      missionId: m.id,
-      triggerPattern: 'Caddy HTTPS proxy TLS',
-      failureSummary: 'Port 443 blocked',
-      rootCause: 'Firewall rule missing',
-      preventiveRule: 'Open TCP 443 before starting Caddy TLS edge.',
-    })
     const ctx = prompts.assemble().runtimeContext
     expect(ctx).toContain('Deploy TLS edge')
-    expect(missions.recallReflections('Caddy TLS', 3).length).toBeGreaterThan(0)
 
     await missions.escalateBlocker({ missionId: m.id, reason: 'Waiting for DNS A record' })
     expect(notices.some(t => t.includes('Stuck'))).toBe(true)
@@ -90,21 +82,13 @@ describe('@nyx-os/missions', () => {
     expect(executed).toEqual([0, 1])
   })
 
-  it('guards runAutopilotStep with re-entrancy mutex and injects Reflexion lessons', async () => {
+  it('works on one step at a time', async () => {
     kernel = new NyxKernel()
     const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:' }))
 
-    missions.recordReflection({
-      triggerPattern: 'Deploy database migration',
-      failureSummary: 'Locked table',
-      rootCause: 'No backup',
-      preventiveRule: 'Always snapshot SQLite before running schema migration.',
-    })
-    let seenLessons: readonly string[] = []
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
-    missions.setStepExecutor(async ({ lessons }) => {
-      seenLessons = lessons ?? []
+    missions.setStepExecutor(async () => {
       await gate
       return { status: 'verified', evidence: 'ok' }
     })
@@ -121,6 +105,5 @@ describe('@nyx-os/missions', () => {
     release()
     const done = await first
     expect(done.outcome).toBe('completed')
-    expect(seenLessons.some(l => l.includes('Always snapshot SQLite'))).toBe(true)
   })
 })

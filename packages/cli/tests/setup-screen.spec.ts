@@ -24,7 +24,7 @@ describe('setting her up in the app', () => {
     os = await createNyxOs({
       homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789',
       env: { DEEPSEEK_BASE_URL: standin.baseUrl.replace('127.0.0.1', 'localhost'), ...env },
-      enableTelegramPolling: env.NYX_TEST_TELEGRAM === 'on', watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0,
+      enableTelegramPolling: env.NYX_TEST_TELEGRAM === 'on', watchdogIntervalMs: 0, schedulerIntervalMs: 0,
     })
     await os.listen()
   }
@@ -63,6 +63,21 @@ describe('setting her up in the app', () => {
     // A key from another provider makes that one answer.
     expect((await post('/api/setup/key', { name: 'PATH', value: 'x' })).ok).toBe(false)
     expect((await post('/api/setup/key', { name: 'DEEPSEEK_API_KEY', value: 'with a space' })).ok).toBe(false)
+  })
+
+  it('has an address that no other page takes', async () => {
+    await boot()
+    for (const path of ['/what-works', '/what-works?step=model']) {
+      const page = await fetch(`${os.http.baseUrl}${path}`, { headers, redirect: 'manual' })
+      expect(page.status).toBe(200)
+      expect(await page.text()).toContain('id="app"')
+    }
+  })
+
+  it('doesn\'t take the usual settings of a server for a model', async () => {
+    await boot({ SOVEREIGN_PC_LLM_URL: '', SOVEREIGN_PC_LLM_MODEL: 'qwen4-32b', SOVEREIGN_PC_LLM_API_KEY: 'local-pc', DEEPSEEK_API_KEY: '' })
+    expect(await stepOf('model')).toMatchObject({ state: 'missing' })
+    expect((await get('/api/setup/notice')).notice).toMatchObject({ step: 'model', kind: 'missing' })
   })
 
   it('keeps a key whose account is empty, and says what is missing', async () => {
