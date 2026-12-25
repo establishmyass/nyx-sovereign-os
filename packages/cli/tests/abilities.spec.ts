@@ -16,7 +16,7 @@ const ONLY_LOOKS = [
 ]
 /** What they change is hers or the owner's own, and stays here. What a helper, a plan or a goal does then has the rules of each step. */
 const STAYS_HERE = [
-  'file_show', 'goal_answer', 'goal_start', 'goal_update', 'memory_commitment_add', 'memory_commitment_done', 'memory_forget', 'memory_learn', 'mesh_remove_node', 'pulse_notify', 'router_role_matrix', 'schedule_manage', 'skill_crystallize', 'subagent_delegate', 'teammate_handoff', 'teammate_manage', 'tracker_make',
+  'file_show', 'goal_answer', 'goal_start', 'goal_update', 'memory_commitment_add', 'memory_commitment_done', 'memory_forget', 'memory_learn', 'mesh_remove_node', 'pulse_notify', 'router_role_matrix', 'schedule_manage', 'skill_crystallize', 'skill_history', 'subagent_delegate', 'teammate_handoff', 'teammate_manage', 'tracker_make',
 ]
 
 describe('what she knows about her own tools', () => {

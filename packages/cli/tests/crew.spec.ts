@@ -38,11 +38,11 @@ describe('playbooks and helpers', () => {
   })
 
   it('follows a playbook of the owner, and knows about the others', async () => {
-    const { id } = await post('/api/crew/playbook', { name: 'Đi chợ', description: 'How I shop for food', words: ['groceries'], steps: '1. Look into the fridge first.' })
+    const { id } = await post('/api/crew/playbook', { name: 'Đi chợ', description: 'How I shop for food', steps: '1. Look into the fridge first.' })
     await post('/api/crew/playbook', { name: '買い物', description: 'Something else', steps: 'x' })
     await post('/api/crew/playbook', { name: '旅行', description: 'Trips', steps: 'y' })
     expect((await get('/api/crew')).playbooks).toHaveLength(3)
-    await talk('app-1', 'Help me with the groceries')
+    await talk('app-1', 'Help me, we need to đi chợ')
     expect(system()).toContain('Look into the fridge first')
     expect(system()).toContain('- 旅行: Trips')
     await talk('app-1', 'Tell me a joke')
@@ -50,10 +50,10 @@ describe('playbooks and helpers', () => {
     expect(system()).toContain('- Đi chợ: How I shop for food')
 
     // Another name keeps it one playbook.
-    await post('/api/crew/playbook', { id, name: 'Shopping', description: 'a\n---\nb', words: [], steps: 'z' })
+    await post('/api/crew/playbook', { id, name: 'Shopping', description: 'a\n---\nb', steps: 'z' })
     const { playbooks } = await get('/api/crew')
     expect(playbooks).toHaveLength(3)
-    expect(playbooks.find((item: any) => item.id === id)).toEqual({ id, name: 'Shopping', description: 'a --- b', words: [], steps: 'z' })
+    expect(playbooks.find((item: any) => item.id === id)).toEqual({ id, name: 'Shopping', description: 'a --- b', steps: 'z' })
     expect((await post('/api/crew/playbook', { name: 'shopping', steps: 'q' })).ok).toBe(false)
     expect((await post('/api/crew/playbook', { name: 'Empty', steps: ' ' })).ok).toBe(false)
     expect((await post('/api/crew/playbook/forget', { id: '../../state' })).removed).toBe(false)
@@ -62,15 +62,13 @@ describe('playbooks and helpers', () => {
 
   it('lets the owner decide about a change that she wants', async () => {
     await post('/api/crew/playbook', { name: 'Report', description: 'd', steps: 'Old way' })
-    const save = (steps: string): Promise<unknown> => os.tools.invoke('skill_crystallize', { name: 'Report', description: 'd', triggers: ['report'], stepsMarkdown: steps }, { sessionId: 's', actor: 'owner' })
+    const save = (steps: string): Promise<unknown> => os.tools.invoke('skill_crystallize', { name: 'Report', description: 'd', stepsMarkdown: steps }, { sessionId: 's', actor: 'owner' })
     await save('New way')
     const { changes: [change], playbooks: [before] } = await get('/api/crew')
     // Every call of the tool is hers, whoever the conversation is with.
-    if (change !== undefined) {
-      expect(before.steps).toBe('Old way')
-      expect(change.after).toContain('New way')
-      await post('/api/crew/playbook/decide', { id: change.id, accept: true })
-    }
+    expect(before.steps).toBe('Old way')
+    expect(change.after).toContain('New way')
+    await post('/api/crew/playbook/decide', { id: change.id, accept: true })
     expect((await get('/api/crew')).playbooks[0].steps).toBe('New way')
     expect((await get('/api/crew')).changes).toEqual([])
   })
@@ -89,7 +87,7 @@ describe('playbooks and helpers', () => {
     await post('/api/crew/playbook', { id, name: 'New name', steps: 'a' })
     expect((await post('/api/crew/playbook', { name: 'Old name', steps: 'b' })).id).not.toBe(id)
     // She wrote her change for a text that the owner has changed since.
-    await os.tools.invoke('skill_crystallize', { name: 'New name', description: '', triggers: [], stepsMarkdown: 'hers' }, { sessionId: 's', actor: 'nyx' })
+    await os.tools.invoke('skill_crystallize', { name: 'New name', description: '', stepsMarkdown: 'hers' }, { sessionId: 's', actor: 'nyx' })
     await post('/api/crew/playbook', { id, name: 'New name', steps: 'mine' })
     const { changes: [change] } = await get('/api/crew')
     expect((await post('/api/crew/playbook/decide', { id: change.id, accept: true })).error).toContain('changed after')
@@ -100,7 +98,7 @@ describe('playbooks and helpers', () => {
 
   it('reads a playbook from another assistant into the form', async () => {
     const read = await post('/api/crew/playbook/read', { file: '---\r\nname: "pdf-forms"\r\ndescription: >-\r\n  Fill in forms.\r\n  Use it for PDF files.\r\nlicense: MIT\r\n---\r\n\r\n# Forms\r\nDo this.' })
-    expect(read).toMatchObject({ name: 'pdf-forms', description: 'Fill in forms. Use it for PDF files.', words: [], steps: '# Forms\r\nDo this.' })
+    expect(read).toMatchObject({ name: 'pdf-forms', description: 'Fill in forms. Use it for PDF files.', steps: '# Forms\r\nDo this.' })
     expect((await get('/api/crew')).playbooks).toEqual([])
   })
 

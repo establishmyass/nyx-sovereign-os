@@ -1,13 +1,14 @@
 /**
- * Procedural `SKILL.md` crystallization store with owner Diff approval guard
- * for existing standing playbooks (inspired by Hermes Agent / Grok Bot "show it once").
+ * Her skills: how a kind of job is done, each in a folder with a SKILL.md, as other assistants write them too. A change
+ * that she wants to one that is there waits for the owner, and every version can be brought back.
  * @module @nyx-os/agent/skills
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import { KEPT_MS, VersionLog, atOnce, leaveNothing, type Change, type Gone, type Version } from '@nyx-os/kernel'
 
 type SqlRow = Record<string, SQLOutputValue>
 
@@ -15,10 +16,14 @@ export interface SkillEntry {
   readonly slug: string
   readonly name: string
   readonly description: string
+  /** Words that brought it to mind in earlier versions. New ones have none, because the description says when it helps. */
   readonly triggers: readonly string[]
   readonly stepsMarkdown: string
   readonly path: string
 }
+
+/** A skill as a version keeps it: the text of its file. */
+export interface SkillState { readonly text: string }
 
 export interface PendingSkillDiff {
   readonly id: string
@@ -30,7 +35,16 @@ export interface PendingSkillDiff {
   readonly proposedMarkdown: string
   readonly status: 'pending' | 'approved' | 'rejected'
   readonly requestedBy: string
+  /** Why she wants it, when nobody asked for it. */
+  readonly reason: string
   readonly createdAt: number
+}
+
+export interface SkillInput {
+  readonly name: string
+  readonly description: string
+  readonly triggers?: readonly string[]
+  readonly stepsMarkdown: string
 }
 
 function slugify(name: string): string {
@@ -39,22 +53,17 @@ function slugify(name: string): string {
   return slug || `playbook-${createHash('sha256').update(name).digest('hex').slice(0, 8)}`
 }
 
-function renderSkillMd(input: {
-  readonly name: string
-  readonly description: string
-  readonly triggers: readonly string[]
-  readonly stepsMarkdown: string
-}): string {
-  const triggerList = input.triggers.map(t => t.trim()).filter(Boolean)
+function renderSkillMd({ name, description, triggers = [], stepsMarkdown }: SkillInput): string {
+  const words = triggers.map(word => word.trim()).filter(Boolean)
   const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
   return [
     '---',
-    `name: ${oneLine(input.name)}`,
-    `description: ${oneLine(input.description)}`,
-    `triggers: [${triggerList.map(t => JSON.stringify(t)).join(', ')}]`,
+    `name: ${oneLine(name)}`,
+    `description: ${oneLine(description)}`,
+    ...words.length === 0 ? [] : [`triggers: [${words.map(word => JSON.stringify(word)).join(', ')}]`],
     '---',
     '',
-    input.stepsMarkdown.trim(),
+    stepsMarkdown.trim(),
     '',
   ].join('\n')
 }
@@ -94,9 +103,30 @@ function asNum(v: SQLOutputValue | undefined): number {
   return typeof v === 'number' ? v : 0
 }
 
+const toDiff = (row: SqlRow): PendingSkillDiff => ({
+  id: asStr(row.id),
+  slug: asStr(row.slug),
+  name: asStr(row.name),
+  description: asStr(row.description),
+  triggers: JSON.parse(asStr(row.triggers_json) || '[]') as string[],
+  previousMarkdown: asStr(row.previous_md),
+  proposedMarkdown: asStr(row.proposed_md),
+  status: asStr(row.status) as PendingSkillDiff['status'],
+  requestedBy: asStr(row.requested_by),
+  reason: asStr(row.reason),
+  createdAt: asNum(row.created_at),
+})
+
+/** A folder with more in it isn't put away in the database, so the owner takes that out by hand. */
+const MOST_BYTES = 50_000_000
+const THEIRS: Change = { by: 'owner' }
+
+const EMPTY_DIFF = "name = '', description = '', triggers_json = '[]', previous_md = '', proposed_md = '', reason = ''"
+
 export class SkillStore {
   private readonly skillsDir: string
   private readonly db: DatabaseSync
+  private readonly versions: VersionLog<SkillState>
   private closed = false
 
   constructor(options: { readonly skillsDir: string; readonly dbPath?: string }) {
@@ -105,7 +135,7 @@ export class SkillStore {
     const dbPath = options.dbPath ?? ':memory:'
     if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new DatabaseSync(dbPath)
-    this.db.exec('PRAGMA journal_mode = WAL')
+    this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS skill_diffs (
         id TEXT PRIMARY KEY,
@@ -119,108 +149,182 @@ export class SkillStore {
         requested_by TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      -- The other files of a deleted skill, until nobody can want them back. Her file tools don't reach them here.
+      CREATE TABLE IF NOT EXISTS skill_files (
+        slug TEXT NOT NULL,
+        deleted_n INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        mode INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (slug, deleted_n, path)
+      ) STRICT;
     `)
+    const columns = new Set((this.db.prepare('PRAGMA table_info(skill_diffs)').all() as SqlRow[]).map(column => column.name))
+    if (!columns.has('reason')) this.db.exec("ALTER TABLE skill_diffs ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
+    if (!columns.has('decided_at')) this.db.exec('ALTER TABLE skill_diffs ADD COLUMN decided_at INTEGER NOT NULL DEFAULT 0')
+    this.versions = new VersionLog(this.db, 'skill')
+    this.versions.catchUp(() => new Map(this.listSkills().map(({ slug }) => [slug, { text: this.textOf(slug) ?? '' }])))
   }
 
-  crystallize(input: {
-    readonly name: string
-    readonly description: string
-    readonly triggers: readonly string[]
-    readonly stepsMarkdown: string
-    readonly actor: string
-    readonly requireDiffApproval?: boolean
-  }): { status: 'saved'; skill: SkillEntry } | { status: 'diff-pending'; diff: PendingSkillDiff } {
-    const slug = this.called(input.name)?.slug ?? this.freeSlug(input.name)
-    const dir = join(this.skillsDir, slug)
-    const filePath = join(dir, 'SKILL.md')
-    const rendered = renderSkillMd(input)
-    const exists = existsSync(filePath)
-    const mustStageDiff = input.requireDiffApproval === true || (exists && input.actor !== 'owner')
-    if (mustStageDiff) {
-      const previous = exists ? readFileSync(filePath, 'utf8') : ''
-      const id = `skd_${randomUUID().slice(0, 8)}`
-      const now = Date.now()
-      this.db.prepare(`
-        INSERT INTO skill_diffs (id, slug, name, description, triggers_json, previous_md, proposed_md, status, requested_by, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-      `).run(id, slug, input.name, input.description, JSON.stringify(input.triggers), previous, rendered, input.actor, now)
-      return {
-        status: 'diff-pending',
-        diff: {
-          id,
-          slug,
-          name: input.name,
-          description: input.description,
-          triggers: input.triggers,
-          previousMarkdown: previous,
-          proposedMarkdown: rendered,
-          status: 'pending',
-          requestedBy: input.actor,
-          createdAt: now,
-        },
-      }
-    }
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(filePath, rendered, 'utf8')
-    return { status: 'saved', skill: parseSkillMd(slug, rendered, filePath) }
+  private pathOf(slug: string): string { return join(this.skillsDir, slug, 'SKILL.md') }
+  private textOf(slug: string): string | undefined { return existsSync(this.pathOf(slug)) ? readFileSync(this.pathOf(slug), 'utf8') : undefined }
+
+  private stateOf(slug: string): SkillState | undefined { const text = this.textOf(slug); return text === undefined ? undefined : { text } }
+
+  /**
+   * The one place where a skill changes. What it was before is in the database, for good, before its file is touched. So
+   * neither a power cut nor a full disk can lose it.
+   */
+  private write(slug: string, text: string, change: Change): SkillEntry {
+    this.versions.find(slug, this.stateOf(slug))
+    const path = this.pathOf(slug)
+    atOnce(this.db, () => {
+      this.versions.note(slug, this.stateOf(slug), { text }, change)
+      mkdirSync(join(this.skillsDir, slug), { recursive: true })
+      // Whole or not at all.
+      writeFileSync(`${path}.new`, text, 'utf8')
+      renameSync(`${path}.new`, path)
+    })
+    return parseSkillMd(slug, text, path)
   }
+
+  /** What she wants to keep. A new one is hers to save. A change to one that is there waits until the owner has seen it. */
+  crystallize({ actor, chat = '', ...input }: SkillInput & { readonly actor: string, readonly chat?: string }): { status: 'saved'; skill: SkillEntry } | { status: 'diff-pending'; diff: PendingSkillDiff } {
+    const known = this.called(input.name)
+    if (known !== undefined && actor !== 'owner') return { status: 'diff-pending', diff: this.propose({ ...input, actor }) }
+    return { status: 'saved', skill: this.write(known?.slug ?? this.freeSlug(input.name), renderSkillMd(input), actor === 'owner' ? { by: 'owner', chat } : { by: 'nyx', chat }) }
+  }
+
+  /** A skill or a change to one that waits for the owner, with its exact words. */
+  propose({ actor, reason = '', ...input }: SkillInput & { readonly actor: string, readonly reason?: string }): PendingSkillDiff {
+    const known = this.called(input.name)
+    const slug = known?.slug ?? this.freeSlug(input.name)
+    const triggers = input.triggers ?? known?.triggers ?? []
+    const id = `skd_${randomUUID().slice(0, 8)}`
+    this.db.prepare(`
+      INSERT INTO skill_diffs (id, slug, name, description, triggers_json, previous_md, proposed_md, status, requested_by, reason, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+    `).run(id, slug, input.name, input.description, JSON.stringify(triggers), this.textOf(slug) ?? '', renderSkillMd({ ...input, triggers }), actor, reason, Date.now())
+    return this.needDiff(id)
+  }
+
+  private needDiff(id: string): PendingSkillDiff { return toDiff(this.db.prepare('SELECT * FROM skill_diffs WHERE id = ?').get(id) as SqlRow) }
 
   decideDiff(diffId: string, decision: 'approve' | 'reject'): PendingSkillDiff | undefined {
     const row = this.db.prepare('SELECT * FROM skill_diffs WHERE id = ?').get(diffId) as SqlRow | undefined
     if (row === undefined) return undefined
-    const status = decision === 'approve' ? 'approved' : 'rejected'
+    const { slug, previousMarkdown, proposedMarkdown, status } = toDiff(row)
+    if (status !== 'pending') throw new Error('This was decided already.')
     if (decision === 'approve') {
-      const slug = asStr(row.slug)
-      const dir = join(this.skillsDir, slug)
-      const path = join(dir, 'SKILL.md')
-      if ((existsSync(path) ? readFileSync(path, 'utf8') : '') !== asStr(row.previous_md)) throw new Error('This skill changed after she wrote this, so nothing was replaced. Say no to it, and ask her again.')
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(path, asStr(row.proposed_md), 'utf8')
+      if ((this.textOf(slug) ?? '') !== previousMarkdown) throw new Error('This skill changed after she wrote this, so nothing was replaced. Say no to it, and ask her again.')
+      this.write(slug, proposedMarkdown, { by: 'nyx' })
     }
-    this.db.prepare('UPDATE skill_diffs SET status = ? WHERE id = ?').run(status, diffId)
-    return {
-      id: asStr(row.id),
-      slug: asStr(row.slug),
-      name: asStr(row.name),
-      description: asStr(row.description),
-      triggers: JSON.parse(asStr(row.triggers_json) || '[]') as string[],
-      previousMarkdown: asStr(row.previous_md),
-      proposedMarkdown: asStr(row.proposed_md),
-      status,
-      requestedBy: asStr(row.requested_by),
-      createdAt: asNum(row.created_at),
-    }
+    this.db.prepare('UPDATE skill_diffs SET status = ?, decided_at = ? WHERE id = ?').run(decision === 'approve' ? 'approved' : 'rejected', Date.now(), diffId)
+    return this.needDiff(diffId)
   }
 
   listPendingDiffs(): PendingSkillDiff[] {
-    const rows = this.db.prepare("SELECT * FROM skill_diffs WHERE status = 'pending' ORDER BY created_at DESC").all() as SqlRow[]
-    return rows.map(row => ({
-      id: asStr(row.id),
-      slug: asStr(row.slug),
-      name: asStr(row.name),
-      description: asStr(row.description),
-      triggers: JSON.parse(asStr(row.triggers_json) || '[]') as string[],
-      previousMarkdown: asStr(row.previous_md),
-      proposedMarkdown: asStr(row.proposed_md),
-      status: 'pending',
-      requestedBy: asStr(row.requested_by),
-      createdAt: asNum(row.created_at),
-    }))
+    return (this.db.prepare("SELECT * FROM skill_diffs WHERE status = 'pending' ORDER BY created_at DESC").all() as SqlRow[]).map(toDiff)
+  }
+
+  /** When she last proposed something by herself, and when the owner last said no to that. */
+  lastOffer(actor: string): { readonly at: number, readonly refusedAt: number } {
+    const row = this.db.prepare("SELECT max(created_at) AS at, max(CASE WHEN status = 'rejected' THEN max(created_at, decided_at) END) AS refused FROM skill_diffs WHERE requested_by = ?").get(actor) as SqlRow | undefined
+    return { at: asNum(row?.at), refusedAt: asNum(row?.refused) }
   }
 
   /** What the owner wrote or changed themselves. */
-  save(slug: string | undefined, input: { readonly name: string, readonly description: string, readonly triggers: readonly string[], readonly stepsMarkdown: string }): SkillEntry {
+  save(slug: string | undefined, input: SkillInput, change: Change = THEIRS): SkillEntry {
     if (input.name.trim() === '' || input.stepsMarkdown.trim() === '') throw new Error('A skill needs a name and its steps.')
     const known = slug === undefined ? undefined : this.listSkills().find(skill => skill.slug === slug)
     if (slug !== undefined && known === undefined) throw new Error('This skill is gone.')
     const other = this.called(input.name)
     if (other !== undefined && other.slug !== known?.slug) throw new Error(`There is a skill "${other.name}" already.`)
-    const folder = known?.slug ?? this.freeSlug(input.name)
-    const path = join(this.skillsDir, folder, 'SKILL.md')
-    const rendered = renderSkillMd(input)
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, rendered, 'utf8')
-    return parseSkillMd(folder, rendered, path)
+    return this.write(known?.slug ?? this.freeSlug(input.name), renderSkillMd({ ...input, triggers: input.triggers ?? known?.triggers ?? [] }), change)
+  }
+
+  /** What a skill was before, the newest first. */
+  earlier(slug: string): (Omit<Version<SkillState>, 'state'> & { readonly skill: SkillEntry })[] {
+    return this.versions.earlier(slug, this.stateOf(slug)).flatMap(({ state, ...version }) => state === undefined ? [] : [{ ...version, skill: parseSkillMd(slug, state.text, this.pathOf(slug)) }])
+  }
+
+  isHersToTakeBack(slug: string, n: number): boolean { return this.versions.isHersToTakeBack(slug, n, this.stateOf(slug)) }
+
+  bringBack(slug: string, n: number, change: Change): SkillEntry {
+    const { text } = this.versions.need(slug, n)
+    const { name } = parseSkillMd(slug, text, '')
+    const other = this.called(name)
+    if (other !== undefined && other.slug !== slug) throw new Error(`There is a skill "${other.name}" now. Give that one another name first.`)
+    if (this.textOf(slug) === undefined) this.unpack(slug, n)
+    return this.write(slug, text, change)
+  }
+
+  /** Without what lies there again, because somebody put its folder back by hand. */
+  listGone(): Gone<SkillEntry>[] { return this.versions.gone().filter(({ id }) => this.textOf(id) === undefined).map(({ last, ...item }) => ({ ...item, last: parseSkillMd(item.id, last.text, '') })) }
+
+  /** Nothing of its text stays, in no version, no waiting change and no file. */
+  forgetForGood(slug: string): void {
+    if (this.textOf(slug) !== undefined) throw new Error('Delete it first.')
+    if (!this.versions.gone().some(({ id }) => id === slug)) throw new Error('It is gone already.')
+    this.versions.empty(slug)
+    this.leaveNothingOf([slug])
+  }
+
+  private leaveNothingOf(slugs: readonly string[]): void {
+    for (const slug of slugs) {
+      this.db.prepare('DELETE FROM skill_files WHERE slug = ?').run(slug)
+      this.db.prepare(`UPDATE skill_diffs SET ${EMPTY_DIFF} WHERE slug = ?`).run(slug)
+    }
+    leaveNothing(this.db)
+  }
+
+  /** The same for the words of one earlier version. What the skill says now stays. */
+  forgetVersion(slug: string, n: number): void {
+    const { text } = this.versions.need(slug, n)
+    this.versions.emptySome(slug, state => state.text === text)
+    this.db.prepare(`UPDATE skill_diffs SET ${EMPTY_DIFF} WHERE slug = ? AND status <> 'pending' AND ? IN (previous_md, proposed_md)`).run(slug, text)
+    leaveNothing(this.db)
+  }
+
+  tidy(now: number): void {
+    const over = this.versions.tidy(now, slug => this.textOf(slug) !== undefined)
+    // Nobody reads an old answer again. Its words are in the versions when they counted.
+    const { changes } = this.db.prepare(`UPDATE skill_diffs SET ${EMPTY_DIFF} WHERE status <> 'pending' AND proposed_md <> '' AND max(created_at, decided_at) < ?`).run(now - KEPT_MS)
+    // Files whose skill was put back by hand.
+    for (const { slug } of this.db.prepare('SELECT DISTINCT slug FROM skill_files').all() as SqlRow[]) {
+      const deleted = this.versions.of(asStr(slug)).find(({ state }) => state === undefined)
+      if (deleted !== undefined && now - deleted.at > KEPT_MS) over.push(asStr(slug))
+    }
+    if (over.length > 0 || Number(changes) > 0) this.leaveNothingOf(over)
+  }
+
+  /** Put the other files of a folder into the database. */
+  private pack(slug: string): { readonly path: string, readonly mode: number, readonly data: Uint8Array }[] {
+    const root = join(this.skillsDir, slug)
+    let size = 0
+    // A link is kept as a link, and nothing behind it is touched.
+    const filesIn = (folder: string): ReturnType<SkillStore['pack']> => readdirSync(join(root, folder), { withFileTypes: true }).flatMap((entry) => {
+      const path = join(folder, entry.name)
+      if (entry.isDirectory()) return filesIn(path)
+      if (path === 'SKILL.md' || !(entry.isFile() || entry.isSymbolicLink())) return []
+      const about = lstatSync(join(root, path))
+      size += about.size
+      if (size > MOST_BYTES) throw new Error('The folder of this skill holds more than 50 MB. Take out by hand what you want to keep, and delete it again.')
+      return [{ path, mode: about.mode, data: entry.isSymbolicLink() ? Buffer.from(readlinkSync(join(root, path))) : readFileSync(join(root, path)) }]
+    })
+    return filesIn('')
+  }
+
+  /** The files that lay beside it when it was deleted after that version. They stay in the database until the skill is there again. */
+  private unpack(slug: string, n: number): void {
+    const files = this.db.prepare('SELECT path, mode, data FROM skill_files WHERE slug = ? AND deleted_n = (SELECT min(deleted_n) FROM skill_files WHERE slug = ? AND deleted_n > ?)').all(slug, slug, n) as unknown as { path: string, mode: number, data: Uint8Array }[]
+    for (const { path, mode, data } of files) {
+      const file = join(this.skillsDir, slug, path)
+      mkdirSync(dirname(file), { recursive: true })
+      rmSync(file, { force: true })
+      if ((mode & 0o170000) === 0o120000) symlinkSync(Buffer.from(data).toString(), file)
+      else { writeFileSync(file, data); chmodSync(file, mode & 0o777) }
+    }
   }
 
   /** The playbook with this name. Its folder may still have an older name. */
@@ -229,15 +333,25 @@ export class SkillStore {
   private freeSlug(name: string): string {
     const slug = slugify(name)
     let free = slug
-    for (let i = 2; existsSync(join(this.skillsDir, free, 'SKILL.md')); i += 1) free = `${slug.slice(0, 44)}-${i}`
+    // The folder of a deleted one stays free too, so its versions don't mix with those of another skill.
+    for (let i = 2; existsSync(join(this.skillsDir, free, 'SKILL.md')) || this.versions.of(free).length > 0; i += 1) free = `${slug.slice(0, 44)}-${i}`
     return free
   }
 
-  remove(slug: string): boolean {
-    const known = this.listSkills().find(skill => skill.slug === slug)
-    if (known === undefined) return false
-    rmSync(dirname(known.path), { recursive: true, force: true })
-    this.db.prepare("UPDATE skill_diffs SET status = 'rejected' WHERE slug = ? AND status = 'pending'").run(slug)
+  remove(slug: string, change: Change = THEIRS): boolean {
+    const state = this.stateOf(slug)
+    if (state === undefined || !this.listSkills().some(skill => skill.slug === slug)) return false
+    const files = this.pack(slug)
+    atOnce(this.db, () => {
+      this.versions.note(slug, state, undefined, change)
+      const n = this.versions.of(slug)[0]?.n ?? 0
+      const keep = this.db.prepare('INSERT INTO skill_files (slug, deleted_n, path, mode, data) VALUES (?, ?, ?, ?, ?)')
+      for (const { path, mode, data } of files) keep.run(slug, n, path, mode, data)
+      this.db.prepare("UPDATE skill_diffs SET status = 'rejected', decided_at = ? WHERE slug = ? AND status = 'pending'").run(Date.now(), slug)
+    })
+    // The skill itself goes first. Should the rest stay for once, nobody takes it for a skill.
+    rmSync(this.pathOf(slug), { force: true })
+    rmSync(join(this.skillsDir, slug), { recursive: true, force: true })
     return true
   }
 
