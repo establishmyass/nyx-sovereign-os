@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { effectOf, effectOfLink, isOnTheWay, isUnclear, showsPrice, stricter, type Effect } from '../src/effects.ts'
+import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, namesPrice, showsPrice, stricter, type Effect } from '../src/effects.ts'
 
 /** What stands on buttons in English, Vietnamese and Chinese, and what a press on them does to others. */
 const BUTTONS: readonly (readonly [Effect | undefined, readonly string[]])[] = [
-  ['money', ['Buy now', 'Pay $12.00', 'Place order', 'Submit order', 'Confirm booking', 'Complete purchase', 'Book now', 'Start your free 30-day trial', 'Get Prime', 'Finish booking', 'Book hotel', 'Upgrade', 'Book', 'Start free trial', 'Subscribe now', 'Donate', 'Send money', 'Add payment method', 'Make payment', 'Sell', 'Accept offer', 'Confirm and book', 'Book appointment', 'Reserve a table', 'Termin buchen',
+  ['money', ['Buy now', 'Pay $12.00', 'Complete checkout', 'Complete transaction', 'Proceed with payment', 'Proceed with your booking', 'Place order', 'Submit order', 'Confirm booking', 'Complete purchase', 'Book now', 'Start your free 30-day trial', 'Get Prime', 'Finish booking', 'Book hotel', 'Upgrade', 'Book', 'Start free trial', 'Subscribe now', 'Donate', 'Send money', 'Add payment method', 'Make payment', 'Sell', 'Accept offer', 'Confirm and book', 'Book appointment', 'Reserve a table', 'Termin buchen',
     'Mua', 'Mua ngay', 'ĐẶT HÀNG', 'Đặt phòng', 'Thanh toán', 'Chuyển tiền', '立即购买', '提交订单', '确认付款', '立即预订', '充值', '確認訂單', '立即预约', 'Đặt lịch']],
   ['accounts', ['Sign up', 'Register', 'Create account', 'Create your free account', 'Join now', 'Continue with Google', 'Agree and continue', 'Accept terms', 'Authorize app', 'Delete my account', 'Close account', 'Change password',
     'Đăng ký', 'Tạo tài khoản', 'Đăng nhập bằng Google', 'Tôi đồng ý', '注册', '免费注册', '创建账号', '同意并继续', '微信登录', '註冊', 'Allow access', 'I accept', 'Continue as Sam', 'Install', '授权', '允许', 'Chấp nhận']],
@@ -29,15 +29,24 @@ describe('what a button does to others', () => {
   })
 
   it('knows the words for one step on the way', () => {
-    for (const words of ['Next', 'Continue', ' Continue › ', 'Add to cart', 'Add to cart – $29.99', 'Checkout', 'Apply coupon', 'Search', 'Tiếp tục', '下一步', 'Weiter', '去结算']) expect(isOnTheWay(words), words).toBe(true)
-    for (const words of ['Continue and pay', 'Next: pay', 'Continue with Google', 'Go', 'Submit', '']) expect(isOnTheWay(words), words).toBe(false)
+    for (const words of ['Next', 'Continue', ' Continue › ', 'Add to cart', 'Add to cart – $29.99', 'Checkout', 'Apply coupon', 'Search', 'Tiếp tục', '下一步', 'Weiter', '去结算', 'Continue to shipping', 'Continue to payment method', 'Proceed to checkout', 'Continue as guest', 'Check out as a guest', 'Save and continue', 'Use this address', 'Continue shopping', 'Next: delivery options']) { expect(isOnTheWay(words), words).toBe(true); expect(effectOf(words), words).toBeUndefined() }
+    for (const words of ['Continue to send', 'Continue and pay', 'Next: pay', 'Continue with Google', 'Go', 'Submit', '']) expect(isOnTheWay(words), words).toBe(false)
   })
 
   it('knows which words leave open what comes of it, and where money is in play', () => {
     expect(['Confirm UberX', 'Finish', '确认', 'Hoàn tất', 'Accept offer'].map(isUnclear)).toEqual([true, true, true, true, true])
-    expect(['Send', 'Message driver', 'Delete', 'Buy now'].map(isUnclear)).toEqual([false, false, false, false])
+    expect(['Accept', 'Accept all', 'Request a ride', 'Yes'].map(isUnclear)).toEqual([true, true, true, true])
+    expect(['Send', 'Message driver', 'Delete', 'Buy now', 'Accept all cookies', 'See the complete list', 'Completed'].map(isUnclear)).toEqual([false, false, false, false, false, false, false])
+    // Whatever word stands before the price, but no card about something for sale.
+    for (const words of ['Rent $3.99', 'Bid $50', 'Join $4.99/month', 'Order · $12.00', 'Get for 5 €', 'Deposit $100']) expect(namesPrice(words), words).toBe(true)
+    for (const words of ['Add to cart $4.99', 'Send', 'Scraper with a long handle for flat tops, 16 inch $22.90 4.5 stars']) expect(namesPrice(words), words).toBe(false)
     expect(['Total: $12', '19,90 €', '120.000 đ', '¥88', 'USD 40'].map(showsPrice)).toEqual([true, true, true, true, true])
     expect(['12 teapots', 'The $ sign', 'Room 40'].map(showsPrice)).toEqual([false, false, false])
+  })
+
+  it('knows the pages that give access to an account, and those that only ask about cookies', () => {
+    for (const url of ['https://login.microsoftonline.com/common/reprocess?ctx=a', 'https://login.live.com/ppsecure/post.srf', 'https://id.example/consent', 'https://accounts.google.com/signin/oauth/id?x=1']) expect(givesAccess(url), url).toBe(true)
+    for (const url of ['https://consent.google.com/ml?continue=x', 'https://consent.youtube.com/m?gl=DE', 'https://login.microsoftonline.com/common/login', 'https://shop.example/']) expect(givesAccess(url), url).toBe(false)
   })
 
   it('goes by what weighs more, whoever says it', () => {

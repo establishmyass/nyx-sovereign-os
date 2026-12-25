@@ -496,7 +496,9 @@ export class AddressBook {
   couldCarry(sessionId: string, address: string, isSuspicious: boolean, isCopy: (words: string) => boolean = () => false): boolean {
     const url = tidy(address)
     const book = this.of(sessionId)
-    if (url === undefined || book.addresses.has(url.href) || (url.href.endsWith(')') && book.addresses.has(url.href.slice(0, -1)))) return false
+    // One that can't be read here may well be read by what opens it.
+    if (url === undefined) return address.trim() !== ''
+    if (book.addresses.has(url.href) || (url.href.endsWith(')') && book.addresses.has(url.href.slice(0, -1)))) return false
     if (isSuspicious) return true
     const site = domainOf(url.hostname)
     // A link that she was given, without the part that only counts visits, or with https in place of http.
@@ -521,7 +523,7 @@ export class AddressBook {
     // No outside text named this site, so she knows it by herself. Then only room for private words counts.
     let all = `${url.pathname} ${[...url.searchParams].flat().join(' ')}`
     try { all = decodeURIComponent(all) } catch { /* as it is */ }
-    return all.length > 90 || /\d{5}|@/.test(all) || all.split(/[\s/_+.,-]+/).some(part => part.length > 28) || all.split(/[\s_+-]+/).length > 9
+    return isCopy(all) || all.length > 90 || /\d{5}|@/.test(all) || all.split(/[\s/_+.,-]+/).some(part => part.length > 28) || all.split(/[\s_+-]+/).length > 9
       || url.username !== '' || url.hostname.length > 45 || (url.hostname.match(/\d/g)?.length ?? 0) > 5 && !/^[\d.]+$/.test(url.hostname)
   }
 }

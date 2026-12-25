@@ -16,6 +16,8 @@ interface Known {
   /** Each with the site that it was read on. Empty when it comes from somewhere else too. */
   readonly runs: Map<number, string>
   readonly marks: Map<string, string>
+  /** What the owner wrote in this conversation themselves. A few words of theirs are no copy of what stands somewhere else. */
+  readonly own: Set<number>
   /** Codes for a sign-in, each with the sites that sent it. */
   readonly codes: Map<string, Set<string>>
 }
@@ -25,12 +27,13 @@ export class PrivateWords {
 
   /** `isOwners` for what the owner typed in this conversation. `site` for what stood on a page there: it may go back to that site. */
   note(sessionId: string, text: string, isOwners = false, site = ''): void {
-    const known = this.sessions.get(sessionId) ?? { runs: new Map(), marks: new Map(), codes: new Map() }
+    const known = this.sessions.get(sessionId) ?? { runs: new Map(), marks: new Map(), codes: new Map(), own: new Set() }
     this.sessions.delete(sessionId)
     this.sessions.set(sessionId, known)
     if (this.sessions.size > MOST_SESSIONS) this.sessions.delete(this.sessions.keys().next().value ?? '')
     for (const run of runsOf(text, isOwners ? OWNERS_RUN : RUN)) keep(known.runs, run, site)
     for (const mark of marksOf(text)) keep(known.marks, mark, site)
+    if (isOwners) for (const run of runsOf(text, RUN)) if (known.own.size < MOST_RUNS) known.own.add(run)
     if (!isOwners) for (const [code, sender] of codesIn(text)) if (known.codes.size < MOST_RUNS) known.codes.set(code, new Set([...known.codes.get(code) ?? [], ...[sender, site].filter(Boolean)]))
   }
 
@@ -49,7 +52,8 @@ export class PrivateWords {
       if (parts.length > 3) for (const code of known.codes.keys()) if (code.length > 4 && (whole.includes(code) || digits.includes(code)) && isOut(code)) return true
     }
     const isStranger = (home: string | undefined): boolean => home !== undefined && (home === '' || !isFrom(new Set([home]), site))
-    for (const length of [RUN, OWNERS_RUN]) for (const run of runsOf(text, length)) if (isStranger(known.runs.get(run))) return true
+    for (const run of runsOf(text, RUN)) if (!known.own.has(run) && isStranger(known.runs.get(run))) return true
+    for (const run of runsOf(text, OWNERS_RUN)) if (isStranger(known.runs.get(run))) return true
     for (const mark of marksOf(text)) if (isStranger(known.marks.get(mark))) return true
     return false
   }
@@ -65,7 +69,7 @@ export class PrivateWords {
     if (known === undefined || from === to) return
     this.note(to, '')
     const target = this.sessions.get(to)
-    if (target !== undefined) { for (const [run, site] of known.runs) keep(target.runs, run, site); for (const [mark, site] of known.marks) keep(target.marks, mark, site) }
+    if (target !== undefined) { for (const run of known.own) target.own.add(run); for (const [run, site] of known.runs) keep(target.runs, run, site); for (const [mark, site] of known.marks) keep(target.marks, mark, site) }
     for (const [code, sites] of known.codes) target?.codes.set(code, new Set([...target.codes.get(code) ?? [], ...sites]))
   }
 }

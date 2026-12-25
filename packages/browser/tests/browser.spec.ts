@@ -13,7 +13,7 @@ describe('her browser', () => {
   const folder = mkdtempSync(join(tmpdir(), 'nyx-her-browser-'))
   let standin: BrowserStandin | undefined
   let browser: HerBrowser | undefined
-  const connect = (address: BrowserAddress): HerBrowser => browser = new HerBrowser({ address, workspace: () => { throw new Error('No files here.') }, logins: {} as LoginBook })
+  const connect = (address: BrowserAddress): HerBrowser => browser = new HerBrowser({ address, workspace: () => { throw new Error('No files here.') }, logins: { noteUse: () => undefined } as unknown as LoginBook })
 
   afterEach(async () => {
     browser?.close()
@@ -41,10 +41,41 @@ describe('her browser', () => {
     const her = connect({ door: join(folder, 'door') })
     await her.open('one', SHOP)
     standin.tell('Page.javascriptDialogOpening', { type: 'confirm', message: 'Really delete it?' })
-    await expect.poll(() => her.look('one', false).then(() => '', (error: Error) => error.message)).toContain('waits for an answer to: "Really delete it?"')
+    await expect.poll(async () => (await her.look('one', false)).text).toContain('The page asks: "Really delete it?"')
+    await expect(her.scroll('one', 1)).rejects.toThrow('waits for an answer to: "Really delete it?"')
     expect(await her.frame()).toMatchObject({ dataBase64: '', dialog: { type: 'confirm', message: 'Really delete it?' } })
     expect((await her.answer('one', false)).text).toContain('Answered no.')
     expect(standin.told).toContain('Page.handleJavaScriptDialog {"accept":false}')
+  })
+
+  it('gets away from a page that asks over and over', async () => {
+    standin = await startBrowserStandin(join(folder, 'door'))
+    const her = connect({ door: join(folder, 'door') })
+    await her.open('one', SHOP)
+    const asks = (): void => { standin?.tell('Page.javascriptDialogOpening', { type: 'confirm', message: 'Stay here?' }) }
+    asks()
+    await expect.poll(async () => (await her.look('one', false)).text).toContain('Stay here?')
+    // It asks once more at every no.
+    let times = 0
+    standin.onTold((step) => { if (step.startsWith('Page.handleJavaScriptDialog') && times < 3) { times += 1; asks() } })
+    expect((await her.open('one', 'other.example')).text).toContain('Opened other.example.')
+    expect(standin.told.filter(step => step === 'Page.handleJavaScriptDialog {"accept":false}').length).toBeGreaterThan(1)
+    asks()
+    await expect.poll(async () => (await her.look('one', false)).text).toContain('Stay here?')
+    expect(await her.inOwnersHands('one', async () => 'here')).toBe('here')
+    expect((await her.tab('one', 'close')).text).toContain('No page is open any more')
+  })
+
+  it('types on when another tab asks something, and stops when its own does', async () => {
+    standin = await startBrowserStandin(join(folder, 'door'), { [SHOP]: { marks: [{ what: 'field', name: 'Note' }] } })
+    const her = connect({ door: join(folder, 'door') })
+    await her.open('one', SHOP)
+    let letters = 0
+    standin.onKey(() => { letters += 1; if (letters === 5) standin?.tell('Page.javascriptDialogOpening', { type: 'confirm', message: 'Really?' }) })
+    expect((await her.type('one', 'a'.repeat(300), { into: 1, withEnter: true })).text).toContain('The page asks: "Really?"')
+    await pause(100)
+    expect(letters).toBeLessThan(100)
+    expect(standin.hand.filter(item => item.key === 'Enter')).toEqual([])
   })
 
   it('goes on after the browser started again, and after a break in the line', async () => {

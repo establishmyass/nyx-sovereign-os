@@ -10,7 +10,6 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MinimalCdpClient } from '../../../packages/agent/dist/weapons/browser-cdp.js'
 import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
 
 const [program = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-pictures-'))] = process.argv.slice(2)
@@ -39,6 +38,24 @@ function start(file, args, env = {}) {
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { log.push(String(data)) })
   return child
 }
+/** One page of the app, over its debugging port. */
+const talkTo = async (address) => {
+  const line = new WebSocket(address)
+  await new Promise((done, fail) => { line.addEventListener('open', done, { once: true }); line.addEventListener('error', () => { fail(new Error(`Nothing answers at ${address}.`)) }, { once: true }) })
+  let count = 0
+  const waiting = new Map()
+  line.addEventListener('message', ({ data }) => {
+    const { id, result, error } = JSON.parse(data)
+    waiting.get(id)?.(result, error)
+    waiting.delete(id)
+  })
+  return { send: (method, params = {}) => new Promise((done, fail) => {
+    const id = count += 1
+    const timer = setTimeout(() => { fail(new Error(`${method} got no answer.`)) }, 15_000)
+    waiting.set(id, (result, error) => { clearTimeout(timer); if (error === undefined) done(result); else fail(new Error(error.message)) })
+    line.send(JSON.stringify({ id, method, params }))
+  }) }
+}
 const post = async (path, body) => (await fetch(`http://127.0.0.1:${PORT}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()
 
 const server = start(process.execPath, [fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url)), 'up', '--port', String(PORT)], {
@@ -60,8 +77,7 @@ try {
   }
   const open = async (part) => {
     const target = await until(`The page ${part}`, () => page(part))
-    const client = new MinimalCdpClient(target.webSocketDebuggerUrl)
-    await client.connect()
+    const client = await talkTo(target.webSocketDebuggerUrl)
     const run = async (expression) => {
       const { result, exceptionDetails } = await client.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true })
       if (exceptionDetails !== undefined) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)

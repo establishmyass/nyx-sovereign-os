@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { crc32, deflateSync } from 'node:zlib'
-import { AGAIN, FIELD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, type Mark } from '../../src/page-scripts.ts'
+import { AGAIN, FIELD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, UNDER, type Mark } from '../../src/page-scripts.ts'
 
 type Said = Record<string, unknown>
 
@@ -26,10 +26,12 @@ export interface StandinPage {
   readonly keyboard?: number
   /** A message was begun there. */
   readonly hasDraft?: boolean
-  /** What a sign-in finds there. */
+  /** What stands where nothing has a number. */
+  readonly under?: { readonly words: string, readonly isDrawn?: boolean }
   /** Where the page went right after the browser said where it is. */
   readonly movedTo?: string
-  readonly fields?: { readonly hasUser?: boolean, readonly passwords?: number, readonly hasCode?: boolean }
+  /** What a sign-in finds there. */
+  readonly fields?: { readonly hasUser?: boolean, readonly passwords?: number, readonly codes?: number }
 }
 
 export interface BrowserStandin {
@@ -47,6 +49,9 @@ export interface BrowserStandin {
   readonly tell: (method: string, params: Said) => void
   /** What the page does when it is pressed. */
   readonly onPress: (then: () => void) => void
+  /** What happens at each step on a page, and at each key. */
+  readonly onTold: (then: (step: string) => void) => void
+  readonly onKey: (then: () => void) => void
   /** The page goes to another address by itself. */
   readonly move: (address: string) => void
   /** The line breaks off, and the browser goes on. */
@@ -69,6 +74,8 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   let size = USUAL
   let letters = 0
   let pressed = (): void => undefined
+  let wasTold = (_step: string): void => undefined
+  let hasKey = (): void => undefined
 
   const url = (): string => visited[at] ?? ''
   const marks = (): Mark[] => (pages[url()]?.marks ?? []).map((mark, i) => ({ number: i + 1, what: 'button', name: '', x: 20, y: 40 * i, width: 200, height: 30, ...mark }))
@@ -77,7 +84,8 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     if (expression.startsWith('[innerWidth')) return { value: [size.width, size.height] }
     const thing = /__nyxBook\?\.things\.get\((\d+)\)|__nyxLogin\?\.(.+)$/.exec(expression)
     if (thing !== null) return { objectId: thing[2] ?? thing[1] }
-    if (expression.startsWith(LOGIN_FIELDS)) return { value: { page: pages[url()]?.movedTo ?? url(), around: [], hasUser: false, passwords: 0, hasCode: false, ...pages[url()]?.fields } }
+    if (expression.startsWith(LOGIN_FIELDS)) return { value: { page: pages[url()]?.movedTo ?? url(), around: [], hasUser: false, passwords: 0, codes: 0, ...pages[url()]?.fields } }
+    if (expression.startsWith(UNDER)) return { value: pages[url()]?.under ?? null }
     if (!expression.startsWith(READ)) return {}
     return { value: { title: 'The page', url: url(), text: pages[url()]?.text ?? '# Are you a human?', marks: marks(), view: { ...size, top: 0, full: size.height }, showsSecret: false, isNew: false, next: marks().length + 1, keyboard: keyboard() } }
   }
@@ -111,9 +119,9 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   const listen = (line: Duplex, text: string): void => {
     const { id, method, params, sessionId } = JSON.parse(text) as { id: number, method: string, params: Said, sessionId?: string }
     if (method.startsWith('Input.')) hand.push(params)
-    else if (sessionId !== undefined && !/^(?:Runtime|DOM|Target)\./.test(method)) told.push(`${method} ${JSON.stringify(params)}`)
+    else if (sessionId !== undefined && !/^(?:Runtime|DOM|Target)\./.test(method)) { told.push(`${method} ${JSON.stringify(params)}`); wasTold(`${method} ${JSON.stringify(params)}`) }
     if (params.type === 'mouseReleased' || (params.type === 'keyUp' && params.key === 'Enter')) pressed()
-    if (params.type === 'keyDown' && params.text !== '\r') letters += 1
+    if (params.type === 'keyDown' && params.text !== '\r') { letters += 1; hasKey() }
     lines.get(line)?.(JSON.stringify({ id, result: answers[method]?.(params) ?? {}, ...(sessionId === undefined ? {} : { sessionId }) }))
   }
 
@@ -140,6 +148,8 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     size: () => size,
     tell: (method, params) => { for (const write of lines.values()) write(JSON.stringify({ method, params, sessionId: 'line' })) },
     onPress: (then) => { pressed = then },
+    onTold: (then) => { wasTold = then },
+    onKey: (then) => { hasKey = then },
     move: (address) => { visited.splice(at + 1, Infinity, address); at += 1 },
     cut: () => { for (const line of lines.keys()) line.destroy() },
     close: () => new Promise((done) => { for (const line of lines.keys()) line.destroy(); server.close(() => { done() }) }),

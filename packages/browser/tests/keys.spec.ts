@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { heldKeys, pressesOf } from '../src/keys.ts'
+import { heldKeys, isLetter, isSending, isShortcut, pressesOf } from '../src/keys.ts'
 
 const short = (combination: string): string[] => pressesOf(combination).map(({ type, key, modifiers, text, commands }) => [type, key, modifiers, ...(text === undefined ? [] : [text]), ...(commands ?? [])].join(' '))
 
@@ -37,5 +37,12 @@ describe('keys as from a real keyboard', () => {
 
   it('adds up what is held for a click', () => {
     expect([heldKeys([]), heldKeys(['Control']), heldKeys([' ctrl', 'SHIFT']), heldKeys(['banana'])]).toEqual([0, 2, 10, 0])
+  })
+
+  it('tells keys for writing and moving from those that a page may give any meaning', () => {
+    expect(['Control+Enter', 'Meta+Return', 'Alt+Enter', 'Enter', 'Shift+Enter'].map(isSending)).toEqual([true, true, true, false, false])
+    expect(['Alt+P', 'Control+S', 'Meta+Shift+D', 'Control+.'].map(isShortcut)).toEqual([true, true, true, true])
+    expect(['Control+A', 'Control+Shift+Z', 'Meta+V', 'Alt+ArrowLeft', 'Control+End', 'Shift+Tab', 'Control+Backspace', 'x'].map(isShortcut)).toEqual([false, false, false, false, false, false, false, false])
+    expect(['#', 'e', 'Shift+E', 'j', '/', '7', 'Tab', 'Control+E'].map(isLetter)).toEqual([true, true, true, false, false, false, false, false])
   })
 })

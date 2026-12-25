@@ -154,7 +154,7 @@ if (problem !== '') {
 }
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => {
   isEnding = true
-  // Chromium writes the last sign-ins down when it closes. Docker waits ten seconds for that.
-  if (chromium?.kill('SIGTERM') !== true) process.exit(0)
+  // Chromium writes the last sign-ins down when it closes, but at SIGTERM it ends without that. Docker waits ten seconds.
+  if (chromium?.kill('SIGINT') !== true) process.exit(0)
   setTimeout(() => { process.exit(0) }, 8000)
 })

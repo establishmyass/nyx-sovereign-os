@@ -47,6 +47,11 @@ describe('the owner\'s logins for websites', () => {
     for (const host of ['other.co.uk', 'co.uk', 'eve.github.io', 'github.io', '192.168.1.6', '']) expect(book.isUsedByOwner(host), host).toBe(false)
   })
 
+  it('takes what a search finds for public, also where the owner helped her past a check', () => {
+    for (const host of ['www.google.com', 'www.google.co.uk', 'duckduckgo.com', 'mail.google.com']) book.noteUse(host)
+    expect(['www.google.com', 'www.google.de', 'www.bing.com', 'mail.google.com', 'docs.google.com'].map(host => book.isUsedByOwner(host))).toEqual([false, false, false, true, true])
+  })
+
   it('shows a password nowhere but to the page', () => {
     const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon', code: CODE })
     expect(book.secrets(id)).toEqual({ password: 'quiet moon', code: expect.stringMatching(/^\d{6}$/) })
@@ -88,7 +93,7 @@ describe('the owner\'s logins for websites', () => {
       const fields = { hasUser: true, passwords: 1 }
       standin = await startBrowserStandin(join(folder, 'door'), {
         'https://shop.example/login': { fields }, 'http://shop.example/login': { fields }, 'https://login.shop.example/': { fields }, 'https://shop.example.evil.example/': { fields },
-        'https://shop.example/code': { fields: { hasCode: true } }, 'https://shop.example/new': { fields: { hasUser: true, passwords: 2 } }, 'https://shop.example/': {}, 'https://shop.example/moves': { fields, movedTo: 'https://evil.example/' },
+        'https://shop.example/code': { fields: { codes: 1 } }, 'https://shop.example/boxes': { fields: { codes: 6 } }, 'https://shop.example/new': { fields: { hasUser: true, passwords: 2 } }, 'https://shop.example/': {}, 'https://shop.example/moves': { fields, movedTo: 'https://evil.example/' },
       })
       browser = new HerBrowser({ address: { door: join(folder, 'door') }, workspace: () => { throw new Error('No files here.') }, logins: book })
     })
@@ -104,10 +109,18 @@ describe('the owner\'s logins for websites', () => {
       // The code changes every 30 seconds, maybe right now.
       const before = book.secrets(id).code
       said += (await browser.signIn('one')).text
-      expect([before, book.secrets(id).code]).toContain(standin.filled.code)
+      expect([before, book.secrets(id).code]).toContain(standin.filled['code[0]'])
       expect(said).toContain('Filled in the user name and the password for shop.example')
       expect(said).not.toMatch(/quiet moon/)
-      expect(said).not.toContain(standin.filled.code)
+      expect(said).not.toContain(standin.filled['code[0]'])
+    }, 20_000)
+
+    it('puts each of the six digits into its own box, and clears them all', async () => {
+      const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon', code: CODE })
+      await browser.open('one', 'shop.example/boxes')
+      const before = book.secrets(id).code
+      expect((await browser.signIn('one')).text).toContain('Filled in the code for shop.example')
+      expect([before, book.secrets(id).code]).toContain([0, 1, 2, 3, 4, 5].map(at => standin.filled[`code[${at}]`]).join(''))
     }, 20_000)
 
     it('fills in nothing without https, on a part of the site that the owner didn\'t allow, or on a page that only sounds like it', async () => {

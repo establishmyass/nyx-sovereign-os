@@ -56,6 +56,18 @@ export function keyIn(combination: string): string {
   return name === 'return' ? 'enter' : name
 }
 const holds = (combination: string, key: RegExp): boolean => partsOf(combination).slice(0, -1).some(part => key.test(part))
+const isHeld = (combination: string): boolean => holds(combination, /^(?:control|ctrl|meta|cmd|command|alt|option)$/)
+/** Enter with one of these sends a mail or a comment from any field. */
+export const isSending = (combination: string): boolean => isHeld(combination) && keyIn(combination) === 'enter'
+/** Keys that a page can give any meaning. The ones for writing, for moving and for looking something up have theirs. */
+export function isShortcut(combination: string): boolean {
+  if (!isHeld(combination)) return false
+  const key = keyIn(combination)
+  if (/^(?:arrow\w+|up|down|left|right|home|end|page(?:up|down)|tab|escape|esc)$/.test(key)) return false
+  return holds(combination, /^(?:alt|option)$/) || !/^(?:[acxvzyfbiuk+=0-]|backspace|delete|insert)$/.test(key)
+}
+/** One sign alone, which many web apps take for an order when no field has the cursor. */
+export const isLetter = (combination: string): boolean => !isHeld(combination) && [...keyIn(combination)].length === 1 && !/^[jk/?\d]$/.test(keyIn(combination))
 const isEdit = (combination: string, letters: RegExp): boolean => holds(combination, /^(?:control|ctrl|meta|cmd|command)$/) && letters.test(keyIn(combination))
 const isOldEdit = (combination: string, key: string): boolean => holds(combination, /^shift$/) && keyIn(combination) === key
 export const isPasting = (combination: string): boolean => isEdit(combination, /^v$/) || isOldEdit(combination, 'insert')

@@ -7,7 +7,7 @@ const CONTEXT = { ...ABOUT, actor: 'agent' } as NyxToolCallContext
 const LOGIN: SavedLogin = { id: 'a1', site: 'shop.example', user: 'sam', hasCode: false, savedAt: 1 }
 
 /** Her browser as she last saw it, without a real one: a page of the shop, with a form that posts and one that only searches. */
-function standIn(url: string, told: string[], state: { active?: string, dialog?: { type: string, message: string }, takesCard?: boolean, showsPrice?: boolean, hasDraft?: boolean } = {}): HerBrowser {
+function standIn(url: string, told: string[], state: { active?: string, dialog?: { type: string, message: string }, takesCard?: boolean, showsPrice?: boolean, hasDraft?: boolean, total?: string } = {}): HerBrowser {
   const host = new URL(url).host
   const marks = [
     { what: 'field', name: 'Search', sends: 'Go', y: 0 }, { what: 'button', name: 'Go', y: 40 },
@@ -17,6 +17,7 @@ function standIn(url: string, told: string[], state: { active?: string, dialog?:
     { what: 'checkbox', name: 'Gift wrap', y: 320 }, { what: 'button', name: '', y: 360 }, { what: 'field', name: 'Card number', sends: 'Pay now', posts: true, y: 400 },
     { what: 'button', name: 'Continue', isSender: true, posts: true, isFilled: true, y: 440 }, { what: 'button', name: 'Go on', isSender: true, posts: true, isFilled: true, y: 480 }, { what: 'link', name: 'Sign up', isWay: true, y: 520 },
     { what: 'field', name: 'Card of the bank', host: 'pay.example', y: 560 }, { what: 'button', name: 'Confirm', y: 600 }, { what: 'field', name: 'City', y: 640 }, { what: 'field', name: 'Say something', isMessage: true, y: 680 },
+    { what: 'button', name: 'Rent $3.99', y: 720 }, { what: 'button', name: 'Large $3.99', isChoice: true, y: 760 }, { what: 'button', name: 'Accept all', isCookie: true, y: 800 }, { what: 'button', name: 'Accept', y: 840 }, { what: 'field', name: 'Subject', y: 880 },
   ].map((mark, i) => ({ number: i + 1, x: 20, width: 200, height: 30, host, frame: { session: 'line', frameId: 'page', url, parents: [] }, ...mark }))
   const keyboard = marks.filter(mark => mark.name === state.active).map(on => ({ on, isHere: true }))
   const logins = {
@@ -27,7 +28,7 @@ function standIn(url: string, told: string[], state: { active?: string, dialog?:
   } as unknown as LoginBook
   const browser = new HerBrowser({ address: { door: '/nowhere' }, workspace: () => { throw new Error('No files here.') }, logins })
   // What the last look left behind.
-  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks, things: new Map(marks.map(mark => [mark.number, mark])), keyboard, takesCard: state.takesCard === true, showsPrice: state.showsPrice === true, hasDraft: state.hasDraft === true, dialog: state.dialog }]]), current: new Map([['one', 'page']]) })
+  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks, things: new Map(marks.map(mark => [mark.number, mark])), keyboard, takesCard: state.takesCard === true, showsPrice: state.showsPrice === true, hasDraft: state.hasDraft === true, total: state.total ?? '', dialog: state.dialog }]]), current: new Map([['one', 'page']]) })
   const say = (what: string) => (...args: unknown[]) => { told.push(`${what} ${JSON.stringify(args)}`); return Promise.resolve({ text: 'done' }) }
   return Object.assign(browser, { signIn: say('sign in'), click: say('click'), look: say('look'), inOwnersHands: async (_owner: string, work: () => Promise<boolean>) => work() })
 }
@@ -77,7 +78,9 @@ describe('what the owner is asked about her browser', () => {
     // Enter sends the form around the field.
     expect(groupOf({ op: 'type', target: 3, text: 'hi', enter: true })).toBe('messages shop.example')
     expect(groupOf({ op: 'key', target: 11, text: 'Enter' })).toBe('money shop.example')
+    // There is an account already. For a first one, the button that opens it is asked about.
     expect(groupOf({ op: 'new_login', login: 'x' })).toBe('accounts shop.example')
+    expect(toolAt('https://other.example/x').groupOf?.({ op: 'new_login', login: 'x' }, ABOUT)).toBeUndefined()
     expect(groupOf({ op: 'upload', paths: ['a.txt'] })).toBe('messages shop.example')
     // Whatever stands on it, this button hands over what was filled in.
     expect(groupOf({ op: 'click', target: 13 })).toBe('messages shop.example')
@@ -101,6 +104,32 @@ describe('what the owner is asked about her browser', () => {
     expect(groupAt({ showsPrice: true }, { op: 'click', target: 16 })).toEqual({ group: 'money', site: 'shop.example', isOnce: true })
     expect(groupAt({ showsPrice: true }, { op: 'click', target: 4 })).toEqual({ group: 'messages', site: 'shop.example' })
     expect(groupAt({ showsPrice: true, dialog: { type: 'confirm', message: 'Confirm the order?' } }, { op: 'answer', yes: true })).toMatchObject({ group: 'money' })
+  })
+
+  it('takes a price on a button for what it costs, and leaves sizes and cookies alone', () => {
+    const groupAt = (state: object, target: number): unknown => createBrowserTool(standIn('https://shop.example/x', told, state), { handOver: async () => true }).groupOf?.({ op: 'click', target }, ABOUT)
+    expect([19, 20, 21].map(target => groupAt({ showsPrice: true }, target))).toEqual([{ group: 'money', site: 'shop.example' }, undefined, undefined])
+    expect([groupAt({ showsPrice: true }, 22), groupAt({}, 22)]).toEqual([{ group: 'money', site: 'shop.example', isOnce: true }, { group: 'messages', site: 'shop.example', isOnce: true }])
+  })
+
+  it('shows the sum in a question about money', () => {
+    const tool = createBrowserTool(standIn('https://shop.example/x', told, { total: 'Total: $77.00' }), { handOver: async () => true })
+    expect(tool.describe?.({ op: 'click', target: 5 }, ABOUT)).toBe('Press button "Place order" on shop.example\nThe page says: Total: $77.00')
+    expect(tool.describe?.({ op: 'click', target: 4 }, ABOUT)).toBe('Press button "Send" on shop.example')
+  })
+
+  it('asks before keys that a page can take for an order', () => {
+    const groupAt = (args: object, state: object = {}, url = 'https://shop.example/x'): unknown => createBrowserTool(standIn(url, told, state), { handOver: async () => true }).groupOf?.({ op: 'key', ...args }, ABOUT)
+    const asks = { group: 'messages', site: 'shop.example', isOnce: true }
+    expect([groupAt({ text: 'Control+Enter' }, { active: 'Subject' }), groupAt({ text: 'Control+Enter' }, { active: 'Subject', takesCard: true }), groupAt({ text: 'Control+S' })]).toEqual([asks, { ...asks, group: 'money' }, asks])
+    // Single letters count where somebody is signed in, and only outside of a field.
+    expect([groupAt({ text: '#' }), groupAt({ op: 'type', text: 'e' }), groupAt({ text: '#' }, { active: 'Subject' }), groupAt({ op: 'type', text: 'e' }, { active: 'Subject' }), groupAt({ text: 'w' }, {}, 'https://game.example/'), groupAt({ text: 'j' })]).toEqual([asks, asks, undefined, undefined, undefined, undefined])
+  })
+
+  it('names the whole address that it opens, however she writes it', () => {
+    const opens = (url: string): unknown => toolAt().opens?.({ op: 'open', url })
+    expect(['evil.example/?d=a b', '//evil.example/x', 'https://evil.example/a?b=1#c', 'https://evil.example/#c'].map(opens)).toEqual([['https://evil.example/?d=a%20b'], ['https://evil.example/x'], ['https://evil.example/a?b=1&c'], ['https://evil.example/?c']])
+    expect(toolAt().opens?.({ op: 'look', url: 'x' })).toEqual([])
   })
 
   it('asks before a message goes out of a chat, and not for a field that only holds a word', () => {
