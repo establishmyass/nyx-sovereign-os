@@ -69,6 +69,13 @@ try {
   const looked = await plugin('echo "user $(id -u) in $(id -G) with ${#HUB_TOKEN} letters"; echo mine > note; for place in /workspace /var/lib/nyx-workspace/home /var/lib/nyx-workspace/plugins /run/nyx-door /run/nyx/worker; do ls $place && echo OPEN; done; curl -sS --unix-socket /run/nyx/packages.sock -d jq http://keeper/install && echo OPEN; curl -sS -m 5 http://169.254.169.254 && echo OPEN')
   check(looked.includes('user 20001 in 20001 with 14 letters') && !looked.includes('OPEN'), 'the plugin has a user of its own and its key, and sees none of her files', looked)
 
+  // A coding agent gets a copy of one project. In its place stands a program that does what its task says.
+  await runs('git init -q site && cd site && echo one > index.js && echo KEY=1 > .env && echo .env > .gitignore && git add . && git -c user.name=Sam -c user.email=sam@example.com commit -qm "What only she knows"')
+  const agent = JSON.parse(execFileSync('docker', ['exec', '-i', '-e', `STANDIN_PROGRAM=${readFileSync(join(import.meta.dirname, '../packages/coding/tests/support/agent.mjs'), 'utf8')}`, 'sovereign-agent', 'node', '--input-type=module', '-'], { input: readFileSync(join(import.meta.dirname, 'check-server-agent.mjs')), encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'] }).trim().split('\n').at(-1))
+  check(/user 2000[2-9] in 2000[2-9]/.test(agent.first.report) && !agent.first.report.includes('OPEN') && agent.first.report.includes('"KEY":"key-of-the-agent"'), 'a coding agent works as a user of its own, with its own key, and sees none of her files', agent.first)
+  check(agent.first.report.includes('The project as it stands') && !/What only she knows|KEY=1/.test(agent.first.report) && agent.asked.includes('git push') && agent.first.note.includes('Not allowed: Push'), 'it gets the project without its past and its keys, and is asked about before it sends something', agent)
+  check(agent.second.state === 'done' && agent.second.branch === agent.first.branch && agent.stdout === 'two\nmore\nKEY=1\nNyx\n', 'its work comes back as a branch, also after more to do, and nothing else in the project changes', agent)
+
   const installed = await runs('apt-get install -y cowsay && /usr/games/cowsay moo && python3 -m pip install --quiet cowsay && python3 -c "import cowsay; print(cowsay.__name__)" && npm install -g --silent semver && command -v semver', 'Done.', 300_000)
   check(installed.includes('< moo >') && installed.includes('/var/lib/nyx-workspace/home/.local/bin/semver'), 'she installs programs for herself, from Debian, for Python and for Node', installed)
   const online = await runs('curl -sS -o /dev/null -w "%{http_code}" https://github.com')
