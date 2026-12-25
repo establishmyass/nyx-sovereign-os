@@ -101,12 +101,14 @@ export class NyxWebService extends BaseNyxService {
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => {
         // Approve on the alert itself only when the alert shows the whole step.
         const step = `${question.reason}\n${question.detail}`
-        const fits = question.detail !== '' && step.length <= 220 && question.needsDevice !== true
+        // A page that she hands over is for doing something there. A yes on the alert would say that it's done.
+        const isHandOver = question.toolName === 'browser:hand_over'
+        const fits = !isHandOver && question.detail !== '' && step.length <= 220 && question.needsDevice !== true
         push({
-          title: 'Nyx needs your answer',
-          body: fits ? step : `${question.reason}\nOpen Nyx to read all of it.`,
+          title: isHandOver ? 'Nyx needs you in her browser' : 'Nyx needs your answer',
+          body: isHandOver ? question.reason.slice(0, 220) : fits ? step : `${question.reason}\nOpen Nyx to read all of it.`,
           tag: `approval-${question.code}`,
-          url: `/activity?question=${question.code}`,
+          url: isHandOver ? '/settings?page=browser' : `/activity?question=${question.code}`,
           ...(fits ? { approvalCode: question.code } : {}),
           ttlSec: Math.max(60, Math.round((question.expiresAt - Date.now()) / 1000)),
           urgent: true,

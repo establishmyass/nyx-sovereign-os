@@ -1,7 +1,7 @@
 /** The card on which Nyx asks before she does something. */
 
 import { call } from './api.js'
-import { h, icon, toast, when } from './dom.js'
+import { h, icon, siteOf, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { signYes } from './server-care.js'
 
@@ -14,21 +14,39 @@ const ENDINGS = {
   expired: 'The time ran out, so she didn\'t do it.',
   cancelled: 'Withdrawn, because the turn was stopped.',
 }
+/** The same for a page that she handed over, where the owner does something and not she. @type {Record<string, string>} */
+const HAND_OVER_ENDINGS = {
+  approved: 'You gave the page back, and she goes on.',
+  denied: 'You said no, and she goes on without it.',
+  expired: 'The time ran out, and she goes on without it.',
+}
+
+/** Whether she wants the owner to do something in her browser. @param {any} question */
+export const isHandOver = question => question.toolName === 'browser:hand_over'
+/** Where the owner does it. */
+export const LIVE_PAGE = '/settings?page=browser'
+
+/** @param {any} question @param {string} status */
+export const endingOf = (question, status) => (isHandOver(question) ? HAND_OVER_ENDINGS[status] : undefined) ?? (question.needsDevice && status === 'finished' ? 'You said yes.' : ENDINGS[status] ?? 'Answered.')
+
+/** Send the owner's answer. @param {any} question @param {'approve' | 'trust' | 'deny'} decision @returns {Promise<string>} how the question ended */
+export async function decide(question, decision) {
+  // Your server checks this yes itself, so this device signs the words that stand here.
+  const proof = question.needsDevice && decision !== 'deny' ? await signYes(question.detail) : undefined
+  const { decided, status } = await call('/api/approvals/decide', { code: question.code, decision, ...(proof === undefined ? {} : { proof }) })
+  if (!decided) toast('It was answered already.')
+  return status
+}
 
 /** @param {any} question */
 export function questionCard(question) {
-  const title = question.toolName === 'browser:hand_over' ? 'She needs you in her browser' : question.reason
   const shownAt = Date.now()
   const card = h('div.question', { role: 'group', 'aria-label': 'Nyx asks', id: `question-${question.code}` })
   /** @param {'approve' | 'trust' | 'deny'} decision */
   const answer = async (decision) => {
     for (const button of card.querySelectorAll('button')) button.disabled = true
     try {
-      // Your server checks this yes itself, so this device signs the words that stand here.
-      const proof = question.needsDevice && decision !== 'deny' ? await signYes(question.detail) : undefined
-      const { decided, status } = await call('/api/approvals/decide', { code: question.code, decision, ...(proof === undefined ? {} : { proof }) })
-      close(status)
-      if (!decided) toast('It was answered already.')
+      close(await decide(question, decision))
     } catch (error) {
       for (const button of card.querySelectorAll('button')) button.disabled = false
       toast(error instanceof Error ? error.message : String(error))
@@ -36,17 +54,34 @@ export function questionCard(question) {
   }
   const close = (/** @type {string} */ status) => {
     card.className = 'question answered'
-    card.replaceChildren(h('small', {}, question.reason, ' ', h('b', {}, question.needsDevice && status === 'finished' ? 'You said yes.' : ENDINGS[status] ?? 'Answered.')))
+    card.replaceChildren(h('small', {}, question.reason, ' ', h('b', {}, endingOf(question, status))))
   }
-  card.append(
-    h('h3', {}, icon('shield'), h('span', {}, title)),
-    question.detail ? h('pre', { tabindex: 0, dir: 'auto' }, /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail) : '',
-    question.toolName === 'browser:hand_over' ? h('p', {}, question.reason) : '',
-    h('div.buttons', {},
-      h('button.primary', { type: 'button', onclick: () => answer('approve') }, 'Approve'),
-      h('button', { type: 'button', onclick: () => answer('deny') }, 'Deny'),
-      question.canTrust === false ? '' : h('button.wide', { type: 'button', onclick: () => answer('trust') }, 'Allow for 30 minutes')),
-    h('small', {}, question.canTrust === false ? '' : t('The 30 minutes count for steps like this one, only in this chat.') + ' ', `She waits until ${when(question.expiresAt).replace('Tomorrow', 'tomorrow')}. Without an answer, nothing happens.`),
-  )
+  const until = when(question.expiresAt).replace('Tomorrow', 'tomorrow')
+  if (isHandOver(question)) {
+    const site = siteOf(question.detail ?? '')
+    card.append(
+      h('h3', {}, icon('alert'), h('span', {}, 'She needs you in her browser')),
+      h('p', { dir: 'auto' }, t(question.reason)),
+      site === '' ? '' : h('p.site', {}, icon('globe'), h('b', { dir: 'auto' }, site)),
+      h('div.buttons', {},
+        // During a call the card lies over the whole app, so the call ends here.
+        h('a.button.primary.wide', { href: LIVE_PAGE, data: { nav: '1' }, onclick: () => card.closest('dialog')?.close() }, 'Open the page'),
+        h('button', { type: 'button', onclick: () => answer('approve') }, 'Done, go on'),
+        h('button', { type: 'button', onclick: () => answer('deny') }, 'I won\'t do this')),
+      h('small', {}, `She waits until ${until}. After that she goes on without it.`),
+    )
+  } else {
+    // What she wants to do in her browser is told in words of the app, with the site and the text as they are.
+    const step = question.toolName.startsWith('browser') ? t(question.detail) : /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail
+    card.append(
+      h('h3', {}, icon('shield'), h('span', {}, question.reason)),
+      question.detail ? h('pre', { tabindex: 0, dir: 'auto' }, step) : '',
+      h('div.buttons', {},
+        h('button.primary', { type: 'button', onclick: () => answer('approve') }, 'Approve'),
+        h('button', { type: 'button', onclick: () => answer('deny') }, 'Deny'),
+        question.canTrust === false ? '' : h('button.wide', { type: 'button', onclick: () => answer('trust') }, 'Allow for 30 minutes')),
+      h('small', {}, question.canTrust === false ? '' : t('The 30 minutes count for steps like this one, only in this chat.') + ' ', `She waits until ${until}. Without an answer, nothing happens.`),
+    )
+  }
   return Object.assign(card, { close, answer, shownAt })
 }

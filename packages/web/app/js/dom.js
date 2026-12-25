@@ -63,6 +63,8 @@ const ICONS = {
   terminal: 'M5 7l5 5-5 5M12 17h7',
   globe: 'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c3 3 3 14 0 17M12 3.5c-3 3-3 14 0 17',
   file: 'M6.5 3.5h7.5l3.5 3.5v13.5h-11zM14 3.5V7h3.5',
+  eye: 'M2.8 12S6 5.8 12 5.8 21.2 12 21.2 12 18 18.2 12 18.2 2.8 12 2.8 12zM12 9.3a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4z',
+  hide: 'M2.8 12S6 5.8 12 5.8 21.2 12 21.2 12 18 18.2 12 18.2 2.8 12 2.8 12zM12 9.3a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4zM4.5 4.5l15 15',
   spark: 'M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z',
   arrow: 'M9.5 6l6 6-6 6',
   out: 'M7.5 16.5l9-9M9 7.5h7.5V15',
@@ -146,6 +148,16 @@ export function ask({ title, about, fields = [], action, danger = false, cancel 
     document.body.append(dialog)
     dialog.showModal()
   })
+}
+
+/** The name of a site as people know it, such as "github.com". Empty for what is no web address. @param {string} address */
+export function siteOf(address) {
+  try {
+    const { protocol, hostname } = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(address) ? address : `https://${address}`)
+    return /^https?:$/.test(protocol) ? hostname.replace(/^www\./, '') : ''
+  } catch {
+    return ''
+  }
 }
 
 const DAY = 86_400_000

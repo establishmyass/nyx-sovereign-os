@@ -5,7 +5,7 @@ import { h, iconButton, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { currentLang, t } from './i18n.js'
 import { SpeechDetector, browserSpeechCtor, openMic, toWav } from './mic.js'
-import { questionCard } from './questions.js'
+import { isHandOver, questionCard } from './questions.js'
 import { Speaker } from './speaker.js'
 
 /** @param {string} sessionId */
@@ -128,7 +128,7 @@ export async function startCall(sessionId) {
     on('approval', ({ approval }) => {
       sayUpTo(unsaid.length)
       questions.replaceChildren(questionCard(approval))
-      speaker.say(`${approval.reason} Is that okay? Please answer on the screen.`)
+      speaker.say(t(isHandOver(approval) ? `I need you in my browser. ${approval.reason} Please open the page on the screen.` : `${approval.reason} Is that okay? Please answer on the screen.`))
     })
     on('approval-resolved', () => { questions.replaceChildren() })
     on('failed', ({ status: why }) => { if (why !== 'stopped') speaker.say(t('Sorry, that didn\'t work. You can see why in the chat.')) })
