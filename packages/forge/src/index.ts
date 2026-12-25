@@ -484,7 +484,7 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mcp_connect_server',
-            description: 'Add a plugin (an MCP server). Its tools then belong to yours.',
+            description: 'Add a plugin (an MCP server) by its address or its command. Its tools then belong to yours. Notion, Todoist, Linear, GitHub and Zapier the owner adds in the app under Connections, Plugins, because they sign in there.',
             parameters: {
               name: { type: 'string', required: true },
               transport: { type: 'string', required: true, enum: ['stdio', 'http'] },
@@ -581,7 +581,7 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'connector_execute',
-            description: 'Use Gmail, Google Calendar, Google Drive, Notion, Linear, GitHub or X. Anything that changes or sends something waits as a draft for the owner\'s yes, unless they let you go ahead.',
+            description: 'Use Google Drive or X, and Gmail, Google Calendar, Notion, Linear or GitHub where no other tool of yours reaches them. Anything that changes or sends something waits as a draft for the owner\'s yes, unless they let you go ahead.',
             parameters: {
               connector: { type: 'string', required: true, enum: ['gmail', 'google_calendar', 'google_drive', 'notion', 'linear', 'github', 'x'] },
               op: { type: 'string', required: true },

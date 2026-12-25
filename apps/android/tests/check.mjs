@@ -246,6 +246,9 @@ try {
   process.exitCode = 1
   console.log(log.join('').slice(-3000))
   console.log(adb('logcat', '-d', '-t', '4000').split('\n').filter(line => /AndroidRuntime|NyxAlerts|chromium: \[(?:ERROR|INFO)|TestRunner: (?:failed|java)/.test(line)).slice(-80).join('\n'))
+  // When the app ends without a word above, it was ended from outside, or below Java. Android writes down by whom.
+  const who = /ActivityManager: (?:Killing|Force stop|Process|Crash)|lowmemorykiller|lmkd|DEBUG *:|WebViewUpdate|am_kill|am_proc_died|am_crash|am_anr/
+  console.log(adb('logcat', '-b', 'main,system,crash,events', '-d').split('\n').filter(line => who.test(line)).slice(-60).join('\n'))
   // Without a folder for it, there is no picture. What went wrong stands above.
   try { shell('screencap -p /data/local/tmp/pictures/99-at-the-end.png') } catch { /* It failed before the first one. */ }
 } finally {

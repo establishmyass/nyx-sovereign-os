@@ -76,6 +76,9 @@ describe('the owner\'s mail and calendar', () => {
     expect(smtp.mails[0]?.raw).toContain('In-Reply-To: <1@example.com>')
     expect(smtp.mails[0]?.raw).toContain(Buffer.from('Yes, at ten.').toString('base64'))
     expect(imap.folders.get('Sent')).toHaveLength(1)
+    // This service has no folder with everything in it, so she looks into each one.
+    const { mails: all } = await use('mail_search', { words: 'sunday', folder: 'all' })
+    expect(all.map((mail: { id: string }) => mail.id.split(':')[1]).sort()).toEqual(['INBOX', 'Sent'])
   })
 
   it('sends by herself what the owner lets her, but only to people whom they know', async () => {

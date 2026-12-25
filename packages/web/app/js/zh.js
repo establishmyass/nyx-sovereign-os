@@ -1151,7 +1151,7 @@ const ZH = {
   'Paste the key first.': '请先粘贴密钥。',
   'A key has no spaces in it. Copy it again.': '密钥中没有空格，请重新复制。',
   'It found nothing.': '没有找到任何结果。',
-  'The cheapest. It reads and writes only text.': '最便宜，只能处理文字。',
+  'Capable for little money. It reads and writes only text.': '便宜又能干，只能处理文字。',
   'Under Top up, add a few dollars. Without them the key doesn\'t work.': '在 Top up 中充值几美元，否则密钥无法使用。',
   'Careful with long work. Sees pictures.': '擅长细致的长任务，能看图片。',
   'Under Billing, buy some credits. A Claude plan doesn\'t count for this.': '在 Billing 中购买额度。Claude 订阅不适用于此。',
