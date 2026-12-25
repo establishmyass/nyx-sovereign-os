@@ -45,7 +45,7 @@ const isBlank = (value: string): boolean => value.length < 200 && /<[^>]*>|\$\{[
 
 const KEY_NAME = /(?:[a-z]*(?:key|token|secret|passw(?:or)?d|passphrase)s?|(?<![a-z])(?:pass|pwd|auth|authorization|credentials?|cookies?|bearer|pat|jwt))(?![a-z])/i
 const PLAIN_NAME = /(?:^|[^a-z])(?:dir|directory|folder|file|path|root|host|port|user|username|name|email|region|zone|env|level|lang|language|mode|model)$/i
-const KNOWN_KEYS = /^(?:[sprw]k[-_]|gh[a-z]_|github_pat_|glpat-|xox[a-z]-|ntn_|secret_|lin_api_|eyJ|AKIA|AIza|Bearer\s|Basic\s)/
+const KNOWN_KEYS = /(?:^|["'\s=:])(?:[sprw]k[-_]|gh[a-z]_|github_pat_|glpat-|xox[a-z]-|ntn_|secret_|lin_api_|eyJ|AKIA|AIza|Bearer\s|Basic\s)/
 const PLAIN_VALUE = /^(?:https?:\/\/[^@?]*|[~./].*|[a-z]:\\.*|\d{1,7}|true|false)$/i
 const LOOKS_RANDOM = /^(?=.*\d)(?=.*[a-z])[\w+=-]{24,}$/i
 
@@ -78,8 +78,10 @@ const isOpen = (value: string, env: Readonly<Record<string, string>>): boolean =
 const nameOfBlank = (name: string, value: string): string => name || value.replace(/[<>${}]/g, '').trim()
 const asksInWords = (args: readonly string[], env: Readonly<Record<string, string>>): Asked[] => args.map((_word, at) => valueIn(args, at)).filter(({ value }) => isOpen(value, env)).map(({ name, value }) => askFor(nameOfBlank(name, value), value))
 
-/** What the owner typed, in the place of a blank. `Bearer <TOKEN>` keeps its first word. */
+/** What the owner typed, in the place of a blank. `Bearer <TOKEN>` keeps its first word, and a block of settings all around it. */
 function fill(example: string, typed: string): string {
+  const hole = /<[^>]*>|\$\{[^}]*\}|[\w-]*\*{3,}/.exec(example)?.[0]
+  if (hole !== undefined && example.includes('"') && !typed.includes('"')) return example.replace(hole, () => typed.trim())
   const scheme = /^(?:Bearer|Basic|Token)\s+/i.exec(example)?.[0] ?? ''
   const value = typed.trim()
   return value.toLowerCase().startsWith(scheme.trim().toLowerCase()) ? value : scheme + value
@@ -181,7 +183,10 @@ export function readPasted(pasted: string): PastedPlugin {
     return program(name, [command, ...(Array.isArray(args) ? args.map(String) : [])], texts(env))
   }
   if (/^https?:\/\/\S+$/i.test(said)) return online('', said, {})
+  // An address as people write it, such as `mcp.example.com/mcp`.
+  if (/^(?:mcp\.[\w.-]+\.[a-z]{2,}|(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?\/\S*)$/i.test(said)) return online('', `https://${said}`, {})
   const words = wordsOfCommand(said)
+  if (words[0] === 'env') words.shift()
   const forOther = fromAssistant(words)
   if (forOther !== undefined) return forOther
   const env: Record<string, string> = {}
@@ -313,7 +318,16 @@ export class PluginDesk {
     const token = tokenIn(body)
     const missing = (pasted?.asks ?? []).filter(({ name, mayBeEmpty }) => mayBeEmpty ? given[name] === undefined : (given[name] ?? '').trim() === '')
     if (missing.length > 0) return { asks: missing, name: label }
-    return pasted?.transport === 'stdio' ? this.addProgram(pasted, label, given, body.isSure === true) : this.addService(pick?.address ?? pasted?.address ?? '', pick?.how, label, token, filled(pasted?.headers ?? {}, given), new Set(Object.keys(given)), wayBack)
+    if (pasted?.transport === 'stdio') return this.addProgram(pasted, label, given, body.isSure === true)
+    const [address, own, isFromOwner] = [pick?.address ?? pasted?.address ?? '', filled(pasted?.headers ?? {}, given), new Set(Object.keys(given))]
+    // Many guides still show the old way in, `/sse`. Beside it is mostly the new one, and she speaks only that.
+    const newWay = address.replace(/\/sse\/?$/, '/mcp')
+    if (newWay !== address) try {
+      return await this.addService(newWay, pick?.how, label, token, own, isFromOwner, wayBack)
+    } catch (error) {
+      if (!(error instanceof PluginHttpError) || ![400, 404, 405].includes(error.status)) throw error
+    }
+    return this.addService(address, pick?.how, label, token, own, isFromOwner, wayBack)
   }
 
   private async addProgram(pasted: PastedPlugin, label: string, given: Readonly<Record<string, string>>, isSure: boolean): Promise<AddAnswer> {
