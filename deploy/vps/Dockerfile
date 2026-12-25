@@ -55,6 +55,7 @@ COPY deploy/vps/workspace/close-network deploy/vps/workspace/try-network /usr/lo
 COPY deploy/vps/workspace/entrypoint.sh /usr/local/lib/nyx/entrypoint.sh
 COPY deploy/vps/workspace/apt-get /usr/local/bin/apt-get
 RUN ln -s apt-get /usr/local/bin/apt && ln -s apt-get /usr/local/bin/sudo
+COPY --from=builder /app/LICENSE /app/NOTICE /app/
 COPY --from=builder /app/packages/kernel /app/packages/kernel
 COPY --from=builder /app/packages/memory /app/packages/memory
 COPY --from=builder /app/packages/workspace /app/packages/workspace
@@ -83,6 +84,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY deploy/vps/workspace/close-network deploy/vps/workspace/try-network /usr/local/lib/nyx/
 COPY deploy/vps/browser/entrypoint.sh /usr/local/lib/nyx/entrypoint.sh
 COPY deploy/vps/browser/policies.json /etc/chromium/policies/managed/nyx.json
+COPY --from=builder /app/LICENSE /app/NOTICE /app/
 COPY --from=builder /app/packages/browser /app/packages/browser
 
 CMD ["/usr/local/lib/nyx/entrypoint.sh"]

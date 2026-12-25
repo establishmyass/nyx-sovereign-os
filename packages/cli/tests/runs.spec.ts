@@ -118,7 +118,7 @@ describe('runs', () => {
   it('sees the newest messages of a long conversation', async () => {
     await script([])
     const os = await boot()
-    const store = (os.agent as unknown as { store: { ensureSession(input: object): void, appendMessage(id: string, message: object): void } }).store
+    const store = (os.agent as unknown as { parts: { store: { ensureSession(input: object): void, appendMessage(id: string, message: object): void } } }).parts.store
     store.ensureSession({ id: 'long' })
     for (let i = 1; i <= 350; i += 1) store.appendMessage('long', { role: 'user', content: `m${i}` })
     const newest = os.agent.listMessages('long', 300)

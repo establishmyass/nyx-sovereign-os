@@ -37,7 +37,7 @@ jobs:
       - run: pnpm run build
       # The owner's key signs only what is in main. Everything else gets a test key that is thrown away.
       - name: Take the owner's key
-        if: github.event_name == 'push'
+        if: github.ref == 'refs/heads/main'
         env:
           KEY: ${{ secrets.NYX_ANDROID_KEY }}
           PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
@@ -81,7 +81,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.android == 16
         with:
-          name: ${{ github.event_name == 'push' && 'nyx-android' || 'nyx-android-from-a-pull-request' }}
+          name: ${{ github.ref == 'refs/heads/main' && 'nyx-android' || 'nyx-android-from-a-branch' }}
           path: apps/android/nyx-android.apk
           compression-level: 0
           retention-days: 30

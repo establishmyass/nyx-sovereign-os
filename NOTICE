@@ -1,0 +1,40 @@
+Nyx
+Copyright (c) 2026 establishmyass
+
+Nyx is her own project, under the MIT license in LICENSE. Some of her files hold
+parts that were taken from other projects and changed. Each such file says so at
+its top. This is where the parts came from.
+
+
+Alma
+https://github.com/yetone/alma
+Version 0.4.3055, commit 2cdc8866e5c05b76235c099125eec08e90c97021, under the MIT license below.
+
+  In Nyx                                        From Alma
+  packages/agent/src/turn/clock.ts              electron/user-wait.ts
+  packages/agent/src/turn/guards.ts             electron/runaway-tool-input.ts, electron/reasoningLoop.ts, electron/repeatedToolCall.ts
+  packages/agent/tests/guards.spec.ts           the tests of these files
+  packages/kernel/src/hidden-secrets.ts         electron/tools/secretRedaction.ts
+  packages/kernel/tests/hidden-secrets.spec.ts  electron/tools/secretRedaction.test.ts
+
+MIT License
+
+Copyright (c) 2025-2026 yetone
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

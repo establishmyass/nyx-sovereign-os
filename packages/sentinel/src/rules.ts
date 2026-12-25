@@ -6,7 +6,7 @@
 
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
-import { NyxError } from '@nyx-os/kernel'
+import { NyxError, hideSecrets } from '@nyx-os/kernel'
 import { isLookOnlyCommand } from './look-only.ts'
 import { sendsOut } from './way-out.ts'
 import type { SentinelAction, SentinelRule } from './types.ts'
@@ -137,7 +137,8 @@ export function redactSecrets(text: string): string {
       return '[REDACTED]'
     })
   }
-  return out
+  // The kernel knows more shapes of keys. What it leaves alone, such as links, stays readable here too.
+  return hideSecrets(out)
 }
 
 /** Every string inside the arguments, whole and unescaped, so that nothing hides behind length or JSON quoting. */

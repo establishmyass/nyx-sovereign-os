@@ -1,9 +1,10 @@
 /**
- * Tool registry with JSON-Schema projection, vault secret redaction,
+ * Tool registry with JSON-Schema projection, hidden keys,
  * and pre/post-execute waterfall interception (Sentinel, CaMeL, audit).
  * @module @nyx-os/kernel/tools
  */
 
+import { HiddenSecrets } from './hidden-secrets.ts'
 import type { Disposer, NyxKernel } from './kernel.ts'
 import type { CredentialsVault } from './vault.ts'
 
@@ -45,6 +46,8 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly rawInputSchema?: Readonly<Record<string, unknown>>
   /** The tool starts a shell or another program on this server. */
   readonly runsCommands?: boolean
+  /** It works in her own workspace. So it may get a key back that was hidden from her. See `hidden-secrets.ts`. */
+  readonly usesHidden?: boolean
   /** Plain words for the owner when they are asked about this step, if its arguments alone don't say what happens. */
   readonly describe?: (args: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined
   /** The group under Settings, Permissions that this very step belongs to, when the tool's name alone doesn't say it. `isOnce` for a step that no yes to another one covers. */
@@ -147,12 +150,13 @@ export function toolToJsonSchema(tool: NyxTool<never, unknown>): NyxToolSchema {
 
 export interface ToolOutcome { ok: boolean, output: string, raw?: unknown, blocked?: boolean }
 
-/** Runtime registry executing tools through kernel pre/post waterfall guards and secret redaction. */
+/** Runtime registry executing tools through kernel pre/post waterfall guards, and hiding keys in what they bring back. */
 export class ToolRegistry {
   private readonly tools = new Map<string, NyxTool<Record<string, unknown>, unknown>>()
   private readonly kernel: NyxKernel
   /** The last step of each conversation, for tools that take one at a time. */
   private readonly lines = new Map<string, Promise<void>>()
+  private readonly hidden = new HiddenSecrets()
 
   constructor(kernel: NyxKernel) {
     this.kernel = kernel
@@ -224,15 +228,15 @@ export class ToolRegistry {
     let ok = true
     let textOutput = ''
     try {
-      rawResult = await tool.execute(preDecision.args, callCtx)
+      rawResult = await tool.execute(tool.usesHidden === true ? this.hidden.giveBack(ctx.sessionId, preDecision.args) : preDecision.args, callCtx)
       textOutput = textOf(rawResult)
     } catch (error) {
       ok = false
       textOutput = error instanceof Error ? error.message : String(error)
     }
-    if (vault !== undefined) {
-      textOutput = vault.redact(textOutput)
-    }
+    // First the keys that are saved, which she never gets back. Then everything else that looks like one.
+    if (vault !== undefined) textOutput = vault.redact(textOutput)
+    textOutput = this.hidden.hide(ctx.sessionId, textOutput)
     const durationMs = Date.now() - started
     const postEvent = await this.kernel.runWaterfall<ToolPostExecuteEvent, ToolPostExecuteEvent>(
       'tools:post-execute',

@@ -212,7 +212,10 @@ export async function* streamAnthropic(
         yield { type: 'thinking-delta', delta: delta.thinking }
       } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
         const slot = activeTools.get(idx)
-        if (slot !== undefined) slot.jsonBuf += delta.partial_json
+        if (slot !== undefined) {
+          slot.jsonBuf += delta.partial_json
+          yield { type: 'tool-input-delta', id: slot.id, name: slot.name, delta: delta.partial_json }
+        }
       }
     } else if (type === 'content_block_stop') {
       const idx = typeof event.index === 'number' ? event.index : 0

@@ -24,6 +24,7 @@ export {
   openVault,
   vaultKeyFrom,
 } from './vault.ts'
+export { HiddenSecrets, findSecret, hideSecrets } from './hidden-secrets.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
 export { guardedFetch, isBlockedPrivateIp, isHostersOwn, isLocalHost, type GuardedRequest } from './guarded-fetch.ts'

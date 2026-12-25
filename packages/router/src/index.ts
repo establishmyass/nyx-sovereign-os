@@ -300,10 +300,14 @@ export class NyxRouterService extends BaseNyxService {
       let outputTokens = 0
       let cacheReadTokens = 0
       let cacheWriteTokens = 0
+      let hasUsage = false
+      let received = 0
       try {
         const inner = await next(req)
         for await (const event of inner) {
+          if ('delta' in event) received += event.delta.length
           if (event.type === 'usage') {
+            hasUsage = true
             inputTokens += event.usage.inputTokens
             outputTokens += event.usage.outputTokens
             cacheReadTokens += event.usage.cacheReadTokens
@@ -317,6 +321,11 @@ export class NyxRouterService extends BaseNyxService {
         }
         throw error
       } finally {
+        // An answer that is stopped in the middle never says what it cost. It still costs, so count it roughly.
+        if (!hasUsage && received > 0) {
+          inputTokens = Math.ceil(JSON.stringify([req.systemPrompt, req.tools, req.messages.map(({ attachments: _files, ...message }) => message)]).length / 4)
+          outputTokens = Math.ceil(received / 4)
+        }
         const rule = resolveModelPricing(provider, model, customPricing)
         const retailUsd = estimateUsageCostUsd(rule, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
         const costUsd = zeroCashMarginal ? 0 : retailUsd
