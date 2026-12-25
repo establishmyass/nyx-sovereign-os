@@ -193,17 +193,19 @@ export async function* streamGemini(
     const meta = chunk.usageMetadata as {
       promptTokenCount?: number
       candidatesTokenCount?: number
+      thoughtsTokenCount?: number
       cachedContentTokenCount?: number
     } | undefined
     if (meta !== undefined) {
       inputTokens = meta.promptTokenCount ?? inputTokens
-      outputTokens = meta.candidatesTokenCount ?? outputTokens
+      // Google counts what the model thinks apart from the answer, and charges both the same.
+      outputTokens = meta.candidatesTokenCount === undefined && meta.thoughtsTokenCount === undefined ? outputTokens : (meta.candidatesTokenCount ?? 0) + (meta.thoughtsTokenCount ?? 0)
       cacheReadTokens = meta.cachedContentTokenCount ?? cacheReadTokens
     }
   }
 
   if (stopReason === undefined) throw cutOff(endpoint)
 
-  yield { type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens } }
+  yield { type: 'usage', usage: { inputTokens: Math.max(0, inputTokens - cacheReadTokens), outputTokens, cacheReadTokens } }
   yield { type: 'done', stopReason, routeUsed: `${endpoint.provider}/${endpoint.model}` }
 }
