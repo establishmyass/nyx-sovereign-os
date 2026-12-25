@@ -78,6 +78,8 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     await expect(workspace.run('fs_read', { path: 'gone.txt' })).rejects.toThrow('ENOENT')
     writeFileSync(join(root, 'rows.csv'), 'name,age\nLan,7\n')
     expect(await workspace.run('data_query', { filePath: 'rows.csv', sql: 'select age from dataset' })).toMatchObject({ rows: [{ age: 7 }] })
+    // She can call the table what she likes.
+    expect(await workspace.run('data_query', { jsonRows: '[{"n":1},{"n":2}]', sql: 'select sum(n) as all_of_it from (select n from "rows" where n > 1)' })).toMatchObject({ rows: [{ all_of_it: 2 }] })
     expect(await workspace.run('git_ops', { op: 'status' })).toMatchObject({ ok: false })
   })
 
@@ -88,7 +90,7 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     expect(await workspace.save('mail', 'evil.txt', Buffer.from('two'))).toBe('mail/2 evil.txt')
     await expect(workspace.save('../mail', 'x', Buffer.from(''))).rejects.toThrow('outside')
     expect((await workspace.take('mail/evil.txt', 100)).content.toString()).toBe('one')
-    for (const path of ['link.txt', '../secret.txt', join(folder, 'secret.txt')]) await expect(workspace.take(path, 100), path).rejects.toThrow('Only files in her workspace')
+    for (const path of ['link.txt', '../secret.txt', join(folder, 'secret.txt')]) await expect(workspace.take(path, 100), path).rejects.toThrow(/Only files in her workspace|can't be taken from her workspace/)
     await expect(workspace.take('mail/evil.txt', 2)).rejects.toThrow('too large')
     const file = await workspace.open('mail/2 evil.txt')
     expect(file).toMatchObject({ name: '2 evil.txt', size: 3 })
