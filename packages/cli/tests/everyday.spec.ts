@@ -108,6 +108,8 @@ describe('what she sees and does every day', () => {
       { toolCalls: [{ name: 'fs_write', arguments: { path: 'a.txt', content: 'one' } }] },
       { content: 'I wrote it.\n\n**VERIFIED:** a.txt holds one line.' },
       { content: 'I think that is fine.' },
+      { content: 'Should be fine, yes.' },
+      { content: 'I looked at it.' },
       { content: 'VERIFIED: b.txt is there and empty.' },
     ])
     const alerts: string[] = []
@@ -118,11 +120,13 @@ describe('what she sees and does every day', () => {
     expect(os.missions.getMission(mission.id)?.steps[0]?.evidence).toBe('a.txt holds one line.')
     expect((await os.missions.runAutopilotStep()).outcome).toBe('blocked')
     expect(seen(2)).toContain('Done before: Write a.txt. a.txt holds one line.')
+    // She was asked once more for the last line before the owner heard about it.
+    expect(seen(3)).toContain('You stopped before the last line')
     expect(alerts).toEqual(['Stuck: Two files'])
 
     os.missions.resumeMission(mission.id, 'b.txt may stay empty.')
     expect((await os.missions.runAutopilotStep()).outcome).toBe('completed')
-    expect(seen(3)).toContain('The owner added: b.txt may stay empty.')
+    expect(seen(4)).toContain('The owner added: b.txt may stay empty.')
     expect(alerts).toEqual(['Stuck: Two files', 'Done: Two files'])
   })
 
