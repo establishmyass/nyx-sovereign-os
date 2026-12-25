@@ -47,7 +47,8 @@ const telegram = await startTelegramStandin()
 const model = await startDeepSeekStandin({
   replies: (request) => {
     const asked = request.messages.findLastIndex(message => message.role === 'user')
-    const words = String(request.messages[asked]?.content ?? '')
+    // With a picture it is a list of parts.
+    const words = [request.messages[asked]?.content ?? ''].flat().map(part => part.text ?? part).join('\n')
     const part = parts.findLast(item => item.pattern.test(words))
     const step = request.messages.slice(asked + 1).filter(message => message.role === 'assistant').length
     return part?.replies[Math.min(step, part.replies.length - 1)] ?? { content: 'Okay.' }
