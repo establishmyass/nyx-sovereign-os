@@ -44,13 +44,19 @@ export class PrivateWords {
       const parts = plain(text).toUpperCase().match(/[A-Z\d]+/g) ?? []
       for (let at = 0; at < parts.length; at += 1) for (let many = 1; many <= 3; many += 1) {
         const senders = known.codes.get(parts.slice(at, at + many).join(''))
-        if (senders !== undefined && ![...senders].some(sender => site === sender || site.endsWith(`.${sender}`) || sender.endsWith(`.${site}`))) return true
+        if (senders !== undefined && !isFrom(senders, site)) return true
       }
     }
     for (const run of runsOf(text, RUN)) if (known.runs.has(run)) return true
     for (const run of runsOf(text, OWNERS_RUN)) if (known.runs.has(run)) return true
     for (const mark of marksOf(text)) if (known.marks.has(mark)) return true
     return false
+  }
+
+  /** Whether what was typed in small pieces begins such a code, as it goes into a row of boxes. */
+  startsCode(sessionId: string, row: string, site: string): boolean {
+    const typed = bareCode(row)
+    return typed.length > 1 && [...this.sessions.get(sessionId)?.codes ?? []].some(([code, senders]) => code.startsWith(typed) && !isFrom(senders, site))
   }
 
   pass(from: string, to: string): void {
@@ -64,7 +70,16 @@ export class PrivateWords {
   }
 }
 
+const isFrom = (senders: ReadonlySet<string>, site: string): boolean => [...senders].some(sender => site === sender || site.endsWith(`.${sender}`) || sender.endsWith(`.${site}`))
 const bareCode = (code: string): string => code.replace(/[ -]/g, '').toUpperCase()
+/** Words that stand beside a code in a mail, in the languages that the app speaks and some others. */
+const ABOUT_CODE = /(?:\b(?:codes?|pin|otp|tan|passcode|password|kod|c[oó]digo|codice|verif\w*|confirm\w*|authenti\w*|(?:sign|log)(?:ing)?.?in|enter|use|type|expires?)\b|code\b|passwort|kennwort|mã|xác (?:nhận|minh|thực)|验证码|驗證碼|代码|代碼|校验码|動態密碼|动态密码)/i
+/** A code of digits, or of capitals and digits, also behind the letters of a site: G-482913. */
+const WITH_DIGITS = /(?<![\w@./:-])(?:[A-Z]{1,4}-)?(?=[A-Z\d -]*\d)[A-Z\d]{2,8}(?:[ -]?[A-Z\d]{2,8})?(?![\w@])/g
+/** Only capitals make a code when the sentence says so, or when they stand alone in their line. */
+const LETTERS = /(?:\b(?:code|pin|otp|passcode|kod|c[oó]digo|codice)|code|mã(?: xác \S+)?|验证码|驗證碼|代码|代碼)\s*(?:is|ist|es|est|là|是|为|為|:|：)*\s*["“']?([A-Z]{4,10}(?:-[A-Z]{3,6})?)(?![\w@])/gi
+const ALONE = /^\s*([A-Z]{4,10}(?:-[A-Z]{3,6})?)\s*$/
+
 /** Codes such as "Your code is 483920", with the site of whoever sent the mail that holds them. */
 function* codesIn(text: string): Generator<readonly [string, string]> {
   let mails: unknown
@@ -72,11 +87,25 @@ function* codesIn(text: string): Generator<readonly [string, string]> {
   for (const mail of mails as unknown[]) {
     const from = typeof mail === 'object' && mail !== null && 'from' in mail ? String(mail.from) : ''
     const site = /@([\w.-]+)/.exec(from)?.[1]?.toLowerCase().replace(/\.+$/, '') ?? ''
-    const words = typeof mail === 'string' ? mail : JSON.stringify(mail)
-    for (const [part] of words.matchAll(/.{0,60}(?:\b(?:code|pin|otp|passcode|password|kod|c[oó]digo)\b|mã|验证码|驗證碼|代码|代碼).{0,120}/gis)) {
-      for (const [code] of part.matchAll(/(?<![\w@./:-])(?=[A-Z\d -]*\d)[A-Z\d]{2,8}(?:[ -]?[A-Z\d]{2,8})?(?![\w@])/g)) if (bareCode(code).length >= 4 && bareCode(code).length <= 12 && !/^(?:19|20)\d\d$/.test(code)) yield [bareCode(code), site]
+    // As it is read, with its lines.
+    const words = typeof mail === 'string' ? mail : textsIn(mail).join('\n')
+    if (!ABOUT_CODE.test(words)) continue
+    const lines = words.split(/\r?\n/)
+    for (let at = 0; at < lines.length; at += 1) {
+      // The code often stands in a line of its own, some lines below the words about it.
+      if (!ABOUT_CODE.test(lines.slice(Math.max(0, at - 4), at + 3).join('\n'))) continue
+      const line = (lines[at] ?? '').slice(0, 2000)
+      for (const [whole] of line.matchAll(WITH_DIGITS)) for (const code of new Set([whole, whole.replace(/^[A-Z]{1,4}-/, '')])) if (bareCode(code).length >= 4 && bareCode(code).length <= 12 && !/^(?:19|20)\d\d$/.test(code)) yield [bareCode(code), site]
+      for (const [, code = ''] of line.matchAll(LETTERS)) if (code === code.toUpperCase()) yield [bareCode(code), site]
+      const alone = ALONE.exec(line)?.[1]
+      if (alone !== undefined && /code|mã|验证码|驗證碼|代码|代碼|\b(?:otp|pin|kod|c[oó]digo|codice)\b/i.test(lines.slice(Math.max(0, at - 3), at).join(' '))) yield [bareCode(alone), site]
     }
   }
+}
+/** Every text that stands in what a tool said. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'string') return [value]
+  return typeof value === 'object' && value !== null ? Object.values(value).flatMap(textsIn) : []
 }
 
 /** Every group of so many words in a row, as numbers. Signs between the words don't count, and neither do %20 and capitals. */

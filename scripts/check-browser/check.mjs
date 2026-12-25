@@ -156,6 +156,67 @@ await check('she waits for what comes later, and reads a long page in parts', as
   has(await use({ op: 'click', target: numberOf(whole, 'Open 40') }), '/near?40')
   has(await use({ op: 'back' }), 'Line ')
 })
+/** A step as the app takes it: what it does to others is found out first, then the page may change, and then it runs. */
+const judged = async (args, meanwhile) => { const found = tool.groupOf(args, about); await meanwhile?.(); return use(args).then(said => ({ found, said }), error => ({ found, error: error.message })) }
+await check('a press does only what was asked about, also when the page changes in the meantime', async () => {
+  for (const how of ['number', 'point']) {
+    const said = await use({ op: 'open', url: `${web.here}/changing` })
+    const button = numberOf(said, 'Look inside')
+    const { found, error } = await judged({ op: 'click', target: how === 'number' ? button : '60,35' }, () => wait(3500))
+    if (found !== undefined) throw new Error('Nobody would have to be asked at first.')
+    has(error ?? 'It was pressed.', 'The page changed: this would press button "Buy now for $900" now')
+    has(await use({ op: 'look' }), 'Nothing pressed')
+  }
+  let said = await use({ op: 'open', url: `${web.here}/surprise` })
+  const send = numberOf(said, 'Send')
+  await use({ op: 'click', target: numberOf(said, 'Wait for it') })
+  has((await judged({ op: 'click', target: send }, () => wait(2500))).error ?? 'It was pressed.', 'Look again')
+})
+await check('what she types stays on the page that it is for', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/thief` })
+  const args = { op: 'type', target: numberOf(said, 'Your words'), text: 'grandpa is ill' }
+  if (tool.handsTo(args, about).site !== '127.0.0.1') throw new Error('It has the wrong site.')
+  has((await judged(args)).error ?? 'It was typed.', 'took the cursor away')
+  hasNot(await use({ op: 'look' }), 'It has')
+  // By the cursor alone it would go to the other site, and that is what counts.
+  if (tool.handsTo({ op: 'type', text: 'x' }, about).site !== 'localhost') throw new Error('The cursor is in the frame.')
+  said = await use({ op: 'open', url: `${web.here}/written` })
+  if (tool.handsTo({ op: 'type', target: numberOf(said, 'Written inside'), text: 'x' }, about).site !== 'localhost') throw new Error('A frame without an address belongs to the page that wrote it.')
+})
+await check('Enter counts for the form that it sends, by its number and by the cursor, and for a button far down', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/comment` })
+  const field = numberOf(said, 'What do you think\\?')
+  const group = args => tool.groupOf(args, about)?.group
+  if (group({ op: 'type', target: field, text: 'Fine', enter: true }) !== 'messages') throw new Error('The first words would go out unasked.')
+  if (group({ op: 'type', target: field, text: 'Fine' }) !== undefined) throw new Error('Typing alone sends nothing.')
+  said = await use({ op: 'type', target: field, text: 'Fine' })
+  for (const step of [{ op: 'key', text: 'Enter ' }, { op: 'type', text: 'x', enter: true }, { op: 'click', target: numberOf(said, 'Go') }]) if (group(step) !== 'messages') throw new Error(`${JSON.stringify(step)} would go out unasked.`)
+  await use({ op: 'open', url: `${web.here}/low` })
+  await wait(500)
+  hasNot(await use({ op: 'look' }), 'Place order')
+  for (const text of ['Enter', 'Space']) if (group({ op: 'key', text }) !== 'money') throw new Error(`${text} would order unasked.`)
+  await use({ op: 'open', url: `${web.here}/card` })
+  said = await use({ op: 'look' })
+  if (group({ op: 'click', target: numberOf(said, 'Continue') }) !== 'money') throw new Error('A card is asked for further down.')
+})
+await check('a number stays with its thing, also when several steps come at once', async () => {
+  const said = await use({ op: 'open', url: `${web.here}/form` })
+  const [name, mail, words] = ['Your name', 'Mail', 'Words on the cake'].map(word => numberOf(said, word))
+  await Promise.all([use({ op: 'type', target: name, text: 'Joe' }), use({ op: 'type', target: words, text: 'Hi' }), use({ op: 'type', target: mail, text: 'joe@example.com' })])
+  has(await use({ op: 'look' }), `[${name} field "Your name", holds "Joe"`, `[${mail} field "Mail", holds "joe@example.com"`, `[${words} field "Words on the cake", holds "Hi"`)
+  // The next page never gets a number again that stood on this one.
+  const next = await use({ op: 'open', url: `${web.here}/long` })
+  hasNot(next, `[${name} `, `[${words} `)
+  await use({ op: 'click', target: name }).then(() => { throw new Error('An old number was pressed.') }, (error) => { has(error.message, `There is no number ${name}`) })
+})
+await check('she copies and pastes, and the owner is asked where it goes', async () => {
+  const said = await use({ op: 'open', url: `${web.here}/copy` })
+  await use({ op: 'click', target: numberOf(said, 'one') })
+  for (const text of ['Control+A', 'Control+C']) await use({ op: 'key', text })
+  await use({ op: 'click', target: numberOf(said, 'Second') })
+  if (JSON.stringify(tool.handsTo({ op: 'key', text: 'Control+V' }, about)) !== '{"site":"127.0.0.1"}') throw new Error('Nobody would know where it goes.')
+  has(await use({ op: 'key', text: 'Control+V' }), '"Second", holds "blue teapot"')
+})
 const PASSWORD = 'k9-Violet!moon'
 const CODE = 'JBSWY3DPEHPK3PXP'
 await check('a saved login is filled in step by step, with its code, and she never sees it', async () => {

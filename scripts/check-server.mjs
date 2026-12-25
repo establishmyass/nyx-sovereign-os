@@ -180,8 +180,9 @@ try {
   cookie = ''
   check((await call('/api/browser/frame')).status === 401 && (await call('/api/browser/input', { kind: 'key', key: 'Tab' })).status === 401, 'and a stranger doesn\'t')
   cookie = owner
-  const number = /\[(\d+) link/.exec(page)?.[1]
-  check(number !== undefined, 'every link there has a number', page)
+  const whole = await browses({ op: 'read' })
+  const number = /\[(\d+) link/.exec(whole)?.[1]
+  check(number !== undefined, 'every link there has a number', whole)
   const next = await browses({ op: 'click', target: number })
   check(/ https:\/\/(?!example\.com)[\w.-]+/.test(next), 'she presses a link, and is on the next page', next)
 

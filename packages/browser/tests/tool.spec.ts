@@ -7,23 +7,27 @@ const CONTEXT = { ...ABOUT, actor: 'agent' } as NyxToolCallContext
 const LOGIN: SavedLogin = { id: 'a1', site: 'shop.example', user: 'sam', hasCode: false, savedAt: 1 }
 
 /** Her browser as she last saw it, without a real one: a page of the shop, with a form that posts and one that only searches. */
-function standIn(url: string, told: string[], state: { active?: string, dialog?: { type: string, message: string } } = {}): HerBrowser {
+function standIn(url: string, told: string[], state: { active?: string, dialog?: { type: string, message: string }, takesCard?: boolean } = {}): HerBrowser {
   const host = new URL(url).host
   const marks = [
     { what: 'field', name: 'Search', sends: 'Go', y: 0 }, { what: 'button', name: 'Go', y: 40 },
-    { what: 'field', name: 'Message', sends: 'Send', posts: true, y: 80 }, { what: 'button', name: 'Send', y: 120 },
+    { what: 'field', name: 'Message', sends: 'Send', posts: true, isFilled: true, y: 80 }, { what: 'button', name: 'Send', y: 120 },
     { what: 'button', name: 'Place order', y: 160 }, { what: 'button', name: 'Create account', y: 200 },
-    { what: 'link', name: 'Share your idea', href: 'https://shop.example/ideas', y: 240 }, { what: 'link', name: 'Delete', href: 'https://shop.example/delete/7', y: 280 },
+    { what: 'link', name: 'Share your idea', isWay: true, y: 240 }, { what: 'link', name: 'Delete', isWay: true, y: 280 },
     { what: 'checkbox', name: 'Gift wrap', y: 320 }, { what: 'button', name: '', y: 360 }, { what: 'field', name: 'Card number', sends: 'Pay now', posts: true, y: 400 },
-  ].map(mark => ({ x: 20, width: 200, height: 30, host, ...mark, isActive: mark.name === state.active }))
+    { what: 'button', name: 'Continue', isSender: true, posts: true, isFilled: true, y: 440 }, { what: 'button', name: 'Go on', isSender: true, posts: true, isFilled: true, y: 480 }, { what: 'link', name: 'Sign up', isWay: true, y: 520 },
+    { what: 'field', name: 'Card of the bank', host: 'pay.example', y: 560 },
+  ].map((mark, i) => ({ number: i + 1, x: 20, width: 200, height: 30, host, ...mark }))
+  const keyboard = marks.filter(mark => mark.name === state.active).map(on => ({ on, isHere: true }))
   const logins = {
     list: () => [LOGIN],
     isFor: (login: SavedLogin, at: string) => login.site === at || login.alsoAt?.includes(at) === true,
+    isUsedByOwner: (at: string) => at === 'used.example',
     allowAt: (id: string, at: string) => { told.push(`allow ${id} at ${at}`) },
   } as unknown as LoginBook
   const browser = new HerBrowser({ address: { door: '/nowhere' }, workspace: () => { throw new Error('No files here.') }, logins })
   // What the last look left behind.
-  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks, dialog: state.dialog }]]), current: new Map([['one', 'page']]) })
+  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks, things: new Map(marks.map(mark => [mark.number, mark])), keyboard, takesCard: state.takesCard === true, dialog: state.dialog }]]), current: new Map([['one', 'page']]) })
   const say = (what: string) => (...args: unknown[]) => { told.push(`${what} ${JSON.stringify(args)}`); return Promise.resolve({ text: 'done' }) }
   return Object.assign(browser, { signIn: say('sign in'), click: say('click'), look: say('look'), inOwnersHands: async (_owner: string, work: () => Promise<boolean>) => work() })
 }
@@ -39,7 +43,9 @@ describe('what the owner is asked about her browser', () => {
       { op: 'open', url: 'https://other.example' }, { op: 'look', picture: true }, { op: 'read' }, { op: 'scroll', amount: 2 }, { op: 'tabs' }, { op: 'back' }, { op: 'wait', text: 'x' }, { op: 'hover', target: 5 }, { op: 'hand_over', reason: 'x' },
       { op: 'type', target: 3, text: 'Buy now' }, { op: 'type', target: 1, text: 'teapot', enter: true }, { op: 'key', text: 'Tab' }, { op: 'click', target: 2 }, { op: 'click', target: 1 }, { op: 'click', target: 9 }, { op: 'click', target: 10 }, { op: 'click', target: 99 },
       // A link that only leads somewhere, whatever it is called.
-      { op: 'click', target: 7 },
+      { op: 'click', target: 7 }, { op: 'click', target: 14 },
+      // The next step of an order orders nothing yet.
+      { op: 'click', target: 12 },
     ]) {
       expect(tool.groupOf?.(args, ABOUT), JSON.stringify(args)).toBeUndefined()
       expect(tool.needsYes?.(args, ABOUT)).toBeUndefined()
@@ -49,6 +55,7 @@ describe('what the owner is asked about her browser', () => {
   it('counts a key for what it presses, and yes for what the page asks', () => {
     const groupAt = (state: object, args: object): string | undefined => createBrowserTool(standIn('https://shop.example/x', told, state), { handOver: async () => true }).groupOf?.(args as Record<string, unknown>, ABOUT)?.group
     for (const key of ['Enter', 'Space', ' ']) expect(groupAt({ active: 'Place order' }, { op: 'key', text: key })).toBe('money')
+    for (const key of ['Enter ', ' enter', 'RETURN', 'Control+Enter', '', undefined]) expect(groupAt({ active: 'Place order' }, { op: 'key', text: key }), String(key)).toBe('money')
     expect(groupAt({ active: 'Place order' }, { op: 'type', text: 'a b' })).toBe('money')
     expect(groupAt({ active: 'Place order' }, { op: 'key', text: 'Tab' })).toBeUndefined()
     expect(groupAt({ active: 'Gift wrap' }, { op: 'key', text: 'Space' })).toBeUndefined()
@@ -72,6 +79,41 @@ describe('what the owner is asked about her browser', () => {
     expect(groupOf({ op: 'key', target: 11, text: 'Enter' })).toBe('money shop.example')
     expect(groupOf({ op: 'new_login', login: 'x' })).toBe('accounts shop.example')
     expect(groupOf({ op: 'upload', paths: ['a.txt'] })).toBe('messages shop.example')
+    // Whatever stands on it, this button hands over what was filled in.
+    expect(groupOf({ op: 'click', target: 13 })).toBe('messages shop.example')
+    // To hold and to let go is a press as well, and so is a button that wants a file.
+    expect(groupOf({ op: 'drag', target: '700,20', to: 5 })).toBe('money shop.example')
+    expect(groupOf({ op: 'drag', target: 5, to: 5 })).toBe('money shop.example')
+    expect(groupOf({ op: 'upload', target: 5, paths: ['a.txt'] })).toBe('money shop.example')
+    // The first words in an empty form go out with Enter, and without words nothing does.
+    expect(groupOf({ op: 'type', target: 11, text: '1', enter: true })).toBe('money shop.example')
+  })
+
+  it('takes every next step for the last one where a card is asked for', () => {
+    const tool = createBrowserTool(standIn('https://shop.example/x', told, { takesCard: true }), { handOver: async () => true })
+    for (const target of [12, 13]) expect(tool.groupOf?.({ op: 'click', target }, ABOUT)?.group).toBe('money')
+    expect(tool.groupOf?.({ op: 'click', target: 2 }, ABOUT)).toBeUndefined()
+  })
+
+  it('says to which site words and files go, also those that nobody can read before', () => {
+    const tool = createBrowserTool(standIn('https://shop.example/x', told, { active: 'Card of the bank' }), { handOver: async () => true })
+    const to = (args: object): unknown => tool.handsTo?.(args as Record<string, unknown>, ABOUT)
+    expect(to({ op: 'type', target: 3, text: 'hi' })).toEqual({ site: 'shop.example', text: 'hi' })
+    // A field of another site inside this page, by its number and by the cursor.
+    for (const args of [{ target: 15 }, {}]) expect(to({ op: 'type', text: 'hi', ...args })).toEqual({ site: 'pay.example', text: 'hi' })
+    for (const key of ['Control+V', 'meta+v', 'Shift+Control+V', 'Shift+Insert', ' ctrl + v ']) expect(to({ op: 'key', text: key }), key).toEqual({ site: 'pay.example', text: undefined })
+    for (const key of ['Control+C', 'Tab', 'v+Control', 'Insert']) expect(to({ op: 'key', text: key }), key).toBeUndefined()
+    expect(to({ op: 'key', text: '7' })).toEqual({ site: 'pay.example', text: '7' })
+    expect(to({ op: 'upload', target: 13, paths: ['a'] })).toEqual({ site: 'shop.example', text: undefined })
+    expect(to({ op: 'drag', target: 3, to: 15 })).toEqual({ site: 'pay.example', text: undefined })
+    expect([to({ op: 'drag', target: 3, to: 4 }), to({ op: 'click', target: 3 }), to({ op: 'look' })]).toEqual([undefined, undefined, undefined])
+  })
+
+  it('tells pages that the owner uses from sites that they chose for her', () => {
+    const at = (url: string): unknown => toolAt(url).readsPrivate?.(ABOUT)
+    expect(at('https://shop.example/x')).toEqual({ site: 'shop.example', mayTake: true })
+    expect(at('https://used.example/x')).toEqual({ site: 'used.example', mayTake: false })
+    expect(at('https://other.example/x')).toBeUndefined()
   })
 
   it('believes her when she says that a step does more than the page shows, and never less', () => {
@@ -104,7 +146,7 @@ describe('what the owner is asked about her browser', () => {
     expect(own.groupOf?.({ op: 'sign_in' }, ABOUT)).toEqual({ group: 'accounts', site: '' })
     expect(own.needsYes?.({ op: 'sign_in' }, ABOUT)).toBeUndefined()
     await own.execute({ op: 'sign_in' }, CONTEXT)
-    expect(told).toEqual(['sign in ["one","a1"]'])
+    expect(told).toEqual([expect.stringMatching(/^sign in \["one","a1",\{.*"host":"shop\.example"/)])
 
     const other = toolAt('https://login.shop.example/x')
     const step = { op: 'sign_in', login: 'a1' }
@@ -112,7 +154,7 @@ describe('what the owner is asked about her browser', () => {
     expect(other.groupOf?.(step, ABOUT)).toEqual({ group: 'accounts', site: 'login.shop.example' })
     expect(other.needsYes?.(step, ABOUT)).toMatch(/saved for shop\.example, and this page is login\.shop\.example.*the password goes to this page/)
     await other.execute(step, CONTEXT)
-    expect(told.slice(1)).toEqual(['allow a1 at login.shop.example', 'sign in ["one","a1"]'])
+    expect(told.slice(1)).toEqual(['allow a1 at login.shop.example', expect.stringMatching(/^sign in \["one","a1",\{.*"host":"login\.shop\.example"/)])
     // A yes counts once, and a no for one page is no yes for it later.
     await expect(other.execute(step, CONTEXT)).rejects.toThrow('after the owner was asked')
     other.needsYes?.(step, ABOUT)

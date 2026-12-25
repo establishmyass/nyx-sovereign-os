@@ -26,7 +26,7 @@ describe.each(['folder', 'door'])('the program of a plugin in a %s', (kind) => {
     for (const program of started) program.kill()
     await workspace.close()
     standin?.close()
-    rmSync(folder, { recursive: true, force: true })
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   const start = async (code: string, more: { readonly env?: Record<string, string>, readonly name?: string } = {}): Promise<RunningProgram> => {

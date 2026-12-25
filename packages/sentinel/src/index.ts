@@ -120,6 +120,7 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly addresses = new AddressBook()
   private readonly ownerWords = new Map<string, string>()
   private readonly leases = new Map<string, TrustLease>()
+  private readonly typedRows = new Map<string, { readonly site: string, readonly text: string }>()
   /** Calls in this process that wait for an answer. */
   private readonly waiting = new Map<string, (status: ApprovalStatus) => void>()
   private readonly startedSteps = new Map<string, string>()
@@ -353,7 +354,8 @@ export class NyxSentinelService extends BaseNyxService {
         const { sessionId } = req.ctx
         const activeTaint = this.taintTracker.inspectSession(sessionId)
         // Thirty minutes count for the same kind of step on the same site, and not for all that this tool can do.
-        const kind = ownGroup === undefined ? req.toolName : `${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()
+        const kind = ownGroup === undefined ? req.toolName : `${`${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()}${ownGroup.isOnce === true ? ONCE : ''}`
+        const once = `${req.toolName}${ONCE}`
         const leaseActive = this.hasActiveLease(sessionId, kind) && canTrust(kind)
         const isFresh = this.taintTracker.isFresh(sessionId)
         // In a workspace apart from her memory and keys, a program may do what it likes, as long as it stays in there.
@@ -361,37 +363,38 @@ export class NyxSentinelService extends BaseNyxService {
         const isMinor = isMinorStep(req.toolName, req.args) && !(isFresh && !isInside && (activeTaint?.suspicious === true || this.taintTracker.hasReadPrivate(sessionId)))
         if (activeTaint?.suspicious === true && isPrivilegedSinkTool(req.toolName, req.args) && !isMinor) {
           const reason = `Something she read with ${activeTaint.sourceTool} looks like an attempt to give her orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
-          return this.handleAskHold(req, 'camel-ask', reason, next)
+          return this.handleAskHold(req, 'camel-ask', reason, next, once)
         }
 
         if (activeTaint !== undefined && writesLastingWords(req.toolName, req.args) && !leaseActive && !this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? '')) {
-          return this.handleAskHold(req, 'camel-lasting-ask', `She read outside content in this chat (${activeTaint.sourceTool}), and now wants to write something that she will keep in mind in every chat. Check that you want all of it.`, next)
+          return this.handleAskHold(req, 'camel-lasting-ask', `She read outside content in this chat (${activeTaint.sourceTool}), and now wants to write something that she will keep in mind in every chat. Check that you want all of it.`, next, once)
         }
 
         if (this.isWorkspaceOpen() && req.toolName === 'fs_edit') await this.rememberClean(req)
-        if (activeTaint !== undefined && !leaseActive && isInside && this.taintTracker.hasPrivateAccess(sessionId)) {
+        // Thirty minutes for sending are none for private words, or for an address that could carry them.
+        if (activeTaint !== undefined && isInside && this.taintTracker.hasPrivateAccess(sessionId)) {
           const way = await this.wayOut(sessionId, req.args, activeTaint.suspicious)
-          if (way !== undefined) {
+          if (way !== undefined && !(leaseActive && way.tag === 'camel-trifecta-ask')) {
             return this.handleAskHold(req, way.tag, `She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${way.what}. Check that it holds nothing private.`, (approved) => {
               this.trustAddresses(way.addresses.join('\n'))
               this.addresses.note(sessionId, way.addresses.join('\n'), true, () => true)
               return next(approved)
-            })
+            }, way.tag === 'camel-trifecta-ask' ? req.toolName : once)
           }
-        } else if (activeTaint !== undefined && !leaseActive && this.taintTracker.hasPrivateAccess(sessionId)) {
-          if (isExternalEgressSinkTool(req.toolName, req.args) && !isMinor) {
+        } else if (activeTaint !== undefined && this.taintTracker.hasPrivateAccess(sessionId)) {
+          if (!leaseActive && isExternalEgressSinkTool(req.toolName, req.args) && !isMinor) {
             return this.handleAskHold(req, 'camel-trifecta-ask', `She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${req.toolName === 'mesh_iot_control' ? 'change something at home. Check that you want it' : 'send something out. Check that it holds nothing private'}.`, next)
           }
           const others = tool?.seenByOthers?.(req.args)
           if (others !== undefined) {
-            return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next)
+            return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next, once)
           }
           const site = this.takesPrivateWords(sessionId, tool?.handsTo?.(req.args, { sessionId }))
           if (site !== undefined) {
             return this.handleAskHold(req, 'camel-private-ask', `She wants to hand words from your own data to ${site}, a site that you didn't name in this chat. Check that they may go there.`, (approved) => {
               this.allowSite(sessionId, site)
               return next(approved)
-            })
+            }, once)
           }
           // A chat app opens the links in a message by itself, to show what is behind them.
           const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'browser' && req.args.op === 'open' ? [String(req.args.url ?? '').replace(/^([^#?]*)(\?[^#]*)?#/, (_, page: string, query?: string) => `${page}${query === undefined ? '?' : `${query}&`}`)] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
@@ -401,7 +404,7 @@ export class NyxSentinelService extends BaseNyxService {
               this.trustAddresses(opens.join('\n'))
               this.addresses.note(sessionId, opens.join('\n'), true, () => true)
               return next(approved)
-            })
+            }, once)
           }
         }
 
@@ -432,8 +435,8 @@ export class NyxSentinelService extends BaseNyxService {
         if (ownersSite !== undefined) {
           this.taintTracker.markPrivateAccess(event.ctx.sessionId, true)
           this.privateWords.note(event.ctx.sessionId, event.output)
-          // What stands there may be written there.
-          this.allowSite(event.ctx.sessionId, ownersSite)
+          // What stands there may be written there, when the owner chose this site for her.
+          if (ownersSite.mayTake) this.allowSite(event.ctx.sessionId, ownersSite.site)
         }
         const texts = await this.textsOf(event)
         const isFromPrograms = this.isFromPrograms(event, texts)
@@ -528,7 +531,15 @@ export class NyxSentinelService extends BaseNyxService {
   /** The site that a step in her browser gives private words to, when the owner neither named nor allowed it here. */
   private takesPrivateWords(sessionId: string, handed: { readonly site: string, readonly text: string | undefined } | undefined): string | undefined {
     if (handed === undefined || this.addresses.isOwners(sessionId, handed.site) || this.approvedSites.get(sessionId)?.has(handed.site) === true) return undefined
-    return handed.text === undefined || this.privateWords.holds(sessionId, handed.text, handed.site) ? handed.site : undefined
+    const row = this.rowOf(sessionId, handed.site, handed.text)
+    return handed.text === undefined || this.privateWords.holds(sessionId, handed.text, handed.site) || (row !== handed.text && this.privateWords.startsCode(sessionId, row, handed.site)) ? handed.site : undefined
+  }
+  /** What was typed in small pieces one after the other, as a code goes into a row of boxes. */
+  private rowOf(sessionId: string, site: string, text: string = ''): string {
+    const last = this.typedRows.get(sessionId)
+    const row = [...text].length > 4 ? text : `${last?.site === site ? last.text.slice(-40) : ''}${text}`
+    this.typedRows.set(sessionId, { site, text: [...text].length > 4 ? '' : row })
+    return row
   }
   private allowSite(sessionId: string, site: string): void { this.approvedSites.set(sessionId, new Set([...this.approvedSites.get(sessionId) ?? [], site])) }
 
@@ -998,7 +1009,7 @@ function explainRefusal(status: ApprovalStatus, reason: string): string {
 
 function toPending(record: ApprovalRecord): PendingImApproval {
   const { code, sessionId, runId, toolName, reason, expiresAt, createdAt, detail } = record
-  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName, reason, expiresAt, createdAt, detail, canTrust: canTrust(toolName), ...(needsDevice(toolName) ? { needsDevice: true } : {}) }
+  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName: toolName.replace(ONCE, ''), reason, expiresAt, createdAt, detail, canTrust: canTrust(toolName), ...(needsDevice(toolName) ? { needsDevice: true } : {}) }
 }
 
 /** What these write comes back in other chats. */
@@ -1039,8 +1050,10 @@ function textOf(path: string): string {
 /** The files that a step names in its answer. */
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 
+/** Stands behind the name of a step when the question is about this one step alone. */
+const ONCE = ':once'
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over))$/.test(toolName)
+const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over))$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 

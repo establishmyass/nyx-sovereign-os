@@ -47,12 +47,14 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly runsCommands?: boolean
   /** Plain words for the owner when they are asked about this step, if its arguments alone don't say what happens. */
   readonly describe?: (args: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined
-  /** The group under Settings, Permissions that this very step belongs to, when the tool's name alone doesn't say it. */
-  readonly groupOf?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly group: string, readonly site: string } | undefined
-  /** The site that this step hands words or files to, for a step that types or uploads there. Without a text it is a file. */
+  /** The group under Settings, Permissions that this very step belongs to, when the tool's name alone doesn't say it. `isOnce` for a step that no yes to another one covers. */
+  readonly groupOf?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly group: string, readonly site: string, readonly isOnce?: boolean } | undefined
+  /** The steps of one conversation run one after the other, also when she asks for several at once. */
+  readonly isOneByOne?: boolean
+  /** The site that this step hands words or files to, for a step that types or uploads there. Without a text it is something that can't be read before. */
   readonly handsTo?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly site: string, readonly text: string | undefined } | undefined
-  /** The site whose page she reads now, when that is one where the owner is signed in, so that it may show what is meant for them alone. */
-  readonly readsPrivate?: (about: { readonly sessionId: string }) => string | undefined
+  /** The site whose page she reads now, when that is one where the owner is signed in, so that it may show what is meant for them alone. `mayTake` when they chose this site for her, so that what stands there may be written there. */
+  readonly readsPrivate?: (about: { readonly sessionId: string }) => { readonly site: string, readonly mayTake: boolean } | undefined
   /** Who else will see what this step changes, such as people with a share link. Undefined when nobody does. */
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */
@@ -139,10 +141,14 @@ export function toolToJsonSchema(tool: NyxTool<never, unknown>): NyxToolSchema {
   }
 }
 
+export interface ToolOutcome { ok: boolean, output: string, raw?: unknown, blocked?: boolean }
+
 /** Runtime registry executing tools through kernel pre/post waterfall guards and secret redaction. */
 export class ToolRegistry {
   private readonly tools = new Map<string, NyxTool<Record<string, unknown>, unknown>>()
   private readonly kernel: NyxKernel
+  /** The last step of each conversation, for tools that take one at a time. */
+  private readonly lines = new Map<string, Promise<void>>()
 
   constructor(kernel: NyxKernel) {
     this.kernel = kernel
@@ -175,11 +181,16 @@ export class ToolRegistry {
   }
 
   /** Invoke a registered tool through pre-execute guards, vault redaction, and post-execute hooks. */
-  async invoke(
-    name: string,
-    rawArgs: Record<string, unknown>,
-    ctx: Omit<NyxToolCallContext, 'kernel'>,
-  ): Promise<{ ok: boolean; output: string; raw?: unknown; blocked?: boolean }> {
+  async invoke(name: string, rawArgs: Record<string, unknown>, ctx: Omit<NyxToolCallContext, 'kernel'>): Promise<ToolOutcome> {
+    if (this.tools.get(name)?.isOneByOne !== true) return this.run(name, rawArgs, ctx)
+    const line = `${name} ${ctx.sessionId}`
+    const next = (this.lines.get(line) ?? Promise.resolve()).then(() => ctx.signal?.aborted === true ? { ok: false, output: 'This step was stopped before it began.' } : this.run(name, rawArgs, ctx))
+    const end = next.then(() => undefined, () => undefined).then(() => { if (this.lines.get(line) === end) this.lines.delete(line) })
+    this.lines.set(line, end)
+    return next
+  }
+
+  private async run(name: string, rawArgs: Record<string, unknown>, ctx: Omit<NyxToolCallContext, 'kernel'>): Promise<ToolOutcome> {
     const tool = this.tools.get(name)
     if (ctx.allowedTools !== undefined && !ctx.allowedTools.has(name)) {
       return { ok: false, blocked: true, output: `Tool "${name}" is not available in this conversation.` }
