@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        day: ${{ fromJSON(startsWith(github.ref_name, 'try/only-work') && '["work"]' || startsWith(github.ref_name, 'try/only-first') && '["first"]' || '["work","first"]') }}
+        day: [learn]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
