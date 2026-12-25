@@ -13,9 +13,11 @@ export interface Mark {
   readonly y: number
   readonly width: number
   readonly height: number
-  /** What stands on the button that sends the form around it, and whether the form changes something. */
+  /** What stands on the button that sends the form around it, and whether that hands over what was filled in. */
   readonly sends?: string
   readonly posts?: boolean
+  /** This is that button. */
+  readonly isSender?: boolean
   readonly href?: string
   /** The keyboard speaks to this one. */
   readonly isActive?: boolean
@@ -118,6 +120,8 @@ ${HELP}
     if (el === el.getRootNode().activeElement && what.includes('field')) state.push('typing goes here')
     return state
   }
+  // Something that a visitor wrote or chose there, and not only a button or a hidden value.
+  const isFilled = el => (el.localName === 'textarea' || (el.localName === 'input' && !/^(?:hidden|submit|button|reset|image|checkbox|radio|search|range|color)$/.test(el.type))) && el.value !== '' && el.checkVisibility()
   const add = (el) => {
     const box = el.getBoundingClientRect()
     const what = kindOf(el)
@@ -128,7 +132,7 @@ ${HELP}
     elements.push(el)
     marks.push({
       what, name, x: box.left, y: box.top, width: box.width, height: box.height,
-      ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(form?.method === 'post' ? { posts: true } : {}),
+      ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(form?.method === 'post' && [...form.elements].some(isFilled) ? { posts: true } : {}), ...(sender === el ? { isSender: true } : {}),
       ...(el.href && typeof el.href === 'string' ? { href: el.href } : {}), ...(el === el.getRootNode().activeElement ? { isActive: true } : {}),
     })
     const place = el.href && !isScreen && /^https?:/.test(el.href) ? ' ' + tidy(new URL(el.href).origin === location.origin ? new URL(el.href).pathname + new URL(el.href).search : el.href, 90) : ''
@@ -271,7 +275,7 @@ export const LOGIN_FIELDS = String.raw`((isNew) => {
   const before = passwords[0] === undefined ? open : open.slice(0, open.indexOf(passwords[0]))
   const user = before.findLast(el => /\b(?:username|email|webauthn)\b/.test(el.autocomplete) && isText(el)) ?? before.findLast(el => isText(el) && el !== code && /user|mail|login|account|phone|identifier|benutzer|utilisateur|usuario/i.test(about(el))) ?? (passwords[0] === undefined ? undefined : before.findLast(el => isText(el) && el.form === passwords[0].form))
   globalThis.__nyxLogin = { user, password: isNew ? passwords : passwords.slice(0, 1), code }
-  return { hasUser: user !== undefined, passwords: passwords.length, hasCode: code !== undefined }
+  return { page: location.href, around: [...location.ancestorOrigins], hasUser: user !== undefined, passwords: passwords.length, hasCode: code !== undefined }
 })`
 
 /** Called on a field before a saved value goes in: nothing of it may be shown afterwards. */
