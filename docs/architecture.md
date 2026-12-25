@@ -1,6 +1,6 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 18 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 18 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
 Data lives in SQLite files in her home folder, through `node:sqlite`. She has 76 tools, of which 11 are off until the owner wants them. Twelve are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
 
@@ -103,6 +103,18 @@ On a server her programs run in a container of their own (`deploy/vps/workspace`
 - **What still asks:** `sentinel` reads each command, and the scripts that it runs, for what hands something to others (`way-out.ts`), and for a copy of the owner's private words on its way out (`private-words.ts`). A program can hide that from it. So a file in the workspace, such as an attachment that she saved, is only as safe as the programs that she runs there.
 
 `scripts/break-out.py` tries to get out of it in every pull request.
+
+## Her way out
+
+`sidecars/egress` is a router in Go, about 2,100 lines and without any package. It is off until the owner runs `nyx egress on`. Then `docker-compose.egress.yml` moves the containers of the app, the workspace and the browser into networks that lead nowhere but to it.
+
+- **Doors:** the router has an address of its own in the network of each container, so it knows who asks without believing anybody. The app has two: one for what the owner set up, which may be a model at home, and a strict one for every address that a model, a page or a mail named.
+- **Rules** (`rules.go`): the first that fits counts, and what none names stays closed. A name for a proxy goes to that proxy as a name, so nobody here asks where it is. Settings that can't be read close everything.
+- **No second way:** `open` in `router.go` is the only place that decides, for lines, plain pages and the looks in between. When a proxy is down, the program gets an error with the reason, and the owner an alert. New rules close the open lines that would go elsewhere now.
+- **The name inside** (`door.go`): the router reads the start of each line. A program that asks for one site and means another, or for a bare number, goes the way of the site that it means, or not at all.
+- **What a door holds back:** a door has 256 lines at once and short headers, so one container can't take the router's memory. A line that nobody reads any more ends after five minutes. A program doesn't reach a proxy itself, by whatever name or number.
+- **The app's side** (`packages/kernel/src/way-out.ts`): `fetch` and WebSockets take the owner's door through the variables that Node reads. `guardedFetch` and mail ask for their lines themselves.
+- **The check** (`scripts/check-way-out.mjs`) runs on GitHub with the real containers. It pulls the plug of the proxy, then of the router, and tries from each container to get past.
 
 ## Her browser
 

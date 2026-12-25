@@ -15,7 +15,7 @@ import { qrText } from '@nyx-os/auth'
 import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/channels'
 import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
 import { LocalWorkspace, openWorkspace } from '@nyx-os/workspace'
-import { AbilityRegistry, CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, Slot, chosenDomain, parseDomain } from '@nyx-os/kernel'
+import { AbilityRegistry, CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, Slot, chosenDomain, lookUpThrough, parseDomain, readWayOut } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
 import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
@@ -156,7 +156,10 @@ class Questions {
 }
 
 /** Where a name leads, or nothing while nobody knows it. */
-const readAddresses = (domain: string): Promise<string[]> => lookup(domain, { all: true }).then(found => found.map(item => item.address), () => [])
+const readAddresses = async (domain: string): Promise<string[]> => {
+  const wayOut = readWayOut()
+  return (wayOut === undefined ? lookup(domain, { all: true }).then(found => found.map(item => item.address)) : lookUpThrough(wayOut, domain, { isHerOwn: true })).catch(() => [])
+}
 
 async function askDomain(questions: Questions, current: string | undefined, serverAddress: string, findAddresses: (domain: string) => Promise<string[]> = readAddresses): Promise<string> {
   questions.say([

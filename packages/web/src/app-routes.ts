@@ -10,8 +10,10 @@ import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
   DOMAIN_SETTING,
   chosenDomain,
+  lookUpThrough,
   parseDomain,
   publicAddress,
+  readWayOut,
   writeText,
   type CredentialsVault,
   type Disposer,
@@ -52,8 +54,10 @@ const MEMORY_CATEGORIES = new Set(['identity', 'preference', 'goal', 'relationsh
 
 /** Try the way that a phone takes: the name, the open ports, the certificate, and that it is she who answers. */
 export async function testDomain(domain: string): Promise<{ works: boolean, reason?: string }> {
+  const wayOut = readWayOut()
   try {
-    await lookup(domain)
+    if (wayOut === undefined) await lookup(domain)
+    else if ((await lookUpThrough(wayOut, domain, { isHerOwn: true })).length === 0) throw new Error('nobody knows it')
   } catch {
     return { works: false, reason: `Nobody knows ${domain} yet. Where you got the domain, add an A record for it with your server's IP address. It can take a while until it counts everywhere.` }
   }

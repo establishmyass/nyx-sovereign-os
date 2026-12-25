@@ -126,6 +126,39 @@ jobs:
         if: failure()
         run: sudo ss -Hltnp; docker compose -f deploy/vps/docker-compose.yml ps -a; docker compose -f deploy/vps/docker-compose.yml logs --no-color --tail=150
 
+  # The router that everything of hers can go through, with a proxy whose plug is pulled.
+  way-out:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: go vet ./... && test -z "$(gofmt -l .)" && go test -race ./...
+        working-directory: sidecars/egress
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Fill in .env as the guide says
+        working-directory: deploy/vps
+        run: |
+          cp .env.example .env
+          chmod 600 .env
+          sed -i 's/^SOVEREIGN_DOMAIN=.*/SOVEREIGN_DOMAIN=localhost/; s/^DEEPSEEK_API_KEY=.*/DEEPSEEK_API_KEY=standin-key/; s|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://host.docker.internal:4010/v1|' .env
+          echo 'NYX_WEB_LISTEN=127.0.0.1:' >> .env
+      - run: ./install.sh --mode docker
+        working-directory: deploy/vps
+      - name: Pull the plug
+        run: |
+          for i in $(seq 30); do docker compose -f deploy/vps/docker-compose.yml cp caddy:/data/caddy/pki/authorities/local/root.crt /tmp/caddy-root.crt && break; sleep 1; done
+          NODE_EXTRA_CA_CERTS=/tmp/caddy-root.crt node scripts/check-way-out.mjs
+      - name: What the containers said
+        if: failure()
+        run: for name in sovereign-egress sovereign-agent sovereign-workspace sovereign-browser-vault; do echo "== $name"; docker logs --tail 60 $name 2>&1 || true; done; docker ps -a; docker network ls; tail -n 3 deploy/vps/.env | grep NYX_
+
   # The other way to run her on a server: as a systemd service, without Docker.
   service:
     runs-on: ubuntu-latest

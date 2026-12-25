@@ -1,0 +1,122 @@
+# With the way out ("nyx egress on"). sovereignctl adds this file to docker-compose.yml. The containers of Nyx, of her
+# workspace and of her browser leave the networks that lead to the internet. Each one gets a network of its own with
+# nobody in it but the router, so what the router doesn't let through goes nowhere. When the router is away, they have
+# no way out at all, and they never go around it.
+
+services:
+  egress:
+    build:
+      context: ../..
+      dockerfile: deploy/vps/Dockerfile
+      target: egress
+    container_name: sovereign-egress
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      # It starts as root only to give its two folders to this user, and then becomes it.
+      NYX_EGRESS_USER: "10004"
+      NYX_EGRESS_APP_GROUP: "10001"
+      # Each door has an address in the network of one container, so none can pretend to be another one.
+      NYX_EGRESS_DOORS: app=door-app:3128,owner=door-app:3129,workspace=door-workspace:3128,browser=door-browser:3128
+      NYX_SERVER_ADDRESSES: ${NYX_SERVER_ADDRESSES:-}
+      NYX_EGRESS_TRY: ${NYX_EGRESS_TRY:-}
+      # It tidies up its memory in time, before the limit below ends it.
+      GOMEMLIMIT: 400MiB
+    # The server itself, for a model or a speech program that runs there without Docker. Only the owner's door leads there.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # The only place with the sign-in of a proxy. No other container has it, and no backup holds it.
+      - egress_settings:/data/egress
+      - egress_door:/run/nyx-egress
+    networks:
+      egress_out:
+      egress_app:
+        aliases: [door-app]
+      egress_workspace:
+        aliases: [door-workspace]
+      egress_browser:
+        aliases: [door-browser]
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "/nyx-egress", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+      start_interval: 1s
+
+  sovereign:
+    environment:
+      NYX_EGRESS: http://door-app:3128
+      NYX_EGRESS_OWNER: http://door-app:3129
+      NYX_EGRESS_SOCKET: /run/nyx-egress/router.sock
+      NODE_USE_ENV_PROXY: "1"
+      HTTP_PROXY: http://door-app:3129
+      HTTPS_PROXY: http://door-app:3129
+      http_proxy: http://door-app:3129
+      https_proxy: http://door-app:3129
+      NO_PROXY: localhost,127.0.0.1,::1
+      no_proxy: localhost,127.0.0.1,::1
+    volumes:
+      - egress_door:/run/nyx-egress:ro
+    networks: !override
+      - egress_front
+      - egress_app
+    depends_on:
+      egress:
+        condition: service_healthy
+
+  workspace:
+    environment:
+      NYX_EGRESS: http://door-workspace:3128
+    networks: !override
+      - egress_workspace
+    depends_on:
+      egress:
+        condition: service_healthy
+
+  browser-vault:
+    environment:
+      NYX_EGRESS: http://door-browser:3128
+    networks: !override
+      - egress_browser
+    depends_on:
+      egress:
+        condition: service_healthy
+
+  # These two still reach her, in a network that has no address of the server either.
+  caddy:
+    networks: !override
+      - egress_front
+      - sovereign_edge
+
+  tailscale:
+    networks: !override
+      - egress_front
+
+networks:
+  # Only the router is in this one.
+  egress_out:
+  # Without this option, the server itself would have an address in each of them (Docker 28 or newer).
+  egress_app: &closed
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  egress_front: *closed
+  egress_workspace: *closed
+  egress_browser: *closed
+
+volumes:
+  egress_settings:
+  egress_door:

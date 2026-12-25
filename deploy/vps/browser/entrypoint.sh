@@ -11,6 +11,21 @@ chown 0:0 /run/nyx-browser
 chmod 2750 /run/nyx-browser
 chown 10002:10001 /run/nyx-browser
 
+# With the way out, Chromium is told to use the router for everything, and pages can't open lines of another kind.
+if [ -n "${NYX_EGRESS:-}" ]; then
+  python3 -I - "$NYX_EGRESS" <<'PY'
+import json
+import sys
+
+path = '/etc/chromium/policies/managed/nyx.json'
+with open(path) as file:
+    policies = json.load(file)
+policies.update({'ProxyMode': 'fixed_servers', 'ProxyServer': sys.argv[1], 'ProxyBypassList': '<-loopback>', 'QuicAllowed': False, 'WebRtcIPHandling': 'disable_non_proxied_udp'})
+with open(path, 'w') as file:
+    json.dump(policies, file)
+PY
+fi
+
 problem="$(/usr/local/lib/nyx/close-network || echo 'the network rules could not be set')"
 if [ -z "$problem" ]; then
   tried="$(as_user /usr/local/lib/nyx/try-network 2>&1 | tail -n 1 || true)"

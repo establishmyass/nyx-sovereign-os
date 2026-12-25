@@ -37,8 +37,12 @@ install_docker_mode() {
     echo "Created $SCRIPT_DIR/.env from .env.example — fill in the domain and at least one model API key."
   fi
   mkdir -p "$SCRIPT_DIR/backups"
+  # shellcheck source=addresses.sh
+  . "$SCRIPT_DIR/addresses.sh"
   echo "Building and starting Sovereign Agent OS stack..."
-  if ! docker compose -f "$SCRIPT_DIR/docker-compose.yml" --env-file "$SCRIPT_DIR/.env" up -d --build; then
+  local files=(-f "$SCRIPT_DIR/docker-compose.yml")
+  if grep -q '^NYX_WAY_OUT=on$' "$SCRIPT_DIR/.env"; then files+=(-f "$SCRIPT_DIR/docker-compose.egress.yml"); fi
+  if ! docker compose "${files[@]}" --env-file "$SCRIPT_DIR/.env" up -d --build; then
     echo "Docker could not start everything. If a port is already in use, 'sudo ss -ltnp' shows which program has 80 or 443. Stop it, then run this again." >&2
     exit 1
   fi
