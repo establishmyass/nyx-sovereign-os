@@ -179,11 +179,12 @@ try {
     ...(kind === 'older' ? sixQuestions : [
       ['What should she call you? (Enter to skip):', 'Sam'],
       ['Number (Enter to skip):', 'x'], ['or press Enter.', ''],
-      ['2 of 8', () => {}], ['Number (Enter to skip):', ''],
+      ['2 of 9', () => {}], ['Number (Enter to skip):', ''],
       ['Token (Enter to skip):', ''],
       ['Number (Enter to skip):', ''],
       ['"all" (Enter to skip):', '2'],
       ['Number (Enter to skip):', ''],
+      ['on or off (Enter to skip):', ''],
       ['leaves it as it is):', ''],
       ['Your domain (Enter to skip):', 'my server'], ['type only the name', ''],
       ['when you are done:', ''],
@@ -247,13 +248,14 @@ try {
   const model1 = [['Number (Enter to skip):', '1'], ['DeepSeek key (Enter to go back):', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day [', '4']]
   const telegram1 = [['Token (Enter to skip):', STANDIN_TOKEN], ['Waiting for you to press Start…', (screen) => { telegram.write(4242, `/start ${/luna_test_bot\?start=([\w-]+)/.exec(screen)?.[1]}`) }], ['What time is it for you now', '9:40'], ['add AM or PM', '9:40 PM']]
   const second = await talk('nyx setup', kind === 'older'
-    ? [['What should she call you?', ''], ...model1, ['Number (Enter to skip):', ''], ...telegram1, ['Number (Enter to skip):', ''], ['"all" (Enter to skip):', '2'], ['Number (Enter to skip):', ''], ['leaves it as it is):', ''], ['Your domain (Enter to skip):', ''], ['when you are done:', '']]
+    ? [['What should she call you?', ''], ...model1, ['Number (Enter to skip):', ''], ...telegram1, ['Number (Enter to skip):', ''], ['"all" (Enter to skip):', '2'], ['Number (Enter to skip):', ''], ['on or off (Enter to skip):', '3'], ['leaves it as it is):', ''], ['Your domain (Enter to skip):', ''], ['when you are done:', '']]
     : [['when you are done:', '1'], ...model1, ['when you are done:', '3'], ...telegram1, ['when you are done:', '']], 240)
   check(second.includes('She says: Hello from her.') && !second.includes(KEY) && !second.includes('wrong-key-123') && !second.includes(STANDIN_TOKEN), 'it tries the key and the bot, and never shows either')
   check(run(`docker logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: nyx } = await call('/api/nyx')
   check(nyx.persona.ownerTitle === 'Sam' && nyx.models.dailyLimitUsd === 4 && nyx.outsideSteps === 'ask', 'the app shows the answers', nyx)
+  check((await call('/api/abilities')).data.abilities.find(({ id }) => id === 'home').isOn === (kind === 'older'), 'what the owner switched on in the setup is on, and nothing else')
   check((await call('/api/crew')).data.playbooks.map(skill => skill.name).join() === 'Go through my mail', 'the skill from the setup is there')
   for (const id of ['model', 'telegram']) check((await call('/api/setup/check', { id })).data.step?.state === 'works', `the app tries it too: ${id}`)
   telegram.write(4242, 'Are you there?')
