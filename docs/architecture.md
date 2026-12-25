@@ -13,7 +13,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 10
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, moves to another model before the first word, and turns speech into text and back. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
 | `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also her character and the faces. |
-| `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, playbooks and pages. Reads PDF, Word, Excel and PowerPoint files, the web, a browser over its debugging port, Git and SQLite. |
+| `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, a browser over its debugging port, Git and SQLite. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
 | `forge` | Mail (IMAP and SMTP) and calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |

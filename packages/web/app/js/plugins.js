@@ -77,7 +77,7 @@ async function whileTrying(work) {
   document.body.append(box)
   box.showModal()
   // The next question opens on top. Then this one has said enough.
-  const watch = new MutationObserver(() => { if (document.querySelectorAll('dialog').length > 1) box.close() })
+  const watch = new MutationObserver(() => { if (document.querySelectorAll('dialog[open]').length > 1) box.close() })
   watch.observe(document.body, { childList: true })
   try { return await work() } finally { watch.disconnect(); box.close(); box.remove() }
 }
