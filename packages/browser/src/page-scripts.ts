@@ -30,6 +30,12 @@ export interface Mark {
   readonly isPicture?: boolean
   /** It only leads to another page. */
   readonly isWay?: boolean
+  /** It answers a question about cookies. */
+  readonly isCookie?: boolean
+  /** One of several to choose from, such as a size. */
+  readonly isChoice?: boolean
+  /** A password stands in it, whatever kind of field it is now. */
+  readonly isSecret?: boolean
 }
 
 export interface PageText {
@@ -100,9 +106,20 @@ const freePoint = (el) => {
   }
 }
 // What once stood in a password field stays secret, also when the owner typed it and the page shows it later.
+// A page may also show it in a field or a line of its own, so the last words of each such field are known here, and only here.
 const secret = globalThis.__nyxFilled ??= new WeakSet()
-const guard = root => { for (const el of root.querySelectorAll('input[type=password]')) if (el.value) secret.add(el) }
+const typed = globalThis.__nyxTyped ??= { of: new WeakMap(), all: [] }
+const keepSecret = (el) => {
+  secret.add(el)
+  if (!el.value) return
+  let one = typed.of.get(el)
+  if (one === undefined) { one = {}; typed.of.set(el, one); typed.all.push(one) }
+  one.value = el.value
+}
+const guard = root => { for (const el of root.querySelectorAll('*')) { if (el.localName === 'input' && el.type === 'password') keepSecret(el); if (el.shadowRoot) guard(el.shadowRoot) } }
 guard(document)
+const isSecret = el => typeof el.value === 'string' && el.value !== '' && (secret.has(el) || (el.value.length > 3 && typed.all.some(one => one.value === el.value)))
+const without = text => typed.all.reduce((rest, one) => one.value.length > 5 ? rest.replaceAll(one.value, '•••') : rest, text)
 const isBook = globalThis.__nyxBook !== undefined
 const book = globalThis.__nyxBook ??= { next: 1, numbers: new WeakMap(), things: new Map() }
 const numberOf = (el) => {
@@ -131,6 +148,20 @@ const isFilled = el => (el.localName === 'textarea' || (el.localName === 'input'
 const isCard = el => el.localName === 'input' && (/\bcc-(?:number|csc|exp)/.test(el.autocomplete ?? '') || /card.?(?:number|num|no)\b|\bcc.?(?:num|number)|\bcvv\b|\bcvc\b|kartennummer|n[uú]mero de (?:la )?tarjeta|num[ée]ro de (?:la )?carte|卡号|số thẻ/i.test([el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')))
 const formOf = el => el.form ?? el.closest('form') ?? undefined
 const isWay = el => (el.localName === 'a' || el.localName === 'area') && /^https?:/.test(el.href) && el.href.split('#')[0] !== location.href.split('#')[0] && !['onclick', 'data-method', 'data-turbo-method', 'data-remote'].some(name => el.hasAttribute(name))
+const COOKIE_WORDS = /\b(?:accept|agree|allow|reject|decline|deny|refuse|confirm|save|ok(?:ay)?|got it|necessary|needed|essential|choices|preferences|settings)\b|akzeptieren|ablehnen|aceptar|rechazar|accepter|refuser|accetta|rifiuta|同意|接受|拒绝|đồng ý|chấp nhận|từ chối/i
+const isCookie = (el, name) => {
+  if (!COOKIE_WORDS.test(name)) return false
+  for (let at = el.parentElement, i = 0; at && i < 12; at = at.parentElement, i += 1) {
+    const isWhole = at === document.body || at === document.documentElement
+    if (isWhole && !location.hostname.startsWith('consent.')) return false
+    const isApart = isWhole || at.localName === 'dialog' || /^(?:dialog|alertdialog|banner|region)$/.test(at.getAttribute('role') ?? '') || /^(?:fixed|sticky)$/.test(getComputedStyle(at).position) || /cookie|consent|gdpr|cmp/i.test(at.id + ' ' + at.getAttribute('class'))
+    if (!isApart) continue
+    const words = at.innerText ?? ''
+    return words.length < 6000 && /cookie|曲奇/i.test(words) && !/[$€£¥]\s?\d/.test(words) && ![...at.querySelectorAll('input,textarea')].some(isFilled)
+  }
+  return false
+}
+const isChoice = el => ['aria-pressed', 'aria-checked', 'aria-selected'].some(name => el.hasAttribute(name)) || el.closest('[role=radiogroup],[role=listbox],[role=tablist]') !== null
 const SENDERS = 'button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]'
 const isPersonal = el => isFilled(el) && !isLookup(el) && (el.localName === 'textarea' || /^(?:email|tel|password)$/.test(el.type) || /\b(?:name|email|tel|street|address|postal|bday)/.test(el.autocomplete ?? ''))
 const markOf = (el) => {
@@ -145,6 +176,7 @@ const markOf = (el) => {
     ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(isPost ? { posts: true } : {}), ...(form !== undefined && [...form.elements].some(isPost ? isFilled : isPersonal) ? { isFilled: true } : {}), ...(form !== undefined && el.matches(SENDERS) ? { isSender: true } : {}),
     ...(isLookup(el) ? { isSearch: true } : {}), ...(isMessage(el) ? { isMessage: true } : {}),
     ...(isWay(el) ? { isWay: true } : {}), ...(spokenName(el) === '' ? { isPicture: true } : {}),
+    ...(isCookie(el, name) ? { isCookie: true } : {}), ...(isChoice(el) ? { isChoice: true } : {}), ...(isSecret(el) ? { isSecret: true } : {}),
   }
 }
 const keyboard = () => {
@@ -164,14 +196,13 @@ ${HELP}
   let showsSecret = false
   const line = () => { if (text !== '' && !text.endsWith('\n')) text += '\n' }
   const isHere = box => box.width > 1 && box.height > 1 && (!isScreen || (box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth))
-  const hides = el => secret.has(el) && el.value !== ''
   const stateOf = (el, what) => {
     const state = []
     if (what === 'field' || what === 'password field') {
       const value = el.isContentEditable && el.value === undefined ? el.innerText : el.value
       // The owner may have typed a card there.
       const isCard = /^cc-/.test(el.autocomplete ?? '') || /^(?:\d[ -]?){13,19}$/.test(String(value).trim())
-      state.push(!value ? 'empty' : what === 'password field' || hides(el) || isCard ? 'filled' : 'holds "' + tidy(value, 80) + '"')
+      state.push(!value ? 'empty' : what === 'password field' || isSecret(el) || isCard ? 'filled' : 'holds "' + tidy(value, 80) + '"')
     }
     if (what === 'choice') {
       const options = [...el.options].map(option => tidy(option.label, 40))
@@ -189,8 +220,7 @@ ${HELP}
   }
   const add = (el) => {
     const mark = markOf(el)
-    if (el.type === 'password' && el.value) secret.add(el)
-    if (hides(el) && el.type !== 'password') showsSecret = true
+    if (isSecret(el) && el.type !== 'password') showsSecret = true
     marks.push(mark)
     const place = el.href && !isScreen && /^https?:/.test(el.href) ? ' ' + tidy(new URL(el.href).origin === location.origin ? new URL(el.href).pathname + new URL(el.href).search : el.href, 90) : ''
     text += '[' + mark.number + ' ' + mark.what + ' "' + mark.name + '"' + place + stateOf(el, mark.what).map(part => ', ' + part).join('') + ']'
@@ -254,7 +284,9 @@ ${HELP}
   }
   if (document.body) walk(document.body, false)
   text = text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim()
-  return { title: document.title, url: location.href, text, marks, showsSecret, isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
+  const safe = without(text)
+  if (safe !== text) showsSecret = true
+  return { title: without(document.title), url: location.href, text: safe, marks: safe === text ? marks : marks.map(mark => ({ ...mark, name: without(mark.name) })), showsSecret, isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
 })`
 
 /** Only where the keyboard is, for a page inside the page that isn't on the screen. */
@@ -262,6 +294,24 @@ export const KEYBOARD = String.raw`((next) => {
 ${HELP}
   book.next = Math.max(book.next, next)
   return { keyboard: keyboard(), next: book.next }
+})`
+
+/** Only remembers what stands in the password fields right now, before the page shows it somewhere else. */
+export const GUARD = String.raw`(() => {
+${HELP}
+})()`
+
+/** What stands under a point where nothing has a number, for a press there. Null outside of this page, and for a page inside it. */
+export const UNDER = String.raw`((x, y) => {
+${HELP}
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null
+  let el = document.elementFromPoint(x, y)
+  while (el?.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (inner === null || inner === el) break; el = inner }
+  if (el === null) return null
+  if (/^(?:iframe|frame)$/.test(el.localName)) return { words: '', isFrame: true }
+  const isDrawn = /^(?:canvas|img|svg|path|image|video|object|embed)$/.test(el.localName)
+  const words = tidy(nameOf(el) || el.textContent, 160)
+  return { words: /^(?:html|body|main)$/.test(el.localName) ? '' : words, isDrawn: isDrawn && words === '' }
 })`
 
 /** The thing with a number, as long as it is on the page. */
@@ -343,11 +393,15 @@ export const LOGIN_FIELDS = String.raw`((isNew) => {
   const about = el => [el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute('aria-label'), ...[...el.labels ?? []].map(label => label.innerText)].join(' ')
   const isText = el => /^(?:text|email|tel|)$/.test(el.type)
   const passwords = open.filter(el => el.type === 'password')
-  const code = open.find(el => /one-time-code/.test(el.autocomplete)) ?? (passwords.length > 0 ? undefined : open.find(el => /^(?:text|tel|number)$/.test(el.type) && /\b(?:otp|totp|2fa|mfa|code|verification|authenticator)\b|one.?time|kod|代码|验证码/i.test(about(el)) && !/zip|post|promo|coupon|country|area|voucher|gift/i.test(about(el))))
+  const first = open.find(el => /one-time-code/.test(el.autocomplete)) ?? (passwords.length > 0 ? undefined : open.find(el => /^(?:text|tel|number)$/.test(el.type) && /\b(?:otp|totp|2fa|mfa|code|verification|authenticator)\b|one.?time|kod|代码|验证码/i.test(about(el)) && !/zip|post|promo|coupon|country|area|voucher|gift/i.test(about(el))))
   const before = passwords[0] === undefined ? open : open.slice(0, open.indexOf(passwords[0]))
-  const user = before.findLast(el => /\b(?:username|email|webauthn)\b/.test(el.autocomplete) && isText(el)) ?? before.findLast(el => isText(el) && el !== code && /user|mail|login|account|phone|identifier|benutzer|utilisateur|usuario/i.test(about(el))) ?? (passwords[0] === undefined ? undefined : before.findLast(el => isText(el) && el.form === passwords[0].form))
+  const user = before.findLast(el => /\b(?:username|email|webauthn)\b/.test(el.autocomplete) && isText(el)) ?? before.findLast(el => isText(el) && el !== first && /user|mail|login|account|phone|identifier|benutzer|utilisateur|usuario/i.test(about(el))) ?? (passwords[0] === undefined ? undefined : before.findLast(el => isText(el) && el.form === passwords[0].form))
+  // A box of its own for each of the six digits.
+  const at = open.indexOf(first)
+  const row = first !== undefined && first.maxLength === 1 ? open.slice(at).filter(el => el.maxLength === 1 && isText({ type: el.type === 'number' || el.type === 'password' ? 'text' : el.type })).slice(0, 8) : []
+  const code = first === undefined ? [] : row.length > 3 ? row : [first]
   globalThis.__nyxLogin = { user, password: isNew ? passwords : passwords.slice(0, 1), code }
-  return { page: location.href, around: [...location.ancestorOrigins], hasUser: user !== undefined, passwords: passwords.length, hasCode: code !== undefined }
+  return { page: location.href, around: [...location.ancestorOrigins], hasUser: user !== undefined, passwords: passwords.length, codes: code.length }
 })`
 
 /** Called on a field before a saved value goes in: nothing of it may be shown afterwards. */

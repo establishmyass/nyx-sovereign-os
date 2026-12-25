@@ -45,3 +45,15 @@ describe('words from a page where the owner is signed in', () => {
     expect(words.holds('s', 'Grandpa Joe is allergic', 'mail.example')).toBe(true)
   })
 })
+
+describe('what the owner wrote themselves', () => {
+  it('may go anywhere in a few words, and a longer copy still counts', () => {
+    const words = new PrivateWords()
+    words.note('s', 'The Griddle World scraper with a long handle for flat tops, sixteen inches', false, 'mail.example')
+    words.note('s', 'find me the griddle world scraper', true)
+    expect(words.holds('s', 'griddle world scraper', 'shop.example')).toBe(false)
+    expect([words.holds('s', 'long handle for flat tops', 'shop.example'), words.holds('s', 'Griddle World scraper with a long handle for flat tops', 'shop.example')]).toEqual([true, true])
+    words.pass('s', 't')
+    expect(words.holds('t', 'griddle world scraper', 'shop.example')).toBe(false)
+  })
+})

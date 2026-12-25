@@ -39,6 +39,9 @@ export function domainOf(host: string): string {
   return labels.slice(isDouble || SHARED.test(labels.slice(-2).join('.')) ? -3 : -2).join('.')
 }
 
+/** What a search finds is there for everybody, also when the owner helped her past a check there. */
+const isLookup = (host: string): boolean => /^(?:(?:www\.)?google\.(?:com?\.)?[a-z]{2,3}|(?:www\.)?bing\.com|(?:html\.|www\.)?duckduckgo\.com|search\.brave\.com|search\.yahoo\.com|www\.baidu\.com|(?:www\.)?ecosia\.org|(?:www\.)?startpage\.com|consent\.google\.[a-z.]+)$/.test(host.toLowerCase())
+
 /** The host of what an owner types: an address, or only the name of the site. */
 export function siteOf(address: string): string {
   const text = address.trim()
@@ -106,6 +109,7 @@ export class LoginBook {
 
   /** The owner used this site in her browser with their own hands, so they may be signed in there. */
   noteUse(host: string): void {
+    if (isLookup(host)) return
     const site = domainOf(host)
     const known = this.used()
     if (site !== '' && !known.includes(site)) this.settings().set(USED, [...known, site].slice(-500))
@@ -113,7 +117,7 @@ export class LoginBook {
   /** They used it, or saved a login for it: whoever signs in at accounts.example.com is signed in at mail.example.com too. */
   isUsedByOwner(host: string): boolean {
     const site = domainOf(host)
-    return site !== '' && (this.used().includes(site) || this.list().some(login => login.isHers !== true && [login.site, ...login.alsoAt ?? []].some(at => domainOf(at) === site)))
+    return !isLookup(host) && site !== '' && (this.used().includes(site) || this.list().some(login => login.isHers !== true && [login.site, ...login.alsoAt ?? []].some(at => domainOf(at) === site)))
   }
   private used(): string[] {
     const saved = this.settings().get(USED)

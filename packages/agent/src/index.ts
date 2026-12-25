@@ -379,20 +379,6 @@ function extractAttachmentsFromRaw(raw: unknown): LlmAttachment[] {
   )
 }
 
-function stripInternalAttachmentField(output: string): string {
-  if (!output.includes('__nyxAttachments')) return output
-  try {
-    const parsed = JSON.parse(output) as Record<string, unknown>
-    if ('__nyxAttachments' in parsed) {
-      const { __nyxAttachments: _removed, ...clean } = parsed
-      return JSON.stringify(clean)
-    }
-  } catch {
-    // Return original text when not JSON.
-  }
-  return output
-}
-
 export class NyxAgentService extends BaseNyxService {
   private readonly opts: NyxAgentOptions
   private readonly disposers: Disposer[] = []
@@ -1715,7 +1701,7 @@ export class NyxAgentService extends BaseNyxService {
         })
       // This step ends after the restart, so leave it open.
       if (this.stopping && run.durable) return
-      let output = stripInternalAttachmentField(res.output)
+      let { output } = res
       if (/^memory_(?:remember|supersede)$/.test(call.name)) hasRemembered = true
       if (call.name === 'memory_learn' && res.ok) hasLearned = true
       const key = JSON.stringify([call.name, call.arguments, output])

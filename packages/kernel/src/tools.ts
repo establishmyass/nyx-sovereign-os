@@ -57,6 +57,8 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly readsPrivate?: (about: { readonly sessionId: string }) => { readonly site: string, readonly mayTake: boolean } | undefined
   /** The same for an earlier answer of this tool, after a restart: the site that it showed, when that is one of the owner's. */
   readonly wasPrivate?: (output: string) => string | undefined
+  /** The addresses that this step opens, written out in full, so that the shield judges what is really opened. */
+  readonly opens?: (args: Readonly<Record<string, unknown>>) => readonly string[]
   /** Who else will see what this step changes, such as people with a share link. Undefined when nobody does. */
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */
@@ -223,7 +225,7 @@ export class ToolRegistry {
     let textOutput = ''
     try {
       rawResult = await tool.execute(preDecision.args, callCtx)
-      textOutput = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null)
+      textOutput = textOf(rawResult)
     } catch (error) {
       ok = false
       textOutput = error instanceof Error ? error.message : String(error)
@@ -243,4 +245,12 @@ export class ToolRegistry {
       ...(ok ? { raw: rawResult } : {}),
     }
   }
+}
+
+/** What the model reads. Pictures go to it beside the text, and never as signs in it. */
+function textOf(result: unknown): string {
+  if (typeof result === 'string') return result
+  if (typeof result !== 'object' || result === null || !('__nyxAttachments' in result)) return JSON.stringify(result ?? null)
+  const { __nyxAttachments: _pictures, ...rest } = result as Record<string, unknown>
+  return typeof rest.page === 'string' && Object.keys(rest).length === 1 ? rest.page : JSON.stringify(rest)
 }

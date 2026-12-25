@@ -120,8 +120,8 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly addresses = new AddressBook()
   private readonly ownerWords = new Map<string, string>()
   private readonly leases = new Map<string, TrustLease>()
-  /** What she typed on one site in each chat, piece by piece, and the piece that is just being judged. */
-  private readonly typed = new Map<string, { readonly site: string, readonly before: readonly string[], readonly now?: string }>()
+  /** What she typed on each site in each chat, piece by piece, and the piece that is just being judged. */
+  private readonly typed = new Map<string, { readonly before: Map<string, readonly string[]>, now?: { readonly toolName: string, readonly site: string, readonly text: string } }>()
   /** Calls in this process that wait for an answer. */
   private readonly waiting = new Map<string, (status: ApprovalStatus) => void>()
   private readonly startedSteps = new Map<string, string>()
@@ -276,6 +276,11 @@ export class NyxSentinelService extends BaseNyxService {
     }
   }
 
+  private dropQuestion({ runId = '', callId = '' }: Pick<NyxToolCallContext, 'runId' | 'callId'>): void {
+    const asked = callId === '' ? undefined : this.approvals.forCall(runId, callId)
+    if (asked !== undefined && this.approvals.move(asked.code, 'pending', 'cancelled')) this.settle(asked, 'cancelled')
+  }
+
   /** Tell the waiting call and every screen how a question ended. */
   private settle(approval: { readonly code: string, readonly sessionId: string, readonly runId?: string }, status: ApprovalStatus): void {
     this.waiting.get(approval.code)?.(status)
@@ -296,10 +301,7 @@ export class NyxSentinelService extends BaseNyxService {
 
     this.disposers.push(
       // The question from before a restart may be about something that isn't connected any more.
-      kernel.on<NyxToolCallContext>('tools:missing', ({ runId = '', callId = '' }) => {
-        const asked = this.approvals.forCall(runId, callId)
-        if (asked !== undefined && this.approvals.move(asked.code, 'pending', 'cancelled')) this.settle(asked, 'cancelled')
-      }),
+      kernel.on<NyxToolCallContext>('tools:missing', (ctx) => { this.dropQuestion(ctx) }),
       kernel.intercept<ToolPreExecuteRequest, ToolPreExecuteDecision>('tools:pre-execute', async (req, next) => {
         const argsText = redactSecrets(serializeArgs(req.args))
         // Check the arguments whole and unmasked. `argsText` is cut and redacted for the records.
@@ -394,7 +396,7 @@ export class NyxSentinelService extends BaseNyxService {
           if (others !== undefined) {
             return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next, once)
           }
-          const site = this.takesPrivateWords(sessionId, tool?.handsTo?.(req.args, { sessionId }))
+          const site = this.takesPrivateWords(sessionId, req.toolName, tool?.handsTo?.(req.args, { sessionId }))
           if (site !== undefined) {
             return this.handleAskHold(req, 'camel-private-ask', all(`She wants to hand words from your own data to ${site}, a site that you didn't name in this chat. Check that they may go there.`), (approved) => {
               this.allowSite(sessionId, site)
@@ -402,7 +404,7 @@ export class NyxSentinelService extends BaseNyxService {
             }, once)
           }
           // A chat app opens the links in a message by itself, to show what is behind them.
-          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : req.toolName === 'browser' && req.args.op === 'open' ? [String(req.args.url ?? '').replace(/^([^#?]*)(\?[^#]*)?#/, (_, page: string, query?: string) => `${page}${query === undefined ? '?' : `${query}&`}`)] : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
+          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : tool?.opens !== undefined ? tool.opens(req.args) : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
           if (opens.some(address => this.couldCarry(sessionId, address, activeTaint.suspicious))) {
             return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', (approved) => {
               // The owner saw this very address, so a plan that opens it again tomorrow needn't ask again.
@@ -442,7 +444,9 @@ export class NyxSentinelService extends BaseNyxService {
           // What stands there may be written there, when the owner chose this site for her.
           if (ownersSite.mayTake) this.allowSite(event.ctx.sessionId, ownersSite.site)
         }
-        if (event.ok) this.noteTyped(event.ctx.sessionId, String(event.args?.text ?? ''))
+        // One from before a restart wasn't needed any more, and nobody would hear the answer.
+        if (!this.shuttingDown) this.dropQuestion(event.ctx)
+        this.noteTyped(event.ctx.sessionId, event.toolName, event.ok)
         const texts = await this.textsOf(event)
         const isFromPrograms = this.isFromPrograms(event, texts)
         this.carryMark(event, texts, isFromPrograms)
@@ -524,22 +528,27 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   /** What the owner chose for a step that says itself to which group it belongs. */
-  private ofGroup(own: { readonly group: string, readonly site: string } | undefined, sessionId: string): { readonly action: 'allow' | 'ask' | 'deny', readonly reason: string } | undefined {
+  private ofGroup(own: { readonly group: string, readonly site: string, readonly isOnce?: boolean } | undefined, sessionId: string): { readonly action: 'allow' | 'ask' | 'deny', readonly reason: string } | undefined {
     if (own === undefined) return undefined
     const choice = this.opts.policy?.().find(group => group.id === own.group)?.choice ?? 'ask'
     const reason = DEFAULT_POLICY_GROUPS.find(group => group.id === own.group)?.reason ?? ''
     // Text from outside may have led her to a site that the owner knows nothing of.
     const isStrange = choice === 'allow' && this.taintTracker.inspectSession(sessionId) !== undefined && own.site !== '' && !this.addresses.isOwners(sessionId, own.site)
-    return { action: isStrange ? 'ask' : choice, reason: isStrange ? `${reason} You didn't name ${own.site} in this chat.` : reason }
+    // "Go ahead" is a yes to what she says she does, and none to a step that can be anything.
+    return { action: isStrange || (choice === 'allow' && own.isOnce === true) ? 'ask' : choice, reason: isStrange ? `${reason} You didn't name ${own.site} in this chat.` : reason }
   }
 
   /** The site that a step in her browser gives private words to, when the owner neither named nor allowed it here. */
-  private takesPrivateWords(sessionId: string, handed: { readonly site: string, readonly text: string | undefined } | undefined): string | undefined {
+  private takesPrivateWords(sessionId: string, toolName: string, handed: { readonly site: string, readonly text: string | undefined } | undefined): string | undefined {
+    // The piece before this one was refused, or it would be among the others by now.
+    const last = this.typed.get(sessionId)
+    if (last?.now?.toolName === toolName) delete last.now
     if (handed === undefined || this.addresses.isOwners(sessionId, handed.site) || this.approvedSites.get(sessionId)?.has(handed.site) === true) return undefined
     if (handed.text === undefined) return handed.site
-    const typed = this.typed.get(sessionId)
-    const before = typed?.site === handed.site ? typed.before : []
-    this.typed.set(sessionId, { site: handed.site, before, now: handed.text })
+    const typed = this.typed.get(sessionId) ?? { before: new Map<string, readonly string[]>() }
+    const before = typed.before.get(handed.site) ?? []
+    typed.now = { toolName, site: handed.site, text: handed.text }
+    this.typed.set(sessionId, typed)
     // Private words may come in pieces: one part for each field, or a code one sign at a time.
     const pieces = [...before, handed.text]
     const row = pieces.slice(pieces.findLastIndex(piece => piece.length > 4) + 1).join('')
@@ -547,9 +556,15 @@ export class NyxSentinelService extends BaseNyxService {
     return isPrivate ? handed.site : undefined
   }
   /** What was really typed belongs to what comes next. */
-  private noteTyped(sessionId: string, text: string): void {
+  private noteTyped(sessionId: string, toolName: string, isDone: boolean): void {
     const typed = this.typed.get(sessionId)
-    if (typed?.now !== undefined && typed.now === text) this.typed.set(sessionId, { site: typed.site, before: [...typed.before, text].slice(-30) })
+    if (typed?.now?.toolName !== toolName) return
+    const { site, text } = typed.now
+    delete typed.now
+    if (!isDone) return
+    // Of single signs it takes more until they make a word.
+    typed.before.set(site, [...typed.before.get(site) ?? [], text].slice(-200))
+    if (typed.before.size > 50) typed.before.delete(typed.before.keys().next().value ?? '')
   }
   private allowSite(sessionId: string, site: string): void { this.approvedSites.set(sessionId, new Set([...this.approvedSites.get(sessionId) ?? [], site])) }
 

@@ -4,7 +4,7 @@
  */
 
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
-import type { HerBrowser, Step, StepEffect, Target, View } from './browser.ts'
+import { addressIn, type HerBrowser, type Step, type StepEffect, type Target, type View } from './browser.ts'
 import { stricter, type Effect } from './effects.ts'
 import { isPasting } from './keys.ts'
 
@@ -46,7 +46,8 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
   /** What this step does to others, going by the page and by what she says herself. The one that weighs more counts. */
   const effectOf = (args: Args, sessionId: string): StepEffect => {
     const seen = browser.effectOfStep(sessionId, stepOf(args))
-    const byKind: Effect | undefined = args.op === 'sign_in' || args.op === 'new_login' ? 'accounts' : undefined
+    // A password for a new account does nothing before the button that opens it. Where there is an account already, it may.
+    const byKind: Effect | undefined = args.op === 'sign_in' || (args.op === 'new_login' && browser.hasLogin(sessionId)) ? 'accounts' : undefined
     return { ...seen, effect: stricter(stricter(seen.effect, EFFECTS[text(args.effect)]), byKind) }
   }
   /** What was found out about the step that is just being asked about. The page may change until the owner answers. */
@@ -87,6 +88,8 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
     },
     // A step belongs to the page that the one before it left behind.
     isOneByOne: true,
+    // What stands behind a "#" stays in the browser, but the page there can read it.
+    opens: args => args.op === 'open' ? [(addressIn(text(args.url))?.href ?? '').replace(/^([^#?]*)(\?[^#]*)?#/, (_, page: string, query?: string) => `${page}${query === undefined ? '?' : `${query}&`}`)] : [],
     handsTo: (args, { sessionId }) => browser.handsTo(sessionId, stepOf(args)),
     readsPrivate: ({ sessionId }) => browser.isOwnersPage(sessionId) ? { site: siteOnly(browser.siteFor(sessionId)), mayTake: browser.hasOwnersLogin(sessionId) } : undefined,
     wasPrivate: (output) => {
@@ -104,7 +107,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       return { group: effect, site: isNamed ? '' : siteOnly(host), ...(args.op === 'upload' || found.isUnclear === true ? { isOnce: true } : {}) }
     },
     describe: (args, about) => {
-      const { effect, name, host } = effectOf(args, about?.sessionId ?? '')
+      const { effect, name, host, total } = effectOf(args, about?.sessionId ?? '')
       const op = text(args.op)
       if (op === 'open') return `Open ${text(args.url)}`
       if (op === 'sign_in') { const { login } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined); return `Sign in at ${host}${login === undefined ? '' : ` as ${login.user || login.site}`}, with the login that you saved` }
@@ -115,7 +118,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       if (effect === undefined && name === '') return undefined
       if (op === 'answer') return `Answer ${args.yes === true ? 'yes' : 'no'} to what the page asks on ${host}`
       if (op === 'choose') return `Choose "${text(args.text)}" on ${host}`
-      return `${op === 'drag' ? 'Drag' : 'Press'} ${name || (op === 'key' ? text(args.text) || 'Enter' : `at ${text(args.target)}`)} on ${host}`
+      return `${op === 'drag' ? 'Drag' : 'Press'} ${name || (op === 'key' ? text(args.text) || 'Enter' : `at ${text(args.target)}`)} on ${host}${effect === 'money' && total !== undefined ? `\nThe page says: ${total}` : ''}`
     },
     needsYes: (args, about) => {
       const known = judged.get(about?.sessionId ?? '')

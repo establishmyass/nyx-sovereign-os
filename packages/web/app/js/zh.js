@@ -1690,6 +1690,7 @@ const ZH_PATTERNS = [
   [/^Open (\S+)$/, url => `打开 ${url}`],
   [/^Make a password for a new account at (\S+), as (.*)$/, (site, user) => `在 ${site} 为新账号 ${user} 生成密码`],
   [/^Hand over to (\S+): (.*)$/s, (site, files) => `上传到 ${site}：${files}`],
+  [/^(.+)\nThe page says: (.*)$/s, (step, says) => `${t(step)}\n网页显示：${says}`],
   [/^Type at (\S+): (.*)\nThen press (.*)$/s, (site, words, what) => `在 ${site} 输入：${words}\n然后按 ${what}`],
   [/^Hand over to (\S+), after a press on (.+): (.*)$/s, (site, what, files) => `在 ${site} 点击 ${what} 并上传：${files}`],
   [/^Type at (\S+): (.*)$/s, (site, words) => `在 ${site} 输入：${words}`],

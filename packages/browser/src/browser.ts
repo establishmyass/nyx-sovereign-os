@@ -12,10 +12,10 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import type { Workspace } from '@nyx-os/workspace'
 import { Connection, PageError, type Answer } from './cdp.ts'
-import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, isWayOut, showsPrice, stricter, type Effect } from './effects.ts'
-import { heldKeys, isCopying, isPasting, keyIn, pressesOf } from './keys.ts'
+import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, isWayOut, namesPrice, showsPrice, stricter, type Effect } from './effects.ts'
+import { heldKeys, isCopying, isLetter, isPasting, isSending, isShortcut, keyIn, pressesOf } from './keys.ts'
 import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
-import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, KEYBOARD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, THING, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
+import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
 import { doorSocket, knock, type BrowserAddress } from './wire.ts'
 
 export interface BrowserOptions {
@@ -49,6 +49,8 @@ export interface StepEffect {
   readonly isUnclear?: boolean
   /** It may give an app or a device access to an account. */
   readonly givesAccess?: boolean
+  /** What the page says that it all costs. */
+  readonly total?: string
 }
 /** What the words and the form say, before it is known whose page it is. */
 type Judgement = Pick<StepEffect, 'effect' | 'name' | 'isUnclear' | 'givesAccess'>
@@ -76,9 +78,15 @@ interface Tab {
   takesCard: boolean
   showsPrice: boolean
   hasDraft: boolean
+  /** The line with the sum, as in "Total: $77.00". */
+  total: string
+  /** A password can be read on it. */
+  showsSecret: boolean
   /** Frames of other sites are pages of their own to the browser: their session, and the one of the page around them. */
   readonly frames: Map<string, { readonly frameId: string, readonly parent: string }>
   dialog: Dialog | undefined
+  /** She goes away from this page, so whatever it asks from now on gets a no. */
+  isLeaving?: boolean
   chooser: { readonly session: string, readonly node: number, readonly takesMany: boolean, readonly host: string } | undefined
   pointer: { x: number, y: number }
   readonly news: string[]
@@ -88,6 +96,7 @@ const MOST_TABS = 12
 const MOST_TEXT = 6000
 const LARGEST_FILE = 100_000_000
 const cut = (text: string, most: number): string => text.length > most ? `${text.slice(0, most - 1)}…` : text
+const TOTAL = /\b(?:total|amount due|to pay|you(?:'ll)? pay|due (?:now|today)|gesamt\w*|summe|importe|montant)\b|合计|合計|总计|總計|应付|tổng|thành tiền/i
 const hostOf = (url: string): string => URL.parse(url)?.host ?? ''
 /** Whose a frame is. One without an address of its own was written by the page around it. */
 const siteOfFrame = (frame: FrameAt): string => [...frame.parents, frame.url].map(hostOf).findLast(host => host !== '') ?? ''
@@ -101,7 +110,7 @@ export class HerBrowser {
   /** Which tab each conversation looks at. */
   private readonly current = new Map<string, string>()
   private readonly downloads = new Map<string, { readonly name: string, readonly tab: string }>()
-  private readonly ending = new Set<() => void>()
+  private readonly ending = new Set<{ readonly tab: Tab, readonly end: () => void }>()
   /** One step after the other, because there is one mouse and one keyboard. */
   private queue: Promise<unknown> = Promise.resolve()
   /** The next free number in each tab, also after a break in the line. */
@@ -110,7 +119,8 @@ export class HerBrowser {
   private copiedBy = ''
   /** The conversation whose tab the owner has in hand. */
   private inHand: string | undefined
-  private phone: { readonly width: number, readonly targetId: string } | undefined
+  /** The tabs that have the size of the owner's phone, and its width. */
+  private readonly phones = new Map<string, number>()
   private temporary: string | undefined
   /** What the last look said. */
   private isAnswering = false
@@ -171,7 +181,7 @@ export class HerBrowser {
     if (again !== undefined) return again
     const tab: Tab = {
       targetId: String(info.targetId), session: String(sessionId), owner, url: String(info.url ?? ''), title: String(info.title ?? ''), isLoading: false, usedAt: Date.now(),
-      marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
+      marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, total: '', showsSecret: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
     }
     this.tabs.set(tab.targetId, tab)
     await Promise.all([
@@ -221,9 +231,11 @@ export class HerBrowser {
       if (dialog.type === 'alert' || dialog.type === 'beforeunload') {
         if (dialog.type === 'alert') tell(tab, `The page showed a message: "${dialog.message}"`)
         quietly(this.send('Page.handleJavaScriptDialog', { accept: true }, session))
+      } else if (tab.isLeaving === true) {
+        quietly(this.send('Page.handleJavaScriptDialog', { accept: false }, session))
       } else {
         tab.dialog = dialog
-        for (const end of this.ending) end()
+        for (const one of this.ending) if (one.tab === tab) one.end()
       }
     } else if (method === 'Page.javascriptDialogClosed' && tab !== undefined) {
       tab.dialog = undefined
@@ -247,6 +259,7 @@ export class HerBrowser {
   private forget(targetId: string): void {
     this.tabs.delete(targetId)
     this.nextNumbers.delete(targetId)
+    this.phones.delete(targetId)
     for (const [owner, current] of this.current) {
       if (current !== targetId) continue
       const left = this.tabsOf(owner).toSorted((a, b) => b.usedAt - a.usedAt)[0]
@@ -299,19 +312,29 @@ export class HerBrowser {
   /** A page behind another one stands still: it draws nothing, and a press on it waits for ever. */
   private async toFront(tab: Tab): Promise<void> { if (tab.dialog === undefined) await this.send('Page.bringToFront', {}, tab.session).catch(() => undefined) }
 
-  /** Run one step after the steps before it. While the owner has the page in hand, she waits. */
-  private step<T>(owner: string, work: () => Promise<T>): Promise<T> {
+  /** Run one step after the steps before it. While the owner has the page in hand, she waits. `isFree` for a step that a question of the page doesn't hold up. */
+  private step<T>(owner: string, work: () => Promise<T>, isFree = false): Promise<T> {
     const next = this.queue.then(async () => {
       if (this.inHand !== undefined) throw new PageError('The owner is using your browser right now. Wait until they are done.')
       await this.line()
       const tab = this.tabs.get(this.current.get(owner) ?? '')
       const dialog = tab?.dialog
       if (tab !== undefined) await this.toFront(tab)
-      if (dialog !== undefined && work.name !== 'answer') throw new PageError(`The page waits for an answer to: "${dialog.message}". Use \`answer\` with yes or no first.`)
+      if (dialog !== undefined && !isFree) throw new PageError(`The page waits for an answer to: "${dialog.message}". Use \`answer\` with yes or no first, or go away with \`open\` or \`tabs\`.`)
       return work()
     })
     this.queue = next.catch(() => undefined)
     return next
+  }
+
+  /** Do something that leads away from a page, whatever it asks: some ask over and over, so that nobody gets out. */
+  private async leaving<T>(tab: Tab, work: () => Promise<T>): Promise<T> {
+    tab.isLeaving = true
+    if (tab.dialog !== undefined) {
+      tab.dialog = undefined
+      await this.send('Page.handleJavaScriptDialog', { accept: false }, tab.session).catch(() => undefined)
+    }
+    try { return await work() } finally { tab.isLeaving = false }
   }
 
   // ── Looking ──
@@ -398,14 +421,16 @@ export class HerBrowser {
       const answer = await this.inFrame(frame, `${READ}(${JSON.stringify({ isScreen, next: tab.next })})`).catch((error: unknown) => { if (isMain) throw error; return undefined })
       if (answer === undefined) continue
       const page = answer.value as PageText
-      if (isMain) { view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false } }
+      if (isMain) { view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false; tab.total = '' } }
       showsSecret ||= page.showsSecret
       note(page)
       marks.push(...page.marks.map(found))
       if (isMain) texts.push(page.text)
       else if (page.text !== '') texts.push(`— The page inside${hostOf(frame.url) === '' || hostOf(frame.url) === hostOf(tab.url) ? '' : `, from ${hostOf(frame.url)}`}:\n${page.text}`)
     }
-    Object.assign(tab, { marks, takesCard, hasDraft, showsPrice: tab.showsPrice || texts.some(showsPrice), keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
+    const total = texts.flatMap(text => text.split('\n')).findLast(line => TOTAL.test(line) && showsPrice(line))
+    if (total !== undefined) tab.total = cut(total.replace(/\[\d+ [^\]]*\]/g, ' ').replace(/[\s|]+/g, ' ').trim(), 100)
+    Object.assign(tab, { marks, takesCard, hasDraft, showsSecret, showsPrice: tab.showsPrice || texts.some(showsPrice), keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
     for (const mark of [...marks, ...keyboards.map(({ on }) => on)]) tab.things.set(mark.number, mark)
     this.nextNumbers.set(tab.targetId, tab.next)
     return { text: texts.join('\n'), view, showsSecret }
@@ -452,19 +477,26 @@ export class HerBrowser {
   }
 
   /** Do something with the mouse or the keyboard. A question of the page keeps the browser from answering, and is an end too. */
-  private async act(tab: Tab, work: () => Promise<unknown>): Promise<void> {
+  private async act(tab: Tab, work: (isOver: () => boolean) => Promise<unknown>): Promise<void> {
     let end = (): void => undefined
     const interrupted = new Promise<void>((done) => { end = done })
-    this.ending.add(end)
-    const doing = work()
+    const one = { tab, end }
+    this.ending.add(one)
+    // Whatever is left of it must not run on after the end.
+    const doing = work(() => !this.ending.has(one))
     doing.catch(() => undefined)
-    try { await Promise.race([doing, interrupted]) } finally { this.ending.delete(end) }
-    void tab
+    try { await Promise.race([doing, interrupted]) } finally { this.ending.delete(one) }
   }
+
+  /** The page as it is, or what it asks right now. Nothing on it can be read until that is answered. */
+  private async show(tab: Tab, withPicture = false): Promise<View> {
+    return tab.dialog === undefined ? this.viewOf(tab, true, 0, withPicture) : { text: this.asksOf(tab.dialog) }
+  }
+  private asksOf(dialog: Dialog): string { return `The page asks: "${dialog.message}". Use \`answer\` with yes or no${dialog.type === 'prompt' ? ', and `text` for what to write there' : ''}.` }
 
   private async after(tab: Tab, did: string): Promise<View> {
     const now = await this.settle(tab)
-    if (now.dialog !== undefined) return { text: `${did}\nThe page asks: "${now.dialog.message}". Use \`answer\` with yes or no${now.dialog.type === 'prompt' ? ', and `text` for what to write there' : ''}.` }
+    if (now.dialog !== undefined) return { text: `${did}\n${this.asksOf(now.dialog)}` }
     const view = await this.viewOf(now, true)
     return { ...view, text: `${did}\n${view.text}` }
   }
@@ -520,10 +552,11 @@ export class HerBrowser {
   }
 
   /** A new line in a text sends nothing: only Enter as a key of its own does. */
-  private async typeText(tab: Tab, text: string, isRich = false): Promise<void> {
+  private async typeText(tab: Tab, text: string, isRich = false, isOver = (): boolean => false): Promise<void> {
     // Key by key, as many pages expect it. A long text goes in as if it was pasted.
     if (text.length > 400) { await this.send('Input.insertText', { text }, tab.session); return }
     for (const sign of text.replace(/\r\n?/g, '\n')) {
+      if (isOver()) return
       if (sign === '\n' && isRich) await this.keys(tab, 'Shift+Enter')
       else if (/^[\x20-\x7e]$/.test(sign)) await this.keys(tab, sign === ' ' ? 'Space' : sign)
       else await this.send('Input.insertText', { text: sign }, tab.session)
@@ -534,21 +567,20 @@ export class HerBrowser {
 
   open(owner: string, address: string, isNew = false): Promise<View> {
     return this.step(owner, async () => {
-      const text = address.trim()
-      const url = URL.parse(/^[a-z][a-z\d+.-]*:/i.test(text) && !/^[\w.-]+:\d+/.test(text) ? text : `https://${text}`)
-      if (url === null || !/^https?:$/.test(url.protocol)) throw new PageError('Only web addresses can be opened: http:// or https://.')
+      const url = addressIn(address)
+      if (url === undefined || !/^https?:$/.test(url.protocol)) throw new PageError('Only web addresses can be opened: http:// or https://.')
       const tab = isNew || this.current.get(owner) === undefined ? await this.newTab(owner) : this.tabFor(owner)
-      Object.assign(tab, { marks: [], keyboard: [], takesCard: false, showsPrice: false, hasDraft: false })
+      Object.assign(tab, { marks: [], keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, total: '', showsSecret: false })
       tab.things.clear()
-      const { errorText } = await this.send('Page.navigate', { url: url.href }, tab.session, 45_000)
+      const { errorText } = await this.leaving(tab, () => this.send('Page.navigate', { url: url.href }, tab.session, 45_000))
       if (typeof errorText === 'string' && errorText !== '' && errorText !== 'net::ERR_ABORTED') throw new PageError(whyNot(errorText, url.host))
       return this.after(tab, errorText === 'net::ERR_ABORTED' ? 'The address gave a file, and no page.' : `Opened ${url.host}.`)
-    })
+    }, true)
   }
 
-  look(owner: string, withPicture: boolean): Promise<View> { return this.step(owner, async () => this.viewOf(await this.settleShortly(this.tabFor(owner)), true, 0, withPicture)) }
+  look(owner: string, withPicture: boolean): Promise<View> { return this.step(owner, async () => this.show(await this.settleShortly(this.tabFor(owner)), withPicture), true) }
   readAll(owner: string, from: number): Promise<View> { return this.step(owner, async () => this.viewOf(await this.settleShortly(this.tabFor(owner)), false, Math.max(0, from))) }
-  private async settleShortly(tab: Tab): Promise<Tab> { for (const end = Date.now() + 5000; Date.now() < end && tab.isLoading; await pause(100)); return tab }
+  private async settleShortly(tab: Tab): Promise<Tab> { for (const end = Date.now() + 5000; Date.now() < end && tab.isLoading && tab.dialog === undefined; await pause(100)); return tab }
 
   /**
    * Look right before a step whether it still does what was asked about. The owner may have thought about it for a while,
@@ -564,10 +596,28 @@ export class HerBrowser {
       if (!now.isUnder) throw new PageError('The page moved, and something else lies there now. Look again.')
       // Where it lies is no matter here, and the page may have moved since.
       tab.things.set(step.target, { ...mark, ...now, x: mark.x, y: mark.y })
+      // The sum may have changed while the owner thought about it.
+      if (asked.effect === 'money' && tab.dialog === undefined) await this.read(tab, true)
     } else if (tab.dialog === undefined) {
       await this.read(tab, true)
     }
     this.compare(asked, this.effectOfStep(tab.owner, step))
+    if (step.op === 'click' && typeof step.target === 'object' && this.lastSeen(tab.owner, step.target) === undefined) await this.lookUnder(tab, step.target, asked)
+  }
+
+  /** At a point where nothing has a number, only the words right there tell what a press does. */
+  private async lookUnder(tab: Tab, at: { readonly x: number, readonly y: number }, asked: StepEffect): Promise<void> {
+    let under: { readonly words: string, readonly isFrame?: boolean, readonly isDrawn?: boolean } | undefined
+    for (const frame of await this.framesOf(tab)) {
+      const corner = await this.cornerOf(tab, frame.session, frame.frameId)
+      if (corner === undefined || (under !== undefined && under.isFrame !== true)) continue
+      const found = await this.inFrame(frame, `${UNDER}(${at.x - corner.x}, ${at.y - corner.y})`).catch(() => undefined)
+      under = (found?.value as typeof under | null | undefined) ?? under
+    }
+    const { effect } = judgeWords(tab, under?.words ?? '')
+    const isGuess = under?.isDrawn === true && (tab.showsPrice || tab.takesCard || tab.hasDraft)
+    if (stricter(asked.effect, isGuess ? 'messages' : effect) === asked.effect) return
+    throw new PageError(isGuess ? 'There is only a picture at this point, and the page is about money or a message. Say in `effect` what this press does: pays, or sends. Then the owner is asked.' : `At this point stands "${under?.words ?? ''}". Say in \`effect\` what this press does: ${effect === 'money' ? 'pays' : effect === 'accounts' ? 'account' : 'sends'}. Then the owner is asked.`)
   }
 
   private mustBe(tab: Tab, asked: StepEffect): void {
@@ -578,7 +628,8 @@ export class HerBrowser {
     if (asked.tab !== now.tab) throw new PageError('Another page came up in the meantime. Look again.')
     if (asked.host !== now.host) throw new PageError(`The page changed: this would go to ${now.host || 'another page'} now. Look again.`)
     if (now.givesAccess === true && asked.givesAccess !== true) throw new PageError('The page changed: this may give somebody access to an account now. Look again.')
-    if (stricter(asked.effect, now.effect) !== asked.effect || (now.effect !== undefined && (stillName(asked.name) !== stillName(now.name) || asked.on !== now.on))) throw new PageError(`The page changed: this would press ${now.name} now. Look again.`)
+    if (asked.effect === 'money' && asked.total !== now.total) throw new PageError(`The page changed: it says "${now.total ?? 'no sum'}" now. Look again.`)
+    if (stricter(asked.effect, now.effect) !== asked.effect || ((asked.effect ?? now.effect) !== undefined && (!isSameName(asked.name, now.name) || asked.on !== now.on))) throw new PageError(`The page changed: this would press ${now.name} now. Look again.`)
   }
 
   click(owner: string, target: Target, how: { readonly button?: 'left' | 'right', readonly count?: number, readonly held?: readonly string[] } = {}, asked?: StepEffect): Promise<View> {
@@ -588,9 +639,9 @@ export class HerBrowser {
       const before = asked ?? this.effectOfStep(owner, step)
       this.mustBe(tab, before)
       const at = await this.pointOf(tab, target)
-      // A button of a page can copy something too.
-      this.copiedBy = owner
       await this.act(tab, () => this.press(tab, at, how.button, how.count, heldKeys(how.held ?? []), () => this.isStill(tab, step, before, at)))
+      // A button of a page can copy something too, and then it says so.
+      if (/cop(?:y|ied)|kopie|copi[ae]r|复制|複製|sao chép/i.test(this.lastSeen(owner, target)?.name ?? '')) this.copiedBy = owner
       return this.after(tab, `Pressed ${at.name}.`)
     })
   }
@@ -651,7 +702,7 @@ export class HerBrowser {
         if (tab.keyboard.length > 0 && stricter(before.effect, effect) !== before.effect) throw new PageError('The page put the cursor into another field. Look again.')
         if (how.isAdded !== true && field?.isEmpty !== true) { await this.keys(tab, 'Control+A'); if (text === '') await this.keys(tab, 'Delete') }
       }
-      await this.act(tab, async () => { await this.typeText(tab, text, isRich); if (how.withEnter === true) await this.keys(tab, 'Enter') })
+      await this.act(tab, async (isOver) => { await this.typeText(tab, text, isRich, isOver); if (how.withEnter === true && !isOver()) await this.keys(tab, 'Enter') })
       return this.after(tab, `Typed into ${name}${how.withEnter === true ? ' and pressed Enter' : ''}.`)
     })
   }
@@ -669,8 +720,9 @@ export class HerBrowser {
       const check = (): Promise<void> => this.isStill(tab, { op: 'key', text: combination }, before)
       await check()
       if (isPasting(combination) && this.copiedBy !== owner) throw new PageError('Nothing that you copied in this chat is there any more. Copy it once more.')
+      if (isCopying(combination) && (tab.showsSecret || tab.keyboard.some(({ on }) => on.isSecret === true))) throw new PageError('A password stands there, so nothing is copied from it.')
       if (isCopying(combination)) this.copiedBy = owner
-      await this.act(tab, async () => { for (let i = 0; i < Math.max(1, Math.min(50, times)); i += 1) { if (i > 0 && /^(?:enter|space)$/.test(keyIn(combination))) await check(); await this.keys(tab, combination) } })
+      await this.act(tab, async (isOver) => { for (let i = 0; i < Math.max(1, Math.min(50, times)) && !isOver(); i += 1) { if (i > 0 && /^(?:enter|space)$/.test(keyIn(combination))) await check(); await this.keys(tab, combination) } })
       return this.after(tab, `Pressed ${combination}${times > 1 ? ` ${times} times` : ''}.`)
     })
   }
@@ -732,13 +784,13 @@ export class HerBrowser {
       const tabs = this.tabsOf(owner)
       const tab = tabs[number - 1] ?? (what === 'close' && number === 0 ? this.tabFor(owner) : undefined)
       if (what === 'list' || tab === undefined) return { text: tabs.length === 0 ? 'No page is open.' : tabs.map((item, i) => `${i + 1}. "${cut(item.title, 100)}" ${cut(item.url, 200)}${item.targetId === this.current.get(owner) ? ' (you are here)' : ''}`).join('\n') }
-      if (what === 'go') { this.current.set(owner, tab.targetId); await this.toFront(tab); return this.viewOf(this.tabFor(owner), true) }
-      await this.send('Target.closeTarget', { targetId: tab.targetId }, '')
+      if (what === 'go') { this.current.set(owner, tab.targetId); await this.toFront(tab); return this.show(this.tabFor(owner)) }
+      await this.leaving(tab, () => this.send('Target.closeTarget', { targetId: tab.targetId }, ''))
       this.forget(tab.targetId)
       if (this.tabsOf(owner).length === 0) return { text: 'Closed. No page is open any more.' }
       await this.toFront(this.tabFor(owner))
-      return this.viewOf(this.tabFor(owner), true)
-    })
+      return this.show(this.tabFor(owner))
+    }, true)
   }
 
   go(owner: string, where: 'back' | 'forward' | 'reload'): Promise<View> {
@@ -773,7 +825,7 @@ export class HerBrowser {
       await this.send('Page.handleJavaScriptDialog', { accept: isYes, ...(text === undefined ? {} : { promptText: text }) }, tab.session)
       return this.after(tab, `Answered ${isYes ? 'yes' : 'no'}.`)
     }
-    return this.step(owner, answer)
+    return this.step(owner, answer, true)
   }
 
   // ── Logins ──
@@ -801,19 +853,21 @@ export class HerBrowser {
       const { password, code } = this.logins.secrets(login.id)
       const filled: string[] = []
       const values: [string, string, boolean][] = []
+      const row = fields.codes > 3 ? [...code ?? ''] : code === undefined ? [] : [code]
       if (fields.hasUser && login.user !== '') values.push(['user', login.user, false])
       if (fields.passwords > 0 && password !== '') values.push(['password[0]', password, true])
-      if (fields.hasCode && code !== undefined) values.push(['code', code, true])
-      if (fields.hasCode && code === undefined && values.length === 0) throw new LoginError('The page asks for a code, and there is no authenticator key saved for this login. A code by mail you may find in the mailbox. Otherwise hand the page over to the owner with `hand_over`.')
+      if (fields.codes > 0) row.slice(0, fields.codes).forEach((signs, i) => { values.push([`code[${i}]`, signs, true]) })
+      if (fields.codes > 0 && code === undefined && values.length === 0) throw new LoginError('The page asks for a code, and there is no authenticator key saved for this login. A code by mail you may find in the mailbox. Otherwise hand the page over to the owner with `hand_over`.')
       if (values.length === 0) throw new LoginError('There is no field for a user name or a password on this page. Go to the page where one signs in.')
       const secrets: string[] = []
       for (const [name, value, isSecret] of values) {
         const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin?.${name}`, false)
         if (typeof objectId !== 'string') throw new PageError('The page changed in the meantime. Try again.')
-        if (isSecret) { const type = await this.onElement(frame.session, objectId, NOTE_FILLED); if (name !== 'code' && type !== 'password') throw new LoginError('The field shows what is typed, so the password stays out of it.'); secrets.push(objectId) }
+        if (isSecret) { const type = await this.onElement(frame.session, objectId, NOTE_FILLED); if (!name.startsWith('code') && type !== 'password') throw new LoginError('The field shows what is typed, so the password stays out of it.'); secrets.push(objectId) }
         await this.onElement(frame.session, objectId, SET, [value])
         await this.send('DOM.focus', { objectId }, frame.session).catch(() => undefined)
-        filled.push(name === 'user' ? 'the user name' : name === 'code' ? 'the code' : 'the password')
+        const what = name === 'user' ? 'the user name' : name.startsWith('code') ? 'the code' : 'the password'
+        if (!filled.includes(what)) filled.push(what)
       }
       await this.act(tab, () => this.keys(tab, 'Enter'))
       const now = await this.settle(tab)
@@ -855,13 +909,13 @@ export class HerBrowser {
   }
 
   /** The frame with the fields of a sign-in. The page itself and every frame around it must belong to the login's site too. */
-  private async loginFrame(tab: Tab, isNew: boolean, isRight: (url: string) => boolean): Promise<{ readonly frame: FrameAt, readonly fields: { hasUser: boolean, passwords: number, hasCode: boolean } }> {
-    let best: { frame: FrameAt, fields: { hasUser: boolean, passwords: number, hasCode: boolean } } | undefined
+  private async loginFrame(tab: Tab, isNew: boolean, isRight: (url: string) => boolean): Promise<{ readonly frame: FrameAt, readonly fields: { hasUser: boolean, passwords: number, codes: number } }> {
+    let best: { frame: FrameAt, fields: { hasUser: boolean, passwords: number, codes: number } } | undefined
     let stranger = ''
     for (const frame of await this.framesOf(tab)) {
       const answer = await this.inFrame(frame, `${LOGIN_FIELDS}(${String(isNew)})`).catch(() => undefined)
-      const fields = answer?.value as { page: string, around: string[], hasUser: boolean, passwords: number, hasCode: boolean } | undefined
-      if (fields === undefined || (fields.passwords === 0 && !fields.hasCode && !fields.hasUser)) continue
+      const fields = answer?.value as { page: string, around: string[], hasUser: boolean, passwords: number, codes: number } | undefined
+      if (fields === undefined || (fields.passwords === 0 && fields.codes === 0 && !fields.hasUser)) continue
       // The page itself says where it is, because it may have moved since the frames were listed. Its fields are gone when it moves on.
       const foreign = [fields.page, ...fields.around, ...frame.parents].find(url => !isRight(url))
       if (foreign !== undefined) { stranger ||= foreign; continue }
@@ -891,7 +945,7 @@ export class HerBrowser {
     const at = this.lastSeen(owner, step.target)
     const on = tab?.keyboard.map(item => item.on) ?? []
     const nothing: Judgement = { effect: undefined, name: '' }
-    const done = (found: Judgement, mark?: FoundMark, host?: string): StepEffect => ({ ...found, host: host ?? mark?.host ?? this.siteFor(owner), tab: tab?.targetId ?? '', ...(mark === undefined ? {} : { on: mark.number }) })
+    const done = (found: Judgement, mark?: FoundMark, host?: string): StepEffect => ({ ...found, ...(tab === undefined || tab.total === '' ? {} : { total: tab.total }), host: host ?? mark?.host ?? this.siteFor(owner), tab: tab?.targetId ?? '', ...(mark === undefined ? {} : { on: mark.number }) })
     const heaviest = (marks: readonly (FoundMark | undefined)[], judge: (mark: FoundMark | undefined) => Judgement): StepEffect =>
       marks.map(mark => done(judge(mark), mark)).reduce((one, other) => stricter(one.effect, other.effect) === one.effect ? one : other)
     const press = (mark: FoundMark | undefined): Judgement => effectOfMark(tab, mark)
@@ -901,17 +955,26 @@ export class HerBrowser {
       case 'drag': { const to = this.lastSeen(owner, step.to); return { ...heaviest([at, to], press), host: to?.host ?? at?.host ?? this.siteFor(owner) } }
       case 'type':
         if (step.isEnter === true) return heaviest(step.target === undefined ? fieldsWithKeyboard(tab) : [at], mark => effectOfEnter(tab, mark, step.text !== undefined && step.text !== ''))
-        // Without a field, what is typed goes to where the keyboard is, and a space there may press a button.
-        if (step.target === undefined && on.length > 0) return heaviest(on, mark => mark === undefined || isField(mark) || !/\s/.test(step.text ?? '') ? nothing : press(mark))
+        // Many web apps take single letters for orders when no field has the cursor.
+        if (step.target === undefined) {
+          // What is typed goes to where the keyboard is, and a space there may press a button.
+          const pressed = on.length === 0 ? done(nothing) : heaviest(on, mark => mark === undefined || isField(mark) || !/\s/.test(step.text ?? '') ? nothing : press(mark))
+          return pressed.effect === undefined && !on.some(isField) && (step.text ?? '').trim() !== '' && this.mayBeSignedIn(owner) ? done({ effect: 'messages', name: `the keys "${step.text ?? ''}"`, isUnclear: true }, on[0]) : pressed
+        }
         return done(nothing, at)
       case 'key': {
-        const key = keyIn(step.text ?? '')
+        const words = step.text ?? ''
+        const key = keyIn(words)
         const marks = step.target === undefined ? on : [at]
+        const shortcut: Judgement = { effect: 'messages', name: `the keys ${words}`, isUnclear: true }
+        if (isSending(words) && !(marks.length > 0 && marks.every(mark => mark?.isSearch === true))) {
+          const byEnter = heaviest(step.target === undefined ? fieldsWithKeyboard(tab) : marks, mark => effectOfEnter(tab, mark, false))
+          return byEnter.effect === undefined ? done(tab?.takesCard === true ? { ...shortcut, effect: 'money' } : shortcut, marks[0]) : byEnter
+        }
         const presses = marks.filter(mark => mark !== undefined && !isField(mark))
         if (presses.length > 0 && (key === 'enter' || key === 'space')) return heaviest(presses, press)
         if (key === 'enter') return heaviest(step.target === undefined ? fieldsWithKeyboard(tab) : marks, mark => effectOfEnter(tab, mark, false))
-        // A page can give any of its buttons a letter of this kind.
-        if (/\b(?:alt|option)\b.*\+/i.test(step.text ?? '') && [...key].length === 1) return done({ effect: 'messages', name: `the keys ${step.text ?? ''}`, isUnclear: true }, marks[0])
+        if (isShortcut(words) || (isLetter(words) && !marks.some(mark => mark !== undefined && isField(mark)) && this.mayBeSignedIn(owner))) return done(shortcut, marks[0])
         return done(nothing, marks[0])
       }
       case 'upload': { const byPress = at === undefined || at.what === 'file field' ? nothing : press(at); return done({ ...byPress, effect: stricter(byPress.effect, 'messages') }, at, at?.host ?? tab?.chooser?.host) }
@@ -930,7 +993,7 @@ export class HerBrowser {
     if (step.op === 'upload' || (step.op === 'key' && isPasting(step.text ?? ''))) return { site, text: undefined }
     // What is marked on one page can be dragged into another one inside it.
     if (step.op === 'drag') return (this.lastSeen(owner, step.target)?.host ?? site) === (this.lastSeen(owner, step.to)?.host ?? site) ? undefined : { site, text: undefined }
-    if (step.op === 'key') return [...(step.text ?? '')].length === 1 ? { site, text: step.text } : undefined
+    if (step.op === 'key') return [...(step.text ?? '')].length === 1 ? { site, text: step.text } : keyIn(step.text ?? '') === 'space' ? { site, text: ' ' } : undefined
     return step.op === 'type' || step.op === 'answer' || step.op === 'choose' ? { site, text: step.text ?? '' } : undefined
   }
 
@@ -946,6 +1009,18 @@ export class HerBrowser {
     return this.logins.list().some(login => login.isHers !== true && this.logins.isFor(login, name))
   }
 
+  /** Somebody is signed in there, the owner or she herself. */
+  private mayBeSignedIn(owner: string): boolean {
+    const name = URL.parse(this.addressFor(owner))?.hostname ?? ''
+    return this.isOwnersPage(owner) || this.logins.list().some(login => this.logins.isFor(login, name))
+  }
+
+  /** There is an account of hers or of the owner for this page already. */
+  hasLogin(owner: string): boolean {
+    const name = URL.parse(this.addressFor(owner))?.hostname ?? ''
+    return this.logins.list().some(login => this.logins.isFor(login, name))
+  }
+
   addressFor(owner: string): string { return this.tabs.get(this.current.get(owner) ?? '')?.url ?? '' }
   siteFor(owner: string): string { return hostOf(this.tabs.get(this.current.get(owner) ?? '')?.url ?? '') }
 
@@ -953,7 +1028,7 @@ export class HerBrowser {
 
   /** The owner has this conversation's page in hand until the work is done. */
   async inOwnersHands<T>(owner: string, work: () => Promise<T>): Promise<T> {
-    await this.step(owner, async () => { this.tabFor(owner); this.inHand = owner })
+    await this.step(owner, async () => { this.tabFor(owner); this.inHand = owner }, true)
     try { return await work() } finally {
       this.inHand = undefined
       for (const tab of this.tabsOf(owner)) this.logins.noteUse(URL.parse(tab.url)?.hostname ?? '')
@@ -975,31 +1050,41 @@ export class HerBrowser {
     if (dialog !== undefined) return { mimeType: 'image/jpeg', dataBase64: '', url: tab.url, title: tab.title, width: 0, height: 0, dialog, tab: tab.targetId }
     await this.toFront(tab)
     if (size !== undefined && this.inHand !== undefined) await this.sizeFor(tab, size)
+    await this.guard(tab)
     const main = (await this.framesOf(tab))[0]
     const [across, down] = main === undefined ? [] : (await this.inFrame(main, '[innerWidth, innerHeight]')).value as number[]
     const { data } = await this.send('Page.captureScreenshot', { format: 'jpeg', quality: 65, captureBeyondViewport: false }, tab.session)
     return { mimeType: 'image/jpeg', dataBase64: String(data), url: tab.url, title: tab.title, width: across ?? 1280, height: down ?? 800, tab: tab.targetId }
   }
 
+  /** Before the page may show a password that the owner typed: what stands in such a field now is never read out to her. */
+  private async guard(tab: Tab): Promise<void> {
+    if (tab.dialog !== undefined) return
+    // A question of the page would keep it from answering.
+    await Promise.race([pause(1500), this.framesOf(tab).then(frames => Promise.all(frames.map(frame => this.inFrame(frame, GUARD).catch(() => undefined)))).catch(() => undefined)])
+  }
+
   private async sizeFor(tab: Tab, { width, height }: { readonly width: number, readonly height: number }): Promise<void> {
     // Again when the phone was turned, but not for the height alone, which also changes with its keyboard.
-    if (this.phone?.targetId === tab.targetId && Math.abs(this.phone.width - width) < 20) return
-    this.phone = { width, targetId: tab.targetId }
+    if (Math.abs((this.phones.get(tab.targetId) ?? 0) - width) < 20) return
+    this.phones.set(tab.targetId, width)
     await this.send('Emulation.setDeviceMetricsOverride', { width: Math.max(320, Math.min(1600, Math.round(width))), height: Math.max(400, Math.min(1400, Math.round(height))), deviceScaleFactor: 1.5, mobile: false }, tab.session)
   }
 
   private async usualSize(): Promise<void> {
-    const { phone } = this
-    const tab = this.tabs.get(phone?.targetId ?? '')
-    this.phone = undefined
-    if (tab === undefined || phone === undefined) return
-    await this.send('Emulation.clearDeviceMetricsOverride', {}, tab.session).catch(() => undefined)
-    // The page takes a moment to be large again, and until then everything lies elsewhere.
-    for (let i = 0; i < 20 && tab.dialog === undefined; i += 1) {
-      const main = (await this.framesOf(tab).catch(() => []))[0]
-      const width = main === undefined ? undefined : (await this.inFrame(main, 'innerWidth').catch(() => undefined))?.value
-      if (typeof width !== 'number' || Math.abs(width - phone.width) > 20) return
-      await pause(50)
+    const phones = [...this.phones]
+    this.phones.clear()
+    for (const [targetId, phoneWidth] of phones) {
+      const tab = this.tabs.get(targetId)
+      if (tab === undefined) continue
+      await this.send('Emulation.clearDeviceMetricsOverride', {}, tab.session).catch(() => undefined)
+      // The page takes a moment to be large again, and until then everything lies elsewhere.
+      for (let i = 0; i < 20 && tab.dialog === undefined; i += 1) {
+        const main = (await this.framesOf(tab).catch(() => []))[0]
+        const width = main === undefined ? undefined : (await this.inFrame(main, 'innerWidth').catch(() => undefined))?.value
+        if (typeof width !== 'number' || Math.abs(width - phoneWidth) > 20) break
+        await pause(50)
+      }
     }
   }
 
@@ -1012,13 +1097,15 @@ export class HerBrowser {
     if (tab === undefined || (this.inHand !== undefined && tab.owner !== this.inHand)) throw new PageError('This page is gone. Look again.')
     if (tab !== this.shownTab()) await this.toFront(tab)
     const at = { x: Number(input.x) || 0, y: Number(input.y) || 0 }
+    // The page's own eye beside a password would show it in another kind of field.
+    if (/^(?:click|up|key)$/.test(input.kind)) await this.guard(tab)
     switch (input.kind) {
       case 'click': await this.act(tab, () => this.press(tab, at, input.button === 'right' ? 'right' : 'left', input.count === 2 ? 2 : 1)); break
       case 'down': await this.mouse(tab, 'mouseMoved', at); await this.mouse(tab, 'mousePressed', at, { button: 'left', buttons: 1, clickCount: 1 }); break
       case 'move': await this.mouse(tab, 'mouseMoved', at, { button: 'left', buttons: 1 }); break
       case 'up': await this.act(tab, () => this.mouse(tab, 'mouseReleased', at, { button: 'left', buttons: 0, clickCount: 1 })); break
       case 'wheel': await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: Number(input.deltaX) || 0, deltaY: Number(input.deltaY) || 0 }, tab.session); break
-      case 'text': await this.act(tab, () => this.typeText(tab, String(input.text ?? '').slice(0, 5000))); break
+      case 'text': await this.act(tab, () => this.typeText(tab, String(input.text ?? '').slice(0, 5000))); await this.guard(tab); break
       case 'key': await this.act(tab, () => this.keys(tab, String(input.key ?? 'Enter'))); break
       case 'navigate': {
         if (input.navAction === 'reload') { await this.send('Page.reload', {}, tab.session); break }
@@ -1069,13 +1156,18 @@ export interface OwnerInput {
   readonly page?: string
 }
 
-/** A button that counts down has another number each second. An amount of money is none of these. */
-const stillName = (name: string): string => name.replace(/\s*[([]\s*\d{1,3}\s*(?:s|sec|seconds?|秒|giây)?\s*[)\]]|\s\d{1,3}\s?(?:s|sec|seconds?|秒|giây)(?=\W*$)/gi, '')
+/** A button that counts down has a smaller number each second. One with a larger number, or an amount of money, is another one. */
+function isSameName(asked: string, now: string): boolean {
+  if (asked === now) return true
+  const COUNT = /[([]\s*(\d{1,3})\s*(?:s|sec|seconds?|秒|giây)?\s*[)\]]|\s(\d{1,3})\s?(?:s|sec|seconds?|秒|giây)(?=\W*$)/i
+  const [before, after] = [asked, now].map(name => { const found = COUNT.exec(name); return { rest: name.replace(COUNT, '').replace(/\s+(?=\W*$)/, ''), count: Number(found?.[1] ?? found?.[2] ?? 0) } })
+  return before?.rest === after?.rest && (after?.count ?? 0) <= (before?.count ?? 0)
+}
 
 function judgeWords(tab: Tab | undefined, words: string): Pick<Judgement, 'effect' | 'isUnclear'> {
-  const said = effectOf(words)
-  if (said === undefined || said === 'accounts' || !isUnclear(words)) return { effect: said }
-  return { effect: tab?.showsPrice === true ? 'money' : said, isUnclear: true }
+  const said = stricter(effectOf(words), namesPrice(words) ? 'money' : undefined)
+  if (said === 'accounts' || !isUnclear(words)) return { effect: said }
+  return { effect: tab?.showsPrice === true ? 'money' : said ?? 'messages', isUnclear: true }
 }
 const isLookingUp = (words: string): boolean => /^\W*(?:search|find|look up|show results|apply|搜索|查找|tìm)/i.test(words)
 /** One gives an app or a device access to an account on this page, or in the frame around this thing. */
@@ -1089,7 +1181,9 @@ function effectOfMark(tab: Tab | undefined, mark: FoundMark | undefined): Judgem
   if (/field|choice/.test(mark.what)) return { effect: undefined, name }
   if (isAccessPage(tab, mark) && !isWayOut(mark.name)) return { effect: 'accounts', name, givesAccess: true }
   if (mark.isWay === true) return { effect: effectOfLink(mark.name), name }
-  const said = judgeWords(tab, mark.name)
+  // Cookies are for this browser alone.
+  if (mark.isCookie === true && effectOf(mark.name) !== 'money' && !namesPrice(mark.name)) return { effect: undefined, name }
+  const said = mark.isChoice === true && effectOf(mark.name) === undefined && !isUnclear(mark.name) ? { effect: undefined } : judgeWords(tab, mark.name)
   // A tick sends nothing yet. Only one that agrees to something counts by itself, or one that is a button in disguise.
   if (/^(?:checkbox|radio|option)$/.test(mark.what)) return { effect: said.effect === 'accounts' || (said.effect === 'money' && /\bnow\b|place|jetzt|ngay|立即/i.test(mark.name)) ? said.effect : undefined, name }
   // A picture alone says nothing, and beside a message that was begun it is the one that sends it.
@@ -1120,6 +1214,12 @@ function effectOfEnter(tab: Tab | undefined, mark: FoundMark | undefined, isFill
   if (mark.isSearch === true && mark.posts !== true) return { effect: effectOf(mark.sends, true), name }
   const said = judgeWords(tab, mark.sends)
   return { ...said, effect: stricter(said.effect, mark.isSearch === true ? undefined : effectOfForm(tab, mark, mark.sends, isFilledNow)), name }
+}
+
+/** The address that somebody wrote, also without https:// in front. */
+export function addressIn(written: string): URL | undefined {
+  const text = written.trim()
+  return URL.parse(/^[a-z][a-z\d+.-]*:/i.test(text) && !/^[\w.-]+:\d+/.test(text) ? text : `https://${text.replace(/^\/+/, '')}`) ?? undefined
 }
 
 const isField = (mark: Mark): boolean => mark.what.includes('field')
