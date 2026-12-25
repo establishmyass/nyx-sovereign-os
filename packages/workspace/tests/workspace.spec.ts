@@ -101,7 +101,7 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     expect(await workspace.save('mail', 'evil.txt', Buffer.from('two'))).toBe('mail/2 evil.txt')
     await expect(workspace.save('../mail', 'x', Buffer.from(''))).rejects.toThrow('outside')
     expect((await workspace.take('mail/evil.txt', 100)).content.toString()).toBe('one')
-    for (const path of ['link.txt', '../secret.txt', join(folder, 'secret.txt')]) await expect(workspace.take(path, 100), path).rejects.toThrow('Only files in her workspace')
+    for (const path of ['link.txt', '../secret.txt', join(folder, 'secret.txt')]) await expect(workspace.take(path, 100), path).rejects.toThrow(/Only files in her workspace|can't be taken from her workspace/)
     await expect(workspace.take('mail/evil.txt', 2)).rejects.toThrow('too large')
     const file = await workspace.open('mail/2 evil.txt')
     expect(file).toMatchObject({ name: '2 evil.txt', size: 3 })
