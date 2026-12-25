@@ -1,0 +1,277 @@
+/**
+ * What runs inside a page, in a world of its own that the page's scripts can't reach. Written as text, because it never
+ * runs here: these functions know the page and nothing of Nyx.
+ * @module @nyx-os/browser/page-scripts
+ */
+
+/** Something on a page that she can press or fill. */
+export interface Mark {
+  readonly what: string
+  readonly name: string
+  /** Where it is, from the corner of its own frame. */
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  /** What stands on the button that sends the form around it, and whether the form changes something. */
+  readonly sends?: string
+  readonly posts?: boolean
+  readonly href?: string
+}
+
+export interface PageText {
+  readonly title: string
+  readonly url: string
+  readonly text: string
+  readonly marks: readonly Mark[]
+  readonly view: { readonly width: number, readonly height: number, readonly top: number, readonly full: number }
+  /** A password that was filled in for her can be read on the page now. */
+  readonly showsSecret: boolean
+}
+
+const HELP = String.raw`
+const SIGNS = 'a[href],area[href],button,input:not([type=hidden]),textarea,select,summary,video[controls],audio[controls],[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only],[onclick],' +
+  ['button','link','checkbox','radio','tab','menuitem','menuitemcheckbox','menuitemradio','option','switch','combobox','textbox','searchbox','slider','spinbutton','treeitem'].map(role => '[role=' + role + ']').join(',')
+const tidy = (text, most) => { const line = String(text ?? '').replace(/\s+/g, ' ').trim(); return line.length > most ? line.slice(0, most - 1) + '…' : line }
+const isShown = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+const nameOf = (el) => {
+  const root = el.getRootNode()
+  const by = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => root.getElementById?.(id)?.textContent ?? '').join(' ')
+  const labels = el.labels === undefined || el.labels === null ? '' : [...el.labels].map(label => label.innerText).join(' ')
+  const isField = /^(?:input|textarea|select)$/.test(el.localName)
+  const own = isField ? (/^(?:button|submit|reset)$/.test(el.type) ? el.value || (el.type === 'submit' ? 'Submit' : '') : el.type === 'image' ? el.alt : '') : el.innerText
+  const inside = isField ? '' : [...el.querySelectorAll('[aria-label],img[alt],svg title,[title]')].map(part => part.getAttribute('aria-label') || part.getAttribute('alt') || part.getAttribute('title') || part.textContent).find(Boolean)
+  return tidy(by, 100) || tidy(el.getAttribute('aria-label'), 100) || tidy(labels, 100) || tidy(own, 100) || tidy(el.getAttribute('placeholder'), 100) || tidy(el.getAttribute('title'), 100) || tidy(inside, 100) || tidy(el.getAttribute('name') || el.id, 40)
+}
+const rootAt = (el, x, y) => { const root = el.getRootNode(); return (root.elementFromPoint ? root : document).elementFromPoint(x, y) }
+/** Whether something else lies over this place. */
+const isFree = (el, x, y) => {
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false
+  let top = document.elementFromPoint(x, y)
+  while (top?.shadowRoot) { const inner = top.shadowRoot.elementFromPoint(x, y); if (inner === null || inner === top) break; top = inner }
+  if (top === null) return false
+  for (let at = top; at; at = at.assignedSlot ?? at.parentNode ?? at.host) if (at === el) return true
+  if (el.contains(top) || [...el.labels ?? []].some(label => label.contains(top))) return true
+  // A field with an own picture over it, as many pages draw their boxes and switches.
+  const label = top.closest?.('label')
+  return label !== null && label !== undefined && label.control === el
+}
+const freePoint = (el) => {
+  for (const box of [...el.getClientRects()].filter(rect => rect.width > 1 && rect.height > 1)) {
+    const [left, top, right, bottom] = [Math.max(0, box.left), Math.max(0, box.top), Math.min(innerWidth, box.right), Math.min(innerHeight, box.bottom)]
+    if (right - left < 1 || bottom - top < 1) continue
+    for (const [a, b] of [[0.5, 0.5], [0.2, 0.5], [0.8, 0.5], [0.5, 0.2], [0.5, 0.8]]) {
+      const [x, y] = [left + (right - left) * a, top + (bottom - top) * b]
+      if (isFree(el, x, y)) return { x, y }
+    }
+  }
+}
+`
+
+/** Reads the page from top to bottom, with a number at everything that can be pressed or filled. */
+export const READ = String.raw`(({ isScreen, first }) => {
+${HELP}
+  const marks = []
+  const elements = []
+  let text = ''
+  let showsSecret = false
+  const line = () => { if (text !== '' && !text.endsWith('\n')) text += '\n' }
+  const isHere = box => box.width > 1 && box.height > 1 && (!isScreen || (box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth))
+  const filled = globalThis.__nyxFilled
+  const hides = el => filled?.has(el) === true && el.value !== ''
+  const kindOf = (el) => {
+    const role = el.getAttribute('role')
+    const type = el.localName === 'input' ? el.type : ''
+    if (el.localName === 'select') return 'choice'
+    if (type === 'password') return 'password field'
+    if (type === 'file') return 'file field'
+    if (/^(?:checkbox|radio|range)$/.test(type)) return type === 'range' ? 'slider' : type
+    if (/^(?:button|submit|reset|image)$/.test(type) || el.localName === 'button' || el.localName === 'summary') return role && role !== 'button' ? role : 'button'
+    if (type !== '' || el.localName === 'textarea' || el.isContentEditable || /^(?:textbox|searchbox|combobox)$/.test(role ?? '')) return 'field'
+    if (role) return role
+    return el.localName === 'a' || el.localName === 'area' ? 'link' : /^(?:video|audio)$/.test(el.localName) ? el.localName : 'button'
+  }
+  const stateOf = (el, what) => {
+    const state = []
+    if (what === 'field' || what === 'password field') {
+      const value = el.isContentEditable && el.value === undefined ? el.innerText : el.value
+      state.push(!value ? 'empty' : what === 'password field' || hides(el) ? 'filled' : 'holds "' + tidy(value, 80) + '"')
+    }
+    if (what === 'choice') {
+      const options = [...el.options].map(option => tidy(option.label, 40))
+      state.push('set to "' + tidy([...el.selectedOptions].map(option => option.label).join('", "'), 80) + '"', 'choices: ' + options.slice(0, 15).join(' | ') + (options.length > 15 ? ' | … ' + options.length + ' in all' : ''))
+    }
+    if (what === 'slider') state.push('at ' + (el.value ?? el.getAttribute('aria-valuenow')) + ' of ' + (el.min || el.getAttribute('aria-valuemin') || 0) + ' to ' + (el.max || el.getAttribute('aria-valuemax') || 100))
+    const checked = el.checked ?? (el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed'))
+    if (/^(?:checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(what) || el.hasAttribute('aria-pressed')) state.push(checked === true || checked === 'true' ? 'on' : 'off')
+    if (el.getAttribute('aria-expanded') !== null) state.push(el.getAttribute('aria-expanded') === 'true' ? 'open' : 'closed')
+    if (el.getAttribute('aria-selected') === 'true' || (el.getAttribute('aria-current') ?? 'false') !== 'false') state.push('chosen')
+    if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') state.push('off limits now')
+    if (el.required === true && !el.value) state.push('needed')
+    if (el === el.getRootNode().activeElement && what.includes('field')) state.push('typing goes here')
+    return state
+  }
+  const add = (el) => {
+    const box = el.getBoundingClientRect()
+    const what = kindOf(el)
+    const name = nameOf(el)
+    const form = el.form ?? el.closest('form')
+    const sender = form === null || form === undefined ? undefined : [...form.querySelectorAll('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]')].find(isShown)
+    if (what === 'password field' || hides(el)) { if (hides(el) && el.type !== 'password') showsSecret = true }
+    elements.push(el)
+    marks.push({
+      what, name, x: box.left, y: box.top, width: box.width, height: box.height,
+      ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(form?.method === 'post' ? { posts: true } : {}),
+      ...(el.href && typeof el.href === 'string' ? { href: el.href } : {}),
+    })
+    const place = el.href && !isScreen && /^https?:/.test(el.href) ? ' ' + tidy(new URL(el.href).origin === location.origin ? new URL(el.href).pathname + new URL(el.href).search : el.href, 90) : ''
+    text += '[' + (first + marks.length - 1) + ' ' + what + ' "' + name + '"' + place + stateOf(el, what).map(part => ', ' + part).join('') + ']'
+  }
+  const isPointer = el => getComputedStyle(el).cursor === 'pointer'
+  const isPressed = el => el.matches(SIGNS) || (isPointer(el) && el.parentElement !== null && !isPointer(el.parentElement) && el.querySelector(SIGNS) === null && (el.innerText ?? '').length < 200 && !(el.localName === 'label' && el.control))
+  const isOver = (el, box) => {
+    if (!isScreen) return false
+    const [left, top, right, bottom] = [Math.max(0, box.left), Math.max(0, box.top), Math.min(innerWidth, box.right), Math.min(innerHeight, box.bottom)]
+    return ![[0.5, 0.5], [0.15, 0.5], [0.85, 0.5]].some(([a, b]) => isFree(el, left + (right - left) * a, top + (bottom - top) * b))
+  }
+  const walk = (node, isInside) => {
+    if (text.length > 400_000 || marks.length > 1500) return
+    if (node.nodeType === 3) {
+      const words = node.data.replace(/\s+/g, ' ')
+      if (isInside) return
+      if (words.trim() === '') { if (text !== '' && !/\s$/.test(text)) text += ' '; return }
+      if (isScreen) {
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const box = range.getBoundingClientRect()
+        if (!isHere(box) || (node.parentElement && isOver(node.parentElement, box))) return
+      }
+      text += words
+      return
+    }
+    if (node.nodeType !== 1 && node.nodeType !== 11) return
+    if (node.nodeType === 11) { for (const child of node.childNodes) walk(child, isInside); return }
+    const tag = node.localName
+    if (/^(?:script|style|noscript|template|head|title|meta|link|object|embed)$/.test(tag) || node.getAttribute('aria-hidden') === 'true' && node.querySelector(SIGNS) === null && node.innerText?.trim() === '') return
+    const style = getComputedStyle(node)
+    if (style.display === 'none') return
+    const children = () => { if (node.shadowRoot) walk(node.shadowRoot, isInside); else for (const child of tag === 'slot' && node.assignedNodes().length > 0 ? node.assignedNodes() : node.childNodes) walk(child, isInside) }
+    if (style.display === 'contents' || tag === 'slot') { children(); return }
+    const box = node.getBoundingClientRect()
+    // A box or a switch that a page draws itself hides the real one, and its label takes the press.
+    const isDrawn = tag === 'input' && /^(?:checkbox|radio|file)$/.test(node.type) && (style.opacity === '0' || box.width < 3) && [...node.labels].some(isShown)
+    if (!isShown(node) && !isDrawn) { if (style.visibility === 'hidden') children(); return }
+    const isBlock = !/^(?:inline|inline-block|inline-flex|ruby|none)/.test(style.display)
+    if (isBlock) line()
+    if (tag === 'svg') return
+    if (tag === 'img' && !isInside) { if (node.alt && isHere(box)) text += '(picture: ' + tidy(node.alt, 80) + ')'; return }
+    if (tag === 'canvas' && isHere(box)) { text += '(drawn by the page: ' + Math.round(box.width) + ' x ' + Math.round(box.height) + ' at ' + Math.round(box.left) + ',' + Math.round(box.top) + ')'; return }
+    if (tag === 'iframe' || tag === 'frame') { if (isHere(box)) text += '(a page inside this one' + (node.title ? ': ' + tidy(node.title, 60) : '') + ')'; return }
+    if (tag === 'br') { text += '\n'; return }
+    if (isPressed(node) && (isDrawn || (isHere(box) && !isOver(node, box)))) {
+      if (text !== '' && !/\s$/.test(text)) text += ' '
+      add(node)
+      text += ' '
+      if (!/^(?:input|textarea|select)$/.test(tag) && node.querySelector(SIGNS)) for (const child of node.childNodes) walk(child, true)
+      if (isBlock) line()
+      return
+    }
+    if (isPressed(node) && isHere(box) && isScreen) return
+    const depth = /^h([1-6])$/.exec(tag)?.[1]
+    if (depth && !isInside && isHere(box)) text += '#'.repeat(Number(depth)) + ' '
+    if (tag === 'li' && !isInside && isHere(box)) text += '- '
+    children()
+    if (/^t[dh]$/.test(tag)) text += ' | '
+    if (isBlock) line()
+  }
+  if (document.body) walk(document.body, false)
+  globalThis.__nyxMarks = elements
+  text = text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim()
+  return { title: document.title, url: location.href, text, marks, showsSecret, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
+})`
+
+/** Where a press on this element lands, or what lies over it. Called on the element. */
+export const POINT = String.raw`function () {
+${HELP}
+  if (!this.isConnected) return { isGone: true }
+  this.scrollIntoViewIfNeeded(true)
+  let el = this
+  // A box that the page draws itself: its label takes the press.
+  if (/^(?:checkbox|radio)$/.test(el.type) && freePoint(el) === undefined) el = [...el.labels ?? []].find(label => freePoint(label) !== undefined) ?? el
+  const point = freePoint(el)
+  if (point !== undefined) return point
+  const box = el.getBoundingClientRect()
+  const over = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+  return { over: over === null ? '' : tidy(over.innerText || nameOf(over) || over.localName, 120) }
+}`
+
+/** Set a list to one or more of its options, by what they say or by their value. */
+export const CHOOSE = String.raw`function (wanted) {
+  if (this.localName !== 'select') return { isNone: true }
+  const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase()
+  const options = [...this.options]
+  const found = wanted.map(want => options.find(option => same(option.label, want) || same(option.value, want)) ?? options.find(option => option.label.toLowerCase().includes(want.trim().toLowerCase())))
+  const missing = wanted.find((_, index) => found[index] === undefined)
+  if (missing !== undefined) return { missing, options: options.map(option => option.label.trim()).slice(0, 60) }
+  if (this.multiple) for (const option of options) option.selected = found.includes(option)
+  else this.value = found[0].value
+  this.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+  this.dispatchEvent(new Event('change', { bubbles: true }))
+  return { chosen: found.map(option => option.label.trim()) }
+}`
+
+/** Get a field ready for typing. Says whether something is in it. */
+export const FIELD = String.raw`function () {
+  const isText = this.isContentEditable || this.localName === 'textarea' || (this.localName === 'input' && !/^(?:button|submit|reset|checkbox|radio|file|image|range|color)$/.test(this.type)) || /^(?:textbox|searchbox|combobox)$/.test(this.getAttribute('role') ?? '')
+  return { isText, isPassword: this.type === 'password' || globalThis.__nyxFilled?.has(this) === true, isEmpty: !(this.isContentEditable && this.value === undefined ? this.innerText : this.value), isDate: /^(?:date|time|month|week|datetime-local|color|range)$/.test(this.type) }
+}`
+
+/** Dates, times and sliders have parts of their own for typing, so they are set as a whole. */
+export const SET = String.raw`function (value) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+  setter.call(this, value)
+  this.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+  this.dispatchEvent(new Event('change', { bubbles: true }))
+  return this.value
+}`
+
+/** Put the numbers on the page for a picture. The page's own scripts can't look into them. */
+export const DRAW = String.raw`((marks) => {
+  const host = document.createElement('div')
+  host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none'
+  const root = host.attachShadow({ mode: 'closed' })
+  for (const [number, x, y] of marks) {
+    const tag = document.createElement('span')
+    tag.textContent = String(number)
+    tag.style.cssText = 'position:absolute;left:' + Math.max(0, x) + 'px;top:' + Math.max(0, y) + 'px;background:#b3123f;color:#fff;font:700 12px/14px sans-serif;padding:0 3px;border-radius:3px'
+    root.append(tag)
+  }
+  document.documentElement.append(host)
+  globalThis.__nyxDrawn = host
+})`
+export const UNDRAW = 'globalThis.__nyxDrawn?.remove()'
+
+/** Find the fields of a sign-in on this page. */
+export const LOGIN_FIELDS = String.raw`((isNew) => {
+  const all = []
+  const collect = (root) => { for (const el of root.querySelectorAll('*')) { if (el.localName === 'input') all.push(el); if (el.shadowRoot) collect(el.shadowRoot) } }
+  collect(document)
+  const open = all.filter(el => !el.disabled && !el.readOnly && el.type !== 'hidden' && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().width > 3)
+  const about = el => [el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute('aria-label'), ...[...el.labels ?? []].map(label => label.innerText)].join(' ')
+  const isText = el => /^(?:text|email|tel|)$/.test(el.type)
+  const passwords = open.filter(el => el.type === 'password')
+  const code = open.find(el => /one-time-code/.test(el.autocomplete)) ?? (passwords.length > 0 ? undefined : open.find(el => /^(?:text|tel|number)$/.test(el.type) && /\b(?:otp|totp|2fa|mfa|code|verification|authenticator)\b|one.?time|kod|代码|验证码/i.test(about(el)) && !/zip|post|promo|coupon|country|area|voucher|gift/i.test(about(el))))
+  const before = passwords[0] === undefined ? open : open.slice(0, open.indexOf(passwords[0]))
+  const user = before.findLast(el => /\b(?:username|email|webauthn)\b/.test(el.autocomplete) && isText(el)) ?? before.findLast(el => isText(el) && el !== code && /user|mail|login|account|phone|identifier|benutzer|utilisateur|usuario/i.test(about(el))) ?? (passwords[0] === undefined ? undefined : before.findLast(el => isText(el) && el.form === passwords[0].form))
+  globalThis.__nyxLogin = { user, password: isNew ? passwords : passwords.slice(0, 1), code }
+  return { hasUser: user !== undefined, passwords: passwords.length, hasCode: code !== undefined }
+})`
+
+/** Called on a field before a saved value goes in: nothing of it may be shown afterwards. */
+export const NOTE_FILLED = String.raw`function () { (globalThis.__nyxFilled ??= new WeakSet()).add(this); return this.type }`
+export const CLEAR = String.raw`function () {
+  if (!this.isConnected || !this.value) return false
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(this, '')
+  this.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+  return true
+}`

@@ -6,6 +6,7 @@
     { "path": "./packages/llm" },
     { "path": "./packages/memory" },
     { "path": "./packages/workspace" },
+    { "path": "./packages/browser" },
     { "path": "./packages/sentinel" },
     { "path": "./packages/pulse" },
     { "path": "./packages/mesh" },
