@@ -93,6 +93,12 @@ export class HerBrowser {
       await connection.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: this.options.address.door === undefined ? this.folder : '/data/files/out', eventsEnabled: true }).catch(() => undefined)
       const { targetInfos = [] } = await connection.send('Target.getTargets')
       for (const info of targetInfos as Answer[]) if (isPage(info)) await this.adopt(info, '').catch(() => undefined)
+      // After a break in the line her pages are still there. After a restart of the browser they are gone.
+      for (const [owner, targetId] of this.current) {
+        const tab = this.tabs.get(targetId)
+        if (tab === undefined) this.current.delete(owner)
+        else tab.owner = owner
+      }
       await connection.send('Target.setDiscoverTargets', { discover: true })
       return connection
     })().finally(() => { this.opening = undefined })
