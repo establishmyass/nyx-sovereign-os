@@ -540,16 +540,6 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
           })
         },
       }),
-      // For a proxy that asks whether a visitor may see something that it serves itself.
-      http.register({
-        kind: 'exact',
-        path: '/api/auth/check',
-        auth: 'required',
-        handler: (_req, res) => {
-          res.writeHead(204, { 'cache-control': 'no-store' })
-          res.end()
-        },
-      }),
     )
   }
 }

@@ -90,7 +90,7 @@ git clone https://github.com/establishmyass/nyx-sovereign-os.git
 cd nyx-sovereign-os/deploy/vps
 cp .env.example .env
 chmod 600 .env
-# Fill in SOVEREIGN_DOMAIN, VNC_PASSWORD and DEEPSEEK_API_KEY in .env
+# Fill in SOVEREIGN_DOMAIN and DEEPSEEK_API_KEY in .env
 ./install.sh --mode docker
 ./sovereignctl setup-link   # open this link to set your password and authenticator app
 ./sovereignctl doctor

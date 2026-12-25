@@ -52,15 +52,6 @@
 		reverse_proxy sovereign:3080
 	}
 
-	# Live Chromium Browser Vault takeover (noVNC + WebSocket).
-	handle_path /browser-live/* {
-		# Nyx answers whether this device is signed in.
-		forward_auth sovereign:3080 {
-			uri /api/auth/check
-		}
-		reverse_proxy browser-vault:6080
-	}
-
 	# Nyx herself. She asks for your password and authenticator code (@nyx-os/auth).
 	handle {
 		reverse_proxy sovereign:3080
