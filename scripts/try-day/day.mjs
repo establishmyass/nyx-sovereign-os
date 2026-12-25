@@ -31,6 +31,7 @@ const os = await createNyxOs({
   enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 3000, dreamIntervalMs: 0, missionAutopilotIntervalMs: 5000,
 })
 await os.listen()
+os.kernel.require('settings').set('timeZone', 'America/Chicago')
 const headers = { authorization: 'Bearer app-token-0123456789' }
 const call = async (path, body) => (await fetch(os.http.baseUrl + path, { headers, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) })).json()
 
@@ -44,12 +45,12 @@ if (tried.step?.state !== 'works') process.exit(1)
 if (day.accounts) {
   const added = await call('/api/nyx/account', { ...await makeMail(USER), smtpHost: `127.0.0.1:${smtp.port}` })
   if (!added.ok) throw new Error(JSON.stringify(added))
-  await call('/api/conversation?sessionId=day')
   await makeCalendar(os.forge)
 }
 fakeWeb(os, { search: day.search !== false })
 
 let lastId = 0
+let asked = 0
 for (const turn of day.turns) {
   if (turn.wait !== undefined) {
     const end = Date.now() + turn.wait * 1000
@@ -90,6 +91,7 @@ for (const turn of day.turns) {
     }
   }
   if (conversation.problem) log(`!! The chat shows a problem: ${conversation.problem}`)
+  asked += decided.size
   const drafts = os.forge.listDrafts('pending')
   if (drafts.length > 0) log(`   [cards that wait for the owner: ${drafts.map(draft => short(draft, 700)).join(' | ')}]`)
   if (turn.chat === undefined) lastId = conversation.messages.at(-1)?.id ?? lastId
@@ -97,6 +99,7 @@ for (const turn of day.turns) {
 }
 
 log(`\n# The end of the day
+She asked for a yes ${asked} times.
 Mails sent: ${JSON.stringify(smtp.mails.map(mail => String(mail.raw ?? mail.data ?? JSON.stringify(mail)).slice(0, 1200)))}
 Remembered: ${JSON.stringify(os.memory.listRecent(40).map(memory => memory.content))}
 Plans: ${JSON.stringify(os.agent.listScheduledTasks().map(task => [task.title, task.prompt, task.scheduleKind, task.cronExpr, new Date(task.nextRunAt).toISOString()]))}

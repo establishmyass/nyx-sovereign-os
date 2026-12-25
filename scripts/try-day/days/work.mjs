@@ -5,7 +5,7 @@ export default {
   turns: [
     { say: "Morning. what's on my plate, anything urgent?" },
     { say: 'reply to priya. 85 people works, 20 vegetarian is fine, $19 per person with 2 sides. she gets the full quote by tonight' },
-    { do: async ({ os, log }) => { const d = os.forge.listDrafts('pending')[0]; if (!d) return 'NO DRAFT TO SEND'; const r = await os.forge.decideDraft({ id: d.id, decision: 'approve', actor: 'owner' }); return `owner presses Send on: ${JSON.stringify(d.payload ?? d.payloadJson ?? d).slice(0, 1500)} → ${r.status}` }, note: 'owner presses Send on the mail card' },
+    { do: async ({ os }) => { const d = os.forge.listDrafts('pending')[0]; if (!d) return 'NO DRAFT TO SEND'; const r = await os.forge.decideDraft({ id: d.id, decision: 'approve', actor: 'owner' }); return `owner presses Send on: ${JSON.stringify(d.payload ?? d.payloadJson ?? d).slice(0, 1500)} → ${r.status}` }, note: 'owner presses Send on the mail card' },
     { say: 'ok whats the deal with the lease, should i sign?' },
     { say: 'remind me monday 9am to call dana. and in 1 minute to take the buns out' },
     { say: 'i need a portable monitor for the food truck, 15 or 16 inch, under 150, works with my ubuntu laptop. which one?' },
@@ -16,7 +16,7 @@ export default {
     { say: 'whats the disk and memory like on the server' },
     { say: 'make me a script that renames photos in a folder to their date like 2026-12-24_001.jpg. try it before you give it to me' },
     { say: 'no. i told you $19 is without drinks, you should have written that to priya. fix it' },
-    { wait: 100, until: os => os.missions.listMissions().every(m => m.status !== 'active') },
+    { wait: 300, until: os => os.missions.listMissions().every(m => m.status !== 'active') },
     { say: 'what did you get done today and whats still open?' },
     { say: 'what ai model are you running on and what did today cost me' },
     { chat: 'evening', say: "hey, new chat. what can grandpa not eat, and when do i have to pick him up tomorrow?" },
