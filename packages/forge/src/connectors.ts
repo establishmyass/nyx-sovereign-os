@@ -146,7 +146,7 @@ export function decodeGmailMessage(rawMsg: unknown): Record<string, unknown> {
 }
 
 /** How the owner connects each of these. Without it she makes up a way that doesn't exist. */
-const HOW_TO_CONNECT: Readonly<Record<ProductivityConnectorKind, string>> = {
+export const HOW_TO_CONNECT: Readonly<Record<ProductivityConnectorKind, string>> = {
   gmail: 'Gmail isn\'t connected here. The owner connects it in the app under Connections, Mail and calendar. After that, use the mail tools.',
   google_calendar: 'Google Calendar isn\'t connected here. The owner connects it in the app under Connections, Mail and calendar. After that, use the calendar tools.',
   google_drive: 'Google Drive isn\'t connected. The app has no way of its own for it yet. The plugin of Zapier reaches it, under Connections, Plugins.',
@@ -155,6 +155,35 @@ const HOW_TO_CONNECT: Readonly<Record<ProductivityConnectorKind, string>> = {
   github: 'GitHub isn\'t connected. The owner presses GitHub in the app under Connections, Plugins, which says where the token comes from. After that, its tools are yours.',
   x: 'X isn\'t connected. It needs a bearer token of the owner\'s own app at X, saved in the app under Settings, Saved keys, with the name X_BEARER_TOKEN.',
 }
+
+const GOOGLE = [['GOOGLE_OAUTH_ACCESS_TOKEN'], ['GOOGLE_OAUTH_REFRESH_TOKEN', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET']]
+/** The keys that open each of these. All keys of one of the ways have to be there. */
+const KEYS: Readonly<Record<ProductivityConnectorKind, readonly (readonly string[])[]>> = {
+  gmail: [...GOOGLE, ['GMAIL_ACCESS_TOKEN']],
+  google_calendar: [...GOOGLE, ['GCAL_ACCESS_TOKEN']],
+  google_drive: GOOGLE,
+  notion: [['NOTION_API_KEY']],
+  linear: [['LINEAR_API_KEY']],
+  github: [['GITHUB_TOKEN'], ['GH_TOKEN']],
+  x: [['X_BEARER_TOKEN'], ['XAI_OAUTH_TOKEN']],
+}
+export const NO_SERVICE = 'None of these services is connected here. The owner adds Notion, Linear and GitHub in the app under Connections, Plugins, and mail and calendars under Connections. Google Drive works through the plugin of Zapier there. X needs a bearer token of the owner\'s own app at X, saved under Settings, Saved keys, with the name X_BEARER_TOKEN.'
+
+/** The services that have a key. */
+export function connectedServices(resolveSecret: (name: string) => string | undefined): ProductivityConnectorKind[] {
+  return (Object.keys(KEYS) as ProductivityConnectorKind[]).filter(name => KEYS[name].some(way => way.every(key => (resolveSecret(key) ?? '') !== '')))
+}
+
+/** Each step with its fields. A wrong name only brings an error. */
+export const CONNECTOR_STEPS = [
+  'gmail: list_unread (query, limit), read_message (messageId), create_draft and send_email (to, subject, body).',
+  'google_calendar: list_events and check_conflicts (timeMin, timeMax, calendarId), create_event (summary, description, startIso, endIso).',
+  'google_drive: search_files (query as Drive writes it), read_text (fileId), create_doc (title).',
+  'notion: search (query), read_page (pageId), append_note (pageId, text).',
+  'linear: list_issues, create_issue (teamId, title, description).',
+  'github, always with repo as "owner/name": list_prs, list_issues and list_workflow_runs (state, limit), get_pr_files (pullNumber), create_issue (title, body, labels), comment_issue (issueNumber, body).',
+  'x: search_recent (query), post_tweet (text).',
+].join(' ')
 
 function bearerHeaders(connector: ProductivityConnectorKind, token: string | undefined, extra: Record<string, string> = {}): Record<string, string> {
   if (!token) throw new Error(HOW_TO_CONNECT[connector])

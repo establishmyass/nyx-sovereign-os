@@ -16,7 +16,7 @@ import { effectOf, stricter, type Effect } from './effects.ts'
 import { heldKeys, pressesOf } from './keys.ts'
 import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
 import { CHOOSE, CLEAR, DRAW, FIELD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, UNDRAW, type Mark, type PageText } from './page-scripts.ts'
-import { doorSocket, type BrowserAddress } from './wire.ts'
+import { doorSocket, knock, type BrowserAddress } from './wire.ts'
 
 export interface BrowserOptions {
   readonly address: BrowserAddress
@@ -72,10 +72,23 @@ export class HerBrowser {
   private inHand: string | undefined
   private phone: { readonly width: number, readonly targetId: string } | undefined
   private temporary: string | undefined
+  /** What the last look said. */
+  private isAnswering = false
 
   constructor(options: BrowserOptions) {
     this.options = options
     this.logins = options.logins
+  }
+
+  /** Whether there is a browser, as far as that is known without a look. */
+  get isThere(): boolean { return this.connection?.isOpen === true || this.isAnswering }
+
+  /** Look whether there is a browser. Says why not, as a step in it would. */
+  async missing(): Promise<string | undefined> {
+    if (this.connection?.isOpen === true) return undefined
+    const problem = await knock(this.options.address).then(() => undefined, (error: unknown) => error instanceof Error ? error.message : String(error))
+    this.isAnswering = problem === undefined
+    return problem
   }
 
   // ── The line, and what the browser tells by itself ──

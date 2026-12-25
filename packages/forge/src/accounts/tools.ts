@@ -16,10 +16,13 @@ const WHICH = 'One mailbox: "own" for your own, "owner" or an address for one of
 export type Prepare = (draft: StageDraftInput, what: string, sessionId: string, people?: readonly string[]) => Promise<object>
 
 export function createAccountTools(book: AccountBook, zone: () => string, prepare: Prepare): NyxTool[] {
+  const mail = { missing: () => book.missing('mail'), worksWith: () => book.connected('mail') }
+  const newEvents = { missing: () => book.missing('new events'), worksWith: () => book.connected('calendar') }
   return [
     defineTool({
       name: 'mail_search',
-      description: 'Find mail, newest first, in the owner\'s mailboxes and in your own. `account` in the result says whose it is. Without words it lists the newest. Gives ids for mail_read.',
+      ...mail,
+      description: 'Find mail, newest first, in the owner\'s mailboxes and in your own. `account` in the result says whose it is. Without words it lists the newest. Gives ids for mail_read. With `wait` it waits for a mail that is on its way, such as one with a code.',
       parameters: {
         words: { type: 'string', description: 'Words that stand in the mail.' },
         from: { type: 'string' },
@@ -49,13 +52,15 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
     }),
     defineTool({
       name: 'mail_read',
-      description: 'Read one mail. With `attachment` it saves that file into your workspace.',
-      parameters: { id: { type: 'string', required: true }, attachment: { type: 'number', description: 'The number of the file.' } },
+      ...mail,
+      description: 'Read one mail as a whole. With `attachment` it saves that file into the folder mail of your workspace, where fs_read opens it.',
+      parameters: { id: { type: 'string', required: true, description: 'From mail_search.' }, attachment: { type: 'number', description: 'The number of the file.' } },
       execute: async args => book.read(String(args.id ?? ''), typeof args.attachment === 'number' ? args.attachment : undefined),
     }),
     defineTool({
       name: 'mail_draft',
-      description: 'Write a mail in the owner\'s name, or from your own mailbox as yourself. It goes out at once only when the owner allowed that and knows the people. Otherwise it waits for their yes, and the answer says which. For an answer give `answers`, and leave out `to` and `subject`.',
+      ...mail,
+      description: 'Write a mail in the owner\'s name, or from your own mailbox as yourself. Whether it goes out at once or waits for the owner\'s yes depends on their choice and on who gets it, and the answer says which. For an answer give `answers`, and leave out `to` and `subject`.',
       parameters: {
         text: { type: 'string', required: true, description: 'The whole mail, with greeting and name, as plain text. The name is the owner\'s, and in a mail from your own mailbox it is yours. There, tell somebody new in one short line that you are the owner\'s AI assistant.' },
         to: { type: 'string', description: 'One or more addresses. Never guess one.' },
@@ -63,7 +68,7 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
         bcc: { type: 'string' },
         subject: { type: 'string' },
         answers: { type: 'string', description: 'The id of the mail that this answers.' },
-        files: { type: 'array', description: 'Files from your workspace.' },
+        files: { type: 'array', items: { type: 'string' }, description: 'Paths of files in your workspace, at most 15 MB each.' },
         account: { type: 'string', description: `${WHICH} Default: for an answer the one where the mail came in, and otherwise the owner's.` },
       },
       execute: async (args, { sessionId }) => {
@@ -78,17 +83,20 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
     }),
     defineTool({
       name: 'mail_organize',
-      description: 'Sort mail of the owner or your own: mark it, or move it to another folder. Nothing is deleted for good.',
+      ...mail,
+      description: 'Sort mail of the owner or your own: mark it as read or with a star, or move it to the archive, the trash, spam or another folder. Nothing is deleted for good.',
       parameters: {
-        ids: { type: 'array', required: true },
+        ids: { type: 'array', required: true, items: { type: 'string' }, description: 'From mail_search, up to 200.' },
         action: { type: 'string', required: true, enum: ['read', 'unread', 'star', 'unstar', 'archive', 'trash', 'spam', 'move'] },
-        folder: { type: 'string', description: 'For move.' },
+        folder: { type: 'string', description: 'For move: its name.' },
       },
       execute: async args => book.organize(Array.isArray(args.ids) ? args.ids.map(String) : [], String(args.action ?? ''), text(args.folder)),
     }),
     defineTool({
       name: 'calendar_look',
-      description: 'See the owner\'s events in all calendars, and where two overlap. Without days it shows today and the next seven.',
+      missing: () => book.missing('calendar'),
+      worksWith: () => book.connected('calendar'),
+      description: 'See the owner\'s events in all connected calendars, and where two overlap. Without days it shows today and the next seven.',
       parameters: { from: { type: 'string', description: 'A day or time, like 2026-12-24.' }, to: { type: 'string', description: 'The last day.' } },
       execute: async (args) => {
         const here = zone()
@@ -125,7 +133,8 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
     }),
     defineTool({
       name: 'calendar_draft',
-      description: 'Put a new event into the owner\'s calendar. It waits for their yes, unless they allow such changes. Times are on the owner\'s clock.',
+      ...newEvents,
+      description: 'Put a new event into the owner\'s calendar. Whether it waits for their yes is their choice, and the answer says which. Times are on the owner\'s clock. A calendar that is connected only as a link can be read, but not changed.',
       parameters: {
         title: { type: 'string', required: true },
         start: { type: 'string', required: true, description: 'Like 2026-12-24T15:00, or 2026-12-24 for a whole day.' },
@@ -134,7 +143,7 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
         notes: { type: 'string' },
         repeat: { type: 'string', description: 'Like FREQ=WEEKLY;BYDAY=MO' },
         remindBefore: { type: 'number', description: 'Minutes.' },
-        calendar: { type: 'string' },
+        calendar: { type: 'string', description: 'Its name. Default: the first one that takes events.' },
       },
       execute: async (args, { sessionId }) => {
         const [location, notes, repeat, calendar] = [args.location, args.notes, args.repeat, args.calendar].map(text)
@@ -147,8 +156,9 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
     }),
     defineTool({
       name: 'calendar_remove',
-      description: 'Remove an event, with its id from calendar_look. It waits for the owner\'s yes, unless they allow such changes. A repeating event goes with all its days.',
-      parameters: { id: { type: 'string', required: true }, day: { type: 'string', required: true, description: 'The day on which it is.' } },
+      ...newEvents,
+      description: 'Remove an event from the owner\'s calendar. Whether it waits for their yes is their choice, and the answer says which. A repeating event goes with all its days. An event can\'t be changed, only removed and put in anew.',
+      parameters: { id: { type: 'string', required: true, description: 'From calendar_look. An event without an id can\'t be changed.' }, day: { type: 'string', required: true, description: 'The day on which it is, like 2026-12-24.' } },
       execute: async (args, { sessionId }) => {
         const { at } = readTime(args.day, zone())
         const event = (await book.events(at - DAY, at + 2 * DAY)).events.find(item => item.id !== '' && item.id === args.id)
