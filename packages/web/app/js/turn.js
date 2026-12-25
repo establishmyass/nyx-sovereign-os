@@ -51,6 +51,10 @@ const STEPS = {
   attached_file: ['Get your file into her workspace', 'file'],
   subagent_delegate: ['Give a task to a helper', 'spark', 'task'],
   teammate_handoff: ['Give a task to a helper', 'spark', 'task'],
+  goal_start: ['Start a goal', 'activity', 'title'],
+  goal_update: ['Note how a goal stands', 'activity', 'text'],
+  goal_answer: ['Go on with a goal', 'activity', 'answer'],
+  // These four and the others with this beginning stand only in chats from before there were goals.
   mission_create: ['Start a project', 'activity', 'title'],
   mission_step_update: ['Update a project', 'activity', 'evidence'],
   mission_answer: ['Go on with a project', 'activity', 'answer'],
@@ -94,6 +98,7 @@ const STEPS = {
   mcp_sync_tools: ['Look what a plugin can do', 'globe'],
   mesh_register_node: ['Add a computer or device', 'devices'],
   mesh_remove_node: ['Remove a computer or device', 'devices'],
+  goal_list: ['Look at the goals', 'list'],
   mission_list: ['Look at the projects', 'list'],
   mission_complete: ['Finish a project', 'list'],
   mission_autopilot_step: ['Work on a project', 'list'],

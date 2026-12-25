@@ -266,6 +266,20 @@ export class NyxRouterService extends BaseNyxService {
     super.stop()
   }
 
+  /** The owner's own computer, and plans with a key where one more question costs nothing. */
+  private isFree(provider: string, model: string): boolean {
+    const price = resolveModelPricing(provider, model, this.opts.customPricing)
+    return isPcGpuRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
+  }
+
+  /** Whether the limit for today stands in the way of this kind of work. */
+  isUsedUpFor(role: ModelRoleId): boolean {
+    const { dailyBudgetUsd, totalCostUsd } = this.dailySummary()
+    if (dailyBudgetUsd <= 0 || totalCostUsd < dailyBudgetUsd || !this.opts.hardStopOverBudget) return false
+    const { provider, model } = splitRoute(this.resolveRolePlan(role).primaryRoute)
+    return !this.isFree(provider, model)
+  }
+
   private interceptStream(
     req: LlmStreamRequest,
     next: (override?: LlmStreamRequest) => Promise<AsyncIterable<LlmStreamEvent>>,
@@ -273,8 +287,7 @@ export class NyxRouterService extends BaseNyxService {
     const day = this.today()
     const { provider, model } = splitRoute(req.route)
     const price = resolveModelPricing(provider, model, this.opts.customPricing)
-    // The owner's own computer, and plans with a key where one more question costs nothing.
-    const isFree = isPcGpuRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
+    const isFree = this.isFree(provider, model)
 
     const summaryBefore = this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
     const overBudget = this.opts.dailyBudgetUsd > 0 && summaryBefore.totalCostUsd >= this.opts.dailyBudgetUsd

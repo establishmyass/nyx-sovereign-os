@@ -114,6 +114,9 @@ importers:
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
+      '@nyx-os/goals':
+        specifier: workspace:*
+        version: link:../goals
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -126,9 +129,6 @@ importers:
       '@nyx-os/mesh':
         specifier: workspace:*
         version: link:../mesh
-      '@nyx-os/missions':
-        specifier: workspace:*
-        version: link:../missions
       '@nyx-os/pulse':
         specifier: workspace:*
         version: link:../pulse
@@ -170,6 +170,15 @@ importers:
         specifier: workspace:*
         version: link:../adapters
 
+  packages/goals:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/pulse':
+        specifier: workspace:*
+        version: link:../pulse
+
   packages/kernel: {}
 
   packages/llm:
@@ -198,15 +207,6 @@ importers:
       '@nyx-os/slots':
         specifier: workspace:*
         version: link:../slots
-
-  packages/missions:
-    dependencies:
-      '@nyx-os/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@nyx-os/pulse':
-        specifier: workspace:*
-        version: link:../pulse
 
   packages/pulse:
     dependencies:
@@ -261,6 +261,9 @@ importers:
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
+      '@nyx-os/goals':
+        specifier: workspace:*
+        version: link:../goals
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -273,9 +276,6 @@ importers:
       '@nyx-os/mesh':
         specifier: workspace:*
         version: link:../mesh
-      '@nyx-os/missions':
-        specifier: workspace:*
-        version: link:../missions
       '@nyx-os/pulse':
         specifier: workspace:*
         version: link:../pulse

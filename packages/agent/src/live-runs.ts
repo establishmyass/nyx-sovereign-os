@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { isOwnerActor } from '@nyx-os/kernel'
 import { explainLlmProblem } from '@nyx-os/llm'
 import type { PendingImApproval } from '@nyx-os/sentinel'
 import { resolveAudience } from './audience.ts'
@@ -13,7 +14,7 @@ import { RunHub, type RunRecord, type RunStatus, type RunStreamEvent, type Store
 import type { AgentSessionStore, StoredMessageRecord } from './session-store.ts'
 import { WorkClock } from './turn/clock.ts'
 import type { Resumed, TurnContext } from './turn/turn.ts'
-import { TookTooLongError, isOwnerActor, storable, type AgentChatEvent, type AgentChatRequest, type AgentChatResult, type FinishedAnswer, type OpenRun, type StoredRequest } from './types.ts'
+import { TookTooLongError, storable, type AgentChatEvent, type AgentChatRequest, type AgentChatResult, type FinishedAnswer, type OpenRun, type StoredRequest } from './types.ts'
 
 export interface LiveRun {
   readonly id: string

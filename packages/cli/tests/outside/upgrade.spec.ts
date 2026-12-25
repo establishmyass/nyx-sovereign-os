@@ -73,6 +73,28 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
     expect(await nyx.talk('Still there?')).toBe('With the old one.')
   }, 60_000)
 
+  it('goes on as goals with what the other version called projects, and shows it there what came out', async () => {
+    await startAs(OLD)
+    inOrder(use('mission_create', { title: 'Garden', objective: 'Plant the roses', steps: [{ title: 'Buy roses', verification: 'They are here' }, { title: 'Dig' }] }), { content: 'Made.' })
+    await nyx.talk('Start the garden')
+    const [project] = (await nyx.get('/api/activity')).missions as Json[]
+    if (project === undefined) throw new Error(`The old version made no project: ${nyx.said}`)
+
+    nyx.env = { NYX_GOALS_EVERY_MS: '100', NYX_MISSION_AUTOPILOT_MS: '0' }
+    nyx.answer = request => allWords(request).includes('[Goal check]') ? { content: 'MET: they stand in the garden' } : request.messages.some(message => message.role === 'tool') ? { content: 'Ok.' } : use('goal_update', { state: 'done', text: 'The roses are planted.' })
+    await startAs(BIN)
+    await until('it is done', async () => ((await nyx.get('/api/activity')).goals as Json[]).length === 0)
+    const turn = nyx.requests.map(allWords).find(words => words.includes('[Goal] "Garden"'))
+    expect(turn).toContain('Plant the roses')
+    expect(turn).toContain('- [ ] Buy roses (done when: They are here)')
+
+    await startAs(OLD)
+    expect((await nyx.get('/api/activity')).missions).toEqual([])
+    inOrder(use('mission_list', {}), { content: 'All planted.' })
+    await nyx.talk('And the garden?')
+    expect(allWords(nyx.requests.at(-1)!)).toContain('The roses are planted.')
+  }, 60_000)
+
   it('takes over a question that still waits, and asks no second time', async () => {
     await startAs(OLD)
     inOrder(command('echo yes >> yes.txt'), { content: 'Done.' })

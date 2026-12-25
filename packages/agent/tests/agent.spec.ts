@@ -54,7 +54,7 @@ describe('@nyx-os/agent', () => {
         }
         yield {
           type: 'tool-call',
-          call: { id: 'c2', name: 'subagent_delegate', arguments: { role: 'coder', task: 'ping' } },
+          call: { id: 'c2', name: 'subagent_delegate', arguments: { task: 'ping' } },
         }
         yield { type: 'done', stopReason: 'tool_use', routeUsed: 'anthropic/claude-opus-5-5' }
         return

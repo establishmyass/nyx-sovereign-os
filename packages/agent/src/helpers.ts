@@ -91,7 +91,8 @@ export class Helpers {
     assertWithinBudget(target)
     const { text, routeUsed } = await this.chatFor(input.forSession, {
       ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
-      sessionId: `tm:${target.id}:${randomUUID().slice(0, 8)}`,
+      // It belongs to the conversation that it works for: what it costs, and how long its questions wait.
+      sessionId: `${input.forSession === undefined ? 'tm' : `${input.forSession}:sub`}:${target.id}:${randomUUID().slice(0, 8)}`,
       teammateId: target.id,
       role: target.role,
       message: [

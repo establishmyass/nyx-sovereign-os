@@ -6,6 +6,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isBareZone, isTimeZone, type AgentChatRequest, type NyxAgentService, type TeammateRecord } from '@nyx-os/agent'
 import {
+  MACHINE_CHATS,
   openSseStream,
   writeJson,
   type Disposer,
@@ -84,6 +85,8 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       const attachments = readAttachments(body.attachments)
       if (message === '' && attachments.length === 0) throw new RequestError('Write something first.')
       const sessionId = text(body.sessionId)
+      // Her own work would break off, and nobody there would read it.
+      if (MACHINE_CHATS.test(sessionId)) throw new RequestError('Nobody reads along here. You find her goals, with a place for your answer, under Activity.')
       const clientKey = text(body.clientKey)
       const helper = helperOf(sessionId)
       const effort = text(body.reasoningEffort)
@@ -178,6 +181,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         learned: (kernel.get<NyxMemoryService>('memory')?.learned.list() ?? []).filter(item => item.sessionId === sessionId && item.kind === 'rule').map(({ id, rule, isOn, updatedAt }) => ({ id, rule, isOn, at: updatedAt })),
         isKeyMissing: await agent().isKeyMissing(),
         helper: helperOf(sessionId)?.name ?? '',
+        isHersAlone: MACHINE_CHATS.test(sessionId),
       })
     }),
     get('/api/approvals', (_req, res) => {

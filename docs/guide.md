@@ -7,7 +7,7 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [What she asks before doing](#what-she-asks-before-doing)
 - [How she gets to know you](#how-she-gets-to-know-you)
 - [Memory](#memory)
-- [Plans, helpers and projects](#plans-helpers-and-projects)
+- [Plans, goals and helpers](#plans-goals-and-helpers)
 - [Mail, calendar and web search](#mail-calendar-and-web-search)
 - [Her browser](#her-browser)
 - [Plugins and skills](#plugins-and-skills)
@@ -90,7 +90,7 @@ Under **Settings, Permissions** you set each kind of step to always, ask or neve
 
 One choice there stands for everything that reaches other people: mail, messages, posts and links. It is "Ask me first" until you change it. With "Go ahead" she writes by herself to people whom you named in the chat or wrote to before. When she read a mail or a page in the same chat and wants to write to somebody new, she still asks, because that text may have named them.
 
-In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a project, no answer within 5 minutes means no. You can also write yes or no. That counts only for a single question that you can see.
+In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. For a goal that she works on in the background it waits up to a day too. In a plan, no answer within 5 minutes means no. You can also write yes or no. That counts only for a single question that you can see.
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
 
@@ -121,11 +121,11 @@ She reads the whole conversation word for word, also a long one. Only when it is
 
 She knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 
-## Plans, helpers and projects
+## Plans, goals and helpers
 
 - **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service. What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
-- **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work.
-- **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under **Activity** and answer it there.
+- **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work. On its page you also choose how well it thinks: as usual, harder for more money, or with a model on your own computer.
+- **Goals:** tell her what you want to have in the end, such as "get the popup on the 21st ready", and she works on it in the background until it is there. How she goes about it is up to her. You hear from her when it is done or when she needs you. Under **Activity** you see her notes, what happened and what it cost, answer her, add something, put it aside or give it up. Before a goal counts as done, a second look that only reads checks it. Each goal stops at $3 or 40 turns and asks you first, and you can set another sum. She also asks when three turns in a row brought nothing new.
 
 ## Mail, calendar and web search
 
