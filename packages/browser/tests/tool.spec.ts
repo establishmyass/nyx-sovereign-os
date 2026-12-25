@@ -7,7 +7,7 @@ const CONTEXT = { ...ABOUT, actor: 'agent' } as NyxToolCallContext
 const LOGIN: SavedLogin = { id: 'a1', site: 'shop.example', user: 'sam', hasCode: false, savedAt: 1 }
 
 /** Her browser as she last saw it, without a real one: a page of the shop, with a form that posts and one that only searches. */
-function standIn(url: string, told: string[], state: { active?: string, dialog?: { type: string, message: string }, takesCard?: boolean } = {}): HerBrowser {
+function standIn(url: string, told: string[], state: { active?: string, dialog?: { type: string, message: string }, takesCard?: boolean, showsPrice?: boolean, hasDraft?: boolean } = {}): HerBrowser {
   const host = new URL(url).host
   const marks = [
     { what: 'field', name: 'Search', sends: 'Go', y: 0 }, { what: 'button', name: 'Go', y: 40 },
@@ -16,18 +16,18 @@ function standIn(url: string, told: string[], state: { active?: string, dialog?:
     { what: 'link', name: 'Share your idea', isWay: true, y: 240 }, { what: 'link', name: 'Delete', isWay: true, y: 280 },
     { what: 'checkbox', name: 'Gift wrap', y: 320 }, { what: 'button', name: '', y: 360 }, { what: 'field', name: 'Card number', sends: 'Pay now', posts: true, y: 400 },
     { what: 'button', name: 'Continue', isSender: true, posts: true, isFilled: true, y: 440 }, { what: 'button', name: 'Go on', isSender: true, posts: true, isFilled: true, y: 480 }, { what: 'link', name: 'Sign up', isWay: true, y: 520 },
-    { what: 'field', name: 'Card of the bank', host: 'pay.example', y: 560 },
-  ].map((mark, i) => ({ number: i + 1, x: 20, width: 200, height: 30, host, ...mark }))
+    { what: 'field', name: 'Card of the bank', host: 'pay.example', y: 560 }, { what: 'button', name: 'Confirm', y: 600 }, { what: 'field', name: 'City', y: 640 }, { what: 'field', name: 'Say something', isMessage: true, y: 680 },
+  ].map((mark, i) => ({ number: i + 1, x: 20, width: 200, height: 30, host, frame: { session: 'line', frameId: 'page', url, parents: [] }, ...mark }))
   const keyboard = marks.filter(mark => mark.name === state.active).map(on => ({ on, isHere: true }))
   const logins = {
     list: () => [LOGIN],
     isFor: (login: SavedLogin, at: string) => login.site === at || login.alsoAt?.includes(at) === true,
-    isUsedByOwner: (at: string) => at === 'used.example',
+    isUsedByOwner: (at: string) => ['used.example', 'shop.example'].includes(at),
     allowAt: (id: string, at: string) => { told.push(`allow ${id} at ${at}`) },
   } as unknown as LoginBook
   const browser = new HerBrowser({ address: { door: '/nowhere' }, workspace: () => { throw new Error('No files here.') }, logins })
   // What the last look left behind.
-  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks, things: new Map(marks.map(mark => [mark.number, mark])), keyboard, takesCard: state.takesCard === true, dialog: state.dialog }]]), current: new Map([['one', 'page']]) })
+  Object.assign(browser, { tabs: new Map([['page', { targetId: 'page', owner: 'one', url, marks, things: new Map(marks.map(mark => [mark.number, mark])), keyboard, takesCard: state.takesCard === true, showsPrice: state.showsPrice === true, hasDraft: state.hasDraft === true, dialog: state.dialog }]]), current: new Map([['one', 'page']]) })
   const say = (what: string) => (...args: unknown[]) => { told.push(`${what} ${JSON.stringify(args)}`); return Promise.resolve({ text: 'done' }) }
   return Object.assign(browser, { signIn: say('sign in'), click: say('click'), look: say('look'), inOwnersHands: async (_owner: string, work: () => Promise<boolean>) => work() })
 }
@@ -95,6 +95,46 @@ describe('what the owner is asked about her browser', () => {
     expect(tool.groupOf?.({ op: 'click', target: 2 }, ABOUT)).toBeUndefined()
   })
 
+  it('takes "Confirm" for a purchase where a price stands, and never covers it with another yes', () => {
+    const groupAt = (state: object, args: object): unknown => createBrowserTool(standIn('https://shop.example/x', told, state), { handOver: async () => true }).groupOf?.(args as Record<string, unknown>, ABOUT)
+    expect(groupAt({}, { op: 'click', target: 16 })).toEqual({ group: 'messages', site: 'shop.example', isOnce: true })
+    expect(groupAt({ showsPrice: true }, { op: 'click', target: 16 })).toEqual({ group: 'money', site: 'shop.example', isOnce: true })
+    expect(groupAt({ showsPrice: true }, { op: 'click', target: 4 })).toEqual({ group: 'messages', site: 'shop.example' })
+    expect(groupAt({ showsPrice: true, dialog: { type: 'confirm', message: 'Confirm the order?' } }, { op: 'answer', yes: true })).toMatchObject({ group: 'money' })
+  })
+
+  it('asks before a message goes out of a chat, and not for a field that only holds a word', () => {
+    const groupAt = (state: object, args: object): string | undefined => createBrowserTool(standIn('https://shop.example/x', told, state), { handOver: async () => true }).groupOf?.(args as Record<string, unknown>, ABOUT)?.group
+    expect(groupAt({}, { op: 'type', target: 18, text: 'Hello', enter: true })).toBe('messages')
+    expect(groupAt({}, { op: 'type', target: 17, text: 'Chicago', enter: true })).toBeUndefined()
+    // A picture without words beside a message that was begun, and one without.
+    expect([groupAt({ hasDraft: true }, { op: 'click', target: 10 }), groupAt({}, { op: 'click', target: 10 })]).toEqual(['messages', undefined])
+    // A page can give any button a letter.
+    expect(groupAt({}, { op: 'key', text: 'Alt+P' })).toBe('messages')
+    expect(groupAt({}, { op: 'key', text: 'Alt+ArrowLeft' })).toBeUndefined()
+  })
+
+  it('always asks on a page that gives access to an account, whatever stands on its buttons', () => {
+    for (const url of ['https://accounts.google.com/signin/oauth/consent?x=1', 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=a', 'https://www.google.com/device', 'https://github.com/login/device', 'https://id.example/?client_id=a&redirect_uri=b']) {
+      const tool = toolAt(url)
+      for (const args of [{ op: 'click', target: 12 }, { op: 'click', target: 14 }, { op: 'click', target: '700,20' }, { op: 'type', target: 1, text: 'ABCD-EFGH', enter: true }, { op: 'key', target: 3, text: 'Enter' }]) {
+        expect(tool.groupOf?.(args, ABOUT)?.group, `${url} ${JSON.stringify(args)}`).toBe('accounts')
+        expect(tool.needsYes?.(args, ABOUT)).toMatch(/gives an app or a device access to an account/)
+      }
+      tool.groupOf?.({ op: 'look' }, ABOUT)
+      expect(tool.needsYes?.({ op: 'look' }, ABOUT)).toBeUndefined()
+    }
+    for (const url of ['https://shop.example/devices', 'https://shop.example/device/iphone', 'https://docs.example/how-to-authenticate']) expect(toolAt(url).groupOf?.({ op: 'click', target: 12 }, ABOUT), url).toBeUndefined()
+  })
+
+  it('knows from an earlier answer whether it showed a page of the owner', () => {
+    const tool = toolAt()
+    expect(tool.wasPrivate?.('Opened used.example.\n"Inbox" https://used.example/mail\n\nHello')).toBe('used.example')
+    expect(tool.wasPrivate?.('Tab 2 of 3: "Inbox" https://used.example/mail\n\nHello')).toBe('used.example')
+    expect(tool.wasPrivate?.('"News" https://other.example/\n\n"Inbox" https://used.example/mail')).toBeUndefined()
+    expect(tool.wasPrivate?.('The page asks nothing.')).toBeUndefined()
+  })
+
   it('says to which site words and files go, also those that nobody can read before', () => {
     const tool = createBrowserTool(standIn('https://shop.example/x', told, { active: 'Card of the bank' }), { handOver: async () => true })
     const to = (args: object): unknown => tool.handsTo?.(args as Record<string, unknown>, ABOUT)
@@ -128,7 +168,7 @@ describe('what the owner is asked about her browser', () => {
     const say = (args: object): string | undefined => tool.describe?.(args as Record<string, unknown>, ABOUT)
     expect(say({ op: 'click', target: 5 })).toBe('Press button "Place order" on shop.example')
     expect(say({ op: 'click', target: '700,20', effect: 'pays' })).toBe('Press at 700,20 on shop.example')
-    expect(say({ op: 'type', target: 3, text: 'See you at 3', enter: true })).toBe('Type at shop.example: See you at 3 (and press Enter)')
+    expect(say({ op: 'type', target: 3, text: 'See you at 3', enter: true })).toBe('Type at shop.example: See you at 3\nThen press Enter in "Message", which is "Send"')
     expect(say({ op: 'key', target: 11, text: 'Enter' })).toBe('Press Enter in "Card number", which is "Pay now" on shop.example')
     // Only she says that these cost money, and then the owner has to see what they are.
     expect(say({ op: 'key', text: 'Space', effect: 'pays' })).toBe('Press Space on shop.example')
@@ -137,6 +177,7 @@ describe('what the owner is asked about her browser', () => {
     expect(say({ op: 'drag', target: '10,20', to: '300,20', effect: 'pays' })).toBe('Drag at 10,20 on shop.example')
     expect(say({ op: 'open', url: 'https://other.example/a' })).toBe('Open https://other.example/a')
     expect(say({ op: 'upload', paths: ['a.txt', 'b.txt'] })).toBe('Hand over to shop.example: a.txt, b.txt')
+    expect(say({ op: 'upload', target: 5, paths: ['a.txt'] })).toBe('Hand over to shop.example, after a press on button "Place order": a.txt')
     expect(say({ op: 'sign_in' })).toBe('Sign in at shop.example as sam, with the login that you saved')
     expect(say({ op: 'new_login', login: 'nyx@example.com' })).toBe('Make a password for a new account at shop.example, as nyx@example.com')
   })

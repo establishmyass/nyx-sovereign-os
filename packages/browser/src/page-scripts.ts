@@ -15,17 +15,17 @@ export interface Mark {
   readonly y: number
   readonly width: number
   readonly height: number
-  /** What stands on the button that sends the form around it, and whether that writes something at the site. */
+  /** What stands on the button that sends the form around it, and whether the form says that it writes something. */
   readonly sends?: string
   readonly posts?: boolean
-  /** Something was filled in there. */
+  /** Something was filled in there that goes along. */
   readonly isFilled?: boolean
   /** This is that button. */
   readonly isSender?: boolean
   /** A field to look something up. */
   readonly isSearch?: boolean
-  /** A field for a card. */
-  readonly isCard?: boolean
+  /** A field for a whole message, or one that says that it wants one. */
+  readonly isMessage?: boolean
   /** It only leads to another page. */
   readonly isWay?: boolean
 }
@@ -45,12 +45,13 @@ export interface PageText {
   readonly keyboard: Keyboard
 }
 
-/** Where the keyboard is in a page, and whether a card is asked for anywhere in it. */
+/** Where the keyboard is in a page, whether a card is asked for anywhere in it, and whether a message was begun. */
 export interface Keyboard {
   readonly on?: Mark
   /** The page has it now, and not only had it once. */
   readonly isHere: boolean
   readonly takesCard: boolean
+  readonly hasDraft: boolean
 }
 
 const HELP = String.raw`
@@ -95,6 +96,10 @@ const freePoint = (el) => {
     }
   }
 }
+// What once stood in a password field stays secret, also when the owner typed it and the page shows it later.
+const secret = globalThis.__nyxFilled ??= new WeakSet()
+const guard = root => { for (const el of root.querySelectorAll('input[type=password]')) if (el.value) secret.add(el) }
+guard(document)
 const isBook = globalThis.__nyxBook !== undefined
 const book = globalThis.__nyxBook ??= { next: 1, numbers: new WeakMap(), things: new Map() }
 const numberOf = (el) => {
@@ -114,20 +119,28 @@ const kindOf = (el) => {
   if (role) return role
   return el.localName === 'a' || el.localName === 'area' ? 'link' : /^(?:video|audio)$/.test(el.localName) ? el.localName : 'button'
 }
+const about = el => [nameOf(el), el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.autocomplete].join(' ').replace(/([a-z])([A-Z])/g, '$1 $2')
+const isRich = el => el.localName === 'textarea' || el.isContentEditable
+const isMessage = el => isRich(el) || (el.localName === 'input' && /(?<![a-z])(?:message|comment|reply|chat|ask|say|write|type|post|aa)(?![a-z])|tin nhắn|bình luận|消息|评论|留言|说/i.test(about(el)) && !isLookup(el))
+const isLookup = el => !isRich(el) && (el.type === 'search' || /^(?:searchbox|combobox)$/.test(el.getAttribute('role') ?? '') || /(?<![a-z])(?:search|find(?!ing)|filter|such|buscar?|recherch|cerca)|搜|查找|tìm/i.test(about(el)))
 // Something that a visitor wrote there. A number is often there from the start, such as how many of something.
 const isFilled = el => (el.localName === 'textarea' || (el.localName === 'input' && !/^(?:hidden|submit|button|reset|image|checkbox|radio|search|range|color|number)$/.test(el.type))) && el.value !== '' && el.checkVisibility()
 const isCard = el => el.localName === 'input' && (/\bcc-(?:number|csc|exp)/.test(el.autocomplete ?? '') || /card.?(?:number|num|no)\b|\bcc.?(?:num|number)|\bcvv\b|\bcvc\b|kartennummer|n[uú]mero de (?:la )?tarjeta|num[ée]ro de (?:la )?carte|卡号|số thẻ/i.test([el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')))
 const formOf = el => el.form ?? el.closest('form') ?? undefined
 const isWay = el => (el.localName === 'a' || el.localName === 'area') && /^https?:/.test(el.href) && el.href.split('#')[0] !== location.href.split('#')[0] && !['onclick', 'data-method', 'data-turbo-method', 'data-remote'].some(name => el.hasAttribute(name))
+const SENDERS = 'button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]'
+const isPersonal = el => isFilled(el) && !isLookup(el) && (el.localName === 'textarea' || /^(?:email|tel|password)$/.test(el.type) || /\b(?:name|email|tel|street|address|postal|bday)/.test(el.autocomplete ?? ''))
 const markOf = (el) => {
   const box = el.getBoundingClientRect()
   const name = nameOf(el)
   const form = formOf(el)
-  const sender = form === undefined ? undefined : [...form.querySelectorAll('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]')].find(isShown)
+  const sender = form === undefined ? undefined : [...form.querySelectorAll(SENDERS)].find(isShown)
+  // A form without "post" is sent by the scripts of the page, or looks something up. There only what is about a person counts.
+  const isPost = form?.method === 'post'
   return {
     number: numberOf(el), what: kindOf(el), name, x: box.left, y: box.top, width: box.width, height: box.height,
-    ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(form?.method === 'post' ? { posts: true } : {}), ...(form !== undefined && [...form.elements].some(isFilled) ? { isFilled: true } : {}), ...(sender === el ? { isSender: true } : {}),
-    ...(el.type === 'search' || /^(?:searchbox|combobox)$/.test(el.getAttribute('role') ?? '') || /search|find|filter|such|busca|recherch|cerca|搜|tìm/i.test([name, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')) ? { isSearch: true } : {}),
+    ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(isPost ? { posts: true } : {}), ...(form !== undefined && [...form.elements].some(isPost ? isFilled : isPersonal) ? { isFilled: true } : {}), ...(form !== undefined && el.matches(SENDERS) ? { isSender: true } : {}),
+    ...(isLookup(el) ? { isSearch: true } : {}), ...(isMessage(el) ? { isMessage: true } : {}),
     ...(isWay(el) ? { isWay: true } : {}),
   }
 }
@@ -135,7 +148,7 @@ const keyboard = () => {
   let on = document.activeElement
   while (on?.shadowRoot?.activeElement) on = on.shadowRoot.activeElement
   const isOn = on !== null && on !== undefined && (on !== document.body || on.isContentEditable) && on !== document.documentElement && !/^(?:iframe|frame|object|embed)$/.test(on.localName)
-  return { ...(isOn ? { on: markOf(on) } : {}), isHere: document.hasFocus() && isOn, takesCard: [...document.querySelectorAll('input')].some(el => isCard(el) && isShown(el)) }
+  return { ...(isOn ? { on: markOf(on) } : {}), isHere: document.hasFocus() && isOn, takesCard: [...document.querySelectorAll('input')].some(el => isCard(el) && isShown(el)), hasDraft: [...document.querySelectorAll('textarea,[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only]')].some(el => (el.value ?? el.innerText).trim() !== '' && isShown(el)) }
 }
 `
 
@@ -148,8 +161,7 @@ ${HELP}
   let showsSecret = false
   const line = () => { if (text !== '' && !text.endsWith('\n')) text += '\n' }
   const isHere = box => box.width > 1 && box.height > 1 && (!isScreen || (box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth))
-  const filled = globalThis.__nyxFilled
-  const hides = el => filled?.has(el) === true && el.value !== ''
+  const hides = el => secret.has(el) && el.value !== ''
   const stateOf = (el, what) => {
     const state = []
     if (what === 'field' || what === 'password field') {
@@ -174,7 +186,8 @@ ${HELP}
   }
   const add = (el) => {
     const mark = markOf(el)
-    if ((mark.what === 'password field' || hides(el)) && hides(el) && el.type !== 'password') showsSecret = true
+    if (el.type === 'password' && el.value) secret.add(el)
+    if (hides(el) && el.type !== 'password') showsSecret = true
     marks.push(mark)
     const place = el.href && !isScreen && /^https?:/.test(el.href) ? ' ' + tidy(new URL(el.href).origin === location.origin ? new URL(el.href).pathname + new URL(el.href).search : el.href, 90) : ''
     text += '[' + mark.number + ' ' + mark.what + ' "' + mark.name + '"' + place + stateOf(el, mark.what).map(part => ', ' + part).join('') + ']'
@@ -184,7 +197,7 @@ ${HELP}
   const isOver = (el, box) => {
     if (!isScreen) return false
     const [left, top, right, bottom] = [Math.max(0, box.left), Math.max(0, box.top), Math.min(innerWidth, box.right), Math.min(innerHeight, box.bottom)]
-    return ![[0.5, 0.5], [0.15, 0.5], [0.85, 0.5]].some(([a, b]) => isFree(el, left + (right - left) * a, top + (bottom - top) * b))
+    return ![[0.5, 0.5], [0.15, 0.5], [0.85, 0.5], [0.5, 0.1], [0.5, 0.9], [0.05, 0.1], [0.95, 0.9]].some(([a, b]) => isFree(el, left + (right - left) * a, top + (bottom - top) * b))
   }
   const walk = (node, isInside) => {
     if (text.length > 400_000 || marks.length > 1500) return
@@ -250,10 +263,11 @@ ${HELP}
 
 /** The thing with a number, as long as it is on the page. */
 export const THING = (number: number): string => `globalThis.__nyxBook?.things.get(${number})?.deref()`
-/** How it is right now. Called on the element. */
-export const AGAIN = String.raw`function () {
+/** How it is right now, and whether a press at this place of its page reaches it. Called on the element. */
+export const AGAIN = String.raw`function (x, y) {
 ${HELP}
-  return this.isConnected ? markOf(this) : undefined
+  if (!this.isConnected) return undefined
+  return { ...markOf(this), isUnder: x === undefined || isFree(this, x, y) || [...this.labels ?? []].some(label => isFree(label, x, y)) }
 }`
 
 /** Where a press on this element lands, or what lies over it. Called on the element. */

@@ -20,8 +20,12 @@ export interface StandinPage {
   readonly text?: string
   /** What can be pressed or filled. One stands below the other, 40 pixels apart. */
   readonly marks?: readonly Partial<Mark>[]
+  /** The number of what something else lies over now. */
+  readonly covered?: number
   /** The number of what has the keyboard. */
   readonly keyboard?: number
+  /** A message was begun there. */
+  readonly hasDraft?: boolean
   /** What a sign-in finds there. */
   /** Where the page went right after the browser said where it is. */
   readonly movedTo?: string
@@ -41,6 +45,8 @@ export interface BrowserStandin {
   readonly size: () => { readonly width: number, readonly height: number }
   /** What the browser says by itself, such as that a page asks something. */
   readonly tell: (method: string, params: Said) => void
+  /** What the page does when it is pressed. */
+  readonly onPress: (then: () => void) => void
   /** The page goes to another address by itself. */
   readonly move: (address: string) => void
   /** The line breaks off, and the browser goes on. */
@@ -62,10 +68,11 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   let at = 0
   let size = USUAL
   let letters = 0
+  let pressed = (): void => undefined
 
   const url = (): string => visited[at] ?? ''
   const marks = (): Mark[] => (pages[url()]?.marks ?? []).map((mark, i) => ({ number: i + 1, what: 'button', name: '', x: 20, y: 40 * i, width: 200, height: 30, ...mark }))
-  const keyboard = (): Said => { const on = marks().find(({ number }) => number === pages[url()]?.keyboard); return { ...(on === undefined ? {} : { on }), isHere: on !== undefined, takesCard: false } }
+  const keyboard = (): Said => { const on = marks().find(({ number }) => number === pages[url()]?.keyboard); return { ...(on === undefined ? {} : { on }), isHere: on !== undefined, takesCard: false, hasDraft: pages[url()]?.hasDraft === true } }
   const evaluate = (expression: string): Said => {
     if (expression.startsWith('[innerWidth')) return { value: [size.width, size.height] }
     const thing = /__nyxBook\?\.things\.get\((\d+)\)|__nyxLogin\?\.(.+)$/.exec(expression)
@@ -76,7 +83,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   }
   const onElement = ({ objectId, functionDeclaration: code, arguments: args }: Said): unknown => {
     const mark = marks().find(({ number }) => number === Number(objectId))
-    if (code === AGAIN) return mark
+    if (code === AGAIN) return mark === undefined ? undefined : { ...mark, isUnder: pages[url()]?.covered !== mark.number }
     if (code === FIELD) return { isText: mark?.what === 'field', isRich: false, isPassword: false, isEmpty: true, isDate: false }
     if (code === POINT && mark === undefined) return { isGone: true }
     if (code === POINT && mark !== undefined) return { x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 }
@@ -86,6 +93,8 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   }
   const answers: Record<string, (params: Said) => Said> = {
     'Target.getTargets': () => ({ targetInfos: [{ targetId, type: 'page', url: url(), title: 'The page' }] }),
+    // It has one page only, so a new one is that one.
+    'Target.createTarget': () => ({ targetId }),
     'Target.attachToTarget': () => ({ sessionId: 'line' }),
     'Page.navigate': (params) => { visited.splice(at + 1, Infinity, String(params.url)); at += 1; return {} },
     'Page.getNavigationHistory': () => ({ currentIndex: at, entries: visited.map((address, id) => ({ id, url: address })) }),
@@ -103,6 +112,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     const { id, method, params, sessionId } = JSON.parse(text) as { id: number, method: string, params: Said, sessionId?: string }
     if (method.startsWith('Input.')) hand.push(params)
     else if (sessionId !== undefined && !/^(?:Runtime|DOM|Target)\./.test(method)) told.push(`${method} ${JSON.stringify(params)}`)
+    if (params.type === 'mouseReleased' || (params.type === 'keyUp' && params.key === 'Enter')) pressed()
     if (params.type === 'keyDown' && params.text !== '\r') letters += 1
     lines.get(line)?.(JSON.stringify({ id, result: answers[method]?.(params) ?? {}, ...(sessionId === undefined ? {} : { sessionId }) }))
   }
@@ -129,6 +139,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     address: door === undefined ? `http://127.0.0.1:${(server.address() as AddressInfo).port}` : '',
     size: () => size,
     tell: (method, params) => { for (const write of lines.values()) write(JSON.stringify({ method, params, sessionId: 'line' })) },
+    onPress: (then) => { pressed = then },
     move: (address) => { visited.splice(at + 1, Infinity, address); at += 1 },
     cut: () => { for (const line of lines.keys()) line.destroy() },
     close: () => new Promise((done) => { for (const line of lines.keys()) line.destroy(); server.close(() => { done() }) }),

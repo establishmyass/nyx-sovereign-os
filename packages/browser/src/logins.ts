@@ -110,7 +110,11 @@ export class LoginBook {
     const known = this.used()
     if (site !== '' && !known.includes(site)) this.settings().set(USED, [...known, site].slice(-500))
   }
-  isUsedByOwner(host: string): boolean { return this.used().includes(domainOf(host)) }
+  /** They used it, or saved a login for it: whoever signs in at accounts.example.com is signed in at mail.example.com too. */
+  isUsedByOwner(host: string): boolean {
+    const site = domainOf(host)
+    return site !== '' && (this.used().includes(site) || this.list().some(login => login.isHers !== true && [login.site, ...login.alsoAt ?? []].some(at => domainOf(at) === site)))
+  }
   private used(): string[] {
     const saved = this.settings().get(USED)
     return Array.isArray(saved) ? saved as string[] : []
