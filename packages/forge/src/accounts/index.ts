@@ -7,9 +7,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { basename, join, relative, resolve, sep } from 'node:path'
 import type { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
+import type { Workspace } from '@nyx-os/workspace'
 import { CalDav } from './caldav.ts'
 import { buildEvent, fromWallTime, newEventId, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
 import { Imap, type MailSearch } from './imap.ts'
@@ -87,7 +86,7 @@ export interface NewAccount {
 export interface AccountOptions {
   readonly settings: SettingsStore
   readonly vault: CredentialsVault
-  readonly workspace: string
+  readonly workspace: Workspace
   readonly timeZone: () => string
   readonly fetchFn?: typeof fetch
 }
@@ -312,23 +311,27 @@ export class AccountBook {
     const problems: string[] = []
     let more = 0
     const found = await Promise.all(accounts.map(account => this.withMailbox(account, async (imap) => {
-      const folder = await pickFolder(imap, input.folder ?? 'inbox')
-      await imap.select(folder)
-      const uids = await imap.search(input)
-      more += Math.max(0, uids.length - limit)
-      return (await imap.fetch(uids.slice(0, limit), 24_000)).map((mail) => {
-        const read = parseMail(mail.content)
-        return {
-          at: mail.receivedAt ?? read.date ?? 0,
-          id: `${account.id}:${encodeURIComponent(folder)}:${mail.uid}`,
-          from: read.from.map(showAddress).join(', '),
-          subject: read.subject || '(No subject)',
-          when: showTime(mail.receivedAt ?? read.date ?? 0, zone),
-          unread: !mail.flags.some(flag => flag.toLowerCase() === '\\seen'),
-          starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220),
-          ...(accounts.length > 1 ? { account: account.address } : {}),
+      const folders = await pickFolders(imap, input.folder ?? 'inbox')
+      const inAll: (FoundMail & { readonly at: number })[] = []
+      for (const folder of folders) {
+        await imap.select(folder)
+        const uids = await imap.search(input)
+        more += Math.max(0, uids.length - limit)
+        for (const mail of await imap.fetch(uids.slice(0, limit), 24_000)) {
+          const read = parseMail(mail.content)
+          inAll.push({
+            at: mail.receivedAt ?? read.date ?? 0,
+            id: `${account.id}:${encodeURIComponent(folder)}:${mail.uid}`,
+            from: read.from.map(showAddress).join(', '),
+            subject: read.subject || '(No subject)',
+            when: showTime(mail.receivedAt ?? read.date ?? 0, zone),
+            unread: !mail.flags.some(flag => flag.toLowerCase() === '\\seen'),
+            starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220),
+            ...(accounts.length > 1 ? { account: account.address } : {}),
+          })
         }
-      })
+      }
+      return inAll
     }).catch((error: unknown) => {
       if (accounts.length === 1) throw error
       problems.push(`${account.address}: ${error instanceof Error ? error.message : String(error)}`)
@@ -360,13 +363,8 @@ export class AccountBook {
     if (attachment !== undefined) {
       const file = mail.attachments[attachment - 1]
       if (file === undefined) throw new Error(`This mail has ${mail.attachments.length} files.`)
-      const folder = join(this.options.workspace, 'mail')
-      mkdirSync(folder, { recursive: true })
-      const name = basename(file.filename).replace(/^\.+/, '') || 'file'
-      let target = join(folder, name)
-      for (let i = 2; existsSync(target); i += 1) target = join(folder, `${i} ${name}`)
-      writeFileSync(target, file.content, { mode: 0o600, flag: 'wx' })
-      return { saved: relative(this.options.workspace, target), size: file.size, hint: 'Read it with fs_read. It came from outside.' }
+      const saved = await this.options.workspace.save('mail', file.filename, file.content)
+      return { saved, size: file.size, hint: 'Read it with fs_read. It came from outside.' }
     }
     const checks = mail.headers.get('authentication-results') ?? ''
     const words = readableText(mail)
@@ -420,7 +418,7 @@ export class AccountBook {
     if (to.length === 0) throw new Error('Say who gets the mail.')
     if (input.text.trim() === '') throw new Error('The mail is empty.')
     const subject = input.subject?.trim() || (original === undefined ? '' : /^re:/i.test(original.mail.subject) ? original.mail.subject : `Re: ${original.mail.subject}`)
-    const files = (input.files ?? []).map((path) => { const { content, name } = this.attach(path); return { path, name, size: content.length, sha256: createHash('sha256').update(content).digest('hex') } })
+    const files = await Promise.all((input.files ?? []).map(async (path) => { const { content, name } = await this.attach(path); return { path, name, size: content.length, sha256: createHash('sha256').update(content).digest('hex') } }))
     const show = (list: readonly MailAddress[]): string => list.map(showAddress).join(', ')
     return {
       people: [to, parseRecipients(input.cc), parseRecipients(input.bcc)].flat().map(item => item.address),
@@ -439,15 +437,7 @@ export class AccountBook {
     }
   }
 
-  private attach(path: string): { readonly content: Buffer, readonly name: string } {
-    const root = realpathSync(this.options.workspace)
-    const wanted = resolve(root, path)
-    const real = existsSync(wanted) ? realpathSync(wanted) : wanted
-    if (!real.startsWith(root + sep)) throw new Error('Only files in her workspace can go with a mail.')
-    if (!existsSync(real) || !statSync(real).isFile()) throw new Error(`There is no file "${path}".`)
-    if (statSync(real).size > MAX_ATTACHED) throw new Error(`"${path}" is too large for a mail.`)
-    return { content: readFileSync(real), name: basename(real) }
-  }
+  private attach(path: string): Promise<{ readonly content: Buffer, readonly name: string }> { return this.options.workspace.take(path, MAX_ATTACHED) }
 
   /** Whether a mail from one of the owner's accounts went to this address before. */
   async hasWrittenTo(address: string): Promise<boolean> {
@@ -467,11 +457,11 @@ export class AccountBook {
     if (account.smtp === undefined) throw new Error('This account can\'t send mail.')
     const [to, cc, bcc] = [payload.to, payload.cc, payload.bcc].map(parseRecipients)
     if (to === undefined || to.length === 0) throw new Error('Nobody is named who gets this mail.')
-    const files = (Array.isArray(payload.files) ? payload.files as { path?: unknown, sha256?: unknown }[] : []).map((file) => {
-      const { content, name } = this.attach(String(file.path ?? ''))
+    const files = await Promise.all((Array.isArray(payload.files) ? payload.files as { path?: unknown, sha256?: unknown }[] : []).map(async (file) => {
+      const { content, name } = await this.attach(String(file.path ?? ''))
       if (createHash('sha256').update(content).digest('hex') !== file.sha256) throw new Error(`"${name}" changed after the owner saw this mail, so it wasn't sent.`)
       return { filename: name, mimeType: 'application/octet-stream', content }
-    })
+    }))
     const { raw, messageId } = buildMail({
       from: { name: account.name, address: account.address },
       to, cc: cc ?? [], bcc: bcc ?? [],
@@ -617,6 +607,14 @@ export class AccountBook {
 
 export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Connections.'
 export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Connections.'
+
+/** Only some services have a folder with everything in it. With the others, "all" is every folder but spam, trash and drafts. */
+async function pickFolders(imap: Imap, wanted: string): Promise<string[]> {
+  if (wanted.trim().toLowerCase() !== 'all') return [await pickFolder(imap, wanted)]
+  const folders = await imap.folders()
+  const whole = folders.find(item => item.use === 'all')
+  return whole === undefined ? folders.filter(item => !['junk', 'trash', 'drafts'].includes(item.use)).slice(0, 20).map(item => item.name) : [whole.name]
+}
 
 async function pickFolder(imap: Imap, wanted: string): Promise<string> {
   if (/^inbox$/i.test(wanted)) return 'INBOX'

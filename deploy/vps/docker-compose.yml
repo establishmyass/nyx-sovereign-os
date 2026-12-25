@@ -5,6 +5,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/vps/Dockerfile
+      target: runtime
     container_name: sovereign-agent
     restart: unless-stopped
     env_file:
@@ -13,6 +14,9 @@ services:
       NYX_HOME: /data/sovereign
       TZ: ${TZ:-UTC}
       NYX_CDP_URL: http://browser-vault:9222
+      # Her files and programs are in the container "workspace". She reaches it through this door, and it can't reach her.
+      NYX_WORKSPACE: /workspace
+      NYX_WORKSPACE_DOOR: /run/nyx-door
       # Only Caddy can reach this container, so the visitor address that it passes on can be believed.
       NYX_TRUST_PROXY: "true"
       NYX_PUBLIC_URL: ${NYX_PUBLIC_URL:-https://${SOVEREIGN_DOMAIN:-localhost}}
@@ -26,6 +30,7 @@ services:
     volumes:
       - sovereign_data:/data/sovereign
       - ${NYX_SERVER_CARE_DOOR:-./server-care/closed}:/run/nyx-server-care:ro
+      - workspace_door:/run/nyx-door:ro
     networks:
       - sovereign_internal
       - sovereign_edge
@@ -40,6 +45,49 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  # Where she runs programs and keeps files, and may do what she likes. Nothing of Nyx herself is in here: no memory, no
+  # key, no sign-in, no Docker. It has a network of its own, and from there only the internet can be reached.
+  workspace:
+    build:
+      context: ../..
+      dockerfile: deploy/vps/Dockerfile
+      target: workspace
+    container_name: sovereign-workspace
+    restart: unless-stopped
+    init: true
+    environment:
+      TZ: ${TZ:-UTC}
+      # sovereignctl fills these in.
+      NYX_SERVER_ADDRESSES: ${NYX_SERVER_ADDRESSES:-}
+    volumes:
+      - workspace:/workspace
+      # What she installed, her programs' settings, and the list of Debian packages to install again after an update.
+      - workspace_state:/var/lib/nyx-workspace
+      - workspace_door:/run/nyx-door
+    networks:
+      - workspace
+    cap_drop:
+      - ALL
+    cap_add:
+      # For the program that looks after this container: users, their files, and Debian packages. Hers run without any.
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - FSETID
+      - KILL
+      - SETGID
+      - SETUID
+      # Only until the way out is limited. Both are given away before anything of hers starts.
+      - NET_ADMIN
+      - SETPCAP
+    security_opt:
+      - no-new-privileges:true
+    # When she needs too much, her programs stop, and not Nyx or the server.
+    mem_limit: ${NYX_WORKSPACE_MEMORY:-1g}
+    pids_limit: 1024
+    cpu_shares: 512
+    oom_score_adj: 500
 
   # Needs about 2 GB of memory. Without "browser" in COMPOSE_PROFILES she does without it.
   browser-vault:
@@ -132,9 +180,14 @@ networks:
   sovereign_internal:
     internal: true
   sovereign_edge:
+  # Nobody else is in here.
+  workspace:
 
 volumes:
   sovereign_data:
+  workspace:
+  workspace_state:
+  workspace_door:
   browser_profile:
   caddy_data:
   caddy_config:

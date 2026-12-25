@@ -13,6 +13,7 @@
     "@nyx-os/memory": "workspace:*",
     "@nyx-os/pulse": "workspace:*",
     "@nyx-os/router": "workspace:*",
-    "@nyx-os/sentinel": "workspace:*"
+    "@nyx-os/sentinel": "workspace:*",
+    "@nyx-os/workspace": "workspace:*"
   }
 }

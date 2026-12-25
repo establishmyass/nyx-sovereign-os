@@ -1,0 +1,167 @@
+/**
+ * The work of her tools, done where her files are. The same code runs in the container and on a computer without one.
+ * @module @nyx-os/workspace/jobs
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { editAnswer, hitsIn, readAnswer, writeAnswer, type Hit } from './answers.ts'
+import { Output, endGroup, runCommand } from './commands.ts'
+import { queryData } from './data-query.ts'
+import { extractDocumentText, isBinaryDocument } from './doc-extract.ts'
+import { doGit } from './git-ops.ts'
+import { assertSafeFilePath, buildSanitizedChildEnv, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './sandbox.ts'
+import type { JobName } from './types.ts'
+
+const MOST_TO_READ = 50_000_000
+
+export interface JobOptions {
+  readonly root: string
+  readonly sandboxMode?: SandboxMode
+  readonly confinementMode?: PathConfinementMode
+  /** What programs see of the settings of this computer. */
+  readonly env?: NodeJS.ProcessEnv
+}
+
+type Args = Readonly<Record<string, unknown>>
+
+interface Program {
+  readonly command: string
+  readonly child: ChildProcess
+  readonly startedAt: number
+  readonly stdout: Output
+  readonly stderr: Output
+  exitCode: number | null
+}
+
+function searchFolder(root: string, query: string, most: number): Hit[] {
+  const hits: Hit[] = []
+  const folders = [root]
+  for (let folder = folders.pop(); folder !== undefined && hits.length < most; folder = folders.pop()) {
+    let entries
+    try { entries = readdirSync(folder, { withFileTypes: true }) } catch { continue }
+    for (const entry of entries) {
+      if (hits.length >= most) break
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist') continue
+      const path = join(folder, entry.name)
+      if (entry.isDirectory()) { folders.push(path); continue }
+      if (!entry.isFile()) continue
+      try {
+        if (statSync(path).size > 512_000) continue
+        hits.push(...hitsIn(path, readFileSync(path, 'utf8'), query).slice(0, most - hits.length))
+      } catch { /* It can't be read, or it went away. */ }
+    }
+  }
+  return hits
+}
+
+const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+
+export class WorkspaceJobs {
+  private readonly options: JobOptions
+  private readonly programs = new Map<string, Program>()
+  private count = 0
+
+  constructor(options: JobOptions) { this.options = options }
+
+  private get env(): NodeJS.ProcessEnv { return this.options.env ?? buildSanitizedChildEnv(process.env) }
+
+  private place(value: unknown, otherwise = '.'): string {
+    const path = text(value) || otherwise
+    return assertSafeFilePath(resolve(this.options.root, path), this.options.root, this.options.confinementMode ?? 'open')
+  }
+
+  async run(job: JobName, args: Args, signal?: AbortSignal): Promise<unknown> {
+    switch (job) {
+      case 'bash_exec': return this.command(args, signal)
+      case 'process_manage': return this.program(args)
+      case 'fs_read': return this.read(args)
+      case 'fs_write': return this.write(args)
+      case 'fs_edit': return this.edit(args)
+      case 'fs_list': return this.list(args)
+      case 'fs_search': {
+        const path = this.place(args.path)
+        return { path, hits: searchFolder(path, String(args.query ?? ''), Math.max(1, Math.min(200, Number(args.maxHits ?? 50)))) }
+      }
+      case 'git_ops': return doGit(this.place(args.cwd), args, this.env, signal)
+      case 'data_query': return queryData(args, path => this.place(path))
+      default: throw new Error(`Nobody knows how to do "${String(job)}".`)
+    }
+  }
+
+  private command(args: Args, signal?: AbortSignal): Promise<unknown> {
+    const cwd = this.place(args.cwd)
+    const { file, args: list } = wrapSandboxedCommand(this.options.sandboxMode ?? 'none', String(args.command ?? ''), cwd)
+    return runCommand(file, list, { cwd, env: this.env, timeoutMs: Math.max(1000, Math.min(600_000, Number(args.timeoutMs ?? 60_000) || 60_000)), ...(signal === undefined ? {} : { signal }) })
+  }
+
+  private program(args: Args): unknown {
+    const op = text(args.op) || 'list'
+    if (op === 'start') {
+      const command = text(args.command)
+      if (command === '') throw new Error('Say which command to start.')
+      const cwd = this.place(args.cwd)
+      const id = `proc_${++this.count}`
+      const child = spawn('bash', ['-lc', command], { cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+      const program: Program = { command, child, startedAt: Date.now(), stdout: new Output(), stderr: new Output(), exitCode: null }
+      child.stdout.on('data', (chunk: Buffer) => { program.stdout.add(chunk) })
+      child.stderr.on('data', (chunk: Buffer) => { program.stderr.add(chunk) })
+      child.on('error', (error) => { program.stderr.add(error.message); program.exitCode = 127 })
+      child.on('exit', (code) => { program.exitCode = code ?? 137 })
+      this.programs.set(id, program)
+      for (const [old, { exitCode }] of this.programs) if (this.programs.size > 50 && exitCode !== null) this.programs.delete(old)
+      return { ok: true, id, pid: child.pid ?? null, command }
+    }
+    if (op === 'list') return { processes: [...this.programs].map(([id, { command, child, startedAt, exitCode }]) => ({ id, pid: child.pid ?? null, command, startedAt, exitCode })) }
+    const id = text(args.id)
+    const program = this.programs.get(id)
+    if (program === undefined) return { ok: false, error: `There is no program "${id}". See op list.` }
+    if (op === 'logs') return { ok: true, id, exitCode: program.exitCode, stdout: program.stdout.text, stderr: program.stderr.text }
+    if (op === 'kill') { endGroup(program.child, 'SIGTERM'); return { ok: true, id, killed: true } }
+    return { ok: false, error: `There is no op "${op}".` }
+  }
+
+  private read(args: Args): unknown {
+    const path = this.place(args.path, '')
+    if (statSync(path).size > MOST_TO_READ) throw new Error('This file is too large to read as a whole. Take a part of it with a command, such as head, tail or grep.')
+    const raw = readFileSync(path)
+    const { kind, text: content } = isBinaryDocument(path, raw.subarray(0, 8)) ? extractDocumentText(raw, path) : { kind: 'text' as const, text: raw.toString('utf8') }
+    return readAnswer(path, kind, content, args)
+  }
+
+  private write(args: Args): unknown {
+    if (text(args.path) === '') throw new Error('Say which file to write.')
+    const path = this.place(args.path)
+    const content = String(args.content ?? '')
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, content, 'utf8')
+    return writeAnswer(path, content)
+  }
+
+  private edit(args: Args): unknown {
+    const path = this.place(args.path, '')
+    if (String(args.oldText ?? '') === '') throw new Error('Say in oldText what stands there now.')
+    const { after, answer } = editAnswer(path, readFileSync(path, 'utf8'), args)
+    writeFileSync(path, after, 'utf8')
+    return answer
+  }
+
+  private list(args: Args): unknown {
+    const path = this.place(args.path)
+    const entries = readdirSync(path, { withFileTypes: true })
+    return {
+      path,
+      entries: entries.slice(0, 500).map((entry) => {
+        const size = entry.isFile() ? statSync(join(path, entry.name), { throwIfNoEntry: false })?.size ?? 0 : 0
+        return { name: entry.name, type: entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : 'other', size }
+      }),
+      ...(entries.length > 500 ? { more: entries.length - 500 } : {}),
+    }
+  }
+
+  stop(): void {
+    for (const { child, exitCode } of this.programs.values()) if (exitCode === null) endGroup(child, 'SIGTERM')
+    this.programs.clear()
+  }
+}

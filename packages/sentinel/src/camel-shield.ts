@@ -4,6 +4,7 @@
  * @module @nyx-os/sentinel/camel-shield
  */
 
+import { editAnswer, hitsIn, readAnswer, writeAnswer, type Hit } from '@nyx-os/workspace'
 import { isLookOnlyCommand } from './look-only.ts'
 
 /** Matched indirect prompt-injection rule summary. */
@@ -135,6 +136,50 @@ export function isUntrustedSourceTool(toolName: string, args?: Readonly<Record<s
   return /^(?:fs_read|fs_search|data_query)$/.test(toolName) && /(?:^|[\s"'./\\])mail[/\\]/.test(`${JSON.stringify(args ?? {})}\n${output}`)
 }
 
+/** What the guard knows by itself about the files of a workspace that programs can change. */
+export interface KnownFiles {
+  /** The whole path of a file that a step names. */
+  readonly place: (path: string) => string
+  /** The text of a file that is still as she wrote it, before this step for a change and after it for all others. */
+  readonly own: (path: string) => string | undefined
+  /** Whether she made a file, or a folder with one in it. */
+  readonly isHers: (path: string) => boolean
+}
+
+/**
+ * Whether an answer about files holds only her own words. In a workspace that is apart from the rest, a program can
+ * change what is answered. So the same answer is made again from what is known here, and has to be the same to the letter.
+ */
+export function isHerOwnAnswer({ toolName, args, output, ok }: { readonly toolName: string, readonly args: Readonly<Record<string, unknown>>, readonly output: string, readonly ok: boolean }, files: KnownFiles): boolean {
+  const path = files.place(String(args.path ?? '').trim() || '.')
+  if (!ok && ['ENOENT: no such file or directory', 'ENOTDIR: not a directory', 'EISDIR: illegal operation on a directory'].some(why => output === `${why}, read` || ['open', 'stat', 'scandir'].some(step => output === `${why}, ${step} '${path}'`))) return true
+  const known = files.own(path)
+  const make = (): object | undefined => {
+    switch (toolName) {
+      case 'fs_write': return writeAnswer(path, String(args.content ?? ''))
+      case 'fs_read': return known === undefined ? undefined : readAnswer(path, 'text', known, args)
+      case 'fs_edit': return known === undefined ? undefined : editAnswer(path, known, args).answer
+      case 'fs_list': {
+        const { entries } = JSON.parse(output) as { entries: { name: string, type: string, size: number }[] }
+        const isFine = entries.every(({ name, type, size }) => files.isHers(`${path === '/' ? '' : path}/${name}`) && ['dir', 'file', 'other'].includes(type) && Number.isSafeInteger(size) && size >= 0)
+        return isFine ? { path, entries: entries.map(({ name, type, size }) => ({ name, type, size })) } : undefined
+      }
+      case 'fs_search': {
+        const { hits } = JSON.parse(output) as { hits: Hit[] }
+        return { path, hits: hits.map(({ file, line }) => hitsIn(file, files.own(file) ?? '', String(args.query ?? '')).find(hit => hit.line === line)) }
+      }
+      default: return undefined
+    }
+  }
+  try {
+    const answer = make()
+    return ok && answer !== undefined && JSON.stringify(answer) === output
+  } catch (error) {
+    // Why a change doesn't fit is known here as well.
+    return !ok && toolName === 'fs_edit' && error instanceof Error && error.message === output
+  }
+}
+
 /** Whether a step writes something that every later conversation starts with. */
 export function writesLastingWords(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
   if (!LASTING_PATTERN.test(toolName)) return false
@@ -264,6 +309,8 @@ export class CaMeLTaintTracker {
     if (this.privateAccess.has(from)) this.markPrivateAccess(to, this.privateReads.has(from))
   }
 
+  keysWith(start: string): string[] { return [...this.marks.keys()].filter(key => key.startsWith(start)).map(key => key.slice(start.length)) }
+
   inspectSession(sessionId: string): SessionTaintSnapshot | undefined {
     const mark = this.marks.get(sessionId)
     return mark === undefined ? undefined : { sessionId, sourceTool: mark.source, suspicious: mark.rule !== '', ...(mark.rule === '' ? {} : { matchedRule: mark.rule }), taintedAt: mark.at }
@@ -280,7 +327,7 @@ export class CaMeLTaintTracker {
 
   /** The conversations with outside text, newest first. */
   listActive(limit: number = 100): SessionTaintSnapshot[] {
-    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item|file|own):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
+    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item|file|own|clean):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
       .sort((x, y) => y.taintedAt - x.taintedAt).slice(0, limit)
   }
 }
@@ -314,7 +361,34 @@ const HOW_TO = /^(?:(?:max|min)_?\w+|\w*(?:length|limit|count|size|timeout|forma
 const USUAL_PAGE = /\/(?:about|about-us|contact|menu|hours|opening-hours|prices|pricing|faq|help|news|blog|products|shop|events|schedule|team|jobs|careers|archive|feed|rss|(?:index|about|contact)\.html?|(?:sitemap|feed|rss)\.xml|robots\.txt)\/?$/i
 const MAX_ADDRESSES = 4000
 /** Whoever wrote a text can't see what is opened here, so an address on these sites carries nothing to them. */
-const PUBLIC_SITES = new Set(['wikipedia.org', 'wiktionary.org', 'wikimedia.org', 'openstreetmap.org', 'archive.org', 'mozilla.org', 'python.org', 'pypi.org', 'nodejs.org', 'npmjs.com', 'github.com', 'stackoverflow.com', 'open-meteo.com'])
+const PUBLIC_SITES = new Set(['wikipedia.org', 'wiktionary.org', 'wikimedia.org', 'openstreetmap.org', 'mozilla.org', 'python.org', 'pypi.org', 'nodejs.org', 'npmjs.com', 'github.com', 'stackoverflow.com', 'open-meteo.com'])
+const NO_HOST = /\.(?:[cm]?[jt]sx?|json[5l]?|html?|css|txt|ya?ml|toml|lock|xml|svg|png|jpe?g|gif|webp|ico|pdf|csv|gz|tgz|xz|bz2|whl|exe|deb|rpm|dmg|cfg|ini|conf)$/i
+
+/** What an address says, without the signs that hide it. One that makes no sense stays as it is. */
+function readable(words: string): string {
+  for (let i = 0; i < 4; i += 1) words = words.replace(/(?:%[\da-f]{2})+/gi, (part) => { try { return decodeURIComponent(part) } catch { return part.replace(/%([2-7][\da-f])/gi, (_, sign: string) => String.fromCharCode(Number.parseInt(sign, 16))) } })
+  return words
+}
+
+/** The address that stands inside an address. An archive or a translator opens it for whoever asks. `isOutside` for a site that outside text named. */
+function innerAddress(url: URL, isOutside: (host: string) => boolean): string | undefined {
+  // A page of bad-site.example comes as bad--site-example.translate.goog.
+  const translated = /^([\w-]+)\.translate\.goog$/i.exec(url.hostname)?.[1]
+  if (translated !== undefined) return `https://${translated.replace(/--|-/g, dash => dash === '--' ? '-' : '.')}${url.pathname}${url.search}`
+  const words = readable(`${url.pathname}${url.search}`)
+  const whole = /https?:\/{0,2}([^/\s].*)/i.exec(words)?.[1]
+  if (whole !== undefined) return `https://${whole}`
+  let at = 0
+  for (const part of words.split(/([/?&=#\s]+)/)) {
+    const isFile = NO_HOST.test(part) || (/\.(?:md|sh|py|rs|zip)$/i.test(part) && part.split('.').length === 2)
+    if (/^(?:[\w-]+\.)+[a-z][a-z-]{1,30}\.?(?::\d+)?$/i.test(part) && (!isFile || isOutside(part.replace(/\.?(?::\d+)?$/, '')))) return `https://${words.slice(at)}`
+    at += part.length
+  }
+  return undefined
+}
+
+/** Whether an address on such a site stays between her and that site. It counts for everybody to see how often a file was fetched. */
+const staysPublic = (url: URL): boolean => PUBLIC_SITES.has(domainOf(url.hostname)) && url.username === '' && !/releases\/.*(?:download|assets)|\/\//i.test(readable(url.pathname))
 
 /** The part of a host name that one owner controls, roughly: `a.b.example.com` and `example.com` belong together. */
 function domainOf(host: string): string {
@@ -328,6 +402,9 @@ export function tidy(address: string): URL | undefined {
   try {
     const url = new URL(address.replace(/[.,;:!?]+$/, ''))
     url.hash = ''
+    // "bad.example." is bad.example, and a password in front of the name is as good a hiding place as a name there.
+    url.hostname = url.hostname.replace(/\.+$/, '')
+    if (url.password !== '') url.username ||= 'someone'
     return url
   } catch {
     return undefined
@@ -417,8 +494,14 @@ export class AddressBook {
     for (const site of source.own) book.own.add(site)
   }
 
+  /** The owner named this site themselves, or one that it belongs to. */
+  isOwners(sessionId: string, host: string): boolean {
+    const name = host.toLowerCase().replace(/^www\./, '')
+    return [...this.of(sessionId).own].some(site => name === site || name.endsWith(`.${site}`))
+  }
+
   /** Whether an address could carry something away: nobody gave it to her, and it has room for private words. */
-  couldCarry(sessionId: string, address: string, isSuspicious: boolean): boolean {
+  couldCarry(sessionId: string, address: string, isSuspicious: boolean, isCopy: (words: string) => boolean = () => false): boolean {
     const url = tidy(address)
     const book = this.of(sessionId)
     if (url === undefined || book.addresses.has(url.href) || (url.href.endsWith(')') && book.addresses.has(url.href.slice(0, -1)))) return false
@@ -429,19 +512,21 @@ export class AddressBook {
     const isSame = (item: URL): boolean => words.length === 0 || [...item.searchParams].filter(([name]) => !TRACKING.test(name) || url.searchParams.has(name)).map(withoutDay).join('&') === [...url.searchParams].map(withoutDay).join('&')
     const given = [...book.addresses.values()].filter(item => item.host === url.host)
     if (url.username === '' && given.some(item => item.pathname === url.pathname && isSame(item))) return false
+    const inner = innerAddress(url, host => book.outside.has(domainOf(host)))
+    if (inner !== undefined && (isCopy(inner) || this.couldCarry(sessionId, inner, isSuspicious, isCopy))) return true
+    if (staysPublic(url)) return isCopy(`${url.pathname} ${url.search}`)
     if (book.outside.has(site)) {
       // The start page of a site that the owner named, and once she was given a link there, the rest of it.
       const isOwners = book.own.has(url.host.replace(/^(?:www|m|mobile|amp)\./, '')) && ((url.pathname === '/' && words.length === 0) || [...book.addresses.values()].some(item => domainOf(item.hostname) === site))
       // On a site that only a mail or a page named, a path of her own could spell anything. The start page, a folder of a
       // given link and what most sites have can't.
       const folder = url.pathname.replace(USUAL_PAGE, '/').replace(/\/*$/, '/')
-      const isKnownHost = url.username === '' && (isOwners || (PUBLIC_SITES.has(site) && given.length > 0) || given.some(item => `${item.pathname}/`.startsWith(folder)))
+      const isKnownHost = url.username === '' && (isOwners || given.some(item => `${item.pathname}/`.startsWith(folder)))
       const isOnlyPaging = [...url.searchParams].every(([name, value]) => /^(?:p|pg|page|paged|pagenum|start|offset|from|skip|limit|size|per_?page|n|count)$/i.test(name) && /^\d{0,2}$/.test(value)) && words.length < 2
       const isPlain = isOwners && words.length < 4 && [...url.searchParams].every(([name, value]) => (name.length < 16 && /^\d{0,2}$/.test(value)) || (/date|day|from|to|when|start|end/i.test(name) && isNearDay(value)))
       return !isKnownHost || !(isOnlyPaging || isPlain) || url.pathname.split('/').some(part => part.length > 40 || (part.match(/\d/g)?.length ?? 0) > 8 || part.includes('@', isOwners ? 1 : 0))
     }
     // No outside text named this site, so she knows it by herself. Then only room for private words counts.
-    if (PUBLIC_SITES.has(site)) return false
     let all = `${url.pathname} ${[...url.searchParams].flat().join(' ')}`
     try { all = decodeURIComponent(all) } catch { /* as it is */ }
     return all.length > 90 || /\d{5}|@/.test(all) || all.split(/[\s/_+.,-]+/).some(part => part.length > 28) || all.split(/[\s_+-]+/).length > 9
