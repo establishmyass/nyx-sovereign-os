@@ -128,6 +128,8 @@ async function main(): Promise<void> {
       '  nyx backup [--out <file.nyxbak>] [--passphrase <pw>]',
       '  nyx restore <file.nyxbak> [--passphrase <pw>]',
       '  nyx version                                   Print Nyx OS version',
+      '',
+      'With --home <folder> a command works with the Nyx whose memory and keys are in that folder, and not with ~/.nyx-os.',
     ].join('\n'))
     return
   }
@@ -270,6 +272,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'doctor') {
     const os = await createNyxOs({
+      homeDir: resolveHome(argv),
       enableTelegramPolling: false,
       enableDiscordGateway: false,
       enableFeishuWs: false,
@@ -312,7 +315,7 @@ async function main(): Promise<void> {
     const promptParts: string[] = []
     for (let i = 1; i < argv.length; i += 1) {
       const tok = argv[i] ?? ''
-      if (tok === '--role' || tok === '--route') { i += 1; continue }
+      if (tok === '--role' || tok === '--route' || tok === '--home') { i += 1; continue }
       if (tok === '--yes') continue
       promptParts.push(tok)
     }
@@ -324,6 +327,7 @@ async function main(): Promise<void> {
     const approveAll = argv.includes('--yes')
     const canAnswer = approveAll || (process.stdin.isTTY === true && process.stderr.isTTY === true)
     const os = await createNyxOs({
+      homeDir: resolveHome(argv),
       enableTelegramPolling: false,
       enableDiscordGateway: false,
       enableFeishuWs: false,
@@ -355,6 +359,7 @@ async function main(): Promise<void> {
     const port = portStr !== undefined ? Number(portStr) : undefined
     const goalsEveryMs = Number(process.env.NYX_GOALS_EVERY_MS ?? '30000')
     const os = await createNyxOs({
+      homeDir: resolveHome(argv),
       ...(host === undefined ? {} : { host }),
       ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
       ...(Number.isFinite(goalsEveryMs) && goalsEveryMs >= 0 ? { goalsEveryMs } : {}),
