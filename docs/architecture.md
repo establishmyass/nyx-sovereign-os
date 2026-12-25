@@ -51,7 +51,7 @@ On a server her programs run in a container of their own (`deploy/vps/workspace`
 - **The door:** the two containers share a folder with two sockets. The app calls through them and is never called. It takes every answer for text from a stranger, limits its size and time, and follows no link in it.
 - **The keeper** (`door/keeper.ts`) is the only program there with rights. It starts the worker as user 10003, installs Debian packages by name, and stops her programs when they use up the disk or start without end.
 - **The network:** `close-network` closes the way to every private address before anything of hers starts, and then the right to change that is given away for good. `try-network` tries as her user whether it holds. Only then does the app stop asking.
-- **What still asks:** `sentinel` reads each command for what hands something to others (`way-out.ts`). A program can hide that from it. So a file in the workspace, such as an attachment that she saved, is only as safe as the programs that she runs there.
+- **What still asks:** `sentinel` reads each command, and the scripts that it runs, for what hands something to others (`way-out.ts`), and for a copy of the owner's private words on its way out (`private-words.ts`). A program can hide that from it. So a file in the workspace, such as an attachment that she saved, is only as safe as the programs that she runs there.
 
 `scripts/break-out.py` tries to get out of it in every pull request.
 

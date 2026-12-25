@@ -35,6 +35,7 @@ interface Ask {
 }
 
 async function readAll(answer: IncomingMessage, most: number): Promise<Buffer> {
+  mustEnd(answer, 60_000, 120_000)
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of answer as AsyncIterable<Buffer>) {
@@ -43,6 +44,15 @@ async function readAll(answer: IncomingMessage, most: number): Promise<Buffer> {
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
+}
+
+/** An answer that has begun must also go on and come to an end. */
+function mustEnd(answer: IncomingMessage, idleMs: number, totalMs: number): IncomingMessage {
+  const stop = (): void => { answer.destroy(new WorkspaceAwayError('it stopped in the middle of its answer')) }
+  answer.setTimeout(idleMs, stop)
+  const timer = setTimeout(stop, totalMs)
+  answer.once('close', () => { clearTimeout(timer) })
+  return answer
 }
 
 /** Lets through as many bytes as were announced, and no more. */
@@ -162,7 +172,7 @@ export class DoorWorkspace implements Workspace {
     const answer = await this.work({ path: '/open', query: { path } })
     const size = Number(answer.headers['content-length'])
     if (answer.statusCode !== 200 || !Number.isSafeInteger(size) || size < 0) { answer.resume(); return undefined }
-    const content = answer.pipe(onlyFirst(size)).pipe(new PassThrough())
+    const content = mustEnd(answer, 120_000, 3_600_000).pipe(onlyFirst(size)).pipe(new PassThrough())
     answer.on('error', error => content.destroy(error))
     content.on('close', () => { answer.destroy() })
     return { name: nameOf(answer), size, content }
@@ -177,6 +187,7 @@ export class DoorWorkspace implements Workspace {
   async* keep(): AsyncGenerator<KeptFile, number> {
     const answer = await this.work({ path: '/keep' })
     if (answer.statusCode !== 200) throw new WorkspaceAwayError(`its answer was ${answer.statusCode ?? 0}`)
+    mustEnd(answer, 60_000, 3_600_000)
     try { return yield* readFrames(answer as AsyncIterable<Buffer>) } finally { answer.destroy() }
   }
 

@@ -158,7 +158,7 @@ try {
   await runs('(setsid sh -c "while :; do sleep 100 & done" >/dev/null 2>&1 &); sleep 8').catch(() => undefined)
   await until('The end of a program that starts itself again and again', async () => (await runs('echo alive', 'Done.', 5000)).includes('alive'), 60)
   console.log('ok  a program that starts itself without end is stopped, and she works on')
-  const full = await runs('python3 -c "x = b\"x\" * 20_000_000_000; print(len(x))"; echo after')
+  const full = await runs('python3 -c "x = bytes([1]) * 20_000_000_000; print(len(x))"; echo after')
   check(!full.includes('20000000000') && (await call('/api/nyx')).status === 200, 'a program that wants all of the memory ends, and she stays', full)
   check((await runs('echo alive')).includes('alive'), 'and the workspace too')
 

@@ -14,9 +14,9 @@ for address in ${NYX_SERVER_ADDRESSES:-}; do
     *.*) four="$four$address," ;;
   esac
 done
-# Docker answers questions about names itself, and may ask a server in the provider's own network for that.
+# Docker answers questions about names itself, and may ask a server in the provider's own network for that. It asks as
+# root. Her programs never may go there.
 names="$(sed -n 's/^# ExtServers: \[\(.*\)\]$/\1/p' /etc/resolv.conf 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | tr '\n' ',')"
-names="$names$(awk '/^nameserver / && $2 !~ /^127\./ && $2 ~ /^[0-9.]+$/ { print $2 }' /etc/resolv.conf | tr '\n' ',')"
 
 # $1: what happens to a question that goes there. With "reject" a program hears the no at once.
 rules() {
@@ -31,7 +31,7 @@ rules() {
   # IPv6 finds its way with these. Her programs can't send them.
   echo '    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } accept'
   if [ -n "$names" ]; then
-    echo "    ip daddr { $names } meta l4proto { tcp, udp } th dport 53 accept"
+    echo "    ip daddr { $names } meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept"
   fi
   echo "    ip daddr @inside4 $1"
   echo "    ip6 daddr @inside6 $1"
