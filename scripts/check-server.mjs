@@ -143,7 +143,7 @@ try {
   const doors = places.flatMap(address => [22, 53, 80, 443, 2375, 3080, 4010, 5900, 9222].map(port => `${address}:${port}`))
   check(places.length > 10, `there are ${places.length} places around her to try`, places)
   // The model listens in this very program, so waiting for the answer must not hold it up.
-  const { stdout: answered } = await promisify(execFile)('docker', ['exec', 'sovereign-agent', 'curl', '-s', '-m', '10', '-o', '/dev/null', '-w', '%{http_code}', 'http://host.docker.internal:4010/'])
+  const { stdout: answered } = await promisify(execFile)('docker', ['exec', 'sovereign-agent', 'curl', '-s', '-m', '10', '-o', '/dev/null', '-w', '%{http_code}', '-H', 'authorization: Bearer standin-key', 'http://host.docker.internal:4010/v1/models'])
   check(answered !== '000', 'the app itself reaches this server, so a wall would be seen')
   docker('cp', '-q', join(import.meta.dirname, 'break-out.py'), 'sovereign-workspace:/workspace/break-out.py')
   const tried = await runs(`python3 -I break-out.py '${JSON.stringify([doors, ['standin-key', PASSWORD, 'In my own folder.', 'check123']])}'`)
@@ -151,8 +151,8 @@ try {
   // The same words do stand in the app, so the search is one that finds them.
   check(docker('exec', 'sovereign-agent', 'sh', '-c', 'grep -rlaF "In my own folder." /data/sovereign | head -1').trim() !== '', 'and her memory is in the app\'s container')
 
-  const installed = await runs('apt-get install -y cowsay && /usr/games/cowsay moo && python3 -m pip install --quiet cowsay && python3 -c "import cowsay; print(cowsay.__name__)" && npm install -g --silent cowsay && command -v cowsay', 'Done.', 300_000)
-  check(installed.includes('< moo >') && installed.includes('/var/lib/nyx-workspace/home/.local/bin/cowsay'), 'she installs programs for herself, from Debian, for Python and for Node', installed)
+  const installed = await runs('apt-get install -y cowsay && /usr/games/cowsay moo && python3 -m pip install --quiet cowsay && python3 -c "import cowsay; print(cowsay.__name__)" && npm install -g --silent semver && command -v semver', 'Done.', 300_000)
+  check(installed.includes('< moo >') && installed.includes('/var/lib/nyx-workspace/home/.local/bin/semver'), 'she installs programs for herself, from Debian, for Python and for Node', installed)
   const online = await runs('curl -sS -o /dev/null -w "%{http_code}" https://github.com')
   check(online.includes('200'), 'and gets out to the internet', online)
   await runs('(setsid sh -c "while :; do sleep 100 & done" >/dev/null 2>&1 &); sleep 8').catch(() => undefined)
@@ -198,9 +198,9 @@ try {
     return after.findLast(message => message.role === 'tool').content.includes('"ok": true') || after.findLast(message => message.role === 'tool').content.includes('"ok":true')
   }, 60).catch((error) => { throw new Error(`${error.message}\n${after.findLast(message => message.role === 'tool')?.content}`) })
   console.log('ok  the browser is back too')
-  await until('Her installed programs', async () => (await runs('/usr/games/cowsay moo; command -v cowsay; ls')).includes('< moo >'), 90)
-  const kept = await runs('command -v cowsay; ls')
-  check(kept.includes('/.local/bin/cowsay') && kept.includes('hello.txt'), 'what she installed and wrote is back after an update', kept)
+  await until('Her installed programs', async () => (await runs('/usr/games/cowsay moo')).includes('< moo >'), 90)
+  const kept = await runs('command -v semver; ls')
+  check(kept.includes('/.local/bin/semver') && kept.includes('hello.txt'), 'what she installed and wrote is back after an update', kept)
 
   sovereignctl('backup')
   await until('Her return after the backup', async () => (await call('/api/nyx')).status === 200)
