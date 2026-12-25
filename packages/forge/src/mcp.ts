@@ -1,6 +1,6 @@
 /**
- * Zero-dependency JSON-RPC 2.0 MCP (Model Context Protocol) client supporting
- * `stdio` and Streamable `http` transports with Vault `{{secret:NAME}}` resolution.
+ * Talks to plugins by the Model Context Protocol: to a service on the internet, or to a program on this computer.
+ * Keys stand in the settings of a plugin only as `{{secret:NAME}}`.
  * @module @nyx-os/forge/mcp
  */
 
@@ -16,6 +16,10 @@ export interface McpToolDescriptor {
 }
 
 export interface McpServerConfig {
+  /** The name that the owner sees. */
+  readonly label?: string
+  /** The owner signed in for it, so its token runs out and is renewed. */
+  readonly isSignedIn?: boolean
   readonly command?: string
   readonly args?: readonly string[]
   readonly env?: Readonly<Record<string, string>>
@@ -44,25 +48,8 @@ export function resolveSecretRefs(
   return template.replace(SECRET_REF_RE, (_m, varName: string) => resolveSecret(varName) ?? '')
 }
 
-function parseJsonRpcResponse(text: string): { result?: unknown; error?: { message?: string; code?: number } } {
-  const trimmed = text.trim()
-  if (trimmed.length === 0) return {}
-  // Streamable HTTP may return SSE (`data: {...}`) framing.
-  if (trimmed.startsWith('event:') || trimmed.startsWith('data:')) {
-    const lines = trimmed.split(/\r?\n/)
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = (lines[i] ?? '').trim()
-      if (line.startsWith('data:')) {
-        const payload = line.slice(5).trim()
-        if (payload.length > 0 && payload !== '[DONE]') {
-          return JSON.parse(payload) as { result?: unknown; error?: { message?: string; code?: number } }
-        }
-      }
-    }
-    return {}
-  }
-  return JSON.parse(trimmed) as { result?: unknown; error?: { message?: string; code?: number } }
-}
+/** The first thing that she says to a plugin. */
+const HELLO = { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'nyx-os', version: '4.1.0' } }
 
 function normalizeTools(raw: unknown): McpToolDescriptor[] {
   const obj = typeof raw === 'object' && raw !== null ? raw as { tools?: unknown[] } : {}
@@ -73,7 +60,7 @@ function normalizeTools(raw: unknown): McpToolDescriptor[] {
     const rec = item as Record<string, unknown>
     const name = typeof rec.name === 'string' ? rec.name.trim() : ''
     if (name.length === 0) continue
-    const description = typeof rec.description === 'string' ? rec.description : `MCP tool ${name}`
+    const description = typeof rec.description === 'string' ? rec.description : ''
     const inputSchema = typeof rec.inputSchema === 'object' && rec.inputSchema !== null && !Array.isArray(rec.inputSchema)
       ? rec.inputSchema as Readonly<Record<string, unknown>>
       : { type: 'object', properties: {} }
@@ -82,42 +69,135 @@ function normalizeTools(raw: unknown): McpToolDescriptor[] {
   return out
 }
 
-async function rpcHttp(
-  url: string,
-  headers: Record<string, string>,
-  method: string,
-  params: Record<string, unknown> | undefined,
-  id: number | null,
-  timeoutMs: number,
-  fetchFn: typeof fetch,
-): Promise<unknown> {
-  const body = JSON.stringify({
-    jsonrpc: '2.0',
-    ...(id === null ? {} : { id }),
-    method,
-    ...(params === undefined ? {} : { params }),
-  })
-  const res = await fetchFn(url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      ...headers,
-    },
-    body,
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '')
-    throw new Error(`MCP HTTP ${res.status} on "${method}": ${errText.slice(0, 240)}`)
+/** A service answered with something else than what was asked for. `status` says what kind of trouble it is. */
+export class PluginHttpError extends Error {
+  readonly status: number
+  /** What the service says about signing in. */
+  readonly challenge: string
+
+  constructor(status: number, method: string, body: string, challenge = '') {
+    super(`The plugin answered ${status} to "${method}"${body.trim() === '' ? '' : `: ${body.trim().slice(0, 240)}`}`)
+    this.status = status
+    this.challenge = challenge
   }
-  if (id === null) return null
-  const text = await res.text()
-  const parsed = parseJsonRpcResponse(text)
-  if (parsed.error !== undefined) {
-    throw new Error(`MCP RPC error (${parsed.error.code ?? -1}): ${parsed.error.message ?? 'unknown'}`)
+}
+
+interface RpcAnswer { readonly id?: unknown, readonly result?: unknown, readonly error?: { readonly message?: string, readonly code?: number } }
+
+/** A stream stays open after the answer with some services, so the reading ends with the answer. */
+async function answerFrom(res: Response, id: number): Promise<RpcAnswer> {
+  if (!(res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    const text = (await res.text()).trim()
+    if (text === '') return {}
+    const said = JSON.parse(text) as RpcAnswer | RpcAnswer[]
+    return Array.isArray(said) ? said.find(item => item.id === id) ?? {} : said
   }
-  return parsed.result
+  const decoder = new TextDecoder()
+  let rest = ''
+  for await (const chunk of (res.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+    rest += decoder.decode(chunk, { stream: true })
+    const events = rest.split(/\r?\n\r?\n/)
+    rest = events.pop() ?? ''
+    for (const event of events) {
+      const said = answerIn(event, id)
+      if (said !== undefined) return said
+    }
+  }
+  return answerIn(rest, id) ?? {}
+}
+
+function answerIn(event: string, id: number): RpcAnswer | undefined {
+  const data = event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
+  if (data === '' || data === '[DONE]') return undefined
+  const said = JSON.parse(data) as RpcAnswer
+  return said.id === id && ('result' in said || 'error' in said) ? said : undefined
+}
+
+const waitFor = (config: McpServerConfig): number => Math.max(1000, Math.min(120_000, config.timeoutMs ?? 30_000))
+
+/** What a plugin's connection needs from outside. */
+export interface PluginDoors {
+  readonly resolveSecret: (name: string) => string | undefined
+  readonly fetchFn: typeof fetch
+  /** Renew the token of a plugin where the owner signed in. False when only the owner can. */
+  readonly renew?: ((server: string, isRefused: boolean) => Promise<boolean>) | undefined
+}
+
+/** The connection to one service. It says hello once, and again when the service has forgotten it. */
+class HttpClient {
+  private readonly name: string
+  private readonly config: McpServerConfig
+  private readonly doors: PluginDoors
+  private session: string | undefined
+  private version: string | undefined
+  private hello: Promise<void> | undefined
+  private seq = 0
+
+  constructor(name: string, config: McpServerConfig, doors: PluginDoors) {
+    this.name = name
+    this.config = config
+    this.doors = doors
+  }
+
+  async call(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (this.config.isSignedIn === true) await this.doors.renew?.(this.name, false)
+    try {
+      return await this.ask(method, params)
+    } catch (error) {
+      if (!(error instanceof PluginHttpError)) throw error
+      // The token ran out before its time.
+      const isRenewed = error.status === 401 && this.config.isSignedIn === true && await this.doors.renew?.(this.name, true) === true
+      // It forgot the session. By the protocol that is a 404; some say 400.
+      const isForgotten = this.session !== undefined && (error.status === 404 || error.status === 400)
+      if (!isRenewed && !isForgotten) throw error
+      this.hello = undefined
+      return this.ask(method, params)
+    }
+  }
+
+  private async ask(method: string, params: Record<string, unknown>): Promise<unknown> {
+    this.hello ??= this.sayHello()
+    try {
+      await this.hello
+    } catch (error) {
+      this.hello = undefined
+      throw error
+    }
+    return this.send(method, params)
+  }
+
+  private async sayHello(): Promise<void> {
+    this.session = undefined
+    this.version = undefined
+    const said = await this.send('initialize', HELLO) as { protocolVersion?: unknown } | undefined
+    this.version = typeof said?.protocolVersion === 'string' ? said.protocolVersion : MCP_PROTOCOL_VERSION
+    await this.send('notifications/initialized', undefined).catch(() => undefined)
+  }
+
+  private async send(method: string, params: Record<string, unknown> | undefined): Promise<unknown> {
+    const isNotice = params === undefined
+    const id = this.seq += 1
+    const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
+    for (const [key, value] of Object.entries(this.config.headers ?? {})) headers[key] = resolveSecretRefs(value, this.doors.resolveSecret)
+    if (this.session !== undefined) headers['mcp-session-id'] = this.session
+    if (this.version !== undefined) headers['mcp-protocol-version'] = this.version
+    const body = JSON.stringify({ jsonrpc: '2.0', ...(isNotice ? {} : { id }), method, ...(isNotice ? {} : { params }) })
+    const signal = AbortSignal.timeout(waitFor(this.config))
+    let address = new URL(resolveSecretRefs(this.config.url?.trim() ?? '', this.doors.resolveSecret))
+    let res = await this.doors.fetchFn(address, { method: 'POST', headers, body, signal, redirect: 'manual' })
+    // Her token goes to the service that the owner chose, and to no other.
+    const next = [307, 308].includes(res.status) ? new URL(res.headers.get('location') ?? '', address) : undefined
+    if (next?.origin === address.origin) {
+      address = next
+      res = await this.doors.fetchFn(address, { method: 'POST', headers, body, signal, redirect: 'manual' })
+    }
+    if (!res.ok) throw new PluginHttpError(res.status, method, await res.text().catch(() => ''), res.headers.get('www-authenticate') ?? '')
+    this.session = res.headers.get('mcp-session-id') ?? this.session
+    if (isNotice) { await res.body?.cancel(); return undefined }
+    const said = await answerFrom(res, id)
+    if (said.error !== undefined) throw new Error(said.error.message ?? `The plugin refused "${method}".`)
+    return said.result
+  }
 }
 
 interface PooledStdioClient {
@@ -125,6 +205,9 @@ interface PooledStdioClient {
   call(method: string, params: Record<string, unknown> | undefined, timeoutMs: number): Promise<unknown>
   close(): void
 }
+
+/** What a program needs to run. Her keys and passwords are not among it: a plugin gets only what its settings name. */
+const FOR_PROGRAMS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'PATHEXT', 'ComSpec', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'NPM_CONFIG_CACHE', 'npm_config_cache']
 
 async function spawnStdioClient(
   config: McpServerConfig,
@@ -134,15 +217,17 @@ async function spawnStdioClient(
   if (command.length === 0) {
     throw new Error('MCP stdio transport requires config.command.')
   }
-  const timeoutMs = Math.max(1000, Math.min(60_000, config.timeoutMs ?? 15_000))
-  const extraEnv: Record<string, string> = {}
-  for (const [k, v] of Object.entries(config.env ?? {})) {
-    extraEnv[k] = resolveSecretRefs(v, resolveSecret)
-  }
+  const timeoutMs = waitFor(config)
+  const env: Record<string, string> = {}
+  for (const key of FOR_PROGRAMS) if (process.env[key] !== undefined) env[key] = process.env[key]
+  for (const [k, v] of Object.entries(config.env ?? {})) env[k] = resolveSecretRefs(v, resolveSecret)
   const child = spawn(command, [...(config.args ?? [])], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, ...extraEnv },
+    env,
   })
+  // What it says before it ends is often the reason. Unread, it would also stop the program some day.
+  let lastWords = ''
+  child.stderr.on('data', (chunk: Buffer) => { lastWords = (lastWords + chunk.toString('utf8')).slice(-2000) })
   const rl = createInterface({ input: child.stdout })
   const waiters = new Map<number, {
     resolve: (v: unknown) => void
@@ -167,7 +252,7 @@ async function spawnStdioClient(
         if (w !== undefined) {
           waiters.delete(msg.id)
           if (msg.error !== undefined) {
-            w.reject(new Error(`MCP stdio error (${msg.error.code ?? -1}): ${msg.error.message ?? 'unknown'}`))
+            w.reject(new Error(msg.error.message ?? 'The plugin refused this.'))
           } else {
             w.resolve(msg.result)
           }
@@ -179,18 +264,18 @@ async function spawnStdioClient(
   })
 
   child.on('error', (err) => { failWaiters(err instanceof Error ? err : new Error(String(err))) })
-  child.on('exit', () => { failWaiters(new Error('MCP stdio process exited before responding.')) })
+  child.on('exit', () => { failWaiters(new Error(`The program of this plugin exited. ${lastWords.trim().split('\n').at(-1)?.slice(0, 240) ?? ''}`.trim())) })
 
   const call = (method: string, params: Record<string, unknown> | undefined, callTimeoutMs: number): Promise<unknown> => {
     if (!alive || child.stdin.destroyed) {
-      return Promise.reject(new Error('MCP stdio process is not alive.'))
+      return Promise.reject(new Error(`The program of this plugin exited. ${lastWords.trim().split('\n').at(-1)?.slice(0, 240) ?? ''}`.trim()))
     }
     const id = ++seq
     const line = `${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })}\n`
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         waiters.delete(id)
-        reject(new Error(`MCP stdio "${method}" timed out after ${callTimeoutMs}ms.`))
+        reject(new Error(`The program of this plugin gave no answer within ${Math.round(callTimeoutMs / 1000)} seconds.`))
       }, callTimeoutMs)
       timer.unref?.()
       waiters.set(id, {
@@ -214,11 +299,7 @@ async function spawnStdioClient(
   }
 
   try {
-    await call('initialize', {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: 'nyx-os', version: '4.1.0' },
-    }, timeoutMs)
+    await call('initialize', HELLO, timeoutMs)
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
     return {
       get alive() { return alive },
@@ -231,129 +312,81 @@ async function spawnStdioClient(
   }
 }
 
-/** Persistent pool keeping initialized `stdio` MCP daemons warm across calls. */
-export class StdioMcpPool {
-  private readonly clients = new Map<string, PooledStdioClient>()
+/** The connections to all plugins. Each one stays open for the next question. */
+export class PluginClients {
+  private readonly doors: PluginDoors
+  private readonly services = new Map<string, HttpClient>()
+  private readonly programs = new Map<string, Promise<PooledStdioClient>>()
 
-  async call(
-    serverKey: string,
-    config: McpServerConfig,
-    resolveSecret: (name: string) => string | undefined,
-    method: string,
-    params?: Record<string, unknown>,
-  ): Promise<unknown> {
-    const timeoutMs = Math.max(1000, Math.min(60_000, config.timeoutMs ?? 15_000))
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      let client = this.clients.get(serverKey)
-      if (client === undefined || !client.alive) {
-        if (client !== undefined) {
-          client.close()
-          this.clients.delete(serverKey)
-        }
-        client = await spawnStdioClient(config, resolveSecret)
-        this.clients.set(serverKey, client)
-      }
-      try {
-        return await client.call(method, params, timeoutMs)
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error)
-        const deadPipe = !client.alive || /exited|not alive|EPIPE|destroyed/i.test(msg)
-        if (deadPipe && attempt === 0) {
-          this.evict(serverKey)
-          continue
-        }
-        throw error
-      }
-    }
-    throw new Error(`MCP stdio pool failed for "${serverKey}".`)
+  constructor(doors: PluginDoors) {
+    this.doors = doors
   }
 
-  evict(serverKey: string): void {
-    const client = this.clients.get(serverKey)
-    if (client !== undefined) {
-      client.close()
-      this.clients.delete(serverKey)
+  /** Every tool that a plugin offers. */
+  async tools(name: string, transport: McpTransportKind, config: McpServerConfig): Promise<McpToolDescriptor[]> {
+    const found: McpToolDescriptor[] = []
+    let cursor: string | undefined
+    for (let part = 0; part < 20; part += 1) {
+      const said = await this.ask(name, transport, config, 'tools/list', cursor === undefined ? {} : { cursor })
+      found.push(...normalizeTools(said))
+      const next = (said as { nextCursor?: unknown } | undefined)?.nextCursor
+      if (typeof next !== 'string' || next === '' || next === cursor) break
+      cursor = next
     }
+    return found
+  }
+
+  /** Use one of its tools. What it answers comes back as text. */
+  async use(name: string, transport: McpTransportKind, config: McpServerConfig, tool: string, args: Record<string, unknown>): Promise<string> {
+    return wordsOf(await this.ask(name, transport, config, 'tools/call', { name: tool, arguments: args }))
+  }
+
+  evict(name: string): void {
+    this.services.delete(name)
+    this.programs.get(name)?.then(program => { program.close() }, () => undefined)
+    this.programs.delete(name)
   }
 
   closeAll(): void {
-    for (const client of this.clients.values()) client.close()
-    this.clients.clear()
+    this.services.clear()
+    for (const name of this.programs.keys()) this.evict(name)
   }
-}
 
-async function withStdioSession<T>(
-  config: McpServerConfig,
-  resolveSecret: (name: string) => string | undefined,
-  fn: (call: (method: string, params?: Record<string, unknown>) => Promise<unknown>) => Promise<T>,
-): Promise<T> {
-  const timeoutMs = Math.max(1000, Math.min(60_000, config.timeoutMs ?? 15_000))
-  const client = await spawnStdioClient(config, resolveSecret)
-  try {
-    return await fn((method, params) => client.call(method, params, timeoutMs))
-  } finally {
-    client.close()
-  }
-}
-
-export async function listMcpServerTools(
-  transport: McpTransportKind,
-  config: McpServerConfig,
-  resolveSecret: (name: string) => string | undefined,
-  fetchFn: typeof fetch = fetch,
-  stdioPool?: StdioMcpPool | undefined,
-  serverKey?: string | undefined,
-): Promise<McpToolDescriptor[]> {
-  if (transport === 'http') {
-    const url = config.url?.trim() ?? ''
-    if (url.length === 0) throw new Error('MCP http transport requires config.url.')
-    const timeoutMs = Math.max(1000, Math.min(60_000, config.timeoutMs ?? 15_000))
-    const headers: Record<string, string> = {}
-    for (const [k, v] of Object.entries(config.headers ?? {})) {
-      headers[k] = resolveSecretRefs(v, resolveSecret)
+  private async ask(name: string, transport: McpTransportKind, config: McpServerConfig, method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (transport === 'http') {
+      const service = this.services.get(name) ?? new HttpClient(name, config, this.doors)
+      this.services.set(name, service)
+      return service.call(method, params)
     }
-    await rpcHttp(url, headers, 'initialize', {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: 'nyx-os', version: '4.1.0' },
-    }, 1, timeoutMs, fetchFn)
-    const listed = await rpcHttp(url, headers, 'tools/list', {}, 2, timeoutMs, fetchFn)
-    return normalizeTools(listed)
+    // A program that ended in the meantime is started once more.
+    for (let isAgain = false; ; isAgain = true) {
+      const starting = this.programs.get(name) ?? spawnStdioClient(config, this.doors.resolveSecret)
+      this.programs.set(name, starting)
+      const program = await starting.catch((error: unknown) => { this.evict(name); throw error })
+      try {
+        return await program.call(method, params, waitFor(config))
+      } catch (error) {
+        if (program.alive) throw error
+        if (this.programs.get(name) === starting) this.evict(name)
+        if (isAgain) throw error
+      }
+    }
   }
-  if (stdioPool !== undefined && serverKey !== undefined) {
-    const listed = await stdioPool.call(serverKey, config, resolveSecret, 'tools/list', {})
-    return normalizeTools(listed)
-  }
-  return withStdioSession(config, resolveSecret, async (call) => {
-    const listed = await call('tools/list', {})
-    return normalizeTools(listed)
+}
+
+/** What a tool answered, as she reads it. A failure that the tool reports is an error here, too. */
+function wordsOf(raw: unknown): string {
+  const said = typeof raw === 'object' && raw !== null ? raw as { content?: unknown, structuredContent?: unknown, isError?: unknown } : {}
+  if (!Array.isArray(said.content)) return typeof raw === 'string' ? raw : JSON.stringify(raw ?? null)
+  const parts = said.content.map((item: Record<string, unknown>) => {
+    if (typeof item.text === 'string') return item.text
+    const inside = item.resource as { text?: unknown, uri?: unknown } | undefined
+    if (typeof inside?.text === 'string') return inside.text
+    return `[${typeof item.type === 'string' ? item.type : 'something'}${typeof item.uri === 'string' ? ` ${item.uri}` : typeof inside?.uri === 'string' ? ` ${inside.uri}` : ', which can\'t be shown here'}]`
   })
-}
-
-export async function callMcpServerTool(
-  transport: McpTransportKind,
-  config: McpServerConfig,
-  toolName: string,
-  args: Record<string, unknown>,
-  resolveSecret: (name: string) => string | undefined,
-  fetchFn: typeof fetch = fetch,
-  stdioPool?: StdioMcpPool | undefined,
-  serverKey?: string | undefined,
-): Promise<unknown> {
-  if (transport === 'http') {
-    const url = config.url?.trim() ?? ''
-    if (url.length === 0) throw new Error('MCP http transport requires config.url.')
-    const timeoutMs = Math.max(1000, Math.min(60_000, config.timeoutMs ?? 15_000))
-    const headers: Record<string, string> = {}
-    for (const [k, v] of Object.entries(config.headers ?? {})) {
-      headers[k] = resolveSecretRefs(v, resolveSecret)
-    }
-    return rpcHttp(url, headers, 'tools/call', { name: toolName, arguments: args }, 3, timeoutMs, fetchFn)
-  }
-  if (stdioPool !== undefined && serverKey !== undefined) {
-    return stdioPool.call(serverKey, config, resolveSecret, 'tools/call', { name: toolName, arguments: args })
-  }
-  return withStdioSession(config, resolveSecret, async call => call('tools/call', { name: toolName, arguments: args }))
+  const words = parts.join('\n').trim() || (said.structuredContent === undefined ? 'Done.' : JSON.stringify(said.structuredContent))
+  if (said.isError === true) throw new Error(words)
+  return words
 }
 
 export function sanitizeMcpSlug(raw: string): string {

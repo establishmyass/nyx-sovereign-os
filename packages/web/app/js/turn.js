@@ -67,7 +67,7 @@ const STEPS = {
   library_look: ['Look in the library', 'library'],
   library_share: ['Make a link for others', 'send'],
   persona_tune: ['Change something about herself', 'moon'],
-  skill_read: ['Read a playbook', 'file', 'name'],
+  skill_read: ['Read a skill', 'file', 'name'],
 }
 
 const MAKES_ITEMS = new Set(['artifact_publish', 'tracker_make', 'tracker_change'])

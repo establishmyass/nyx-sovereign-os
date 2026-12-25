@@ -11,7 +11,6 @@ export const PLACES = [
   ['/activity', 'activity', 'Activity'],
   ['/plans', 'clock', 'Plans'],
   ['/memory', 'memory', 'Memory'],
-  ['/playbooks', 'book', 'Playbooks'],
   ['/library', 'library', 'Library'],
   ['/helpers', 'helpers', 'Helpers'],
   ['/connections', 'plug', 'Connections'],
