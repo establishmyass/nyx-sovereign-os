@@ -4,17 +4,24 @@
  * @module @nyx-os/workspace/remote
  */
 
-import { lstatSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { request, type IncomingMessage } from 'node:http'
+import type { Socket } from 'node:net'
 import { basename, join } from 'node:path'
-import { PassThrough, Transform } from 'node:stream'
-import { isInsidePath, readFrames } from './door/frames.ts'
-import type { DoorStatus, JobName, KeptFile, OpenFile, Workspace, WorkspaceAddress, WorkspaceFile } from './types.ts'
+import { PassThrough, Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { fileURLToPath } from 'node:url'
+import { isInsidePath, readFrames, writeFrames } from './door/frames.ts'
+import { END, OUT, readParts, writeWanted, type Wanted } from './door/line.ts'
+import { keepWorkspaceFiles } from './files.ts'
+import type { DoorStatus, JobName, KeptFile, OpenFile, ProgramToStart, RunningProgram, Workspace, WorkspaceAddress, WorkspaceFile } from './types.ts'
 
 const MAX_ANSWER = 8_000_000
 /** How long the app believes what the container said about itself. */
 const FRESH_MS = 45_000
 const LOOK_MS = 15_000
+/** The containers come from one image build, so this file is at the same place in hers. */
+const TAKE_FILES = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './door/take-files.ts' : './door/take-files.js', import.meta.url))
 
 export class WorkspaceAwayError extends Error {
   constructor(why: string) {
@@ -32,6 +39,8 @@ interface Ask {
   readonly body?: Buffer | string
   readonly timeoutMs?: number
   readonly signal?: AbortSignal | undefined
+  /** Keep the way open in both directions after the answer. */
+  readonly isLine?: boolean
 }
 
 async function readAll(answer: IncomingMessage, most: number): Promise<Buffer> {
@@ -61,6 +70,38 @@ const onlyFirst = (size: number): Transform => {
   return new Transform({ transform(chunk: Buffer, _encoding, done) { const part = chunk.subarray(0, left); left -= part.length; done(null, part) } })
 }
 
+/** The program at the other end of a line. */
+function onLine(line: Socket, wanted: Wanted): RunningProgram {
+  const [stdout, stderr] = [new PassThrough(), new PassThrough()]
+  line.on('error', () => undefined)
+  line.write(writeWanted(wanted))
+  const listen = async (): Promise<{ readonly code: number, readonly problem?: string }> => {
+    try {
+      for await (const { kind, bytes } of readParts(line as AsyncIterable<Buffer>)) {
+        if (kind === END) {
+          const { code, problem } = JSON.parse(bytes.toString('utf8')) as { code?: unknown, problem?: unknown }
+          return { code: Number(code) || 0, ...(problem === undefined ? {} : { problem: String(problem).slice(0, 1000) }) }
+        }
+        // The next part waits until somebody has taken this one, and in the end the program waits too.
+        await new Promise((taken) => { (kind === OUT ? stdout : stderr).write(bytes, taken) })
+      }
+    } catch { /* Somebody let go of the line. */ }
+    return { code: 137, problem: 'Her workspace ended the program of this plugin. It starts again the next time.' }
+  }
+  return {
+    stdin: line, stdout, stderr,
+    kill: () => { line.destroy() },
+    ended: listen().then(async (end) => {
+      line.destroy()
+      stdout.end()
+      stderr.end()
+      // Its last words have to be heard before its end is.
+      await new Promise(setImmediate)
+      return end
+    }),
+  }
+}
+
 export class DoorWorkspace implements Workspace {
   readonly root: string
   private readonly door: string
@@ -79,14 +120,14 @@ export class DoorWorkspace implements Workspace {
 
   get address(): WorkspaceAddress { return { root: this.root, door: this.door } }
 
-  private ask({ socket, method = 'GET', path, query = {}, body, timeoutMs = 120_000, signal }: Ask): Promise<IncomingMessage> {
+  private ask({ socket, method = 'GET', path, query = {}, body, timeoutMs = 120_000, signal, isLine = false }: Ask): Promise<IncomingMessage> {
     const socketPath = join(this.door, `${socket}.sock`)
     return new Promise((resolve, reject) => {
       // Only the socket itself. A link could lead to another program of the server.
       if (lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket() !== true) { reject(new WorkspaceAwayError('it isn\'t there')); return }
       const req = request({
         socketPath, method, path: `${path}?${new URLSearchParams(query).toString()}`,
-        headers: { host: 'workspace', 'x-nyx-boot': this.last?.status.boot ?? '', ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }) },
+        headers: { host: 'workspace', 'x-nyx-boot': this.last?.status.boot ?? '', ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }), ...(isLine ? { connection: 'upgrade', upgrade: 'nyx-program' } : {}) },
         ...(signal === undefined ? {} : { signal }),
       }, (answer) => {
         // Only until the answer begins, because a large file may take long.
@@ -94,6 +135,7 @@ export class DoorWorkspace implements Workspace {
         resolve(answer)
       })
       const timer = setTimeout(() => { req.destroy(new WorkspaceAwayError('it took too long')) }, timeoutMs)
+      if (isLine) req.once('upgrade', (answer, line, head) => { clearTimeout(timer); line.unshift(head); resolve(answer) })
       req.on('error', (error) => { clearTimeout(timer); reject(error instanceof WorkspaceAwayError || signal?.aborted === true ? error : new WorkspaceAwayError(String((error as { code?: unknown }).code ?? error.message))) })
       req.end(body)
     })
@@ -153,6 +195,32 @@ export class DoorWorkspace implements Workspace {
   async run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown> {
     const limit = job === 'bash_exec' ? Math.max(1000, Math.min(600_000, Number(args.timeoutMs ?? 60_000) || 60_000)) + 20_000 : 120_000
     return (await this.json({ method: 'POST', path: '/job', query: { name: job }, body: JSON.stringify(args), timeoutMs: limit, signal })).result
+  }
+
+  /** The network of the container may stand open or not: a program is further away from her memory there than here. */
+  async startProgram({ folder, ...wanted }: ProgramToStart): Promise<RunningProgram> {
+    if (folder !== undefined && existsSync(folder) && readdirSync(folder).length > 0) await this.bringFiles(wanted.name, folder)
+    return onLine(await this.line(), wanted)
+  }
+
+  async forgetProgram(name: string): Promise<void> { (await this.ask({ socket: 'keeper', method: 'POST', path: '/forget', query: { name } })).resume() }
+
+  private async line(): Promise<Socket> {
+    const answer = await this.ask({ socket: 'keeper', method: 'POST', path: '/program', timeoutMs: 15_000, isLine: true })
+    if (answer.statusCode !== 101) { answer.destroy(); throw new WorkspaceAwayError(`its answer was ${answer.statusCode ?? 0}`) }
+    return answer.socket
+  }
+
+  /** The files of a plugin whose program ran beside her before. The plugin's own user writes them down. The old ones stay, for the case that the owner lets it run beside her again. */
+  private async bringFiles(name: string, folder: string): Promise<void> {
+    const taker = onLine(await this.line(), { name, command: 'node', args: [TAKE_FILES], env: {} })
+    let said = ''
+    taker.stdout.resume()
+    taker.stderr.on('data', (chunk: Buffer) => { said = (said + chunk.toString()).slice(-1000) })
+    // It has them already when it ends without listening.
+    await pipeline(Readable.from(writeFrames(keepWorkspaceFiles(folder))), taker.stdin, { end: false }).catch(() => undefined)
+    const { code, problem } = await taker.ended
+    if (code !== 0) throw new Error(`The files of this plugin could not be brought into her workspace, so it didn't start. ${problem ?? said.trim().split('\n').at(-1) ?? ''}`.trim())
   }
 
   async save(folder: string, name: string, content: Buffer): Promise<string> {

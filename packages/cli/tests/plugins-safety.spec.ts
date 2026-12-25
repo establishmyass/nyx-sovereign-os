@@ -72,7 +72,10 @@ describe('her plugins, when something is wrong', () => {
   })
 
   it('starts a program where she can\'t write, and lives on when it ends at once', async () => {
-    expect((await addProgram()).plugin.state).toBe('works')
+    // Without a container for programs there is nothing to choose.
+    expect((await addProgram({ isBesideHer: true })).plugin).toMatchObject({ state: 'works', place: '' })
+    expect((await post('/api/plugins/place', { id: 'prog', isBesideHer: true })).error).toContain('beside her')
+    expect(JSON.stringify(forge().listMcpServers())).not.toContain('isBesideHer')
     expect((await use('mcp_prog_look')).output).toContain(join(folder, 'home', 'state', 'plugins', 'prog'))
     for (const pasted of ['true', 'hostname']) expect((await post('/api/plugins/add', { pasted, isSure: true })).error).toContain('exited')
     expect(await list()).toHaveLength(1)
