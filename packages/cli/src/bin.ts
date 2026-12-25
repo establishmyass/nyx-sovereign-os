@@ -4,7 +4,7 @@
  * @module @nyx-os/cli/bin
  */
 
-import { NyxAuthService } from '@nyx-os/auth'
+import { NyxAuthService, qrText } from '@nyx-os/auth'
 import { CredentialsVault, NyxKernel, SettingsStore, publicAddress } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -106,7 +106,7 @@ async function main(): Promise<void> {
       '',
       'Usage:',
       '  nyx up [--host 127.0.0.1] [--port 3080]       Start Cockpit PWA, APIs, A2A RPC & channels',
-      '  nyx setup                                     Answer a few questions: her name, model key, daily limit, address',
+      '  nyx setup                                     Pick what she can use: AI model, web search, Telegram, mail, address',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
       '  nyx pair <vps-url> <6-digit-code>             Pair this PC with a Nyx OS VPS (saves 0600 cache)',
@@ -189,6 +189,15 @@ async function main(): Promise<void> {
       console.error(`\n${error.message}`)
       process.exitCode = 130
     }
+    return
+  }
+
+  // For the setup on a server: the link as a picture, so that a phone can go on from there.
+  if (cmd === 'qr') {
+    process.stdin.setEncoding('utf8')
+    let words = ''
+    for await (const part of process.stdin) words += String(part)
+    if (words.trim() !== '') console.log(qrText(words.trim()))
     return
   }
 

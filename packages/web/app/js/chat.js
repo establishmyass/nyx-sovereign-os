@@ -231,13 +231,27 @@ export function chatScreen() {
     const turn = createTurn({ onRetry: () => { void send('Please try again.') } })
     const bubble = run.baseMessageId === undefined ? ownerBubble(run.message) : undefined
     const pulse = h('span.writing', { 'aria-label': 'Working on it' })
+    const quiet = h('p.note', { role: 'status', hidden: true }, 'The AI model has been quiet for a while. It may be busy. You can stop and try again.')
     if (bubble !== undefined) now.append(bubble)
-    now.append(turn.el, pulse)
+    now.append(turn.el, pulse, quiet)
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let quietTimer
+    /** A step of hers may take long. Only silence between the steps means that the model says nothing. @param {boolean} isWaiting */
+    const listenForSilence = (isWaiting) => {
+      clearTimeout(quietTimer)
+      quiet.hidden = true
+      if (isWaiting) quietTimer = setTimeout(() => { quiet.hidden = false }, 40_000)
+    }
+    let steps = 0
+    listenForSilence(true)
     const stream = new EventSource(`/api/runs/stream?id=${encodeURIComponent(run.runId)}`)
     const mine = running = { runId: run.runId, turn, bubble, stream }
     const listen = (/** @type {string} */ name, /** @type {(data: any) => void} */ handle) => {
       stream.addEventListener(name, (/** @type {any} */ event) => {
         if (running !== mine) return
+        if (name === 'tool-start') steps += 1
+        if (name === 'tool-end') steps -= 1
+        listenForSilence(steps <= 0 && name !== 'approval' && name !== 'end')
         handle(JSON.parse(event.data))
         showState()
       })
@@ -259,6 +273,7 @@ export function chatScreen() {
       stream.close()
       running = undefined
       pulse.remove()
+      quiet.remove()
       turn.finish()
       if (problem !== '') turn.fail(problem)
       if (problem === '') void refresh()
@@ -558,14 +573,10 @@ export function chatScreen() {
   }
 }
 
-/** @param {string} error */
+/** What went wrong with the AI model comes from the server in plain words already. @param {string} error */
 function describeProblem(error) {
-  if (/No (?:credential|api key|configured)|not configured|missing.*key/i.test(error)) return 'Nyx has no AI model yet. Add a key in Settings, under AI model.'
-  if (/\b401\b|api key|apikey|unauthorized/i.test(error)) return 'The AI model refused the key. Check it in Settings, under AI model.'
-  if (/\b402\b|insufficient balance/i.test(error)) return 'The AI account has no money left. Top it up with the provider, then try again.'
-  if (/\b429\b/.test(error)) return 'The AI model is getting too many requests. Please try again in a minute.'
-  if (/budget/i.test(error)) return 'Today\'s spending limit is reached.'
-  return `That didn't work. ${error.slice(0, 200)}`
+  if (/budget|spending limit/i.test(error)) return 'Today\'s spending limit is reached.'
+  return /^[A-Z].*[.!?]$/s.test(error) && !/HTTP \d|Error:|[{}]/.test(error) ? error : `That didn't work. ${error.slice(0, 200)}`
 }
 
 /** @param {Blob} blob @returns {Promise<string>} */

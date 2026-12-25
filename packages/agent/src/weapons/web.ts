@@ -155,7 +155,10 @@ function searchSources(secret: (name: string) => string | undefined): SearchSour
       search: !own ? undefined : async ({ query, limit, recent }, get) => {
         const url = new URL('search', own.endsWith('/') ? own : `${own}/`)
         url.search = new URLSearchParams({ q: query, format: 'json', ...(recent === undefined ? {} : { time_range: recent }) }).toString()
-        const data = await json(await get(url.href), 'Your search server') as { results?: { title?: string, url?: string, content?: string, publishedDate?: string }[] }
+        const res = await get(url.href)
+        // It refuses the form that programs read, until its settings allow it.
+        if (res.status === 403) throw new Error('Your search server doesn\'t allow the format "json" yet. Add json under search, formats in its settings.yml, and restart it.')
+        const data = await json(res, 'Your search server') as { results?: { title?: string, url?: string, content?: string, publishedDate?: string }[] }
         return (data.results ?? []).slice(0, limit).map(item => ({ title: item.title ?? '', url: item.url ?? '', extract: item.content ?? '', ...(item.publishedDate ? { date: item.publishedDate.slice(0, 10) } : {}) }))
       },
     },
@@ -197,6 +200,42 @@ function searchSources(secret: (name: string) => string | undefined): SearchSour
       },
     },
   ]
+}
+
+/** Ask one service after the other, until one of them finds something. */
+async function searchInOrder(sources: readonly SearchSource[], request: SearchRequest, fetchFn: typeof fetch, signal: AbortSignal | undefined): Promise<{ readonly id: string, readonly pages: FoundPage[], readonly problems: string[] }> {
+  const get = (url: string, init: RequestInit = {}): Promise<Response> =>
+    fetchFn(url, { ...init, signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(signal === undefined ? [] : [signal])]) })
+  const problems: string[] = []
+  for (const { id, search } of sources) {
+    if (search === undefined) continue
+    try {
+      const pages = (await search(request, get)).filter(page => /^https?:\/\//.test(page.url))
+      if (pages.length > 0) return { id, pages, problems }
+      problems.push(`${id} found nothing.`)
+    } catch (error) {
+      if (signal?.aborted === true) throw error
+      const reason = error instanceof Error ? error.message : String(error)
+      problems.push(error instanceof Error && (error.name === 'TimeoutError' || reason === 'fetch failed') ? `${id} can't be reached from your server.` : reason)
+    }
+  }
+  return { id: '', pages: [], problems }
+}
+
+export interface SearchTrial {
+  readonly works: boolean
+  /** The service that answered. */
+  readonly with: string
+  /** The first page it found, to show that it is real. */
+  readonly found: string
+  readonly problems: readonly string[]
+}
+
+/** Search for real. With only one secret given, this tries a key or an address before it is saved. */
+export async function trySearch(secret: (name: string) => string | undefined, options: { readonly onlyKeys?: boolean, readonly fetchFn?: typeof fetch } = {}): Promise<SearchTrial> {
+  const sources = searchSources(secret).filter(source => options.onlyKeys !== true || source.id !== 'DuckDuckGo')
+  const { id, pages, problems } = await searchInOrder(sources, { query: 'weather forecast', limit: 3, recent: undefined }, options.fetchFn ?? ((...args) => fetch(...args)), undefined)
+  return { works: pages.length > 0, with: id, found: pages[0]?.title ?? '', problems }
 }
 
 export function createWebTools(options: { readonly secret: (name: string) => string | undefined, readonly fetchFn?: typeof fetch }): NyxTool[] {
@@ -272,20 +311,8 @@ export function createWebTools(options: { readonly secret: (name: string) => str
         if (query.length === 0) throw new Error('web_search requires a non-empty query.')
         const limit = Math.max(1, Math.min(15, Math.floor(Number(args.limit ?? 6)) || 6))
         const recent = (['day', 'week', 'month', 'year'] as const).find(item => item === args.recent)
-        const get = (url: string, init: RequestInit = {}): Promise<Response> =>
-          fetchFn(url, { ...init, signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(callCtx.signal === undefined ? [] : [callCtx.signal])]) })
-        const problems: string[] = []
-        for (const { id, search } of searchSources(options.secret)) {
-          if (search === undefined) continue
-          try {
-            const results = (await search({ query, limit, recent }, get)).filter(page => /^https?:\/\//.test(page.url))
-            if (results.length > 0) return { searchedWith: id, results, ...(problems.length === 0 ? {} : { problems }) }
-            problems.push(`${id} found nothing.`)
-          } catch (error) {
-            if (callCtx.signal?.aborted === true) throw error
-            problems.push(error instanceof Error ? error.message : String(error))
-          }
-        }
+        const { id, pages, problems } = await searchInOrder(searchSources(options.secret), { query, limit, recent }, fetchFn, callCtx.signal)
+        if (pages.length > 0) return { searchedWith: id, results: pages, ...(problems.length === 0 ? {} : { problems }) }
         return {
           results: [],
           problems,
