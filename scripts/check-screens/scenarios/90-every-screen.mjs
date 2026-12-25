@@ -5,7 +5,7 @@ const SCREENS = [['/', 'Nyx'], ['/activity', 'Activity'], ['/plans', 'What she d
     ['browser', 'Her browser'], ['devices', 'This device'], ['sign-in', 'Recovery codes'], ['backups', 'Every night'], ['address', 'Her address'], ['server', 'nyx server-care on'],
     ['providers', 'A model for each kind of work'], ['keys', 'Smart home'], ['log', 'What she did'], ['tools', 'Ask for a new one']].map(([id, words]) => [`/settings?page=${id}`, words])]
 /** Names that are the same in every language. */
-const NAMES = /\b(?:Nyx|AI|English|CalDAV|Nextcloud|Telegram|Discord|Slack|WhatsApp|Gmail|Outlook|iCloud|Yahoo|Fastmail|SearXNG|Brave(?: Search)?|Tavily|DuckDuckGo|OpenRouter|Anthropic|Google|Grok|DNS|Weber|nyx|json|Telegram|Discord|Slack|BotFather|newbot|Start|Billing|Top up|API|DeepSeek|OpenAI|Gemini|Claude|Max|Ultra|ChatGPT|Pro|GitHub|Copilot|OAuth|MCP|iPhone|IMAP|GB|MIT|America|Chicago|Etc|UTC|App|SKILL|md|The check|SQL|SSH|Mistral|Kimi|GLM|Qwen|Groq|Home Assistant)\b/g
+const NAMES = /\b(?:Nyx|Sam|AI|English|CalDAV|Nextcloud|Telegram|Discord|Slack|WhatsApp|Gmail|Outlook|iCloud|Yahoo|Fastmail|SearXNG|Brave(?: Search)?|Tavily|DuckDuckGo|OpenRouter|Anthropic|Google|Grok|DNS|Weber|nyx|json|Telegram|Discord|Slack|BotFather|newbot|Start|Billing|Top up|API|DeepSeek|OpenAI|Gemini|Claude|Max|Ultra|ChatGPT|Pro|GitHub|Copilot|OAuth|MCP|iPhone|IMAP|GB|MIT|America|Chicago|Etc|UTC|App|SKILL|md|The check|SQL|SSH|Mistral|Kimi|GLM|Qwen|Groq|Home Assistant)\b/g
 
 export default async function ({ page }) {
   const set = (name, value) => page.run(`localStorage.setItem('nyx.${name}', '${value}')`)

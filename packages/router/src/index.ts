@@ -24,7 +24,7 @@ import {
 } from '@nyx-os/llm'
 import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxPulseService } from '@nyx-os/pulse'
-import { ModelUsageLedger, utcDayKey, type RoleRouteMap } from './ledger.ts'
+import { ModelUsageLedger, dayKey, type RoleRouteMap } from './ledger.ts'
 import {
   SUBSCRIPTION_CROWN_CATALOG,
   estimateUsageCostUsd,
@@ -49,7 +49,7 @@ import {
 
 export type * from './types.ts'
 export { MODEL_ROLE_IDS, DEFAULT_ROLE_ROUTES } from './types.ts'
-export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, utcDayKey } from './ledger.ts'
+export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, dayKey } from './ledger.ts'
 export {
   DEFAULT_PRICING_RULES,
   SUBSCRIPTION_CROWN_CATALOG,
@@ -154,9 +154,9 @@ export class NyxRouterService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'router_status',
-            description: 'See what the AI models used and cost today, and what is left of the daily limit.',
+            description: 'See which AI model answers the owner now, what the models used and cost today, and what is left of the daily limit.',
             parameters: {},
-            execute: () => this.dailySummary(),
+            execute: () => ({ answersNow: this.resolveRolePlan('coordinator').primaryRoute, ...this.dailySummary() }),
           })),
           tools.register(defineTool({
             name: 'router_fleet_status',
@@ -183,7 +183,8 @@ export class NyxRouterService extends BaseNyxService {
                   ...(typeof args.priority === 'string' ? { priority: args.priority as RoutingPriority } : {}),
                 })
               }
-              return { roles: this.listRoleRoutes() }
+              // What is saved may name a provider without a key. What answers is what the owner asks about.
+              return { roles: this.listRoleRoutes().map(({ role, priority }) => { const plan = this.resolveRolePlan(role); return { role, priority, answersNow: plan.primaryRoute, ifThatFails: plan.fallbackRoute } }) }
             },
           })),
           tools.register(defineTool({
@@ -262,7 +263,7 @@ export class NyxRouterService extends BaseNyxService {
     req: LlmStreamRequest,
     next: (override?: LlmStreamRequest) => Promise<AsyncIterable<LlmStreamEvent>>,
   ): AsyncIterable<LlmStreamEvent> {
-    const day = utcDayKey()
+    const day = this.today()
     const { provider, model } = splitRoute(req.route)
     const coveredBySub = isSubscriptionCovered(provider, model, this.opts.subscriptions)
     const isLocalPcGpu = isPcGpuRoute(provider, model)
@@ -359,7 +360,12 @@ export class NyxRouterService extends BaseNyxService {
     this.warnedDays.clear()
   }
 
-  dailySummary(day?: string): DailySpendSummary {
+  /** The owner's day, not the server's. A limit for the day starts again at midnight where they live. */
+  private today(): string {
+    return dayKey(this.kernelRef?.get<{ ownerTimeZone?: () => string } & BaseNyxService>('agent')?.ownerTimeZone?.())
+  }
+
+  dailySummary(day: string = this.today()): DailySpendSummary {
     return this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
   }
 
