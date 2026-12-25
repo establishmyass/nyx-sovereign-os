@@ -208,11 +208,21 @@ export class NyxMissionsService extends BaseNyxService {
 
     const intervalMs = this.opts.autopilotIntervalMs ?? 0
     if (intervalMs > 0) {
-      this.autopilotTimer = setInterval(() => {
-        void this.runAutopilotStep().catch(() => undefined)
-      }, intervalMs)
+      this.autopilotTimer = setInterval(() => { void this.workOn() }, intervalMs)
       this.autopilotTimer.unref?.()
     }
+  }
+
+  /** Do the open steps one after the other, without a pause between them. What failed waits for the next round. */
+  private async workOn(): Promise<void> {
+    try {
+      while (this.autopilotTimer !== undefined && ['verified', 'completed', 'blocked', 'no_longer_active'].includes((await this.runAutopilotStep()).outcome ?? '')) { /* The next one. */ }
+    } catch { /* The next round tries again. */ }
+  }
+
+  /** A new or changed job begins now, not at the next round. */
+  private beginSoon(): void {
+    if (this.autopilotTimer !== undefined) setTimeout(() => { void this.workOn() }, 50).unref()
   }
 
   override stop(): void {
@@ -319,7 +329,9 @@ export class NyxMissionsService extends BaseNyxService {
   }
 
   createMission(input: CreateMissionInput): MissionRecord {
-    return this.store.createMission(input)
+    const mission = this.store.createMission(input)
+    this.beginSoon()
+    return mission
   }
 
   updateStep(input: UpdateMissionStepInput): MissionRecord {
@@ -361,7 +373,9 @@ export class NyxMissionsService extends BaseNyxService {
   }
 
   resumeMission(missionId: string, answer: string = ''): MissionRecord {
-    return this.store.resume(missionId, answer)
+    const mission = this.store.resume(missionId, answer)
+    this.beginSoon()
+    return mission
   }
 
   dropMission(missionId: string): MissionRecord {
