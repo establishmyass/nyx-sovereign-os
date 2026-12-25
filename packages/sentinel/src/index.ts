@@ -552,7 +552,9 @@ export class NyxSentinelService extends BaseNyxService {
     // Private words may come in pieces: one part for each field, or a code one sign at a time.
     const pieces = [...before, handed.text]
     const row = pieces.slice(pieces.findLastIndex(piece => piece.length > 4) + 1).join('')
-    const isPrivate = [handed.text, pieces.join(' '), pieces.join('')].some(text => this.privateWords.holds(sessionId, text, handed.site)) || [handed.text, row].some(signs => this.privateWords.isPartOfCode(sessionId, signs, handed.site))
+    // Single signs make a word, and what goes into another field begins one.
+    const spelled = pieces.reduce((all, piece, i) => `${all}${piece.length === 1 && pieces[i - 1]?.length === 1 ? '' : ' '}${piece}`, '')
+    const isPrivate = [handed.text, spelled, pieces.join('')].some(text => this.privateWords.holds(sessionId, text, handed.site)) || [handed.text, row].some(signs => this.privateWords.isPartOfCode(sessionId, signs, handed.site))
     return isPrivate ? handed.site : undefined
   }
   /** What was really typed belongs to what comes next. */
