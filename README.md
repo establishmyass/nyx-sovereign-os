@@ -63,7 +63,8 @@ The app speaks English and Chinese.
 
 - **Your server:** chats, memory, files and keys stay there. There is no Nyx cloud, no account with us and no tracking.
 - **What leaves it:** what you write, and what she reads for you, goes to the provider of her AI model. Web searches go to a search service, chat apps see the messages that you send there, and calls use a speech service or your browser's. For most of these you can use a program of your own instead, such as an AI model on your computer at home.
-- **She asks first:** commands that change something, files outside her workspace, messages to other people, new tools and devices in your home wait for your yes. For each kind of step you choose always, ask or never.
+- **A room of her own:** on a server she runs programs and keeps files in a container apart from your memory and keys, so she can work there without asking.
+- **She asks first:** messages to other people, new tools, changes on your server and devices in your home wait for your yes. For each kind of step you choose always, ask or never.
 - **Your sign-in:** every device needs your password and a code from your phone. You can remove a device at any time.
 - **Only you:** in chat apps she answers only the accounts that you allow. In rooms with other people she has no access to your memory, files or tools.
 - **Your copies:** she backs herself up every night, and you can save an encrypted copy of everything.

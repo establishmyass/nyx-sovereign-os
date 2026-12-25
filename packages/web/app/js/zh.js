@@ -973,6 +973,7 @@ const ZH = {
   'With "Go ahead" she writes by herself to people whom you named or wrote to before. She still asks before she writes to somebody new after she read a mail or a page, because that text may have named them.': '选「直接去做」时，她会自己写给你提到过或以前写过信的人。如果她刚读过邮件或网页，再写给新的人之前仍会先问你，因为那个人可能是那段文字提到的。',
   'Run commands on the server': '在服务器上运行命令',
   'Change files outside her workspace': '修改工作区之外的文件',
+  'Run programs and change files in her workspace': '在她的工作区里运行程序、修改文件',
   'Add tools and plugins': '添加工具和插件',
   'Send mail, messages and posts in your name': '以你的名义发邮件、消息和帖子',
   'Sort your mail and change your calendar': '整理你的邮件、修改你的日历',

@@ -27,6 +27,8 @@ const STATE = '/var/lib/nyx-workspace'
 const ROOT = '/workspace'
 const HOME = join(STATE, 'home')
 const PACKAGES = join(STATE, 'packages')
+/** Space that nobody uses. A program can fill a disk within a moment, and then this is given back, so that Nyx can go on. */
+const RESERVE = join(STATE, 'reserve')
 /** Below this her programs stop, so that the rest of the server goes on. */
 const FLOOR = Number(process.env.NYX_WORKSPACE_FLOOR ?? 1_000_000_000)
 /** A name of a package, and nothing that apt reads as an option, a version, a pattern or "remove this". */
@@ -44,7 +46,7 @@ const herEnv = {
 let problem = process.env.NYX_NETWORK_PROBLEM ?? 'the network rules were not set'
 let isProven = false
 let worker: ChildProcess | undefined
-let isFull = false
+let lowest = Infinity
 const note = (text: string): void => { console.log(`${new Date().toISOString()} ${text}`) }
 
 /** Try to get out to where she must not, as one of her programs would. */
@@ -109,9 +111,16 @@ function crowd(): readonly [number, number] {
 }
 
 function watch(): void {
-  const isLow = freeBytes() < FLOOR
-  if (isLow && !isFull) { note('The disk is nearly full, so her programs stop.'); endHers() }
-  isFull = isLow
+  const free = freeBytes()
+  if (free > FLOOR) {
+    lowest = Infinity
+    if (free > 4 * FLOOR && !existsSync(RESERVE)) void run('/usr/bin/fallocate', ['-l', String(FLOOR / 2), RESERVE]).catch(() => { rmSync(RESERVE, { force: true }) })
+  } else if (free < lowest - 10_000_000) {
+    note('The disk is nearly full, so her programs stop.')
+    endHers()
+    rmSync(RESERVE, { force: true })
+    lowest = Math.min(lowest, freeBytes())
+  }
   const [now, most] = crowd()
   if (most > 0 && now > 0.95 * most) { note(`${now} programs run at once, so all of hers stop.`); endHers() }
 }
@@ -211,6 +220,6 @@ await prove()
 note(isProven ? 'Apart from the rest of the server.' : `Not apart from the rest of the server: ${problem}`)
 startWorker()
 open()
-setInterval(watch, 5000)
+setInterval(watch, 1000)
 void installAgain().catch((error: unknown) => { note(String(error)) })
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { process.exit(0) })
