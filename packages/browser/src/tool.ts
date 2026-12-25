@@ -59,7 +59,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
     description: [
       'Your own browser, with mouse and keyboard: for forms, sign-ins, new accounts, shops, maps and web apps. To only read a page, web_fetch is faster.',
       'Start with `open`. Each answer shows the screen as text, with a number at each thing that you can press or fill, such as [4 button "Search"]. Take the newest number as `target`. Where the text isn\'t enough, `look` with `picture` and press at a point such as "640,300".',
-      '`sign_in` fills in a saved login, and `new_login` makes a password for a new account. You never see passwords, and never ask for them. For a check for humans, a payment or a code that only the owner has, `hand_over` gives them the page on their phone.',
+      '`sign_in` fills in a saved login, and `new_login` makes a password for a new account, which you open only where the owner wants one. You never see passwords, and never ask for them. For a check for humans, a payment or a code that only the owner has, `hand_over` gives them the page on their phone.',
     ].join(' '),
     parameters: {
       op: { type: 'string', required: true, enum: OPS, description: 'open: an address. look: the screen. read: the whole page as text. click, hover: a target. type: text into a target. key: a key such as Enter, Escape or Control+A. scroll: down or up. choose: from a list. drag: from target to `to`. upload: files of your workspace. What you download lands there in the folder downloads. tabs: list, go to or close. answer: a question that the page asks. wait: for seconds or for a text.' },

@@ -23,7 +23,7 @@ const vault = new CredentialsVault({ homeDir: folder })
 const settings = new SettingsStore()
 const logins = new LoginBook(() => vault, () => settings)
 const browser = new HerBrowser({ address: { url: 'http://127.0.0.1:9333' }, workspace: () => new LocalWorkspace({ root: folder }), logins })
-const tool = createBrowserTool(browser, { handOver: async () => { await browser.input({ kind: 'text', text: 'by hand' }); return true } })
+const tool = createBrowserTool(browser, { handOver: async () => { await browser.input({ kind: 'text', text: 'by hand', tab: (await browser.frame()).tab }); return true } })
 
 let count = 0
 let failed = 0
@@ -174,8 +174,7 @@ await check('it goes to no other page, also not into a frame of its own site the
     await wait(500)
     const step = { op: 'sign_in', login: logins.list()[0].id }
     await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { if (!/Nothing was filled in|after the owner was asked/.test(error.message)) throw error })
-    // In the frame of its own site there is nothing to ask: with a stranger around it, no yes helps.
-    if (url.endsWith('/show')) has(tool.needsYes(step, about), 'saved for localhost', '127.0.0.1')
+    has(tool.needsYes(step, about), 'saved for localhost', '127.0.0.1')
     // Even after a yes: this page has no https, and the frame has a stranger around it.
     await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { has(error.message, 'isn\'t for that page') })
     settings.set('websiteLogins', logins.list().map(login => ({ ...login, alsoAt: [] })))
