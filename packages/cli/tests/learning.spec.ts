@@ -91,9 +91,9 @@ describe('learning from real work', () => {
     expect(os.memory.learned.list().find(item => item.fits !== '')).toMatchObject({ rule: 'when you sum up a bill, rows go first', fits: 'bills' })
     expect(last(5)).toContain('so their own words are kept as the rule')
     expect(last(6)).toContain('put the total first')
-    expect(system(6)).not.toContain('more for certain jobs')
+    expect(system(6)).not.toContain('for certain jobs')
     await say('app-4', 'What did you learn about me?')
-    expect(system(7)).toContain('There is more for certain jobs: bills.')
+    expect(system(7)).toContain('What you learned for certain jobs (bills)')
   })
 
   it('keeps a plain wish also when the model forgets to, and never a password', async () => {
