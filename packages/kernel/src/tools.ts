@@ -51,6 +51,8 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */
   readonly needsYes?: (args: Readonly<Record<string, unknown>>) => string | undefined
+  /** Why this step can't work now, such as an app that isn't connected. Then the owner isn't asked about it either. */
+  readonly cannot?: (args: Readonly<Record<string, unknown>>) => string | undefined
   readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
 }
 
@@ -177,6 +179,8 @@ export class ToolRegistry {
     if (tool === undefined) {
       return { ok: false, output: `Tool "${name}" is not registered.` }
     }
+    const hindrance = tool.cannot?.(rawArgs)
+    if (hindrance !== undefined) return { ok: false, output: hindrance }
     const callCtx: NyxToolCallContext = { ...ctx, kernel: this.kernel }
     const preDecision = await this.kernel.runWaterfall<ToolPreExecuteRequest, ToolPreExecuteDecision>(
       'tools:pre-execute',

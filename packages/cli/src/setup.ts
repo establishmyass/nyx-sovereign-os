@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 import { Writable } from 'node:stream'
-import { SkillStore, trySearch } from '@nyx-os/agent'
+import { SkillStore, isTimeZone, ownerTime, readClock, trySearch, zoneOfClock } from '@nyx-os/agent'
 import { qrText } from '@nyx-os/auth'
 import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/channels'
 import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
@@ -238,7 +238,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
     },
   }))
-  const accounts = new AccountBook({ settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => 'UTC' })
+  const accounts = new AccountBook({ settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => { const known = settings.get('timeZone'); return isTimeZone(known) ? known : 'UTC' } })
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(state, 'forge.sqlite'), registerTools: false,
     // Where she has a container for programs, those of plugins start there from the first moment on.
@@ -343,11 +343,30 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         record.keep('telegram', telegramWorks(pairing.bot), telegramMark(vault))
         await pairing.greet(owner, helloOnTelegram(memory.getPersona().agentName))
         report({ state: 'works', words: `It works${owner.name === '' ? '' : `, ${owner.name}`}. She wrote to you there, and answers as soon as she runs.` })
+        await setClock()
         return
       } catch (error) {
         if (!(error instanceof TelegramProblem)) throw error
         say(`! ${error.message}`)
       }
+    }
+  }
+
+  /** Somebody may write to her in Telegram long before the app tells her about their clock. */
+  async function setClock(): Promise<void> {
+    if (isTimeZone(settings.get('timeZone'))) return
+    say('\nShe can\'t see your clock from there. With it, "tomorrow at nine" means your nine.')
+    for (;;) {
+      const answer = await questions.ask('What time is it for you now, such as 21:40 or 9:40 PM? (Enter to skip)')
+      if (answer === '') return
+      const minutes = readClock(answer)
+      if (typeof minutes === 'number') {
+        const timeZone = zoneOfClock(minutes, Date.now())
+        settings.set('timeZone', timeZone)
+        say(`✓ So it is ${ownerTime(Date.now(), timeZone)} for you. Her app corrects this by itself when you open it.`)
+        return
+      }
+      say(minutes === 'half' ? 'Please add AM or PM, such as 9:40 PM.' : 'Please type hours and minutes, such as 21:40 or 9:40 PM.')
     }
   }
 

@@ -1,6 +1,6 @@
 /** Starts the app and switches between its screens. */
 
-import { load } from './api.js'
+import { call, load, timeZone } from './api.js'
 import { chatScreen } from './chat.js'
 import { home, loadHome, onHome } from './chats.js'
 import { connectionsScreen } from './connections.js'
@@ -103,7 +103,9 @@ live.connect()
 void loadHome()
 // Loading it here also keeps a copy for opening the Activity screen without a connection.
 void load('/api/activity', () => undefined).catch(() => undefined)
-void load('/api/nyx', ({ avatar, persona }) => {
+void load('/api/nyx', ({ avatar, persona, needsTimeZone }) => {
+  // So that "at nine" is the owner's nine, also in Telegram and before their first message here.
+  if (needsTimeZone === true) void call('/api/nyx/time-zone', { timeZone: timeZone() }).catch(() => undefined)
   setLook(avatar, persona.agentName)
   if (location.pathname === '/') document.title = herName()
   // Names that stand on the screen already.

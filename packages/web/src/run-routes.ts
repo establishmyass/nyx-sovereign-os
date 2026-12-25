@@ -4,7 +4,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isTimeZone, type AgentChatRequest, type NyxAgentService, type TeammateRecord } from '@nyx-os/agent'
+import { isBareZone, isTimeZone, type AgentChatRequest, type NyxAgentService, type TeammateRecord } from '@nyx-os/agent'
 import {
   openSseStream,
   writeJson,
@@ -71,6 +71,12 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
   }
 
   return [
+    // Before the first message in the app, she knows her owner's clock from the setup at best.
+    post('/api/nyx/time-zone', (body) => {
+      const known = kernel.get<SettingsStore>('settings')?.get('timeZone')
+      if (!isTimeZone(known) || isBareZone(known)) noteTimeZone(text(body.timeZone))
+      return {}
+    }),
     // `clientKey` comes from the device. Sending the same message again, for example after a lost connection,
     // joins the first run and never starts a second one.
     post('/api/messages', (body, req) => {
