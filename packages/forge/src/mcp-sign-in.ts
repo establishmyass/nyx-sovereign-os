@@ -6,10 +6,8 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { lookup } from 'node:dns'
-import type { IncomingMessage } from 'node:http'
-import { request } from 'node:https'
-import { BlockList, isIP, type LookupFunction } from 'node:net'
+import { isLocalHost } from '@nyx-os/kernel'
+import type { Reach } from './mcp.ts'
 
 /** A reason that the owner can read. */
 export class SignInProblem extends Error {}
@@ -40,35 +38,12 @@ interface Open {
 }
 
 export interface SignInDoors {
-  readonly fetchFn: typeof fetch
+  readonly reach: Reach
   readonly vault: { resolve(name: string): string | undefined, setSecret(name: string, value: string): void, deleteSecret(name: string): boolean }
 }
 
 const TEN_MINUTES = 10 * 60_000
 const FIVE_MINUTES = 5 * 60_000
-
-/** Networks where only things of the owner live. A plugin on the internet has no business there. */
-const PRIVATE = new BlockList()
-for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3]] as const) PRIVATE.addSubnet(net, bits, 'ipv4')
-for (const [net, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]] as const) PRIVATE.addSubnet(net, bits, 'ipv6')
-
-const isPrivateIp = (ip: string): boolean => PRIVATE.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')
-
-/** Whether an address leads to the owner's own computers. */
-export function isAtHome(url: URL): boolean {
-  const host = url.hostname.replace(/^\[|\]$/g, '')
-  return isIP(host) === 0 ? host === 'localhost' || /\.(?:localhost|local|lan|internal|home\.arpa)$/.test(host) || !host.includes('.') : isPrivateIp(host)
-}
-
-/** Looks a name up and connects to what it found, unless that lies in the owner's network. */
-const outside: LookupFunction = (host, options, done) => {
-  lookup(host, { ...options, all: true }, (error, found) => {
-    if (error !== null) { done(error, ''); return }
-    if (found.length === 0 || found.some(item => isPrivateIp(item.address))) { done(new SignInProblem('The service sends her to an address in your own network, so she stopped.'), ''); return }
-    if (options.all === true) done(null, found)
-    else done(null, found[0]?.address ?? '', found[0]?.family)
-  })
-}
 
 interface Said { readonly status: number, readonly body: Record<string, unknown> }
 
@@ -107,7 +82,7 @@ export class PluginSignIns {
    * @returns the address for the owner's browser
    */
   async begin(name: string, address: URL, challenge: string, returnTo: string, clientPage: string | undefined): Promise<{ readonly url: string, readonly state: string }> {
-    const home = isAtHome(address)
+    const home = isLocalHost(address.hostname)
     const about = await this.aboutPlugin(address, challenge, home)
     const issuer = words(about.authorization_servers)[0] ?? address.origin
     const service = await this.aboutService(this.checked(issuer, home), home)
@@ -235,7 +210,7 @@ export class PluginSignIns {
   }
 
   private async token(place: string, client: Client, asked: Record<string, string>): Promise<Said> {
-    const home = isAtHome(new URL(place))
+    const home = isLocalHost(new URL(place).hostname)
     const isBasic = client.secret !== undefined && client.how === 'client_secret_basic'
     const form = new URLSearchParams(asked)
     if (!isBasic) form.set('client_id', client.id)
@@ -247,29 +222,22 @@ export class PluginSignIns {
   /** An address that a service named. A stranger must not lead her, or the owner's browser, into the owner's network. */
   private checked(place: string, home: boolean): URL {
     const url = URL.canParse(place) ? new URL(place) : undefined
-    const isSafe = url !== undefined && (home ? ['https:', 'http:'].includes(url.protocol) && isAtHome(url) || url.protocol === 'https:' : url.protocol === 'https:' && !isAtHome(url))
+    const isSafe = url !== undefined && (home ? ['https:', 'http:'].includes(url.protocol) && isLocalHost(url.hostname) || url.protocol === 'https:' : url.protocol === 'https:' && !isLocalHost(url.hostname))
     if (!isSafe) throw new SignInProblem('The service sends her to an address that isn\'t safe, so she stopped.')
     return url
   }
 
   private async ask(url: URL, home: boolean, init: { readonly method?: string, readonly headers: Record<string, string>, readonly body?: string }): Promise<Said> {
-    // At home, and in tests, the plain way. Everything else is checked at the moment of connecting.
-    if (home || this.doors.fetchFn !== fetch) {
-      const res = await this.doors.fetchFn(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(15_000) })
-      return { status: res.status, body: objectIn((await res.text()).slice(0, 300_000)) }
-    }
-    const res = await new Promise<IncomingMessage>((resolve, reject) => {
-      const asking = request(url, { method: init.method ?? 'GET', headers: init.headers, signal: AbortSignal.timeout(15_000), lookup: outside }, resolve)
-      asking.on('error', reject)
-      asking.end(init.body)
+    const res = await this.doors.reach(url, { ...init, signal: AbortSignal.timeout(15_000) }, home).catch((error: unknown) => {
+      throw error instanceof Error && error.message.includes('private network') ? new SignInProblem('The service sends her to an address in your own network, so she stopped.') : error
     })
     let text = ''
-    res.setEncoding('utf8')
-    for await (const chunk of res) {
-      text += String(chunk)
-      if (text.length > 300_000) { res.destroy(); break }
+    const decoder = new TextDecoder()
+    for await (const chunk of (res.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+      text += decoder.decode(chunk, { stream: true })
+      if (text.length > 300_000) break
     }
-    return { status: res.statusCode ?? 500, body: objectIn(text) }
+    return { status: res.status, body: objectIn(text) }
   }
 }
 

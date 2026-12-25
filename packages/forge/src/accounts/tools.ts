@@ -4,18 +4,17 @@
  */
 
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
-import type { ActionDraftRecord, StageDraftInput } from '../drafts.ts'
+import type { StageDraftInput } from '../drafts.ts'
 import { wallTime } from './ical.ts'
 import { readTime, showTime, type AccountBook } from './index.ts'
 
 const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 const DAY = 86_400_000
 
-export function createAccountTools(book: AccountBook, zone: () => string, stage: (draft: StageDraftInput) => ActionDraftRecord): NyxTool[] {
-  const waits = (draft: { readonly title: string, readonly target: string, readonly payload: Record<string, unknown> }, kind: string, what: string): object => {
-    const { id } = stage({ kind, ...draft })
-    return { draftId: id, status: 'waits for the owner', say: `${what} The owner sees it below your answer and can send, change or reject it there. Don't repeat it, and never say that it is done.` }
-  }
+/** Carry a step out when the owner lets her, and otherwise put it before them. `people` are the addresses that it reaches. */
+export type Prepare = (draft: StageDraftInput, what: string, sessionId: string, people?: readonly string[]) => Promise<object>
+
+export function createAccountTools(book: AccountBook, zone: () => string, prepare: Prepare): NyxTool[] {
   return [
     defineTool({
       name: 'mail_search',
@@ -51,7 +50,7 @@ export function createAccountTools(book: AccountBook, zone: () => string, stage:
     }),
     defineTool({
       name: 'mail_draft',
-      description: 'Write a mail in the owner\'s name. It waits until the owner sends it. For an answer give `answers`, and leave out `to` and `subject`.',
+      description: 'Write a mail in the owner\'s name. It goes out at once only when the owner allowed that and knows the people. Otherwise it waits for their yes, and the answer says which. For an answer give `answers`, and leave out `to` and `subject`.',
       parameters: {
         text: { type: 'string', required: true, description: 'The whole mail, with greeting and the owner\'s name, as plain text.' },
         to: { type: 'string', description: 'One or more addresses. Never guess one.' },
@@ -62,13 +61,14 @@ export function createAccountTools(book: AccountBook, zone: () => string, stage:
         files: { type: 'array', description: 'Files from your workspace.' },
         account: { type: 'string' },
       },
-      execute: async (args) => {
+      execute: async (args, { sessionId }) => {
         const [subject, answers, account] = [args.subject, args.answers, args.account].map(text)
-        return waits(await book.prepareMail({
+        const { people, ...draft } = await book.prepareMail({
           to: args.to, cc: args.cc, bcc: args.bcc, text: String(args.text ?? ''),
           ...(subject === undefined ? {} : { subject }), ...(answers === undefined ? {} : { answers }), ...(account === undefined ? {} : { account }),
           ...(Array.isArray(args.files) ? { files: args.files.map(String) } : {}),
-        }), 'mail:send', 'The mail is ready.')
+        })
+        return prepare({ kind: 'mail:send', ...draft }, 'The mail is ready.', sessionId, people)
       },
     }),
     defineTool({
@@ -120,7 +120,7 @@ export function createAccountTools(book: AccountBook, zone: () => string, stage:
     }),
     defineTool({
       name: 'calendar_draft',
-      description: 'Prepare a new event for the owner\'s calendar. It waits for their yes. Times are on the owner\'s clock.',
+      description: 'Put a new event into the owner\'s calendar. It waits for their yes, unless they allow such changes. Times are on the owner\'s clock.',
       parameters: {
         title: { type: 'string', required: true },
         start: { type: 'string', required: true, description: 'Like 2026-12-24T15:00, or 2026-12-24 for a whole day.' },
@@ -131,27 +131,27 @@ export function createAccountTools(book: AccountBook, zone: () => string, stage:
         remindBefore: { type: 'number', description: 'Minutes.' },
         calendar: { type: 'string' },
       },
-      execute: async (args) => {
+      execute: async (args, { sessionId }) => {
         const [location, notes, repeat, calendar] = [args.location, args.notes, args.repeat, args.calendar].map(text)
-        return waits(await book.prepareEvent({
+        return prepare({ kind: 'calendar:add', ...await book.prepareEvent({
           title: String(args.title ?? ''), start: args.start, end: args.end,
           ...(location === undefined ? {} : { location }), ...(notes === undefined ? {} : { notes }), ...(repeat === undefined ? {} : { repeat }), ...(calendar === undefined ? {} : { calendar }),
           ...(typeof args.remindBefore === 'number' ? { remindBefore: args.remindBefore } : {}),
-        }), 'calendar:add', 'The event is ready.')
+        }) }, 'The event is ready.', sessionId)
       },
     }),
     defineTool({
       name: 'calendar_remove',
-      description: 'Prepare to remove an event, with its id from calendar_look. It waits for the owner\'s yes. A repeating event goes with all its days.',
+      description: 'Remove an event, with its id from calendar_look. It waits for the owner\'s yes, unless they allow such changes. A repeating event goes with all its days.',
       parameters: { id: { type: 'string', required: true }, day: { type: 'string', required: true, description: 'The day on which it is.' } },
-      execute: async (args) => {
+      execute: async (args, { sessionId }) => {
         const { at } = readTime(args.day, zone())
         const event = (await book.events(at - DAY, at + 2 * DAY)).events.find(item => item.id !== '' && item.id === args.id)
         if (event === undefined) throw new Error('There is no such event on that day.')
-        return waits({
-          title: `Remove "${event.title}"`, target: event.calendar,
+        return prepare({
+          kind: 'calendar:remove', title: `Remove "${event.title}"`, target: event.calendar,
           payload: { event: event.title, when: event.isAllDay ? showTime(event.start, zone(), true) : showTime(event.start, zone()), ...(event.repeats ? { careful: 'This event repeats. All its days go.' } : {}), calendar: event.calendar, technical: { id: event.id, etag: event.etag } },
-        }, 'calendar:remove', 'It is ready to be removed.')
+        }, 'It is ready to be removed.', sessionId)
       },
     }),
   ]

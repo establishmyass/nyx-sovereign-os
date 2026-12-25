@@ -6,7 +6,7 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { NyxError } from '@nyx-os/kernel'
+import { NyxError, guardedFetch, isBlockedPrivateIp, isHostersOwn, isLocalHost } from '@nyx-os/kernel'
 import { detectEmbeddedSecret } from '@nyx-os/memory'
 import { matchCatastrophicBlock, redactSecrets } from '@nyx-os/sentinel'
 import type {
@@ -25,6 +25,10 @@ export const FORGED_TOOL_NAME_PATTERN = /^custom_[a-z][a-z0-9_]{2,48}$/
 const PARAM_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/
 const SECRET_REF_TOKEN = /\{\{secret:([A-Za-z_][A-Za-z0-9_]*)\}\}/g
 const PARAM_TOKEN = /\{\{([a-zA-Z][a-zA-Z0-9_]{0,31})\}\}/g
+/** Both kinds of blanks at once, so that what fills one is never read as another one. */
+const BLANK = /\{\{(?:secret:([A-Za-z_][A-Za-z0-9_]*)|([a-zA-Z][a-zA-Z0-9_]{0,31}))\}\}/g
+const MAX_REDIRECTS = 5
+const NO_KEY_IN_COMMANDS = 'A command can\'t hold a key, because everything that runs beside it could read it. Make it a call to the web service instead (http-json), where the key only goes to that address.'
 const ALLOWED_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 
 /** Raised when a forged tool definition violates naming, security, or schema constraints. */
@@ -103,6 +107,29 @@ function assertNoEmbeddedSecret(label: string, text: string): void {
   }
 }
 
+/** The names of the keys that a tool uses. */
+export function secretsOf(spec: unknown): string[] {
+  return [...new Set([...JSON.stringify(spec ?? null).matchAll(SECRET_REF_TOKEN)].map(match => match[1] ?? ''))]
+}
+
+/** Where a tool connects to. The owner says yes to this address, so nothing in it can change later. */
+export function addressOf(urlTemplate: string): URL {
+  const start = /^https?:\/\/[^/?#\\]*/i.exec(urlTemplate.trim())?.[0] ?? ''
+  if (start.includes('{{') || start.includes('@')) throw new ForgeValidationError('The address of a tool has to stand there in full, like https://api.example.com. Blanks can come after it.')
+  return new URL(start)
+}
+
+/** Why the owner has to see a tool before it exists: it gets a key, or it reaches into their own network. */
+export function whyAsk(spec: unknown): string | undefined {
+  const url = typeof spec === 'object' && spec !== null && 'url' in spec ? String(spec.url) : ''
+  if (url === '') return undefined
+  let host: string
+  try { host = addressOf(url).host } catch { return undefined }
+  const keys = secretsOf(spec)
+  if (keys.length > 0) return `She wants to make a tool that sends ${keys.join(' and ')} to ${host} each time she uses it.`
+  return isLocalHost(new URL(`http://${host}`).hostname) ? `She wants to make a tool that connects to ${host}, inside your own network.` : undefined
+}
+
 function validateHttpUrlPattern(urlTemplate: string): void {
   const sanitized = urlTemplate.replace(SECRET_REF_TOKEN, 'SECRET').replace(PARAM_TOKEN, 'PARAM')
   let parsed: URL
@@ -153,6 +180,7 @@ export function validateForgedToolInput(input: ForgedToolInput, allowShellTempla
       throw new ForgeValidationError('Invalid http-json tool spec: requires valid method and non-empty url.')
     }
     validateHttpUrlPattern(input.spec.url)
+    addressOf(input.spec.url)
     assertNoEmbeddedSecret('spec.url', input.spec.url)
     if (input.spec.headers !== undefined) {
       for (const [key, value] of Object.entries(input.spec.headers)) {
@@ -172,6 +200,7 @@ export function validateForgedToolInput(input: ForgedToolInput, allowShellTempla
     if (!isShellTemplateSpec(input.kind, input.spec)) {
       throw new ForgeValidationError('Invalid shell-template tool spec: requires non-empty command.')
     }
+    if (secretsOf(input.spec).length > 0) throw new ForgeValidationError(NO_KEY_IN_COMMANDS)
     assertNoEmbeddedSecret('spec.command', input.spec.command)
     const blocked = matchCatastrophicBlock('bash', input.spec.command)
     if (blocked !== undefined) {
@@ -199,44 +228,35 @@ function scrubSecrets(text: string, secrets: readonly string[]): string {
   return out
 }
 
-async function resolveSecretsInText(
-  template: string,
-  resolveSecret: SecretResolver,
-  encoder: (value: string) => string,
-  collected: string[],
-): Promise<string> {
-  const matches = [...template.matchAll(SECRET_REF_TOKEN)]
-  let result = template
-  const cache = new Map<string, string>()
-  for (const match of matches) {
-    const token = match[0]
-    const name = match[1]
-    if (name === undefined) continue
-    let resolved = cache.get(name)
-    if (resolved === undefined) {
-      const value = await resolveSecret(name)
-      if (value === undefined || value.length === 0) {
-        throw new ForgeExecutionError(`Missing required secret reference "{{secret:${name}}}".`)
-      }
-      resolved = value
-      cache.set(name, resolved)
-      collected.push(resolved)
-    }
-    result = result.replaceAll(token, encoder(resolved))
-  }
-  return result
-}
-
-function interpolateParams(
+/** Fill the blanks of a template. */
+async function fill(
   template: string,
   args: Readonly<Record<string, unknown>>,
-  encoder: (value: string, raw: unknown) => string,
-): string {
-  return template.replace(PARAM_TOKEN, (_full, paramName: string) => {
-    if (!(paramName in args) || args[paramName] === undefined) return ''
-    const raw = args[paramName]
-    return encoder(String(raw), raw)
+  resolveSecret: SecretResolver,
+  encodeValue: (raw: unknown) => string,
+  encodeSecret: (value: string) => string,
+  used: string[],
+): Promise<string> {
+  const secrets = new Map<string, string>()
+  for (const [, name] of template.matchAll(SECRET_REF_TOKEN)) {
+    if (name === undefined || secrets.has(name)) continue
+    const value = await resolveSecret(name)
+    if (value === undefined || value === '') throw new ForgeExecutionError(`There is no key "${name}" for this tool. The owner can add it under Settings, and keys of Nyx herself can't be used.`)
+    secrets.set(name, value)
+    used.push(value)
+  }
+  return template.replace(BLANK, (_all, secret: string | undefined, name: string | undefined) => {
+    if (secret !== undefined) return encodeSecret(secrets.get(secret) ?? '')
+    const raw = Object.hasOwn(args, name ?? '') ? args[name ?? ''] : undefined
+    return raw === undefined ? '' : encodeValue(raw)
   })
+}
+
+/** A value inside an address. Two dots would lead to another part of the site. */
+function inAddress(raw: unknown): string {
+  const text = String(raw)
+  if (/^\.{1,2}$/.test(text)) throw new ForgeExecutionError(`"${text}" can't stand in an address.`)
+  return encodeURIComponent(text)
 }
 
 async function executeHttpJson(
@@ -245,36 +265,18 @@ async function executeHttpJson(
   options: ExecuteForgedOptions,
 ): Promise<ForgedExecutionResult> {
   const usedSecrets: string[] = []
-  const urlWithParams = interpolateParams(spec.url, args, value => encodeURIComponent(value))
-  const finalUrl = await resolveSecretsInText(urlWithParams, options.resolveSecret, value => encodeURIComponent(value), usedSecrets)
-
-  let parsed: URL
-  try {
-    parsed = new URL(finalUrl)
-  } catch (error) {
-    throw new ForgeExecutionError(
-      `Resolved forged URL is invalid: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new ForgeExecutionError(`Disallowed URL protocol "${parsed.protocol}". Only http: and https: are allowed.`)
-  }
+  const place = addressOf(spec.url)
+  const url = new URL(await fill(spec.url.trim(), args, options.resolveSecret, inAddress, encodeURIComponent, usedSecrets))
+  if (url.origin !== place.origin) throw new ForgeExecutionError('This tool would connect to another address than the one that it was made for.')
 
   const headers: Record<string, string> = {}
-  if (spec.headers !== undefined) {
-    for (const [key, value] of Object.entries(spec.headers)) {
-      const withParams = interpolateParams(value, args, v => v)
-      headers[key] = await resolveSecretsInText(withParams, options.resolveSecret, v => v, usedSecrets)
-    }
+  for (const [key, value] of Object.entries(spec.headers ?? {})) {
+    headers[key] = await fill(value, args, options.resolveSecret, String, item => item, usedSecrets)
   }
 
   let body: string | undefined
   if (spec.bodyTemplate !== undefined && spec.method !== 'GET') {
-    const withParams = interpolateParams(spec.bodyTemplate, args, (_text, raw) => {
-      const encoded = JSON.stringify(raw)
-      return encoded === undefined ? 'null' : encoded
-    })
-    body = await resolveSecretsInText(withParams, options.resolveSecret, value => value, usedSecrets)
+    body = await fill(spec.bodyTemplate, args, options.resolveSecret, raw => JSON.stringify(raw) ?? 'null', item => JSON.stringify(item).slice(1, -1), usedSecrets)
     if (!Object.keys(headers).some(k => k.toLowerCase() === 'content-type')) {
       headers['content-type'] = 'application/json'
     }
@@ -289,12 +291,17 @@ async function executeHttpJson(
   }
 
   try {
-    const response = await fetch(parsed.toString(), {
-      method: spec.method,
-      headers,
-      ...(body === undefined ? {} : { body }),
-      signal: controller.signal,
-    })
+    // The owner said yes to an address in their own network when the tool was made. Everything else stays outside of it.
+    const isBlocked = isLocalHost(url.hostname) ? isHostersOwn : isBlockedPrivateIp
+    let response = await guardedFetch(url, { method: spec.method, headers, ...(body === undefined ? {} : { body }), signal: controller.signal }, isBlocked)
+    let at = url
+    for (let i = 0; i < MAX_REDIRECTS && spec.method === 'GET' && response.status >= 300 && response.status < 400 && response.headers.has('location'); i += 1) {
+      at = new URL(response.headers.get('location') ?? '', at)
+      // A key goes only where the owner saw that it goes.
+      if (at.origin !== url.origin && usedSecrets.length > 0) break
+      await response.body?.cancel()
+      response = await guardedFetch(at, { headers, signal: controller.signal }, at.origin === url.origin ? isBlocked : isBlockedPrivateIp)
+    }
     const rawText = await response.text()
     const scrubbed = scrubSecrets(rawText, usedSecrets)
     const bounded = truncateUtf8Bytes(scrubbed, options.maxResponseBytes)
@@ -318,9 +325,9 @@ async function executeShellTemplate(
   if (!options.allowShellTemplates) {
     throw new ForgeExecutionError('shell-template forged tools are disabled by host configuration.')
   }
-  const usedSecrets: string[] = []
-  const withParams = interpolateParams(spec.command, args, value => posixShellQuote(value))
-  const finalCommand = await resolveSecretsInText(withParams, options.resolveSecret, value => posixShellQuote(value), usedSecrets)
+  // An older version let commands hold keys.
+  if (secretsOf(spec).length > 0) throw new ForgeExecutionError(NO_KEY_IN_COMMANDS)
+  const finalCommand = await fill(spec.command, args, options.resolveSecret, raw => posixShellQuote(String(raw)), posixShellQuote, [])
 
   const blocked = matchCatastrophicBlock('bash', finalCommand)
   if (blocked !== undefined) {
@@ -330,12 +337,13 @@ async function executeShellTemplate(
   try {
     const { stdout, stderr } = await execFileAsync('bash', ['-c', finalCommand], {
       ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
+      env: Object.fromEntries(['PATH', 'HOME', 'LANG', 'TZ', 'TMPDIR'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])),
       timeout: options.timeoutMs,
       maxBuffer: Math.max(options.maxResponseBytes * 2, 65536),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     })
     const combined = stderr.length > 0 ? `${stdout}\n${stderr}`.trim() : stdout.trim()
-    const bounded = truncateUtf8Bytes(scrubSecrets(combined, usedSecrets), options.maxResponseBytes)
+    const bounded = truncateUtf8Bytes(redactSecrets(combined), options.maxResponseBytes)
     return { ok: true, status: 0, output: bounded.text, truncated: bounded.truncated }
   } catch (error) {
     const execErr = error as { code?: unknown; stdout?: unknown; stderr?: unknown; message?: unknown }
@@ -344,7 +352,7 @@ async function executeShellTemplate(
     const stderr = typeof execErr.stderr === 'string' ? execErr.stderr : ''
     const fallback = typeof execErr.message === 'string' ? execErr.message : String(error)
     const text = [stdout, stderr].filter(part => part.length > 0).join('\n').trim() || fallback
-    const bounded = truncateUtf8Bytes(scrubSecrets(text, usedSecrets), options.maxResponseBytes)
+    const bounded = truncateUtf8Bytes(redactSecrets(text), options.maxResponseBytes)
     return { ok: false, status, output: bounded.text, truncated: bounded.truncated }
   }
 }

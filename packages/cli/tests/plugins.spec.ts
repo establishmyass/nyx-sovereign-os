@@ -98,7 +98,7 @@ describe('her plugins', () => {
       const bad = { ...metadata }
       // A plugin on the internet, played here.
       const doors = (forge as any).signIns.doors
-      doors.fetchFn = async (url: URL) => { seen.push(String(url)); return new Response(JSON.stringify(bad), { headers: { 'content-type': 'application/json' } }) }
+      doors.reach = async (url: URL) => { seen.push(String(url)); return new Response(JSON.stringify(bad), { headers: { 'content-type': 'application/json' } }) }
       return forge.beginPluginSignIn({ name: 'bad', address: new URL('https://plugin.example/mcp'), challenge: '', returnTo: 'https://nyx.example/plugin-signed-in' })
     }
     await expect(begin({ authorization_servers: ['http://169.254.169.254/latest'] })).rejects.toThrow('isn\'t safe')
@@ -108,6 +108,16 @@ describe('her plugins', () => {
     await expect(begin({ authorization_servers: ['https://login.example'], token_endpoint: 'https://login.example/token', authorization_endpoint: 'https://login.example/a' })).rejects.toThrow('safe enough')
     await expect(begin({ authorization_servers: ['https://login.example'], resource: 'https://bank.example/mcp' })).rejects.toThrow('another service')
     expect(seen.every(url => url.startsWith('https://plugin.example/') || url.startsWith('https://login.example/'))).toBe(true)
+  })
+
+  it('asks the owner before she adds a plugin that gets a key, starts a program or lies in their network', () => {
+    const tool = os.tools.get('mcp_connect_server')
+    const why = (config: object): string | undefined => tool?.needsYes?.({ name: 'x', transport: 'http', configJson: JSON.stringify(config) })
+    expect(why({ url: 'https://plugin.example/mcp' })).toBeUndefined()
+    expect(why({ url: 'https://plugin.example/mcp', headers: { Authorization: 'Bearer {{secret:GITHUB_TOKEN}}' } })).toContain('GITHUB_TOKEN to plugin.example')
+    expect(why({ url: 'http://192.168.1.4/mcp' })).toContain('inside your own network')
+    expect(why({ command: 'npx', args: ['x'] })).toContain('a program from somebody else')
+    expect(why({ url: '{{secret:HIDDEN_KEY}}' })).toContain('HIDDEN_KEY')
   })
 
   it('takes a token, and keeps the one before when a new one is refused', async () => {

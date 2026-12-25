@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 import { NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
@@ -8,8 +9,8 @@ import { NyxSentinelService } from '@nyx-os/sentinel'
 import {
   NyxAgentService,
   assertSafeExternalUrl,
+  createCoreWeapons,
   executeBrowserCdpAction,
-  isBlockedPrivateIp,
   repairToolTranscript,
 } from '../src/index.ts'
 
@@ -85,12 +86,15 @@ describe('@nyx-os/agent', () => {
   })
 
   it('blocks SSRF private/metadata targets', async () => {
-    expect(isBlockedPrivateIp('127.0.0.1')).toBe(true)
-    expect(isBlockedPrivateIp('169.254.169.254')).toBe(true)
-    expect(isBlockedPrivateIp('10.0.0.5')).toBe(true)
-    expect(isBlockedPrivateIp('8.8.8.8')).toBe(false)
     await expect(assertSafeExternalUrl('http://127.0.0.1:8080/secret')).rejects.toThrow(/SSRF/)
     await expect(assertSafeExternalUrl('http://169.254.169.254/latest/meta-data')).rejects.toThrow(/SSRF/)
+  })
+
+  it('never takes an option of ssh for the name of a computer', async () => {
+    const ssh = createCoreWeapons({ workspaceRoot: tmpdir() } as never).tools.find(tool => tool.name === 'ssh_exec')
+    for (const args of [{ host: '-oProxyCommand=touch /tmp/x' }, { host: 'a b' }, { host: 'example.com', user: '-oProxyCommand=x' }, { host: 'x@y' }, { host: '' }]) {
+      await expect((async () => ssh?.execute({ command: 'uptime', ...args }, {} as never))(), JSON.stringify(args)).rejects.toThrow('no name of a computer')
+    }
   })
 
   it('speaks CDP over a zero-dep Node 24 WebSocket server', async () => {
