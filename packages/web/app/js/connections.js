@@ -3,7 +3,7 @@
  * the owner's computers), the plugins that give her more tools, and the skills that say how a job is done.
  */
 
-import { accountsGroup } from './accounts.js'
+import { accountsGroup, herMailboxGroup } from './accounts.js'
 import { call, load } from './api.js'
 import { ask, chooseFrom, go, h, icon, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
@@ -98,6 +98,7 @@ function appsPart() {
     const apps = [...data.connections].sort((a, b) => Object.keys(APPS).indexOf(a.channel) - Object.keys(APPS).indexOf(b.channel))
     body.replaceChildren(
       accountsGroup(data, refresh),
+      herMailboxGroup(data, refresh),
       group('Chat apps', apps.map(app => row({
         title: APPS[app.channel] ?? app.channel,
         sub: app.connected && app.allowedCount === 0 ? h('small.bad', {}, 'She answers nobody there yet. Add your account.') : '',

@@ -1,4 +1,4 @@
-/** Connecting the owner's own mail and calendars. */
+/** Connecting the owner's own mail and calendars, and giving her a mailbox of her own. */
 
 import { call } from './api.js'
 import { ask, chooseFrom, h, toast } from './dom.js'
@@ -14,7 +14,9 @@ const field = (label, props) => {
 }
 const PASSWORD = { type: 'password', name: 'password', required: true }
 
-/** @type {{ id: string, label: string, about: string, steps?: unknown[], fields: () => any[] }[]} */
+/** @typedef {{ id: string, label: string, about: string, steps?: unknown[], fields: (herName?: string) => any[] }} Way */
+
+/** @type {Way[]} */
 const WAYS = [
   {
     id: 'gmail', label: 'Gmail', about: 'Mail. Add your Google calendar as a link.',
@@ -60,6 +62,47 @@ const WAYS = [
   },
 ]
 
+/** @param {string} [name] */
+const herName = name => field('Her name on mails', { name: 'name', placeholder: name })
+const TERMS = 'The account is yours, so you read its terms and agree to them.'
+
+/** Providers for a mailbox of her own. Prices and terms were looked up on December 25, 2026. The guide has the sources. @type {Way[]} */
+const HER_WAYS = [
+  {
+    id: 'agentmail', label: 'AgentMail', about: 'The easiest one, made for AI assistants. Free for up to 100 mails a day.',
+    steps: [
+      h('span', {}, 'Make an account at ', link('https://console.agentmail.to', 'AgentMail'), '. It needs no card.'), TERMS,
+      'Under Inboxes, make an inbox. That is her address.', 'Under API Keys, make a key without restrictions. It is her password here.',
+    ],
+    fields: name => [field('Her mail address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@agentmail.to' }), field('API key', PASSWORD), herName(name)],
+  },
+  {
+    id: 'purelymail', label: 'Purelymail', about: 'An ordinary mailbox, also with a domain of your own. $10 a year.',
+    steps: [
+      h('span', {}, 'Make an account at ', link('https://purelymail.com', 'Purelymail'), '.'), TERMS,
+      'Under Users, make a user for her, such as nyx@purelymail.com.', 'Write that address and its password here. With two-factor sign-in it needs an app password.',
+    ],
+    fields: name => [field('Her mail address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@purelymail.com' }), field('Password', PASSWORD), herName(name)],
+  },
+  {
+    id: 'gmail', label: 'A second Gmail account', about: 'Free, and every website knows it. Google may want a phone number.',
+    steps: [
+      h('span', {}, 'Make a new account for her at ', link('https://accounts.google.com/signup', 'Google'), '.'), TERMS, 'Turn on 2-Step Verification there.',
+      h('span', {}, 'Make an app password at ', link('https://myaccount.google.com/apppasswords', 'Google'), '. The normal password doesn\'t work here.'),
+    ],
+    fields: name => [field('Her mail address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@gmail.com' }), field('App password', PASSWORD), herName(name)],
+  },
+  {
+    id: 'other', label: 'Another provider', about: 'Any mailbox with IMAP, if its terms allow mail that a program writes. Those of Fastmail, Migadu and Zoho don\'t.',
+    fields: name => [
+      field('Her mail address', { name: 'address', type: 'email', required: true }), field('Password', PASSWORD), herName(name),
+      h('details', {}, h('summary', {}, 'Servers'), h('p', {}, 'Your provider\'s help pages name them. Empty means imap. and smtp. before the domain.'),
+        field('Mail in (IMAP)', { name: 'imapHost', placeholder: 'imap.example.com' }), field('Mail out (SMTP)', { name: 'smtpHost', placeholder: 'smtp.example.com' }),
+        field('User name', { name: 'user', placeholder: 'Her mail address' })),
+    ],
+  },
+]
+
 /** Microsoft's own page takes the password. Here is only a code. @param {any} start */
 function signInWithMicrosoft({ id, code, url }) {
   let isOpen = true
@@ -81,19 +124,19 @@ function signInWithMicrosoft({ id, code, url }) {
   return done
 }
 
-/** @param {typeof WAYS[number]} way @param {() => unknown} refresh */
-async function connect(way, refresh) {
+/** @param {Way} way @param {() => unknown} refresh @param {string} [forHer] her name, when the mailbox is to be hers */
+async function connect(way, refresh, forHer) {
   /** @type {any} */
   let microsoft
   const done = await ask({
     title: way.label,
     about: way.steps === undefined ? way.about : h('ol.steps', {}, way.steps.map(step => h('li', {}, step))),
-    fields: way.fields(),
+    fields: way.fields(forHer),
     action: 'Connect',
     submit: async (form) => {
       const values = Object.fromEntries(form.entries())
       if (way.id === 'outlook') microsoft = await call('/api/nyx/account/microsoft', values)
-      else await call('/api/nyx/account', { ...values, provider: way.id })
+      else await call('/api/nyx/account', { ...values, provider: way.id, isHers: forHer !== undefined })
     },
   })
   if (!done) return
@@ -105,20 +148,49 @@ async function connect(way, refresh) {
 /** One line for each way to connect an account. @param {() => unknown} refresh */
 export const accountWays = refresh => WAYS.map(way => row({ title: way.label, sub: way.about, lead: way.id === 'link' ? 'calendar' : 'mail', onclick: () => connect(way, refresh) }))
 
+/** @param {any} account @param {string} sub @param {string} about what stays after a disconnect @param {() => unknown} refresh */
+const accountRow = (account, sub, about, refresh) => {
+  const name = account.address || account.label
+  const remove = async () => {
+    if (await ask({ title: `Disconnect ${name}?`, about, action: 'Disconnect', danger: true, submit: () => call('/api/nyx/account/remove', { id: account.id }) })) await refresh()
+  }
+  return row({
+    title: name, lead: account.hasMail ? 'mail' : 'calendar', sub: account.problem ? h('small.bad', {}, account.problem) : sub, label: `More about ${name}`,
+    onclick: () => chooseFrom({ title: name, options: [['trash', 'Disconnect', remove, { danger: true }]] }),
+  })
+}
+
 /** @param {any} data @param {() => unknown} refresh */
 export function accountsGroup({ accounts }, refresh) {
+  const own = accounts.filter((/** @type {any} */ account) => !account.isHers)
   const add = () => chooseFrom({ title: 'Connect an account', options: WAYS.map(way => [way.id === 'link' ? 'calendar' : 'mail', way.label, () => connect(way, refresh), { sub: way.about }]) })
-  const remove = async (/** @type {any} */ account) => {
-    const done = await ask({ title: `Disconnect ${account.address || account.label}?`, about: 'She forgets the password. Your mail and events stay where they are.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/account/remove', { id: account.id }) })
-    if (done) await refresh()
-  }
   return group('Mail and calendar', [
-    ...accounts.map((/** @type {any} */ account) => row({
-      title: account.address || account.label, lead: account.hasMail ? 'mail' : 'calendar',
-      sub: account.problem ? h('small.bad', {}, account.problem) : account.hasMail ? account.canAddEvents ? 'Mail and calendar' : account.hasCalendar ? 'Mail and calendar, only reading' : 'Mail' : account.canAddEvents ? 'Calendar' : 'Calendar, only reading',
-      label: `More about ${account.address || account.label}`,
-      onclick: () => chooseFrom({ title: account.address || account.label, options: [['trash', 'Disconnect', () => remove(account), { danger: true }]] }),
-    })),
-    row({ title: accounts.length === 0 ? 'Connect an account' : 'Another account', sub: accounts.length === 0 ? 'Gmail, Outlook, iCloud, Yahoo, Fastmail and others' : '', lead: 'plus', onclick: add }),
+    ...own.map((/** @type {any} */ account) => accountRow(account,
+      account.hasMail ? account.canAddEvents ? 'Mail and calendar' : account.hasCalendar ? 'Mail and calendar, only reading' : 'Mail' : account.canAddEvents ? 'Calendar' : 'Calendar, only reading',
+      'She forgets the password. Your mail and events stay where they are.', refresh)),
+    row({ title: own.length === 0 ? 'Connect an account' : 'Another account', sub: own.length === 0 ? 'Gmail, Outlook, iCloud, Yahoo, Fastmail and others' : '', lead: 'plus', onclick: add }),
   ], { note: 'She reads them only when it helps you. She sends nothing without your yes, unless you allow it. What she reads goes to your AI model.', id: 'accounts' })
+}
+
+const withoutAccount = () => ask({
+  title: 'Without a new account',
+  about: h('div.stack', {},
+    h('p', {}, 'With Gmail and many others, whatever you write after a plus sign still reaches you. So she can sign up with you+nyx@gmail.com, and find the code in your mailbox when it is connected above.'),
+    h('p', {}, 'She can\'t write to people as herself that way, and some websites refuse a plus sign.')),
+  action: 'Close', cancel: null, submit: () => undefined,
+})
+
+/** The mailbox that is hers and not the owner's. @param {any} data @param {() => unknown} refresh */
+export function herMailboxGroup({ accounts, persona }, refresh) {
+  const hers = accounts.filter((/** @type {any} */ account) => account.isHers)
+  const give = () => chooseFrom({
+    title: 'Give her a mailbox of her own',
+    about: 'Then she can sign up to websites, get the codes that they send, and write to people as herself. She writes under her own name, and tells somebody new that she is your AI assistant. Your own mail stays apart from it.',
+    options: [...HER_WAYS.map((/** @type {Way} */ way) => /** @type {any} */ (['mail', way.label, () => connect(way, refresh, persona.agentName), { sub: way.about }])),
+      ['plus', 'Without a new account', withoutAccount, { sub: 'Only for signing up. Free, with your own address.' }]],
+  })
+  return group('Her own mailbox', hers.length === 0
+    ? [row({ title: 'Give her a mailbox of her own', sub: 'To sign up to websites, get codes and write as herself', lead: 'plus', onclick: give })]
+    : hers.map((/** @type {any} */ account) => accountRow(account, 'She writes from here under her own name', 'She forgets the password. The mailbox stays at its provider until you close it there.', refresh)),
+  { note: hers.length === 0 ? '' : 'Your choice about sending mail counts here too. You find it under Settings, Permissions.', id: 'her-mailbox' })
 }
