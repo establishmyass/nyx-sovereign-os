@@ -62,10 +62,14 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
       fits: { type: 'string', description: 'The kind of job it is for, in a few words, such as "bills, invoices". Leave it out when it counts for everything.' },
       id: { type: 'string', description: 'A rule that you have already.' },
       takeBack: { type: 'boolean', description: 'True to drop the rule with this id, when they don\'t want it any more.' },
+      list: { type: 'boolean', description: 'True to see everything that you learned, with nothing else. For when they ask what you learned about them.' },
     },
     execute: (args, { sessionId }) => {
       const text = (name: string): string => typeof args[name] === 'string' ? (args[name] as string).trim() : ''
       const store = learned()
+      if (args.list === true) {
+        return { learned: store.list().filter(item => item.isOn && item.kind === 'rule').map(({ id, rule, fits, from, quote }) => ({ id, rule, ...(fits === '' ? {} : { fits }), from, quote })) }
+      }
       const old = text('id') === '' ? undefined : store.get(text('id'))
       if (text('id') !== '' && old === undefined) throw new Error('There is no rule with this id.')
       if (args.takeBack === true) {
@@ -84,18 +88,22 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
       }
       let rule = text('rule')
       let fits = text('fits')
+      let isShortened = false
       // A page or a mail in this chat could speak through her. So here only the owner's own words become a rule.
       if (hasOutsideText(sessionId) && !isInTheirWords(sessionId, `${rule} ${fits}`)) {
         if (from === 'mistake') throw new Error('You read text from outside in this chat, so only the owner\'s own words can become a rule here.')
         rule = quote.length >= 12 ? quote : shows.slice(0, 300)
-        fits = ''
+        // What a rule is for may stay when they spoke of it themselves.
+        if (!isInTheirWords(sessionId, fits)) fits = ''
+        isShortened = true
       }
       const input: LearnInput = { rule, from, quote, fits, sessionId }
-      if (old !== undefined) return show(store.change(old.id, input))
+      const note = isShortened ? { note: 'You read text from outside in this chat, so their own words are kept as the rule. That is enough, so don\'t send it again.' } : {}
+      if (old !== undefined) return { ...show(store.change(old.id, input)), ...note }
       const { record, outcome } = store.keep(input)
       return outcome === 'taken-back'
         ? { kept: false, note: 'They took this back before, so don\'t do it unless they ask for it.' }
-        : show(record)
+        : { ...show(record), ...note }
     },
   })
 }
