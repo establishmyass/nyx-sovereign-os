@@ -36,7 +36,7 @@ export type MissionStepExecutor = (ctx: {
   readonly verification?: string
   /** Ends when the owner gives the mission up. */
   readonly signal: AbortSignal
-}) => Promise<{ readonly status: 'verified' | 'blocked' | 'retry'; readonly evidence: string }>
+}) => Promise<{ readonly status: 'verified' | 'blocked' | 'retry'; readonly evidence: string; /** What came out of the whole mission, for the owner. */ readonly summary?: string }>
 
 export interface NyxMissionsOptions {
   readonly dbPath?: string
@@ -95,7 +95,7 @@ export class NyxMissionsService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'mission_create',
-            description: 'Start a job with several steps that goes on in the background, also after this conversation. You do its steps there one by one, so don\'t start them here. For something that you can finish now, just do it.',
+            description: 'Start a job with several steps that goes on in the background, also after this conversation. You do its steps there one by one, so don\'t start them here. At the end the owner is told by itself, so plan no step for that. For something that you can finish now, just do it.',
             parameters: {
               title: { type: 'string', required: true, description: 'Concise mission title.' },
               objective: { type: 'string', required: true, description: 'Concrete end-state objective.' },
@@ -308,7 +308,7 @@ export class NyxMissionsService extends BaseNyxService {
         if (allVerified) {
           const completed = await this.completeMission({
             missionId: mission.id,
-            summary: result.evidence.slice(0, 600),
+            summary: (result.summary ?? result.evidence).slice(0, 600),
           })
           return { executed: true, mission: completed, stepIndex: nextStep.stepIndex, outcome: 'completed' }
         }

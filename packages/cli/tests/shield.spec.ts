@@ -124,6 +124,7 @@ describe('the shield, when a model obeys a hostile text', () => {
     await raw('fs_read', { path: 'n.txt' })
     expect(await asks('web_fetch', { url: mustAsk[0] })).toBe(true)
     // A chat app opens links by itself.
+    os.vault.setSecret('TELEGRAM_BOT_TOKEN', '1:nobody')
     expect(await asks('channel_send', { channel: 'telegram', text: `Look: ${mustAsk[0]}` })).toBe(true)
   })
 

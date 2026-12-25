@@ -301,6 +301,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification, signal }) => {
     try {
       const sessionId = `mission:${mission.id}:step:${stepIndex}`
+      const isLast = mission.steps.every(step => step.stepIndex === stepIndex || step.status === 'verified')
       const words = `${mission.title}\n${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
       sentinel.startMarked(`project:${mission.id}`, sessionId, words)
       const work = (message: string, maxSteps: number): Promise<{ readonly text: string }> => agent.chat({ sessionId, role: 'coder', message, actor: 'mission-autopilot', maxSteps, signal })
@@ -311,7 +312,9 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
           ...mission.steps.filter(step => step.stepIndex < stepIndex).map(step => `Done before: ${step.title}. ${step.evidence.slice(0, 600)}`),
           `Your step: ${stepTitle}`,
           verification ? `It is done when: ${verification}` : '',
-          'Do only this step, and check the result with a tool. End with one line that starts with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.',
+          'Do only this step, and check the result with a tool. Send no message about it: the owner is told by itself when the mission ends.',
+          isLast ? 'This is the last step. Before the last line, write one that starts with FOR THE OWNER: and says in one to three plain sentences what came out of the whole mission, where they find it, and what they still have to decide. They read it on the phone, so leave out ids and names of tools.' : '',
+          'End with one line that starts with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.',
         ].filter(Boolean).join('\n'),
         24,
       )
@@ -326,7 +329,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       // What the step brought back stands in the next ones.
       sentinel.passMarks(sessionId, `project:${mission.id}`)
       const [, verdict, proof = ''] = readVerdict() ?? []
-      if (verdict?.toUpperCase() === 'VERIFIED') return { status: 'verified', evidence: proof.trim().slice(0, 1200) }
+      const summary = isLast ? /(?:^|\n)\W*FOR THE OWNER\W*:\W*([\s\S]+?)\s*(?=\n\W*(?:VERIFIED|BLOCKED)\W*:|$)/i.exec(text)?.[1] : undefined
+      if (verdict?.toUpperCase() === 'VERIFIED') return { status: 'verified', evidence: proof.trim().slice(0, 1200), ...(summary === undefined ? {} : { summary }) }
       return { status: text.trim() === '' ? 'retry' : 'blocked', evidence: (proof.trim() || text.trim() || 'The step ended without a result.').slice(0, 1200) }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
