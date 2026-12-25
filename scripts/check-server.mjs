@@ -131,9 +131,9 @@ try {
 
   // ── A PC at home ──
   check((await call('/nyx/mesh/pair', { code: '000000', nodeId: 'stranger' })).status === 401, 'a wrong pairing code opens nothing')
-  const { data: pairing } = await call('/api/action', { action: 'mesh.createPairCode', payload: {} })
+  const { data: pairing } = await call('/api/computers/pair', {})
   const said = []
-  bridge = spawn(process.execPath, [join(VPS, 'pc-agent/sovereign-pc-bridge.mjs'), '--vps-url', HOME, '--pair-code', pairing.result.code, '--name', 'Home PC'], {
+  bridge = spawn(process.execPath, [join(VPS, 'pc-agent/sovereign-pc-bridge.mjs'), '--vps-url', HOME, '--pair-code', pairing.code, '--name', 'Home PC'], {
     env: { ...process.env, NYX_HOME: mkdtempSync(join(tmpdir(), 'nyx-pc-')) },
   })
   for (const stream of [bridge.stdout, bridge.stderr]) stream.on('data', data => { said.push(String(data)) })

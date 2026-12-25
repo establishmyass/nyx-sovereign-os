@@ -122,7 +122,7 @@ Only the accounts that you list can talk to her, on every chat app. An empty lis
 
 ## AI models
 
-Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. All 29 providers, and a model for each kind of work, are in the advanced view.
+Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work.
 
 A model that can't see pictures gives way to one that can.
 

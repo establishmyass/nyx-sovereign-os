@@ -2,9 +2,10 @@ export const title = 'Every screen fits on a phone and on a desktop, in both lan
 
 const SCREENS = [['/', 'Nyx'], ['/activity', 'Activity'], ['/plans', 'What she does by herself'], ['/memory', 'What she remembers'], ['/playbooks', 'How you want things done'], ['/library', 'Library'], ['/helpers', 'Helpers'],
   ['/helpers?new=1', 'Its job'], ['/connections', 'Chat apps'], ['/setup', 'What works'], ...['you', 'model', 'search', 'accounts', 'telegram', 'phone', 'first'].map(id => [`/setup?step=${id}`, ' ']), ['/settings', 'Sign out'], ...[['her', 'She calls you'], ['look', 'Her look'], ['model', 'How she thinks'], ['permissions', 'Run commands'], ['voice', 'Speed'], ['quiet', 'Time zone'],
-    ['browser', 'Her browser'], ['devices', 'This device'], ['sign-in', 'Recovery codes'], ['backups', 'Every night'], ['address', 'Her address'], ['server', 'nyx server-care on']].map(([id, words]) => [`/settings?page=${id}`, words])]
+    ['browser', 'Her browser'], ['devices', 'This device'], ['sign-in', 'Recovery codes'], ['backups', 'Every night'], ['address', 'Her address'], ['server', 'nyx server-care on'],
+    ['providers', 'A model for each kind of work'], ['keys', 'Smart home'], ['log', 'What she did'], ['tools', 'Ask for a new one']].map(([id, words]) => [`/settings?page=${id}`, words])]
 /** Names that are the same in every language. */
-const NAMES = /\b(?:Nyx|AI|English|Telegram|Discord|Slack|WhatsApp|Gmail|Outlook|iCloud|Yahoo|Fastmail|SearXNG|Brave(?: Search)?|Tavily|DuckDuckGo|OpenRouter|Anthropic|Google|Grok|DNS|Weber|nyx|json|Telegram|Discord|Slack|BotFather|newbot|Start|Billing|Top up|API|DeepSeek|OpenAI|Gemini|Claude|Max|Ultra|ChatGPT|Pro|GitHub|Copilot|OAuth|MCP|iPhone|IMAP|GB|MIT|America|Chicago|Etc|UTC|App|SKILL|md|The check|SQL|SSH)\b/g
+const NAMES = /\b(?:Nyx|AI|English|Telegram|Discord|Slack|WhatsApp|Gmail|Outlook|iCloud|Yahoo|Fastmail|SearXNG|Brave(?: Search)?|Tavily|DuckDuckGo|OpenRouter|Anthropic|Google|Grok|DNS|Weber|nyx|json|Telegram|Discord|Slack|BotFather|newbot|Start|Billing|Top up|API|DeepSeek|OpenAI|Gemini|Claude|Max|Ultra|ChatGPT|Pro|GitHub|Copilot|OAuth|MCP|iPhone|IMAP|GB|MIT|America|Chicago|Etc|UTC|App|SKILL|md|The check|SQL|SSH|Mistral|Kimi|GLM|Qwen|Groq|Home Assistant)\b/g
 
 export default async function ({ page }) {
   const set = (name, value) => page.run(`localStorage.setItem('nyx.${name}', '${value}')`)
