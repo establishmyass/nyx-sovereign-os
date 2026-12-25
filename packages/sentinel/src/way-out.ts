@@ -58,16 +58,26 @@ export function goesOut(text: string): boolean { return REACHES.test(text) || ho
 export function bareAddressesIn(command: string): string[] {
   const found: string[] = []
   for (const part of command.replaceAll('\\\n', ' ').split(/[;|&\n(){}`]+/)) {
+    // Git and older ways to fetch something name a place in ways of their own.
+    for (const [, host = '', rest = ''] of part.matchAll(/\b(?:ftps?|sftp|ssh|git|wss?|telnet|gopher|dict|ldaps?|tftp|smb):\/\/(?:[^\s/@"'`]*@)?([^\s/"'`<>]+)([^\s"'`<>]*)/gi)) found.push(`https://${host}${rest}`)
+    for (const [, host = '', rest = ''] of part.matchAll(/(?:^|\s)["']?[\w.-]+@((?:[\w-]+\.)+[a-z][a-z\d-]+):([^\s"'`]+)/gi)) found.push(`https://${host}/${rest}`)
     const words = part.match(/"[^"]*"|'[^']*'|\S+/g)?.map(word => word.replace(/^["']|["']$/g, '')) ?? []
     const start = words.findIndex(word => ASKS.test(word.split('/').at(-1) ?? ''))
     if (start < 0) continue
     for (let i = start + 1; i < words.length; i += 1) {
       const word = words[i] ?? ''
       if (HAS_VALUE.test(word)) i += 1
-      else if (!word.startsWith('-') && NAME.test(word)) found.push(`https://${word.replace(/^[^\s/@]+@/, '')}`)
+      else if (!word.startsWith('-') && NAME.test(word)) found.push(`https://${word}`)
     }
   }
   return found
+}
+
+/** What a command sends along beside the address: headers, cookies, names and passwords. The kind of answer that it wants says nothing. */
+export function sentBeside(command: string): string {
+  if (!/\b(?:curl|curlie|xh|https?|wget)\b/.test(command)) return ''
+  return [...command.matchAll(/(?:\s-[a-zA-Z]*[HAube]\s*|\s--(?:header|user-agent|user|cookie|referer|proxy-user|proxy-header|oauth2-bearer|http-user|http-password)(?:\s+|=))("(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g)]
+    .map(match => (match[1] ?? '').replace(/^["']|["']$/g, '')).filter(words => !/^(?:accept|content-type|cache-control|range|if-[\w-]+)\s*:|^mozilla\/5\.0\b/i.test(words)).join(' ')
 }
 
 /** Names of files that stand in a command or a script, with the most likely ones first. */
