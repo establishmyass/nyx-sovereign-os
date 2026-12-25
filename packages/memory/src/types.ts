@@ -3,7 +3,7 @@
  * @module @nyx-os/memory/types
  */
 
-import type { Branded } from '@nyx-os/kernel'
+import type { Branded, ChangedBy } from '@nyx-os/kernel'
 
 /** Branded identifier of one stored memory entry. */
 export type MemoryId = Branded<'MemoryId'>
@@ -56,6 +56,8 @@ export interface MemoryRecord {
 
 /** Input accepted when storing or updating a memory entry. */
 export interface MemoryUpsertInput {
+  /** Another text for the memory with this id. It keeps its key. */
+  readonly id?: string
   readonly key?: string
   readonly category: MemoryCategory
   readonly content: string
@@ -91,19 +93,17 @@ export interface MemorySearchHit {
   readonly recencyScore?: number
 }
 
-/** Options controlling sleep-time memory deduplication and stale episodic pruning. */
-export interface MemoryConsolidationOptions {
-  readonly similarityThreshold?: number
-  readonly staleDays?: number
-  readonly now?: number
-}
+/** A memory as a version keeps it: everything that the owner or she can change. */
+export type MemoryState = Pick<MemoryRecord, 'category' | 'content' | 'tags' | 'importance' | 'pinned' | 'source' | 'trustTier'> & { readonly key: string, readonly supersededBy: string }
 
-/** Summary report returned after one memory consolidation cycle. */
-export interface MemoryConsolidationReport {
-  readonly scannedCount: number
-  readonly mergedDuplicates: number
-  readonly prunedStale: number
-  readonly boostedCoreCount: number
+/** What a memory was before. `id` is another one when this one took its place. */
+export interface EarlierMemory {
+  readonly id: string
+  /** 0 for one that was replaced before there were versions. */
+  readonly n: number
+  readonly at: number
+  readonly by: ChangedBy
+  readonly state: MemoryState
 }
 
 /** One entity node stored in the local personal knowledge graph. */

@@ -21,7 +21,7 @@ export { LibraryStore, LostCellsError, signShareToken, verifyShareToken, type Ar
 export { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from './owner-time.ts'
 export { ReceivedFiles } from './received-files.ts'
 export { AgentSessionStore, repairToolTranscript, type PlanTrigger, type ScheduleKind, type ScheduledTaskRecord, type SessionRecord, type StoredMessageRecord } from './session-store.ts'
-export { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry } from './skills.ts'
+export { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry, type SkillInput } from './skills.ts'
 export { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 export { THINKS, readThinks, thinksOf, workFor, type Thinks } from './thinking.ts'
 export { ALWAYS_THERE, searchToolSchemas } from './tool-router.ts'

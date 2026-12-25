@@ -220,6 +220,8 @@ export class NyxAgentService extends BaseNyxService {
   /** Write or change a skill as the owner wants it. */
   saveSkill(slug: string | undefined, input: Parameters<SkillStore['save']>[1]): SkillEntry { return this.parts.skills.save(slug, input) }
   removeSkill(slug: string): boolean { return this.parts.skills.remove(slug) }
+  /** Everything about its versions. */
+  get skills(): Pick<SkillStore, 'earlier' | 'bringBack' | 'listGone' | 'forgetForGood' | 'forgetVersion'> { return this.parts.skills }
   listPendingSkillDiffs(): PendingSkillDiff[] { return this.parts.skills.listPendingDiffs() }
   decideSkillDiff(diffId: string, decision: 'approve' | 'reject'): PendingSkillDiff | undefined { return this.parts.skills.decideDiff(diffId, decision) }
 

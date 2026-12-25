@@ -50,7 +50,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
   })
   const reachOf = (allowed: readonly string[]): string => Object.entries(REACH).find(([, tools]) => tools.length === allowed.length && tools.every(tool => allowed.includes(tool)))?.[0] ?? 'own'
   const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, thinks: thinksOf(role), job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools), look: lookOf(memory(), id) })
-  const showChange = ({ id, name, previousMarkdown, proposedMarkdown }: PendingSkillDiff): object => ({ id, name, before: previousMarkdown, after: proposedMarkdown })
+  const showChange = ({ id, slug, name, description, previousMarkdown, proposedMarkdown, reason }: PendingSkillDiff): object => ({ id, name, before: previousMarkdown, after: proposedMarkdown, reason, description, steps: parseSkillMd(slug, proposedMarkdown, '').stepsMarkdown })
 
   return [
     http.register({
@@ -58,7 +58,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       handler: (_req, res) => {
         writeJson(res, 200, {
           ok: true,
-          playbooks: agent().listSkills().map(({ slug, name, description, triggers, stepsMarkdown }) => ({ id: slug, name, description, words: triggers, steps: stepsMarkdown })),
+          playbooks: agent().listSkills().map(({ slug, name, description, stepsMarkdown }) => ({ id: slug, name, description, steps: stepsMarkdown })),
           picks: SKILL_PICKS.map(({ id, name, about }) => ({ id, name, about, isAdded: agent().listSkills().some(skill => skill.name === name) })),
           changes: agent().listPendingSkillDiffs().map(showChange),
           helpers: agent().listTeammates().map(showHelper),
@@ -67,19 +67,18 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       },
     }),
     post('/api/crew/playbook', (body) => {
-      const words = Array.isArray(body.words) ? body.words.map(text).filter(Boolean).slice(0, 20) : []
-      const { slug } = agent().saveSkill(text(body.id) || undefined, { name: text(body.name).slice(0, 80), description: text(body.description).slice(0, 1000), triggers: words, stepsMarkdown: text(body.steps).slice(0, 60_000) })
+      const { slug } = agent().saveSkill(text(body.id) || undefined, { name: text(body.name).slice(0, 80), description: text(body.description).slice(0, 1000), stepsMarkdown: text(body.steps).slice(0, 60_000) })
       return { id: slug }
     }),
     // A file as other assistants write it, too. It only fills the form: the owner reads it and saves.
     post('/api/crew/playbook/read', (body) => {
-      const { name, description, triggers, stepsMarkdown } = parseSkillMd('', text(body.file).slice(0, 60_000), '')
-      return { name, description, words: triggers, steps: stepsMarkdown }
+      const { name, description, stepsMarkdown } = parseSkillMd('', text(body.file).slice(0, 60_000), '')
+      return { name, description, steps: stepsMarkdown }
     }),
     post('/api/crew/skill/take', (body) => {
       const pick = SKILL_PICKS.find(item => item.id === body.id)
       if (pick === undefined) throw new RequestError('There is no such skill.')
-      const { slug } = agent().saveSkill(undefined, { name: pick.name, description: pick.about, triggers: pick.words, stepsMarkdown: pick.steps })
+      const { slug } = agent().saveSkill(undefined, { name: pick.name, description: `${pick.about}. ${pick.when}`, stepsMarkdown: pick.steps })
       return { id: slug }
     }),
     post('/api/crew/playbook/forget', body => ({ removed: agent().removeSkill(text(body.id)) })),
