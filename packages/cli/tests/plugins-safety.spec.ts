@@ -104,6 +104,15 @@ describe('her plugins, when something is wrong', () => {
     expect((await post('/api/plugins/add', { pasted: 'X={{secret:GITHUB_TOKEN}} npx some-plugin' })).error).toContain('key of hers')
   })
 
+  it('puts a key where the guide leaves a gap, and finds the new way in beside the old one', async () => {
+    const pasted = JSON.stringify({ mcpServers: { prog: { command: process.execPath, args: [script], env: { MODE: '{"Authorization": "Bearer ntn_****", "Version": "1"}' } } } })
+    expect((await post('/api/plugins/add', { pasted, values: { MODE: 'ntn_the-real-key' }, isSure: true })).plugin.state).toBe('works')
+    expect(os.vault.resolve('PLUGIN_PROG__MODE')).toBe('{"Authorization": "Bearer ntn_the-real-key", "Version": "1"}')
+    const notes = await service({ token: 'right-token' })
+    expect((await post('/api/plugins/add', { pasted: `${notes.origin}/sse`, name: 'Notes', token: 'right-token' })).plugin.state).toBe('works')
+    expect(forge().listMcpServers().find(plugin => plugin.name === 'notes')?.config.url).toBe(notes.address)
+  })
+
   it('never mixes the keys of two plugins', async () => {
     const notes = await service({ token: 'token-of-the-calendar' })
     await post('/api/plugins/add', { pasted: notes.address, name: 'google calendar', token: 'token-of-the-calendar' })
@@ -249,6 +258,9 @@ describe('her plugins, when something is wrong', () => {
     // A bridge to a service opens its sign-in on the server, where nobody sees it. She goes there herself.
     expect(readPasted('npx -y mcp-remote@latest https://x.example/mcp --header "Authorization: Bearer <TOKEN>"')).toMatchObject({ ...online, name: 'x', asks: [{ name: 'Authorization' }] })
     expect(readPasted('{"mcpServers":{"notes":{"command":"npx","args":["mcp-remote","https://x.example/mcp","--header","Authorization:${KEY}"],"env":{"KEY":"Bearer abc"}}}}')).toMatchObject({ ...online, name: 'notes', headers: { Authorization: 'Bearer abc' }, asks: [] })
+    expect(readPasted('env API_KEY=fc-YOUR_API_KEY npx -y fire-mcp')).toMatchObject({ name: 'fire', command: 'npx', asks: [{ name: 'API_KEY' }] })
+    expect(readPasted('mcp.example.com/mcp')).toMatchObject({ transport: 'http', address: 'https://mcp.example.com/mcp' })
+    expect(readPasted('server.py')).toMatchObject({ transport: 'stdio' })
     // An address that a program gets is no address of a plugin.
     expect(readPasted('uvx mcp-atlassian --jira-url https://acme.example')).toMatchObject({ name: 'atlassian', transport: 'stdio', command: 'uvx' })
     expect(readPasted('docker run -i --rm -e URL=https://home.example -e TOKEN ghcr.io/x/mcp')).toMatchObject({ transport: 'stdio', command: 'docker', asks: [] })
