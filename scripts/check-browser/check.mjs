@@ -197,7 +197,7 @@ await check('a chat sends nothing unasked, and a field for a word asks nothing',
   const box = numberOf(said, 'Message to user-research')
   if (group({ op: 'type', target: box, text: 'Hello', enter: true }) !== 'messages') throw new Error('Enter would send it unasked.')
   if (group({ op: 'type', target: numberOf(said, 'City'), text: 'Chicago', enter: true }) !== undefined) throw new Error('A city is no message.')
-  const picture = /\[(\d+) button ""/.exec(said)?.[1]
+  const picture = numberOf(said, 'go')
   if (group({ op: 'click', target: picture }) !== undefined) throw new Error('Nothing is written yet.')
   await use({ op: 'type', target: box, text: 'Hello' })
   if (group({ op: 'click', target: picture }) !== 'messages') throw new Error('The picture would send it unasked.')

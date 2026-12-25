@@ -146,7 +146,7 @@ const HOW_TO_CONNECT: Readonly<Record<OutboundChannelKind, string>> = {
   feishu: 'Feishu isn\'t connected. The owner sets it up on the server, as the guide says under Chat apps.',
   email: 'No service that sends mail is set up on the server. For the mailboxes under Connections there is mail_draft.',
 }
-const NO_CHAT_APP = 'No chat app is connected. The owner connects Telegram or Discord in the app under Connections, Chat apps. Slack, WhatsApp and Feishu they set up on the server, as the guide says.'
+const NO_CHAT_APP = 'No chat app is connected. The owner connects Telegram or Discord in the app under Connections, Chat apps. Slack, WhatsApp and Feishu they set up on the server, as the guide says. What you answer here reaches the owner anyway.'
 const NO_INBOX = 'No inbox service is set up on the server for this. For the mailboxes that the owner connects in the app under Connections there is mail_search.'
 const APPS: Readonly<Record<OutboundChannelKind, string>> = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu', email: 'a service that sends mail' }
 
@@ -431,7 +431,7 @@ export class NyxChannelsService extends BaseNyxService {
           tools.register(defineTool({
             name: 'channel_send',
             description: 'Send a message through a connected chat app. Without `to` or `targetId` it goes to the owner. Whether one to somebody else waits for the owner\'s yes is their choice. A mail is written with mail_draft, and an alert on the owner\'s devices comes from pulse_notify.',
-            missing: () => this.connectedApps().length === 0 ? NO_CHAT_APP : undefined,
+            missing: args => this.connectedApps().length === 0 ? NO_CHAT_APP : args?.channel === undefined ? undefined : this.whyNot(args as unknown as ChannelSendInput),
             worksWith: () => this.connectedApps().map(app => APPS[app]).join(', '),
             parameters: {
               channel: { type: 'string', required: true, enum: ['discord', 'slack', 'feishu', 'email', 'telegram', 'whatsapp'] },
@@ -1042,6 +1042,10 @@ export class NyxChannelsService extends BaseNyxService {
   }
 
   async listChannels(): Promise<ChannelStatusItem[]> {
+    return this.channelStates()
+  }
+
+  private channelStates(): ChannelStatusItem[] {
     const discordHook = this.resolveSecret(this.opts.discordWebhookRef ?? 'DISCORD_WEBHOOK_URL')
     const discordToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
     const slackHook = this.resolveSecret(this.opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL')

@@ -8,7 +8,7 @@ import type { NyxTool } from '@nyx-os/kernel'
 /** The areas, by how the names of their tools begin. A tool that belongs to none of them fails a test. */
 export const AREAS: readonly (readonly [area: string, names: RegExp])[] = [
   ['Web and websites', /^(?:web_|browser$)/],
-  ['Files, programs, data and Git', /^(?:fs_|bash_|process_|data_|git_)/],
+  ['Files, programs, data and Git', /^(?:fs_|bash_|process_|data_|git_|attached_|file_)/],
   ['Mail and calendar', /^(?:mail_|calendar_|email_)/],
   ['Messages, alerts, drafts and other services', /^(?:channel_|pulse_notify$|draft_|connector_)/],
   ['Memory', /^(?:memory_|session_|persona_)/],

@@ -598,6 +598,11 @@ dialog .preview { position: sticky; top: -1.4rem; background: var(--bg); z-index
 .made > span { flex: 1; min-width: 0; display: grid; }
 .made b { overflow-wrap: anywhere; }
 .made small { color: var(--soft); }
+.made.file { gap: .5rem; padding-block: .5rem; }
+.made.file > .main { flex: 1; min-width: 0; display: flex; align-items: center; gap: .85rem; text-decoration: none; }
+.made.file > .main > span { min-width: 0; display: grid; }
+.made.file img { width: 4.5rem; height: 4.5rem; object-fit: cover; border-radius: .8rem; background: var(--raise); }
+.made.file > .icon { margin-right: -.4rem; }
 .made > svg.i:last-child { width: 1.05rem; height: 1.05rem; color: var(--faint); }
 @media (hover: hover) { .shelf a:hover, .made:hover { background: color-mix(in srgb, var(--raise) 55%, var(--group)); } }
 .opened { height: 100%; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }

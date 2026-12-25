@@ -61,8 +61,8 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */
   readonly needsYes?: (args: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined
-  /** Why no step of this tool can work now, and how that changes, such as a mailbox that nobody connected. Undefined when nothing is missing. */
-  readonly missing?: () => string | undefined | Promise<string | undefined>
+  /** Why this step can't work now, and how that changes, such as a mailbox that nobody connected. Without a step, why none can. Then the owner isn't asked about it either. */
+  readonly missing?: (args?: Readonly<Record<string, unknown>>) => string | undefined | Promise<string | undefined>
   /** What it works with now, in a few words, such as the connected mailboxes. She reads it when she looks what she can do. */
   readonly worksWith?: () => string | undefined
   readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
@@ -202,7 +202,7 @@ export class ToolRegistry {
     }
     const callCtx: NyxToolCallContext = { ...ctx, kernel: this.kernel }
     // Before anybody is asked, because a yes to a step that can't work would be for nothing.
-    const missing = await tool.missing?.()
+    const missing = await tool.missing?.(rawArgs)
     if (missing !== undefined) {
       this.kernel.emit('tools:missing', callCtx)
       return { ok: false, output: missing }

@@ -3,9 +3,10 @@
  * @module @nyx-os/agent/weapons/library-tools
  */
 
+import { relative, resolve } from 'node:path'
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
 import { COLUMN_TYPES, PAGE_KINDS, type ArtifactKind, type LibraryStore } from '../library.ts'
-import { around } from '@nyx-os/workspace'
+import { around, type OpenFile } from '@nyx-os/workspace'
 
 export interface LibraryToolContext {
   readonly library: LibraryStore
@@ -13,6 +14,8 @@ export interface LibraryToolContext {
   /** The address that others can reach, if there is one. */
   readonly address: () => string | undefined
   readonly showTime: (at: number) => string
+  /** Her workspace, for showing a file from there. */
+  readonly workspace: () => { readonly root: string, open(path: string): Promise<OpenFile | undefined> }
   /** Something changed, so an open screen should look again. */
   readonly changed: (id: string) => void
 }
@@ -118,6 +121,19 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         })
         ctx.changed(id)
         return { id, title: tracker.title, added, changed, removed, rows: tracker.rowCount }
+      },
+    }),
+    defineTool({
+      name: 'file_show',
+      description: 'Give the owner a file from your workspace: a changed picture, a script, a table, an archive. They see it as a card below your answer, where they can open and save it. For something to read, make a page with artifact_publish instead.',
+      parameters: { path: { type: 'string', required: true } },
+      execute: async (args) => {
+        const { root } = ctx.workspace()
+        const file = relative(root, resolve(root, String(args.path ?? ''))).replaceAll('\\', '/')
+        const found = file.startsWith('..') ? undefined : await ctx.workspace().open(file)
+        if (found === undefined) throw new Error(`There is no file "${String(args.path ?? '')}" in your workspace.`)
+        found.content.destroy()
+        return { file, name: found.name, size: found.size, say: 'The owner sees it as a card below your answer, and in the Library.' }
       },
     }),
     defineTool({

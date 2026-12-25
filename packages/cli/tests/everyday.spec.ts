@@ -61,6 +61,22 @@ describe('what she sees and does every day', () => {
     expect(second?.messages.slice(0, 2)).toEqual(first?.messages)
   })
 
+  it('takes the owner\'s clock from the first look into the app, and keeps their nights quiet after a restart', async () => {
+    await boot([])
+    const call = async (path: string, body?: object): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers: { authorization: 'Bearer day-token-0123456789' }, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) })).json()
+    // The setup knows only how far the owner's clock is from UTC.
+    os.kernel.require<{ set(key: string, value: unknown): void }>('settings').set('timeZone', 'Etc/GMT+6')
+    expect(await call('/api/nyx')).toMatchObject({ needsTimeZone: true })
+    await call('/api/nyx/time-zone', { timeZone: 'America/Chicago' })
+    expect(await call('/api/nyx')).toMatchObject({ needsTimeZone: false, quietHours: { startHour: 23, endHour: 8, timeZone: 'America/Chicago' } })
+    // Only a message moves her clock from then on, not every open window.
+    await call('/api/nyx/time-zone', { timeZone: 'Asia/Tokyo' })
+    expect(os.agent.ownerTimeZone()).toBe('America/Chicago')
+    await os.shutdown()
+    await boot([])
+    expect(os.pulse.quietHours).toEqual({ startHour: 23, endHour: 8, timeZone: 'America/Chicago' })
+  })
+
   it('reminds the owner on their own clock, also in the quiet hours, and stays silent when there is nothing to tell', async () => {
     await boot([
       { toolCalls: [{ name: 'schedule_manage', arguments: { op: 'create', scheduleKind: 'once', at: '2030-01-08T23:30', prompt: 'Remind the owner to check in.' } }] },
@@ -109,10 +125,11 @@ describe('what she sees and does every day', () => {
       { content: 'I think that is fine.' },
       { content: 'Should be fine, yes.' },
       { content: 'I looked at it.' },
-      { content: 'VERIFIED: b.txt is there and empty.' },
+      { content: '**FOR THE OWNER:** Both files are in the workspace. b.txt is empty, as you wanted.\n\nVERIFIED: b.txt is there and empty.' },
     ])
     const alerts: string[] = []
-    os.kernel.on<{ title: string }>('pulse:notify', (alert) => { alerts.push(alert.title) })
+    const said: string[] = []
+    os.kernel.on<{ title: string, body: string }>('pulse:notify', (alert) => { alerts.push(alert.title); said.push(alert.body) })
     os.pulse.setQuietHours({ startHour: 0, endHour: 0, timeZone: 'UTC' })
     const mission = os.missions.createMission({ title: 'Two files', objective: 'Both files are there.', steps: [{ title: 'Write a.txt', verification: 'It holds one line.' }, { title: 'Write b.txt' }] })
     expect((await os.missions.runAutopilotStep()).outcome).toBe('verified')
@@ -127,6 +144,21 @@ describe('what she sees and does every day', () => {
     expect((await os.missions.runAutopilotStep()).outcome).toBe('completed')
     expect(seen(4)).toContain('The owner added: b.txt may stay empty.')
     expect(alerts).toEqual(['Stuck: Two files', 'Done: Two files'])
+    expect(said.at(-1)).toBe('Both files are in the workspace. b.txt is empty, as you wanted.')
+    expect(seen(0)).not.toContain('FOR THE OWNER')
+    expect(seen(4)).toContain('FOR THE OWNER')
+  })
+
+  it('never asks the owner about a message through an app that isn\'t connected', async () => {
+    await boot([
+      { toolCalls: [{ name: 'channel_send', arguments: { channel: 'telegram', text: 'It is done.', to: '77' } }] },
+      { content: 'It is done.' },
+    ])
+    let asked = 0
+    os.kernel.on('sentinel:approval-requested', () => { asked += 1 })
+    expect(await say('Tell me on Telegram when it is done')).toBe('It is done.')
+    expect(asked).toBe(0)
+    expect(seen(1)).toContain('No chat app is connected.')
   })
 
   it('keeps alerts from the quiet hours through a restart', async () => {
