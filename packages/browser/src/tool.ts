@@ -84,7 +84,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       yes: { type: 'boolean', description: 'For answer.' },
       login: { type: 'string', description: 'For sign_in: which saved login, when a site has several. For new_login: the user name or mail address.' },
       reason: { type: 'string', description: 'For hand_over: what the owner should do there, in one sentence.' },
-      effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others: sends or posts something, opens or changes an account, or costs money. Say it whenever it does.' },
+      effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others: sends or posts something or changes a booking, opens or changes an account, or costs money. Say it whenever it does.' },
     },
     missing: () => browser.missing(),
     worksWith: () => {

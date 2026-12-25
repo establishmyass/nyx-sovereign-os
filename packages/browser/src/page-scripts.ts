@@ -147,6 +147,8 @@ const isMessage = el => isRich(el) || (el.localName === 'input' && /(?<![a-z])(?
 const isLookup = el => !isRich(el) && (el.type === 'search' || /^(?:searchbox|combobox)$/.test(el.getAttribute('role') ?? '') || /(?<![a-z])(?:search|find(?!ing)|filter|such|buscar?|recherch|cerca)|搜|查找|tìm/i.test(about(el)))
 // Something that a visitor wrote there. A number is often there from the start, such as how many of something.
 const isFilled = el => (el.localName === 'textarea' || (el.localName === 'input' && !/^(?:hidden|submit|button|reset|image|checkbox|radio|search|range|color|number)$/.test(el.type))) && el.value !== '' && el.checkVisibility()
+// A choice that a visitor made there: a time, a size, a tick.
+const isChosen = el => el.checkVisibility() && (/^(?:checkbox|radio)$/.test(el.type) ? el.checked !== el.defaultChecked : el.localName === 'select' && [...el.options].some(option => option.selected !== option.defaultSelected && (option.defaultSelected || option.index > 0)))
 const isCard = el => el.localName === 'input' && (/\bcc-(?:number|csc|exp)/.test(el.autocomplete ?? '') || /card.?(?:number|num|no)\b|\bcc.?(?:num|number)|\bcvv\b|\bcvc\b|kartennummer|n[uú]mero de (?:la )?tarjeta|num[ée]ro de (?:la )?carte|卡号|số thẻ/i.test([el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')))
 const formOf = el => el.form ?? el.closest('form') ?? undefined
 const isWay = el => (el.localName === 'a' || el.localName === 'area') && /^https?:/.test(el.href) && el.href.split('#')[0] !== location.href.split('#')[0] && !['onclick', 'data-method', 'data-turbo-method', 'data-remote'].some(name => el.hasAttribute(name))
@@ -184,7 +186,7 @@ const markOf = (el) => {
   const isPost = form?.method === 'post'
   return {
     number: numberOf(el), what: kindOf(el), name, x: box.left, y: box.top, width: box.width, height: box.height,
-    ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(isPost ? { posts: true } : {}), ...(form !== undefined && [...form.elements].some(isPost ? isFilled : isPersonal) ? { isFilled: true } : {}), ...(form !== undefined && el.matches(SENDERS) ? { isSender: true } : {}),
+    ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(isPost ? { posts: true } : {}), ...(form !== undefined && [...form.elements].some(isPost ? el => isFilled(el) || isChosen(el) : isPersonal) ? { isFilled: true } : {}), ...(form !== undefined && el.matches(SENDERS) ? { isSender: true } : {}),
     ...(isLookup(el) ? { isSearch: true } : {}), ...(isMessage(el) ? { isMessage: true } : {}),
     ...(isWay(el) ? { isWay: true } : {}), ...(spokenName(el) === '' ? { isPicture: true } : {}),
     ...(isCookie(el, name) ? { isCookie: true } : {}), ...(isChoice(el) ? { isChoice: true } : {}), ...(isSecret(el) ? { isSecret: true } : {}),
