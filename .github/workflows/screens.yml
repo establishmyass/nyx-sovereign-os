@@ -21,9 +21,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
-      # On a branch like "try-screens/03", the pictures whose names begin with 03 also stand in the log.
+      # On a branch like "try-screens/03-,04-", the pictures whose names begin with 03- or 04- also stand in the log.
       - run: |
-          case "$GITHUB_REF_NAME" in try-screens/*) export NYX_PICTURES_IN_LOG="^(${GITHUB_REF_NAME#try-screens/})" ;; esac
+          names="${GITHUB_REF_NAME#try-screens/}"
+          case "$GITHUB_REF_NAME" in try-screens/*) export NYX_PICTURES_IN_LOG="^(${names//,/|})" ;; esac
           node scripts/check-screens/check.mjs google-chrome pictures
       - uses: actions/upload-artifact@v4
         if: always()
