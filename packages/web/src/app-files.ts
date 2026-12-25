@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Disposer, NyxHttpServer } from '@nyx-os/kernel'
+import { writeText, type Disposer, type NyxHttpServer } from '@nyx-os/kernel'
 
 // The same place from `src` and from `dist`.
 const APP_DIR = fileURLToPath(new URL('../app', import.meta.url))
@@ -21,6 +21,9 @@ const TYPES: Readonly<Record<string, string>> = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml; charset=utf-8',
 }
+
+// Her face for the icon. The drawing is the app's own file, so that both look the same.
+const { renderBotFaceSvg } = await import(new URL('../app/js/face-drawing.js', import.meta.url).href) as { renderBotFaceSvg: (look: object, size: number) => string }
 
 const APP_CSP = [
   'default-src \'none\'',
@@ -77,6 +80,13 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
   const workerBody = Buffer.from(`const VERSION = '${version}'\nconst FILES = ${JSON.stringify(offline)}\nconst SCREENS = ${JSON.stringify(APP_SCREENS)}\n${worker.body.toString('utf8')}`)
 
   return [
+    http.register({
+      kind: 'exact',
+      method: 'GET',
+      path: '/icon.svg',
+      auth: 'anonymous',
+      handler: (_req, res) => { writeText(res, 200, 'image/svg+xml; charset=utf-8', renderBotFaceSvg({}, 48)) },
+    }),
     ...APP_SCREENS.map(path => http.register({
       kind: 'exact',
       method: 'GET',
