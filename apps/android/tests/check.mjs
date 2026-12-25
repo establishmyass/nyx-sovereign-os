@@ -57,9 +57,14 @@ const keysOf = maker => ({ key: readFileSync(join(folder, `${maker}-server.key`)
 
 /** Put the maker of the certificate among those that Android itself trusts, on this virtual phone only. */
 async function trustOnPhone() {
-  adb('root')
-  await wait(1500)
-  adb('wait-for-device')
+  // The phone starts its side of adb again for this. Right after its own start it sometimes hangs up instead.
+  await until('The right to change the virtual phone', async () => {
+    if (shell('id -u').trim() === '0') return true
+    adb('root')
+    await wait(1500)
+    adb('wait-for-device')
+    return shell('id -u').trim() === '0'
+  }, 120)
   const name = `${openssl('x509', '-in', 'trusted.crt', '-noout', '-subject_hash_old').trim()}.0`
   adb('push', join(folder, 'trusted.crt'), `/data/local/tmp/${name}`)
   const place = '/system/etc/security/cacerts'
@@ -237,11 +242,12 @@ try {
   console.log('ok      the server knows the phone no more')
   if (model.refusals.length > 0) throw new Error(`The model would have refused: ${JSON.stringify(model.refusals)}`)
 } catch (error) {
-  console.log(log.join('').slice(-3000))
-  console.log(adb('logcat', '-d', '-t', '4000').split('\n').filter(line => /AndroidRuntime|NyxAlerts|chromium: \[(?:ERROR|INFO)|TestRunner: (?:failed|java)/.test(line)).slice(-80).join('\n'))
-  shell('screencap -p /data/local/tmp/pictures/99-at-the-end.png')
   console.error(error)
   process.exitCode = 1
+  console.log(log.join('').slice(-3000))
+  console.log(adb('logcat', '-d', '-t', '4000').split('\n').filter(line => /AndroidRuntime|NyxAlerts|chromium: \[(?:ERROR|INFO)|TestRunner: (?:failed|java)/.test(line)).slice(-80).join('\n'))
+  // Without a folder for it, there is no picture. What went wrong stands above.
+  try { shell('screencap -p /data/local/tmp/pictures/99-at-the-end.png') } catch { /* It failed before the first one. */ }
 } finally {
   try { adb('pull', '/data/local/tmp/pictures/.', pictures) } catch { /* There are none. */ }
   server.kill()
