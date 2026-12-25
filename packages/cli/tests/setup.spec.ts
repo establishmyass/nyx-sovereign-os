@@ -75,7 +75,7 @@ describe('nyx setup', () => {
       'Sam',
       '1', 'refused-key', 'standin-key', '7,5',
       '3', 'my search', site,
-      'no-token', STANDIN_TOKEN,
+      'no-token', STANDIN_TOKEN, 'late', '9:40', '9:40 PM',
       '6', `${site}/calendar.ics`, '',
       '9', '1 2, 1',
       '',
@@ -91,6 +91,9 @@ describe('nyx setup', () => {
     expect(screen).toContain('That is not a token from @BotFather')
     expect(screen).toContain('It works, Sam. She wrote to you there')
     expect(telegram.sent).toEqual([{ chatId: '4242', text: expect.stringContaining('I answer only you') }])
+    expect(screen).toContain('hours and minutes')
+    expect(screen).toContain('add AM or PM')
+    expect(screen).toMatch(/So it is \w{3}, \w{3} \d+, \d{4}, 9:\d\d PM for you/)
     expect(screen).toContain('next in your calendar: Stand-up')
     expect(screen).toContain('type only the name')
     expect(screen).toContain('Value: 203.0.113.7')

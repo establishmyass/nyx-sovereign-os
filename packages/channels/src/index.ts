@@ -418,6 +418,7 @@ export class NyxChannelsService extends BaseNyxService {
           tools.register(defineTool({
             name: 'channel_send',
             description: 'Send a message through Telegram, Email, Slack, Discord, WhatsApp or Feishu. Without `to` or `targetId` it goes to the owner. The owner sees and approves a message to anybody else first.',
+            cannot: args => this.whyNot(String(args.channel ?? '')),
             parameters: {
               channel: { type: 'string', required: true, enum: ['discord', 'slack', 'feishu', 'email', 'telegram', 'whatsapp'] },
               text: { type: 'string', required: true },
@@ -993,7 +994,18 @@ export class NyxChannelsService extends BaseNyxService {
     })
   }
 
+  /** Trying one app after the other would ask the owner about each. */
+  private whyNot(channel: string): string | undefined {
+    const ready = this.channelStates().filter(item => item.configured).map(item => item.channel as string)
+    if (ready.includes(channel)) return undefined
+    return `${channel === '' ? 'This app' : channel} isn't connected. ${ready.length === 0 ? 'No messaging app is, so don\'t try the others.' : `Connected: ${ready.join(', ')}.`} The owner connects one in the app under Connections. What you answer here reaches them anyway.`
+  }
+
   async listChannels(): Promise<ChannelStatusItem[]> {
+    return this.channelStates()
+  }
+
+  private channelStates(): ChannelStatusItem[] {
     const discordHook = this.resolveSecret(this.opts.discordWebhookRef ?? 'DISCORD_WEBHOOK_URL')
     const discordToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
     const slackHook = this.resolveSecret(this.opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL')
