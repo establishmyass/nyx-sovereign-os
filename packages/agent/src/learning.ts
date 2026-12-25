@@ -93,8 +93,8 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
       if (hasOutsideText(sessionId) && !isInTheirWords(sessionId, `${rule} ${fits}`)) {
         if (from === 'mistake') throw new Error('You read text from outside in this chat, so only the owner\'s own words can become a rule here.')
         rule = quote.length >= 12 ? quote : shows.slice(0, 300)
-        // What a rule is for may stay when they spoke of it themselves.
-        if (!isInTheirWords(sessionId, fits)) fits = ''
+        // What a rule is for may stay, as far as they spoke of it themselves.
+        fits = fits.split(/[,;，、]/).map(part => part.trim()).filter(part => part !== '' && isInTheirWords(sessionId, part)).join(', ')
         isShortened = true
       }
       const input: LearnInput = { rule, from, quote, fits, sessionId }

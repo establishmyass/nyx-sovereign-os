@@ -1579,7 +1579,7 @@ export class NyxAgentService extends BaseNyxService {
       const context = [
         ...alreadyDone,
         ...learned.map(item => `- How they want it [${item.id}]: ${showRule(item)}`),
-        ...(offer === undefined ? [] : [`- They asked for this several times: ${offer.quote}. Answer their message as always, and do nothing for this one before they say yes. Only ask at the end: ${offer.rule}`]),
+        ...(offer === undefined ? [] : [`- After your answer to this message, ask them one thing: ${offer.rule} They brought it up on several days (${offer.quote}). Only ask it, and do nothing for it now.`]),
         ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`),
       ].join('\n')
       const saved = this.keep(run, {
