@@ -85,7 +85,7 @@ function index() {
         row({ title: 'Import memories', href: '/memory?import=1' }),
       ]),
       group('Apps', [
-        row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/setup' }),
+        row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/what-works' }),
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
         row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: '/settings?page=browser' }),
       ]),

@@ -65,6 +65,15 @@ describe('setting her up in the app', () => {
     expect((await post('/api/setup/key', { name: 'DEEPSEEK_API_KEY', value: 'with a space' })).ok).toBe(false)
   })
 
+  it('has an address that no other page takes', async () => {
+    await boot()
+    for (const path of ['/what-works', '/what-works?step=model']) {
+      const page = await fetch(`${os.http.baseUrl}${path}`, { headers, redirect: 'manual' })
+      expect(page.status).toBe(200)
+      expect(await page.text()).toContain('id="app"')
+    }
+  })
+
   it('keeps a key whose account is empty, and says what is missing', async () => {
     await boot()
     replies = [{ status: 402, errorMessage: 'Insufficient Balance' }]
