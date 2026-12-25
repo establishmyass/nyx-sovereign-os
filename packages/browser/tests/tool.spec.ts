@@ -80,7 +80,7 @@ describe('what the owner is asked about her browser', () => {
     expect(groupOf({ op: 'key', target: 11, text: 'Enter' })).toBe('money shop.example')
     // There is an account already. For a first one, the button that opens it is asked about.
     expect(groupOf({ op: 'new_login', login: 'x' })).toBe('accounts shop.example')
-    expect(toolAt('https://other.example/x').groupOf?.({ op: 'new_login', login: 'x' }, ABOUT)).toBeUndefined()
+    for (const args of [{ op: 'new_login', login: 'x' }, { op: 'new_login', login: 'x', effect: 'account' }, { op: 'sign_in' }, { op: 'sign_in', login: 'none', effect: 'account' }]) expect(toolAt('https://other.example/x').groupOf?.(args, ABOUT), JSON.stringify(args)).toBeUndefined()
     expect(groupOf({ op: 'upload', paths: ['a.txt'] })).toBe('messages shop.example')
     // Whatever stands on it, this button hands over what was filled in.
     expect(groupOf({ op: 'click', target: 13 })).toBe('messages shop.example')

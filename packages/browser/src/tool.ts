@@ -46,8 +46,11 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
   /** What this step does to others, going by the page and by what she says herself. The one that weighs more counts. */
   const effectOf = (args: Args, sessionId: string): StepEffect => {
     const seen = browser.effectOfStep(sessionId, stepOf(args))
-    // A password for a new account does nothing before the button that opens it. Where there is an account already, it may.
-    const byKind: Effect | undefined = args.op === 'sign_in' || (args.op === 'new_login' && browser.hasLogin(sessionId)) ? 'accounts' : undefined
+    // Without a saved login there is nothing to say yes to, and she only hears that there is none. A password for a new
+    // account does nothing before the button that opens it, whatever she says. Where there is an account already, it may.
+    const isLogin = args.op === 'sign_in' || args.op === 'new_login'
+    const byKind: Effect | undefined = (args.op === 'sign_in' && browser.loginFor(sessionId, text(args.login) || undefined).login !== undefined) || (args.op === 'new_login' && browser.hasLogin(sessionId)) ? 'accounts' : undefined
+    if (isLogin) return { ...seen, effect: byKind }
     // Only she says what it does, and nothing on the page tells what it is. No yes to another step covers that.
     const isGuess = seen.effect === undefined && seen.name === '' && EFFECTS[text(args.effect)] !== undefined
     return { ...seen, effect: stricter(stricter(seen.effect, EFFECTS[text(args.effect)]), byKind), ...(isGuess ? { isUnclear: true } : {}) }
