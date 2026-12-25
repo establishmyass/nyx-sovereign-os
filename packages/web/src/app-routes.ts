@@ -75,6 +75,7 @@ const SEARCH_KEYS: Readonly<Record<string, string>> = { SEARXNG_URL: 'Your own S
 
 /** She always asks before she says yes to something of her own, so there is nothing to choose. */
 const HIDDEN_GROUPS = new Set(DEFAULT_POLICY_GROUPS.filter(group => group.isHidden === true).map(group => group.id))
+
 /** About three minutes of speech, as the app sends it. */
 const MAX_RECORDING_BYTES = 8_388_608
 
