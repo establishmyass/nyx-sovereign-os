@@ -22,7 +22,7 @@ const outcome = (/** @type {string} */ id) => {
   return mark === '' ? words : [h(`span.dotted${mark}`), t(words)]
 }
 /** Where something took place. Work of helpers and projects has no chat that the owner can open. @param {{ chat: string, chatId: string }} item */
-const place = item => item.chat !== '' ? h('span', { dir: 'auto' }, item.chat) : t(/^(?:tm|grp):|:sub:/.test(item.chatId) ? 'A helper' : item.chatId.startsWith('mission:') ? 'A project' : item.chatId.startsWith('event:') ? 'A call from outside' : 'A chat that is gone')
+const place = item => item.chat !== '' ? h('span', { dir: 'auto' }, item.chat) : t(/^(?:tm|grp):|:sub:/.test(item.chatId) ? 'A helper' : /^(?:goal|mission):/.test(item.chatId) ? 'A goal' : item.chatId.startsWith('event:') ? 'A call from outside' : 'A chat that is gone')
 
 /** @param {() => boolean} isClosed */
 export function logPage(isClosed) {

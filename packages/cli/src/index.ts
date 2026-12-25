@@ -10,6 +10,7 @@ import { NyxAgentService, type ChatAudience } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
 import { NyxChannelsService, type ChannelAccessStatus } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
+import { NyxGoalsService } from '@nyx-os/goals'
 import { MAIL_WAYS, PAGE_READERS, SEARCH_MAKERS } from '@nyx-os/adapters'
 import {
   AbilityRegistry,
@@ -24,7 +25,6 @@ import {
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
 import { EARLIER_CHARACTERS, NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
-import { NyxMissionsService } from '@nyx-os/missions'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService } from '@nyx-os/router'
 import { MAIL_SLOT, MODELS_SLOT, READER_SLOT, SEARCH_SLOT, type ModelHost, type ModelHosts } from '@nyx-os/slots'
@@ -34,6 +34,7 @@ import { NyxWebService } from '@nyx-os/web'
 
 import { holdHome, tidyRestores } from './backup.ts'
 import { BackupKeeper } from './backup-keeper.ts'
+import { createGoalWorker } from './goal-work.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
 export const NYX_OS_VERSION = '4.1.0'
@@ -55,7 +56,8 @@ export interface NyxOsBootOptions {
   readonly schedulerIntervalMs?: number
   /** How often she looks whether a backup is due. Default: as often as for plans, and never without a server. */
   readonly backupIntervalMs?: number
-  readonly missionAutopilotIntervalMs?: number
+  /** How often she looks whether a goal can go on. Default: never. */
+  readonly goalsEveryMs?: number
   /** Work factor of the password hash. Only tests lower it. */
   readonly scryptCost?: number
 }
@@ -77,7 +79,7 @@ export interface NyxOsInstance {
   readonly pulse: NyxPulseService
   readonly mesh: NyxMeshService
   readonly router: NyxRouterService
-  readonly missions: NyxMissionsService
+  readonly goals: NyxGoalsService
   readonly forge: NyxForgeService
   readonly channels: NyxChannelsService
   readonly agent: NyxAgentService
@@ -188,9 +190,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     dbPath: join(dbDir, 'router.sqlite'),
     dailyBudgetUsd: Number.isFinite(dailyBudgetUsd) ? dailyBudgetUsd : 10,
   }))
-  const missions = await kernel.mount(new NyxMissionsService({
-    dbPath: join(dbDir, 'missions.sqlite'),
-    autopilotIntervalMs: options.missionAutopilotIntervalMs ?? Number(env.NYX_MISSION_AUTOPILOT_MS ?? '0'),
+  const goals = await kernel.mount(new NyxGoalsService({
+    dbPath: join(dbDir, 'goals.sqlite'),
+    oldProjectsPath: join(dbDir, 'missions.sqlite'),
+    everyMs: options.goalsEveryMs ?? 0,
   }))
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(dbDir, 'forge.sqlite'),
@@ -265,54 +268,14 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   // What she noted after mistakes in earlier versions stands with everything else that she learned now.
   if (settings.get('lessonsMoved') !== true) {
-    for (const { id, rule, wentWrong, fits } of missions.oldLessons()) {
+    for (const { id, rule, wentWrong, fits } of goals.oldLessons()) {
       if (sentinel.isFromOutside(id)) continue
       try { memory.learned.keep({ rule, from: 'mistake', quote: wentWrong, fits }) } catch { /* It holds something that she may not keep. */ }
     }
     settings.set('lessonsMoved', true)
   }
 
-  // The steps of a project, one after the other, while the owner is away.
-  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification, signal }) => {
-    try {
-      const sessionId = `mission:${mission.id}:step:${stepIndex}`
-      const isLast = mission.steps.every(step => step.stepIndex === stepIndex || step.status === 'verified')
-      const words = `${mission.title}\n${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
-      sentinel.startMarked(`project:${mission.id}`, sessionId, words)
-      const work = (message: string, maxSteps: number): Promise<{ readonly text: string }> => agent.chat({ sessionId, role: 'coder', message, actor: 'mission-autopilot', maxSteps, signal }).then(result => ({ text: result.saidNothing === true ? '' : result.text }))
-      let { text } = await work(
-        [
-          `Execute mission step ${stepIndex + 1} of ${mission.steps.length} for "${mission.title}". The owner isn't here, so work on your own.`,
-          `Goal of the mission: ${mission.objective}`,
-          ...mission.steps.filter(step => step.stepIndex < stepIndex).map(step => `Done before: ${step.title}. ${step.evidence.slice(0, 600)}`),
-          `Your step: ${stepTitle}`,
-          verification ? `It is done when: ${verification}` : '',
-          'Do only this step, and check the result with a tool. Send no message about it: the owner is told by itself when the mission ends.',
-          isLast ? 'This is the last step. Before the last line, write one that starts with FOR THE OWNER: and says in one to three plain sentences what came out of the whole mission, where they find it, and what they still have to decide. They read it on the phone, so leave out ids and names of tools.' : '',
-          'End with one line that starts with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.',
-        ].filter(Boolean).join('\n'),
-        24,
-      )
-      // Without her own word that the step is proven, it isn't done.
-      const readVerdict = (): RegExpExecArray | null => /(?:^|\n)\W*(VERIFIED|BLOCKED)\W*:\W*([\s\S]+)$/i.exec(text)
-      // Models sometimes stop before the last line. That is no question for the owner, so she is asked once more.
-      if (readVerdict() === null) {
-        const before = text;
-        ({ text } = await work('You stopped before the last line, so nobody knows how the step ended. If something small is missing, do it now. Then end with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.', 12))
-        if (text.trim() === '') text = before
-      }
-      // What the step brought back stands in the next ones.
-      sentinel.passMarks(sessionId, `project:${mission.id}`)
-      const [, verdict, proof = ''] = readVerdict() ?? []
-      const summary = isLast ? /(?:^|\n)\W*FOR THE OWNER\W*:\W*([\s\S]+?)\s*(?=\n\W*(?:VERIFIED|BLOCKED)\W*:|$)/i.exec(text)?.[1] : undefined
-      if (verdict?.toUpperCase() === 'VERIFIED') return { status: 'verified', evidence: proof.trim().slice(0, 1200), ...(summary === undefined ? {} : { summary }) }
-      return { status: text.trim() === '' ? 'retry' : 'blocked', evidence: (proof.trim() || text.trim() || 'The step ended without a result.').slice(0, 1200) }
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      // A restart or a break in the connection is no question for the owner. Their stop is.
-      return { status: reason === 'Stopped by the owner.' ? 'blocked' : 'retry', evidence: reason }
-    }
-  })
+  goals.setWorker(createGoalWorker(agent, sentinel))
 
   // Wire Telegram multimodal voice/photo + streaming editMessageText + /stop + Sentinel & Draft inline buttons.
   channels.setTelegramHooks({
@@ -475,7 +438,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     pulse,
     mesh,
     router,
-    missions,
+    goals,
     forge,
     channels,
     agent,

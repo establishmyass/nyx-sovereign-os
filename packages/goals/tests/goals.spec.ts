@@ -1,0 +1,340 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { AbilityRegistry, NyxKernel, SettingsStore, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
+import { NyxPulseService } from '@nyx-os/pulse'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { NyxGoalsService, type GoalStep, type GoalTurn, type NyxGoalsOptions } from '../src/index.ts'
+
+type Play = (turn: GoalTurn, update: (args: object) => Promise<string>) => Promise<string> | string
+const step = (output: string, tool = 'bash_exec', ok = true): GoalStep => ({ tool, input: '{}', output, ok })
+
+describe('goals', () => {
+  let folder: string
+  let kernel: NyxKernel
+  let goals: NyxGoalsService
+  let tools: ToolRegistry
+  let turns: GoalTurn[]
+  let alerts: { title: string, body: string }[]
+  /** What she does in each turn, and what the second look says. */
+  let work: Play
+  let check: Play
+
+  async function boot(options: NyxGoalsOptions = {}): Promise<void> {
+    kernel = new NyxKernel()
+    tools = new ToolRegistry(kernel)
+    kernel.provide('tools', tools)
+    kernel.provide('prompts', new SystemPromptRegistry())
+    kernel.provide('abilities', new AbilityRegistry(new SettingsStore(join(folder, 'settings.json')), kernel))
+    await kernel.mount(new NyxPulseService({ watchdogIntervalMs: 0, quietHours: { startHour: 0, endHour: 0, timeZone: 'UTC' } }))
+    kernel.on<{ title: string, body: string }>('pulse:notify', ({ title, body }) => { alerts.push({ title, body }) })
+    goals = await kernel.mount(new NyxGoalsService({ dbPath: join(folder, 'goals.sqlite'), oldProjectsPath: join(folder, 'missions.sqlite'), ...options }))
+    goals.setWorker({
+      turn: async (turn) => {
+        turns.push(turn)
+        const update = async (args: object): Promise<string> => (await tools.invoke('goal_update', args as Record<string, unknown>, { sessionId: turn.sessionId, actor: 'goal' })).output
+        return turn.onlyReads ? check(turn, update) : work(turn, update)
+      },
+      stepsOf: () => [step('wrote a.txt', 'fs_write'), { ...step('Cut off while it ran. It may or may not have worked.', 'mail_send'), ok: false }],
+    })
+  }
+  const begin = (more: object = {}): string => goals.begin({ title: 'Popup', wish: 'Get the popup ready for the 21st', doneWhen: 'Menu and list are there', ...more }).id
+  const statusOf = (id: string): string => goals.need(id).status
+
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-goals-'))
+    turns = []
+    alerts = []
+    check = () => 'I opened both.\nMET: menu.md and list.md are there'
+    await boot()
+  })
+  afterEach(async () => {
+    await kernel.shutdown()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('goes on from turn to turn with nothing but the goal and her notes, and ends only after a second look', async () => {
+    const id = begin()
+    let count = 0
+    work = async ({ onStep }, update) => {
+      count += 1
+      onStep(step(`step ${count}`))
+      await update(count === 1 ? { state: 'working', text: 'The menu is written.', notes: '- [x] menu.md\n- [ ] list.md' } : { state: 'done', text: 'Menu and list are in the workspace.', notes: 'All there.' })
+      return ''
+    }
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    expect((await goals.workOnce()).outcome).toBe('done')
+    expect(turns.map(turn => [turn.onlyReads, turn.sessionId])).toEqual([[false, `goal:${id}:turn:1`], [false, `goal:${id}:turn:2`], [true, `goal:${id}:check:2`]])
+    expect(turns[0]?.message).toContain('Get the popup ready for the 21st')
+    expect(turns[0]?.message).toContain('none yet')
+    expect(turns[1]?.message).toContain('- [ ] list.md')
+    // The second look reads what the steps really answered, and what she says stands between marks.
+    expect(turns[2]?.message).toContain('step 2')
+    expect(turns[2]?.message).toMatch(/<<<\nMenu and list are in the workspace\.\n>>>/)
+    expect(goals.need(id)).toMatchObject({ status: 'done', result: 'Menu and list are in the workspace.', turns: 2 })
+    expect(alerts).toEqual([{ title: 'Done: Popup', body: 'Menu and list are in the workspace.' }])
+    expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
+  })
+
+  it('goes on when the second look says no, and asks the owner after the third no', async () => {
+    const id = begin()
+    let count = 0
+    work = async ({ onStep }, update) => { onStep(step(`try ${count += 1}`)); await update({ state: 'done', text: 'Ready.' }); return '' }
+    check = () => 'NOT YET: **the list is empty**'
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    expect(alerts).toEqual([])
+    await goals.workOnce()
+    expect(turns.at(-2)?.message).toContain('a second look said no: the list is empty**')
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(goals.need(id)).toMatchObject({ status: 'asking', question: 'not-convinced' })
+    expect(alerts).toHaveLength(1)
+    // The owner knows better, and needs no look for that.
+    goals.finish(id)
+    expect(goals.need(id)).toMatchObject({ status: 'done' })
+  })
+
+  it('counts an unreadable second look as a no, and an impossible goal as a question', async () => {
+    const id = begin()
+    work = async (_turn, update) => { await update({ state: 'done', text: 'Ready.' }); return '' }
+    check = () => 'Looks fine to me.'
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    check = () => 'IMPOSSIBLE: the shop closed in 2019'
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(goals.need(id).why).toContain('the shop closed in 2019')
+  })
+
+  it('stops after three turns that bring nothing new, whatever she says about them', async () => {
+    const id = begin()
+    let count = 0
+    work = async ({ onStep }, update) => {
+      count += 1
+      onStep(step(`{"stdout":"nothing","durationMs":${count * 7}}`))
+      onStep(step(`other ${count}`, 'tool_search'))
+      onStep(step(`failed ${count}`, 'web_fetch', false))
+      await update({ state: 'working', text: `Great progress ${count}!`, notes: `Note ${count}` })
+      return ''
+    }
+    for (const outcome of ['went-on', 'went-on', 'went-on', 'asks']) expect((await goals.workOnce()).outcome).toBe(outcome)
+    expect(goals.need(id)).toMatchObject({ status: 'asking', question: 'no-progress' })
+    expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
+    // The answer of the owner starts the count again.
+    goals.answer(id, 'Look at the other shop')
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    expect(turns.at(-1)?.message).toContain('The owner answered: Look at the other shop')
+    expect(turns.at(-1)?.message).toContain('The owner added: Look at the other shop')
+  })
+
+  it('stops at the limit of money or turns before the next turn, and goes on only with the owner\'s word', async () => {
+    const id = begin({ limitUsd: 0.5 })
+    let count = 0
+    work = async ({ sessionId, onStep }, update) => {
+      kernel.emit('router:usage', { sessionId, costUsd: 0.3 })
+      kernel.emit('router:usage', { sessionId: `${sessionId}:sub:1`, costUsd: 0.1 })
+      kernel.emit('router:usage', { sessionId: 'goal:other:turn:1', costUsd: 9 })
+      kernel.emit('router:usage', { sessionId: 'talk', costUsd: 9 })
+      onStep(step(`new ${count += 1}`))
+      await update({ state: 'working', text: 'More to do.' })
+      return ''
+    }
+    await goals.workOnce()
+    await goals.workOnce()
+    expect(goals.need(id).usedUsd).toBeCloseTo(0.8)
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(count).toBe(2)
+    expect(goals.need(id)).toMatchObject({ question: 'limit' })
+    goals.answer(id)
+    expect(goals.need(id).limitUsd).toBeCloseTo(3.8)
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    goals.setLimit(id, 1)
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(() => goals.setLimit(id, Number.NaN)).toThrow('number')
+    // She can ask for less than usual, and never for more.
+    expect(goals.need(begin({ limitUsd: 500 })).limitUsd).toBe(3)
+  })
+
+  it('waits without a turn until the time that she said', async () => {
+    const id = begin()
+    let count = 0
+    work = async (_turn, update) => { count += 1; await update({ state: 'waiting', text: 'the reply of Priya', waitMinutes: 90 }); return '' }
+    const now = Date.now()
+    expect((await goals.workOnce(undefined, now)).outcome).toBe('waits')
+    expect((await goals.workOnce(undefined, now + 80 * 60_000)).outcome).toBe('nothing-to-do')
+    expect(count).toBe(1)
+    await goals.workOnce(undefined, Date.now() + 91 * 60_000)
+    expect(turns.at(-1)?.message).toContain('You waited for this: the reply of Priya.')
+    expect(statusOf(id)).toBe('waiting')
+    expect(alerts).toEqual([])
+    // A word from the owner ends the wait.
+    goals.answer(id, 'She called me')
+    expect(goals.need(id)).toMatchObject({ status: 'active', waitUntil: 0 })
+  })
+
+  it('tries again after a break, later each time, and asks the owner the third time', async () => {
+    const id = begin()
+    work = () => { throw new Error('DeepSeek refused the key.') }
+    const later = (minutes: number): number => Date.now() + minutes * 60_000
+    expect((await goals.workOnce()).outcome).toBe('broke-off')
+    expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
+    expect((await goals.workOnce(undefined, later(1.1))).outcome).toBe('broke-off')
+    expect((await goals.workOnce(undefined, later(1.1))).outcome).toBe('nothing-to-do')
+    expect(alerts).toEqual([])
+    expect((await goals.workOnce(undefined, later(5.1))).outcome).toBe('asks')
+    expect(alerts).toEqual([{ title: 'Needs you: Popup', body: 'DeepSeek refused the key.' }])
+    expect(statusOf(id)).toBe('asking')
+  })
+
+  it('tells the next turn what a restart cut off, and goes on by itself', async () => {
+    const id = begin()
+    let release = (): void => undefined
+    work = async ({ onStep }) => { onStep(step('wrote a.txt', 'fs_write')); await new Promise<void>((resolve) => { release = resolve }); throw new Error('Nyx is shutting down.') }
+    const cut = goals.workOnce()
+    await expect.poll(() => turns.length).toBe(1)
+    release()
+    expect((await cut).outcome).toBe('cut-off')
+    await kernel.shutdown()
+    await boot()
+    expect(goals.need(id)).toMatchObject({ status: 'active', failures: 0 })
+    work = async (_turn, update) => { await update({ state: 'stuck', text: 'Which of the two menus?' }); return '' }
+    await goals.workOnce()
+    expect(turns.at(-1)?.message).toContain('cut off')
+    expect(turns.at(-1)?.message).toContain('mail_send')
+    expect(turns.at(-1)?.message).toContain('Look whether it worked before you do any of it again.')
+    // The next one after a turn that ended hears nothing of it.
+    goals.answer(id, 'The second')
+    await goals.workOnce()
+    expect(turns.at(-1)?.message).not.toContain('cut off')
+  })
+
+  it('asks her once for the end that she forgot, and keeps her last words', async () => {
+    const id = begin()
+    const said = ['I wrote the menu.', '']
+    work = ({ onStep, maxSteps }) => { onStep(step(`x${maxSteps}`)); return said.shift() ?? '' }
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    expect(turns.map(turn => turn.message.slice(0, 7))).toEqual(['[Goal] ', 'You sto'])
+    expect(goals.events(id).find(event => event.kind === 'turn')?.text).toBe('I wrote the menu.')
+  })
+
+  it('lets go at once when the owner says so, also in the middle of a turn', async () => {
+    const id = begin()
+    work = ({ signal }) => new Promise((_resolve, reject) => { signal.addEventListener('abort', () => { reject(signal.reason as Error) }) })
+    for (const [act, status] of [['pause', 'paused'], ['drop', 'dropped']] as const) {
+      if (statusOf(id) !== 'active') goals.answer(id)
+      const turn = goals.workOnce()
+      await expect.poll(() => goals.isWorkingOn(id)).toBe(true)
+      goals[act](id)
+      expect((await turn).outcome).toBe('let-go')
+      expect(statusOf(id)).toBe(status)
+      expect(goals.isWorkingOn(id)).toBe(false)
+    }
+    expect(alerts).toEqual([])
+    goals.finish(id)
+    expect(() => goals.answer(id)).toThrow('done')
+  })
+
+  it('works on another goal while one waits for a yes, and on one at a time otherwise', async () => {
+    const [first, second, third] = [begin({ title: 'First', priority: 5 }), begin({ title: 'Second' }), begin({ title: 'Third' })]
+    const open: (() => void)[] = []
+    work = async (_turn, update) => { await new Promise<void>((resolve) => { open.push(resolve) }); await update({ state: 'stuck', text: '?' }); return '' }
+    const one = goals.workOnce()
+    await expect.poll(() => open.length).toBe(1)
+    expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
+    kernel.emit('sentinel:approval-requested', { sessionId: `goal:${first}:turn:1:sub:ab`, code: 'A1' })
+    const two = goals.workOnce()
+    await expect.poll(() => open.length).toBe(2)
+    expect(goals.isWorkingOn(second)).toBe(true)
+    expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
+    kernel.emit('sentinel:approval-resolved', { code: 'A1' })
+    for (const end of open) end()
+    await Promise.all([one, two])
+    expect([first, second, third].map(statusOf)).toEqual(['asking', 'asking', 'active'])
+  })
+
+  it('takes turns among goals that matter the same', async () => {
+    const ids = [begin({ title: 'A' }), begin({ title: 'B' })]
+    let count = 0
+    work = async ({ onStep }, update) => { onStep(step(`n${count += 1}`)); await update({ state: 'working', text: 'x' }); return '' }
+    for (let i = 0; i < 4; i += 1) await goals.workOnce(undefined, Date.now() + i * 10)
+    expect(turns.map(turn => ids.indexOf(turn.goalId))).toEqual([0, 1, 0, 1])
+  })
+
+  it('leaves what only the owner decides to the chats with the owner', async () => {
+    const id = begin()
+    const use = async (tool: string, args: object, sessionId: string): Promise<{ ok: boolean, output: string }> => tools.invoke(tool, args as Record<string, unknown>, { sessionId, actor: 'x' })
+    for (const sessionId of [`goal:${id}:turn:1`, 'talk:sub:1234', 'event:plan:1', 'grp:1']) {
+      expect(await use('goal_start', { title: 't', wish: 'w' }, sessionId), sessionId).toMatchObject({ ok: false })
+      expect(await use('goal_answer', { id, decision: 'drop' }, sessionId), sessionId).toMatchObject({ ok: false })
+    }
+    // And the end of a turn to the turn itself.
+    expect(await use('goal_update', { state: 'done', text: 'x' }, 'talk')).toMatchObject({ ok: false, output: expect.stringContaining('only while you work on a goal') })
+    expect(statusOf(id)).toBe('active')
+    expect(await use('goal_answer', { id, decision: 'pause' }, 'talk')).toMatchObject({ ok: true })
+    expect(statusOf(id)).toBe('paused')
+    const started = JSON.parse((await use('goal_start', { title: 'New', wish: 'Do it', limitUsd: 99 }, 'talk')).output) as { id: string }
+    expect(goals.need(started.id)).toMatchObject({ wish: 'Do it', limitUsd: 3 })
+  })
+
+  it('keeps everything that happened, and only adds to it', () => {
+    const id = begin()
+    goals.answer(id, 'Blue')
+    const db = new DatabaseSync(join(folder, 'goals.sqlite'))
+    expect(() => db.exec("UPDATE goal_events SET text = 'x'")).toThrow('stays as it was')
+    expect(() => db.exec('DELETE FROM goal_events')).toThrow('stays as it was')
+    db.close()
+    expect(goals.events(id).map(event => event.text)).toEqual(['Blue'])
+  })
+
+  it('has room for twenty at once', () => {
+    for (let i = 0; i < 20; i += 1) begin()
+    expect(() => begin()).toThrow('20 open goals')
+  })
+
+  it('takes over the projects of an older version, leaves their file alone, and notes there only that one ended', async () => {
+    await kernel.shutdown()
+    const path = join(folder, 'missions.sqlite')
+    const old = new DatabaseSync(path)
+    old.exec(`
+      CREATE TABLE missions (id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', priority INTEGER NOT NULL DEFAULT 3, blocker_reason TEXT NOT NULL DEFAULT '', deliverable_summary TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+      CREATE TABLE mission_steps (mission_id TEXT NOT NULL, step_index INTEGER NOT NULL, title TEXT NOT NULL, verification TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', evidence TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL, PRIMARY KEY (mission_id, step_index)) STRICT;
+      INSERT INTO missions VALUES ('msn_1', 'Trip', 'Plan the trip', 'active', 4, '', '', 10, 20), ('msn_2', 'Garden', 'Plant it', 'blocked', 3, 'Which roses?', '', 11, 21), ('msn_3', 'Old', 'Did it', 'completed', 3, '', 'All done then.', 1, 2);
+      INSERT INTO mission_steps VALUES ('msn_1', 0, 'Find a train', 'A time is there', 'verified', '9:15 from Union Station', 15), ('msn_1', 1, 'Book a room', '', 'in_progress', '', 16);
+    `)
+    old.close()
+    const before = readFileSync(path)
+    await boot()
+    expect(goals.need('msn_1')).toMatchObject({ status: 'active', wish: 'Plan the trip', priority: 4, notes: '- [x] Find a train (done when: A time is there): 9:15 from Union Station\n- [ ] Book a room' })
+    expect(goals.need('msn_2')).toMatchObject({ status: 'asking', why: 'Which roses?' })
+    expect(goals.need('msn_3')).toMatchObject({ status: 'done', result: 'All done then.' })
+    expect(readFileSync(path).equals(before)).toBe(true)
+
+    work = async (_turn, update) => { await update({ state: 'done', text: 'Room booked.' }); return '' }
+    expect((await goals.workOnce('msn_1')).outcome).toBe('done')
+    const row = (id: string): unknown => { const db = new DatabaseSync(path); try { return db.prepare('SELECT status, deliverable_summary FROM missions WHERE id = ?').get(id) } finally { db.close() } }
+    expect(row('msn_1')).toEqual({ status: 'completed', deliverable_summary: 'Room booked.' })
+    expect(row('msn_2')).toEqual({ status: 'blocked', deliverable_summary: '' })
+
+    // The owner went back to the old version for a day, and it went on with the garden.
+    await kernel.shutdown()
+    const again = new DatabaseSync(path)
+    again.exec(`UPDATE missions SET status = 'active', blocker_reason = '', updated_at = ${Date.now() + 1000} WHERE id = 'msn_2'; INSERT INTO mission_steps VALUES ('msn_2', 0, 'Buy roses', '', 'verified', 'Red ones', 30)`)
+    again.close()
+    await boot()
+    expect(goals.need('msn_2')).toMatchObject({ status: 'active' })
+    expect(goals.need('msn_2').notes).toContain('Buy roses: Red ones')
+    expect(goals.need('msn_1').status).toBe('done')
+  })
+
+  it('begins at once and goes on without a pause, and rests while its ability is switched off', async () => {
+    await kernel.shutdown()
+    // A look every hour. Nothing here waits for one.
+    await boot({ everyMs: 3_600_000 })
+    let count = 0
+    work = async ({ onStep }, update) => { onStep(step(`n${count += 1}`)); await update(count < 3 ? { state: 'working', text: 'x' } : { state: 'done', text: 'All.' }); return '' }
+    const id = begin()
+    await expect.poll(() => statusOf(id)).toBe('done')
+    expect(count).toBe(3)
+    kernel.require<AbilityRegistry>('abilities').turn('projects', false)
+    begin()
+    expect((await goals.workOnce()).outcome).toBe('switched-off')
+  })
+})

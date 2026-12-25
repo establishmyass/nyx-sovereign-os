@@ -15,12 +15,13 @@ import { CHOICE_IDS, PROVIDER_TIERS, WORKING_ROLES, providerName, routeForChoice
 const WORK: readonly (readonly [ModelRoleId, string])[] = [
   ['coordinator', 'Talking with you'],
   ['companion', 'Helpers'],
-  ['researcher', 'Research'],
-  ['architect', 'Planning'],
-  ['coder', 'Projects and code'],
+  ['architect', 'Hard thinking'],
+  ['coder', 'Goals'],
   ['vision-gui', 'Looking at pictures'],
   ['heartbeat-daemon', 'Plans and background work'],
 ]
+/** Helpers from before still have the work called research. It goes along with the hard thinking. */
+const WITH: Partial<Readonly<Record<ModelRoleId, readonly ModelRoleId[]>>> = { architect: ['architect', 'researcher'] }
 /** With these, the key or the address is wrong. An empty account or a busy hour says nothing against them. */
 const REFUSED: ReadonlySet<LlmProblemKind> = new Set(['no-key', 'refused-key', 'not-allowed'])
 const NO_CHAT = /embed|whisper|tts|rerank|moderation|image|audio|speech/i
@@ -222,7 +223,7 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     /** Which model does a kind of work. `all` is everything that she does for the owner. */
     post('/api/models/work', async (body) => {
       const route = text(body.route)
-      const roles = body.id === 'all' ? WORKING_ROLES : WORK.filter(([id]) => id === body.id).map(([id]) => id)
+      const roles = body.id === 'all' ? WORKING_ROLES : WORK.filter(([id]) => id === body.id).flatMap(([id]) => WITH[id] ?? [id])
       if (roles.length === 0) throw new RequestError('There is no such work.')
       if (route === '') {
         for (const role of roles) useUsual(role)

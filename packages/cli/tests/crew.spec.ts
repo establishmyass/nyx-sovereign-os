@@ -77,7 +77,7 @@ describe('playbooks and helpers', () => {
 
   it('lets nothing take the place of something else that only looks the same', async () => {
     const names = async (): Promise<string[]> => { const crew = await get('/api/crew'); return [...crew.playbooks, ...crew.helpers].map((item: any) => `${item.name}: ${item.steps ?? item.job}`).sort() }
-    for (const [name, job] of [['Ân', 'one'], ['An', 'two']]) await post('/api/crew/helper', { name, job, budget: 1, role: 'companion', reach: 'web' })
+    for (const [name, job] of [['Ân', 'one'], ['An', 'two']]) await post('/api/crew/helper', { name, job, budget: 1, reach: 'web' })
     const manage = async (args: object): Promise<string> => (await os.tools.invoke('teammate_manage', args as Record<string, unknown>, { sessionId: 's', actor: 'owner' })).output
     expect(await manage({ op: 'create', name: 'an', personaPrompt: 'three' })).toContain('already')
     const { helpers } = await get('/api/crew')
@@ -102,6 +102,24 @@ describe('playbooks and helpers', () => {
     const read = await post('/api/crew/playbook/read', { file: '---\r\nname: "pdf-forms"\r\ndescription: >-\r\n  Fill in forms.\r\n  Use it for PDF files.\r\nlicense: MIT\r\n---\r\n\r\n# Forms\r\nDo this.' })
     expect(read).toMatchObject({ name: 'pdf-forms', description: 'Fill in forms. Use it for PDF files.', words: [], steps: '# Forms\r\nDo this.' })
     expect((await get('/api/crew')).playbooks).toEqual([])
+  })
+
+  it('lets the owner choose how well a helper thinks, and keeps the model of one from before', async () => {
+    const roles = (): Record<string, string> => Object.fromEntries(os.agent.listTeammates().map(({ name, role }) => [name, role]))
+    os.agent.upsertTeammate({ id: 'old', name: 'Scout', role: 'researcher', personaPrompt: 'You look things up.' })
+    os.agent.upsertTeammate({ id: 'older', name: 'Smith', role: 'coder', personaPrompt: 'You write code.' })
+    const { helpers, hasOwnModel } = await get('/api/crew')
+    expect(helpers.map((helper: any) => [helper.name, helper.thinks])).toEqual([['Scout', 'strong'], ['Smith', 'usual']])
+    expect(hasOwnModel).toBe(false)
+    await post('/api/crew/helper', { id: 'old', name: 'Scout', job: 'You look things up.', thinks: 'strong', budget: 2, reach: 'web' })
+    await post('/api/crew/helper', { id: 'older', name: 'Smith', job: 'You write code.', thinks: 'strong', budget: 1 })
+    expect(roles()).toEqual({ Scout: 'researcher', Smith: 'architect' })
+    await post('/api/crew/helper', { id: 'old', name: 'Scout', job: 'You look things up.', thinks: 'usual', budget: 2, reach: 'web' })
+    await os.tools.invoke('teammate_manage', { op: 'create', name: 'Ada', personaPrompt: 'You add.', thinks: 'at home' }, { sessionId: 's', actor: 'owner' })
+    expect(roles()).toEqual({ Ada: 'private-local', Scout: 'companion', Smith: 'architect' })
+    const { output } = await os.tools.invoke('teammate_manage', { op: 'list' }, { sessionId: 's', actor: 'owner' })
+    expect(output).toContain('at home')
+    expect(output).not.toContain('private-local')
   })
 
   it('gives a helper a job, a chat, its own reach and its own limit', async () => {

@@ -192,6 +192,8 @@ export class NyxSentinelService extends BaseNyxService {
         callId,
         argsHash,
         durable: req.ctx.durable === true,
+        // Work on a goal has the time to wait for a yes. Meanwhile she works on another one.
+        ...(req.ctx.sessionId.startsWith('goal:') ? { waitMs: 86_400_000 } : {}),
       })
       : this.waitAgain(earlier)
     const status = await this.waitForDecision(approval, promise, req.ctx.signal)
@@ -784,9 +786,9 @@ export class NyxSentinelService extends BaseNyxService {
     if (toolName === 'schedule_manage' && (args.op === undefined || args.op === 'create' || args.op === 'update')) {
       const plan = id ?? String(args.id ?? '')
       if (plan !== '') mark(`plan:${plan}`)
-    } else if (toolName.startsWith('mission_') && toolName !== 'mission_list') {
-      const project = id ?? String(args.missionId ?? args.id ?? '')
-      if (project !== '') mark(`project:${project}`)
+    } else if (toolName.startsWith('goal_') && toolName !== 'goal_list') {
+      const goal = id ?? String(args.id ?? '')
+      if (goal !== '') mark(`project:${goal}`)
     } else if (toolName === 'memory_entity_link') {
       for (const key of relationsIn(output)) mark(key)
     } else if (id !== undefined && KEEPS_WORDS.test(toolName) && args.pinned !== true && !(toolName === 'tracker_change' && args.title === undefined && args.columns === undefined)) {
@@ -1091,7 +1093,7 @@ function wordsToKeep(toolName: string, args: Readonly<Record<string, unknown>>):
 const relationsIn = (output: string): string[] => [...output.matchAll(/"fromEntityId":\s*"([^"]+)"[\s\S]*?"relation":\s*"([^"]*)"[\s\S]*?"toEntityId":\s*"([^"]+)"/g)].map(([, from, relation, to]) => `item:relation:${from}:${relation}:${to}`)
 /** Everything in the answer of a step that could carry a mark. */
 function keysIn(toolName: string, output: string): string[] {
-  const keys = [...output.matchAll(/"(?:id|missionId)":\s*"([^"]+)"/g)].flatMap(match => [`item:${match[1]}`, `project:${match[1]}`])
+  const keys = [...output.matchAll(/"id":\s*"([^"]+)"/g)].flatMap(match => [`item:${match[1]}`, `project:${match[1]}`])
   if (toolName === 'memory_entity_graph') keys.push(...relationsIn(output))
   if (/^(?:fs_read|fs_search|data_query)$/.test(toolName)) keys.push(...pathsIn(output).map(path => `file:${path}`))
   return [...new Set(keys)]

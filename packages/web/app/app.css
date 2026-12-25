@@ -359,6 +359,7 @@ html[data-size=huge] .sides a { flex: 1 0 auto; min-width: 5rem; padding-inline:
 .moons button[aria-checked=true] { box-shadow: 0 0 0 2px var(--text); }
 .fold > summary { user-select: none; }
 .fold-body { display: grid; gap: .8rem; padding: .25rem 1.1rem 1.1rem; }
+.as-written { white-space: pre-wrap; overflow-wrap: anywhere; }
 .create .page { gap: 1.3rem; padding-bottom: 1rem; }
 .create .preview { margin-top: -1rem; }
 .create textarea { background: var(--group); border-radius: 1.35rem; padding: .85rem 1.1rem; }

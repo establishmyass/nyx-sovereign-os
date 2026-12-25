@@ -127,35 +127,41 @@ describe('what she sees and does every day', () => {
     expect(standin?.requests).toHaveLength(1)
   })
 
-  it('works on a mission step by step, and calls a step done only with proof', async () => {
+  it('works on a goal in turns of its own, ends it only after a second look, and starts it only for the owner', async () => {
+    const update = (args: object): StandinReply => ({ toolCalls: [{ name: 'goal_update', arguments: args as Record<string, unknown> }] })
     await boot([
+      { toolCalls: [{ name: 'goal_start', arguments: { title: 'Two files', wish: 'Both files in the workspace, b.txt empty', doneWhen: 'a.txt holds one line' } }] },
+      { content: 'I am on it.' },
       { toolCalls: [{ name: 'fs_write', arguments: { path: 'a.txt', content: 'one' } }] },
-      { content: 'I wrote it.\n\n**VERIFIED:** a.txt holds one line.' },
-      { content: 'I think that is fine.' },
-      { content: 'Should be fine, yes.' },
-      { content: 'I looked at it.' },
-      { content: '**FOR THE OWNER:** Both files are in the workspace. b.txt is empty, as you wanted.\n\nVERIFIED: b.txt is there and empty.' },
+      update({ state: 'working', text: 'a.txt is there.', notes: '- [x] a.txt\n- [ ] b.txt' }),
+      { content: 'More later.' },
+      { toolCalls: [{ name: 'goal_start', arguments: { title: 'More', wish: 'Spend more' } }] },
+      update({ state: 'done', text: 'Both files are in the workspace.' }),
+      { content: 'Done.' },
+      { toolCalls: [{ name: 'fs_read', arguments: { path: 'a.txt' } }] },
+      { content: 'I read a.txt.\nMET: a.txt holds one line' },
     ])
     const alerts: string[] = []
-    const said: string[] = []
-    os.kernel.on<{ title: string, body: string }>('pulse:notify', (alert) => { alerts.push(alert.title); said.push(alert.body) })
+    os.kernel.on<{ title: string, body: string }>('pulse:notify', ({ title, body }) => { alerts.push(`${title}: ${body}`) })
     os.pulse.setQuietHours({ startHour: 0, endHour: 0, timeZone: 'UTC' })
-    const mission = os.missions.createMission({ title: 'Two files', objective: 'Both files are there.', steps: [{ title: 'Write a.txt', verification: 'It holds one line.' }, { title: 'Write b.txt' }] })
-    expect((await os.missions.runAutopilotStep()).outcome).toBe('verified')
-    expect(os.missions.getMission(mission.id)?.steps[0]?.evidence).toBe('a.txt holds one line.')
-    expect((await os.missions.runAutopilotStep()).outcome).toBe('blocked')
-    expect(seen(2)).toContain('Done before: Write a.txt. a.txt holds one line.')
-    // She was asked once more for the last line before the owner heard about it.
-    expect(seen(3)).toContain('You stopped before the last line')
-    expect(alerts).toEqual(['Stuck: Two files'])
-
-    os.missions.resumeMission(mission.id, 'b.txt may stay empty.')
-    expect((await os.missions.runAutopilotStep()).outcome).toBe('completed')
-    expect(seen(4)).toContain('The owner added: b.txt may stay empty.')
-    expect(alerts).toEqual(['Stuck: Two files', 'Done: Two files'])
-    expect(said.at(-1)).toBe('Both files are in the workspace. b.txt is empty, as you wanted.')
-    expect(seen(0)).not.toContain('FOR THE OWNER')
-    expect(seen(4)).toContain('FOR THE OWNER')
+    expect(await say('Make both files')).toBe('I am on it.')
+    expect((await os.goals.workOnce()).outcome).toBe('went-on')
+    expect((await os.goals.workOnce()).outcome).toBe('done')
+    // The second turn knows what the first one wrote down, and nothing of the chat.
+    expect(seen(5)).toContain('- [ ] b.txt')
+    expect(seen(5)).not.toContain('Make both files')
+    // Work in the background gives itself no more work.
+    expect(seen(6)).toContain('Only in a chat with the owner')
+    expect(os.goals.list()).toHaveLength(1)
+    // The one who looks it over can only read, and sees what the steps answered.
+    const looksOver = (standin?.requests[8]?.tools ?? []).map(tool => tool.function.name)
+    expect(looksOver).toContain('fs_read')
+    expect(looksOver.filter(name => /write|edit|exec|browser|send|draft_stage|goal|tool_search|delegate/.test(name))).toEqual([])
+    expect(alerts).toEqual(['Done: Two files: Both files are in the workspace.'])
+    // None of it stands among the chats of the owner, or comes up when they look for a word in there.
+    const { chats } = await (await fetch(`${os.http.baseUrl}/api/home`, { headers: { authorization: 'Bearer day-token-0123456789' } })).json() as { chats: { id: string }[] }
+    expect(chats.map(chat => chat.id)).toEqual(['s'])
+    expect(new Set(os.agent.searchSessions('files').map(hit => hit.sessionId))).toEqual(new Set(['s']))
   })
 
   it('never asks the owner about a message through an app that isn\'t connected', async () => {

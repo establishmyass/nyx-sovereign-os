@@ -10,10 +10,20 @@ const SCREENS = [['/', 'Nyx'], ['/activity', 'Activity'], ['/plans', 'What she d
 /** Names that are the same in every language. */
 const NAMES = /\b(?:Nyx|Sam|AI|Notion|Todoist|Google Drive|Git|Linear|Zapier|English|CalDAV|Nextcloud|Telegram|Discord|Slack|WhatsApp|Gmail|Outlook|iCloud|Yahoo|Fastmail|SearXNG|Brave(?: Search)?|Tavily|Exa|Firecrawl|DuckDuckGo|OpenRouter|Anthropic|Google|Grok|DNS|Weber|nyx|json|Telegram|Discord|Slack|BotFather|newbot|Start|Billing|Top up|API|DeepSeek|OpenAI|Gemini|Claude|Max|Ultra|ChatGPT|Pro|GitHub|Copilot|OAuth|MCP|iPhone|IMAP|GB|MIT|America|Chicago|Etc|UTC|App|SKILL|md|The check|SQL|SSH|Tab|Mistral|Kimi|GLM|Qwen|Groq|Home Assistant)\b/g
 
-export default async function ({ page, api, folder }) {
+export default async function ({ page, api, answer, until, folder }) {
   const set = (name, value) => page.run(`localStorage.setItem('nyx.${name}', '${value}')`)
   const browser = await startBrowserStandin(join(folder, 'browser'))
   await api('/api/logins/save', { site: 'shop.example', user: 'sam@example.com', password: 'only for this check', code: 'JBSWY3DPEHPK3PXP' })
+  // One goal in each state that the owner can see.
+  const goals = async () => (await api('/api/activity')).goals
+  const states = { asking: 'Taxes', waiting: 'Popup', paused: 'Garage' }
+  for (const [state, title] of Object.entries(states)) {
+    answer(new RegExp(`Work on ${title}`), { toolCalls: [{ name: 'goal_start', arguments: { title, wish: title } }] }, { content: title })
+    answer(new RegExp(`\\[Goal\\] "${title}"`), { toolCalls: [{ name: 'goal_update', arguments: { state: state === 'waiting' ? 'waiting' : 'stuck', text: title, notes: title } }] }, { content: title })
+    await api('/api/messages', { text: `Work on ${title}`, sessionId: 'every-screen' })
+    await until(`${title} is there`, async () => (await goals()).some(goal => goal.title === title && goal.status !== 'active'))
+  }
+  await api('/api/activity/goal', { id: (await goals()).find(goal => goal.title === states.paused).id, decision: 'pause' })
   try {
     for (const size of ['phone', 'desktop']) {
       await page.size(size)
@@ -45,6 +55,7 @@ export default async function ({ page, api, folder }) {
     }
   } finally {
     for (const name of ['lang', 'theme', 'size']) await page.run(`localStorage.removeItem('nyx.${name}')`)
+    for (const { id } of await goals()) await api('/api/activity/goal', { id, decision: 'drop' })
     for (const { id } of (await api('/api/logins')).logins) await api('/api/logins/remove', { id })
     await browser.close()
   }

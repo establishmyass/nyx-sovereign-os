@@ -22,7 +22,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 76
 | `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
-| `missions` | Projects with several steps, and proof for each step. |
+| `goals` | What she works on by herself until it is there, with a limit for each. |
 | `mesh` | The owner's other computers: pairing, models that run there, and Home Assistant. |
 | `web` | The app, its API and alerts by Web Push. |
 | `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |
@@ -83,6 +83,25 @@ Every message goes through the same five phases, each in a file of its own under
 - **Keys in what she reads** (`packages/kernel/src/hidden-secrets.ts`): a token in a file or in what a program prints is replaced by a sign before a model, the database or a log sees it. She can write the sign into a command or a file of her workspace. The shield judges the step with the real key, and the owner sees the sign.
 
 A few files here come from Alma. `NOTICE` names each one, and `pnpm run verify:pure` checks that the list is right.
+
+## How she works on a goal
+
+A goal is what the owner wants to have in the end, in their words. There is no list of steps that she has to follow: she works in turns, and each turn is a new conversation that begins with the goal, her own notes and what happened since. So a long job never fills a conversation, and a restart costs at most one turn.
+
+The model does the work, and `packages/goals/src/work.ts` decides in code how it goes on:
+
+- **She ends a turn with `goal_update`:** more to do, waiting until a time, stuck, or done. Without that she is asked once.
+- **Done** counts only after a second look by a new conversation. It can only read, and sees what the last steps really answered. It says met, not yet or impossible. After three times not yet, the owner decides.
+- **Limits:** each goal has a sum of money and a number of turns, with all that its helpers used. They are checked before a turn begins. When one is reached, the owner is asked, and "go on" gives as much again.
+- **Going in circles:** the results of the steps are compared with all earlier ones of this goal. Three turns in a row without anything new, and the owner is asked, whatever she says about them.
+- **Broken off:** after an error the next try comes after one minute and then after five. The third one goes to the owner. When a restart cuts a turn off, the next turn hears which steps it did, and which one may or may not have worked.
+- **A question for a yes** waits up to a day. Meanwhile another goal goes on, three at most.
+
+Everything that happens to a goal is a line in `goal_events`, and the database refuses to change or delete one. Only a chat with the owner can start a goal, answer for them or give it more money, so no page that she reads in the background can. What the shield knows about outside text goes with the goal from turn to turn.
+
+Helpers have no roles. What a helper is stands in its job, in words. The only thing to choose from a list is how well it thinks (`packages/agent/src/thinking.ts`), and the owner decides which model that means.
+
+Projects from an earlier version are taken over as goals, with their steps as notes. Their old file stays as it is, apart from a note that one ended, so going back to that version loses nothing.
 
 ## How a step gets its yes
 
