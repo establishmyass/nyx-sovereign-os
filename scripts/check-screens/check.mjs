@@ -205,6 +205,7 @@ try {
       failed += 1
       console.log(`Open or failed requests: ${[...page.requests.values()].slice(-15).join(' | ')}`)
       console.log(`FAILED  ${title}\n        ${String(error.message).replaceAll('\n', '\n        ')}`)
+      if (page.problems.length > 0) console.log(`        The page reported: ${page.problems.join('\n        ')}`)
       await page.shot(`failed-${file.replace('.mjs', '')}`).catch(() => undefined)
     }
   }
