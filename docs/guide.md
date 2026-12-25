@@ -6,8 +6,9 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [The app](#the-app)
 - [What she asks before doing](#what-she-asks-before-doing)
 - [Memory](#memory)
-- [Plans, playbooks, helpers and projects](#plans-playbooks-helpers-and-projects)
+- [Plans, helpers and projects](#plans-helpers-and-projects)
 - [Mail, calendar and web search](#mail-calendar-and-web-search)
+- [Plugins and skills](#plugins-and-skills)
 - [Library](#library)
 - [Chat apps](#chat-apps)
 - [AI models](#ai-models)
@@ -58,9 +59,10 @@ The first start prints a setup link. Open it to choose a password and add your a
 
 - **Home:** Nyx, what waits for you, and your chats with her and her helpers.
 - **Menu:** Activity, Plans, Memory, Library, Helpers and Connections, all your chats, and the settings.
-- **Her page:** press her face. It shows what she did, day by day, what she plans, what she remembers, and how she does things your way.
+- **Her page:** press her face. It shows what she did, day by day, what she plans, and what she remembers.
+- **Connections:** everything that she can use, in one place: the apps that she reaches, her plugins and her skills.
 - **Settings:** the look, language and text size of the app, alerts, who she is, her AI model, what she may do, voice, quiet hours, connections, security and backups.
-- **Advanced:** every other setting, plugin and log, at the end of the settings.
+- **Advanced:** every other setting and log, at the end of the settings.
 
 Chats that you opened stay readable without a connection. A message that you write there is sent when the connection is back.
 
@@ -94,10 +96,9 @@ She reads the whole conversation word for word, also a long one. Only when it is
 
 She knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 
-## Plans, playbooks, helpers and projects
+## Plans, helpers and projects
 
 - **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service. What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
-- **Playbooks:** how you want a kind of job done. Write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
 - **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work.
 - **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under **Activity** and answer it there.
 
@@ -106,6 +107,15 @@ She knows when each message was sent, in the time zone of the device you used la
 Under **Connections** you connect Gmail, Outlook, iCloud, Yahoo, Fastmail or any provider with IMAP and CalDAV, or add a calendar by its private link. She finds and reads mail, sees where events overlap, and prepares answers and events. Each one shows as a card in the chat, where you send it, change it or say no. Passwords stay encrypted on your server and never reach the AI model. What she reads does go to the model.
 
 She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
+
+## Plugins and skills
+
+Both stand under **Connections**. Nothing there is on before you pick it.
+
+- **Plugins** give her tools of services that you use. With Notion, Todoist and Linear you only sign in there, in your browser, and choose what she may see. GitHub and Zapier give you a token to paste. For any other one, paste what its guide shows: an address, a command, or the block with `mcpServers`. She counts a plugin as added only when it answers. You can look at its tools, switch it off, or remove it, and then its keys are gone too.
+- **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
+
+A plugin that is a program runs on her server. It sees only the keys that you give it, not hers. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
 
 ## Library
 
