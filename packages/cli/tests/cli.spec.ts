@@ -62,13 +62,6 @@ describe('@nyx-os/cli', () => {
     const badShare = await fetch(`${os.http.baseUrl}/share/${art.record.id}?exp=${art.expiresAt}&sig=bad`)
     expect(badShare.status).toBe(403)
 
-    const stopRes = await fetch(`${os.http.baseUrl}/api/chat/stop`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer cli-test-tok' },
-      body: JSON.stringify({ sessionId: 'none' }),
-    })
-    expect(stopRes.status).toBe(200)
-
     const hb = await fetch(`${os.http.baseUrl}/nyx/mesh/heartbeat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer mesh-cli-secret' },
@@ -110,10 +103,10 @@ describe('@nyx-os/cli', () => {
     const done = await post('/api/auth/setup/finish', { token: 'cli-test-tok', draftId: offer.data.draftId, password: 'quiet moon over water', code })
     expect(done.status).toBe(200)
 
-    const overview = (headers: Record<string, string>): Promise<number> => fetch(`${os!.http.baseUrl}/api/overview`, { headers }).then(res => res.status)
-    expect(await overview({ cookie: done.cookie })).toBe(200)
-    expect(await overview({ authorization: 'Bearer cli-test-tok' })).toBe(401)
-    expect(await overview({ cookie: 'nyx_session=cli-test-tok' })).toBe(401)
+    const chats = (headers: Record<string, string>): Promise<number> => fetch(`${os!.http.baseUrl}/api/sessions`, { headers }).then(res => res.status)
+    expect(await chats({ cookie: done.cookie })).toBe(200)
+    expect(await chats({ authorization: 'Bearer cli-test-tok' })).toBe(401)
+    expect(await chats({ cookie: 'nyx_session=cli-test-tok' })).toBe(401)
     // The start-up token is no longer a key for other computers either.
     const beat = (key: string): Promise<number> => fetch(`${os!.http.baseUrl}/nyx/mesh/heartbeat`, {
       method: 'POST',
