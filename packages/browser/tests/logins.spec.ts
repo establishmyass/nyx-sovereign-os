@@ -101,8 +101,10 @@ describe('the owner\'s logins for websites', () => {
       expect(standin.filled).toEqual({ 'user': 'sam', 'password[0]': 'quiet moon' })
       expect(standin.hand.at(-1)).toMatchObject({ type: 'keyUp', key: 'Enter' })
       said += (await browser.open('one', 'shop.example/code')).text
+      // The code changes every 30 seconds, maybe right now.
+      const before = book.secrets(id).code
       said += (await browser.signIn('one')).text
-      expect(standin.filled.code).toBe(book.secrets(id).code)
+      expect([before, book.secrets(id).code]).toContain(standin.filled.code)
       expect(said).toContain('Filled in the user name and the password for shop.example')
       expect(said).not.toMatch(/quiet moon/)
       expect(said).not.toContain(standin.filled.code)
