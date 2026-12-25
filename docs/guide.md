@@ -77,6 +77,8 @@ In a chat you can change your last message, have her answer again, rename the ch
 
 On a server she has a workspace of her own: a container where she runs programs, installs them, and writes and deletes files without asking. Nothing else is in there. Your memory, keys, sign-ins and home network can't be reached from it, only the internet. The files in it can, so a program that she installs could read an attachment that she saved there.
 
+A file that you attach in a chat, such as a photo or a table, stays with your memory first, for a month at most. She puts it into her workspace only when she wants to work on it with a program.
+
 She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
 
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
