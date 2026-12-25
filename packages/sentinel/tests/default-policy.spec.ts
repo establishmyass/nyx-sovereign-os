@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry, defineTool } from '@nyx-os/kernel'
-import { NyxSentinelService, buildPolicyRules, type PendingImApproval, type SentinelRule } from '../src/index.ts'
+import { NyxSentinelService, buildPolicyRules, readPolicy, type PendingImApproval, type SentinelRule } from '../src/index.ts'
 
 describe('what Nyx asks about first', () => {
   let kernel: NyxKernel
@@ -107,5 +107,22 @@ describe('what Nyx asks about first', () => {
     expect(await run('bash_exec', { command: 'make deploy' })).toBe(true)
     expect(asked[0]?.detail).toContain('make deploy')
     expect(asked[0]?.reason).toBe('She wants to run a command on the server.')
+  })
+  const choicesOf = (saved: Record<string, unknown>): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }).map(({ id, choice }) => [id, choice]))
+
+  it('lets one choice stand for every step that reaches other people, and a choice of its own go before it', () => {
+    expect(choicesOf({})).toMatchObject({ messages: 'ask', sharing: 'ask', devices: 'ask' })
+    expect(choicesOf({ outsideSteps: 'go' })).toMatchObject({ messages: 'allow', sharing: 'allow', devices: 'ask', commands: 'ask', tools: 'ask', 'own-requests': 'ask' })
+    expect(choicesOf({ outsideSteps: 'go', policy: { sharing: 'deny' } })).toMatchObject({ messages: 'allow', sharing: 'deny' })
+    for (const odd of ['yes', true, 1, null, { go: true }]) expect(choicesOf({ outsideSteps: odd }).messages).toBe('ask')
+  })
+
+  it('keeps the stricter one of two old choices, and never lets her say yes to herself', () => {
+    expect(choicesOf({ policy: { remote: 'allow', home: 'allow' } }).devices).toBe('allow')
+    expect(choicesOf({ policy: { remote: 'allow' } }).devices).toBe('ask')
+    expect(choicesOf({ policy: { remote: 'allow', home: 'deny' } }).devices).toBe('deny')
+    expect(choicesOf({ policy: { remote: 'deny', devices: 'allow' } }).devices).toBe('allow')
+    expect(choicesOf({ policy: { 'own-requests': 'allow' } })['own-requests']).toBe('ask')
+    expect(choicesOf({ policy: { 'own-requests': 'deny' } })['own-requests']).toBe('deny')
   })
 })

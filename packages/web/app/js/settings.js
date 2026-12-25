@@ -231,10 +231,18 @@ const PAGES = {
     return [picker.preview, picker.animals, picker.moons, picker.more, h('div.foot', {}, button)]
   } },
   model: { title: 'AI model', about: 'She thinks with a model from a provider, using your own key.', build: ({ refresh }) => data => modelPage(data, refresh) },
-  permissions: { title: 'Permissions', build: () => ({ policy }) => [
-    group('', policy.map((/** @type {any} */ item) => selectRow({ title: item.label, options: [['allow', 'Always'], ['ask', 'Ask'], ['deny', 'Never']], value: item.choice, change: value => call('/api/nyx/policy', { id: item.id, choice: value }) })),
-      { note: 'Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it. A few dangerous commands stay blocked either way.' }),
-  ] },
+  permissions: { title: 'Permissions', build: () => ({ policy, outsideSteps }) => {
+    const choices = /** @type {[string, string][]} */ ([['allow', 'Always'], ['ask', 'Ask'], ['deny', 'Never']])
+    const line = (/** @type {any} */ item) => selectRow({ title: item.label, options: item.isOutside ? [['', 'As above'], ...choices] : choices, value: item.isOutside && !item.isOwn ? '' : item.choice, change: value => call('/api/nyx/policy', { id: item.id, choice: value }) })
+    return [
+      group('Steps that reach other people', [
+        selectRow({ title: 'Mail, messages, posts and links', options: [['ask', 'Ask me first'], ['go', 'Go ahead']], value: outsideSteps, change: value => call('/api/nyx/outside-steps', { choice: value }) }),
+        ...policy.filter((/** @type {any} */ item) => item.isOutside).map(line),
+      ], { note: 'With "Go ahead" she writes by herself to people whom you named or wrote to before. She still asks before she writes to somebody new after she read a mail or a page, because that text may have named them.' }),
+      group('Everything else', policy.filter((/** @type {any} */ item) => !item.isOutside).map(line),
+        { note: 'Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it. A few dangerous commands stay blocked either way.' }),
+    ]
+  } },
   voice: { title: 'Voice', about: 'For calls, dictation and reading aloud.', build: ({ refresh }) => data => voicePage(data, refresh) },
   quiet: { title: 'Quiet hours', build: ({ refresh }) => ({ quietHours }) => {
     const hours = /** @type {[string, string][]} */ (Array.from({ length: 24 }, (_hour, hour) => [String(hour), showHour(hour)]))

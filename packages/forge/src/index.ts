@@ -15,6 +15,7 @@ import {
   SettingsStore,
   type ToolRegistry,
 } from '@nyx-os/kernel'
+import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { AccountBook } from './accounts/index.ts'
 import { MaybeSentError } from './accounts/smtp.ts'
 import { createAccountTools } from './accounts/tools.ts'
@@ -324,7 +325,7 @@ export class NyxForgeService extends BaseNyxService {
 
     if (tools !== undefined) {
       if (this.book !== undefined && this.opts.registerTools !== false) {
-        for (const tool of createAccountTools(this.book, timeZone, draft => this.stageDraft(draft))) this.disposers.push(tools.register(tool))
+        for (const tool of createAccountTools(this.book, timeZone, (draft, what, sessionId, people) => this.prepare(draft, what, sessionId, people))) this.disposers.push(tools.register(tool))
       }
       for (const record of this.storeInstance.list()) {
         if (record.enabled) this.mountRecord(record)
@@ -487,13 +488,13 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'connector_execute',
-            description: 'Use Gmail, Google Calendar, Google Drive, Notion, Linear, GitHub or X. Anything that changes or sends something waits as a draft for the owner\'s yes.',
+            description: 'Use Gmail, Google Calendar, Google Drive, Notion, Linear, GitHub or X. Anything that changes or sends something waits as a draft for the owner\'s yes, unless they let you go ahead.',
             parameters: {
               connector: { type: 'string', required: true, enum: ['gmail', 'google_calendar', 'google_drive', 'notion', 'linear', 'github', 'x'] },
               op: { type: 'string', required: true },
               paramsJson: { type: 'string' },
             },
-            execute: async (args) => {
+            execute: async (args, { sessionId }) => {
               const params = parseJsonObject<Record<string, unknown>>(
                 'paramsJson',
                 typeof args.paramsJson === 'string' ? args.paramsJson : undefined,
@@ -503,6 +504,7 @@ export class NyxForgeService extends BaseNyxService {
                 args.connector as ProductivityConnectorKind,
                 String(args.op ?? ''),
                 params,
+                sessionId,
               )
             },
           })),
@@ -601,6 +603,30 @@ export class NyxForgeService extends BaseNyxService {
     return draft
   }
 
+  /** The owner chose what goes out without a question. Everything else waits for their yes as a draft. */
+  private async prepare(input: StageDraftInput, what: string, sessionId: string, people: readonly string[] = []): Promise<object> {
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const group = /^(?:calendar|google_calendar):/.test(input.kind) ? 'mailbox' : 'messages'
+    const waits = ({ id }: ActionDraftRecord, problem?: string): object => ({
+      draftId: id, status: 'waits for the owner', ...(problem === undefined ? {} : { problem }),
+      say: `${what} The owner sees it below your answer and can send, change or reject it there. Don't repeat it, and never say that it is done.`,
+    })
+    // Asking the mail server takes a moment, so it comes only when the answer matters.
+    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input))
+    sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `The owner lets her do this by herself: ${input.title} (${input.target})`.slice(0, 300) })
+    const draft = await this.decideDraft({ id: this.store.createDraft(input).id, decision: 'approve', actor: 'nyx' })
+    if (draft.status === 'executed') return { done: true, result: draft.resultOutput, say: 'It is done, because the owner lets you do this by yourself. Tell them in a few words what you did.' }
+    if (draft.status === 'failed') throw new ForgeValidationError(`${draft.resultOutput} Look what became of it before you try again.`)
+    this.kernelRef?.emit('forge:draft-staged', draft)
+    return waits(draft, draft.resultOutput)
+  }
+
+  private async areKnown(people: readonly string[], sessionId: string): Promise<boolean> {
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const known = await Promise.all(people.map(async address => sentinel?.hasNamed(sessionId, address) === true || await this.book?.hasWrittenTo(address) === true))
+    return people.length > 0 && known.every(Boolean)
+  }
+
   listDrafts(status?: ActionDraftStatus): ActionDraftRecord[] {
     return this.store.listDrafts(status)
   }
@@ -692,17 +718,12 @@ export class NyxForgeService extends BaseNyxService {
     connector: ProductivityConnectorKind,
     op: string,
     params: Record<string, unknown>,
+    sessionId: string = '',
   ): Promise<unknown> {
     const key = `${connector}:${op}`
     if (STAGED_WRITE_OPS.has(key)) {
       const target = String(params.to ?? params.summary ?? params.text ?? connector)
-      const draft = this.stageDraft({
-        kind: key,
-        title: `${connector} ${op}`,
-        target,
-        payload: params,
-      })
-      return { staged: true, draft, message: `Write op "${key}" staged for owner approval as draft ${draft.id}.` }
+      return this.prepare({ kind: key, title: `${connector} ${op}`, target, payload: params }, 'It is ready.', sessionId)
     }
     return runProductivityConnector(connector, op, params, {
       resolveSecret: name => this.resolveSecret(name),
