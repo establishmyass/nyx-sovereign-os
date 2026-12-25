@@ -16,7 +16,7 @@ describe('DeepSeek through the OpenAI-compatible driver', () => {
     standin = undefined
   })
 
-  async function boot(replies: readonly StandinReply[], env: Record<string, string> = {}, allowPlanSignIn = true): Promise<NyxLlmService> {
+  async function boot(replies: readonly StandinReply[], env: Record<string, string> = {}): Promise<NyxLlmService> {
     standin = await startDeepSeekStandin({ replies })
     kernel = new NyxKernel()
     kernel.provide('vault', new CredentialsVault({
@@ -24,7 +24,7 @@ describe('DeepSeek through the OpenAI-compatible driver', () => {
       masterKey: 'test',
       env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl, ...env },
     }))
-    return kernel.mount(new NyxLlmService({ allowPlanSignIn }))
+    return kernel.mount(new NyxLlmService())
   }
 
   it('returns the reasoning of earlier turns, which DeepSeek requires once tools are present', async () => {
@@ -79,14 +79,12 @@ describe('DeepSeek through the OpenAI-compatible driver', () => {
       .rejects.toThrow(/402.*Insufficient Balance/)
   })
 
-  it('uses API keys only when plan sign-in is off', async () => {
-    const env = { ANTHROPIC_OAUTH_TOKEN: 'plan-token', COPILOT_GITHUB_TOKEN: 'copilot', OPENAI_OAUTH_TOKEN: 'plan', OPENAI_API_KEY: 'api-key' }
-    const llm = await boot([], env, false)
-    expect(llm.isProviderConfigured('anthropic')).toBe(false)
-    expect(llm.isProviderConfigured('github-copilot')).toBe(false)
-    const openai = await llm.resolveEndpoint('openai/gpt-6.2-sol')
-    expect(openai.oauthToken).toBeUndefined()
-    expect(openai.apiKey).toBe('api-key')
+  it('thinks with API keys only, and never takes the token of a personal plan', async () => {
+    const llm = await boot([], { ANTHROPIC_OAUTH_TOKEN: 'plan-token', COPILOT_GITHUB_TOKEN: 'copilot', GITHUB_COPILOT_TOKEN: 'copilot', XAI_OAUTH_TOKEN: 'plan', OPENAI_OAUTH_TOKEN: 'plan', OPENAI_API_KEY: 'api-key' })
+    for (const provider of ['anthropic', 'xai', 'github-copilot', 'google']) expect(llm.isProviderConfigured(provider), provider).toBe(false)
+    expect(JSON.stringify(await llm.resolveEndpoint('anthropic/claude-opus-5-5'))).not.toContain('plan-token')
+    expect(await llm.resolveEndpoint('openai/gpt-6.2-sol')).toMatchObject({ apiKey: 'api-key' })
+    expect(await llm.missingKey('anthropic/claude-opus-5-5')).toBeDefined()
     expect(llm.isProviderConfigured('deepseek')).toBe(true)
   })
 })

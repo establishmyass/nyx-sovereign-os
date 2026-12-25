@@ -24,7 +24,7 @@ import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
 import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxMissionsService } from '@nyx-os/missions'
 import type { NyxPulseService } from '@nyx-os/pulse'
-import type { NyxRouterService, SubscriptionPlanId } from '@nyx-os/router'
+import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
@@ -37,37 +37,6 @@ const APP_KEYS: Readonly<Record<string, string>> = {
   GEMINI_API_KEY: 'Google Gemini',
   XAI_API_KEY: 'xAI',
   OPENROUTER_API_KEY: 'OpenRouter',
-}
-
-/** Subscription plan OAuth tokens unlocked when plan sign-in is turned on. */
-const PLAN_KEYS: Readonly<Record<string, string>> = {
-  ANTHROPIC_OAUTH_TOKEN: 'Claude Max / Pro (Anthropic)',
-  OPENAI_OAUTH_TOKEN: 'ChatGPT Pro / Plus (OpenAI)',
-  GOOGLE_OAUTH_ACCESS_TOKEN: 'Gemini Ultra (Google)',
-  COPILOT_GITHUB_TOKEN: 'GitHub Copilot',
-  XAI_OAUTH_TOKEN: 'X Premium / SuperGrok (xAI)',
-}
-
-const DEFAULT_SUBSCRIPTIONS: readonly SubscriptionPlanId[] = ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium']
-const VALID_SUB_IDS = new Set<SubscriptionPlanId>([
-  'claude-max',
-  'chatgpt-pro',
-  'gemini-ultra',
-  'x-premium',
-  'magpie-pool',
-  'github-copilot',
-  'kimi-code',
-  'glm-coding-plan',
-  'volcengine-coding-plan',
-  'qwen-token-plan',
-])
-
-function parsePlanSubscriptions(raw: string | undefined): SubscriptionPlanId[] {
-  if (raw === undefined || raw.trim().length === 0) return [...DEFAULT_SUBSCRIPTIONS]
-  return raw
-    .split(',')
-    .map(item => item.trim().toLowerCase() as SubscriptionPlanId)
-    .filter(item => VALID_SUB_IDS.has(item))
 }
 
 /** Where she searches the web. Without any of them she asks DuckDuckGo, which often refuses programs. */
@@ -209,10 +178,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           thinksWith: thinksWith(router(), llm),
           providers: PROVIDER_TIERS.filter(entry => llm?.isProviderConfigured(entry.provider) === true).map(entry => ({ id: entry.provider, label: entry.label })),
           keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
-          planSignIn: {
-            enabled: llm?.allowPlanSignIn ?? false,
-            keys: vault.listSecretStatus(Object.keys(PLAN_KEYS)).map(entry => ({ name: entry.key, label: PLAN_KEYS[entry.key], configured: entry.configured || entry.key === 'COPILOT_GITHUB_TOKEN' && vault.has('GITHUB_COPILOT_OAUTH_TOKEN') })),
-          },
           dailyLimitUsd: router().dailySummary().dailyBudgetUsd,
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
@@ -270,19 +235,9 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       chooseModels(router(), pair, choice)
       return { provider: pair.provider, choice }
     }),
-    post('/api/nyx/plan-sign-in', (body) => {
-      const enabled = body.enabled === true
-      const vault = kernel.require<CredentialsVault>('vault')
-      settings().set('allowPlanSignIn', enabled)
-      kernel.require<NyxLlmService>('llm').setAllowPlanSignIn(enabled)
-      router().setSubscriptions(enabled ? parsePlanSubscriptions(vault.resolve('SOVEREIGN_SUBSCRIPTIONS')) : [])
-      return { enabled }
-    }),
     post('/api/nyx/key', (body) => {
       const name = text(body.name)
-      const isPlanKey = Object.hasOwn(PLAN_KEYS, name)
-      if (!Object.hasOwn(APP_KEYS, name) && !Object.hasOwn(SEARCH_KEYS, name) && !isPlanKey) throw new RequestError('That key can\'t be set here.')
-      if (isPlanKey && !kernel.require<NyxLlmService>('llm').allowPlanSignIn) throw new RequestError('Turn on plan sign-in first.')
+      if (!Object.hasOwn(APP_KEYS, name) && !Object.hasOwn(SEARCH_KEYS, name)) throw new RequestError('That key can\'t be set here.')
       const vault = kernel.require<CredentialsVault>('vault')
       const value = text(body.value)
       if (value === '') vault.deleteSecret(name)

@@ -25,7 +25,7 @@ const WORK: readonly (readonly [ModelRoleId, string])[] = [
 const REFUSED: ReadonlySet<LlmProblemKind> = new Set(['no-key', 'refused-key', 'not-allowed'])
 const NO_CHAT = /embed|whisper|tts|rerank|moderation|image|audio|speech/i
 /** Copilot has a sign-in of its own, and a model on the owner's computer comes with that computer. */
-const ELSEWHERE = new Set(['github-copilot', 'pc-gpu'])
+const ELSEWHERE = new Set(['pc-gpu'])
 const ownId = (id: string): string => `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
 
 const cheapest = (models: readonly CatalogModelSpec[]): string | undefined => {
@@ -93,7 +93,6 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     if (!llm().isProviderConfigured(provider)) throw new RequestError('Add this provider first.')
     return { provider, model }
   }
-  const needPlanSignIn = (): void => { if (!llm().allowPlanSignIn) throw new RequestError('Turn on plan sign-in first.') }
 
   const read = (): object => {
     const routes = new Map(router().listRoleRoutes().map(item => [item.role, item.primaryRoute]))
@@ -239,23 +238,5 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     }),
     /** After too many requests she leaves a provider alone for a while. The owner may know better. */
     post('/api/models/resume', body => ({ resumed: router().clearRouteCooldown(text(body.id)) })),
-
-    post('/api/models/sign-in/copilot', async () => {
-      needPlanSignIn()
-      try {
-        return await llm().oauth.startCopilotDeviceFlow()
-      } catch (error) {
-        throw new RequestError(error instanceof Error ? error.message : String(error))
-      }
-    }),
-    post('/api/models/sign-in/copilot/check', async (body) => {
-      needPlanSignIn()
-      const { status } = await llm().oauth.pollCopilotDeviceFlow(text(body.flowId), vault())
-      return { status, words: status === 'authorized' ? 'Signed in.' : status === 'expired' ? 'The code is no longer valid. Start again.' : status === 'error' ? 'GitHub said no. Start again.' : '' }
-    }),
-    post('/api/models/sign-in/copilot/forget', () => {
-      for (const name of ['GITHUB_COPILOT_OAUTH_TOKEN', 'GITHUB_COPILOT_TOKEN', 'COPILOT_GITHUB_TOKEN', 'NYX_OAUTH_META_GITHUB_COPILOT']) vault().deleteSecret(name)
-      return {}
-    }),
   ]
 }

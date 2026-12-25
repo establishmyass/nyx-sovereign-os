@@ -150,9 +150,8 @@ describe('@nyx-os/cli', () => {
         watchdogIntervalMs: 0,
         schedulerIntervalMs: 0,
       })
-      // A plan token is ignored, and no plan is assumed to pay for the calls.
-      expect(os.llm.allowPlanSignIn).toBe(false)
-      expect(os.router.fleetStatus().subscriptions).toEqual([])
+      // The token of a personal plan is no key, so nothing goes there and every call is paid.
+      expect(os.llm.isProviderConfigured('anthropic')).toBe(false)
 
       const first = await os.agent.chat({ sessionId: 's1', message: 'When is the meeting?' })
       expect(first).toMatchObject({ text: 'At nine.', steps: 2, routeUsed: 'deepseek/deepseek-flash' })

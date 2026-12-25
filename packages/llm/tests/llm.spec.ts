@@ -47,7 +47,7 @@ describe('@nyx-os/llm', () => {
       provider: 'anthropic',
       model,
       baseUrl: mock.baseUrl,
-      oauthToken: 'oauth-tok',
+      apiKey: 'a-key',
     }))
     const out = await llm.complete({
       route: 'anthropic/claude-opus-5-5',
@@ -307,27 +307,19 @@ describe('@nyx-os/llm', () => {
     expect(seenModels).toEqual(['deepseek-flash', 'deepseek-chat', 'deepseek-chat'])
   })
 
-  it('exposes 29 Magpie-aligned presets, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {
+  it('knows 27 providers, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {
     const { PROVIDER_PRESETS, findProviderPreset } = await import('../src/index.ts')
-    expect(PROVIDER_PRESETS.length).toBe(29)
-    expect(findProviderPreset('magpie')?.baseUrl).toBe('http://127.0.0.1:3425/v1')
+    expect(PROVIDER_PRESETS.length).toBe(27)
     expect(findProviderPreset('zai')?.apiKeyEnvs).toContain('ZAI_API_KEY')
     expect(findProviderPreset('volcengine-coding')?.supportsLiveModels).toBe(false)
 
     const llm = new NyxLlmService()
     const origOllama = process.env.OLLAMA_BASE_URL
-    const origMagpieKey = process.env.MAGPIE_API_KEY
-    const origMagpieUrl = process.env.MAGPIE_BASE_URL
     delete process.env.OLLAMA_BASE_URL
-    delete process.env.MAGPIE_API_KEY
-    delete process.env.MAGPIE_BASE_URL
     try {
       expect(llm.isProviderConfigured('ollama')).toBe(false)
-      expect(llm.isProviderConfigured('magpie')).toBe(false)
     } finally {
       if (origOllama !== undefined) process.env.OLLAMA_BASE_URL = origOllama
-      if (origMagpieKey !== undefined) process.env.MAGPIE_API_KEY = origMagpieKey
-      if (origMagpieUrl !== undefined) process.env.MAGPIE_BASE_URL = origMagpieUrl
     }
 
     // Live /models discovery
@@ -365,54 +357,5 @@ describe('@nyx-os/llm', () => {
       route: 'zai/glm-5.4',
       messages: [{ role: 'user', content: 'hi' }],
     })).rejects.toThrow(/HTTP 401/)
-  })
-
-  it('signs in to Copilot with a code, and refreshes a saved sign-in of another plan', async () => {
-    const { mkdtempSync, rmSync } = await import('node:fs')
-    const { tmpdir } = await import('node:os')
-    const { join } = await import('node:path')
-    const { CredentialsVault } = await import('@nyx-os/kernel')
-    const { OAuthSubscriptionBridge } = await import('../src/index.ts')
-
-    const dir = mkdtempSync(join(tmpdir(), 'nyx-oauth-test-'))
-    try {
-      const vault = new CredentialsVault({ homeDir: dir, masterKey: 'oauth-master-test' })
-      const bridge = new OAuthSubscriptionBridge()
-
-      const devStart = await bridge.startCopilotDeviceFlow(async () => new Response(JSON.stringify({
-        device_code: 'dc_123',
-        user_code: 'ABCD-1234',
-        verification_uri: 'https://github.com/login/device',
-        expires_in: 900,
-        interval: 5,
-      }), { status: 200 }))
-      expect(devStart.userCode).toBe('ABCD-1234')
-
-      const devPoll = await bridge.pollCopilotDeviceFlow(devStart.flowId, vault, async (input) => {
-        const u = String(input)
-        if (u.includes('login/oauth/access_token')) {
-          return new Response(JSON.stringify({ access_token: 'gho_mock_tok' }), { status: 200 })
-        }
-        return new Response(JSON.stringify({ token: 'cp_sess_tok', expires_at: Math.floor(Date.now() / 1000) + 1800 }), { status: 200 })
-      })
-      expect(devPoll.status).toBe('authorized')
-      expect(vault.resolve('GITHUB_COPILOT_TOKEN')).toBe('cp_sess_tok')
-
-      vault.setSecret('NYX_OAUTH_META_OPENAI', JSON.stringify({
-        providerId: 'openai', accessKey: 'OPENAI_OAUTH_TOKEN', refreshToken: 'oai_refresh_v1', tokenUrl: 'https://auth.openai.com/oauth/token',
-        clientId: 'cid_test', expiresAt: Date.now() - 10_000, method: 'oauth-pkce',
-      }))
-      const refreshed = await bridge.ensureFreshToken('openai', vault, async () =>
-        new Response(JSON.stringify({
-          access_token: 'oai_access_v2',
-          refresh_token: 'oai_refresh_v2',
-          expires_in: 3600,
-        }), { status: 200 }),
-      )
-      expect(refreshed).toBe(true)
-      expect(vault.resolve('OPENAI_OAUTH_TOKEN')).toBe('oai_access_v2')
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
   })
 })

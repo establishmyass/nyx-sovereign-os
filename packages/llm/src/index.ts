@@ -18,7 +18,6 @@ import {
 import { streamAnthropic } from './drivers/anthropic.ts'
 import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
-import { OAuthSubscriptionBridge } from './oauth.ts'
 import { LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem } from './problems.ts'
 import {
   LlmHttpError,
@@ -32,11 +31,6 @@ import {
   type ResolvedEndpoint,
 } from './types.ts'
 
-export {
-  OAuthSubscriptionBridge,
-  type CopilotDevicePollResult,
-  type CopilotDeviceStartResult,
-} from './oauth.ts'
 export {
   PROVIDER_PRESETS,
   enrichRawModelId,
@@ -128,17 +122,8 @@ export type SpeechSynthesizer = (input: {
   readonly signal?: AbortSignal
 }) => Promise<{ mimeType: string; dataBase64: string; provider: string }>
 
-/** Credentials that come from signing in to a personal plan instead of from an API key. */
-const PLAN_SIGN_IN_SECRET = /^(?:[A-Z0-9_]+_OAUTH_TOKEN|GOOGLE_OAUTH_ACCESS_TOKEN|GITHUB_COPILOT_TOKEN|COPILOT_GITHUB_TOKEN)$/
-
-export interface NyxLlmOptions {
-  /** Let models use credentials from a personal plan sign-in. When false, only API keys count. Default true. */
-  readonly allowPlanSignIn?: boolean
-}
-
-/** Sovereign LLM service managing native protocol drivers, 29 Magpie-aligned presets, live discovery, and waterfall hooks. */
+/** Talks to the AI models. They run on API keys. A personal plan works only inside the company's own programs, so none is used here. */
 export class NyxLlmService extends BaseNyxService {
-  readonly oauth = new OAuthSubscriptionBridge()
   private readonly endpointOverrides = new Map<string, DynamicEndpointResolver>()
   private readonly customDrivers = new Map<string, StreamDriver>()
   private readonly customProviders = new Map<string, CustomProviderRecord>()
@@ -148,20 +133,8 @@ export class NyxLlmService extends BaseNyxService {
   private audioTranscriber: AudioTranscriber | undefined
   private speechSynthesizer: SpeechSynthesizer | undefined
 
-  private planSignInAllowed: boolean
-
-  /** False when models may only use API keys. */
-  get allowPlanSignIn(): boolean {
-    return this.planSignInAllowed
-  }
-
-  setAllowPlanSignIn(allowed: boolean): void {
-    this.planSignInAllowed = allowed
-  }
-
-  constructor(options: NyxLlmOptions = {}) {
+  constructor() {
     super('llm')
-    this.planSignInAllowed = options.allowPlanSignIn ?? true
   }
 
   /** Register a dynamic endpoint resolver (used by Mesh/Router for tunneled home PC GPU). */
@@ -217,7 +190,6 @@ export class NyxLlmService extends BaseNyxService {
     if (preset !== undefined) {
       // A computer at home needs its address. The settings of every server name a key for it, also where there is none.
       if (preset.id === 'pc-gpu' && preset.baseUrlEnv !== undefined) return Boolean(this.resolveSecret(preset.baseUrlEnv)?.trim())
-      if (this.firstConfiguredSecret(preset.oauthTokenEnvs) !== undefined) return true
       if (this.firstConfiguredSecret(preset.apiKeyEnvs) !== undefined) return true
       if (preset.keyOptional === true && preset.baseUrlEnv !== undefined) {
         return Boolean(this.resolveSecret(preset.baseUrlEnv)?.trim())
@@ -238,7 +210,6 @@ export class NyxLlmService extends BaseNyxService {
   }
 
   private resolveSecret(key: string): string | undefined {
-    if (!this.allowPlanSignIn && PLAN_SIGN_IN_SECRET.test(key)) return undefined
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     return vault !== undefined ? vault.resolve(key) : process.env[key]
   }
@@ -265,7 +236,6 @@ export class NyxLlmService extends BaseNyxService {
     }
     const preset = findProviderPreset(provider)
     if (preset !== undefined) {
-      const oauthToken = this.firstConfiguredSecret(preset.oauthTokenEnvs)
       const apiKey = this.firstConfiguredSecret(preset.apiKeyEnvs) ?? preset.defaultApiKey
       const envBaseUrl = preset.baseUrlEnv !== undefined ? this.resolveSecret(preset.baseUrlEnv)?.trim() : undefined
       const baseUrl = envBaseUrl && envBaseUrl.length > 0 ? envBaseUrl : preset.baseUrl
@@ -275,7 +245,6 @@ export class NyxLlmService extends BaseNyxService {
         model,
         baseUrl,
         protocol: preset.protocol,
-        ...(oauthToken === undefined ? {} : { oauthToken }),
         ...(apiKey === undefined ? {} : { apiKey }),
       }
     }
@@ -321,8 +290,8 @@ export class NyxLlmService extends BaseNyxService {
     const protocol: ProviderProtocol = endpoint.protocol
       ?? (key === 'anthropic' ? 'anthropic' : (key === 'google' || key === 'google-ai-ultra' ? 'gemini' : 'openai'))
     const base = endpoint.baseUrl.replace(/\/+$/, '')
-    const token = endpoint.oauthToken ?? endpoint.apiKey
-    const isLocal = key === 'pc-gpu' || key === 'ollama' || key === 'lmstudio' || key === 'magpie' || !/^https:\/\//i.test(base)
+    const token = endpoint.apiKey
+    const isLocal = key === 'pc-gpu' || key === 'ollama' || key === 'lmstudio' || !/^https:\/\//i.test(base)
     if (!token && !isLocal) {
       const res: DiscoveredModelsResult = {
         provider: key,
@@ -340,12 +309,10 @@ export class NyxLlmService extends BaseNyxService {
     let listUrl = `${base}/models`
     if (protocol === 'anthropic') {
       headers['anthropic-version'] = '2023-06-01'
-      if (endpoint.oauthToken) headers.authorization = `Bearer ${endpoint.oauthToken}`
-      else if (endpoint.apiKey) headers['x-api-key'] = endpoint.apiKey
+      if (endpoint.apiKey) headers['x-api-key'] = endpoint.apiKey
       listUrl = base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`
     } else if (protocol === 'gemini') {
-      if (endpoint.oauthToken) headers.authorization = `Bearer ${endpoint.oauthToken}`
-      else if (endpoint.apiKey) headers['x-goog-api-key'] = endpoint.apiKey
+      if (endpoint.apiKey) headers['x-goog-api-key'] = endpoint.apiKey
       listUrl = `${base}/v1beta/models`
     } else if (token) {
       headers.authorization = `Bearer ${token}`
@@ -426,7 +393,6 @@ export class NyxLlmService extends BaseNyxService {
         baseUrl: envBaseUrl && envBaseUrl.length > 0 ? envBaseUrl : preset.baseUrl,
         ...(preset.baseUrlEnv === undefined ? {} : { baseUrlEnv: preset.baseUrlEnv }),
         apiKeyEnvs: preset.apiKeyEnvs,
-        ...(preset.oauthTokenEnvs === undefined ? {} : { oauthTokenEnvs: preset.oauthTokenEnvs }),
         configured: this.isProviderConfigured(preset.id),
         flatRatePlan: preset.flatRatePlan === true,
         keyOptional: preset.keyOptional === true,
@@ -499,7 +465,7 @@ export class NyxLlmService extends BaseNyxService {
     const preset = findProviderPreset(provider)
     if (preset === undefined || preset.keyOptional === true || preset.apiKeyEnvs.length === 0 || this.customProviders.has(provider) || this.customDrivers.has(provider)) return undefined
     const endpoint = known ?? await this.resolveEndpoint(route)
-    if (endpoint.oauthToken !== undefined || endpoint.apiKey !== undefined) return undefined
+    if (endpoint.apiKey !== undefined) return undefined
     const isOwnServer = endpoint.baseUrl.replace(/\/+$/, '') !== preset.baseUrl.replace(/\/+$/, '') || !endpoint.baseUrl.startsWith('https://')
     return isOwnServer ? undefined : preset.shortName
   }
@@ -556,11 +522,8 @@ export class NyxLlmService extends BaseNyxService {
   }
 
   private async* runDriver(req: LlmStreamRequest, triedKey: string | undefined): AsyncGenerator<LlmStreamEvent, void> {
-    const { provider: rawProvider } = splitRoute(req.route)
-    const vault = this.kernelRef?.get<CredentialsVault>('vault')
-    if (this.allowPlanSignIn) await this.oauth.ensureFreshToken(rawProvider, vault).catch(() => false)
-    const { oauthToken, ...rest } = await this.resolveEndpoint(req.route)
-    const endpoint: ResolvedEndpoint = triedKey !== undefined ? { ...rest, apiKey: triedKey } : { ...rest, ...(oauthToken === undefined ? {} : { oauthToken }) }
+    const resolved = await this.resolveEndpoint(req.route)
+    const endpoint: ResolvedEndpoint = triedKey === undefined ? resolved : { ...resolved, apiKey: triedKey }
     const custom = this.customDrivers.get(endpoint.provider)
     if (custom !== undefined) {
       yield* custom(endpoint, req)
@@ -669,13 +632,13 @@ export class NyxLlmService extends BaseNyxService {
   /** Whether something is set up that turns speech into text. */
   canTranscribe(): boolean {
     return this.audioTranscriber !== undefined
-      || ['SOVEREIGN_PC_STT_URL', 'OPENAI_API_KEY', 'OPENAI_OAUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'].some(name => this.resolveSecret(name) !== undefined)
+      || ['SOVEREIGN_PC_STT_URL', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'].some(name => this.resolveSecret(name) !== undefined)
   }
 
   /** Whether the server can make a voice. Without one, each device uses its own. */
   canSpeak(): boolean {
     return this.speechSynthesizer !== undefined
-      || ['SOVEREIGN_TTS_URL', 'OPENAI_API_KEY', 'OPENAI_OAUTH_TOKEN'].some(name => this.resolveSecret(name) !== undefined)
+      || ['SOVEREIGN_TTS_URL', 'OPENAI_API_KEY'].some(name => this.resolveSecret(name) !== undefined)
   }
 
   async transcribeAudio(input: {
@@ -688,7 +651,7 @@ export class NyxLlmService extends BaseNyxService {
       return this.audioTranscriber(input)
     }
     const pcSttUrl = this.resolveSecret('SOVEREIGN_PC_STT_URL')
-    const openaiToken = this.resolveSecret('OPENAI_OAUTH_TOKEN') ?? this.resolveSecret('OPENAI_API_KEY')
+    const openaiToken = this.resolveSecret('OPENAI_API_KEY')
     const sttBase = pcSttUrl ?? (openaiToken !== undefined ? (this.resolveSecret('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1') : undefined)
     if (sttBase !== undefined) {
       const form = new FormData()
@@ -717,8 +680,7 @@ export class NyxLlmService extends BaseNyxService {
       const json = await res.json() as { text?: string }
       return { text: (json.text ?? '').trim(), provider: pcSttUrl !== undefined ? 'pc-stt' : 'openai-stt' }
     }
-    const gemKey = this.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN')
-      ?? this.resolveSecret('GEMINI_API_KEY')
+    const gemKey = this.resolveSecret('GEMINI_API_KEY')
       ?? this.resolveSecret('GOOGLE_API_KEY')
     if (gemKey !== undefined) {
       const out = await this.complete({
@@ -749,7 +711,7 @@ export class NyxLlmService extends BaseNyxService {
       return this.speechSynthesizer(input)
     }
     const customTtsUrl = this.resolveSecret('SOVEREIGN_TTS_URL')
-    const openaiToken = this.resolveSecret('OPENAI_OAUTH_TOKEN') ?? this.resolveSecret('OPENAI_API_KEY')
+    const openaiToken = this.resolveSecret('OPENAI_API_KEY')
     const ttsBase = customTtsUrl ?? (openaiToken !== undefined ? (this.resolveSecret('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1') : undefined)
     if (ttsBase === undefined) {
       throw new LlmHttpError('tts', 'speech', 401, 'No TTS endpoint configured (SOVEREIGN_TTS_URL or OPENAI_API_KEY).')

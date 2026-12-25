@@ -23,7 +23,7 @@ import { EARLIER_CHARACTERS, NyxMemoryService, type PersonaArchetype } from '@ny
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxMissionsService } from '@nyx-os/missions'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
-import { NyxRouterService, type SubscriptionPlanId } from '@nyx-os/router'
+import { NyxRouterService } from '@nyx-os/router'
 import { openWorkspace, type Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
@@ -79,29 +79,6 @@ export interface NyxOsInstance {
   readonly web: NyxWebService
   listen(): Promise<void>
   shutdown(): Promise<void>
-}
-
-const VALID_SUBS = new Set<SubscriptionPlanId>([
-  'claude-max',
-  'chatgpt-pro',
-  'gemini-ultra',
-  'x-premium',
-  'magpie-pool',
-  'github-copilot',
-  'kimi-code',
-  'glm-coding-plan',
-  'volcengine-coding-plan',
-  'qwen-token-plan',
-])
-
-function parseSubscriptions(raw: string | undefined): SubscriptionPlanId[] {
-  if (raw === undefined || raw.trim().length === 0) {
-    return ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium']
-  }
-  return raw
-    .split(',')
-    .map(s => s.trim().toLowerCase() as SubscriptionPlanId)
-    .filter(s => VALID_SUBS.has(s))
 }
 
 /**
@@ -161,20 +138,13 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   // What the owner chose in the app or the setup goes before the environment.
   const dailyBudgetUsd = Number(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10')
-  // API keys only, unless the owner turns plan sign-in on. Without it no plan is assumed to pay for a call,
-  // so every call counts against the daily budget.
-  const savedPlanSignIn = settings.get('allowPlanSignIn')
-  const allowPlanSignIn = typeof savedPlanSignIn === 'boolean'
-    ? savedPlanSignIn
-    : /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_ALLOW_PLAN_SIGN_IN')?.trim() ?? '')
-  const subscriptions = allowPlanSignIn ? parseSubscriptions(vault.resolve('SOVEREIGN_SUBSCRIPTIONS')) : []
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
   // Every earlier settings file came with the first character in it, so only another one was chosen.
   const character = vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE') ?? ''
   const isChosen = character !== 'hacker-girlfriend' && Object.hasOwn(EARLIER_CHARACTERS, character)
 
-  const llm = await kernel.mount(new NyxLlmService({ allowPlanSignIn }))
+  const llm = await kernel.mount(new NyxLlmService())
   const memory = await kernel.mount(new NyxMemoryService({
     path: join(dbDir, 'memory.sqlite'),
     initialPersona: {
@@ -210,7 +180,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const router = await kernel.mount(new NyxRouterService({
     dbPath: join(dbDir, 'router.sqlite'),
     dailyBudgetUsd: Number.isFinite(dailyBudgetUsd) ? dailyBudgetUsd : 10,
-    subscriptions,
   }))
   const missions = await kernel.mount(new NyxMissionsService({
     dbPath: join(dbDir, 'missions.sqlite'),
@@ -262,7 +231,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   // Wire optional dense embeddings (PC GPU / OpenAI `/embeddings`, falling back cleanly offline).
   memory.setDenseEmbedder(async (text) => {
     const node = mesh.listOnlinePcGpuNodes()[0]
-    const openaiKey = vault.resolve('OPENAI_API_KEY') ?? (llm.allowPlanSignIn ? vault.resolve('OPENAI_OAUTH_TOKEN') : undefined)
+    const openaiKey = vault.resolve('OPENAI_API_KEY')
     const baseUrl = node !== undefined
       ? node.llmEndpoint
       : (openaiKey !== undefined ? (vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1') : undefined)
@@ -358,15 +327,14 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       if (command === 'status') {
         const h = pulse.health()
         const d = router.dailySummary()
-        return `Nyx OS v${NYX_OS_VERSION}\nRAM: ${h.memoryUsedPercent}% | Load/core: ${h.loadPerCore}\nSpend: $${d.totalCostUsd.toFixed(4)} / $${d.dailyBudgetUsd.toFixed(2)} (Saved $${d.subscriptionSavedUsd.toFixed(2)})\nTools: ${tools.list().length}`
+        return `Nyx OS v${NYX_OS_VERSION}\nRAM: ${h.memoryUsedPercent}% | Load/core: ${h.loadPerCore}\nSpend: $${d.totalCostUsd.toFixed(4)} / $${d.dailyBudgetUsd.toFixed(2)}\nTools: ${tools.list().length}`
       }
       if (command === 'fleet') {
         const f = router.fleetStatus()
-        const subs = f.subscriptions.map(s => `- ${s.label}: ${s.healthy ? 'ready' : 'cooldown'}`).join('\n')
         const gpu = f.pcGpuNodes.length > 0
           ? f.pcGpuNodes.map(n => `${n.nodeId} (${n.models.join(', ')})`).join('; ')
           : 'asleep'
-        return `5-Crown Fleet\n${subs}\nPC GPU: ${gpu}`
+        return `AI model: ${router.resolveRolePlan('coordinator').primaryRoute}\n${f.cooldowns.length === 0 ? 'Nothing is resting.' : `Resting after too many requests: ${f.cooldowns.map(item => item.providerOrRoute).join(', ')}`}\nPC GPU: ${gpu}`
       }
       return 'Commands: /status, /fleet, /new, /stop, /approve <code>, /trust <code>, /deny <code>'
     },

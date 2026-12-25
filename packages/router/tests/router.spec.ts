@@ -5,7 +5,6 @@ import {
   DEFAULT_ROLE_ROUTES,
   NyxRouterService,
   estimateUsageCostUsd,
-  isSubscriptionCovered,
   resolveModelPricing,
 } from '../src/index.ts'
 
@@ -23,7 +22,7 @@ describe('@nyx-os/router', () => {
     kernel = new NyxKernel()
     kernel.provide('agent', { name: 'agent', ownerTimeZone: () => 'America/Chicago' } as never)
     const llm = await kernel.mount(new NyxLlmService())
-    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:', dailyBudgetUsd: 1, subscriptions: [] }))
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:', dailyBudgetUsd: 1 }))
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-25T02:30:00Z') })
     try {
       // DeepSeek counts all that it read, and beside it how much of that it knew already.
@@ -43,7 +42,7 @@ describe('@nyx-os/router', () => {
     }
   })
 
-  it('tracks $0 subscription savings, enforces budget, cools down 429s, and persists Declarative Model Role Matrix', async () => {
+  it('stops at the daily limit, but not a plan with a flat rate, and leaves a provider alone after too many requests', async () => {
     kernel = new NyxKernel()
     const tools = new ToolRegistry(kernel)
     kernel.provide('tools', tools)
@@ -52,25 +51,25 @@ describe('@nyx-os/router', () => {
     const router = await kernel.mount(new NyxRouterService({
       dbPath: ':memory:',
       dailyBudgetUsd: 0.001,
-      subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
     }))
     expect(tools.list().length).toBe(4)
     expect(router.listRoleRoutes()).toHaveLength(DEFAULT_ROLE_ROUTES.length)
 
-    llm.setDriver('anthropic', async function* () {
-      yield { type: 'usage', usage: { inputTokens: 100_000, outputTokens: 10_000, cacheReadTokens: 0 } }
-      yield { type: 'text-delta', delta: 'hello' }
-      yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-opus-5-5' }
-    })
-    const out = await llm.complete({
-      route: 'anthropic/claude-opus-5-5',
-      systemPrompt: 'sys',
-      messages: [{ role: 'user', content: 'hi' }],
-    })
-    expect(out.text).toBe('hello')
-    const sum = router.dailySummary()
-    expect(sum.totalCostUsd).toBe(0)
-    expect(sum.subscriptionSavedUsd).toBeGreaterThan(0)
+    for (const provider of ['kimi-code', 'anthropic']) {
+      llm.setDriver(provider, async function* () {
+        yield { type: 'usage', usage: { inputTokens: 100_000, outputTokens: 10_000, cacheReadTokens: 0 } }
+        yield { type: 'text-delta', delta: 'hello' }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: provider }
+      })
+    }
+    const say = async (route: string): Promise<string> => (await llm.complete({ route, messages: [{ role: 'user', content: 'hi' }] })).text
+    expect(await say('kimi-code/kimi-k3.1-pro')).toBe('hello')
+    expect(router.dailySummary()).toMatchObject({ totalCostUsd: 0, totalCalls: 1 })
+    expect(await say('anthropic/claude-opus-5-5')).toBe('hello')
+    expect(router.dailySummary().totalCostUsd).toBeGreaterThan(0.001)
+    await expect(say('anthropic/claude-opus-5-5')).rejects.toThrow(/limit for the AI model is used up/)
+    expect(await say('kimi-code/kimi-k3.1-pro')).toBe('hello')
+    router.setDailyBudget(0)
 
     llm.setDriver('openai-codex', async function* () {
       yield* []
@@ -95,16 +94,14 @@ describe('@nyx-os/router', () => {
     expect(router.resolveRolePlan('vision-gui').primaryRoute).toBe('google/gemini-4-neon')
   })
 
-  it('skips both cooled-down primary and fallback crowns, covers openai alias, prices cacheWriteTokens & Magpie $0, and manages profiles', async () => {
+  it('skips a route and its substitute when both rest, knows the prices, and keeps profiles', async () => {
     kernel = new NyxKernel()
     const llm = await kernel.mount(new NyxLlmService())
     const router = await kernel.mount(new NyxRouterService({
       dbPath: ':memory:',
-      subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium', 'magpie-pool'],
     }))
 
-    expect(isSubscriptionCovered('openai', 'gpt-6.2-astra', ['chatgpt-pro'])).toBe(true)
-    expect(resolveModelPricing('magpie', 'claude/claude-opus-5-5').inputPerMillion).toBe(0)
+    expect(resolveModelPricing('glm-coding', 'glm-5.4').inputPerMillion).toBe(0)
     expect(resolveModelPricing('deepseek', 'deepseek-v4-pro').inputPerMillion).toBe(0.66)
 
     const rule = resolveModelPricing('anthropic', 'claude-opus-5-5')
@@ -126,8 +123,8 @@ describe('@nyx-os/router', () => {
     expect(plan.fallbackRoute).not.toBe(plan.primaryRoute)
 
     // Built-in + custom routing profiles
-    const applied = router.applyRoutingProfile('magpie-pool')
-    expect(applied.roles.find(r => r.role === 'coordinator')?.primaryRoute).toBe('magpie/group/smart')
+    const applied = router.applyRoutingProfile('deepseek-sovereign')
+    expect(applied.roles.find(r => r.role === 'coordinator')?.primaryRoute).toBe('deepseek/deepseek-flash')
     const savedProfile = router.saveCurrentRoutingProfile({ name: 'My Snapshot', description: 'test' })
     expect(router.listRoutingProfiles().some(p => p.id === savedProfile.id)).toBe(true)
 
@@ -156,7 +153,6 @@ describe('@nyx-os/router', () => {
     await kernel.mount(new NyxLlmService())
     const router = await kernel.mount(new NyxRouterService({
       dbPath: ':memory:',
-      subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
     }))
 
     const coord = router.resolveRolePlan('coordinator')

@@ -157,20 +157,11 @@ The earlier view at `/cockpit` is gone. Its address leads into the app, which ha
 
 **Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working, because they were signed with the start-up token.
 
-## 5. Models: API keys, and optional plan sign-in
+## 5. Models: API keys
 
-Models use **API keys only** by default. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`.
+Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
 
-The rest of this section applies only after you set `NYX_ALLOW_PLAN_SIGN_IN=true`. Without it, Nyx ignores `*_OAUTH_TOKEN` values and hides the plan sign-in buttons. Some providers don't allow a personal plan to be used by other apps, so check their terms first.
-
-Flat-rate subscriptions and coding plans are billed at \$0 marginal cash against `SOVEREIGN_DAILY_BUDGET_USD` while tracking estimated API value saved across 29+ presets:
-
-- **Claude Max**: `ANTHROPIC_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`
-- **ChatGPT Pro (\$100)**: `OPENAI_OAUTH_TOKEN` / `OPENAI_API_KEY`
-- **Gemini Ultra (5x)**: `GOOGLE_OAUTH_ACCESS_TOKEN` / `GEMINI_API_KEY`
-- **X Premium**: `XAI_OAUTH_TOKEN` / `XAI_API_KEY`
-- **GitHub Copilot**: sign in with a code, in the app under **Settings**, **AI model**, after you turn on the plan sign-in there
-- **DeepSeek API / Magpie Pool / Kimi Code / GLM Coding / Volcengine Ark / Qwen Token Plan**
+A personal plan, such as Claude Max or ChatGPT Pro, doesn't work here. The companies allow it only inside their own programs. Settings from an earlier version, such as `NYX_ALLOW_PLAN_SIGN_IN` or `ANTHROPIC_OAUTH_TOKEN`, do nothing any more and can go.
 
 ## 6. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
 

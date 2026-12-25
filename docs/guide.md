@@ -191,7 +191,7 @@ Under **Settings, AI model** you add a key, choose the provider and how she thin
 
 A model that can't see pictures gives way to one that can.
 
-**Plan sign-in** uses a subscription in place of a key, such as ChatGPT Pro or GitHub Copilot. It is off until you switch it on. Some providers restrict it for programs from others, so read their terms first.
+A personal plan, such as Claude Max or ChatGPT Pro, is no key. The companies allow it only inside their own programs, so she thinks with an API key.
 
 ## Voice
 

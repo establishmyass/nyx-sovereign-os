@@ -276,10 +276,10 @@ async function main(): Promise<void> {
     try {
       const checks: [string, boolean, string][] = [
         ['Node.js >= 24', Number(process.versions.node.split('.')[0]) >= 24, `v${process.versions.node}`],
-        ['Anthropic (Claude Max)', Boolean(os.vault.resolve('ANTHROPIC_OAUTH_TOKEN') || os.vault.resolve('ANTHROPIC_API_KEY')), 'ANTHROPIC_*'],
-        ['OpenAI (ChatGPT Pro)', Boolean(os.vault.resolve('OPENAI_OAUTH_TOKEN') || os.vault.resolve('OPENAI_API_KEY')), 'OPENAI_*'],
-        ['Gemini Ultra (5x)', Boolean(os.vault.resolve('GOOGLE_OAUTH_ACCESS_TOKEN') || os.vault.resolve('GEMINI_API_KEY')), 'GEMINI_API_KEY'],
-        ['xAI (X Premium)', Boolean(os.vault.resolve('XAI_OAUTH_TOKEN') || os.vault.resolve('XAI_API_KEY')), 'XAI_*'],
+        ['Anthropic', Boolean(os.vault.resolve('ANTHROPIC_API_KEY')), 'ANTHROPIC_API_KEY'],
+        ['OpenAI', Boolean(os.vault.resolve('OPENAI_API_KEY')), 'OPENAI_API_KEY'],
+        ['Google Gemini', Boolean(os.vault.resolve('GEMINI_API_KEY')), 'GEMINI_API_KEY'],
+        ['xAI', Boolean(os.vault.resolve('XAI_API_KEY')), 'XAI_API_KEY'],
         ['DeepSeek API', Boolean(os.vault.resolve('DEEPSEEK_API_KEY')), 'DEEPSEEK_API_KEY'],
         ['Telegram Bridge', Boolean(os.vault.resolve('TELEGRAM_BOT_TOKEN') && os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')), 'TELEGRAM_*'],
         ['WhatsApp Cloud', Boolean(os.vault.resolve('WHATSAPP_VERIFY_TOKEN') && os.vault.resolve('WHATSAPP_ACCESS_TOKEN')), 'WHATSAPP_*'],

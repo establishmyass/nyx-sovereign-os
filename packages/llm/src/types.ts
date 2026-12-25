@@ -81,7 +81,6 @@ export interface ResolvedEndpoint {
   readonly baseUrl: string
   readonly protocol?: ProviderProtocol
   readonly apiKey?: string
-  readonly oauthToken?: string
   readonly extraHeaders?: Readonly<Record<string, string>>
   readonly fetchFn?: typeof fetch
 }

@@ -93,30 +93,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     expect((await get('/api/models')).resting).toEqual([])
   })
 
-  it('signs in to Copilot in steps, and uses what comes back', async () => {
-    expect((await post('/api/models/sign-in/copilot')).error).toBe('Turn on plan sign-in first.')
-    await post('/api/nyx/plan-sign-in', { enabled: true })
-    let isDone = false
-    os.llm.oauth.startCopilotDeviceFlow = async () => ({ flowId: 'flow-1', userCode: 'AB-CD', verificationUri: 'https://github.com/login/device', expiresAt: Date.now() + 60_000, intervalSec: 5 })
-    os.llm.oauth.pollCopilotDeviceFlow = async (flowId, vault) => {
-      if (!isDone || flowId !== 'flow-1') return { status: 'pending' }
-      vault?.setSecret('GITHUB_COPILOT_OAUTH_TOKEN', 'standin-sign-in')
-      vault?.setSecret('GITHUB_COPILOT_TOKEN', 'standin-session')
-      return { status: 'authorized', expiresAt: Date.now() + 60_000 }
-    }
-    const { flowId, userCode } = await post('/api/models/sign-in/copilot')
-    expect(userCode).toBe('AB-CD')
-    expect((await post('/api/models/sign-in/copilot/check', { flowId })).status).toBe('pending')
-    isDone = true
-    expect(await post('/api/models/sign-in/copilot/check', { flowId })).toMatchObject({ status: 'authorized', words: 'Signed in.' })
-    const copilot = async (): Promise<any> => (await get('/api/nyx')).models.planSignIn.keys.find((key: { name: string }) => key.name === 'COPILOT_GITHUB_TOKEN')
-    expect((await copilot()).configured).toBe(true)
-    expect(await os.llm.resolveEndpoint('github-copilot/claude-sonnet-5.5')).toMatchObject({ oauthToken: 'standin-session' })
-    expect((await get('/api/nyx')).models.providers.map((provider: { id: string }) => provider.id)).toContain('github-copilot')
-    await post('/api/models/sign-in/copilot/forget')
-    expect((await copilot()).configured).toBe(false)
-  })
-
   it('shows keys by name only, and leaves alone what she made herself', async () => {
     os.vault.setSecret('NYX_SHARE_SECRET', 'made-by-her')
     expect((await post('/api/keys/save', { name: 'not a name', value: 'x' })).ok).toBe(false)

@@ -39,22 +39,6 @@ export const BUILTIN_ROUTING_PROFILES: readonly Omit<RoutingProfileRecord, 'upda
     },
   },
   {
-    id: 'magpie-pool',
-    name: 'Magpie Pool',
-    description: 'Route everything through local Magpie subscription gateway (127.0.0.1:3425) with $0 pooling',
-    builtIn: true,
-    roles: {
-      coordinator: { primaryRoute: 'magpie/group/smart', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
-      architect: { primaryRoute: 'magpie/group/opus-anywhere', fallbackRoute: 'magpie/codex/gpt-6.2-astra', priority: 'quality' },
-      coder: { primaryRoute: 'magpie/claude/claude-sonnet-5-5', fallbackRoute: 'magpie/codex/gpt-6.2-sol', priority: 'balanced' },
-      researcher: { primaryRoute: 'magpie/google/gemini-4-neon', fallbackRoute: 'magpie/deepseek/deepseek-v4-pro', priority: 'balanced' },
-      'vision-gui': { primaryRoute: 'magpie/codex/gpt-6.2-astra', fallbackRoute: 'magpie/google/gemini-4-neon', priority: 'balanced' },
-      companion: { primaryRoute: 'magpie/google/gemini-4-neon', fallbackRoute: 'magpie/claude/claude-sonnet-5-5', priority: 'balanced' },
-      'heartbeat-daemon': { primaryRoute: 'magpie/deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-    },
-  },
-  {
     id: 'deepseek-sovereign',
     name: 'DeepSeek Economy',
     description: 'Single-key ultra-low-cost profile using DeepSeek V4.1 Flash 1017 & DeepSeek V4 Pro',
@@ -225,7 +209,7 @@ export class ModelUsageLedger {
   }
 
   /**
-   * Accumulate one model request's token usage, marginal cash USD spend, and subscription value saved.
+   * Accumulate one model request's token usage, and what it cost.
    * @param entry - usage metrics to add.
    */
   recordUsage(entry: {
@@ -236,28 +220,25 @@ export class ModelUsageLedger {
     readonly outputTokens: number
     readonly cacheReadTokens: number
     readonly costUsd: number
-    readonly savedUsd?: number
   }): void {
     this.ensureOpen()
     const day = entry.day ?? dayKey()
-    const savedUsd = Math.max(0, entry.savedUsd ?? 0)
     this.db.prepare(`
       INSERT INTO usage_ledger (
-        day, provider, model, calls, input_tokens, output_tokens, cache_read_tokens, cost_usd, saved_usd
+        day, provider, model, calls, input_tokens, output_tokens, cache_read_tokens, cost_usd
       )
-      VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, 1, ?, ?, ?, ?)
       ON CONFLICT(day, provider, model) DO UPDATE SET
         calls = calls + 1,
         input_tokens = input_tokens + excluded.input_tokens,
         output_tokens = output_tokens + excluded.output_tokens,
         cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
-        cost_usd = cost_usd + excluded.cost_usd,
-        saved_usd = saved_usd + excluded.saved_usd
-    `).run(day, entry.provider, entry.model, entry.inputTokens, entry.outputTokens, entry.cacheReadTokens, entry.costUsd, savedUsd)
+        cost_usd = cost_usd + excluded.cost_usd
+    `).run(day, entry.provider, entry.model, entry.inputTokens, entry.outputTokens, entry.cacheReadTokens, entry.costUsd)
   }
 
   /**
-   * Summarize all calls, marginal cash spend, and subscription value saved for one day.
+   * Summarize all calls, and what they cost, for one day.
    * @param dailyBudgetUsd - configured daily spend cap (`0` disables remaining calculation).
    * @param day - the day to look at (`YYYY-MM-DD`).
    * @returns aggregated summary.
@@ -269,7 +250,6 @@ export class ModelUsageLedger {
     ).all(day) as SqlRow[]
     const models = rows.map(rowToUsage)
     const totalCostUsd = Number(models.reduce((acc, row) => acc + row.costUsd, 0).toFixed(6))
-    const subscriptionSavedUsd = Number(rows.reduce((acc, row) => acc + asNumber(row.saved_usd), 0).toFixed(6))
     const totalCalls = models.reduce((acc, row) => acc + row.calls, 0)
     const totalInputTokens = models.reduce((acc, row) => acc + row.inputTokens, 0)
     const totalOutputTokens = models.reduce((acc, row) => acc + row.outputTokens, 0)
@@ -279,7 +259,6 @@ export class ModelUsageLedger {
       day,
       dailyBudgetUsd,
       totalCostUsd,
-      subscriptionSavedUsd,
       remainingUsd,
       totalCalls,
       totalInputTokens,
