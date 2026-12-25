@@ -1146,14 +1146,6 @@ export const CHAT_SCRIPT = `
               '<button type="button" class="ok" data-inline-draft="approve" data-id="' + esc(d.id) + '">批准执行</button>' +
               '<button type="button" class="danger" data-inline-draft="reject" data-id="' + esc(d.id) + '">拒绝</button>' +
             '</div>';
-        } else if (kind === 'commerce') {
-          const cid = String(d.id || d.merchant || 'order').replace(/[^a-zA-Z0-9_-]/g, '');
-          cardId = 'inline-cm-' + cid;
-          cardClass = 'inline-act-card warn';
-          html = '<div class="inline-act-title"><span>💳 结账风控确认 · ' + esc(d.merchant || 'Merchant') + ' ($' + esc(Number(d.amountUsd || 0).toFixed(2)) + ')</span>' +
-            '<span class="badge warn">risk guard</span></div>' +
-            '<div class="inline-act-meta">' + esc(d.itemSummary || d.reason || '请在执行前确认交易详情') + '</div>' +
-            '<div class="actions"><button type="button" class="primary" data-inline-goto="studio">查看详情</button></div>';
         } else if (kind === 'takeover') {
           const tid = String(d.sessionId || 'cur').replace(/[^a-zA-Z0-9_-]/g, '');
           cardId = 'inline-tk-' + tid;
@@ -2059,8 +2051,6 @@ export const CHAT_SCRIPT = `
                 if (window.__nyxSetLiveState) window.__nyxSetLiveState('attention', '等待授权 ' + (payload.toolName || ''));
               } else if (curEvent === 'draft-staged') {
                 window.__nyxAppendInlineCard('draft', payload, asstRow);
-              } else if (curEvent === 'commerce-staged') {
-                window.__nyxAppendInlineCard('commerce', payload, asstRow);
               } else if (curEvent === 'takeover-requested') {
                 window.__nyxAppendInlineCard('takeover', payload, asstRow);
                 toggleComputerDrawer(true);

@@ -83,7 +83,7 @@ export function connectionsScreen() {
         ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.configured ? '' : SEARCH[key.name], value: key.configured ? [dot('.good'), 'On'] : 'Set up', onclick: () => editKey(key, refresh) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
       ], { note: isSet ? 'She uses the first of these that is set up, and the next one when it fails.' : 'Without one of these she asks DuckDuckGo, which often turns away servers.' }),
-      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your computers')), computers, h('p.note', {}, 'For an AI model at home, or to show her your screen.')),
+      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your computers')), computers, h('p.note', {}, 'For an AI model that runs at home.')),
       group('', [row({ title: 'Plugins and MCP servers', sub: 'More tools for her, in the advanced view', href: '/cockpit#marketplace' })]),
     )
     for (const link of body.querySelectorAll('a[href^="/cockpit"]')) delete link.dataset.nav
@@ -94,7 +94,7 @@ export function connectionsScreen() {
     if (closed) return
     computers.replaceChildren(...all.map((/** @type {any} */ pc) => row({
       title: pc.name, lead: 'devices', value: pc.isOnline ? [dot('.good'), 'On'] : '',
-      sub: [pc.isOnline ? '' : t(`Last seen ${when(pc.lastSeenAt)}`), pc.models.length > 0 ? t(`runs ${pc.models.slice(0, 2).join(', ')}`) : '', pc.sharesScreen ? t('shares its screen') : ''].filter(Boolean).join(' · '),
+      sub: [pc.isOnline ? '' : t(`Last seen ${when(pc.lastSeenAt)}`), pc.models.length > 0 ? t(`runs ${pc.models.slice(0, 2).join(', ')}`) : ''].filter(Boolean).join(' · '),
       label: `More about ${pc.name}`,
       onclick: () => chooseFrom({ title: pc.name, options: [['trash', 'Remove', async () => {
         if (await ask({ title: `Remove ${pc.name}?`, about: 'Nyx forgets its key at once. To use it again, connect it again.', action: 'Remove', danger: true, submit: () => call('/api/computers/remove', { id: pc.id }) })) await showComputers()
@@ -106,7 +106,7 @@ export function connectionsScreen() {
       const { result } = await act('mesh.createPairCode', {})
       await ask({
         title: 'Connect a computer',
-        about: 'Then she can use an AI model that runs there and, if you start it that way, see the screen. Run this on that computer within 10 minutes, in the folder with her code. It then says how to go on.',
+        about: 'Then she can use an AI model that runs there. Run this on that computer within 10 minutes, in the folder with her code. It then says how to go on.',
         fields: [h('div.code', {}, h('pre', {}, h('code', {}, `pnpm nyx pair ${location.origin} ${result.code}`)))],
         action: 'Done', cancel: null, submit: () => undefined,
       })

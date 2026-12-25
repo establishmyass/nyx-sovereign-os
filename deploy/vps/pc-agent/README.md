@@ -6,22 +6,11 @@ Your VPS has **no GPU** and never hosts local model weights. Run this zero-depen
 
 In the app, open Connections and press **Connect a computer**. Run the line it shows on your PC, in the folder with Nyx's code, and then the one that it prints. Each PC gets a key of its own. When you remove a PC there, its key stops working at once, and the others go on.
 
-`--enable-skydive` also lets her see the screen of this PC, and click or type there after your yes. Leave it out if you only want your GPU.
-
-Open **Skydive Live** in the advanced view (`/cockpit`) and click **Make a 6-digit code**, then run:
-
-```sh
-node deploy/vps/pc-agent/sovereign-pc-bridge.mjs \
-  --vps-url https://agent.example.com \
-  --pair-code 123456 \
-  --enable-skydive --hud-port 21435
-```
-
-Or pair first via the standalone CLI (caches `~/.nyx-os/pc-pair.json` with mode `0600`):
+The two lines look like this. The first keeps the key of this PC in `~/.nyx-os/pc-pair.json`, readable only for you:
 
 ```sh
 node packages/cli/dist/bin.js pair https://agent.example.com 123456
-node deploy/vps/pc-agent/sovereign-pc-bridge.mjs --enable-skydive
+node deploy/vps/pc-agent/sovereign-pc-bridge.mjs
 ```
 
 ## Option B — Tailscale Mesh (Explicit Secret)

@@ -23,7 +23,6 @@ describe('who sees what', () => {
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
       ...extra,
     })
     os.memory.remember({ key: 'home.address', category: 'identity', content: 'Lives at 12 Birch Lane', pinned: true })

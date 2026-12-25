@@ -3,7 +3,7 @@
  * featuring Obsidian & Champagne Gold (dark) / Porcelain & Burnished Brass (light) themes,
  * left sidebar navigation with Nyx Living Presence card, Magpie-aligned Models & Providers Hub,
  * searchable Model Picker (`⌘M`), Command Palette (`⌘K`), sandboxed Artifact inline preview,
- * upgraded `Nyx Chat`, `Skydive Live`, and all sovereign subsystem views.
+ * upgraded `Nyx Chat` and all sovereign subsystem views.
  * @module @nyx-os/web/ui-html
  */
 
@@ -13,7 +13,6 @@ import { CHAT_CSS, CHAT_SCRIPT, CHAT_TAB_HTML } from './chat-ui.ts'
 import { inEnglish } from './cockpit-english.ts'
 import { MARKETPLACE_CSS, MARKETPLACE_SCRIPT, MARKETPLACE_TAB_HTML } from './marketplace-ui.ts'
 import { MODELS_CSS, MODELS_SCRIPT, MODELS_TAB_HTML, MODEL_PICKER_MODAL_HTML, OAUTH_MODAL_HTML } from './models-ui.ts'
-import { SKYDIVE_SCRIPT, SKYDIVE_TAB_HTML } from './skydive-ui.ts'
 
 export const NYX_ICON_SVG = NYX_CREST_SVG
 export const SOVEREIGN_ICON_SVG = NYX_ICON_SVG
@@ -263,7 +262,6 @@ function renderChineseCockpit(options: CockpitOptions): string {
       border-top: 1px solid var(--border);
       font-variant-numeric: tabular-nums;
     }
-    .intimacy-pips { color: var(--accent); letter-spacing: 1px; font-size: 10.5px; }
 
     nav.tabs {
       display: flex;
@@ -617,11 +615,10 @@ ${APP_LOOK_CSS}
           <div class="nyx-face-wrap nyx-face-interactive state-idle" id="sidebar-nyx-face" style="width:52px;height:52px;" title="点击定制脸面">${NYX_CREST_SVG}</div>
           <div style="min-width:0;flex:1;">
             <div class="presence-name"><span class="presence-dot"></span><span id="sidebar-persona-name">Nyx</span></div>
-            <div class="presence-arch" id="sidebar-persona-arch">私人主权搭档 · 在线待命</div>
+            <div class="presence-arch" id="sidebar-persona-arch">你的助手 · 在线待命</div>
           </div>
         </div>
         <div class="presence-meta">
-          <span class="intimacy-pips" id="sidebar-intimacy-pips" title="默契度">★★★★★</span>
           <button type="button" id="open-avatar-studio-btn" style="padding:2px 8px;font-size:11px;border-radius:999px;">🎨 换脸</button>
         </div>
       </div>
@@ -645,12 +642,9 @@ ${APP_LOOK_CSS}
         </div>
 
         <details class="pro-nav-drawer" id="pro-nav-drawer">
-          <summary><span>⚙️ 专业全控舱 · Pro (9)</span><span class="drawer-chev">▸</span></summary>
+          <summary><span>⚙️ 专业全控舱 · Pro (6)</span><span class="drawer-chev">▸</span></summary>
           <div class="nav-group" style="margin-top:4px;">
-            <button type="button" data-tab="skydive"><span class="nav-btn-left"><span class="nav-ico">◈</span>Skydive Live</span></button>
-            <button type="button" data-tab="soul"><span class="nav-btn-left"><span class="nav-ico">♡</span>Soul &amp; Tuning</span></button>
             <button type="button" data-tab="studio"><span class="nav-btn-left"><span class="nav-ico">▣</span>Studio &amp; Team</span></button>
-            <button type="button" data-tab="cortex"><span class="nav-btn-left"><span class="nav-ico">◎</span>Cortex &amp; Research</span></button>
             <button type="button" data-tab="forge"><span class="nav-btn-left"><span class="nav-ico">⚒</span>Sovereign Forge</span></button>
             <button type="button" data-tab="sentinel"><span class="nav-btn-left"><span class="nav-ico">⬡</span>Sentinel Security</span></button>
             <button type="button" data-tab="overview"><span class="nav-btn-left"><span class="nav-ico">▤</span>Overview &amp; Pulse</span></button>
@@ -929,22 +923,6 @@ ${MARKETPLACE_TAB_HTML}
               </form>
               <div class="list" id="teammate-list" style="margin-top:10px;"></div>
             </div>
-            <div class="card">
-              <h2>Multi-Bot Group Chat</h2>
-              <form class="stack" id="group-chat-form">
-                <input name="teammateIds" placeholder="Comma-separated teammate IDs (e.g. scout,scribe)" required />
-                <input name="topic" placeholder="Discussion topic or problem to solve" required />
-                <div class="row2">
-                  <select name="rounds">
-                    <option value="1">1 Round</option>
-                    <option value="2">2 Rounds</option>
-                    <option value="3">3 Rounds</option>
-                  </select>
-                  <button type="submit" class="primary">Run Group Chat</button>
-                </div>
-              </form>
-              <div class="list" id="group-chat-output" style="margin-top:10px;"></div>
-            </div>
           </div>
           <div class="grid" style="margin-top:13px;">
             <div class="card">
@@ -953,9 +931,8 @@ ${MARKETPLACE_TAB_HTML}
               <div class="list" id="skill-list" style="margin-top:8px;"></div>
             </div>
             <div class="card">
-              <h2>Artifact Studio &amp; Commerce Spend Ledger</h2>
+              <h2>Artifact Studio</h2>
               <div class="list" id="artifact-list"></div>
-              <div class="list" id="commerce-list" style="margin-top:8px;"></div>
             </div>
           </div>
         </section>
@@ -1018,44 +995,6 @@ ${MARKETPLACE_TAB_HTML}
           </div>
         </section>
 
-        <section id="tab-soul" class="panel">
-          <div class="grid">
-            <div class="card">
-              <h2>Soul &amp; Intimacy Tuning 灵魂调教</h2>
-              <form class="stack" id="soul-form">
-                <div class="row2">
-                  <input name="agentName" placeholder="Agent name (Nyx)" required />
-                  <input name="ownerTitle" placeholder="Owner pet name (亲爱的)" required />
-                </div>
-                <div class="row2">
-                  <select name="archetype">
-                    <option value="hacker-girlfriend">超级黑客女友 (hacker-girlfriend)</option>
-                    <option value="chief-of-staff">首席幕僚 (chief-of-staff)</option>
-                    <option value="warm-companion">温柔伴侣 (warm-companion)</option>
-                    <option value="shadow-operator">暗影特工 (shadow-operator)</option>
-                  </select>
-                  <select name="mood">
-                    <option value="balanced">balanced 完美平衡</option>
-                    <option value="passionate">passionate 热烈投入</option>
-                    <option value="playful">playful 灵动撩人</option>
-                    <option value="tender">tender 温柔宠溺</option>
-                    <option value="focused">focused 极客战斗</option>
-                  </select>
-                </div>
-                <label class="sub">Intimacy Level (1 Reserved – 5 Uninhibited Private Devotion)
-                  <input type="range" name="intimacyLevel" min="1" max="5" step="1" value="5" />
-                </label>
-                <textarea name="customCharter" placeholder="Custom standing whispers / roleplay preferences (secrets rejected)"></textarea>
-                <button type="submit" class="primary">Save Soul Profile</button>
-              </form>
-            </div>
-            <div class="card">
-              <h2>Active Soul State</h2>
-              <div id="soul-status" class="list"></div>
-            </div>
-          </div>
-        </section>
-
         <section id="tab-mesh" class="panel">
           <div class="grid">
             <div class="card">
@@ -1113,57 +1052,8 @@ ${MARKETPLACE_TAB_HTML}
             <h2>Paired Device Mesh</h2>
             <div class="list" id="mesh-list"></div>
           </div>
-          <div class="card" style="margin-top:13px;">
-            <h2>Inbound A2A v1.0.0 Peer Task Ledger</h2>
-            <div class="list" id="a2a-task-list"></div>
-          </div>
         </section>
 
-        <section id="tab-cortex" class="panel">
-          <div class="grid">
-            <div class="card">
-              <h2>Sleep-Time Dream Consolidation <span class="badge ok" id="cortex-dream-badge">0 dreams</span></h2>
-              <div id="cortex-summary" class="sub">Loading Cortex cognitive telemetry...</div>
-              <div class="actions" style="margin-top:10px;">
-                <button type="button" class="primary" data-action="cortex.dream" data-notify="false">Run Dream Consolidation</button>
-                <button type="button" data-action="cortex.dream" data-notify="true">Dream &amp; Send Digest</button>
-                <button type="button" class="ok" data-action="cortex.selfHeal">Run Self-Heal Sweep</button>
-              </div>
-              <div class="list" id="cortex-dream-list"></div>
-            </div>
-            <div class="card">
-              <h2>Predictive Care &amp; Anticipation Signals</h2>
-              <div class="list" id="cortex-signal-list"></div>
-            </div>
-          </div>
-          <div class="grid" style="margin-top:13px;">
-            <div class="card">
-              <h2>CaMeL Taint &amp; Spotlighting Shield</h2>
-              <div class="list" id="cortex-taint-list"></div>
-            </div>
-            <div class="card">
-              <h2>Forge Drift Health &amp; Semantic Router UCB1 Bandit</h2>
-              <div id="cortex-forge-health" class="sub"></div>
-              <div class="list" id="cortex-bandit-list"></div>
-            </div>
-          </div>
-          <div class="grid" style="margin-top:13px;">
-            <div class="card">
-              <h2>Record Reflexion Lesson</h2>
-              <form class="stack" id="reflect-form">
-                <input name="triggerPattern" placeholder="Trigger pattern (e.g. docker nginx tls)" required />
-                <input name="failureSummary" placeholder="Failure summary" required />
-                <input name="rootCause" placeholder="Root cause" required />
-                <textarea name="preventiveRule" placeholder="Preventive rule for future missions" required></textarea>
-                <button type="submit" class="primary">Save Reflexion Rule</button>
-              </form>
-            </div>
-            <div class="card">
-              <h2>Learned Failure-to-Rule Playbook</h2>
-              <div class="list" id="cortex-reflection-list"></div>
-            </div>
-          </div>
-        </section>${SKYDIVE_TAB_HTML}
       </main>
     </div>
   </div>
@@ -1280,7 +1170,7 @@ ${AVATAR_MODALS_HTML}
         return data;
       }
 
-      const PRO_TABS = new Set(['skydive', 'soul', 'studio', 'cortex', 'forge', 'sentinel', 'overview', 'mesh', 'channels']);
+      const PRO_TABS = new Set(['studio', 'forge', 'sentinel', 'overview', 'mesh', 'channels']);
       const proDrawerEl = document.getElementById('pro-nav-drawer');
       // On a phone the tabs are one line that scrolls, with everything in it.
       if (proDrawerEl && matchMedia('(max-width: 960px)').matches) proDrawerEl.open = true;
@@ -1387,8 +1277,6 @@ ${PROVIDER_ICONS_SCRIPT}
           ['@nyx-os/forge', !!f],
           ['@nyx-os/channels', !!data.channels],
           ['@nyx-os/mesh', !!data.mesh],
-          ['@nyx-os/cortex', !!data.cortex],
-          ['@nyx-os/skydive', !!data.skydive],
         ];
         document.getElementById('subsystem-list').innerHTML = subs.map(([name, on]) =>
           '<div class="item"><div class="item-head"><span class="mono">' + esc(name) + '</span>' +
@@ -1397,34 +1285,8 @@ ${PROVIDER_ICONS_SCRIPT}
       }
 
       function renderSoul(persona) {
-        const el = document.getElementById('soul-status');
-        if (persona) {
-          const sn = document.getElementById('sidebar-persona-name');
-          const sp = document.getElementById('sidebar-intimacy-pips');
-          if (sn) sn.textContent = persona.agentName || 'Nyx';
-          if (sp) {
-            const lvl = Math.max(1, Math.min(5, Number(persona.intimacyLevel || 5)));
-            sp.textContent = '★'.repeat(lvl) + '☆'.repeat(5 - lvl);
-          }
-        }
-        if (!persona) {
-          el.innerHTML = '<div class="muted">Memory/persona service not mounted.</div>';
-          return;
-        }
-        el.innerHTML =
-          '<div class="item"><div class="item-head"><strong>' + esc(persona.agentName) + '</strong>' +
-          '<span class="badge gold">' + esc(persona.archetype) + '</span></div>' +
-          '<div class="sub">Calls you: <strong>' + esc(persona.ownerTitle) + '</strong> · Mood: <strong>' + esc(persona.mood) + '</strong> · Intimacy: <strong>' + esc(persona.intimacyLevel) + '/5</strong></div>' +
-          (persona.customCharter ? '<div class="sub">' + esc(persona.customCharter) + '</div>' : '<div class="sub muted">No custom standing whispers yet.</div>') +
-          '</div>';
-        const form = document.getElementById('soul-form');
-        if (document.activeElement && form.contains(document.activeElement)) return;
-        form.agentName.value = persona.agentName || 'Nyx';
-        form.ownerTitle.value = persona.ownerTitle || '亲爱的';
-        form.archetype.value = persona.archetype || 'hacker-girlfriend';
-        form.mood.value = persona.mood || 'balanced';
-        form.intimacyLevel.value = String(persona.intimacyLevel || 5);
-        form.customCharter.value = persona.customCharter || '';
+        const name = document.getElementById('sidebar-persona-name');
+        if (persona && name) name.textContent = persona.agentName || 'Nyx';
       }
 
       function renderMesh(mesh) {
@@ -1603,79 +1465,6 @@ ${PROVIDER_ICONS_SCRIPT}
         }
       }
 
-      function renderCortex(data) {
-        const c = data.cortex;
-        const badgeEl = document.getElementById('cortex-dream-badge');
-        const sumEl = document.getElementById('cortex-summary');
-        const dreamList = document.getElementById('cortex-dream-list');
-        const sigList = document.getElementById('cortex-signal-list');
-        const taintList = document.getElementById('cortex-taint-list');
-        const forgeHealthEl = document.getElementById('cortex-forge-health');
-        const banditList = document.getElementById('cortex-bandit-list');
-        const reflectList = document.getElementById('cortex-reflection-list');
-
-        if (!c) {
-          badgeEl.textContent = 'offline';
-          sumEl.textContent = 'Cortex service not mounted.';
-          dreamList.innerHTML = '';
-          sigList.innerHTML = '';
-        } else {
-          badgeEl.textContent = c.status.totalDreams + ' dreams';
-          sumEl.textContent =
-            'Last dream: ' + (c.status.lastDreamAt ? new Date(c.status.lastDreamAt).toLocaleString() : 'never') +
-            ' · Urgent: ' + c.status.urgentSignalCount +
-            ' · Attention: ' + c.status.attentionSignalCount +
-            ' · Suspicious taints: ' + c.status.suspiciousTaints +
-            ' · Reflections: ' + c.status.reflectionCount;
-          dreamList.innerHTML = c.dreams.length === 0
-            ? '<div class="muted">No sleep-time dream syntheses yet.</div>'
-            : c.dreams.map(d =>
-              '<div class="item"><div class="item-head"><span class="mono">' + esc(d.trigger) + '</span>' +
-              '<span class="muted mono">' + esc(new Date(d.createdAt).toLocaleString()) + '</span></div>' +
-              '<div class="sub">' + esc(d.synthesis) + '</div></div>'
-            ).join('');
-          sigList.innerHTML = c.anticipation.signals.length === 0
-            ? '<div class="muted">All subsystems serene — zero pending predictive-care signals.</div>'
-            : c.anticipation.signals.map(sig =>
-              '<div class="item"><div class="item-head"><strong>[' + esc(sig.category) + '] ' + esc(sig.summary) + '</strong>' +
-              '<span class="badge ' + (sig.severity === 'urgent' ? 'danger' : (sig.severity === 'attention' ? 'warn' : '')) + '">' + esc(sig.severity) + '</span></div>' +
-              '<div class="sub">' + esc(sig.recommendedAction) + '</div></div>'
-            ).join('');
-        }
-
-        const taints = (data.sentinel && Array.isArray(data.sentinel.taints)) ? data.sentinel.taints : [];
-        taintList.innerHTML = taints.length === 0
-          ? '<div class="muted">No active CaMeL session taints.</div>'
-          : taints.map(t =>
-            '<div class="item"><div class="item-head"><strong class="mono">' + esc(t.sessionId) + ' · ' + esc(t.sourceTool) + '</strong>' +
-            '<span class="badge ' + (t.suspicious ? 'danger' : 'warn') + '">' + (t.suspicious ? esc(t.matchedRule || 'suspicious') : 'untrusted-read') + '</span></div>' +
-            '<div class="actions"><button type="button" class="warn" data-action="sentinel.clearTaint" data-id="' + esc(t.sessionId) + '">Clear Taint</button></div></div>'
-          ).join('');
-
-        const fh = data.forgeHealth;
-        forgeHealthEl.textContent = fh
-          ? ('Tools: ' + fh.totalTools + ' total / ' + fh.mountedTools + ' mounted / ' + fh.quarantinedTools.length + ' quarantined / ' + fh.driftingTools.length + ' drifting · Avg success: ' + Math.round(fh.avgSuccessRate * 100) + '%')
-          : 'Forge health unavailable.';
-
-        const arms = Array.isArray(data.routerBandit) ? data.routerBandit : [];
-        banditList.innerHTML = arms.length === 0
-          ? '<div class="muted">No UCB1 bandit feedback recorded yet.</div>'
-          : arms.map(a =>
-            '<div class="item"><div class="item-head"><span class="mono">' + esc(a.route) + '</span>' +
-            '<span class="badge ok">mean ' + esc(a.meanReward) + '</span></div>' +
-            '<div class="sub">' + esc(a.pulls) + ' pulls · avg ' + esc(a.avgLatencyMs) + 'ms</div></div>'
-          ).join('');
-
-        const refs = Array.isArray(data.missionsReflections) ? data.missionsReflections : [];
-        reflectList.innerHTML = refs.length === 0
-          ? '<div class="muted">No Reflexion lessons recorded yet.</div>'
-          : refs.map(r =>
-            '<div class="item"><div class="item-head"><strong>' + esc(r.triggerPattern) + '</strong><span class="mono muted">' + esc(r.id) + '</span></div>' +
-            '<div class="sub">' + esc(r.preventiveRule) + '</div>' +
-            '<div class="sub muted">Cause: ' + esc(r.rootCause) + '</div></div>'
-          ).join('');
-      }
-
       function renderFleet(fleet) {
         const badge = document.getElementById('fleet-pc-badge');
         const sumEl = document.getElementById('fleet-summary');
@@ -1702,7 +1491,7 @@ ${PROVIDER_ICONS_SCRIPT}
             '<div class="item"><div class="item-head"><strong>' + esc(s.label) + '</strong>' +
             '<span class="badge ' + (s.healthy ? 'ok' : 'danger') + '">' +
             (s.healthy ? ('ready · ' + s.quotaMultiplier + 'x') : 'cooldown') + '</span></div>' +
-            '<div class="sub mono">' + esc(s.primaryRoute) + ' · specialty: ' + esc(s.specialty) + '</div></div>'
+            '<div class="sub mono">' + esc(s.primaryRoute) + '</div></div>'
           ).join('');
         cdEl.innerHTML = fleet.cooldowns.length === 0
           ? ''
@@ -1717,7 +1506,6 @@ ${PROVIDER_ICONS_SCRIPT}
 ${AVATAR_SCRIPT}
 ${MODELS_SCRIPT}
 ${CHAT_SCRIPT}
-${SKYDIVE_SCRIPT}
 ${MARKETPLACE_SCRIPT}
 
       function renderVault(vaultStatus) {
@@ -1769,22 +1557,6 @@ ${MARKETPLACE_SCRIPT}
               '</div>' : '') + '</div>'
             ).join('');
         }
-      }
-
-      function renderA2ATasks(tasks) {
-        const el = document.getElementById('a2a-task-list');
-        if (!el) return;
-        const list = Array.isArray(tasks) ? tasks : [];
-        el.innerHTML = list.length === 0
-          ? '<div class="muted">No inbound A2A peer tasks received.</div>'
-          : list.map(t =>
-            '<div class="item"><div class="item-head"><span class="mono">' + esc(t.id) + '</span>' +
-            '<span class="badge ' + (t.state === 'completed' ? 'ok' : (t.state === 'working' ? 'warn' : 'danger')) + '">' + esc(t.state) + '</span></div>' +
-            '<div class="sub">' + esc(String(t.inputText || '').slice(0, 200)) + '</div>' +
-            (t.outputText ? '<div class="sub muted">' + esc(String(t.outputText).slice(0, 240)) + '</div>' : '') +
-            (t.state === 'working' ? '<div class="actions"><button type="button" class="danger" data-action="a2a.cancel" data-id="' + esc(t.id) + '">Cancel</button></div>' : '') +
-            '</div>'
-          ).join('');
       }
 
       function renderStudio(data) {
@@ -1843,17 +1615,6 @@ ${MARKETPLACE_SCRIPT}
               '</div>'
             ).join('');
         }
-        const comEl = document.getElementById('commerce-list');
-        const orders = Array.isArray(data.commerceOrders) ? data.commerceOrders : [];
-        if (comEl) {
-          comEl.innerHTML = orders.length === 0
-            ? '<div class="muted">No commerce checkout checks recorded.</div>'
-            : orders.map(o =>
-              '<div class="item"><div class="item-head"><strong>' + esc(o.merchant) + ' · $' + esc(Number(o.amountUsd || 0).toFixed(2)) + ' ' + esc(o.currency) + '</strong>' +
-              '<span class="badge ' + (o.status === 'approval-required' ? 'warn' : 'danger') + '">' + esc(o.status) + '</span></div>' +
-              '<div class="sub">' + esc(o.itemSummary) + ' — ' + esc(o.reason) + '</div></div>'
-            ).join('');
-        }
       }
 
       document.getElementById('artifact-list')?.addEventListener('click', (ev) => {
@@ -1891,16 +1652,13 @@ ${MARKETPLACE_SCRIPT}
         { label: 'Go to Models & Providers (29+ Presets)', hint: 'models magpie', run: () => setTab('models') },
         { label: 'Go to Plugins & Marketplace (插件与工坊)', hint: 'mcp skills kb bot import', run: () => setTab('marketplace') },
         { label: 'Open Searchable Model Picker (⌘M)', hint: 'pick model override', run: () => window.__nyxOpenModelPicker({ onSelect: (r) => { window.__nyxSetChatRoute(r); setTab('chat'); } }) },
-        { label: 'Go to Skydive Live', hint: 'skydive screen voice', run: () => setTab('skydive') },
-        { label: 'Go to Soul & Tuning', hint: 'persona mood intimacy', run: () => setTab('soul') },
         { label: 'Go to Overview & Pulse', hint: 'health kpi', run: () => setTab('overview') },
-        { label: 'Go to Cortex & Research', hint: 'dream bandit', run: () => setTab('cortex') },
         { label: 'Go to Memory & Commitments', hint: 'sqlite vec', run: () => setTab('memory') },
         { label: 'Go to Sentinel Security & Vault', hint: 'api key secret audit', run: () => setTab('sentinel') },
         { label: 'Go to Autonomous Missions', hint: 'autopilot', run: () => setTab('missions') },
         { label: 'Go to Studio & Team', hint: 'artifacts teammates skills', run: () => setTab('studio') },
         { label: 'Go to Sovereign Forge & MCP', hint: 'tools mcp drafts', run: () => setTab('forge') },
-        { label: 'Go to Mesh & IoT', hint: 'pc gpu a2a', run: () => setTab('mesh') },
+        { label: 'Go to Mesh & IoT', hint: 'pc gpu', run: () => setTab('mesh') },
         { label: 'Go to Router & Omnichannel', hint: 'role matrix spend', run: () => setTab('channels') },
         { label: 'Toggle Theme (Dark Obsidian / Light Porcelain)', hint: 'theme appearance', run: () => {
           const cur = document.documentElement.getAttribute('data-theme') || 'dark';
@@ -1976,8 +1734,6 @@ ${MARKETPLACE_SCRIPT}
             window.__nyxSyncOnboarding(cfgCount, data.artifacts);
           }
           renderMesh(data.mesh);
-          renderA2ATasks(data.a2aTasks);
-          renderCortex(data);
           renderMemory(data.memory);
           renderSentinel(data.sentinel);
           renderVault(data.vaultStatus);
@@ -1996,7 +1752,6 @@ ${MARKETPLACE_SCRIPT}
             pushBtn.textContent = data.pushStatus.subscriberCount > 0 ? '🔔 推送已开' : '🔔 开启推送';
           }
           renderProviderCatalog(data.modelCatalog);
-          renderSkydive(data.skydive);
         } catch (err) {
           notify('Refresh failed: ' + err.message, true);
         }
@@ -2017,8 +1772,6 @@ ${MARKETPLACE_SCRIPT}
           else if (action === 'memory.forget') await postAction(action, { idOrKey: btn.dataset.id });
           else if (action === 'sentinel.decide') await postAction(action, { code: btn.dataset.code, decision: btn.dataset.decision });
           else if (action === 'sentinel.clearTaint') await postAction(action, { sessionId: btn.dataset.id });
-          else if (action === 'cortex.dream') await postAction(action, { notify: btn.dataset.notify === 'true' });
-          else if (action === 'cortex.selfHeal') await postAction(action, {});
           else if (action === 'mission.autopilot') await postAction(action, { missionId: btn.dataset.id });
           else if (action === 'mission.complete') {
             await postAction(action, { missionId: btn.dataset.id, summary: 'Completed via Nyx OS Cockpit', force: true });
@@ -2031,14 +1784,11 @@ ${MARKETPLACE_SCRIPT}
           else if (action === 'teammate.delete') await postAction(action, { id: btn.dataset.id });
           else if (action === 'skill.decideDiff') await postAction(action, { diffId: btn.dataset.id, decision: btn.dataset.decision });
           else if (action === 'vault.delete') await postAction(action, { key: btn.dataset.key });
-          else if (action === 'a2a.cancel') await postAction(action, { taskId: btn.dataset.id });
           else if (action === 'mesh.remove') await postAction(action, { id: btn.dataset.id });
           else if (action === 'router.clearCooldown') await postAction(action, { providerOrRoute: btn.dataset.id });
           else if (action === 'router.applyProfile') await postAction(action, { profileId: btn.dataset.id });
           else if (action === 'router.deleteProfile') await postAction(action, { profileId: btn.dataset.id });
           else if (action === 'router.removeProvider') await postAction(action, { id: btn.dataset.id });
-          else if (action === 'skydive.confirm') await postAction(action, { actionId: btn.dataset.id });
-          else if (action === 'skydive.veto') await postAction(action, { actionId: btn.dataset.id, reason: 'Operator vetoed' });
           notify('Action succeeded: ' + action);
           await load();
         } catch (err) {
@@ -2057,39 +1807,6 @@ ${MARKETPLACE_SCRIPT}
             priority: fd.get('priority'),
           });
           notify('Model role route updated.');
-          await load();
-        } catch (err) { notify(err.message, true); }
-      });
-
-      document.getElementById('reflect-form').addEventListener('submit', async (ev) => {
-        ev.preventDefault();
-        const fd = new FormData(ev.target);
-        try {
-          await postAction('mission.reflect', {
-            triggerPattern: fd.get('triggerPattern'),
-            failureSummary: fd.get('failureSummary'),
-            rootCause: fd.get('rootCause'),
-            preventiveRule: fd.get('preventiveRule'),
-          });
-          ev.target.reset();
-          notify('Reflexion rule saved.');
-          await load();
-        } catch (err) { notify(err.message, true); }
-      });
-
-      document.getElementById('soul-form').addEventListener('submit', async (ev) => {
-        ev.preventDefault();
-        const fd = new FormData(ev.target);
-        try {
-          await postAction('persona.update', {
-            agentName: fd.get('agentName'),
-            ownerTitle: fd.get('ownerTitle'),
-            archetype: fd.get('archetype'),
-            mood: fd.get('mood'),
-            intimacyLevel: Number(fd.get('intimacyLevel') || 5),
-            customCharter: String(fd.get('customCharter') || ''),
-          });
-          notify('Soul profile updated live.');
           await load();
         } catch (err) { notify(err.message, true); }
       });
@@ -2238,30 +1955,6 @@ ${MARKETPLACE_SCRIPT}
         });
       }
 
-      const grpForm = document.getElementById('group-chat-form');
-      if (grpForm) {
-        grpForm.addEventListener('submit', async (ev) => {
-          ev.preventDefault();
-          const fd = new FormData(ev.target);
-          const teammateIds = String(fd.get('teammateIds') || '').split(',').map(s => s.trim()).filter(Boolean);
-          try {
-            const out = await postAction('teammate.groupChat', {
-              teammateIds,
-              topic: fd.get('topic'),
-              rounds: Number(fd.get('rounds') || 1),
-            });
-            const el = document.getElementById('group-chat-output');
-            const tr = out.result && Array.isArray(out.result.transcript) ? out.result.transcript : [];
-            if (el) {
-              el.innerHTML = tr.map(m =>
-                '<div class="item"><strong>' + esc(m.name) + '</strong><div class="sub">' + esc(m.message) + '</div></div>'
-              ).join('') || '<div class="muted">No transcript emitted.</div>';
-            }
-            notify('Group chat finished.');
-          } catch (err) { notify(err.message, true); }
-        });
-      }
-
       function urlBase64ToUint8Array(base64String) {
         const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
         const b64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -2346,14 +2039,6 @@ ${MARKETPLACE_SCRIPT}
               const d = JSON.parse(e.data);
               notify('Browser login takeover needed: ' + d.reason);
               if (window.__nyxAppendInlineCard) window.__nyxAppendInlineCard('takeover', d);
-            } catch {}
-          });
-          evs.addEventListener('commerce:checkout-staged', (e) => {
-            try {
-              const d = JSON.parse(e.data);
-              notify('Checkout approval needed: $' + d.amountUsd + ' at ' + d.merchant);
-              if (window.__nyxAppendInlineCard) window.__nyxAppendInlineCard('commerce', d);
-              load();
             } catch {}
           });
           evs.addEventListener('pulse:notify', (e) => {

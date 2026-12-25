@@ -74,9 +74,6 @@ importers:
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels
-      '@nyx-os/cortex':
-        specifier: workspace:*
-        version: link:../cortex
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
@@ -104,39 +101,9 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
-      '@nyx-os/skydive':
-        specifier: workspace:*
-        version: link:../skydive
       '@nyx-os/web':
         specifier: workspace:*
         version: link:../web
-
-  packages/cortex:
-    dependencies:
-      '@nyx-os/forge':
-        specifier: workspace:*
-        version: link:../forge
-      '@nyx-os/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@nyx-os/memory':
-        specifier: workspace:*
-        version: link:../memory
-      '@nyx-os/mesh':
-        specifier: workspace:*
-        version: link:../mesh
-      '@nyx-os/missions':
-        specifier: workspace:*
-        version: link:../missions
-      '@nyx-os/pulse':
-        specifier: workspace:*
-        version: link:../pulse
-      '@nyx-os/router':
-        specifier: workspace:*
-        version: link:../router
-      '@nyx-os/sentinel':
-        specifier: workspace:*
-        version: link:../sentinel
 
   packages/forge:
     dependencies:
@@ -181,9 +148,6 @@ importers:
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@nyx-os/memory':
-        specifier: workspace:*
-        version: link:../memory
       '@nyx-os/pulse':
         specifier: workspace:*
         version: link:../pulse
@@ -215,21 +179,6 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
-  packages/skydive:
-    dependencies:
-      '@nyx-os/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@nyx-os/memory':
-        specifier: workspace:*
-        version: link:../memory
-      '@nyx-os/mesh':
-        specifier: workspace:*
-        version: link:../mesh
-      '@nyx-os/sentinel':
-        specifier: workspace:*
-        version: link:../sentinel
-
   packages/web:
     dependencies:
       '@nyx-os/agent':
@@ -241,9 +190,6 @@ importers:
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels
-      '@nyx-os/cortex':
-        specifier: workspace:*
-        version: link:../cortex
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
@@ -271,9 +217,6 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
-      '@nyx-os/skydive':
-        specifier: workspace:*
-        version: link:../skydive
 
 packages:
 

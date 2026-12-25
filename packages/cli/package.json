@@ -14,7 +14,6 @@
     "@nyx-os/agent": "workspace:*",
     "@nyx-os/auth": "workspace:*",
     "@nyx-os/channels": "workspace:*",
-    "@nyx-os/cortex": "workspace:*",
     "@nyx-os/forge": "workspace:*",
     "@nyx-os/kernel": "workspace:*",
     "@nyx-os/llm": "workspace:*",
@@ -24,7 +23,6 @@
     "@nyx-os/pulse": "workspace:*",
     "@nyx-os/router": "workspace:*",
     "@nyx-os/sentinel": "workspace:*",
-    "@nyx-os/skydive": "workspace:*",
     "@nyx-os/web": "workspace:*"
   }
 }
