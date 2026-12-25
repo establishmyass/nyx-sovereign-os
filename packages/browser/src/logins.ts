@@ -64,13 +64,13 @@ export class LoginBook {
     const user = input.user.trim().slice(0, 200)
     if (input.password === '' && old === undefined) throw new LoginError('The password is missing.')
     if (input.password.length > 500) throw new LoginError('This password is too long.')
-    // A key of another site must not travel along when the site is changed.
+    // What belongs to one site must not travel along to another.
     if (old !== undefined && old.site !== site && input.password === '') throw new LoginError('For another site, type the password again.')
     const id = old?.id ?? randomBytes(5).toString('hex')
     const code = input.code === undefined ? undefined : codeKey(input.code)
     if (input.password !== '') this.vault().setSecret(passwordName(id), input.password)
     if (code !== undefined && code !== '') this.vault().setSecret(codeName(id), code)
-    else if (code === '') this.vault().deleteSecret(codeName(id))
+    else if (code === '' || (old !== undefined && old.site !== site)) this.vault().deleteSecret(codeName(id))
     const login: SavedLogin = {
       id, site, user, savedAt: Date.now(), hasCode: this.vault().has(codeName(id)),
       ...(old?.site === site && old.alsoAt !== undefined ? { alsoAt: old.alsoAt } : {}),

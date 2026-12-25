@@ -34,10 +34,15 @@ const SIGNS = 'a[href],area[href],button,input:not([type=hidden]),textarea,selec
   ['button','link','checkbox','radio','tab','menuitem','menuitemcheckbox','menuitemradio','option','switch','combobox','textbox','searchbox','slider','spinbutton','treeitem'].map(role => '[role=' + role + ']').join(',')
 const tidy = (text, most) => { const line = String(text ?? '').replace(/\s+/g, ' ').trim(); return line.length > most ? line.slice(0, most - 1) + '…' : line }
 const isShown = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+// The words around a field, without what stands in the field itself.
+const wordsOf = (label, field) => {
+  if (!label.contains(field) || field.localName !== 'select') return label.innerText
+  return [...label.childNodes].map(part => part.contains(field) ? (part === field ? '' : wordsOf(part, field)) : part.textContent).join(' ')
+}
 const nameOf = (el) => {
   const root = el.getRootNode()
   const by = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => root.getElementById?.(id)?.textContent ?? '').join(' ')
-  const labels = el.labels === undefined || el.labels === null ? '' : [...el.labels].map(label => label.innerText).join(' ')
+  const labels = el.labels === undefined || el.labels === null ? '' : [...el.labels].map(label => wordsOf(label, el)).join(' ')
   const isField = /^(?:input|textarea|select)$/.test(el.localName)
   const own = isField ? (/^(?:button|submit|reset)$/.test(el.type) ? el.value || (el.type === 'submit' ? 'Submit' : '') : el.type === 'image' ? el.alt : '') : el.innerText
   const inside = isField ? '' : [...el.querySelectorAll('[aria-label],img[alt],svg title,[title]')].map(part => part.getAttribute('aria-label') || part.getAttribute('alt') || part.getAttribute('title') || part.textContent).find(Boolean)

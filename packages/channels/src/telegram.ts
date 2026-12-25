@@ -270,10 +270,16 @@ export class TelegramBotBridge {
     if (approval.needsDevice === true) {
       return this.broadcast(`${text}\n\nThis one needs your yes in the app.`, { inline_keyboard: [[{ text: 'Deny', callback_data: `sentinel:deny:${approval.code}` }]] })
     }
+    if (approval.toolName === 'browser:hand_over') {
+      const site = URL.parse(detail)?.host ?? ''
+      return this.broadcast(`Nyx needs you in her browser${site === '' ? '' : `, on ${site}`}\n${approval.reason}\n\nOpen the app: Settings, Her browser. The page waits for you there.`, {
+        inline_keyboard: [[{ text: 'Done, go on', callback_data: `sentinel:approve:${approval.code}` }, { text: 'I won\'t do this', callback_data: `sentinel:deny:${approval.code}` }]],
+      })
+    }
     const markup = {
       inline_keyboard: [[
         { text: 'Approve', callback_data: `sentinel:approve:${approval.code}` },
-        { text: 'Trust 30m', callback_data: `sentinel:trust:${approval.code}` },
+        ...(approval.canTrust === false ? [] : [{ text: 'Trust 30m', callback_data: `sentinel:trust:${approval.code}` }]),
         { text: 'Deny', callback_data: `sentinel:deny:${approval.code}` },
       ]],
     }

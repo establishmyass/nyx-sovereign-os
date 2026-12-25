@@ -27,7 +27,7 @@ export interface BrowserOptions {
 /** A place on the page: the number of something, or a point on the picture. */
 export type Target = number | { readonly x: number, readonly y: number }
 export interface View { readonly text: string, readonly picture?: { readonly mimeType: string, readonly dataBase64: string } }
-export interface Frame { readonly mimeType: string, readonly dataBase64: string, readonly url: string, readonly title: string, readonly width: number, readonly height: number }
+export interface Frame { readonly mimeType: string, readonly dataBase64: string, readonly url: string, readonly title: string, readonly width: number, readonly height: number, readonly dialog?: Dialog }
 
 interface FrameAt { readonly session: string, readonly frameId: string, readonly url: string, readonly parents: readonly string[] }
 interface FoundMark extends Mark { readonly frame: FrameAt, readonly index: number, readonly host: string }
@@ -70,7 +70,7 @@ export class HerBrowser {
   private queue: Promise<unknown> = Promise.resolve()
   /** The conversation whose tab the owner has in hand. */
   private inHand: string | undefined
-  private phone: { readonly until: number, readonly targetId: string } | undefined
+  private phone: { readonly width: number, readonly targetId: string } | undefined
   private temporary: string | undefined
 
   constructor(options: BrowserOptions) {
@@ -231,15 +231,21 @@ export class HerBrowser {
     const tab = empty ?? await this.adopt({ ...(await connection.send('Target.createTarget', { url: 'about:blank' })), url: 'about:blank' }, owner)
     tab.owner = owner
     this.current.set(owner, tab.targetId)
+    await this.toFront(tab)
     return tab
   }
+
+  /** A page behind another one stands still: it draws nothing, and a press on it waits for ever. */
+  private async toFront(tab: Tab): Promise<void> { if (tab.dialog === undefined) await this.send('Page.bringToFront', {}, tab.session).catch(() => undefined) }
 
   /** Run one step after the steps before it. While the owner has the page in hand, she waits. */
   private step<T>(owner: string, work: () => Promise<T>): Promise<T> {
     const next = this.queue.then(async () => {
       if (this.inHand !== undefined) throw new PageError('The owner is using your browser right now. Wait until they are done.')
       await this.line()
-      const { dialog } = this.tabs.get(this.current.get(owner) ?? '') ?? {}
+      const tab = this.tabs.get(this.current.get(owner) ?? '')
+      const dialog = tab?.dialog
+      if (tab !== undefined) await this.toFront(tab)
       if (dialog !== undefined && work.name !== 'answer') throw new PageError(`The page waits for an answer to: "${dialog.message}". Use \`answer\` with yes or no first.`)
       return work()
     })
@@ -361,7 +367,9 @@ export class HerBrowser {
     for (const end = Date.now() + longest; Date.now() < end && tab.isLoading && tab.dialog === undefined; await pause(100));
     await pause(250)
     // The press may have opened another tab.
-    return this.tabFor(tab.owner)
+    const now = this.tabFor(tab.owner)
+    if (now !== tab) await this.toFront(now)
+    return now
   }
 
   /** Do something with the mouse or the keyboard. A question of the page keeps the browser from answering, and is an end too. */
@@ -573,10 +581,12 @@ export class HerBrowser {
       const tabs = this.tabsOf(owner)
       const tab = tabs[number - 1] ?? (what === 'close' && number === 0 ? this.tabFor(owner) : undefined)
       if (what === 'list' || tab === undefined) return { text: tabs.length === 0 ? 'No page is open.' : tabs.map((item, i) => `${i + 1}. "${cut(item.title, 100)}" ${cut(item.url, 200)}${item.targetId === this.current.get(owner) ? ' (you are here)' : ''}`).join('\n') }
-      if (what === 'go') { this.current.set(owner, tab.targetId); return this.viewOf(this.tabFor(owner), true) }
+      if (what === 'go') { this.current.set(owner, tab.targetId); await this.toFront(tab); return this.viewOf(this.tabFor(owner), true) }
       await this.send('Target.closeTarget', { targetId: tab.targetId }, '')
       this.forget(tab.targetId)
-      return this.tabsOf(owner).length === 0 ? { text: 'Closed. No page is open any more.' } : this.viewOf(this.tabFor(owner), true)
+      if (this.tabsOf(owner).length === 0) return { text: 'Closed. No page is open any more.' }
+      await this.toFront(this.tabFor(owner))
+      return this.viewOf(this.tabFor(owner), true)
     })
   }
 
@@ -752,16 +762,22 @@ export class HerBrowser {
   async frame(size?: { readonly width: number, readonly height: number }): Promise<Frame> {
     await this.line()
     const tab = this.shownTab() ?? await this.newTab('owner')
+    // Nothing is drawn while the page waits for an answer.
+    const { dialog } = tab
+    if (dialog !== undefined) return { mimeType: 'image/jpeg', dataBase64: '', url: tab.url, title: tab.title, width: 0, height: 0, dialog }
+    await this.toFront(tab)
     if (size !== undefined && this.inHand !== undefined) await this.sizeFor(tab, size)
-    const { cssLayoutViewport: port = {} } = await this.send('Page.getLayoutMetrics', {}, tab.session)
+    const main = (await this.framesOf(tab))[0]
+    const [across, down] = main === undefined ? [] : (await this.inFrame(main, '[innerWidth, innerHeight]')).value as number[]
     const { data } = await this.send('Page.captureScreenshot', { format: 'jpeg', quality: 65, captureBeyondViewport: false }, tab.session)
-    return { mimeType: 'image/jpeg', dataBase64: String(data), url: tab.url, title: tab.title, width: Number(port.clientWidth) || 1280, height: Number(port.clientHeight) || 800 }
+    return { mimeType: 'image/jpeg', dataBase64: String(data), url: tab.url, title: tab.title, width: across ?? 1280, height: down ?? 800 }
   }
 
   private async sizeFor(tab: Tab, { width, height }: { readonly width: number, readonly height: number }): Promise<void> {
-    const isNew = this.phone?.targetId !== tab.targetId
-    this.phone = { until: Date.now() + 15_000, targetId: tab.targetId }
-    if (isNew) await this.send('Emulation.setDeviceMetricsOverride', { width: Math.max(320, Math.min(1600, Math.round(width))), height: Math.max(400, Math.min(1400, Math.round(height))), deviceScaleFactor: 1.5, mobile: false }, tab.session)
+    // Again when the phone was turned, but not for the height alone, which also changes with its keyboard.
+    if (this.phone?.targetId === tab.targetId && Math.abs(this.phone.width - width) < 20) return
+    this.phone = { width, targetId: tab.targetId }
+    await this.send('Emulation.setDeviceMetricsOverride', { width: Math.max(320, Math.min(1600, Math.round(width))), height: Math.max(400, Math.min(1400, Math.round(height))), deviceScaleFactor: 1.5, mobile: false }, tab.session)
   }
 
   private async usualSize(): Promise<void> {
