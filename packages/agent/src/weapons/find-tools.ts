@@ -3,9 +3,8 @@
  * @module @nyx-os/agent/weapons/find-tools
  */
 
-import { defineTool, toolToJsonSchema, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
-import { AREAS, showAbilities, stateOf, type AbsentTool } from '../abilities.ts'
-import { KNOWN_VAULT_SECRET_KEYS } from '../known-keys.ts'
+import { defineTool, toolToJsonSchema, type AbilityRegistry, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
+import { showAbilities, stateOf, type AbsentTool } from '../abilities.ts'
 import type { AgentParts } from '../parts.ts'
 import { searchToolSchemas } from '../tool-router.ts'
 import { DOCUMENT_START } from '../turn/files.ts'
@@ -19,11 +18,14 @@ function isOwnersMessage({ store }: AgentParts, { sessionId, messageId }: { read
   return message?.role === 'user' && !message.content.startsWith(PLAN_START) && !message.content.includes(DOCUMENT_START)
 }
 
+const abilityWords = (abilities: AbilityRegistry, name: string): string => { const ability = abilities.ofTool(name); return ability === undefined ? '' : `${ability.name} ${ability.about}` }
+
 export function createFindTools(parts: AgentParts, registry: ToolRegistry, absent: readonly AbsentTool[]): NyxTool[] {
+  const { abilities } = parts
   return [
     defineTool({
       name: 'tool_search',
-      description: `Find more tools by saying in a few words what you want to do. You see only the everyday ones. The areas are: ${AREAS.map(([area]) => area.toLowerCase()).join('; ')}. You can use what it finds from your next step on, unless \`missing\` says what it still needs. Without a query you get everything that you can do, with what is connected and what is missing.`,
+      description: `Find more tools by saying in a few words what you want to do. You see only the everyday ones. You can use what it finds from your next step on, unless \`missing\` says what it still needs. Without a query you get everything that you can do, with what is connected and what is missing.`,
       parameters: {
         query: { type: 'string', description: 'In English, such as "turn off a light", or the name of a tool.' },
         limit: { type: 'integer', description: '10 without it, 25 at most.' },
@@ -33,9 +35,10 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
         // A helper with a few tools of its own needn't hear what the others are.
         const others = callCtx.allowedTools === undefined ? absent : []
         const query = String(args.query ?? '').trim()
-        if (query === '') return showAbilities(usable, others)
-        const known = [...usable.filter(tool => tool.name !== 'tool_search'), ...others.map(({ tool, needs }) => ({ ...tool, missing: () => needs }))]
-        const found = searchToolSchemas(known.map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>)), query, typeof args.limit === 'number' ? args.limit : 10)
+        if (query === '') return showAbilities(abilities, usable, others)
+        const off = callCtx.allowedTools === undefined ? registry.listAll().filter(({ name }) => abilities.offReason(name) !== undefined) : []
+        const known = [...usable.filter(tool => tool.name !== 'tool_search'), ...others.map(({ tool, needs }) => ({ ...tool, missing: () => needs })), ...off.map(tool => ({ ...tool, missing: () => abilities.offReason(tool.name) }))]
+        const found = searchToolSchemas(known.map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>)), query, typeof args.limit === 'number' ? args.limit : 10, name => abilityWords(abilities, name))
         let bucket = parts.foundTools.get(callCtx.sessionId)
         if (bucket === undefined) {
           bucket = new Set<string>()
@@ -69,7 +72,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
       execute: (args) => {
         const targetKeys = Array.isArray(args.keys) && args.keys.length > 0
           ? args.keys.map(String)
-          : KNOWN_VAULT_SECRET_KEYS
+          : [...new Set(abilities.keys().map(({ name }) => name))]
         const { vault } = parts
         if (vault !== undefined) {
           return { entries: vault.listSecretStatus(targetKeys) }

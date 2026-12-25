@@ -67,6 +67,8 @@ describe('when something goes wrong', () => {
     await os.tools.invoke('git_ops', { op: 'commit', message: 'x' }, { sessionId: 's', actor: 'owner' })
     const scene = { mode: 'call_service', domain: 'scene', service: 'apply', data: { entities: { 'lock.door': 'unlocked' } } }
     // Nobody is asked about something that can't work.
+    expect((await os.tools.invoke('mesh_iot_control', scene, { sessionId: 's', actor: 'owner' })).output).toContain('"Smart home" is switched off')
+    os.abilities.turn('home', true)
     expect((await os.tools.invoke('mesh_iot_control', scene, { sessionId: 's', actor: 'owner' })).output).toContain('Home Assistant isn\'t connected')
     expect(asked).toEqual(['git_ops'])
     os.vault.setSecret('HOME_ASSISTANT_URL', 'http://127.0.0.1:9')

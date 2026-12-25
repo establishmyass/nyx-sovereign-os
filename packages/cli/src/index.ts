@@ -10,13 +10,16 @@ import { NyxAgentService, type ChatAudience } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
 import { NyxChannelsService, type ChannelAccessStatus } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
+import { MAIL_WAYS, PAGE_READERS, SEARCH_MAKERS } from '@nyx-os/adapters'
 import {
+  AbilityRegistry,
   CredentialsVault,
   NyxHttpServer,
   NyxKernel,
   SettingsStore,
   SystemPromptRegistry,
   ToolRegistry,
+  type SlotMaker,
 } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
 import { EARLIER_CHARACTERS, NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
@@ -24,6 +27,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxMissionsService } from '@nyx-os/missions'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService } from '@nyx-os/router'
+import { MAIL_SLOT, MODELS_SLOT, READER_SLOT, SEARCH_SLOT, type ModelHost, type ModelHosts } from '@nyx-os/slots'
 import { openWorkspace, type Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
@@ -65,6 +69,7 @@ export interface NyxOsInstance {
   readonly vault: CredentialsVault
   readonly prompts: SystemPromptRegistry
   readonly tools: ToolRegistry
+  readonly abilities: AbilityRegistry
   readonly llm: NyxLlmService
   readonly memory: NyxMemoryService
   readonly sentinel: NyxSentinelService
@@ -129,6 +134,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   kernel.provide('settings', settings)
   kernel.provide('prompts', prompts)
   kernel.provide('tools', tools)
+  const abilities = new AbilityRegistry(settings, kernel)
+  kernel.provide('abilities', abilities)
   kernel.provide('http', http)
 
   const auth = await kernel.mount(new NyxAuthService({
@@ -216,38 +223,35 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const web = await kernel.mount(new NyxWebService({}))
 
-  // Wire live home PC GPU bridge discovery into the LLM gateway.
+  // What fills the slots. Everything before this line works without knowing any of them.
+  const fill = (slotId: string, makers: readonly SlotMaker[]): void => { for (const maker of makers) abilities.slot(slotId)?.fill(maker) }
+  fill(SEARCH_SLOT, SEARCH_MAKERS)
+  fill(READER_SLOT, PAGE_READERS)
+  fill(MAIL_SLOT, MAIL_WAYS)
+  abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
+  if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
+
+  // A model on a computer of the owner's. Then nothing that she thinks with leaves their house.
+  const modelHost = (): ModelHost | undefined => abilities.isOn('own-models') ? abilities.slot<ModelHosts>(MODELS_SLOT)?.ready.flatMap(maker => maker.hosts())[0] : undefined
+  const modelHostKey = (): string => vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc'
   llm.setDynamicEndpointResolver('pc-gpu', (model) => {
-    const node = mesh.listOnlinePcGpuNodes()[0]
-    if (node === undefined) return undefined
-    return {
-      provider: 'pc-gpu',
-      model: model || node.models[0] || 'local-model',
-      baseUrl: node.llmEndpoint,
-      apiKey: vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc',
-    }
+    const host = modelHost()
+    return host === undefined ? undefined : { provider: 'pc-gpu', model: model || host.models[0] || 'local-model', baseUrl: host.baseUrl, apiKey: modelHostKey() }
   })
 
-  // Wire optional dense embeddings (PC GPU / OpenAI `/embeddings`, falling back cleanly offline).
+  // Searching her memory by meaning takes a small model too: the one at home, or OpenAI's. Without either she searches by words.
   memory.setDenseEmbedder(async (text) => {
-    const node = mesh.listOnlinePcGpuNodes()[0]
+    const host = modelHost()
     const openaiKey = vault.resolve('OPENAI_API_KEY')
-    const baseUrl = node !== undefined
-      ? node.llmEndpoint
-      : (openaiKey !== undefined ? (vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1') : undefined)
-    if (baseUrl === undefined) return undefined
-    const model = node !== undefined
-      ? (vault.resolve('SOVEREIGN_PC_EMBED_MODEL') ?? 'nomic-embed-text')
-      : 'text-embedding-3-small'
-    const auth = node !== undefined ? (vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc') : openaiKey
+    if (host === undefined && openaiKey === undefined) return undefined
+    const way = host === undefined
+      ? { baseUrl: vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1', model: 'text-embedding-3-small', key: openaiKey }
+      : { baseUrl: host.baseUrl, model: vault.resolve('SOVEREIGN_PC_EMBED_MODEL') ?? 'nomic-embed-text', key: modelHostKey() }
     try {
-      const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/embeddings`, {
+      const res = await fetch(`${way.baseUrl.replace(/\/+$/, '')}/embeddings`, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(auth ? { authorization: `Bearer ${auth}` } : {}),
-        },
-        body: JSON.stringify({ model, input: text.slice(0, 4000) }),
+        headers: { 'content-type': 'application/json', ...(way.key ? { authorization: `Bearer ${way.key}` } : {}) },
+        body: JSON.stringify({ model: way.model, input: text.slice(0, 4000) }),
         signal: AbortSignal.timeout(4000),
       })
       if (!res.ok) return undefined
@@ -463,6 +467,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     vault,
     prompts,
     tools,
+    abilities,
     llm,
     memory,
     sentinel,

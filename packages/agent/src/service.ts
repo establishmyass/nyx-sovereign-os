@@ -14,6 +14,7 @@ import { Helpers, type Handoff, type HandoffResult } from './helpers.ts'
 import { IdleWork, isKeyMissing } from './idle.ts'
 import { LibraryStore, type ArtifactKind, type ArtifactRecord } from './library.ts'
 import { LiveRuns } from './live-runs.ts'
+import { createWebSlots, ownAbilities } from './own-abilities.ts'
 import { AgentParts } from './parts.ts'
 import { Plans } from './plans.ts'
 import { ReceivedFiles } from './received-files.ts'
@@ -92,6 +93,8 @@ export class NyxAgentService extends BaseNyxService {
       ...describeSurroundings(parts, () => this.browser.isThere),
       () => { this.browserInstance?.close(); this.browserInstance = undefined },
     )
+    const web = createWebSlots(parts)
+    for (const ability of ownAbilities(web)) this.disposers.push(parts.abilities.add(ability))
     if (this.opts.registerTools !== false && parts.tools !== undefined) {
       void this.browser.missing()
       this.disposers.push(...createOwnTools(parts, parts.tools, {
@@ -102,6 +105,7 @@ export class NyxAgentService extends BaseNyxService {
         shareSecret: () => this.shareSecret(),
         addressForOthers: () => this.addressForOthers(),
         noteLibraryChange: (id) => { this.noteLibraryChange(id) },
+        web,
       }))
     }
 

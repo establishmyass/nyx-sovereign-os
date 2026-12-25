@@ -5,7 +5,9 @@
 
 import {
   BaseNyxService,
+  offerAbility,
   defineTool,
+  type AbilityRegistry,
   type Disposer,
   type NyxKernel,
   type NyxService,
@@ -120,6 +122,7 @@ export class NyxMemoryService extends BaseNyxService {
       if (item.source === 'awakening' && RETIRED_SEED_KEYS.includes(item.key ?? '')) this.store.forget(item.id)
     }
 
+    this.disposers.push(offerAbility(kernel, { id: 'memory', order: 60, name: 'Memory', about: 'Remembers you, your people and your plans, and what was said in earlier chats.', tools: /^(?:memory_|session_|persona_)/, isFixed: true }))
     if (this.opts.injectPrompt !== false) {
       const prompts = kernel.get<SystemPromptRegistry>('prompts')
       if (prompts !== undefined) {
@@ -127,7 +130,7 @@ export class NyxMemoryService extends BaseNyxService {
           prompts.registerSection({
             name: 'nyx:identity',
             order: -1000,
-            render: () => renderPersonaCharter(this.getPersona()),
+            render: () => renderPersonaCharter(this.getPersona(), id => kernel.get<AbilityRegistry>('abilities')?.isOn(id) !== false),
           }),
           prompts.registerContext({
             name: 'nyx:personal-memory',

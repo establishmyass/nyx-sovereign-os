@@ -8,14 +8,12 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
+import type { CredentialsVault, SettingsStore, Slot } from '@nyx-os/kernel'
+import { MaybeSentError, isThisComputer, wasSent, type MailPlace, type MailSearch, type MailSession, type MailSignIn, type MailWay, type ServerAddress } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import { CalDav } from './caldav.ts'
 import { buildEvent, fromWallTime, newEventId, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
-import { Imap, type MailSearch } from './imap.ts'
 import { buildMail, parseMail, parseRecipients, readableText, showAddress, type MailAddress, type ParsedMail } from './mime.ts'
-import { sendMail, testSmtp } from './smtp.ts'
-import { isThisComputer, type MailSignIn, type ServerAddress } from './wire.ts'
 
 export interface Provider {
   readonly id: string
@@ -93,6 +91,8 @@ export interface NewAccount {
 }
 
 export interface AccountOptions {
+  /** The ways to mail. The first one that serves an account takes it. */
+  readonly ways: Slot<MailWay>
   readonly settings: SettingsStore
   readonly vault: CredentialsVault
   readonly workspace: Workspace
@@ -178,7 +178,7 @@ export class AccountBook {
       provider: account.provider,
       label: account.label,
       address: account.address,
-      hasMail: account.imap !== undefined,
+      hasMail: this.hasMail(account),
       hasCalendar: account.caldav !== undefined || account.isLink === true,
       canAddEvents: account.caldav !== undefined,
       isHers: account.isHers === true,
@@ -224,9 +224,9 @@ export class AccountBook {
     this.checkWhose(account)
     if (account.caldav !== undefined && !/^https?:\/\/[^\s/]+/.test(account.caldav)) throw new Error('The address of the calendar server starts with https://.')
     const who = { user: account.user, password }
-    const imap = await Imap.open(account.imap ?? tls('', 0), who)
-    await imap.close()
-    await testSmtp(account.smtp ?? tls('', 0), who)
+    const way = this.wayOf(account)
+    await (await way.open(account, who)).close()
+    await way.tryToSend(account, who)
     if (account.caldav === undefined) return this.keep(account, password)
     try {
       await new CalDav({ url: account.caldav, ...who }, this.options.fetchFn).calendars()
@@ -301,7 +301,7 @@ export class AccountBook {
       ...(provider?.imap === undefined ? {} : { imap: provider.imap }), ...(provider?.smtp === undefined ? {} : { smtp: provider.smtp }),
     }
     this.tokens.set(id, { token: said.access_token, until: Date.now() + Number(said.expires_in ?? 3600) * 1000 })
-    if (account.imap !== undefined) await (await Imap.open(account.imap, { user: account.user, token: said.access_token })).close()
+    await (await this.wayOf(account).open(account, { user: account.user, token: said.access_token })).close()
     return this.keep(account, said.refresh_token)
   }
 
@@ -316,9 +316,11 @@ export class AccountBook {
     return { user: account.user, token: said.access_token }
   }
 
+  private hasMail(account: MailPlace): boolean { return this.options.ways.makers.some(way => way.serves(account)) }
+
   // ── Mail ─────────────────────────────────────────────────────────────────
 
-  private get mailboxes(): Account[] { return this.all().filter(item => item.imap !== undefined) }
+  private get mailboxes(): Account[] { return this.all().filter(item => this.hasMail(item)) }
   get hasOwnMailbox(): boolean { return this.hers !== undefined }
   private get hers(): Account | undefined { return this.mailboxes.find(item => item.isHers) }
 
@@ -384,10 +386,19 @@ export class AccountBook {
     return `${text}\n\n${isChinese ? `我是 ${name}，${owner === '' ? '一名' : `${owner} 的`} AI 助理。` : `I'm ${name}, ${owner === '' ? 'an AI assistant' : `the AI assistant of ${owner}`}.`}`
   }
 
-  private async withMailbox<T>(account: Account, work: (imap: Imap) => Promise<T>): Promise<T> {
-    if (account.imap === undefined) throw new Error('This account has no mail.')
+  /** What opens the mailbox of an account and takes its mails. */
+  private wayOf(account: MailPlace): MailWay {
+    const way = this.options.ways.ready.find(item => item.serves(account))
+    if (way === undefined) {
+      const needs = this.options.ways.makers.find(item => item.serves(account))?.needs
+      throw new Error(needs === undefined ? 'This account has no mail.' : `This mailbox needs a key first: ${needs.label}. The owner adds it in the app under Settings, Saved keys.`)
+    }
+    return way
+  }
+
+  private async withMailbox<T>(account: Account, work: (mailbox: MailSession) => Promise<T>): Promise<T> {
     try {
-      const imap = await Imap.open(account.imap, await this.signInOf(account))
+      const imap = await this.wayOf(account).open(account, await this.signInOf(account))
       try {
         const out = await work(imap)
         this.problems.delete(account.id)
@@ -432,7 +443,7 @@ export class AccountBook {
   }
 
   /** A first look at some mails of the open folder. */
-  private async look(imap: Imap, account: Account, folder: string, uids: readonly number[]): Promise<(FoundMail & { readonly at: number })[]> {
+  private async look(imap: MailSession, account: Account, folder: string, uids: readonly number[]): Promise<(FoundMail & { readonly at: number })[]> {
     const zone = this.options.timeZone()
     return (await imap.fetch(uids, 24_000)).map((mail) => {
       const read = parseMail(mail.content)
@@ -595,7 +606,6 @@ export class AccountBook {
   /** Send what the owner said yes to, or what they let her send by herself. */
   async send(payload: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
     const account = this.mailAccount(parseRecipients(payload.from)[0]?.address)
-    if (account.smtp === undefined) throw new Error('This account can\'t send mail.')
     const [to, cc, bcc] = [payload.to, payload.cc, payload.bcc].map(parseRecipients)
     if (to === undefined || to.length === 0) throw new Error('Nobody is named who gets this mail.')
     const files = await Promise.all((Array.isArray(payload.files) ? payload.files as { path?: unknown, sha256?: unknown }[] : []).map(async (file) => {
@@ -613,7 +623,9 @@ export class AccountBook {
       ...(typeof payload.inReplyTo === 'string' && payload.inReplyTo !== '' ? { inReplyTo: payload.inReplyTo } : {}),
       ...(typeof payload.references === 'string' && payload.references !== '' ? { references: payload.references } : {}),
     })
-    await sendMail(account.smtp, await this.signInOf(account), { from: account.address, to: people, raw })
+    const way = this.wayOf(account)
+    const who = await this.signInOf(account)
+    await way.send(account, who, { from: account.address, to: people, raw }).catch((error: unknown) => { throw wasSent(error) === 'no' || error instanceof MaybeSentError ? error : new MaybeSentError(way.name) })
     // It is out now. A missing copy must not look like a failure, or it would go out twice.
     let note = ''
     if (PROVIDERS.find(item => item.id === account.provider)?.keepsSent !== true) {
@@ -752,7 +764,7 @@ const ONLY_A_LINK = 'The connected calendar is only a link, so nothing can be ad
 const NO_OWN_MAILBOX = 'You have no mailbox of your own. The owner can give you one in the app under Connections.'
 export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Connections.'
 
-async function pickFolder(imap: Imap, wanted: string): Promise<string> {
+async function pickFolder(imap: MailSession, wanted: string): Promise<string> {
   if (/^inbox$/i.test(wanted)) return 'INBOX'
   const folders = await imap.folders()
   const low = wanted.trim().toLowerCase()
@@ -764,7 +776,7 @@ async function pickFolder(imap: Imap, wanted: string): Promise<string> {
 }
 
 /** Only a few providers, such as Gmail, have one folder with everything. Elsewhere "all" is each folder but trash, spam and drafts. */
-async function foldersFor(imap: Imap, wanted: string): Promise<string[]> {
+async function foldersFor(imap: MailSession, wanted: string): Promise<string[]> {
   if (wanted.trim().toLowerCase() !== 'all') return [await pickFolder(imap, wanted)]
   const folders = await imap.folders()
   const everything = folders.find(item => item.use === 'all')

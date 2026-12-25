@@ -46,6 +46,8 @@ export class Plans {
 
   async runDue(now: number): Promise<number> {
     const { store } = this.parts
+    // They wait until the owner switches plans on again.
+    if (!this.parts.abilities.isOn('plans')) return 0
     let done = 0
     for (const { id } of store.listDueTasks(now)) {
       // The plan before this one can take minutes, so look again: the next tick may have done this one meanwhile.
@@ -78,7 +80,7 @@ export class Plans {
    */
   call(secret: string, body: string, now: number): 'started' | 'unknown' | 'busy' {
     const plan = this.parts.store.listScheduledTasks().find(item => item.scheduleKind === 'hook' && item.enabled && isSame(item.trigger?.secret, secret))
-    if (plan === undefined) return 'unknown'
+    if (plan === undefined || !this.parts.abilities.isOn('plans')) return 'unknown'
     if (this.running.has(plan.id) || now - (this.calledAt.get(plan.id) ?? 0) < BETWEEN_CALLS_MS) return 'busy'
     this.calledAt.set(plan.id, now)
     this.runAside(plan, now, { event: body.slice(0, 20_000) })

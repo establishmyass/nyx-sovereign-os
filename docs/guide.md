@@ -44,11 +44,12 @@ The first start prints a setup link. Open it to choose a password and add your a
 | Part | What you need | What she tries |
 | --- | --- | --- |
 | AI model | A key from DeepSeek, Anthropic, OpenAI, Google, xAI or OpenRouter | One real question to the model |
-| Web search | A key from Tavily or Brave, or your own SearXNG server | One real search |
+| Web search | A key from Tavily, Firecrawl, Brave or Exa, or your own SearXNG server | One real search |
 | Telegram | A token from @BotFather, and one press on Start in Telegram | That she hears you and you hear her |
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
 | Skills | Nothing. Pick from the ready ones | |
 | Plugins | An account at the service, and for some a token | That the plugin answers |
+| More that she can do | Nothing. Smart home, your other computers, tools of her own and a model on your own computer are off until you want them | |
 | Before she writes to others | Your choice: ask me first, or go ahead | |
 | Your phone | A domain that leads to your server | The way that your phone takes |
 
@@ -81,6 +82,8 @@ On a server she has a workspace of her own: a container where she runs programs,
 A file that you attach in a chat, such as a photo or a table, stays with your memory first, for a month at most. She puts it into her workspace only when she wants to work on it with a program.
 
 She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
+
+Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Four start off, because most people never need them: smart home, your other computers, tools that she makes herself, and an AI model on your own computer. They switch themselves on when you connect something for them.
 
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
 
@@ -141,7 +144,7 @@ You open the account, because it means agreeing to the provider's terms. It take
 
 **Without a new account** she can sign up with your own address and a plus sign, such as you+nyx@gmail.com. The code comes into your mailbox, where she finds it. She can't write as herself that way, and some websites refuse such an address.
 
-She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
+She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect Tavily, Firecrawl, Brave, Exa or your own [SearXNG](https://docs.searxng.org) server under **Connections**. With several you choose which one she asks first, and the next one helps out when it fails. Firecrawl and Tavily also read pages for her that turn servers away. Without any of them she asks DuckDuckGo, which often turns servers away.
 
 ## Her browser
 

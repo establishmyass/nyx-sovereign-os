@@ -21,6 +21,8 @@
     "types": ["node"],
     "paths": {
       "@nyx-os/kernel": ["./packages/kernel/src/index.ts"],
+      "@nyx-os/slots": ["./packages/slots/src/index.ts"],
+      "@nyx-os/adapters": ["./packages/adapters/src/index.ts"],
       "@nyx-os/llm": ["./packages/llm/src/index.ts"],
       "@nyx-os/memory": ["./packages/memory/src/index.ts"],
       "@nyx-os/sentinel": ["./packages/sentinel/src/index.ts"],

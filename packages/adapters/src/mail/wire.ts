@@ -1,26 +1,11 @@
 /**
  * One connection to a mail server: encrypted, read line by line or by a number of bytes.
- * @module @nyx-os/forge/accounts/wire
+ * @module @nyx-os/adapters/mail/wire
  */
 
 import { connect as connectPlain, isIP, type Socket } from 'node:net'
 import { connect as connectTls } from 'node:tls'
-
-export interface ServerAddress {
-  readonly host: string
-  readonly port: number
-  /** `tls` from the first byte, or `starttls`: the same after a first question. `none` works only on this computer. */
-  readonly security: 'tls' | 'starttls' | 'none'
-}
-
-/** How to prove who the owner is: an app password, or a token from a provider's own sign-in. */
-export interface MailSignIn {
-  readonly user: string
-  readonly password?: string
-  readonly token?: string
-}
-
-export const isThisComputer = (host: string): boolean => /^(?:localhost|127(?:\.\d+){3}|::1)$/.test(host)
+import { isThisComputer, type MailSignIn, type ServerAddress } from '@nyx-os/slots'
 
 const MAX_BYTES = 40_000_000
 const MAX_LINE = 4_000_000

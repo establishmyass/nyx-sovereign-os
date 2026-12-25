@@ -9,8 +9,14 @@
   "bin": {
     "nyx": "./dist/bin.js"
   },
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
   "dependencies": {
+    "@nyx-os/adapters": "workspace:*",
     "@nyx-os/agent": "workspace:*",
     "@nyx-os/auth": "workspace:*",
     "@nyx-os/channels": "workspace:*",
@@ -23,6 +29,7 @@
     "@nyx-os/pulse": "workspace:*",
     "@nyx-os/router": "workspace:*",
     "@nyx-os/sentinel": "workspace:*",
+    "@nyx-os/slots": "workspace:*",
     "@nyx-os/web": "workspace:*",
     "@nyx-os/workspace": "workspace:*"
   }

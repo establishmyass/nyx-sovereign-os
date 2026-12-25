@@ -101,6 +101,12 @@ export class SentinelAuditLedger {
     }
   }
 
+  /** The names of all tools that ran, since the first day. */
+  toolsThatRan(): string[] {
+    this.ensureOpen()
+    return (this.db.prepare("SELECT DISTINCT tool_name FROM audit_log WHERE decision IN ('allow', 'approval-approve', 'approval-trust')").all() as SqlRow[]).map(row => asString(row.tool_name))
+  }
+
   /**
    * Append a tamper-evident audit entry chained to the latest stored digest.
    * @param input - decision record fields.

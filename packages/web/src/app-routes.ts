@@ -18,6 +18,7 @@ import {
   type NyxHttpServer,
   type NyxKernel,
   type SettingsStore,
+  type AbilityRegistry,
 } from '@nyx-os/kernel'
 import type { NyxLlmService } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
@@ -26,6 +27,8 @@ import type { NyxMissionsService } from '@nyx-os/missions'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
+import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
+import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
@@ -38,9 +41,6 @@ const APP_KEYS: Readonly<Record<string, string>> = {
   XAI_API_KEY: 'xAI',
   OPENROUTER_API_KEY: 'OpenRouter',
 }
-
-/** Where she searches the web. Without any of them she asks DuckDuckGo, which often refuses programs. */
-const SEARCH_KEYS: Readonly<Record<string, string>> = { SEARXNG_URL: 'Your own SearXNG server', BRAVE_API_KEY: 'Brave Search', TAVILY_API_KEY: 'Tavily' }
 
 /** She always asks before she says yes to something of her own, so there is nothing to choose. */
 const HIDDEN_GROUPS = new Set(DEFAULT_POLICY_GROUPS.filter(group => group.isHidden === true).map(group => group.id))
@@ -113,6 +113,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   })
 
   const accounts = (): AccountBook | undefined => kernel.get<NyxForgeService>('forge')?.accounts
+  const searchMakers = (): SearchMaker[] => kernel.get<AbilityRegistry>('abilities')?.slot<SearchMaker>(SEARCH_SLOT)?.makers ?? []
   const needAccounts = (): AccountBook => {
     const book = accounts()
     if (book === undefined) throw new RequestError('Accounts are not available here.')
@@ -182,7 +183,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
         accounts: accounts()?.list() ?? [],
-        search: vault.listSecretStatus(Object.keys(SEARCH_KEYS)).map(entry => ({ name: entry.key, label: SEARCH_KEYS[entry.key], configured: entry.configured })),
+        search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name) }]),
         voice: {
           canListen: llm?.canTranscribe() ?? false,
           canSpeak: llm?.canSpeak() ?? false,
@@ -237,7 +238,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/nyx/key', (body) => {
       const name = text(body.name)
-      if (!Object.hasOwn(APP_KEYS, name) && !Object.hasOwn(SEARCH_KEYS, name)) throw new RequestError('That key can\'t be set here.')
+      if (!Object.hasOwn(APP_KEYS, name) && !searchMakers().some(({ needs }) => needs?.name === name)) throw new RequestError('That key can\'t be set here.')
       const vault = kernel.require<CredentialsVault>('vault')
       const value = text(body.value)
       if (value === '') vault.deleteSecret(name)
@@ -295,7 +296,10 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         return { id, name, platform, lastSeenAt, isOnline: Date.now() - lastSeenAt < 90_000, models: gpuAvailable === true ? llmModels ?? [] : [] }
       }),
     })),
-    post('/api/computers/pair', () => ({ code: kernel.require<NyxMeshService>('mesh').createPairingCode().code })),
+    post('/api/computers/pair', () => {
+      wants(kernel, 'own-models')
+      return { code: kernel.require<NyxMeshService>('mesh').createPairingCode().code }
+    }),
     post('/api/computers/remove', body => ({ removed: kernel.get<NyxMeshService>('mesh')?.removeNode(text(body.id)) ?? false })),
 
     get('/api/memories', (url) => {

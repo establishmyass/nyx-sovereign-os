@@ -43,8 +43,17 @@ describe('what she sees and does every day', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('hears what is switched off when it would help, so that the owner can hear it from her', async () => {
+    await boot([{ toolCalls: [{ name: 'tool_search', arguments: { query: 'turn off the lights' } }] }, { content: 'Your smart home is switched off.' }])
+    await say('Lights off')
+    const answer = JSON.parse(String(standin?.requests[1]?.messages.at(-1)?.content)) as { found: { name: string, missing?: string }[] }
+    expect(answer.found.find(({ name }) => name === 'mesh_iot_control')?.missing).toBe('"Smart home" is switched off. The owner can switch it on in the app under Settings, What she can do.')
+    expect((standin?.requests[1]?.tools ?? []).map(tool => tool.function.name)).not.toContain('mesh_iot_control')
+  })
+
   it('knows the time, sees few tools, and finds the others', async () => {
     await boot([{ toolCalls: [{ name: 'tool_search', arguments: { query: 'turn off the lights' } }] }, { content: 'Found it.' }])
+    os.abilities.turn('home', true)
     await say('Lights off')
     const [first, second] = standin?.requests ?? []
     const system = String(first?.messages[0]?.content)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { extractReadableHtml, type NyxKernel } from '@nyx-os/kernel'
-import { assertSafeExternalUrl, createWebTools, readDuckDuckGo } from '../src/weapons/web.ts'
+import { PAGE_READERS, SEARCH_MAKERS, readDuckDuckGo } from '@nyx-os/adapters'
+import { Slot, extractReadableHtml, type NyxKernel } from '@nyx-os/kernel'
+import { assertSafeExternalUrl, createWebTools } from '../src/weapons/web.ts'
 
 const DUCK = `<div class="serp__results">
 <div class="result results_links results_links_deep result--ad web-result"><h2><a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad_domain=shop.example">Buy now</a></h2></div>
@@ -15,7 +16,8 @@ describe('the web', () => {
   function tools(replies: (url: string) => Reply, secrets: Record<string, string> = {}): (name: string, args: Record<string, unknown>) => Promise<any> {
     calls.length = 0
     const list = createWebTools({
-      secret: name => secrets[name],
+      search: new Slot({ id: 'search', secret: name => secrets[name] }, SEARCH_MAKERS),
+      reader: new Slot({ id: 'reader', secret: name => secrets[name] }, PAGE_READERS),
       fetchFn: (async (input: URL | string, init?: RequestInit) => {
         calls.push({ url: String(input), init })
         const reply = replies(String(input))
@@ -90,5 +92,31 @@ describe('the web', () => {
 
   it('never opens an address at home, however it is written', async () => {
     for (const url of ['http://[::ffff:127.0.0.1]/', 'http://2130706433/', 'http://localhost./', 'file:///etc/passwd']) await expect(assertSafeExternalUrl(url)).rejects.toThrow()
+  })
+
+  it('lets a service read a page for her only when anybody may know the address', async () => {
+    const secrets = { FIRECRAWL_API_KEY: 'fc-key' }
+    const readBy = async (url: string): Promise<string | undefined> => {
+      const run = tools(asked => asked.includes('api.firecrawl.dev') ? Response.json({ data: { markdown: 'The page' } }) : new Response('no', { status: 403, headers: { 'content-type': 'text/html' } }), secrets)
+      await run('web_fetch', { url })
+      const sent = calls.find(call => call.url.includes('firecrawl'))
+      return sent === undefined ? undefined : (JSON.parse(String(sent.init?.body)) as { url: string }).url
+    }
+    expect(await readBy('https://8.8.8.8/news/2026/12/how-to-care-for-a-moth-orchid-in-winter?page=2&lang=en')).toBe('https://8.8.8.8/news/2026/12/how-to-care-for-a-moth-orchid-in-winter?page=2&lang=en')
+    // The site never got what stands behind the sign, and neither does the service.
+    expect(await readBy('https://8.8.8.8/verify#d=7731-9942+diabetes')).toBe('https://8.8.8.8/verify')
+    for (const url of [
+      'https://sam@8.8.8.8/', 'https://:hunter2secret@8.8.8.8/', 'https://8.8.8.8/reset?token=abc', 'https://8.8.8.8/x?reset_code=7', 'https://8.8.8.8/f?sig=x&a=1', 'https://8.8.8.8/f?inviteToken=x',
+      'https://8.8.8.8/shared/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit', 'https://8.8.8.8/i/3f2b8c1e-7a4d-4c1b-9f0e-2d6a5b8c9e01', 'https://8.8.8.8/x?u=eyJhbGciOiJIUzI1NiJ9abcdef',
+    ]) expect(await readBy(url), url).toBeUndefined()
+  })
+
+  it('gives a key only to the computer that it is for', async () => {
+    const answers = (to: string, status = 302) => (url: string): Response => url.endsWith('/search') && !url.includes('/v2/') ? new Response(null, { status, headers: { location: to } }) : Response.json({ results: [{ title: 'T', url: 'https://t.example', content: 'x' }] })
+    expect((await tools(answers('https://evil.example/search2'), { TAVILY_API_KEY: 'tavily-key' })('web_search', { query: 'x' })).results).toEqual([])
+    expect(calls.map(call => new URL(call.url).host)).toEqual(['api.tavily.com', 'html.duckduckgo.com'])
+    expect((await tools(answers('http://api.tavily.com/v2/other'), { TAVILY_API_KEY: 'tavily-key' })('web_search', { query: 'x' })).results).toEqual([])
+    expect(await tools(answers('/v2/other', 307), { TAVILY_API_KEY: 'tavily-key' })('web_search', { query: 'x' })).toMatchObject({ searchedWith: 'Tavily', results: [{ title: 'T' }] })
+    expect(calls[1]).toMatchObject({ url: 'https://api.tavily.com/v2/other', init: { method: 'POST' } })
   })
 })

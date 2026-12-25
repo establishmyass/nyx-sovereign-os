@@ -1,24 +1,18 @@
 /**
  * Sending mail over SMTP.
- * @module @nyx-os/forge/accounts/smtp
+ * @module @nyx-os/adapters/mail/smtp
  */
 
-import { FOR_A_WHOLE_MAIL, Wire, isThisComputer, plainSignIn, xoauth2, type MailSignIn, type ServerAddress } from './wire.ts'
+import { MaybeSentError, NotSentError, isThisComputer, type MailSignIn, type OutgoingMail, type ServerAddress } from '@nyx-os/slots'
+import { FOR_A_WHOLE_MAIL, Wire, plainSignIn, xoauth2 } from './wire.ts'
 
-export class SmtpError extends Error {
+/** The server said no, so it didn't take the mail. */
+export class SmtpError extends NotSentError {
   readonly code: number
   constructor(code: number, message: string) {
     super(message)
     this.name = 'SmtpError'
     this.code = code
-  }
-}
-
-/** The connection broke at the one moment when nobody can tell whether the mail went out. */
-export class MaybeSentError extends Error {
-  constructor(host: string) {
-    super(`The connection to ${host} broke at the very end. The mail may or may not have gone out, so look under Sent first.`)
-    this.name = 'MaybeSentError'
   }
 }
 
@@ -76,16 +70,21 @@ export async function testSmtp(address: ServerAddress, who: MailSignIn): Promise
   wire.close()
 }
 
-export async function sendMail(address: ServerAddress, who: MailSignIn, mail: { readonly from: string, readonly to: readonly string[], readonly raw: Buffer }): Promise<void> {
-  for (const item of [mail.from, ...mail.to]) if (/[\s<>]/.test(item)) throw new Error(`"${item}" is no mail address.`)
-  const wire = await signIn(address, who)
+/** Until the last sign of a mail is out, no server delivers it. */
+const surely = async <T>(work: Promise<T>): Promise<T> => work.catch((error: unknown) => { throw error instanceof NotSentError ? error : new NotSentError(error instanceof Error ? error.message : String(error)) })
+
+export async function sendMail(address: ServerAddress, who: MailSignIn, mail: OutgoingMail): Promise<void> {
+  for (const item of [mail.from, ...mail.to]) if (/[\s<>]/.test(item)) throw new NotSentError(`"${item}" is no mail address.`)
+  const wire = await surely(signIn(address, who))
   try {
-    await ask(wire, `MAIL FROM:<${mail.from}>`, 2)
-    // One wrong address stops the whole mail, so that nobody gets it while another one doesn't.
-    for (const to of mail.to) {
-      await ask(wire, `RCPT TO:<${to}>`, 2).catch((error: unknown) => { throw new Error(`${address.host} doesn't accept ${to}: ${error instanceof Error ? error.message : String(error)}`) })
-    }
-    await ask(wire, 'DATA', 3)
+    await surely((async () => {
+      await ask(wire, `MAIL FROM:<${mail.from}>`, 2)
+      // One wrong address stops the whole mail, so that nobody gets it while another one doesn't.
+      for (const to of mail.to) {
+        await ask(wire, `RCPT TO:<${to}>`, 2).catch((error: unknown) => { throw new Error(`${address.host} doesn't accept ${to}: ${error instanceof Error ? error.message : String(error)}`) })
+      }
+      await ask(wire, 'DATA', 3)
+    })())
     const body = mail.raw.toString('latin1').replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..').replace(/(?:\r\n)*$/, '')
     // A wrong "it broke" would make the owner send it twice.
     wire.timeoutMs = FOR_A_WHOLE_MAIL

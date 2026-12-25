@@ -6,7 +6,7 @@
 
 import type { NyxToolSchema } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
-import { areaOf, isFromPlugin } from './abilities.ts'
+import { isFromPlugin } from './abilities.ts'
 
 /** What nearly every conversation may need. A short list costs less and leads to better choices. */
 const EVERYDAY_TOOLS = new Set<string>([
@@ -98,10 +98,12 @@ export function searchToolSchemas(
   allSchemas: readonly NyxToolSchema[],
   query: string,
   limit: number = 10,
+  /** More words about a tool, such as the name of its ability. */
+  aboutTool: (name: string) => string = () => '',
 ): NyxToolSchema[] {
   const words = [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}]+/u))].filter(word => word.length > 1 && !FILLER.has(word))
   const scores = new Map<string, number>()
-  const texts = allSchemas.map(({ name, description, inputSchema }) => ({ name, inName: spaced(name), about: spaced(`${description} ${areaOf(name) ?? ''}`), details: spaced(JSON.stringify(inputSchema)) }))
+  const texts = allSchemas.map(({ name, description, inputSchema }) => ({ name, inName: spaced(name), about: spaced(`${description} ${aboutTool(name)}`), details: spaced(JSON.stringify(inputSchema)) }))
   for (const word of words) {
     // "lights" finds "light", and "commit" finds "commits". "off" doesn't find "handoff".
     const stem = ` ${word.length > 4 ? word.replace(/(?:ing|es|s)$/, '') : word}`

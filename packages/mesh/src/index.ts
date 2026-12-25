@@ -8,10 +8,14 @@ import type { IncomingHttpHeaders } from 'node:http'
 import { randomBytes, randomInt } from 'node:crypto'
 import {
   BaseNyxService,
+  Slot,
   defineTool,
+  offerAbility,
   readBoundedBody,
   verifyHmacOrBearer,
   writeJson,
+  type Ability,
+  type AbilityRegistry,
   type CredentialsVault,
   type Disposer,
   type NyxHttpServer,
@@ -19,6 +23,7 @@ import {
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
+import { MODELS_SLOT, type ModelHosts } from '@nyx-os/slots'
 import {
   MeshError,
   NO_HOME,
@@ -76,6 +81,7 @@ export class NyxMeshService extends BaseNyxService {
   private wrongPairCodes = 0
   private readonly pairFailures = new Map<string, { count: number; resetAt: number }>()
   private storeInstance: MeshStore | undefined
+  private hosts: Slot<ModelHosts> | undefined
 
   constructor(options: NyxMeshOptions = {}) {
     super('mesh')
@@ -137,6 +143,13 @@ export class NyxMeshService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.storeInstance = new MeshStore(this.opts.dbPath ?? ':memory:')
+
+    this.hosts = new Slot<ModelHosts>({ id: MODELS_SLOT, secret: name => this.resolveSecret(name) }, [{
+      id: 'paired-computers',
+      name: 'your own computers',
+      hosts: () => this.pairedHosts().map(({ nodeName, llmEndpoint, models }) => ({ name: nodeName, baseUrl: llmEndpoint, models })),
+    }])
+    for (const ability of this.abilities(this.hosts)) this.disposers.push(offerAbility(kernel, ability))
 
     const http = kernel.get<NyxHttpServer>('http')
     if (http !== undefined) {
@@ -339,6 +352,21 @@ export class NyxMeshService extends BaseNyxService {
     }
   }
 
+  /** All three start off: most people have none of this, and what is connected switches itself on. */
+  private abilities(hosts: Slot<ModelHosts>): readonly Ability[] {
+    return [
+      { id: 'computers', order: 130, name: 'Your other computers', about: 'Runs commands on other computers and devices of yours.', tools: /^(?:ssh_|mesh_(?!iot_))/, startsOff: true, isInUse: () => this.listNodes().some(node => this.takesCommands(node)) },
+      {
+        id: 'home', order: 140, name: 'Smart home', about: 'Sees and changes lights, heating, sensors and locks through Home Assistant.', tools: /^mesh_iot_control$/, startsOff: true, isInUse: () => !this.homeKeys().includes(''),
+        keys: [{ name: 'HOME_ASSISTANT_URL', label: 'Home Assistant: address' }, { name: 'HOME_ASSISTANT_TOKEN', label: 'Home Assistant: token' }],
+      },
+      {
+        id: 'own-models', order: 150, name: 'AI models at home', about: 'Uses an AI model that runs on a computer of yours, so that nothing leaves your house.', startsOff: true, isInUse: () => this.listNodes().some(node => !this.takesCommands(node) || /"llmEndpoint":"[^"]/.test(node.telemetryJson)), slots: [hosts],
+        keys: [{ name: 'SOVEREIGN_PC_STT_URL', label: 'Your own speech server: listens' }, { name: 'SOVEREIGN_TTS_URL', label: 'Your own speech server: speaks' }],
+      },
+    ]
+  }
+
   override stop(): void {
     while (this.disposers.length > 0) this.disposers.pop()?.()
     this.storeInstance?.close()
@@ -359,7 +387,12 @@ export class NyxMeshService extends BaseNyxService {
     return this.store.listNodes()
   }
 
+  /** The owner's computers with an AI model that answer now. None, while that ability is off. */
   listOnlinePcGpuNodes(staleAfterMs: number = 600_000, now: number = Date.now()): PcGpuNodeEndpoint[] {
+    return this.kernelRef?.get<AbilityRegistry>('abilities')?.isOn('own-models') === false ? [] : this.pairedHosts(staleAfterMs, now)
+  }
+
+  private pairedHosts(staleAfterMs: number = 600_000, now: number = Date.now()): PcGpuNodeEndpoint[] {
     const out: PcGpuNodeEndpoint[] = []
     for (const node of this.store.listNodes()) {
       if (node.status !== 'online') continue
@@ -390,7 +423,8 @@ export class NyxMeshService extends BaseNyxService {
   }
 
   renderPresenceContext(): string {
-    const nodes = this.store.listNodes()
+    const abilities = this.kernelRef?.get<AbilityRegistry>('abilities')
+    const nodes = this.store.listNodes().filter(node => abilities?.isOn(this.takesCommands(node) ? 'computers' : 'own-models') !== false)
     if (nodes.length === 0) return ''
     const lines = nodes.map(n => `- ${n.id} (${n.name}, ${n.platform}/${n.kind}, status: ${n.status})`)
     const gpus = this.listOnlinePcGpuNodes()

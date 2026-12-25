@@ -6,6 +6,7 @@
 
 import {
   BaseNyxService,
+  offerAbility,
   NyxError,
   defineTool,
   type Disposer,
@@ -139,6 +140,13 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     this.disposers.push(
+      offerAbility(kernel, {
+        id: 'models', order: 170, name: 'AI models', about: 'Knows which model does which work, and what it costs.', tools: /^router_/, isFixed: true,
+        keys: PROVIDER_PRESETS.flatMap(preset => [
+          ...preset.apiKeyEnvs.map(name => ({ name, label: preset.name })),
+          ...(preset.baseUrlEnv === undefined ? [] : [{ name: preset.baseUrlEnv, label: `${preset.name}: address` }]),
+        ]),
+      }),
       kernel.intercept<LlmStreamRequest, AsyncIterable<LlmStreamEvent>>('llm:stream', async (req, next) => {
         return this.interceptStream(req, next)
       }),

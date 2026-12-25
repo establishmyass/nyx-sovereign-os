@@ -1,0 +1,18 @@
+{
+  "name": "@nyx-os/slots",
+  "version": "4.1.0",
+  "description": "The contracts for everything that changes fast: what a search service, a way to mail or a host of models has to be able to do.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@nyx-os/kernel": "workspace:*"
+  }
+}

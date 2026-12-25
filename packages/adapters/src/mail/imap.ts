@@ -1,37 +1,13 @@
 /**
  * Reading a mailbox over IMAP4rev1: enough to search, read, sort and keep a copy of what was sent.
- * @module @nyx-os/forge/accounts/imap
+ * @module @nyx-os/adapters/mail/imap
  */
 
-import { FOR_A_WHOLE_MAIL, Wire, isThisComputer, plainSignIn, xoauth2, type MailSignIn, type ServerAddress } from './wire.ts'
+import { isThisComputer, type FetchedMail, type MailFlag, type MailSearch, type MailSession, type MailSignIn, type MailboxFolder, type ServerAddress } from '@nyx-os/slots'
+import { FOR_A_WHOLE_MAIL, Wire, plainSignIn, xoauth2 } from './wire.ts'
 
 /** A piece of an answer: text, bytes, nothing, or a list of these. */
 type Item = string | Buffer | null | Item[]
-
-export interface MailboxFolder {
-  readonly name: string
-  /** What it is for, as the server says: `sent`, `trash`, `archive`, `junk`, `drafts`, `all` or an empty string. */
-  readonly use: string
-}
-
-export interface FetchedMail {
-  readonly uid: number
-  readonly flags: readonly string[]
-  readonly receivedAt: number | undefined
-  readonly size: number
-  readonly content: Buffer
-}
-
-export interface MailSearch {
-  readonly words?: string
-  readonly from?: string
-  readonly to?: string
-  readonly subject?: string
-  readonly unread?: boolean
-  readonly since?: Date
-  readonly before?: Date
-  readonly afterUid?: number
-}
 
 /** Read a line with its byte strings into pieces. */
 export function readItems(parts: readonly (string | Buffer)[]): Item[] {
@@ -66,7 +42,7 @@ const text = (item: Item | undefined): string => typeof item === 'string' ? item
 const DAYS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const imapDate = (date: Date): string => `${date.getUTCDate()}-${DAYS[date.getUTCMonth()]}-${date.getUTCFullYear()}`
 
-export class Imap {
+export class Imap implements MailSession {
   private readonly wire: Wire
   private count = 0
   private abilities = new Set<string>()
@@ -218,7 +194,7 @@ export class Imap {
     }).filter(mail => uids.includes(mail.uid)).sort((a, b) => b.uid - a.uid)
   }
 
-  async mark(uids: readonly number[], flag: '\\Seen' | '\\Flagged' | '\\Deleted', isOn: boolean): Promise<void> {
+  async mark(uids: readonly number[], flag: MailFlag, isOn: boolean): Promise<void> {
     if (uids.length > 0) await this.run([`UID STORE ${uids.join(',')} ${isOn ? '+' : '-'}FLAGS.SILENT (${flag})`])
   }
 

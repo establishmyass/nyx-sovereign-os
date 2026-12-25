@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/parts
  */
 
-import type { CredentialsVault, NyxKernel, NyxService, SettingsStore, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
+import { AbilityRegistry, type CredentialsVault, type NyxKernel, type NyxService, type SettingsStore, type SystemPromptRegistry, type ToolRegistry } from '@nyx-os/kernel'
 import type { NyxLlmService } from '@nyx-os/llm'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
@@ -38,6 +38,8 @@ export class AgentParts {
   readonly workspace: Workspace
   /** Tools that she found in a conversation, beside the everyday ones. */
   readonly foundTools = new Map<string, Set<string>>()
+  /** What she can do. Where nobody provides one, she has her own list, and everything in it is on. */
+  readonly abilities: AbilityRegistry
   /** Nyx shuts down. What goes on after the start writes nothing more. */
   isStopping = false
 
@@ -51,6 +53,7 @@ export class AgentParts {
     this.library = all.library
     this.received = all.received
     this.workspace = all.workspace
+    this.abilities = all.kernel.get<AbilityRegistry>('abilities') ?? new AbilityRegistry()
   }
 
   // Each of these may be missing, for example in a test. She does without it then.
@@ -62,7 +65,7 @@ export class AgentParts {
   get vault(): CredentialsVault | undefined { return this.kernel.get<CredentialsVault>('vault') }
   get tools(): ToolRegistry | undefined { return this.kernel.get<ToolRegistry>('tools') }
   get prompts(): SystemPromptRegistry | undefined { return this.kernel.get<SystemPromptRegistry>('prompts') }
-  get mail(): MailSource | undefined { return this.kernel.get<MailSource & NyxService>('forge') }
+  get mail(): MailSource | undefined { return this.abilities.isOn('mail') ? this.kernel.get<MailSource & NyxService>('forge') : undefined }
   get llm(): NyxLlmService { return this.kernel.require<NyxLlmService>('llm') }
 
   /** Take keys out of a text that comes from elsewhere without a tool, such as a mail or a file. */

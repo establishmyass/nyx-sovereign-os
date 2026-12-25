@@ -8,6 +8,9 @@ import { dirname, join } from 'node:path'
 import { rmSync } from 'node:fs'
 import {
   BaseNyxService,
+  Slot,
+  offerAbility,
+  type AbilityRegistry,
   defineTool,
   guardedFetch,
   isLocalHost,
@@ -22,9 +25,10 @@ import {
 } from '@nyx-os/kernel'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
+import { MAIL_SLOT, MaybeSentError, type MailWay } from '@nyx-os/slots'
 import { LocalWorkspace, startBesideHer, type ProgramToStart, type RunningProgram, type Workspace } from '@nyx-os/workspace'
+import { forgeAbilities } from './abilities.ts'
 import { AccountBook } from './accounts/index.ts'
-import { MaybeSentError } from './accounts/smtp.ts'
 import { createAccountTools } from './accounts/tools.ts'
 import {
   CONNECTOR_STEPS,
@@ -400,11 +404,15 @@ export class NyxForgeService extends BaseNyxService {
     this.toolsRegistry = tools
 
     const vault = kernel.get<CredentialsVault>('vault')
+    const settings = kernel.get<SettingsStore>('settings') ?? new SettingsStore()
+    const ways = new Slot<MailWay>({ id: MAIL_SLOT, secret: name => vault?.resolve(name) })
+    for (const ability of forgeAbilities({ ways, hasOwnTools: () => this.listTools().length > 0 })) this.disposers.push(offerAbility(kernel, ability))
     const timeZone = (): string => kernel.get<{ ownerTimeZone?: () => string } & NyxService>('agent')?.ownerTimeZone?.() ?? 'UTC'
     if (vault !== undefined) {
       this.signIns = new PluginSignIns({ vault, reach: (url, init, isSeen) => this.reach(url, init, isSeen) })
       this.book = new AccountBook({
-        settings: kernel.get<SettingsStore>('settings') ?? new SettingsStore(),
+        settings,
+        ways,
         vault,
         workspace: this.workspace,
         timeZone,
@@ -416,7 +424,7 @@ export class NyxForgeService extends BaseNyxService {
     if (tools !== undefined) {
       if (this.book !== undefined && this.opts.registerTools !== false) {
         for (const tool of createAccountTools(this.book, timeZone, (draft, what, sessionId, people) => this.prepare(draft, what, sessionId, people))) this.disposers.push(tools.register(tool))
-        const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:mailbox', order: 110, render: () => this.accounts.aboutMailboxes() })
+        const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:mailbox', order: 110, render: () => kernel.get<AbilityRegistry>('abilities')?.isOn('mail') === false ? '' : this.accounts.aboutMailboxes() })
         if (mailbox !== undefined) this.disposers.push(mailbox)
       }
       for (const record of this.storeInstance.list()) {
@@ -551,6 +559,8 @@ export class NyxForgeService extends BaseNyxService {
               payloadJson: { type: 'string', required: true, description: 'As JSON, with the fields that connector_execute names for this step, or any for a kind of your own.' },
             },
             execute: (args) => {
+              const off = this.offReasonOf(String(args.kind ?? ''))
+              if (off !== undefined) throw new ForgeValidationError(off)
               // These come only from tools that check every field, so that the card shows all that happens.
               if (/^\s*(?:mail|calendar):/i.test(String(args.kind ?? ''))) throw new ForgeValidationError('Use mail_draft, calendar_draft or calendar_remove for that.')
               const payload = parseJsonObject<Record<string, unknown>>(
@@ -835,6 +845,8 @@ export class NyxForgeService extends BaseNyxService {
     const existing = this.store.getDraft(input.id)
     if (existing === undefined) throw new ForgeValidationError(`Draft "${input.id}" not found.`)
     const actor = input.actor ?? 'owner'
+    const off = input.decision === 'reject' ? undefined : this.offReasonOf(existing.kind)
+    if (off !== undefined) throw new ForgeValidationError(off)
     // One decision counts, however many buttons for it are still on some screen.
     if (!this.store.claimDraft(input.id, actor)) {
       throw new ForgeValidationError(`This was decided before (${this.store.getDraft(input.id)?.status ?? existing.status}), so nothing happened now.`)
@@ -896,6 +908,12 @@ export class NyxForgeService extends BaseNyxService {
     })
     if (approved === undefined) throw new ForgeValidationError('Draft update failed.')
     return approved
+  }
+
+  /** Why a draft can't be carried out, when the ability behind it is switched off. */
+  private offReasonOf(kind: string): string | undefined {
+    const tool = /^\s*(?:mail|calendar):/i.test(kind) ? 'mail_draft' : /^\s*\w+:\w+\s*$/.test(kind) ? 'connector_execute' : undefined
+    return tool === undefined ? undefined : this.kernelRef?.get<AbilityRegistry>('abilities')?.offReason(tool)
   }
 
   private runOwn(kind: string, payload: Record<string, unknown>): Promise<unknown> {
