@@ -99,6 +99,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       if (typeof body.look === 'object' && body.look !== null) memory().upsertBotAvatar(readLook(saved.id, body.look))
       return { id: saved.id }
     }),
+    post('/api/nyx/look', body => ({ look: memory().upsertBotAvatar(readLook('primary', body)) })),
     post('/api/crew/helper/forget', (body) => {
       const id = text(body.id)
       const removed = agent().deleteTeammate(id)

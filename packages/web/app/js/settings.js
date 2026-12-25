@@ -6,10 +6,14 @@ import { alertRows, installRow } from './device.js'
 import { ask, buzz, h, say, toast } from './dom.js'
 import { face, herName, setLook } from './face.js'
 import { getLangMode, isZh, locale, setLangMode, t } from './i18n.js'
+import { keysPage } from './keys.js'
+import { logPage } from './log.js'
 import { lookPicker } from './look.js'
 import { browserSpeechCtor } from './mic.js'
 import { modelPage } from './models.js'
+import { toolsGroup } from './own-tools.js'
 import { group, nothing, page, row, selectRow, switchRow, textRow } from './parts.js'
+import { providersPage } from './providers.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
@@ -64,7 +68,6 @@ function index() {
     const { persona, models, policy, quietHours, accounts, connections } = data
     setLook(data.avatar, persona.agentName)
     const asks = policy.filter((/** @type {any} */ item) => item.choice === 'ask').length
-    const provider = models.providers?.find((/** @type {any} */ item) => item.id === models.activeProvider)?.label
     const count = accounts.length + connections.filter((/** @type {any} */ item) => item.connected).length
     body.replaceChildren(
       h('div.card', {}, h('a.row.person', { href: '/settings?page=her', data: { nav: '1' } }, face(56), h('span.main', {}, h('b', { dir: 'auto' }, persona.agentName), h('small', {}, CHARACTERS.find(([id]) => id === persona.archetype)?.[1] ?? '')), h('span.value', {}, 'Edit'))),
@@ -78,7 +81,7 @@ function index() {
         ...desktopRows(),
       ]),
       group(persona.agentName, [
-        row({ title: 'AI model', value: provider ?? 'No key yet', href: '/settings?page=model' }),
+        row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
         row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Voice', href: '/settings?page=voice' }),
         row({ title: 'Quiet hours', value: `${showHour(quietHours.startHour)} – ${showHour(quietHours.endHour)}`, href: '/settings?page=quiet' }),
@@ -88,10 +91,13 @@ function index() {
         row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/setup' }),
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
         row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: '/settings?page=browser' }),
+        row({ title: 'Tools she made', href: '/settings?page=tools' }),
       ]),
       group('Security', [
         row({ title: 'Signed-in devices', href: '/settings?page=devices' }),
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
+        row({ title: 'Saved keys', href: '/settings?page=keys' }),
+        row({ title: 'Log', sub: 'What she did, and what you allowed', href: '/settings?page=log' }),
         row({ title: 'Backups', href: '/settings?page=backups' }),
         row({ title: 'Her address', sub: 'For reaching her from everywhere', href: '/settings?page=address' }),
         row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
@@ -114,11 +120,11 @@ function index() {
   return { el: view.el, close() { closed = true; install.close() } }
 }
 
-/** @param {{ title: string, about?: string, build: (tools: { isClosed: () => boolean, refresh: () => Promise<void> }) => any[] | ((data: any) => any[]) }} options */
-function below({ title, about, build }) {
+/** @param {{ title: string, about?: string, back?: string, build: (tools: { isClosed: () => boolean, refresh: () => Promise<void> }) => any[] | ((data: any) => any[]) }} options */
+function below({ title, about, back = '/settings', build }) {
   let closed = false
   const body = h('div.stack')
-  const view = page({ title, back: '/settings', ...(about === undefined ? {} : { about }) }, body)
+  const view = page({ title, back, ...(about === undefined ? {} : { about }) }, body)
   view.el.classList.add('settings')
   const refresh = async () => {
     // The copy from last time would overwrite a field that is being filled in, so only the first one counts.
@@ -167,7 +173,7 @@ const PAGES = {
     const button = h('button.primary.wide', { type: 'button', disabled: true, onclick: async () => {
       button.disabled = true
       try {
-        await act('avatar.update', { botId: 'primary', shape: draft.shape, color: draft.color, expression: draft.expression, accessory: draft.accessory, label: draft.label, customImage: draft.customImage })
+        await call('/api/nyx/look', { shape: draft.shape, color: draft.color, expression: draft.expression, accessory: draft.accessory, customImage: draft.customImage })
         setLook(draft)
         buzz()
         toast('Saved')
@@ -202,6 +208,10 @@ const PAGES = {
   address: { title: 'Her address', about: 'With a domain of your own you reach her from everywhere, and can install the app on Android.', build: ({ isClosed }) => addressPage(isClosed) },
   server: { title: 'Her server', about: 'She runs locked in, away from the rest of your server. If you want, she can look after it too.', build: ({ isClosed }) => serverPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
+  providers: { title: 'Other providers', about: 'More places to think with, and a model for each kind of work.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
+  keys: { title: 'Saved keys', about: 'For her AI models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },
+  log: { title: 'Log', about: 'Each step that she took, and whether she was allowed to.', build: ({ isClosed }) => logPage(isClosed) },
+  tools: { title: 'Tools she made', about: 'When she needs something again and again, she can build herself a tool for it.', build: () => [toolsGroup('')] },
 }
 
 /** @param {any} data @param {() => unknown} refresh */
