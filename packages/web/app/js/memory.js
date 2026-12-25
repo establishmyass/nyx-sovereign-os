@@ -3,6 +3,7 @@
 import { OfflineError, call, load } from './api.js'
 import { ask, chooseFrom, h, icon, say, toast } from './dom.js'
 import { t } from './i18n.js'
+import { learnedGroup } from './learned.js'
 import { nothing } from './parts.js'
 
 /** @type {Record<string, string>} */
@@ -79,7 +80,7 @@ export function memorySide() {
     if (search.value === '') field.hidden = memories.length <= 8
     list.replaceChildren(...memories.slice(0, shown).map(memory => h('button.row', { type: 'button', onclick: () => { void open(memory) } },
       h('span.main', {}, h('b', { dir: 'auto' }, memory.content), h('small', {}, [t(KINDS[memory.category] ?? memory.category), memory.pinned ? t('Always in mind') : ''].filter(Boolean).join(' · '))), icon('arrow'))))
-    if (memories.length === 0) list.append(nothing(search.value === '' ? 'She hasn\'t learned anything yet.' : 'Nothing found.'))
+    if (memories.length === 0) list.append(nothing(search.value === '' ? 'She doesn\'t know anything about you yet.' : 'Nothing found.'))
     if (memories.length > shown) list.append(h('button.row.more', { type: 'button', onclick: () => { shown += 40; draw() } }, 'Show more'))
   }
   const read = async () => {
@@ -125,6 +126,7 @@ export function memorySide() {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
   search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(read, 200) })
+  const learned = learnedGroup()
   void read()
   const wanted = new URLSearchParams(location.search)
   if (wanted.has('new') || wanted.has('import')) {
@@ -132,8 +134,8 @@ export function memorySide() {
     void (wanted.has('new') ? open() : importMemories(read))
   }
   return {
-    el: h('div.stack', {}, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she remembers'), h('button.small', { type: 'button', onclick: add }, 'New memory')), field, list,
+    el: h('div.stack', {}, learned.el, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she remembers'), h('button.small', { type: 'button', onclick: add }, 'New memory')), field, list,
       h('p.note', {}, 'She thinks of what fits before every answer. Press one to change it, or to let her forget it.'))),
-    close() { closed = true; clearTimeout(timer) },
+    close() { closed = true; clearTimeout(timer); learned.close() },
   }
 }

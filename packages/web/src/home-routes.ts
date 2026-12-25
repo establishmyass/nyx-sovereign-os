@@ -87,6 +87,7 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
           return {
             chats: agent().listSessions(200).filter(isChat).slice(0, 80).map(session => showChat(session, open)),
             helpers: agent().listTeammates().map(({ id, name, personaPrompt }) => ({ id, name, job: personaPrompt, look: lookOf(memory(), id) })),
+            earlier: memory().getPersona().earlier?.label ?? '',
             waiting: (kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals().length ?? 0) + (kernel.get<NyxForgeService>('forge')?.listDrafts('pending').length ?? 0),
           }
         })

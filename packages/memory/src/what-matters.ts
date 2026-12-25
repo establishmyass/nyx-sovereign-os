@@ -25,17 +25,18 @@ export function keywords(text: string): Set<string> {
       continue
     }
     if (word.length < 3 || FILLER.has(word)) continue
-    // "Birthdays" finds "birthday", and "travelling" finds "travel".
+    // "Birthdays" finds "birthday", "travelling" finds "travel", and "invoices" finds "invoice".
     const plain = word
       .replace(/(?<=x|ch|sh|ss)es$/, '')
       .replace(/(?<=\p{L}{4})(?:ling|ing|ies|ed|es)$/u, '')
       .replace(/(?<=\p{L}{3})(?<!s)s$/u, '')
+      .replace(/(?<=\p{L}{4})e$/u, '')
     out.add(plain)
   }
   return out
 }
 
-export function pickWhatMatters(message: string, memories: readonly MemoryRecord[], limit: number = 6): MemoryRecord[] {
+export function pickWhatMatters<Known extends Pick<MemoryRecord, 'content' | 'tags' | 'importance' | 'updatedAt'>>(message: string, memories: readonly Known[], limit: number = 6): Known[] {
   const asked = keywords(message.slice(0, 4000))
   if (asked.size === 0 || memories.length === 0) return []
   const known = memories.map(memory => ({ memory, words: keywords(`${memory.content} ${memory.tags.join(' ')}`) }))
