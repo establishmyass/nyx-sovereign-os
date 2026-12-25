@@ -4,7 +4,6 @@
  * @module @nyx-os/forge
  */
 
-import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   BaseNyxService,
@@ -20,7 +19,7 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
-import { LocalWorkspace, type Workspace } from '@nyx-os/workspace'
+import { LocalWorkspace, startBesideHer, type ProgramToStart, type RunningProgram, type Workspace } from '@nyx-os/workspace'
 import { AccountBook } from './accounts/index.ts'
 import { MaybeSentError } from './accounts/smtp.ts'
 import { createAccountTools } from './accounts/tools.ts'
@@ -218,7 +217,7 @@ export class NyxForgeService extends BaseNyxService {
       resolveSecret: name => this.resolveForTool(name),
       reach: (url, init, isSeen) => this.reach(url, init, isSeen),
       renew: async (name, isRefused) => this.signIns?.renew(name, isRefused) ?? false,
-      folder: name => this.folderOf(name),
+      startProgram: (program, config) => this.startProgram(program, config),
     })
   }
 
@@ -226,10 +225,17 @@ export class NyxForgeService extends BaseNyxService {
   private folderOf(plugin: string): string | undefined {
     const { dbPath } = this.opts
     if (dbPath === undefined || dbPath === ':memory:') return undefined
-    const folder = join(dirname(dbPath), 'plugins', plugin)
-    mkdirSync(folder, { recursive: true, mode: 0o700 })
-    return folder
+    return join(dirname(dbPath), 'plugins', plugin)
   }
+
+  /** The owner's yes to a plugin is no yes to reading everything of hers. So where she has a container for programs, it runs there, unless the owner chose otherwise for this one. */
+  private async startProgram(program: ProgramToStart, { isBesideHer }: McpServerConfig): Promise<RunningProgram> {
+    const whole = { ...program, folder: this.folderOf(program.name) }
+    return isBesideHer === true ? startBesideHer(whole) : this.workspace.startProgram(whole)
+  }
+
+  /** Whether the programs of plugins run apart from her memory and keys. */
+  get keepsProgramsApart(): boolean { return this.workspace.address.door !== undefined }
 
   private get store(): ForgeStore {
     if (this.storeInstance === undefined) {
@@ -291,7 +297,7 @@ export class NyxForgeService extends BaseNyxService {
         parameters: {},
         rawInputSchema: tool.inputSchema,
         execute: async (args) => {
-          const text = await this.usePlugin(record, tool.name, args)
+          const text = await this.usePlugin(record.name, tool.name, args)
           const vault = this.kernelRef?.get<CredentialsVault>('vault')
           return vault === undefined ? text : vault.redact(text)
         },
@@ -666,6 +672,18 @@ export class NyxForgeService extends BaseNyxService {
     return isOn ? this.syncMcpServer(plugin.name) : plugin
   }
 
+  /** Where the program of a plugin runs. Only the owner decides that, in the app: no tool of hers leads here. */
+  async placeMcpServer(name: string, isBesideHer: boolean): Promise<McpServerRecord> {
+    const plugin = this.pluginCalled(name)
+    if (plugin.transport !== 'stdio') throw new ForgeValidationError('Only a plugin that is a program runs somewhere.')
+    const { isBesideHer: _before, ...config } = plugin.config
+    const placed = this.store.upsertMcpServer({ ...plugin, config: isBesideHer ? { ...config, isBesideHer } : config })
+    this.plugins.evict(plugin.name)
+    // Its tools start it too, so they have to know the new place at once.
+    this.mountMcpRecord(placed)
+    return placed.enabled ? this.syncMcpServer(plugin.name) : placed
+  }
+
   listMcpServers(): McpServerRecord[] {
     return this.store.listMcpServers()
   }
@@ -717,12 +735,16 @@ export class NyxForgeService extends BaseNyxService {
     return plugin
   }
 
-  private async usePlugin(plugin: McpServerRecord, tool: string, args: Record<string, unknown>): Promise<string> {
+  private async usePlugin(name: string, tool: string, args: Record<string, unknown>): Promise<string> {
+    // The owner may have changed it since she reached for its tool, also where it runs.
+    const plugin = this.pluginCalled(name)
+    if (!plugin.enabled) throw new Error('This plugin is switched off.')
     try {
       const said = await this.plugins.use(plugin.name, plugin.transport, plugin.config, tool, args)
       this.notePluginTrouble(plugin.name, '')
       return said
     } catch (error) {
+      if (error instanceof Error && this.staysOutside(plugin, error.message)) throw new Error(`${error.message} This plugin runs in her workspace, and from there nothing in the owner's own network can be reached. The owner can change that under Connections, Plugins, on the page of "${plugin.config.label ?? plugin.name}".`)
       if (!(error instanceof PluginHttpError) || error.status !== 401) throw error
       // The owner sees it on the page Connections, and she can say what to do.
       this.notePluginTrouble(plugin.name, error.message)
@@ -731,6 +753,13 @@ export class NyxForgeService extends BaseNyxService {
         ? `${label} doesn't know the owner's sign-in any more. The owner can sign in again under Connections, Plugins.`
         : `${label} refused its token. The owner can change it under Connections, Plugins.`)
     }
+  }
+
+  /** Whether a program needs the owner's own network, going by its settings or by what it said, and can't get there. */
+  staysOutside({ transport, config }: Pick<McpServerRecord, 'transport' | 'config'>, said: string = ''): boolean {
+    if (transport !== 'stdio' || config.isBesideHer === true || !this.keepsProgramsApart) return false
+    const isAtHome = (words: string): boolean => (words.match(/(?<=:\/\/)[\w.-]+|\b\d+(?:\.\d+){3}\b|\b[\w-]+\.(?:local|lan|home|internal)\b/g) ?? []).some(place => isLocalHost(place) && !/^(?:localhost$|127\.)/.test(place))
+    return isAtHome(said) || (said === '' || /connect|route|unreachable|EHOST|ENET|time[d-]? ?out/i.test(said)) && !said.startsWith('Her workspace') && isAtHome(JSON.stringify([config.args, config.env]))
   }
 
   private notePluginTrouble(name: string, lastError: string): void {
