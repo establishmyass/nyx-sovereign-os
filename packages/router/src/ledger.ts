@@ -116,13 +116,9 @@ function asNumber(value: SQLOutputValue | undefined): number {
   return typeof value === 'number' ? value : 0
 }
 
-/**
- * Return the canonical UTC calendar day key (`YYYY-MM-DD`).
- * @param date - instant to format.
- * @returns ISO UTC date prefix.
- */
-export function utcDayKey(date: Date = new Date()): string {
-  return date.toISOString().slice(0, 10)
+/** The day (`2026-12-24`) on a clock in this time zone. */
+export function dayKey(timeZone: string = 'UTC', date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
 }
 
 function rowToUsage(row: SqlRow): ModelUsageRow {
@@ -266,7 +262,7 @@ export class ModelUsageLedger {
     readonly savedUsd?: number
   }): void {
     this.ensureOpen()
-    const day = entry.day ?? utcDayKey()
+    const day = entry.day ?? dayKey()
     const savedUsd = Math.max(0, entry.savedUsd ?? 0)
     this.db.prepare(`
       INSERT INTO usage_ledger (
@@ -284,12 +280,12 @@ export class ModelUsageLedger {
   }
 
   /**
-   * Summarize all calls, marginal cash spend, and subscription value saved for one UTC day.
+   * Summarize all calls, marginal cash spend, and subscription value saved for one day.
    * @param dailyBudgetUsd - configured daily spend cap (`0` disables remaining calculation).
-   * @param day - optional UTC day key (`YYYY-MM-DD`).
+   * @param day - the day to look at (`YYYY-MM-DD`).
    * @returns aggregated summary.
    */
-  dailySummary(dailyBudgetUsd: number, day: string = utcDayKey()): DailySpendSummary {
+  dailySummary(dailyBudgetUsd: number, day: string = dayKey()): DailySpendSummary {
     this.ensureOpen()
     const rows = this.db.prepare(
       'SELECT * FROM usage_ledger WHERE day = ? ORDER BY cost_usd DESC, calls DESC',

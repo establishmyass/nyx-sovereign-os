@@ -264,6 +264,6 @@ export async function* streamOpenAiCompatible(
     yield { type: 'tool-call', call: { id: slot.id, name: slot.name, ...readArguments(slot.args) } }
   }
 
-  yield { type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens } }
+  yield { type: 'usage', usage: { inputTokens: Math.max(0, inputTokens - cacheReadTokens), outputTokens, cacheReadTokens } }
   yield { type: 'done', stopReason: stopReason ?? 'stop', routeUsed: `${endpoint.provider}/${endpoint.model}` }
 }
