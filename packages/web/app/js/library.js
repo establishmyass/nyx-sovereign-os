@@ -124,7 +124,7 @@ function shelf() {
 function fileRow(file) {
   const at = addressOf(file.path)
   const name = file.path.slice(file.path.lastIndexOf('/') + 1)
-  return h('div.row.with-end', {}, h('a.main', { href: at, target: '_blank', rel: 'noopener' }, h('b.short', { dir: 'auto' }, name), h('small', {}, [name === file.path ? '' : file.path.slice(0, -name.length - 1), showSize(file.size), shortWhen(file.changedAt)].filter(Boolean).join(' · '))),
+  return h('div.row.with-end', {}, h('a.main', { href: at, target: '_blank', rel: 'noopener' }, h('b.short', { dir: 'auto' }, name), h('small', {}, name === file.path ? '' : h('span', { dir: 'auto' }, file.path.slice(0, -name.length - 1)), `${name === file.path ? '' : ' · '}${showSize(file.size)} · ${shortWhen(file.changedAt)}`)),
     h('a.icon', { href: `${at}&save`, download: name, 'aria-label': `Save ${name}`, title: 'Save' }, icon('save')))
 }
 
