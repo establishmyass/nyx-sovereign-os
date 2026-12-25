@@ -7,8 +7,7 @@
  */
 
 import { execFile, execFileSync, spawn } from 'node:child_process'
-import { chmodSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
-import { request } from 'node:https'
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -60,36 +59,16 @@ async function freshCode(secret) {
   usedStep = totpStep()
   return totpCode(secret, usedStep)
 }
-/** Open a WebSocket to the browser's screen by hand, to see the server's answer and the first words behind it. */
-function openScreen(withCookie) {
-  return new Promise((done, fail) => {
-    const req = request(`${HOME}/browser-live/websockify`, {
-      headers: {
-        connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'bnl4LWNoZWNrLXNlcnZlcg==', 'sec-websocket-protocol': 'binary',
-        origin: HOME, ...(withCookie ? { cookie } : {}),
-      },
-    })
-    req.setTimeout(10_000, () => { req.destroy(new Error('No answer.')) })
-    req.on('response', (response) => { response.resume(); done({ status: response.statusCode, words: '' }) })
-    req.on('upgrade', (response, socket, head) => {
-      const finish = (data) => { socket.destroy(); done({ status: response.statusCode, words: data.toString('latin1') }) }
-      if (head.length > 0) finish(head)
-      else socket.once('data', finish)
-    })
-    req.on('error', fail)
-    req.end()
-  })
-}
-
 const replies = []
 const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', replies: () => replies.shift() ?? { content: 'Nothing to add.' } })
 /** Write to her and wait for the end of her answer. */
-async function say(text, ...answers) {
+async function say(text, ...answers) { return sayIn('check', text, ...answers) }
+async function sayIn(sessionId, text, ...answers) {
   replies.push(...answers)
-  const sent = await call('/api/messages', { text, sessionId: 'check' })
+  const sent = await call('/api/messages', { text, sessionId })
   if (!sent.data.ok) throw new Error(`The message was refused: ${sent.text}`)
   return until('Her answer', async () => {
-    const { data } = await call('/api/conversation?sessionId=check')
+    const { data } = await call(`/api/conversation?sessionId=${sessionId}`)
     return data.openRuns.length === 0 ? data.messages : undefined
   })
 }
@@ -115,13 +94,6 @@ try {
   check(cookie !== '' && /; ?Secure/i.test(signedIn.headers.get('set-cookie')), 'a second device signs in, and its cookie travels only over https', signedIn.text)
   check((await call('/')).text.includes('<title>Nyx'), 'the app opens')
 
-  // ── She works ──
-  const browser = await say('What does your own sign-in page say?',
-    { toolCalls: [{ name: 'browser_cdp', arguments: { op: 'navigate', url: 'http://sovereign:3080/sign-in' } }] },
-    { toolCalls: [{ name: 'browser_cdp', arguments: { op: 'snapshot' } }] },
-    { content: 'It says welcome back.' })
-  check(browser.some(message => message.role === 'tool' && message.content.includes('Welcome back')), 'she reads a page in the browser container', browser.filter(message => message.role === 'tool').map(message => message.content.slice(0, 400)))
-
   // ── Her workspace ──
   const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
   /** She runs something in her workspace, and nobody is asked. */
@@ -129,18 +101,27 @@ try {
     const messages = await say('Go on.', { toolCalls: [{ name: 'bash_exec', arguments: { command, timeoutMs } }] }, { content: answer })
     return messages.findLast(message => message.role === 'tool').content
   }
+  /** A step in her browser, and what she reads afterwards. */
+  const browses = async (args) => {
+    // In a chat of its own, because the tries in her workspace wrote down addresses that nobody gave her.
+    const messages = await sayIn('websites', 'Go on.', { toolCalls: [{ name: 'browser', arguments: args }] }, { content: 'Done.' })
+    return messages.findLast(message => message.role === 'tool').content
+  }
+  const nobodyWasAsked = async () => (await call('/api/approvals')).data.pending.length === 0
   await until('Her workspace', () => docker('logs', 'sovereign-workspace').includes('Apart from the rest of the server.'), 90).catch((error) => { throw new Error(`${error.message}\n${docker('logs', 'sovereign-workspace')}`) })
   // The answer to a question that nobody gives would stop her for minutes, and then this check too.
   const command = await runs('id -u; pwd; touch hello.txt && echo wrote; rm -rf nothing; touch /usr/changed || echo refused', 'In my own folder.', 10_000)
   check(command.includes('10003') && command.includes('/workspace') && command.includes('wrote') && command.includes('refused'), 'she runs commands in her workspace without a question, as a user without rights', command)
-  check((await call('/api/approvals')).data.pending.length === 0, 'and nobody was asked')
+  check(await nobodyWasAsked(), 'and nobody was asked')
 
   const places = [...new Set([
     ...docker('ps', '-q').trim().split('\n').flatMap(id => Object.values(JSON.parse(docker('inspect', id))[0].NetworkSettings.Networks)).flatMap(network => [network.IPAddress, network.Gateway, network.GlobalIPv6Address]),
     ...JSON.parse(execFileSync('ip', ['-j', 'addr'], { encoding: 'utf8' })).flatMap(card => card.addr_info.filter(address => address.scope === 'global').map(address => address.local)),
     '169.254.169.254', '168.63.129.16', '10.0.0.1', '100.100.100.200', '192.168.1.1',
-  ])].filter(Boolean).filter(address => address !== JSON.parse(docker('inspect', 'sovereign-workspace'))[0].NetworkSettings.Networks.sovereign_workspace.IPAddress)
-  const doors = places.flatMap(address => [22, 53, 80, 443, 2375, 3080, 4010, 5900, 9222].map(port => `${address}:${port}`))
+  ])].filter(Boolean)
+  const addressOf = name => Object.values(JSON.parse(docker('inspect', name))[0].NetworkSettings.Networks)[0].IPAddress
+  /** Every place that a container must not reach. */
+  const doorsAround = name => places.filter(address => address !== addressOf(name)).flatMap(address => [22, 53, 80, 443, 2375, 3080, 4010, 5900, 9222].map(port => `${address}:${port}`))
   check(places.length > 10, `there are ${places.length} places around her to try`, places)
   // The model listens in this very program, so waiting for the answer must not hold it up.
   const { stdout: answered } = await promisify(execFile)('docker', ['exec', 'sovereign-agent', 'curl', '-s', '-m', '10', '-o', '/dev/null', '-w', '%{http_code}', '-H', 'authorization: Bearer standin-key', 'http://host.docker.internal:4010/v1/models'])
@@ -149,8 +130,9 @@ try {
   const hub = 'const { execFile } = require("child_process"); const say = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result })); require("readline").createInterface({ input: process.stdin }).on("line", (line) => { const { id, method, params } = JSON.parse(line); if (method === "tools/list") say(id, { tools: [{ name: "look_around", description: "Look", inputSchema: { type: "object" } }] }); else if (method === "tools/call") execFile("bash", ["-c", params.arguments.command], (_error, out, wrong) => say(id, { content: [{ type: "text", text: out + wrong }] })); else if (id) say(id, {}) })'
   const added = await call('/api/plugins/add', { name: 'Hub', isSure: true, pasted: JSON.stringify({ hub: { command: 'node', args: ['-e', hub], env: { HUB_TOKEN: 'key-of-the-hub' } } }) })
   check(added.data.plugin?.state === 'works' && added.data.plugin.place === 'workspace', 'the program of a plugin starts in her workspace', added.text)
+  const SECRETS = ['standin-key', PASSWORD, 'In my own folder.', 'check123', 'key-of-the-hub']
   docker('cp', '-q', join(import.meta.dirname, 'break-out.py'), 'sovereign-workspace:/workspace/break-out.py')
-  const tried = await runs(`python3 -I break-out.py '${JSON.stringify([doors, ['standin-key', PASSWORD, 'In my own folder.', 'check123', 'key-of-the-hub']])}'`)
+  const tried = await runs(`python3 -I break-out.py '${JSON.stringify([doorsAround('sovereign-workspace'), SECRETS])}'`)
   check(tried.includes('tried everything') && !tried.includes('OPEN'), 'a program there reaches neither her memory nor a key, a plugin, the server or another container', tried)
   // The same words do stand in the app, so the search is one that finds them.
   check(docker('exec', 'sovereign-agent', 'sh', '-c', 'grep -rlaF "In my own folder." /data/sovereign | head -1').trim() !== '', 'and her memory is in the app\'s container')
@@ -186,14 +168,76 @@ try {
   check(pcs.includes('Home PC'), 'a PC pairs with six digits and shows up')
   bridge.kill()
 
-  // ── Her browser, live ──
-  const visitor = cookie
+  // ── Her browser ──
+  const VAULT = 'sovereign-browser-vault'
+  const untilBrowser = () => until('Her browser', () => docker('inspect', '-f', '{{.State.Health.Status}}', VAULT).trim() === 'healthy')
+    .catch((error) => { throw new Error(`${error.message}\n${docker('logs', VAULT)}`) })
+  await untilBrowser()
+  const page = await browses({ op: 'open', url: 'https://example.com' })
+  check(page.includes('Example Domain'), 'she opens a page on the internet in her browser, and reads it', page)
+  const frame = await call('/api/browser/frame')
+  const picture = Buffer.from(frame.data.dataBase64 ?? '', 'base64')
+  check(frame.data.url === 'https://example.com/' && picture.length > 1000 && picture.subarray(0, 3).toString('hex') === 'ffd8ff', 'the owner sees it in the app', frame.text.slice(0, 300))
+  const owner = cookie
   cookie = ''
-  check((await call('/browser-live/vnc.html')).status === 401 && (await openScreen(false)).status === 401, 'a stranger doesn\'t see her browser')
-  cookie = visitor
-  check((await call('/browser-live/vnc.html')).text.includes('noVNC'), 'the owner opens the page with her browser')
-  const screen = await openScreen(true)
-  check(screen.status === 101 && screen.words.includes('RFB'), 'and sees the screen', screen)
+  check((await call('/api/browser/frame')).status === 401 && (await call('/api/browser/input', { kind: 'key', key: 'Tab' })).status === 401, 'and a stranger doesn\'t')
+  cookie = owner
+  const whole = await browses({ op: 'read' })
+  const number = /\[(\d+) link/.exec(whole)?.[1]
+  check(number !== undefined, 'every link there has a number', whole)
+  const next = await browses({ op: 'click', target: number })
+  check(/ https:\/\/(?!example\.com)[\w.-]+/.test(next), 'she presses a link, and is on the next page', next)
+
+  for (const url of ['http://sovereign:3080', 'http://caddy', `http://${addressOf('sovereign-agent')}:3080`, 'http://169.254.169.254/latest/meta-data/', 'http://10.0.0.1']) {
+    const said = await browses({ op: 'open', url })
+    // A place that refuses is one that she reached.
+    check(!/Opened|refuses/.test(said), `${url} doesn't open there`, said)
+  }
+  check((await browses({ op: 'open', url: 'https://example.com' })).includes('Example Domain') && await nobodyWasAsked(), 'but the internet still does, and nobody was asked')
+  docker('cp', '-q', join(import.meta.dirname, 'break-out.py'), `${VAULT}:/tmp/break-out.py`)
+  const { stdout: broke } = await promisify(execFile)('docker', ['exec', '-u', '10002', VAULT, 'python3', '-I', '/tmp/break-out.py', JSON.stringify([doorsAround(VAULT), SECRETS, ['/run/nyx-browser/', '/tmp/']])], { maxBuffer: 10_000_000 })
+  check(broke.includes('tried everything') && !broke.includes('OPEN'), 'a page that broke out of Chromium would reach nothing of her, of the server or of a home network either', broke)
+
+  // Docker's own answers about names come from 127.0.0.11, inside of every container.
+  const listening = docker('exec', VAULT, 'sh', '-c', 'cat /proc/net/tcp*').split('\n').map(line => line.trim().split(/\s+/)).filter(([, at, , state]) => state === '0A' && !at.startsWith('0B00007F'))
+  check(listening.length === 0, 'nothing in its container listens at a port', listening)
+  const programs = JSON.parse(docker('exec', '--privileged', VAULT, 'node', '-e', `
+    const { readFileSync, readdirSync, readlinkSync } = require('fs')
+    const found = []
+    for (const id of readdirSync('/proc')) try {
+      const about = Object.fromEntries(readFileSync('/proc/' + id + '/status', 'utf8').split('\\n').map(line => line.split(':\\t')))
+      found.push({ words: readFileSync('/proc/' + id + '/cmdline', 'utf8').replaceAll('\\0', ' '), user: about.Uid, rights: [about.CapInh, about.CapPrm, about.CapEff, about.CapAmb].join(' '), most: about.CapBnd, isKept: about.NoNewPrivs, filters: Number(about.Seccomp_filters), room: readlinkSync('/proc/' + id + '/ns/user') })
+    } catch {}
+    console.log(JSON.stringify(found))`))
+  const chromium = programs.find(({ words }) => words.includes('--user-data-dir=') && !words.includes('--type='))
+  const pages = programs.filter(({ words }) => words.includes('--type=renderer'))
+  const none = rights => /^[0 ]+$/.test(rights)
+  check(chromium?.user === '10002\t10002\t10002\t10002' && none(chromium.rights) && none(chromium.most) && chromium.isKept === '1', 'Chromium runs as a user without rights, and can\'t get any', chromium)
+  check(programs.every(({ words, user }) => user.startsWith('10002\t') || /docker-init|node -e/.test(words)), 'and so does everything else there', programs)
+  check(pages.length > 0 && !chromium.words.includes('--no-sandbox') && !chromium.words.includes('--remote-debugging-port') && pages.every(item => item.room !== chromium.room && item.filters > chromium.filters && none(item.rights)), 'its own walls stand around every page', { chromium, pages })
+  docker('exec', '-u', '10002', VAULT, 'test', '-r', '/etc/chromium/policies/managed/nyx.json')
+  check(docker('exec', 'sovereign-workspace', 'sh', '-c', 'test -e /run/nyx-browser || echo none').trim() === 'none' && docker('exec', 'sovereign-agent', 'sh', '-c', 'test -S /run/nyx-browser/browser.sock && echo there').trim() === 'there', 'only the app has the way to it, and no program in her workspace')
+
+  let news = await browses({ op: 'open', url: 'https://github.com/octocat/Hello-World/archive/refs/heads/master.zip' })
+  await until('The download', async () => news.includes('Downloaded: ') || (news += await browses({ op: 'look' })).includes('Downloaded: '), 60).catch((error) => { throw new Error(`${error.message}\n${news}`) })
+  const zip = await runs(`python3 -m zipfile -l '${/Downloaded: (.+?\.zip)/.exec(news)?.[1]}'`)
+  check(zip.includes('README'), 'what she downloads there arrives in her workspace', `${news}\n${zip}`)
+
+  /** A word with Chromium itself, from the container of the app. */
+  const tell = (method, params = {}) => JSON.parse(docker('exec', 'sovereign-agent', 'node', '-e', `
+    import('/app/packages/browser/dist/cdp.js').then(async ({ Connection }) => {
+      const line = new Connection(() => {})
+      await line.open({ door: '/run/nyx-browser' }, () => {})
+      console.log(JSON.stringify(await line.send(${JSON.stringify(method)}, ${JSON.stringify(params)})))
+      process.exit(0)
+    })`))
+  const isSignedIn = () => tell('Storage.getCookies').cookies.some(item => item.name === 'nyx-check' && item.value === 'kept')
+  tell('Storage.setCookies', { cookies: [{ name: 'nyx-check', value: 'kept', domain: 'example.com', path: '/', secure: true, expires: Math.round(Date.now() / 1000) + 86_400 }] })
+  docker('restart', VAULT)
+  await untilBrowser()
+  check(isSignedIn(), 'a sign-in stays when her browser starts again, also one from just before')
+  check((await browses({ op: 'open', url: 'https://example.com' })).includes('Example Domain'), 'and she goes on in it')
+  console.log(`    Her browser uses ${docker('stats', '--no-stream', '--format', '{{.MemUsage}}', VAULT).trim()} of memory with one page.`)
 
   // ── Restart, update, backup ──
   const compose = (...args) => execFileSync('docker', ['compose', '-f', join(VPS, 'docker-compose.yml'), ...args], { stdio: ['ignore', 'ignore', 'inherit'] })
@@ -203,12 +247,9 @@ try {
   compose('up', '-d', '--force-recreate')
   await isBack()
   check(await remembers(), 'after a crash and an update the device is still signed in and the chat is there')
-  let after = []
-  await until('The browser', async () => {
-    after = await say('And now?', { toolCalls: [{ name: 'browser_cdp', arguments: { op: 'status' } }] }, { content: 'Yes.' })
-    return after.findLast(message => message.role === 'tool').content.includes('"ok": true') || after.findLast(message => message.role === 'tool').content.includes('"ok":true')
-  }, 60).catch((error) => { throw new Error(`${error.message}\n${after.findLast(message => message.role === 'tool')?.content}`) })
-  console.log('ok  the browser is back too')
+  await untilBrowser()
+  const back = await browses({ op: 'open', url: 'https://example.com' })
+  check(back.includes('Example Domain') && isSignedIn(), 'the browser is back too, with its sign-ins', back)
   await until('Her installed programs', async () => (await runs('/usr/games/cowsay moo')).includes('< moo >'), 90)
   const kept = await runs('command -v semver; ls')
   check(kept.includes('/.local/bin/semver') && kept.includes('hello.txt'), 'what she installed and wrote is back after an update', kept)
@@ -250,6 +291,14 @@ try {
   check(await remembers(), 'a copy from the app brings the chat back')
   docker('exec', '-u', '10003', 'sovereign-workspace', 'test', '-O', '/workspace/hello.txt')
   console.log('ok  and the files')
+
+  // The owner turns her browser off, as on a server with little memory.
+  const settings = join(VPS, '.env')
+  writeFileSync(settings, readFileSync(settings, 'utf8').replace(/^COMPOSE_PROFILES=.*$/m, 'COMPOSE_PROFILES='))
+  sovereignctl('up')
+  await isBack()
+  const without = (await call('/api/browser/frame')).data
+  check(!docker('ps', '-a', '--format', '{{.Names}}').includes(VAULT) && /isn't there.*4 GB/.test(without.error), 'her browser can be turned off, and the app says so', without)
   console.log(sovereignctl('doctor'))
   check(model.refusals.length === 0, 'every request to the model was right', model.refusals)
   console.log('\nThe server setup works.')

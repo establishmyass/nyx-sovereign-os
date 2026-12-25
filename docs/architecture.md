@@ -2,7 +2,7 @@
 
 Nyx is one Node.js program in TypeScript, made of 16 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85 tools. She sees about 30 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85 tools. She sees about 40 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
 
 ## The packages
 
@@ -13,7 +13,8 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, moves to another model before the first word, and turns speech into text and back. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
 | `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. |
-| `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, a browser over its debugging port, Git and SQLite. |
+| `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
+| `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
 | `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
 | `forge` | Mail (IMAP and SMTP) and calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
@@ -36,6 +37,10 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 - `zh.js` has the Chinese words. English is the key, so a missing entry shows in English. A check in `scripts/check-screens` fails when a screen still has some.
 - `sw.js` keeps the app and the last chats on the device, and sends what was written without a connection.
 
+## How she knows what she can do
+
+Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by area, with what is connected and what is missing (`packages/agent/src/abilities.ts`). A new tool belongs to one of these areas.
+
 ## How a step gets its yes
 
 A tool call passes through `sentinel` before it runs. The rules put it into one of the groups that stand under Settings, Permissions. For "ask", the run stops and is saved. The question goes to the app, as an alert and to Telegram, and any of them can answer. The step runs only if what the owner saw is exactly what would run, and only once.
@@ -55,6 +60,22 @@ On a server her programs run in a container of their own (`deploy/vps/workspace`
 - **What still asks:** `sentinel` reads each command, and the scripts that it runs, for what hands something to others (`way-out.ts`), and for a copy of the owner's private words on its way out (`private-words.ts`). A program can hide that from it. So a file in the workspace, such as an attachment that she saved, is only as safe as the programs that she runs there.
 
 `scripts/break-out.py` tries to get out of it in every pull request.
+
+## Her browser
+
+For pages that need more than reading she has a real Chromium. On a server it runs in a container of its own (`deploy/vps/browser`, `packages/browser`), as a user without rights, and Chromium's own walls stand around every page.
+
+- **The line:** `door/keeper.ts` starts a screen and Chromium there, and passes on what the app says, in the DevTools protocol. It goes through a socket in a folder that only the app shares, and from there through a pipe. Nothing listens at a port, so no page can get at the controls.
+- **How she sees a page:** as text, with a number at everything that can be pressed or filled, also inside frames. She presses with a real mouse and types with real keys. A picture comes only when she asks for one. Each chat has tabs of its own.
+- **What asks:** the tool reads the words on the button. Whether it sends something, opens an account or costs money (`effects.ts`) decides the group under Settings, Permissions. When she says that a step does more, that counts too, and never the other way round. Money is outside of "Go ahead" and of "Allow for 30 minutes", and so is every page where one gives an app or a device access to an account. `sentinel` also asks before words from the owner's own data go to a site that they didn't name, also when they come in pieces or from the clipboard. It can tell a copy, and no words that say the same in another way.
+- **What runs is what was asked about.** Steps of one chat run one after the other. Right before each single press the page is read again: another tab, site or button, other words on it or another sum, and the press doesn't happen.
+- **Why she never sees a password:** it lies sealed in the vault, and she knows only for which site there is one. `sign_in` puts it into the page itself, past her, and only with https, on the site that it was saved for, with no frame of another site around it. For any other page the owner has to say yes, with both names in the question. When a page shows a password later, in a field, in its text or in its address, she reads only that one stands there, and gets no picture. That counts for one that the owner typed by hand, too. The six digits of an authenticator app and passwords for new accounts are made in the same way.
+- **At a check for humans** she doesn't try to pass for one. With `hand_over` the run waits, the owner gets the page on their own screen, in its size, and nothing of what they do there is written down. Then she goes on.
+- **The network:** the same `close-network` as in her workspace, tried in the same way at every start. From there only the internet can be reached. Chromium asks the container for names and no service of its own. If a wall is missing, the browser stays off.
+- **Files** come and go through the same door, between the browser and her workspace. PDFs are downloaded, because she reads them better there.
+- **The profile** with the sites' own cookies stays in the volume `browser_profile`, through updates too. When Chromium can't read it, it starts with a new one and leaves the old one where it is. It isn't part of a backup, and the saved logins are.
+
+`scripts/check-browser` uses it on pages that are hard for programs, with a real Chrome, and `scripts/check-server.mjs` tries the container.
 
 ## Checks
 

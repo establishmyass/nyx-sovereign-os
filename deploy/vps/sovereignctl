@@ -107,6 +107,11 @@ start_her() {
   fi
   if [ "$(id -u)" -eq 0 ] && care_is_on; then care_start; fi
   move_files
+  # Compose lets a part go on that was turned off in .env.
+  case ",$(printf '%s' "${COMPOSE_PROFILES:-$(read_env COMPOSE_PROFILES)}" | tr -d '" ')," in
+    *,browser,*) ;;
+    *) compose --profile browser rm -fs browser-vault >/dev/null 2>&1 || true ;;
+  esac
   compose up -d "$@"
   # Its settings are a file that an update replaces, and only a new container reads the new one.
   compose up -d --force-recreate --no-deps caddy

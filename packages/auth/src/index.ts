@@ -40,7 +40,7 @@ import {
 
 export { MIN_PASSWORD_LENGTH, hashPassword, verifyPassword } from './password.ts'
 export { encodeQr, qrSvg, qrText } from './qr.ts'
-export { totpCode, totpStep } from './totp.ts'
+export { base32Decode, totpCode, totpStep } from './totp.ts'
 export type { DeviceRecord } from './store.ts'
 
 const MINUTE = 60_000
@@ -538,16 +538,6 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
             devices: this.listDevices(),
             recoveryCodesLeft: this.recoveryCodesLeft(),
           })
-        },
-      }),
-      // For a proxy that asks whether a visitor may see something that it serves itself.
-      http.register({
-        kind: 'exact',
-        path: '/api/auth/check',
-        auth: 'required',
-        handler: (_req, res) => {
-          res.writeHead(204, { 'cache-control': 'no-store' })
-          res.end()
         },
       }),
     )

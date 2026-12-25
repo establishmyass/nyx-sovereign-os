@@ -35,7 +35,9 @@ export function registerLogRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   const names = (): Map<string, string> => new Map(kernel.require<NyxAgentService>('agent').listSessions(500).map(({ id, title }) => [id, title]))
 
   const readSteps = (chats: ReadonlyMap<string, string>): LoggedStep[] => {
-    const isSame = (a: { sessionId: string, toolName: string }, b: { sessionId: string, toolName: string }): boolean => a.sessionId === b.sessionId && a.toolName === b.toolName
+    // A question about her browser names the kind of step too, such as "browser:messages shop.example".
+    const toolOf = (name: string): string => name.split(':')[0] ?? name
+    const isSame = (a: { sessionId: string, toolName: string }, b: { sessionId: string, toolName: string }): boolean => a.sessionId === b.sessionId && toolOf(a.toolName) === toolOf(b.toolName)
     const waiting = new Set(sentinel().pendingApprovals().map(item => item.code))
     const questions = sentinel().recentApprovals(200)
     /** Answers whose question comes further down, because the newest stands first. */

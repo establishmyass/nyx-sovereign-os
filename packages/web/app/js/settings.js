@@ -1,6 +1,7 @@
 /** Settings: one short list, and one level below it. */
 
 import { call, callPatiently, load } from './api.js'
+import { browserScreen } from './browser.js'
 import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
 import { ask, buzz, h, say, toast } from './dom.js'
@@ -8,11 +9,13 @@ import { face, herName, setLook } from './face.js'
 import { getLangMode, isZh, locale, setLangMode, t } from './i18n.js'
 import { keysPage } from './keys.js'
 import { logPage } from './log.js'
+import { loginsPage } from './logins.js'
 import { lookPicker } from './look.js'
 import { browserSpeechCtor } from './mic.js'
 import { modelPage } from './models.js'
 import { group, nothing, page, row, selectRow, switchRow } from './parts.js'
 import { providersPage } from './providers.js'
+import { LIVE_PAGE } from './questions.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
@@ -40,6 +43,7 @@ function dress(what, value) {
 
 export function settingsScreen() {
   const wanted = new URLSearchParams(location.search).get('page') ?? ''
+  if (wanted === 'browser') return browserScreen()
   const known = PAGES[wanted]
   return known === undefined ? index() : below(known)
 }
@@ -79,7 +83,8 @@ function index() {
       group('Apps', [
         row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/what-works' }),
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
-        row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: '/settings?page=browser' }),
+        row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: LIVE_PAGE }),
+        row({ title: 'Website sign-ins', sub: 'So that she can sign in for you', href: '/settings?page=logins' }),
       ]),
       group('Security', [
         row({ title: 'Signed-in devices', href: '/settings?page=devices' }),
@@ -172,7 +177,7 @@ const PAGES = {
       quietHours.timeZone === zone ? '' : row({ title: `Use the time zone of this device, ${zone}`, onclick: () => save({}).then(refresh, say) }),
     ], { note: 'She keeps alerts for later, unless something is urgent or waits for your answer.' })]
   } },
-  browser: { title: 'Her browser', build: ({ isClosed }) => browserPage(isClosed) },
+  logins: { title: 'Website sign-ins', build: ({ isClosed }) => loginsPage(isClosed) },
   devices: { title: 'Signed-in devices', build: ({ isClosed }) => devicesPage(isClosed) },
   'sign-in': { title: 'Password and codes', build: ({ isClosed }) => signInPage(isClosed) },
   address: { title: 'Her address', about: 'With a domain of your own you reach her from everywhere, and can install the app on Android.', build: ({ isClosed }) => addressPage(isClosed) },
@@ -256,49 +261,3 @@ function addressPage(isClosed) {
   void show()
   return [h('section.group', {}, card)]
 }
-
-/** What her own browser shows, for looking and for helping. @param {() => boolean} isClosed */
-function browserPage(isClosed) {
-  const picture = h('img', { alt: 'What her browser shows', hidden: true })
-  const words = h('p.none', {}, 'Looking…')
-  const frame = h('div.card.live', { tabindex: 0, 'aria-label': 'Her browser' }, picture, words)
-  const address = h('input', { type: 'text', inputmode: 'url', placeholder: 'Go to an address', 'aria-label': 'Go to an address', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false' })
-  let size = { width: 1280, height: 800 }
-  let isBusy = false
-  /** @param {object} input */
-  const send = async (input) => { try { await call('/api/browser/input', input); await look() } catch (error) { say(error) } }
-  async function look() {
-    if (isBusy) return
-    isBusy = true
-    try {
-      const shot = await call('/api/browser/frame?format=jpeg')
-      size = { width: shot.width ?? size.width, height: shot.height ?? size.height }
-      picture.src = `data:${shot.mimeType ?? 'image/jpeg'};base64,${shot.dataBase64}`
-      picture.hidden = false
-      controls.hidden = false
-      words.hidden = true
-    } catch {
-      picture.hidden = true
-      controls.hidden = true
-      words.hidden = false
-      words.textContent = t('Her browser isn\'t running. It needs a server with at least 4 GB of memory.')
-    }
-    isBusy = false
-  }
-  picture.addEventListener('click', (/** @type {MouseEvent} */ event) => {
-    const box = picture.getBoundingClientRect()
-    void send({ kind: 'click', x: Math.round((event.clientX - box.left) / box.width * size.width), y: Math.round((event.clientY - box.top) / box.height * size.height) })
-    frame.focus()
-  })
-  frame.addEventListener('wheel', (/** @type {WheelEvent} */ event) => { if (!picture.hidden) { event.preventDefault(); void send({ kind: 'wheel', x: size.width / 2, y: size.height / 2, deltaY: event.deltaY }) } }, { passive: false })
-  const type = h('input', { type: 'text', placeholder: 'Write something there', 'aria-label': 'Write something there', autocomplete: 'off' })
-  const each = async () => { while (!isClosed()) { if (document.visibilityState === 'visible') await look(); await new Promise(resolve => { setTimeout(resolve, 1500) }) } }
-  void each()
-  const key = (/** @type {string} */ name, /** @type {object} */ input) => h('button.small', { type: 'button', onclick: () => send(input) }, name)
-  const controls = h('div.stack', { hidden: true },
-    h('form.inline', { onsubmit: (/** @type {Event} */ event) => { event.preventDefault(); const url = address.value.trim(); if (url !== '') void send({ kind: 'navigate', url: /^https?:/.test(url) ? url : `https://${url}` }) } }, address, h('button', { type: 'submit' }, 'Go')),
-    h('form.inline', { onsubmit: async (/** @type {Event} */ event) => { event.preventDefault(); if (type.value !== '') { const text = type.value; type.value = ''; await send({ kind: 'text', text }) } } }, type, h('button', { type: 'submit' }, 'Write')),
-    h('div.buttons', {}, key('Back', { kind: 'navigate', navAction: 'back' }), key('Reload', { kind: 'navigate', navAction: 'reload' }), key('Enter', { kind: 'key', key: 'Enter' }), key('Delete', { kind: 'key', key: 'Backspace' }), key('Tab', { kind: 'key', key: 'Tab' }), key('Up', { kind: 'wheel', x: 640, y: 400, deltaY: -500 }), key('Down', { kind: 'wheel', x: 640, y: 400, deltaY: 500 })))
-  return [h('section.group', {}, frame, h('p.note', {}, 'When a page needs you, like for a sign-in, do it here and tell her to go on.')), controls]
-}
-

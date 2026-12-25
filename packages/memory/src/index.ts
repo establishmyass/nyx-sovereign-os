@@ -154,13 +154,13 @@ export class NyxMemoryService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'memory_remember',
-            description: 'Remember something for all later conversations: who the owner is, what they like, people, plans, decisions. Write one fact as a full sentence that makes sense alone. Set pinned only for what matters in nearly every conversation, such as the owner\'s name. Never store passwords or keys.',
+            description: 'Remember something for all later conversations: who the owner is, what they like, people, plans, decisions. Write one fact as a full sentence that makes sense alone, in the words that the owner used. Set pinned only for what matters in nearly every conversation, such as the owner\'s name. Never store passwords or keys.',
             parameters: {
-              key: { type: 'string' },
+              key: { type: 'string', description: 'A short name, such as owner.birthday. The same key again replaces what stood there.' },
               category: { type: 'string', required: true, enum: CATEGORIES },
               content: { type: 'string', required: true },
               tags: { type: 'array', items: { type: 'string' } },
-              importance: { type: 'integer' },
+              importance: { type: 'integer', description: '1 to 10. 5 without it.' },
               pinned: { type: 'boolean' },
               trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
             },
@@ -179,7 +179,7 @@ export class NyxMemoryService extends BaseNyxService {
             name: 'memory_supersede',
             description: 'Replace a memory that is no longer true with the new fact.',
             parameters: {
-              oldIdOrKey: { type: 'string', required: true },
+              oldIdOrKey: { type: 'string', required: true, description: 'From memory_recall.' },
               category: { type: 'string', required: true, enum: CATEGORIES },
               content: { type: 'string', required: true },
               key: { type: 'string' },
@@ -197,7 +197,7 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_recall',
-            description: 'Look in your long-term memory. Do it before you ask the owner something that they may have told you already.',
+            description: 'Look in your long-term memory. Do it before you ask the owner something that they may have told you already. The very words of a chat are in session_recall.',
             parameters: {
               query: { type: 'string', required: true },
               category: { type: 'string', enum: CATEGORIES },
@@ -216,7 +216,7 @@ export class NyxMemoryService extends BaseNyxService {
           tools.register(defineTool({
             name: 'memory_forget',
             description: 'Delete a memory, when the owner asks for it or it was wrong.',
-            parameters: { idOrKey: { type: 'string', required: true } },
+            parameters: { idOrKey: { type: 'string', required: true, description: 'From memory_recall.' } },
             execute: args => ({ deleted: this.forget(String(args.idOrKey)) }),
           })),
           tools.register(defineTool({
@@ -228,7 +228,7 @@ export class NyxMemoryService extends BaseNyxService {
           tools.register(defineTool({
             name: 'memory_commitment_add',
             description: 'Note a promise or something to follow up on, without an alarm. For something that should happen at a time, use schedule_manage.',
-            parameters: { title: { type: 'string', required: true }, note: { type: 'string' }, dueAt: { type: 'integer' } },
+            parameters: { title: { type: 'string', required: true }, note: { type: 'string' }, dueAt: { type: 'integer', description: 'In milliseconds since 1970. From 12 hours before, every chat reminds you of it.' } },
             execute: args => this.addCommitment({
               title: String(args.title ?? ''),
               ...(typeof args.note === 'string' ? { note: args.note } : {}),
@@ -238,7 +238,7 @@ export class NyxMemoryService extends BaseNyxService {
           tools.register(defineTool({
             name: 'memory_commitment_done',
             description: 'Mark a promise as kept.',
-            parameters: { id: { type: 'string', required: true } },
+            parameters: { id: { type: 'string', required: true, description: 'From memory_commitment_list.' } },
             execute: args => ({ updated: this.completeCommitment(String(args.id)) }),
           })),
           tools.register(defineTool({
@@ -281,11 +281,11 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'memory_entity_link',
-            description: 'Note how two people or things are related, such as "Anna is the sister of Ben".',
+            description: 'Note how two people or things are related, such as "Anna is the sister of Ben". For any other fact, use memory_remember.',
             parameters: {
-              fromName: { type: 'string', required: true },
-              relation: { type: 'string', required: true },
-              toName: { type: 'string', required: true },
+              fromName: { type: 'string', required: true, description: 'Such as Anna.' },
+              relation: { type: 'string', required: true, description: 'Such as "sister of".' },
+              toName: { type: 'string', required: true, description: 'Such as Ben.' },
               note: { type: 'string' },
             },
             execute: args => this.linkEntities(
@@ -299,7 +299,7 @@ export class NyxMemoryService extends BaseNyxService {
             name: 'memory_entity_invalidate',
             description: 'Mark a relation between two people or things as over.',
             parameters: {
-              fromName: { type: 'string', required: true },
+              fromName: { type: 'string', required: true, description: 'As it stands in memory_entity_graph.' },
               relation: { type: 'string', required: true },
               toName: { type: 'string', required: true },
             },
@@ -316,7 +316,7 @@ export class NyxMemoryService extends BaseNyxService {
             description: 'See what you know about a person or thing and its relations.',
             parameters: {
               entityName: { type: 'string', required: true },
-              includeHistorical: { type: 'boolean' },
+              includeHistorical: { type: 'boolean', description: 'Also what is over.' },
             },
             execute: args => this.getEntityGraph(
               String(args.entityName),

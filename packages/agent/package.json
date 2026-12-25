@@ -6,8 +6,14 @@
   "license": "MIT",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
   "dependencies": {
+    "@nyx-os/browser": "workspace:*",
     "@nyx-os/kernel": "workspace:*",
     "@nyx-os/llm": "workspace:*",
     "@nyx-os/memory": "workspace:*",

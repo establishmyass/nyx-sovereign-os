@@ -319,6 +319,7 @@ export class AccountBook {
   // ── Mail ─────────────────────────────────────────────────────────────────
 
   private get mailboxes(): Account[] { return this.all().filter(item => item.imap !== undefined) }
+  get hasOwnMailbox(): boolean { return this.hers !== undefined }
   private get hers(): Account | undefined { return this.mailboxes.find(item => item.isHers) }
 
   /** What she reads about a mailbox, so that she never takes one for the other. */
@@ -339,11 +340,27 @@ export class AccountBook {
         : `There is no mail account "${which ?? ''}". There are: ${accounts.map(item => item.isHers === true ? `${item.address} (your own)` : item.address).join(', ')}.`)
   }
 
-  /** What stands about her own mailbox in every private chat. */
-  aboutHers(): string {
+  /** Whose mailboxes there are, as it stands in every private chat. */
+  aboutMailboxes(): string {
+    const owners = this.mailboxes.filter(item => item.isHers !== true).map(item => item.address)
+    const theirs = owners.length === 0 ? 'No mailbox of the owner is connected.' : `The owner's mailboxes that you can use: ${owners.join(', ')}.`
     return this.hers === undefined
-      ? 'You have no mailbox of your own. When one would help, such as for signing up somewhere, say in one sentence that the owner can give you one in the app under Connections, and that there is a free way.'
-      : `You have a mailbox of your own: ${this.hers.address}. Use it with account: own to sign up on websites, to get confirmation codes, and to write to people as yourself, under your own name. All other mailboxes are the owner's, and there you write in the owner's name. Never say or let somebody think that you are human. When a website wants proof of that, or a yes to its terms, the owner does this step.`
+      ? `${theirs} You have no mailbox of your own. When one would help, such as for signing up somewhere, say in one sentence that the owner can give you one in the app under Connections, and that there is a free way.`
+      : `${theirs} You have a mailbox of your own: ${this.hers.address}. Use it with account: own to sign up on websites, to get confirmation codes, and to write to people as yourself, under your own name. All other mailboxes are the owner's, and there you write in the owner's name. Never say or let somebody think that you are human. When a website wants proof of that, or a yes to its terms, the owner does this step.`
+  }
+
+  /** Why she can't do anything with mail, or with calendars, right now. */
+  missing(what: 'mail' | 'calendar' | 'new events'): string | undefined {
+    const all = this.list()
+    if (what === 'mail') return all.some(item => item.hasMail) ? undefined : NO_MAIL
+    if (!all.some(item => item.hasCalendar)) return NO_CALENDAR
+    return what === 'new events' && !all.some(item => item.canAddEvents) ? ONLY_A_LINK : undefined
+  }
+
+  /** The connected mailboxes or calendars in a few words, with what is wrong with one. */
+  connected(what: 'mail' | 'calendar'): string {
+    return this.list().filter(item => what === 'mail' ? item.hasMail : item.hasCalendar)
+      .map(item => `${what === 'mail' ? item.address : item.label}${item.isHers ? ' (your own)' : ''}${item.problem === '' ? '' : ' (it refused the last sign-in)'}`).join(', ')
   }
 
   private nameOn(account: Account): string {
@@ -694,7 +711,7 @@ export class AccountBook {
 
   private async pickCalendar(name: string | undefined): Promise<{ readonly account: string, readonly url: string, readonly name: string }> {
     const accounts = this.all().filter(item => item.caldav !== undefined)
-    if (accounts.length === 0) throw new Error(this.all().some(item => item.isLink) ? 'The connected calendar is only a link, so nothing can be added to it.' : NO_CALENDAR)
+    if (accounts.length === 0) throw new Error(this.all().some(item => item.isLink) ? ONLY_A_LINK : NO_CALENDAR)
     const all = (await Promise.all(accounts.map(async account => (await new CalDav({ url: account.caldav ?? '', user: account.user, password: this.secret(account.id) }, this.options.fetchFn).calendars())
       .filter(item => item.canWrite).map(item => ({ account: account.id, url: item.url, name: item.name }))))).flat()
     const wanted = name?.trim().toLowerCase()
@@ -730,7 +747,8 @@ export class AccountBook {
   }
 }
 
-export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Connections.'
+export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Connections, and can give you a mailbox of your own there.'
+const ONLY_A_LINK = 'The connected calendar is only a link, so nothing can be added to it. The owner connects one that takes new events in the app under Connections: iCloud, Yahoo, Fastmail or another one with CalDAV.'
 const NO_OWN_MAILBOX = 'You have no mailbox of your own. The owner can give you one in the app under Connections.'
 export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Connections.'
 

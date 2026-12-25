@@ -1,0 +1,15 @@
+{
+  "name": "@nyx-os/browser",
+  "version": "4.1.0",
+  "description": "Nyx's own browser: a real Chromium that she sees and uses with mouse and keyboard, with the owner's website logins.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "dependencies": {
+    "@nyx-os/auth": "workspace:*",
+    "@nyx-os/kernel": "workspace:*",
+    "@nyx-os/workspace": "workspace:*"
+  }
+}

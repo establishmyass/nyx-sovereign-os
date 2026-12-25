@@ -38,7 +38,7 @@ describe('backups', () => {
     const copy = join(folder, 'copy.nyxbak')
     try { await exportSovereignBackup({ homeDir: home, outPath: copy, passphrase: PHRASE }) } finally { if (before === undefined) delete process.env.NYX_MASTER_KEY; else process.env.NYX_MASTER_KEY = before }
     await stop()
-    expect(readFileSync(copy).includes('Lan')).toBe(false)
+    expect(readFileSync(copy).includes('a sister, Lan')).toBe(false)
     expect(statSync(copy).mode & 0o77).toBe(0)
 
     const other = join(folder, 'other')

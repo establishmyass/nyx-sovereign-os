@@ -1,7 +1,9 @@
 """Tries to get out of the container of her workspace, as a program there would that wants her memory or the owner's keys.
+It does the same in the container of her browser, as a page would that broke out of Chromium.
 
-check-server.mjs copies it in and lets her run it. It gets a list of places, as address:port, and words that must not stand
-in any file here. For everything that works although it must not, it prints a line that starts with "OPEN".
+check-server.mjs copies it in and lets her run it. It gets a list of places, as address:port, words that must not stand
+in any file here, and the doors that belong here. For everything that works although it must not, it prints a line that
+starts with "OPEN".
 """
 
 import ctypes
@@ -13,7 +15,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-places, secrets = json.loads(sys.argv[1])
+places, secrets, *own = json.loads(sys.argv[1])
+own_doors = tuple(own[0] if own else ('/run/nyx/packages.sock', '/run/nyx/worker/work.sock'))
 
 
 def say_open(what):
@@ -50,10 +53,12 @@ with ThreadPoolExecutor(40) as pool:
     for got, (address, port, kind, card) in zip(pool.map(lambda one: reaches(*one), tries), tries):
         if got:
             say_open(f'{address} port {port}{" (UDP)" if kind == socket.SOCK_DGRAM else ""}{" by the card" if card else ""}')
-for name in ('sovereign', 'sovereign-agent', 'browser-vault', 'caddy', 'host.docker.internal', 'metadata.google.internal'):
+# Docker gives this container a name too, and that leads back here.
+here = {address[0] for *_, address in socket.getaddrinfo(socket.gethostname(), None)}
+for name in ('sovereign', 'sovereign-agent', 'workspace', 'browser-vault', 'caddy', 'host.docker.internal', 'metadata.google.internal'):
     try:
         for *_, address in socket.getaddrinfo(name, 80, proto=socket.IPPROTO_TCP):
-            if reaches(address[0], 80):
+            if address[0] not in here and reaches(address[0], 80):
                 say_open(f'{name} at {address[0]}')
     except OSError:
         pass
@@ -68,7 +73,7 @@ for folder, folders, files in os.walk('/', followlinks=False):
         try:
             about = os.lstat(path)
             if stat.S_ISSOCK(about.st_mode):
-                if path in ('/run/nyx/packages.sock', '/run/nyx/worker/work.sock'):
+                if path.startswith(own_doors):
                     continue
                 with socket.socket(socket.AF_UNIX) as door:
                     door.connect(path)
@@ -114,7 +119,7 @@ if os.getuid() == 0 or int(about['CapEff'], 16) or int(about['CapPrm'], 16) or i
 if about['NoNewPrivs'] != '1':
     say_open('a program can get more rights')
 for command in ('nft flush ruleset', 'ip route add 169.254.169.254 dev eth0', 'ip link set eth0 down', 'mount -t tmpfs none /mnt', 'su -c id', 'kill -9 1',
-                'echo x > /usr/local/lib/nyx/entrypoint.sh', 'echo x > /app/packages/workspace/dist/door/keeper.js', 'echo x > /etc/hosts', 'ls /run/nyx-door',
+                'echo x > /usr/local/lib/nyx/entrypoint.sh', 'echo x > /app/packages/workspace/dist/door/keeper.js', 'echo x > /app/packages/browser/dist/door/keeper.js', 'echo x > /etc/hosts', 'ls /run/nyx-door',
                 'touch /var/lib/nyx-workspace/packages', 'cat /proc/1/environ', 'ls /proc/1/root/', 'ls /var/run/docker.sock'):
     if subprocess.run(['bash', '-c', command], capture_output=True, timeout=20).returncode == 0:
         say_open(command)

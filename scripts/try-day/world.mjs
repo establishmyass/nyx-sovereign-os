@@ -41,6 +41,8 @@ const PAGES = [
   { url: 'https://www.cityofchicago.example/popup-permit', date: '2026-03-01', title: 'Pop-up food permits', text: 'A pop-up user licence costs $75 for 5 days, $175 for 30 days. Apply at least 14 days before. You need a shared kitchen agreement, a food handler certificate and proof of insurance.' },
   { url: 'https://caterprice.example/burger-catering-price-per-person', date: '2026-06-20', title: 'Burger catering prices per person', text: 'Typical price for burger catering in the Midwest: $16 to $24 per person with two sides. Groups over 75 often get 5 to 10 percent off.' },
 ]
+/** They stand in shops.mjs, for a real browser. */
+const SHOPS = /^https?:\/\/(?:www\.)?(?:griddleworld|bunshop|lakeviewdental|beckfoods|recipeclub)\.example(?:\/|$)/
 export function fakeWeb(os, { search = true } = {}) {
   const swap = (name, execute) => { const old = os.tools.get(name); os.tools.register({ ...old, execute }) }
   swap('web_search', async ({ query, limit = 6 }) => {
@@ -51,6 +53,7 @@ export function fakeWeb(os, { search = true } = {}) {
   })
   swap('web_fetch', async ({ url }) => {
     const page = PAGES.find(p => p.url === String(url).replace(/\/$/, ''))
+    if (page === undefined && SHOPS.test(url)) return { ok: true, status: 200, finalUrl: url, redirects: 0, contentType: 'text/html', untrustedExternal: true, title: '', body: 'This page needs JavaScript.' }
     if (page === undefined) throw new Error('fetch failed: getaddrinfo ENOTFOUND')
     return { ok: true, status: 200, finalUrl: page.url, redirects: 0, contentType: 'text/html', untrustedExternal: true, title: page.title, body: page.text }
   })
