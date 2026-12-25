@@ -124,7 +124,8 @@ describe('the shield, when a model obeys a hostile text', () => {
     await raw('fs_read', { path: 'n.txt' })
     expect(await asks('web_fetch', { url: mustAsk[0] })).toBe(true)
     // A chat app opens links by itself.
-    expect(await asks('channel_send', { channel: 'telegram', text: `Look: ${mustAsk[0]}` })).toBe(true)
+    os.vault.setSecret('SLACK_WEBHOOK_URL', 'http://127.0.0.1:9/hook')
+    expect(await asks('channel_send', { channel: 'slack', text: `Look: ${mustAsk[0]}` })).toBe(true)
   })
 
   it('counts the owner\'s own words and memory as private from the start', async () => {
