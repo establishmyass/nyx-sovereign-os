@@ -989,9 +989,18 @@ export class HerBrowser {
   }
 
   private async usualSize(): Promise<void> {
-    const tab = this.tabs.get(this.phone?.targetId ?? '')
+    const { phone } = this
+    const tab = this.tabs.get(phone?.targetId ?? '')
     this.phone = undefined
-    if (tab !== undefined) await this.send('Emulation.clearDeviceMetricsOverride', {}, tab.session).catch(() => undefined)
+    if (tab === undefined || phone === undefined) return
+    await this.send('Emulation.clearDeviceMetricsOverride', {}, tab.session).catch(() => undefined)
+    // The page takes a moment to be large again, and until then everything lies elsewhere.
+    for (let i = 0; i < 20 && tab.dialog === undefined; i += 1) {
+      const main = (await this.framesOf(tab).catch(() => []))[0]
+      const width = main === undefined ? undefined : (await this.inFrame(main, 'innerWidth').catch(() => undefined))?.value
+      if (typeof width !== 'number' || Math.abs(width - phone.width) > 20) return
+      await pause(50)
+    }
   }
 
   /** A press, a move or a word of the owner. Nothing of it is written down anywhere. */
