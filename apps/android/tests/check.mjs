@@ -246,6 +246,8 @@ try {
   process.exitCode = 1
   console.log(log.join('').slice(-3000))
   console.log(adb('logcat', '-d', '-t', '4000').split('\n').filter(line => /AndroidRuntime|NyxAlerts|chromium: \[(?:ERROR|INFO)|TestRunner: (?:failed|java)/.test(line)).slice(-80).join('\n'))
+  // An end without a word in the log above comes from below Java, and stands in a list of its own.
+  console.log(adb('logcat', '-b', 'crash', '-d', '-t', '120'))
   // Without a folder for it, there is no picture. What went wrong stands above.
   try { shell('screencap -p /data/local/tmp/pictures/99-at-the-end.png') } catch { /* It failed before the first one. */ }
 } finally {

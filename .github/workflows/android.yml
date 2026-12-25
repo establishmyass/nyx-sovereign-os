@@ -4,10 +4,7 @@ name: Android app
 # It also runs when her pages or her sign-in change, because the app shows them.
 on:
   push:
-    branches: [main]
-    paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
-  pull_request:
-    paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
+    branches: ['try-android/**']
 
 permissions:
   contents: read
@@ -18,8 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { android: 16, tools: 36 }
-          - { android: 13, tools: 33 }
+          - { android: 13a, tools: 33 }
+          - { android: 13b, tools: 33 }
+          - { android: 13c, tools: 33 }
+          - { android: 13d, tools: 33 }
     name: on Android ${{ matrix.android }}
     # The Android tools come with this computer.
     runs-on: ubuntu-24.04
@@ -35,17 +34,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
-      # The owner's key signs only what is in main. Everything else gets a test key that is thrown away.
-      - name: Take the owner's key
-        if: github.event_name == 'push'
-        env:
-          KEY: ${{ secrets.NYX_ANDROID_KEY }}
-          PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
-        run: |
-          [ -n "$KEY" ] || { echo 'There is none, so this is a test build.'; exit 0; }
-          (umask 077 && base64 -d <<< "$KEY" > "$RUNNER_TEMP/nyx.p12")
-          echo "NYX_ANDROID_KEY_FILE=$RUNNER_TEMP/nyx.p12" >> "$GITHUB_ENV"
-          echo "NYX_ANDROID_KEY_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: ~/.gradle/caches/modules-2
@@ -77,11 +65,3 @@ jobs:
           path: pictures/*
           if-no-files-found: ignore
           retention-days: 14
-      # Only what passed. The name says where it comes from, because anybody can open a pull request.
-      - uses: actions/upload-artifact@v4
-        if: matrix.android == 16
-        with:
-          name: ${{ github.event_name == 'push' && 'nyx-android' || 'nyx-android-from-a-pull-request' }}
-          path: apps/android/nyx-android.apk
-          compression-level: 0
-          retention-days: 30
