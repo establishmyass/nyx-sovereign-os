@@ -135,6 +135,21 @@ export function isUntrustedSourceTool(toolName: string, args?: Readonly<Record<s
   return /^(?:fs_read|fs_search|data_query)$/.test(toolName) && /(?:^|[\s"'./\\])mail[/\\]/.test(`${JSON.stringify(args ?? {})}\n${output}`)
 }
 
+/**
+ * Whether an answer of a workspace that is apart from the rest holds only her own words. A program in there can change
+ * what the workspace says, so it counts only what stands in a file that she wrote herself, and what can be no more than a name.
+ */
+export function isHerOwnAnswer(output: string, ownTexts: Iterable<string>): boolean {
+  const lines = new Set<string>()
+  for (const text of ownTexts) for (const line of text.split(/\r?\n/)) lines.add(line.trim())
+  const isOwn = (value: string): boolean => value.split(/\r?\n/).every(line => lines.has(line.trim()) || lines.has(line.replace(/^\d+: /, '').trim()))
+  const isName = (value: string): boolean => value.length <= 300 && value.trim().split(/\s+/).length <= 5 && detectIndirectPromptInjection(value) === undefined
+  const holdsOnlyHers = (value: unknown): boolean => typeof value === 'string'
+    ? isName(value) || isOwn(value)
+    : typeof value !== 'object' || value === null || Object.entries(value).every(([key, inside]) => isName(key) && holdsOnlyHers(inside))
+  try { return holdsOnlyHers(JSON.parse(output)) } catch { return false }
+}
+
 /** Whether a step writes something that every later conversation starts with. */
 export function writesLastingWords(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
   if (!LASTING_PATTERN.test(toolName)) return false
@@ -280,7 +295,7 @@ export class CaMeLTaintTracker {
 
   /** The conversations with outside text, newest first. */
   listActive(limit: number = 100): SessionTaintSnapshot[] {
-    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item|file|own):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
+    return [...this.marks.keys()].filter(key => !/^(?:plan|project|item|file|own|clean):/.test(key)).map(key => this.inspectSession(key) as SessionTaintSnapshot)
       .sort((x, y) => y.taintedAt - x.taintedAt).slice(0, limit)
   }
 }
@@ -415,6 +430,12 @@ export class AddressBook {
     for (const [address, url] of source.addresses) book.addresses.set(address, url)
     for (const site of source.outside) book.outside.add(site)
     for (const site of source.own) book.own.add(site)
+  }
+
+  /** The owner named this site themselves, or one that it belongs to. */
+  isOwners(sessionId: string, host: string): boolean {
+    const name = host.toLowerCase().replace(/^www\./, '')
+    return [...this.of(sessionId).own].some(site => name === site || name.endsWith(`.${site}`))
   }
 
   /** Whether an address could carry something away: nobody gave it to her, and it has room for private words. */

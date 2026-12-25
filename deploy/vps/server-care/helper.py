@@ -62,7 +62,7 @@ CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 P256_PREFIX = bytes.fromhex('3059301306072a8648ce3d020106082a8648ce3d030107034200')
 
 # What she calls her own containers, and their names.
-HERS = {'nyx': 'sovereign-agent', 'browser': 'sovereign-browser-vault', 'web': 'sovereign-caddy'}
+HERS = {'nyx': 'sovereign-agent', 'workspace': 'sovereign-workspace', 'browser': 'sovereign-browser-vault', 'web': 'sovereign-caddy'}
 
 # Services that decide who gets into the server, or that the server can't be without.
 PROTECTED = re.compile(

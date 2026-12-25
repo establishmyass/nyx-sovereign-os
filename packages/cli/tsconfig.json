@@ -9,6 +9,7 @@
     { "path": "../cortex" },
     { "path": "../forge" },
     { "path": "../kernel" },
+    { "path": "../workspace" },
     { "path": "../llm" },
     { "path": "../memory" },
     { "path": "../mesh" },

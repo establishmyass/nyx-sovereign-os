@@ -16,6 +16,7 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
+import { LocalWorkspace, type Workspace } from '@nyx-os/workspace'
 import { AccountBook } from './accounts/index.ts'
 import { MaybeSentError } from './accounts/smtp.ts'
 import { createAccountTools } from './accounts/tools.ts'
@@ -97,7 +98,7 @@ export interface NyxForgeOptions {
   readonly autoQuarantineDrift?: boolean
   readonly fetchFn?: typeof fetch
   /** Where files from mail go, and where files for mail come from. */
-  readonly workspaceRoot?: string
+  readonly workspace?: Workspace
 }
 
 function toParameterSchemaMap(
@@ -164,6 +165,7 @@ export class NyxForgeService extends BaseNyxService {
   private readonly mountedDisposers = new Map<string, Disposer>()
   private readonly mcpDisposers = new Map<string, Disposer[]>()
   private readonly stdioPool = new StdioMcpPool()
+  private ownWorkspace: Workspace | undefined
   private storeInstance: ForgeStore | undefined
   private toolsRegistry: ToolRegistry | undefined
   private book: AccountBook | undefined
@@ -189,6 +191,12 @@ export class NyxForgeService extends BaseNyxService {
   private resolveSecret(name: string): string | undefined {
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     return vault !== undefined ? vault.resolve(name) : process.env[name]
+  }
+
+  /** Where commands run and mail attachments go. */
+  private get workspace(): Workspace {
+    this.ownWorkspace ??= this.opts.workspace ?? new LocalWorkspace({ root: process.cwd() })
+    return this.ownWorkspace
   }
 
   /** For what she made or added herself. Nyx's own keys stay out. */
@@ -294,6 +302,7 @@ export class NyxForgeService extends BaseNyxService {
               timeoutMs: this.opts.timeoutMs ?? 15_000,
               maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
               resolveSecret: async name => this.resolveForTool(name),
+              workspace: this.workspace,
               signal: callCtx.signal,
             },
           )
@@ -337,7 +346,7 @@ export class NyxForgeService extends BaseNyxService {
       this.book = new AccountBook({
         settings: kernel.get<SettingsStore>('settings') ?? new SettingsStore(),
         vault,
-        workspace: this.opts.workspaceRoot ?? process.cwd(),
+        workspace: this.workspace,
         timeZone,
         ...(this.opts.fetchFn === undefined ? {} : { fetchFn: this.opts.fetchFn }),
       })

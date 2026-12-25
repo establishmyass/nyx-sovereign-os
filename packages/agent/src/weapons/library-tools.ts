@@ -5,7 +5,7 @@
 
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
 import { COLUMN_TYPES, PAGE_KINDS, type ArtifactKind, type LibraryStore } from '../library.ts'
-import { around } from './core-weapons.ts'
+import { around } from '@nyx-os/workspace'
 
 export interface LibraryToolContext {
   readonly library: LibraryStore

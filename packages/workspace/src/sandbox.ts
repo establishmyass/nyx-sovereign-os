@@ -1,7 +1,7 @@
 /**
  * Path confinement guards and optional process sandboxing wrappers
  * (`none` | `ulimit` | `bwrap` | `docker`) for Nyx OS weapons and sandboxed Teammates.
- * @module @nyx-os/agent/weapons/sandbox
+ * @module @nyx-os/workspace/sandbox
  */
 
 import { relative, resolve } from 'node:path'
