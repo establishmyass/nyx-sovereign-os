@@ -19,6 +19,10 @@ jobs:
           - { android: 13b, tools: 33 }
           - { android: 13c, tools: 33 }
           - { android: 13d, tools: 33 }
+          - { android: 13e, tools: 33 }
+          - { android: 13f, tools: 33 }
+          - { android: 13g, tools: 33 }
+          - { android: 13h, tools: 33 }
     name: on Android ${{ matrix.android }}
     # The Android tools come with this computer.
     runs-on: ubuntu-24.04
