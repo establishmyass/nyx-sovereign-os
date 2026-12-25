@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AccountBook } from '../../packages/forge/dist/index.js'
+import { LocalWorkspace } from '../../packages/workspace/dist/index.js'
 import { Imap } from '../../packages/forge/dist/accounts/imap.js'
 import { buildMail } from '../../packages/forge/dist/accounts/mime.js'
 import { startSmtpStandin } from '../../packages/forge/tests/support/smtp-standin.ts'
@@ -27,7 +28,7 @@ const put = async (mail) => {
 }
 
 try {
-  const book = new AccountBook({ settings: new SettingsStore(), vault: new CredentialsVault({ homeDir: folder }), workspace: folder, timeZone: () => 'America/Chicago' })
+  const book = new AccountBook({ settings: new SettingsStore(), vault: new CredentialsVault({ homeDir: folder }), workspace: new LocalWorkspace({ root: folder }), timeZone: () => 'America/Chicago' })
   const account = { provider: 'other', address: USER, name: 'The Owner', imapHost: '127.0.0.1:1143', smtpHost: `127.0.0.1:${smtp.port}`, caldav: 'http://127.0.0.1:5232/' }
   const refusal = await book.add({ ...account, password: 'wrong' }).catch(error => error.message)
   check(/refused the sign-in/.test(refusal), 'A wrong password is refused', refusal)
