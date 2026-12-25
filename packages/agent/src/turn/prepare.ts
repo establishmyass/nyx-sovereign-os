@@ -17,6 +17,7 @@ import type { SessionRecord } from '../session-store.ts'
 import type { TeammateRecord } from '../teammates.ts'
 import { listAbilities, toolsForMessage, toolsNamedIn } from '../tool-router.ts'
 import { storable, type AgentChatRequest } from '../types.ts'
+import { newsOfDrafts } from './drafts.ts'
 import { DOCUMENT_START, filePart, keepFiles, readFiles } from './files.ts'
 import { RepeatedCalls } from './guards.ts'
 import { recallMarks } from './marks.ts'
@@ -126,6 +127,7 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
 
   const context = [
     ...alreadyDone,
+    ...isOwners && isPrivate ? newsOfDrafts(parts, session.id) : [],
     ...kept,
     ...learned.map(item => `- How they want it [${item.id}]: ${showRule(item)}`),
     ...(offer === undefined ? [] : [`- After your answer to this message, ask them one thing: ${offer.rule} They brought it up on several days (${offer.quote}). Only ask it, and do nothing for it now.`]),
