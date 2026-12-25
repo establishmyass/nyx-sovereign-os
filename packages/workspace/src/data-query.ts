@@ -1,23 +1,15 @@
 /**
- * Zero-dependency read-only SQLite, CSV, JSON, and JSONL analytics weapon (`data_query`).
- * Uses Node.js 24 built-in `node:sqlite` with strict read-only SQL enforcement.
- * @module @nyx-os/agent/weapons/data-query
+ * Answers a question in SQL about a SQLite, CSV or JSON file, or about rows. It only reads.
+ * @module @nyx-os/workspace/data-query
  */
 
 import { readFileSync } from 'node:fs'
-import { extname, resolve } from 'node:path'
+import { extname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { defineTool, type NyxTool } from '@nyx-os/kernel'
-import { assertSafeFilePath, type PathConfinementMode } from './sandbox.ts'
 
 const TABLE_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/
 const COL_SAFE_RE = /[^a-zA-Z0-9_]/g
 const FORBIDDEN_SQL_RE = /\b(ATTACH|DETACH|PRAGMA|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|VACUUM|LOAD_EXTENSION)\b/i
-
-export interface DataQueryContext {
-  readonly workspaceRoot: string
-  readonly confinementMode?: PathConfinementMode
-}
 
 /** Validate that a SQL string is strictly a single read-only SELECT/WITH/EXPLAIN query. */
 export function assertReadOnlySql(rawSql: string): string {
@@ -154,88 +146,72 @@ function loadRowsIntoMemoryDb(db: DatabaseSync, tableName: string, rows: readonl
   return columns
 }
 
-export function createDataQueryTool(ctx: DataQueryContext): NyxTool {
-  const confinementMode: PathConfinementMode = ctx.confinementMode ?? 'open'
+export function queryData(args: Readonly<Record<string, unknown>>, place: (path: string) => string): unknown {
+  const sql = assertReadOnlySql(String(args.sql ?? ''))
+  const tableName = typeof args.tableName === 'string' && TABLE_NAME_RE.test(args.tableName.trim())
+    ? args.tableName.trim()
+    : 'dataset'
+  const limit = Math.max(1, Math.min(500, Math.floor(Number(args.limit ?? 100))))
 
-  return defineTool({
-    name: 'data_query',
-    description: 'Ask a question in SQL about a SQLite, CSV or JSON file, or rows that you pass. It only reads.',
-    parameters: {
-      sql: { type: 'string', required: true },
-      filePath: { type: 'string' },
-      jsonRows: { type: 'string' },
-      tableName: { type: 'string' },
-      limit: { type: 'integer' },
-    },
-    execute: (args) => {
-      const sql = assertReadOnlySql(String(args.sql ?? ''))
-      const tableName = typeof args.tableName === 'string' && TABLE_NAME_RE.test(args.tableName.trim())
-        ? args.tableName.trim()
-        : 'dataset'
-      const limit = Math.max(1, Math.min(500, Math.floor(Number(args.limit ?? 100))))
+  const filePathRaw = typeof args.filePath === 'string' && args.filePath.trim().length > 0 ? args.filePath.trim() : undefined
+  const jsonRowsRaw = typeof args.jsonRows === 'string' && args.jsonRows.trim().length > 0 ? args.jsonRows.trim() : undefined
 
-      const filePathRaw = typeof args.filePath === 'string' && args.filePath.trim().length > 0 ? args.filePath.trim() : undefined
-      const jsonRowsRaw = typeof args.jsonRows === 'string' && args.jsonRows.trim().length > 0 ? args.jsonRows.trim() : undefined
-
-      if (filePathRaw !== undefined) {
-        const target = filePathRaw.startsWith('/') ? resolve(filePathRaw) : resolve(ctx.workspaceRoot, filePathRaw)
-        const safePath = assertSafeFilePath(target, ctx.workspaceRoot, confinementMode)
-        const ext = extname(safePath).toLowerCase()
-        if (ext === '.sqlite' || ext === '.db' || ext === '.sqlite3') {
-          const roDb = new DatabaseSync(safePath, { readOnly: true })
-          try {
-            const rows = roDb.prepare(sql).all()
-            return { ok: true, source: safePath, rowCount: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) }
-          } finally {
-            roDb.close()
-          }
-        }
-        const raw = readFileSync(safePath, 'utf8')
-        let parsedRows: Record<string, unknown>[]
-        if (ext === '.csv') {
-          parsedRows = parseCsvRows(raw)
-        } else if (ext === '.jsonl' || ext === '.ndjson') {
-          parsedRows = raw
-            .split(/\r?\n/)
-            .map(l => l.trim())
-            .filter(Boolean)
-            .map(l => JSON.parse(l) as Record<string, unknown>)
-        } else {
-          const parsed: unknown = JSON.parse(raw)
-          if (!Array.isArray(parsed)) throw new Error('JSON file must contain an array of row objects.')
-          parsedRows = parsed.map(item => (typeof item === 'object' && item !== null ? item as Record<string, unknown> : { value: item }))
-        }
-        const memDb = new DatabaseSync(':memory:')
-        try {
-          const columns = loadRowsIntoMemoryDb(memDb, tableName, parsedRows)
-          const rows = memDb.prepare(sql).all()
-          return { ok: true, source: safePath, tableName, columns, rowCount: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) }
-        } finally {
-          memDb.close()
-        }
-      }
-
-      if (jsonRowsRaw !== undefined) {
-        const parsed: unknown = JSON.parse(jsonRowsRaw)
-        if (!Array.isArray(parsed)) throw new Error('jsonRows must be a JSON array of objects.')
-        const parsedRows = parsed.map(item => (typeof item === 'object' && item !== null ? item as Record<string, unknown> : { value: item }))
-        const memDb = new DatabaseSync(':memory:')
-        try {
-          const columns = loadRowsIntoMemoryDb(memDb, tableName, parsedRows)
-          const rows = memDb.prepare(sql).all()
-          return { ok: true, tableName, columns, rowCount: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) }
-        } finally {
-          memDb.close()
-        }
-      }
-
-      const memDb = new DatabaseSync(':memory:')
+  if (filePathRaw !== undefined) {
+    const safePath = place(filePathRaw)
+    const ext = extname(safePath).toLowerCase()
+    if (ext === '.sqlite' || ext === '.db' || ext === '.sqlite3') {
+      const roDb = new DatabaseSync(safePath, { readOnly: true })
       try {
-        const rows = memDb.prepare(sql).all()
-        return { ok: true, rowCount: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) }
+        const rows = roDb.prepare(sql).all()
+        return { ok: true, source: safePath, rowCount: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) }
       } finally {
-        memDb.close()
+        roDb.close()
       }
-    },
-  })
+    }
+    const raw = readFileSync(safePath, 'utf8')
+    let parsedRows: Record<string, unknown>[]
+    if (ext === '.csv') {
+      parsedRows = parseCsvRows(raw)
+    } else if (ext === '.jsonl' || ext === '.ndjson') {
+      parsedRows = raw
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean)
+        .map(l => JSON.parse(l) as Record<string, unknown>)
+    } else {
+      const parsed: unknown = JSON.parse(raw)
+      if (!Array.isArray(parsed)) throw new Error('JSON file must contain an array of row objects.')
+      parsedRows = parsed.map(item => (typeof item === 'object' && item !== null ? item as Record<string, unknown> : { value: item }))
+    }
+    const memDb = new DatabaseSync(':memory:')
+    try {
+      const columns = loadRowsIntoMemoryDb(memDb, tableName, parsedRows)
+      const rows = memDb.prepare(sql).all()
+      return { ok: true, source: safePath, tableName, columns, rowCount: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) }
+    } finally {
+      memDb.close()
+    }
+  }
+
+  if (jsonRowsRaw !== undefined) {
+    const parsed: unknown = JSON.parse(jsonRowsRaw)
+    if (!Array.isArray(parsed)) throw new Error('jsonRows must be a JSON array of objects.')
+    const parsedRows = parsed.map(item => (typeof item === 'object' && item !== null ? item as Record<string, unknown> : { value: item }))
+    const memDb = new DatabaseSync(':memory:')
+    try {
+      const columns = loadRowsIntoMemoryDb(memDb, tableName, parsedRows)
+      const rows = memDb.prepare(sql).all()
+      return { ok: true, tableName, columns, rowCount: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) }
+    } finally {
+      memDb.close()
+    }
+  }
+
+  const memDb = new DatabaseSync(':memory:')
+  try {
+    const rows = memDb.prepare(sql).all()
+    return { ok: true, rowCount: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) }
+  } finally {
+    memDb.close()
+  }
 }

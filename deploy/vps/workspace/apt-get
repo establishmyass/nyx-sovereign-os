@@ -1,0 +1,28 @@
+#!/bin/sh
+# Her programs run without the rights of root. This hands the names of packages to the program that may install them.
+# It stands in for apt, apt-get and sudo.
+case "$(basename "$0")" in
+  sudo)
+    while [ $# -gt 0 ]; do case "$1" in -*) shift ;; *) break ;; esac; done
+    exec "$@"
+    ;;
+esac
+what=''
+names=''
+for word in "$@"; do
+  case "$word" in
+    -*) ;;
+    *) if [ -z "$what" ]; then what="$word"; else names="$names $word"; fi ;;
+  esac
+done
+case "$what" in
+  install)
+    said="$(printf '%s' "$names" | curl -sS --unix-socket /run/nyx/packages.sock --data-binary @- -w '\n%{http_code}' http://keeper/install)" || exit 100
+    printf '%s\n' "${said%????}"
+    case "$said" in *200) ;; *) exit 100 ;; esac
+    ;;
+  # The lists are looked after when something is installed.
+  update | upgrade | '') ;;
+  remove | purge | autoremove) echo 'What is installed stays. It does no harm.' >&2 ;;
+  *) exec /usr/bin/apt "$@" ;;
+esac

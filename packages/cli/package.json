@@ -25,6 +25,7 @@
     "@nyx-os/router": "workspace:*",
     "@nyx-os/sentinel": "workspace:*",
     "@nyx-os/skydive": "workspace:*",
-    "@nyx-os/web": "workspace:*"
+    "@nyx-os/web": "workspace:*",
+    "@nyx-os/workspace": "workspace:*"
   }
 }

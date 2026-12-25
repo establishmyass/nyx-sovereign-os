@@ -1,0 +1,216 @@
+/**
+ * Looks after the container of her workspace. It is the only program in there with rights of its own: it starts the
+ * worker, installs packages of Debian, watches the free space and says whether the container is apart from the rest.
+ * Everything that a program of hers can say to it is a list of package names.
+ * @module @nyx-os/workspace/door/keeper
+ */
+
+import { execFile, fork, spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { connect, createServer as listenPlain } from 'node:net'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import type { DoorStatus } from '../types.ts'
+
+const run = promisify(execFile)
+
+/** The user that her programs run as, and the group of the app. */
+const HER = 10003
+const APP = 10001
+const DOOR = process.env.NYX_DOOR ?? '/run/nyx-door'
+/** Only in this container. */
+const INNER = '/run/nyx'
+const STATE = '/var/lib/nyx-workspace'
+const ROOT = '/workspace'
+const HOME = join(STATE, 'home')
+const PACKAGES = join(STATE, 'packages')
+/** Below this her programs stop, so that the rest of the server goes on. */
+const FLOOR = Number(process.env.NYX_WORKSPACE_FLOOR ?? 1_000_000_000)
+/** A name of a package, and nothing that apt reads as an option, a version, a pattern or "remove this". */
+const PACKAGE = /^[a-z0-9](?:[a-z0-9+.-]*[a-z0-9+])?$/
+
+const boot = randomBytes(12).toString('hex')
+const here = (name: string): string => fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? `./${name}.ts` : `./${name}.js`, import.meta.url))
+const herEnv = {
+  HOME, USER: 'nyx', LOGNAME: 'nyx', SHELL: '/bin/bash', LANG: 'C.UTF-8', TERM: 'dumb', TZ: process.env.TZ ?? 'UTC',
+  PATH: `${HOME}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+  // What she installs for herself goes into her home, where it stays through an update.
+  PIP_USER: '1', PIP_BREAK_SYSTEM_PACKAGES: '1', NPM_CONFIG_PREFIX: `${HOME}/.local`, PYTHONUNBUFFERED: '1',
+}
+
+let problem = process.env.NYX_NETWORK_PROBLEM ?? 'the network rules were not set'
+let isProven = false
+let worker: ChildProcess | undefined
+let isFull = false
+const note = (text: string): void => { console.log(`${new Date().toISOString()} ${text}`) }
+
+/** Try to get out to where she must not, as one of her programs would. */
+async function prove(): Promise<void> {
+  if (problem !== '') return
+  try {
+    const { stdout } = await run('/usr/local/lib/nyx/try-network', [], { uid: HER, gid: HER, env: { PATH: '/usr/bin:/bin', NYX_SERVER_ADDRESSES: process.env.NYX_SERVER_ADDRESSES ?? '' }, timeout: 60_000 })
+    const last = stdout.trim().split('\n').at(-1) ?? ''
+    if (last === 'closed') isProven = true
+    else problem = `from here she could reach ${last.slice(0, 200)}`
+  } catch (error) {
+    problem = `it could not be tried: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`
+  }
+}
+
+/**
+ * End everything of hers. The worker is among it and starts again. This starts no program itself, because hers may have
+ * left no room for one.
+ */
+function endHers(): void {
+  for (let round = 0; round < 50; round += 1) {
+    let count = 0
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue
+      try {
+        if (statSync(`/proc/${name}`).uid !== HER || /^State:\s+Z/m.test(readFileSync(`/proc/${name}/status`, 'utf8'))) continue
+        process.kill(Number(name), 'SIGKILL')
+        count += 1
+      } catch { /* It ended by itself. */ }
+    }
+    if (count === 0) return
+  }
+}
+
+function startWorker(): void {
+  const socket = join(INNER, 'worker', 'work.sock')
+  rmSync(socket, { force: true })
+  const child = fork(here('worker'), [], { uid: HER, gid: HER, cwd: ROOT, env: { ...herEnv, NYX_WORKER_SOCKET: socket, NYX_WORKER_BOOT: boot, NYX_WORKER_ROOT: ROOT }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+  // Nothing that it says is heard.
+  child.channel?.unref()
+  child.disconnect()
+  worker = child
+  const again = (): void => {
+    if (worker !== child) return
+    worker = undefined
+    note('The worker ended. It starts again.')
+    endHers()
+    setTimeout(startWorker, 1000)
+  }
+  child.once('exit', again)
+  child.once('error', again)
+}
+
+const freeBytes = (): number => { const { bavail, bsize } = statfsSync(ROOT); return bavail * bsize }
+
+/** The number of programs, and how many there may be. An older system keeps them one folder deeper. */
+function crowd(): readonly [number, number] {
+  const folder = ['/sys/fs/cgroup', '/sys/fs/cgroup/pids'].find(path => existsSync(`${path}/pids.current`))
+  if (folder === undefined) return [0, 0]
+  const [now = 0, most = 0] = ['current', 'max'].map(name => Number(readFileSync(`${folder}/pids.${name}`, 'utf8')))
+  return [now, most]
+}
+
+function watch(): void {
+  const isLow = freeBytes() < FLOOR
+  if (isLow && !isFull) { note('The disk is nearly full, so her programs stop.'); endHers() }
+  isFull = isLow
+  const [now, most] = crowd()
+  if (most > 0 && now > 0.95 * most) { note(`${now} programs run at once, so all of hers stop.`); endHers() }
+}
+
+const wanted = (): string[] => existsSync(PACKAGES) ? readFileSync(PACKAGES, 'utf8').split('\n').filter(name => PACKAGE.test(name)) : []
+
+let installing: Promise<unknown> = Promise.resolve()
+/** One after the other, because apt takes only one. */
+function apt(args: readonly string[]): Promise<string> {
+  const next = installing.then(() => new Promise<string>((resolve, reject) => {
+    const child = spawn('/usr/bin/apt-get', ['-q', '-y', '--no-remove', '--no-install-recommends', '-o', 'APT::Cmd::Pattern-Only=true', '-o', 'Dpkg::Use-Pty=0', ...args], {
+      cwd: '/', stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/root', LC_ALL: 'C.UTF-8', DEBIAN_FRONTEND: 'noninteractive' },
+    })
+    let said = ''
+    const add = (chunk: Buffer): void => { said = (said + chunk.toString()).slice(-20_000) }
+    child.stdout.on('data', add)
+    child.stderr.on('data', add)
+    const timer = setTimeout(() => { child.kill('SIGKILL') }, 900_000)
+    child.once('error', reject)
+    child.once('close', (code) => { clearTimeout(timer); if (code === 0) resolve(said); else reject(new Error(said || `apt-get ended with ${code ?? 'a signal'}.`)) })
+  }))
+  installing = next.catch(() => undefined)
+  return next
+}
+
+let updatedAt = 0
+async function install(names: readonly string[]): Promise<string> {
+  const bad = names.find(name => !PACKAGE.test(name) || name.length > 100)
+  if (names.length === 0 || names.length > 200 || bad !== undefined) throw new Error(bad === undefined ? 'Name the packages.' : `"${bad.slice(0, 100)}" is no name of a package. Only packages of Debian by their plain name can be installed here.`)
+  if (freeBytes() < 2 * FLOOR) throw new Error('There is too little free space on this server to install something.')
+  if (Date.now() - updatedAt > 12 * 3_600_000) { await apt(['update']); updatedAt = Date.now() }
+  const said = await apt(['install', '--', ...names])
+  writeFileSync(PACKAGES, `${[...new Set([...wanted(), ...names])].join('\n')}\n`, { mode: 0o644 })
+  return said
+}
+
+/** A new image comes without what she installed before. */
+async function installAgain(): Promise<void> {
+  const missing: string[] = []
+  for (const name of wanted()) await run('/usr/bin/dpkg-query', ['-W', '-f', '${db:Status-Status}', name]).then(({ stdout }) => { if (stdout !== 'installed') missing.push(name) }, () => { missing.push(name) })
+  if (missing.length === 0) return
+  note(`Installing again after an update: ${missing.join(' ')}`)
+  // One that is gone from Debian must not stop the others.
+  await install(missing).catch(async () => { for (const name of missing) await install([name]).catch((error: unknown) => { note(`${name}: ${error instanceof Error ? error.message.slice(-300) : String(error)}`) }) })
+}
+
+const status = (): DoorStatus => ({ isSeparate: isProven, problem, boot, freeBytes: freeBytes(), packages: wanted() })
+
+async function readSmall(req: IncomingMessage): Promise<string> {
+  let said = ''
+  for await (const chunk of req as AsyncIterable<Buffer>) { said += chunk.toString(); if (said.length > 20_000) throw new Error('This is too long.') }
+  return said
+}
+
+const serve = (path: string, mode: number, group: number, answer: (req: IncomingMessage, res: ServerResponse) => Promise<void>): void => {
+  rmSync(path, { force: true })
+  createServer((req, res) => {
+    answer(req, res).catch((error: unknown) => { if (!res.headersSent) res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }); res.end(`${error instanceof Error ? error.message : String(error)}\n`) })
+  }).listen(path, () => { chownSync(path, 0, group); chmodSync(path, mode) })
+}
+
+function open(): void {
+  mkdirSync(join(INNER, 'worker'), { recursive: true })
+  chownSync(join(INNER, 'worker'), HER, HER)
+  chmodSync(join(INNER, 'worker'), 0o700)
+  // Her programs can't even look into the folder that the app sees.
+  chownSync(DOOR, 0, APP)
+  chmodSync(DOOR, 0o750)
+
+  serve(join(DOOR, 'keeper.sock'), 0o660, APP, async (req, res) => {
+    if (req.method === 'GET' && req.url?.startsWith('/status') === true) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(status())); return }
+    if (req.method === 'POST' && req.url?.startsWith('/stop') === true) { endHers(); res.end('{}'); return }
+    res.writeHead(404)
+    res.end()
+  })
+  serve(join(INNER, 'packages.sock'), 0o666, 0, async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/install') { res.writeHead(404); res.end(); return }
+    const names = (await readSmall(req)).split(/\s+/).filter(Boolean)
+    note(`She installs ${names.join(' ').slice(0, 500)}`)
+    res.end(await install(names))
+  })
+  // What the app says goes on to the worker, byte by byte.
+  const work = join(DOOR, 'work.sock')
+  rmSync(work, { force: true })
+  listenPlain({ allowHalfOpen: true }, (app) => {
+    const inside = connect({ path: join(INNER, 'worker', 'work.sock'), allowHalfOpen: true })
+    app.on('error', () => { inside.destroy() })
+    inside.on('error', () => { app.destroy() })
+    app.on('close', () => { inside.destroy() })
+    inside.on('close', () => { app.destroy() })
+    app.pipe(inside).pipe(app)
+  }).listen(work, () => { chownSync(work, 0, APP); chmodSync(work, 0o660) })
+}
+
+for (const [path, owner] of [[ROOT, HER], [HOME, HER]] as const) { mkdirSync(path, { recursive: true }); chownSync(path, owner, owner) }
+await prove()
+note(isProven ? 'Apart from the rest of the server.' : `Not apart from the rest of the server: ${problem}`)
+startWorker()
+open()
+setInterval(watch, 5000)
+void installAgain().catch((error: unknown) => { note(String(error)) })
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { process.exit(0) })

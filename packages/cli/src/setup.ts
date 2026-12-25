@@ -12,6 +12,7 @@ import { Writable } from 'node:stream'
 import { trySearch } from '@nyx-os/agent'
 import { qrText } from '@nyx-os/auth'
 import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/channels'
+import { LocalWorkspace } from '@nyx-os/workspace'
 import { AccountBook, PROVIDERS } from '@nyx-os/forge'
 import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
@@ -227,7 +228,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       ...(archetype === undefined ? {} : { archetype: archetype as PersonaArchetype }),
     },
   }))
-  const accounts = new AccountBook({ settings, vault, workspace: homeDir, timeZone: () => 'UTC' })
+  const accounts = new AccountBook({ settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => 'UTC' })
   const record = new SetupRecord(() => settings, () => wasInUse)
   const questions = new Questions(options.input ?? process.stdin, options.output ?? process.stdout)
   const say = (text: string): void => { questions.say(text) }

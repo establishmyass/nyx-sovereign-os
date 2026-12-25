@@ -5,6 +5,7 @@
     { "path": "./packages/auth" },
     { "path": "./packages/llm" },
     { "path": "./packages/memory" },
+    { "path": "./packages/workspace" },
     { "path": "./packages/sentinel" },
     { "path": "./packages/pulse" },
     { "path": "./packages/mesh" },
