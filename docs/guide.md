@@ -141,7 +141,7 @@ A plugin that is a program runs on her server, in her workspace. It sees only th
 
 Ask for a report, a dashboard, slides or a diagram, and it stands in the Library, where you can have it changed, bring the version before back, save it or share it.
 
-A tracker is a list that you both keep: habits, spending, workouts, things to do. You tick and add rows in the app, she adds what you mention in a chat, and it draws totals, goals and a chart. A page can show a tracker and is then always up to date. Files in her workspace stand there too.
+A tracker is a list that you both keep: habits, spending, workouts, things to do. You tick and add rows in the app, she adds what you mention in a chat, and it draws totals, goals and a chart. A page can show a tracker and is then always up to date. Files in her workspace stand there too, and in a chat she gives you one as a card, to open or save.
 
 Only you can open the Library. A link for others is made when you press Share, or when you say yes to her question. It works for up to 30 days, and you can end it at any time.
 
