@@ -70,10 +70,9 @@ her_domain() {
   elif [ "$(id -u)" -ne 0 ] && is_running; then
     domain="$(compose exec -T sovereign node "$NYX_BIN" address 2>/dev/null </dev/null | sed -n 's|^https://||p')"
   fi
-  if [ -z "$domain" ]; then
-    domain="$(read_env SOVEREIGN_DOMAIN)"
-    case "$domain" in *localhost* | http://* | agent.example.com) domain='' ;; esac
-  fi
+  if [ -z "$domain" ]; then domain="$(read_env SOVEREIGN_DOMAIN)"; fi
+  # Wherever it comes from, a name that only this computer knows opens nothing to the internet.
+  case "$domain" in *localhost* | http://* | agent.example.com) domain='' ;; esac
   printf '%s' "$domain"
 }
 
