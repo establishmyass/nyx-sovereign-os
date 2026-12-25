@@ -5,6 +5,7 @@
  */
 
 import { dirname, join } from 'node:path'
+import { rmSync } from 'node:fs'
 import {
   BaseNyxService,
   defineTool,
@@ -701,6 +702,11 @@ export class NyxForgeService extends BaseNyxService {
     const plugin = this.store.getMcpServer(slug)
     const isRemoved = this.store.deleteMcpServer(slug)
     if (plugin !== undefined) this.dropKeysOf(plugin)
+    if (plugin?.transport === 'stdio') {
+      const folder = this.folderOf(slug)
+      if (folder !== undefined) rmSync(folder, { recursive: true, force: true })
+      void this.workspace.forgetProgram(slug).catch(() => undefined)
+    }
     return isRemoved
   }
 

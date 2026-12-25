@@ -61,6 +61,8 @@ export interface Workspace {
   run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown>
   /** Start a program of somebody else. In a container of her own, hers can't get at its keys and files there. */
   startProgram(program: ProgramToStart): Promise<RunningProgram>
+  /** A plugin was removed, and with it all that its program kept. */
+  forgetProgram(name: string): Promise<void>
   /** Put a new file into a folder. It never replaces one, so the path that comes back can have another name. */
   save(folder: string, name: string, content: Buffer): Promise<string>
   /** Take a file with all that is in it. Only from the workspace, and at most so many bytes. */
