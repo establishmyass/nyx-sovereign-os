@@ -244,3 +244,16 @@ export function qrSvg(text: string, label: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="${label}" shape-rendering="crispEdges">`
     + `<rect width="${size}" height="${size}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`
 }
+
+/** Draw a QR code in a terminal, two rows to a line. It brings its own colors, because most terminals are dark. */
+export function qrText(text: string): string {
+  const dark = encodeQr(text)
+  const size = dark.length + 4
+  const isDark = (x: number, y: number): boolean => dark[y - 2]?.[x - 2] === true
+  const lines: string[] = []
+  for (let y = 0; y < size; y += 2) {
+    const line = Array.from({ length: size }, (_, x) => isDark(x, y) ? isDark(x, y + 1) ? '█' : '▀' : isDark(x, y + 1) ? '▄' : ' ').join('')
+    lines.push(`\u001B[30;107m${line}\u001B[0m`)
+  }
+  return lines.join('\n')
+}
