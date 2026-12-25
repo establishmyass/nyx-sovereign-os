@@ -247,6 +247,8 @@ export interface AddAnswer {
   readonly sure?: string
   /** It names something in the owner's own network, and reaches that only beside her. */
   readonly needsHome?: boolean
+  /** A key stands in the command itself, where other programs beside it can read it. */
+  readonly showsKey?: boolean
   readonly signIn?: { readonly url: string, readonly state: string, readonly host: string }
 }
 export interface SignInEnd { readonly plugin?: PluginView, readonly problem?: string }
@@ -346,7 +348,7 @@ export class PluginDesk {
     const isKeyIn = (key: string): boolean => isKey(key, env[key] ?? '', given[key] !== undefined)
     // The owner sees all of it before they say yes, but for the keys that they typed just now.
     const needsHome = this.forge().staysOutside({ transport: 'stdio', config: { args: args.map(({ value }) => value), env } })
-    if (isSure !== true) return { ...(needsHome ? { needsHome } : {}), sure: [...Object.entries(env).map(([key, value]) => `${key}=${given[key] !== undefined && isKeyIn(key) ? '…' : value}`), pasted.command, ...args.map(({ start, value, isAsked, isKey: hides }) => start + (isAsked && hides ? '…' : value))].join(' '), name: label }
+    if (isSure !== true) return { ...(needsHome ? { needsHome } : {}), ...(args.some(word => word.isKey) ? { showsKey: true } : {}), sure: [...Object.entries(env).map(([key, value]) => `${key}=${given[key] !== undefined && isKeyIn(key) ? '…' : value}`), pasted.command, ...args.map(({ start, value, isAsked, isKey: hides }) => start + (isAsked && hides ? '…' : value))].join(' '), name: label }
     const line = [pasted.command, ...args.map(({ start, value, isKey: hides }) => start + (hides ? '…' : value))].join(' ')
     const isSame = (plugin: McpServerRecord): boolean => plugin.transport === 'stdio' && lineOf(plugin) === line
     const name = this.freeName(label, isSame)

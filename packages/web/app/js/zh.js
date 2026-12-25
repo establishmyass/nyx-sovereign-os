@@ -906,7 +906,7 @@ const ZH = {
   'It can then reach your home network, and also her memory and keys. Only let it if you trust who made it.': '这样它就能访问您的家庭网络，也能接触到她的记忆和密钥。只有信任作者时才允许。',
   'Let it': '允许',
   'It needs your home network. Let it reach that, and with it also her memory and keys.': '它需要您的家庭网络。允许它访问，这样它也能接触到她的记忆和密钥。',
-  ' Its key stands in the command, where other programs in her workspace can see it.': ' 它的密钥写在命令里，工作区里的其他程序看得到。',
+  'Its key stands in the command, where other programs in her workspace can see it.': '它的密钥写在命令里，工作区里的其他程序看得到。',
   'It needs something in your home network, and can\'t reach that from her workspace.': '它需要您家庭网络里的东西，但从她的工作区访问不到。',
   'Her workspace isn\'t running yet, and this plugin needs it. Try it again a little later in the app.': '她的工作区还没有运行，而这个插件需要它。请稍后在应用里再试。',
   'Her workspace ended the program of this plugin. It starts again the next time.': '她的工作区结束了这个插件的程序。下次使用时它会重新启动。',

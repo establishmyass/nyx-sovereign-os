@@ -137,7 +137,7 @@ jobs:
       - run: scripts/check-one-line/server.sh ${{ matrix.system }} ${{ matrix.user }} /tmp/check-key ${{ matrix.kind }}
       - name: Set her up on it
         run: |
-          line="curl -fsSL $SOURCE | NYX_REPO=$REPO NYX_BRANCH=$BRANCH bash"
+          line="curl -fsSL --retry 5 --retry-all-errors $SOURCE | NYX_REPO=$REPO NYX_BRANCH=$BRANCH bash"
           if [ "$KIND" = older ]; then
             # Her code comes from a copy on the server, which gets the new commits only when the check says so.
             git clone -q --bare . /tmp/nyx.git
