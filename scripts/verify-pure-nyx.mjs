@@ -25,8 +25,6 @@ const STARTS_PROGRAMS = new Set([
   // ssh to a computer of the owner.
   'packages/agent/src/weapons/core-weapons.ts',
   'packages/mesh/src/dispatch.ts',
-  // Plugins that the owner added.
-  'packages/forge/src/mcp.ts',
 ])
 
 const violations = []

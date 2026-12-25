@@ -47,6 +47,7 @@ export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Di
     post('/api/plugins/wait', async body => await desk.wait(text(body.state)) ?? { plugin: null }),
     post('/api/plugins/try', async body => ({ plugin: desk.show(await forge().syncMcpServer(desk.known(text(body.id)).name)) })),
     post('/api/plugins/switch', async body => ({ plugin: desk.show(await forge().switchMcpServer(desk.known(text(body.id)).name, body.isOn === true)) })),
+    post('/api/plugins/place', async body => ({ plugin: await desk.place(text(body.id), body.isBesideHer === true) })),
     post('/api/plugins/remove', body => ({ removed: desk.remove(text(body.id)) })),
     http.register({ kind: 'exact', method: 'GET', path: WHO_SHE_IS, auth: 'anonymous', handler: (_req, res) => {
       const own = publicAddress(kernel.get<SettingsStore>('settings'), vault().resolve('NYX_PUBLIC_URL')) ?? ''
