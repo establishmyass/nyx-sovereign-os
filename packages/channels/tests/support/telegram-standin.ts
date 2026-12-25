@@ -11,6 +11,8 @@ export interface TelegramStandin {
   readonly sent: { readonly chatId: string, readonly text: string }[]
   /** Somebody writes to the bot. */
   readonly write: (from: number, text: string, chat?: number) => void
+  /** Somebody speaks to it. */
+  readonly speak: (from: number, sound: Buffer) => void
   readonly close: () => Promise<void>
 }
 
@@ -19,15 +21,18 @@ export async function startTelegramStandin({ port = 0, host = '127.0.0.1' }: { p
   const sent: { chatId: string, text: string }[] = []
   const wakes = new Set<() => void>()
   let nextId = 1
+  let sound = Buffer.alloc(0)
   const server = createServer((request, response) => {
     const [, token = '', method = ''] = /^\/bot([^/]+)\/(\w+)$/.exec(request.url ?? '') ?? []
     let body = ''
     request.on('data', (part) => { body += String(part) })
     request.on('end', () => {
       const answer = (status: number, value: object): void => { response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value)) }
+      if (request.url === `/file/bot${STANDIN_TOKEN}/voice.oga`) { response.end(sound); return }
       if (token !== STANDIN_TOKEN) { answer(401, { ok: false, error_code: 401, description: 'Unauthorized' }); return }
       const input = JSON.parse(body || '{}') as { offset?: number, timeout?: number, chat_id?: unknown, text?: string }
       if (method === 'getMe') { answer(200, { ok: true, result: { id: 123_456, is_bot: true, username: 'luna_test_bot' } }); return }
+      if (method === 'getFile') { answer(200, { ok: true, result: { file_path: 'voice.oga' } }); return }
       if (method === 'getUpdates') {
         const offset = input.offset ?? 0
         while (updates[0] !== undefined && updates[0].update_id < offset) updates.shift()
@@ -47,6 +52,11 @@ export async function startTelegramStandin({ port = 0, host = '127.0.0.1' }: { p
     sent,
     write(from, text, chat = from) {
       updates.push({ update_id: nextId++, message: { message_id: nextId, chat: { id: chat }, from: { id: from, first_name: 'Sam' }, text } })
+      for (const wake of wakes) wake()
+    },
+    speak(from, said) {
+      sound = Buffer.from(said)
+      updates.push({ update_id: nextId++, message: { message_id: nextId, chat: { id: from }, from: { id: from, first_name: 'Sam' }, voice: { file_id: 'v', mime_type: 'audio/ogg' } } })
       for (const wake of wakes) wake()
     },
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections() }),

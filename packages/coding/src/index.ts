@@ -1,0 +1,251 @@
+/**
+ * @nyx-os/coding — Coding agents of others, such as Claude Code and Codex, that work for her on a copy of a project.
+ * @module @nyx-os/coding
+ */
+
+import { posix } from 'node:path'
+import { BaseNyxService, Slot, offerAbility, readSlotOrder, type CredentialsVault, type Disposer, type AbilityRegistry, type NyxKernel, type NyxToolCallContext, type SettingsStore, type ToolRegistry } from '@nyx-os/kernel'
+import type { NyxPulseService } from '@nyx-os/pulse'
+import type { NyxRouterService } from '@nyx-os/router'
+import type { NyxSentinelService } from '@nyx-os/sentinel'
+import { CODING_SLOT, type CodingAgent } from '@nyx-os/slots'
+import type { Workspace } from '@nyx-os/workspace'
+import { CodingDesk, programName } from './desk.ts'
+import { SignIns } from './sign-in.ts'
+import { CodingStore } from './store.ts'
+import { createCodingTools } from './tools.ts'
+import type { AgentView, CodingJob, SignInView } from './types.ts'
+
+export type * from './types.ts'
+
+const ABILITY = 'coding-agents'
+/** The agents that the owner signed in with their own program. */
+const SIGNED_IN = 'codingSignedIn'
+/** What one job may cost, when the owner pays by use. */
+const USD_FOR_ONE = 5
+const NOT_APART = 'Coding agents work only where your workspace is a container of its own, as on a server that was set up with the install script. There they get nothing of the owner\'s but the project.'
+
+export interface NyxCodingOptions {
+  readonly dbPath?: string
+  readonly workspace: Workspace
+}
+
+export class NyxCodingService extends BaseNyxService {
+  private readonly options: NyxCodingOptions
+  private readonly disposers: Disposer[] = []
+  private readonly slot: Slot<CodingAgent>
+  private readonly signIns: SignIns
+  /** The questions of agents that wait for an answer right now. */
+  private readonly asking = new Set<string>()
+  /** The agent that the last question about a project named. */
+  private readonly askedAbout = new Map<string, string>()
+  private kept: { readonly store: CodingStore, readonly desk: CodingDesk } | undefined
+
+  constructor(options: NyxCodingOptions) {
+    super('coding')
+    this.options = options
+    this.slot = new Slot<CodingAgent>({ id: CODING_SLOT, secret: name => this.secret(name), order: () => readSlotOrder(this.settings, CODING_SLOT) })
+    this.signIns = new SignIns(options.workspace, (agent) => { this.noteSignIn(agent, true) })
+  }
+
+  private get settings(): SettingsStore | undefined { return this.kernelRef?.get<SettingsStore>('settings') }
+  private secret(name: string): string | undefined { return this.kernelRef?.get<CredentialsVault>('vault')?.resolve(name) }
+  private get on(): { readonly store: CodingStore, readonly desk: CodingDesk } {
+    if (this.kept === undefined) throw new Error('The desk for coding agents is closed, because Nyx is not running.')
+    return this.kept
+  }
+
+  override start(kernel: NyxKernel): void {
+    super.start(kernel)
+    const store = new CodingStore(this.options.dbPath ?? ':memory:')
+    for (const { id, state } of store.list(200)) if (state === 'working') store.change(id, { state: 'stopped', note: 'Nyx was started again in the middle of it. With op: go_on it goes on from what stands in its copy.', endedAt: Date.now() })
+    const tools = kernel.get<ToolRegistry>('tools')
+    const desk = new CodingDesk({
+      store, workspace: this.options.workspace,
+      keyOf: agent => this.secret(agent.key.name)?.trim() ?? '',
+      signedOut: (agent) => { this.noteSignIn(agent, false) },
+      ask: async (job, agent, step, callId, signal) => {
+        if (tools === undefined) return { ok: false, output: 'Nobody is there to ask.' }
+        this.asking.add(callId)
+        try {
+          return await tools.invoke('coding_agent_step', { agent: agent.name, job: job.id, what: step.what, title: step.title, ...(step.command === '' ? {} : { command: step.command }) }, { sessionId: job.sessionId, actor: 'nyx', runId: job.id, callId, signal })
+        } finally { this.asking.delete(callId) }
+      },
+      spend: (job, agent, usd) => kernel.get<NyxRouterService>('router')?.noteCost({ provider: agent.company.toLowerCase(), model: agent.id, sessionId: job.sessionId, costUsd: usd }) ?? true,
+      ended: (job, wasAwaited) => { this.tell(job, wasAwaited) },
+    })
+    this.kept = { store, desk }
+    const agentKeys = (): CodingAgent['key'][] => this.slot.makers.map(({ key }) => key)
+    this.disposers.push(offerAbility(kernel, {
+      id: ABILITY, order: 92, name: 'Coding agents', startsOff: true,
+      about: 'Lets Claude Code, Codex or another coding agent work on a copy of a project, and looks over what comes back.',
+      tools: /^coding_agent/, words: /\b(?:claude code|codex|gemini cli|coding agent)\b|编程助手|写代码/i,
+      isInUse: () => this.agents().some(({ isReady }) => isReady),
+      now: () => this.agents().filter(({ isReady }) => isReady).map(({ name }) => name).join(', '),
+      slots: [this.slot],
+      get keys() { return agentKeys() },
+    }))
+    if (tools !== undefined) this.disposers.push(...createCodingTools(this).map(tool => tools.register(tool)))
+    // What the owner switches off, stops.
+    this.disposers.push(kernel.on('abilities:changed', () => { if (kernel.get<AbilityRegistry>('abilities')?.isOn(ABILITY) === false) void desk.stopAll() }))
+  }
+
+  override async stop(): Promise<void> {
+    this.signIns.stop()
+    const { kept } = this
+    this.kept = undefined
+    await kept?.desk.close()
+    kept?.store.close()
+    while (this.disposers.length > 0) this.disposers.pop()?.()
+    await super.stop()
+  }
+
+  // What she and the owner see.
+
+  agents(): AgentView[] {
+    const signedIn = this.signedIn()
+    return this.slot.makers.map((agent) => {
+      const hasKey = Boolean(this.secret(agent.key.name)?.trim())
+      const isSignedIn = signedIn.includes(agent.id)
+      return {
+        id: agent.id, name: agent.name, company: agent.company, plan: agent.signIn?.plan ?? '',
+        key: { name: agent.key.name, label: agent.key.label, page: agent.key.page ?? '' },
+        hasKey, isSignedIn, isReady: hasKey || isSignedIn, isWorking: this.kept?.desk.workOf(agent.id) !== undefined,
+      }
+    })
+  }
+  nameOf(agentId: string): string { return this.slot.makers.find(({ id }) => id === agentId)?.name ?? agentId }
+  get isPossible(): boolean { return this.options.workspace.isSeparate() }
+
+  /** The one that is meant, or the only one that is ready. */
+  private agentFor(asked: string): CodingAgent {
+    const ready = new Set(this.agents().filter(({ isReady }) => isReady).map(({ id }) => id))
+    if (asked !== '') {
+      const named = this.slot.makers.find(({ id, name }) => id === asked.toLowerCase() || name.toLowerCase() === asked.toLowerCase())
+      if (named === undefined) throw new Error(`Nobody here is called "${asked}". There are ${this.slot.makers.map(({ name }) => name).join(', ')}.`)
+      if (!ready.has(named.id)) throw new Error(`${named.name} isn't connected. The owner does that in the app under Settings, Coding agents.`)
+      return named
+    }
+    const all = this.slot.makers.filter(({ id }) => ready.has(id))
+    if (all[0] === undefined) throw new Error('No coding agent is connected. The owner connects one in the app under Settings, Coding agents.')
+    if (all.length > 1) throw new Error(`Say in \`agent\` which one: ${all.map(({ name }) => name).join(' or ')}.`)
+    return all[0]
+  }
+
+  /** Why no agent can work now. */
+  missing(asked: string): string | undefined {
+    if (!this.isPossible) return NOT_APART
+    try { this.agentFor(asked) } catch (error) { return error instanceof Error ? error.message : String(error) }
+    return undefined
+  }
+
+  /** The folder as it is written everywhere, so that one yes counts for one project. */
+  private projectAt(asked: string): string {
+    const { root } = this.options.workspace
+    const project = posix.relative(root, posix.resolve(root, asked))
+    if (asked === '' || project === '' || project.startsWith('..')) throw new Error('Name the folder of one project in your workspace.')
+    return project
+  }
+
+  /** The question to the owner, the first time that a company gets to see a project. */
+  whyAsk(asked: string, folder: string): string | undefined {
+    try {
+      const [agent, project] = [this.agentFor(asked), this.projectAt(folder)]
+      if (this.on.store.mayHave(agent.id, project)) return undefined
+      this.askedAbout.set(project, agent.id)
+      return `She wants to give ${agent.name} a copy of the project "${project}", so ${agent.company} gets to see it. What Git ignores, and files with keys such as .env, stay here. After a yes, ${agent.name} may work on this project whenever it helps.`
+    } catch { return undefined }
+  }
+
+  // The jobs.
+
+  begin({ agent: asked, project: folder, task, minutes }: { readonly agent: string, readonly project: string, readonly task: string, readonly minutes: number }, step: Pick<NyxToolCallContext, 'sessionId' | 'runId' | 'callId'>): CodingJob {
+    if (!this.isPossible) throw new Error(NOT_APART)
+    const [agent, project] = [this.agentFor(asked), this.projectAt(folder)]
+    this.needNoSignIn(agent)
+    this.needMoney(agent)
+    // The question belongs to the shield. This only makes sure that it was asked, and about this very agent.
+    if (!this.on.store.mayHave(agent.id, project) && !(this.askedAbout.get(project) === agent.id && this.kernelRef?.get<NyxSentinelService>('sentinel')?.hasYes(step, 'coding_agent') === true)) throw new Error(`The owner hasn't said yet that ${agent.name} may see "${project}". Start it again, and they are asked.`)
+    const job = this.on.desk.begin(agent, { project, task: task.slice(0, 50_000), sessionId: step.sessionId }, { minutes, usd: USD_FOR_ONE })
+    this.askedAbout.delete(project)
+    this.on.store.letHave(agent.id, project, Date.now())
+    this.changed()
+    return job
+  }
+
+  goOn({ id, task, sessionId, minutes }: { readonly id: string, readonly task: string, readonly sessionId: string, readonly minutes: number }): CodingJob {
+    if (!this.isPossible) throw new Error(NOT_APART)
+    const job = this.need(id)
+    const agent = this.agentFor(job.agent)
+    if (job.state === 'working') throw new Error(`${agent.name} still works on it.`)
+    // The owner can have signed out in the meantime, and with that taken back what they allowed.
+    if (!this.on.store.mayHave(agent.id, job.project)) throw new Error(`${agent.name} may not have this project any more. Start a new job, and the owner is asked again.`)
+    this.needNoSignIn(agent)
+    this.needMoney(agent)
+    const again = this.on.desk.goOn(agent, job, task.slice(0, 50_000), sessionId, { minutes, usd: USD_FOR_ONE })
+    this.changed()
+    return again
+  }
+
+  wait(id: string, ms: number, sessionId: string, signal?: AbortSignal): Promise<CodingJob> { return this.on.desk.wait(id, ms, sessionId, signal) }
+  async stopJob(id: string): Promise<CodingJob> { return this.on.desk.stop(id) }
+  need(id: string): CodingJob { return this.on.store.need(id) }
+  list(limit?: number): CodingJob[] { return this.on.store.list(limit) }
+  nowOf(id: string): string { return this.on.desk.nowOf(id) }
+  /** Whether an agent waits for the answer to this step. She can't give herself one. */
+  isAsking(callId: string): boolean { return this.asking.has(callId) }
+
+  private needMoney(agent: CodingAgent): void {
+    if (this.secret(agent.key.name)?.trim() && this.kernelRef?.get<NyxRouterService>('router')?.isUsedUp() === true) throw new Error(`What may be spent on one day is used up, and ${agent.name} is paid by use. It can work again tomorrow.`)
+  }
+  private needNoSignIn(agent: CodingAgent): void { if (this.signIns.isRunning(agent.id)) throw new Error(`The owner is just signing in to ${agent.name}. Wait until that is done.`) }
+
+  private tell(job: CodingJob, wasAwaited: boolean): void {
+    this.changed()
+    if (wasAwaited || this.kept === undefined) return
+    const name = this.nameOf(job.agent)
+    void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({
+      title: job.state === 'done' ? `${name} is done` : `${name} stopped`,
+      body: `It worked on ${job.project}. ${job.branch === '' ? 'Nothing changed there.' : 'Its work waits on a branch of its own until Nyx has looked it over.'} Ask her how it went.`,
+      urgency: 'normal', source: 'coding', tags: ['coding', job.state],
+    }).catch(() => undefined)
+  }
+  private changed(): void { this.kernelRef?.emit('coding:changed', {}) }
+
+  // Signing in.
+
+  private signedIn(): readonly string[] {
+    const saved = this.settings?.get(SIGNED_IN)
+    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
+  }
+  private noteSignIn(agent: CodingAgent, isIn: boolean): void {
+    this.settings?.set(SIGNED_IN, [...this.signedIn().filter(id => id !== agent.id), ...(isIn ? [agent.id] : [])])
+    this.changed()
+  }
+  private needAgent(id: string): CodingAgent {
+    const agent = this.slot.makers.find(maker => maker.id === id)
+    if (agent === undefined) throw new Error('There is no such agent.')
+    return agent
+  }
+
+  get signInView(): SignInView | undefined { return this.signIns.view }
+  async signIn(id: string): Promise<void> {
+    if (!this.isPossible) throw new Error(NOT_APART)
+    const agent = this.needAgent(id)
+    if (this.on.desk.workOf(id) !== undefined) throw new Error(`${agent.name} is at work. Wait until it is done, or stop it.`)
+    await this.signIns.begin(agent)
+  }
+  saySignIn(words: string): void { this.signIns.say(words) }
+  stopSignIn(): void { this.signIns.stop() }
+
+  /** Everything of this agent goes: its sign-in, its copies of projects, and what the owner allowed it. */
+  async signOut(id: string): Promise<void> {
+    const agent = this.needAgent(id)
+    if (this.signIns.isRunning(id)) this.signIns.stop()
+    const job = this.on.desk.workOf(id)
+    if (job !== undefined) await this.on.desk.stop(job.id)
+    await this.options.workspace.forgetProgram(programName(agent))
+    this.on.store.forget(id)
+    this.noteSignIn(agent, false)
+  }
+}

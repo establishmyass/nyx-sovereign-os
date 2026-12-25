@@ -4,6 +4,10 @@
  * @module @nyx-os/slots
  */
 
+export * from './coding.ts'
+export * from './computer.ts'
 export * from './mail.ts'
 export * from './models.ts'
+export * from './payments.ts'
 export * from './search.ts'
+export * from './voice.ts'

@@ -3,6 +3,7 @@
 import { abilitiesPage } from './abilities.js'
 import { call, callPatiently, load } from './api.js'
 import { browserScreen } from './browser.js'
+import { codingPage } from './coding.js'
 import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
 import { ask, buzz, h, say, toast } from './dom.js'
@@ -86,6 +87,7 @@ function index() {
       group('Apps', [
         row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/what-works' }),
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
+        row({ title: 'Coding agents', sub: 'Claude Code and others, for work on your projects', href: '/settings?page=coding' }),
         row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: LIVE_PAGE }),
         row({ title: 'Website sign-ins', sub: 'So that she can sign in for you', href: '/settings?page=logins' }),
       ]),
@@ -182,6 +184,7 @@ const PAGES = {
       quietHours.timeZone === zone ? '' : row({ title: `Use the time zone of this device, ${zone}`, onclick: () => save({}).then(refresh, say) }),
     ], { note: 'She keeps alerts for later, unless something is urgent or waits for your answer.' })]
   } },
+  coding: { title: 'Coding agents', about: 'Programs that write code by themselves. She gives them larger tasks in your projects.', build: ({ isClosed }) => codingPage(isClosed) },
   logins: { title: 'Website sign-ins', build: ({ isClosed }) => loginsPage(isClosed) },
   devices: { title: 'Signed-in devices', build: ({ isClosed }) => devicesPage(isClosed) },
   'sign-in': { title: 'Password and codes', build: ({ isClosed }) => signInPage(isClosed) },
@@ -209,7 +212,7 @@ function voicePage({ voice, persona }, refresh) {
   const edit = async () => {
     const done = await ask({
       title: 'Your own speech server',
-      about: 'With programs such as whisper.cpp and Kokoro on a computer of yours that Nyx can reach, no recording goes to a provider. Any server with OpenAI\'s speech addresses works. Leave a field empty to use the key you saved.',
+      about: 'With programs such as whisper.cpp and Kokoro on a computer of yours that Nyx can reach, no recording goes to a provider. Any server with OpenAI\'s speech addresses works, and with tcp:// any program that speaks Wyoming, such as the ones for Home Assistant. Leave a field empty to use the key you saved.',
       fields: [
         h('div', {}, h('label', { for: 'listen-url' }, 'Turns speech into text'), h('input', { id: 'listen-url', type: 'text', name: 'listenUrl', inputmode: 'url', placeholder: 'http://192.168.1.20:8080/v1', value: voice.listenUrl })),
         h('div', {}, h('label', { for: 'speak-url' }, 'Makes her voice'), h('input', { id: 'speak-url', type: 'text', name: 'speakUrl', inputmode: 'url', placeholder: 'http://192.168.1.20:8880/v1', value: voice.speakUrl })),
