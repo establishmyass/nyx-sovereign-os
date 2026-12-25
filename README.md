@@ -15,7 +15,7 @@ Your own assistant, on your own server.
 &nbsp;
 <img src="docs/pictures/chat.png" width="30%" alt="A chat with an answer about a birthday present">
 &nbsp;
-<img src="docs/pictures/question.png" width="30%" alt="Nyx asks before she runs a command, with the buttons Approve and Deny">
+<img src="docs/pictures/question.png" width="30%" alt="Nyx wrote an answer to a mail and waits, with the buttons Send, Change and Don't send">
 </p>
 
 Nyx is a personal AI assistant that you run yourself. You talk with her in an app on your phone or computer. She remembers what matters to you, looks things up, takes care of mail, plans and lists, and works on longer jobs while you do something else. Before she writes to anyone, or changes something outside her own workspace, she shows you the exact step and waits for your yes.
