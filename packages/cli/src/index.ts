@@ -240,6 +240,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     workspace,
     skillsDir: join(homeDir, 'skills'),
     artifactsDir: join(homeDir, 'artifacts'),
+    // Not in the backups, because she keeps them for a month at most.
+    receivedDir: join(homeDir, 'received'),
     ...(cdpUrl === undefined ? {} : { cdpUrl }),
     schedulerIntervalMs: options.schedulerIntervalMs ?? 30_000,
   }))

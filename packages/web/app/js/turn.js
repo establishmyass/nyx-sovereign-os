@@ -5,7 +5,7 @@ import { locale } from './i18n.js'
 import { copy, markdown } from './markdown.js'
 import { draftSlot } from './drafts.js'
 import { learnedLine } from './learned.js'
-import { libraryCard } from './library.js'
+import { fileCard, libraryCard } from './library.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
 
@@ -46,6 +46,7 @@ const STEPS = {
   session_recall: ['Look in earlier chats', 'chat', 'query'],
   schedule_manage: ['Plan something', 'activity', 'prompt'],
   tool_search: ['Look for the right tool', 'spark', 'query'],
+  attached_file: ['Get your file into her workspace', 'file'],
   subagent_delegate: ['Give a task to a helper', 'spark', 'task'],
   teammate_handoff: ['Give a task to a helper', 'spark', 'task'],
   mission_create: ['Start a project', 'activity', 'title'],
@@ -64,6 +65,7 @@ const STEPS = {
   calendar_remove: ['Prepare to remove an event', 'calendar'],
   draft_stage: ['Prepare a draft', 'edit', 'title'],
   artifact_publish: ['Make a page', 'page', 'title'],
+  file_show: ['Give you a file', 'file', 'path'],
   tracker_make: ['Start a tracker', 'list', 'title'],
   tracker_change: ['Change a tracker', 'list'],
   library_look: ['Look in the library', 'library'],
@@ -163,6 +165,8 @@ export function createTurn(options = {}) {
   const pages = new Map()
   /** Pages and trackers that she made or changed. @type {Map<string, [string, string]>} */
   const made = new Map()
+  /** Files that she gave, by their path. @type {Map<string, [string, number]>} */
+  const files = new Map()
   /** Things that she prepared and that wait for the owner's yes. */
   const drafts = new Map()
   /** @type {Map<string, any>} */
@@ -241,6 +245,10 @@ export function createTurn(options = {}) {
         const title = /"title":\s*("(?:[^"\\]|\\.)*")/.exec(output)?.[1]
         if (item !== undefined) made.set(item, [title === undefined ? String(step.args.title ?? made.get(item)?.[0] ?? '') : JSON.parse(title), item.startsWith('trk_') ? 'tracker' : String(step.args.kind ?? made.get(item)?.[1] ?? '')])
       }
+      if (ok && step.name === 'file_show') {
+        const { file, name, size } = JSON.parse(/\{.*\}/s.exec(output)?.[0] ?? '{}')
+        if (typeof file === 'string') files.set(file, [String(name), Number(size)])
+      }
       if (ok && step.name === 'web_fetch') {
         const url = /"finalUrl":\s*"(https?:[^"\\]+)"/.exec(output)?.[1]
         const title = /"title":\s*"((?:[^"\\]|\\.)*)"/.exec(output)?.[1]
@@ -275,6 +283,7 @@ export function createTurn(options = {}) {
       thoughts = undefined
       foldSteps(el)
       for (const [id, [title, kind]] of made) el.append(libraryCard(id, title, kind))
+      for (const [path, [name, size]] of files) el.append(fileCard(path, name, size))
       for (const [id] of [...drafts].sort((a, b) => a[1] - b[1])) el.append(draftSlot(id))
       if (turn.text === '') return
       if (pages.size > 0) {
@@ -334,9 +343,11 @@ export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned =
       }
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File')),
       message === last && onEdit !== undefined ? h('div.tools', {}, iconButton('edit', 'Change this message', () => onEdit(message, wordsOf(message.content)))) : undefined))
-      if (message.context) {
+      // How she gets at a file is nothing that she remembered.
+      const inMind = (message.context ?? '').split('\n').filter((/** @type {string} */ line) => line !== '' && !line.startsWith('- They attached "'))
+      if (inMind.length > 0) {
         out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What she remembered')),
-          h('ul.in-mind', {}, message.context.split('\n').map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
+          h('ul.in-mind', {}, inMind.map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
       }
     } else if (message.role === 'assistant') {
       answerId = message.id
