@@ -34,13 +34,8 @@ import {
 
 export {
   OAuthSubscriptionBridge,
-  generatePkcePair,
   type CopilotDevicePollResult,
   type CopilotDeviceStartResult,
-  type OAuthProviderStatus,
-  type PkcePair,
-  type PkceStartInput,
-  type PkceStartResult,
 } from './oauth.ts'
 export {
   PROVIDER_PRESETS,
