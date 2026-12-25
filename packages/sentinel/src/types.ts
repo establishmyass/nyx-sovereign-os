@@ -43,6 +43,20 @@ export interface PolicyGroup {
   /** Checked in order. An `exempt` matcher lets the call through before the later ones see it. */
   readonly rules: readonly (SentinelMatcher & { readonly exempt?: true })[]
   readonly reason: string
+  /** Its steps reach other people. Without a choice of its own it follows the owner's one choice for all such steps. */
+  readonly isOutside?: true
+  /** No choice for the settings page. */
+  readonly isHidden?: true
+}
+
+/** What counts for a group now. */
+export interface PolicyChoice {
+  readonly id: string
+  readonly label: string
+  readonly choice: SentinelAction
+  readonly isOutside: boolean
+  /** The owner chose something for this group itself. */
+  readonly isOwn: boolean
 }
 
 /** Target IM chat receiving Sentinel approval cards when no session-bound chat resolves. */

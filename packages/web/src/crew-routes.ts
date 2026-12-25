@@ -1,5 +1,5 @@
 /**
- * Her playbooks and her helpers, for the owner to read and change.
+ * Her skills and her helpers, for the owner to read and change.
  * @module @nyx-os/web/crew-routes
  */
 
@@ -7,6 +7,7 @@ import { parseSkillMd, type NyxAgentService, type PendingSkillDiff, type Teammat
 import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
 import type { ModelRoleId } from '@nyx-os/router'
+import { SKILL_PICKS } from './ready-made.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const WEB = ['web_search', 'web_fetch']
@@ -59,6 +60,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
         writeJson(res, 200, {
           ok: true,
           playbooks: agent().listSkills().map(({ slug, name, description, triggers, stepsMarkdown }) => ({ id: slug, name, description, words: triggers, steps: stepsMarkdown })),
+          picks: SKILL_PICKS.map(({ id, name, about }) => ({ id, name, about, isAdded: agent().listSkills().some(skill => skill.name === name) })),
           changes: agent().listPendingSkillDiffs().map(showChange),
           helpers: agent().listTeammates().map(showHelper),
         })
@@ -73,6 +75,12 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     post('/api/crew/playbook/read', (body) => {
       const { name, description, triggers, stepsMarkdown } = parseSkillMd('', text(body.file).slice(0, 60_000), '')
       return { name, description, words: triggers, steps: stepsMarkdown }
+    }),
+    post('/api/crew/skill/take', (body) => {
+      const pick = SKILL_PICKS.find(item => item.id === body.id)
+      if (pick === undefined) throw new RequestError('There is no such skill.')
+      const { slug } = agent().saveSkill(undefined, { name: pick.name, description: pick.about, triggers: pick.words, stepsMarkdown: pick.steps })
+      return { id: slug }
     }),
     post('/api/crew/playbook/forget', body => ({ removed: agent().removeSkill(text(body.id)) })),
     post('/api/crew/playbook/decide', (body) => {
@@ -99,6 +107,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       if (typeof body.look === 'object' && body.look !== null) memory().upsertBotAvatar(readLook(saved.id, body.look))
       return { id: saved.id }
     }),
+    post('/api/nyx/look', body => ({ look: memory().upsertBotAvatar(readLook('primary', body)) })),
     post('/api/crew/helper/forget', (body) => {
       const id = text(body.id)
       const removed = agent().deleteTeammate(id)

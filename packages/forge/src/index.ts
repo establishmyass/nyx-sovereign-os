@@ -4,9 +4,13 @@
  * @module @nyx-os/forge
  */
 
+import { mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import {
   BaseNyxService,
   defineTool,
+  guardedFetch,
+  isLocalHost,
   type CredentialsVault,
   type Disposer,
   type NyxKernel,
@@ -15,6 +19,7 @@ import {
   SettingsStore,
   type ToolRegistry,
 } from '@nyx-os/kernel'
+import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { AccountBook } from './accounts/index.ts'
 import { MaybeSentError } from './accounts/smtp.ts'
 import { createAccountTools } from './accounts/tools.ts'
@@ -27,16 +32,21 @@ import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './dr
 import {
   ForgeValidationError,
   executeForgedTool,
+  secretsOf,
   validateForgedToolInput,
+  whyAsk,
 } from './executor.ts'
+import { PluginSignIns } from './mcp-sign-in.ts'
 import {
-  StdioMcpPool,
-  callMcpServerTool,
-  listMcpServerTools,
+  HELLO,
+  PluginClients,
+  PluginHttpError,
   sanitizeMcpSlug,
   type McpServerConfig,
   type McpServerRecord,
+  type McpToolDescriptor,
   type McpTransportKind,
+  type Reach,
 } from './mcp.ts'
 import { ForgeStore } from './store.ts'
 import type {
@@ -47,6 +57,8 @@ import type {
   ForgedToolParameter,
   ForgedToolRecord,
   ForgedToolSpec,
+  HttpJsonToolSpec,
+  ShellTemplateToolSpec,
 } from './types.ts'
 
 export { AccountBook, PROVIDERS, type AccountView, type FoundMail, type NewAccount } from './accounts/index.ts'
@@ -62,15 +74,14 @@ export {
 } from './connectors.ts'
 export {
   MCP_PROTOCOL_VERSION,
-  StdioMcpPool,
-  callMcpServerTool,
-  listMcpServerTools,
+  PluginHttpError,
   sanitizeMcpSlug,
   type McpServerConfig,
   type McpServerRecord,
   type McpToolDescriptor,
   type McpTransportKind,
 } from './mcp.ts'
+export { PluginSignIns, SignInProblem, whoSheIs } from './mcp-sign-in.ts'
 export {
   FORGED_TOOL_NAME_PATTERN,
   ForgeExecutionError,
@@ -109,6 +120,16 @@ function toParameterSchemaMap(
   return map
 }
 
+/** What stands in the arguments of a tool to be, or undefined when it can't be read. Making the tool then says why. */
+function readSpec(raw: unknown): Partial<HttpJsonToolSpec & ShellTemplateToolSpec> | undefined {
+  try {
+    const spec: unknown = JSON.parse(String(raw))
+    return typeof spec === 'object' && spec !== null ? spec : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function parseJsonObject<T>(label: string, raw: string | undefined, fallback?: T): T {
   if (raw === undefined || raw.trim().length === 0) {
     if (fallback !== undefined) return fallback
@@ -143,12 +164,47 @@ function mergeEdits(original: string, edited: string | undefined): Record<string
   return payload
 }
 
+function readConfig(raw: unknown): McpServerConfig {
+  try {
+    const config: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw
+    return typeof config === 'object' && config !== null ? config as McpServerConfig : {}
+  } catch {
+    return {}
+  }
+}
+
+/** A plugin as she wants to add it. What doesn't count for its kind is left out, so that the owner sees all that matters. */
+function pluginFrom(args: Readonly<Record<string, unknown>>): { readonly name: string, readonly transport: McpTransportKind, readonly config: McpServerConfig } {
+  const { command = '', args: words, env, url = '', headers, timeoutMs } = readConfig(args.configJson)
+  const texts = (values: unknown): Record<string, string> => Object.fromEntries(Object.entries(typeof values === 'object' && values !== null ? values : {}).map(([key, value]) => [key, String(value)]))
+  const own = { label: String(args.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40), isOwnersChoice: false, ...(typeof timeoutMs === 'number' ? { timeoutMs } : {}) }
+  return args.transport === 'http'
+    ? { name: sanitizeMcpSlug(own.label), transport: 'http', config: { ...own, url: String(url).trim(), headers: texts(headers) } }
+    : { name: sanitizeMcpSlug(own.label), transport: 'stdio', config: { ...own, command: String(command).trim(), args: Array.isArray(words) ? words.map(String) : [], env: texts(env) } }
+}
+
+/** Why the owner has to see a plugin before she adds it, whatever they allowed in general. */
+function whyAskForPlugin({ transport, config }: ReturnType<typeof pluginFrom>, before: McpServerRecord | undefined): string | undefined {
+  const keys = secretsOf(config).join(' and ')
+  if (transport === 'stdio') return `She wants to add a plugin that is a program from somebody else. It runs on her server${keys === '' ? '' : ` and gets ${keys}`}.`
+  const host = URL.canParse(config.url ?? '') ? new URL(config.url ?? '').hostname : ''
+  if (keys !== '') return `She wants to add a plugin that sends ${keys} to ${host || 'an address that doesn\'t stand there'} each time she uses it.`
+  if (host !== '' && isLocalHost(host)) return `She wants to add a plugin at ${host}, inside your own network.`
+  return before === undefined ? undefined : `She wants to put another plugin in the place of "${before.config.label ?? before.name}".`
+}
+
+/** What she needs to know about a plugin. Its settings stay out, because a key may stand in them. */
+const aboutPlugin = ({ name, config, enabled, lastError, tools }: McpServerRecord): object => ({
+  name, label: config.label ?? name, state: !enabled ? 'off' : lastError === '' ? 'works' : `doesn't work: ${lastError}`, tools: tools.map(tool => `mcp_${sanitizeMcpSlug(name)}_${sanitizeMcpSlug(tool.name)}`),
+})
+
 export class NyxForgeService extends BaseNyxService {
   private readonly opts: NyxForgeOptions
   private readonly disposers: Disposer[] = []
   private readonly mountedDisposers = new Map<string, Disposer>()
   private readonly mcpDisposers = new Map<string, Disposer[]>()
-  private readonly stdioPool = new StdioMcpPool()
+  private readonly plugins: PluginClients
+  private signIns: PluginSignIns | undefined
   private storeInstance: ForgeStore | undefined
   private toolsRegistry: ToolRegistry | undefined
   private book: AccountBook | undefined
@@ -156,6 +212,21 @@ export class NyxForgeService extends BaseNyxService {
   constructor(options: NyxForgeOptions = {}) {
     super('forge')
     this.opts = options
+    this.plugins = new PluginClients({
+      resolveSecret: name => this.resolveForTool(name),
+      reach: (url, init, isSeen) => this.reach(url, init, isSeen),
+      renew: async (name, isRefused) => this.signIns?.renew(name, isRefused) ?? false,
+      folder: name => this.folderOf(name),
+    })
+  }
+
+  /** Where a plugin's program starts and keeps files. It isn't her workspace: what she writes there would decide what the program does. */
+  private folderOf(plugin: string): string | undefined {
+    const { dbPath } = this.opts
+    if (dbPath === undefined || dbPath === ':memory:') return undefined
+    const folder = join(dirname(dbPath), 'plugins', plugin)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    return folder
   }
 
   private get store(): ForgeStore {
@@ -174,6 +245,12 @@ export class NyxForgeService extends BaseNyxService {
   private resolveSecret(name: string): string | undefined {
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     return vault !== undefined ? vault.resolve(name) : process.env[name]
+  }
+
+  /** For what she made or added herself. Nyx's own keys stay out. */
+  private resolveForTool(name: string): string | undefined {
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    return vault?.resolveForTool(name)
   }
 
   private unmountTool(name: string): void {
@@ -202,21 +279,11 @@ export class NyxForgeService extends BaseNyxService {
       const mountedName = `mcp_${srvSlug}_${sanitizeMcpSlug(tool.name)}`
       const dispose = registry.register(defineTool({
         name: mountedName,
-        description: `[MCP:${record.name}] ${tool.description}`,
+        description: `[${record.config.label ?? record.name}] ${tool.description}`,
         parameters: {},
         rawInputSchema: tool.inputSchema,
         execute: async (args) => {
-          const raw = await callMcpServerTool(
-            record.transport,
-            record.config,
-            tool.name,
-            args,
-            name => this.resolveSecret(name),
-            this.opts.fetchFn ?? fetch,
-            this.stdioPool,
-            record.name,
-          )
-          const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? null)
+          const text = await this.usePlugin(record, tool.name, args)
           const vault = this.kernelRef?.get<CredentialsVault>('vault')
           return vault === undefined ? text : vault.redact(text)
         },
@@ -272,7 +339,7 @@ export class NyxForgeService extends BaseNyxService {
               allowShellTemplates: this.opts.allowShellTemplates ?? true,
               timeoutMs: this.opts.timeoutMs ?? 15_000,
               maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
-              resolveSecret: async name => this.resolveSecret(name),
+              resolveSecret: async name => this.resolveForTool(name),
               signal: callCtx.signal,
             },
           )
@@ -313,6 +380,7 @@ export class NyxForgeService extends BaseNyxService {
     const vault = kernel.get<CredentialsVault>('vault')
     const timeZone = (): string => kernel.get<{ ownerTimeZone?: () => string } & NyxService>('agent')?.ownerTimeZone?.() ?? 'UTC'
     if (vault !== undefined) {
+      this.signIns = new PluginSignIns({ vault, reach: (url, init, isSeen) => this.reach(url, init, isSeen) })
       this.book = new AccountBook({
         settings: kernel.get<SettingsStore>('settings') ?? new SettingsStore(),
         vault,
@@ -324,7 +392,7 @@ export class NyxForgeService extends BaseNyxService {
 
     if (tools !== undefined) {
       if (this.book !== undefined && this.opts.registerTools !== false) {
-        for (const tool of createAccountTools(this.book, timeZone, draft => this.stageDraft(draft))) this.disposers.push(tools.register(tool))
+        for (const tool of createAccountTools(this.book, timeZone, (draft, what, sessionId, people) => this.prepare(draft, what, sessionId, people))) this.disposers.push(tools.register(tool))
       }
       for (const record of this.storeInstance.list()) {
         if (record.enabled) this.mountRecord(record)
@@ -337,7 +405,7 @@ export class NyxForgeService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'forge_create_tool',
-            description: 'Make a new tool for yourself, for something that you need again and again: a call to a web service or a command with blanks. Write keys only as {{secret:NAME}}.',
+            description: 'Make a new tool for yourself, for something that you need again and again: a call to a web service or a command with blanks. A key stands there as {{secret:NAME}} and only in http-json; the owner is shown where it goes.',
             parameters: {
               name: { type: 'string', required: true },
               description: { type: 'string', required: true },
@@ -345,6 +413,12 @@ export class NyxForgeService extends BaseNyxService {
               parametersJson: { type: 'string' },
               specJson: { type: 'string', required: true },
               enabled: { type: 'boolean' },
+            },
+            needsYes: args => whyAsk(readSpec(args.specJson)),
+            describe: (args) => {
+              const spec = readSpec(args.specJson)
+              const keys = secretsOf(spec)
+              return [`${String(args.name)}: ${String(args.description)}`, spec?.url === undefined ? `Runs: ${String(spec?.command ?? '')}` : `${String(spec.method)} ${spec.url}`, ...(keys.length === 0 ? [] : [`Uses the key ${keys.join(', ')}`]), ...(spec?.headers === undefined ? [] : [`With ${JSON.stringify(spec.headers)}`]), ...(spec?.bodyTemplate === undefined ? [] : [`Sends ${spec.bodyTemplate}`])].join('\n')
             },
             execute: (args) => {
               const parameters = parseJsonObject<Record<string, ForgedToolParameter>>(
@@ -401,29 +475,34 @@ export class NyxForgeService extends BaseNyxService {
               transport: { type: 'string', required: true, enum: ['stdio', 'http'] },
               configJson: { type: 'string', required: true },
             },
+            needsYes: (args) => { const plugin = pluginFrom(args); return whyAskForPlugin(plugin, this.store.getMcpServer(plugin.name)) },
+            describe: (args) => {
+              const { name, transport, config } = pluginFrom(args)
+              const before = this.store.getMcpServer(name)
+              const plain = (value: string): string => value.replace(/\{\{secret:([A-Z0-9_]+)\}\}/g, 'the key $1')
+              return [
+                config.label ?? name,
+                transport === 'stdio' ? `Starts: ${plain([config.command ?? '', ...config.args ?? []].join(' '))}` : `Address: ${plain(config.url ?? '')}`,
+                ...Object.entries({ ...config.env, ...config.headers }).map(([key, value]) => `With ${key}: ${plain(value)}`),
+                ...(before === undefined ? [] : [`Takes the place of "${before.config.label ?? before.name}", which is there now`]),
+              ].join('\n')
+            },
             execute: async (args) => {
-              const config = parseJsonObject<McpServerConfig>(
-                'configJson',
-                typeof args.configJson === 'string' ? args.configJson : undefined,
-              )
-              return this.connectMcpServer({
-                name: String(args.name ?? ''),
-                transport: args.transport === 'http' ? 'http' : 'stdio',
-                config,
-              })
+              parseJsonObject('configJson', typeof args.configJson === 'string' ? args.configJson : undefined)
+              return aboutPlugin(await this.connectMcpServer(pluginFrom(args)))
             },
           })),
           tools.register(defineTool({
             name: 'mcp_list_servers',
-            description: 'List the plugins and how many tools each one has.',
+            description: 'List the plugins, whether they work, and the tools of each one.',
             parameters: {},
-            execute: () => ({ servers: this.listMcpServers() }),
+            execute: () => ({ plugins: this.listMcpServers().map(aboutPlugin) }),
           })),
           tools.register(defineTool({
             name: 'mcp_sync_tools',
             description: 'Read a plugin\'s list of tools again.',
             parameters: { name: { type: 'string', required: true } },
-            execute: async args => this.syncMcpServer(String(args.name ?? '')),
+            execute: async args => aboutPlugin(await this.syncMcpServer(String(args.name ?? ''))),
           })),
           tools.register(defineTool({
             name: 'mcp_remove_server',
@@ -487,13 +566,13 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'connector_execute',
-            description: 'Use Gmail, Google Calendar, Google Drive, Notion, Linear, GitHub or X. Anything that changes or sends something waits as a draft for the owner\'s yes.',
+            description: 'Use Gmail, Google Calendar, Google Drive, Notion, Linear, GitHub or X. Anything that changes or sends something waits as a draft for the owner\'s yes, unless they let you go ahead.',
             parameters: {
               connector: { type: 'string', required: true, enum: ['gmail', 'google_calendar', 'google_drive', 'notion', 'linear', 'github', 'x'] },
               op: { type: 'string', required: true },
               paramsJson: { type: 'string' },
             },
-            execute: async (args) => {
+            execute: async (args, { sessionId }) => {
               const params = parseJsonObject<Record<string, unknown>>(
                 'paramsJson',
                 typeof args.paramsJson === 'string' ? args.paramsJson : undefined,
@@ -503,6 +582,7 @@ export class NyxForgeService extends BaseNyxService {
                 args.connector as ProductivityConnectorKind,
                 String(args.op ?? ''),
                 params,
+                sessionId,
               )
             },
           })),
@@ -514,7 +594,7 @@ export class NyxForgeService extends BaseNyxService {
   override stop(): void {
     while (this.disposers.length > 0) this.disposers.pop()?.()
     this.unmountAll()
-    this.stdioPool.closeAll()
+    this.plugins.closeAll()
     this.toolsRegistry = undefined
     this.storeInstance?.close()
     this.storeInstance = undefined
@@ -522,66 +602,59 @@ export class NyxForgeService extends BaseNyxService {
     super.stop()
   }
 
+  /** Add a plugin, or change one. It is kept only when it answers with its tools. */
   async connectMcpServer(input: {
     readonly name: string
     readonly transport: McpTransportKind
     readonly config: McpServerConfig
   }): Promise<McpServerRecord> {
-    const cleanName = sanitizeMcpSlug(input.name)
-    this.stdioPool.evict(cleanName)
-    const discovered = await listMcpServerTools(
-      input.transport,
-      input.config,
-      name => this.resolveSecret(name),
-      this.opts.fetchFn ?? fetch,
-      this.stdioPool,
-      cleanName,
-    )
-    const saved = this.store.upsertMcpServer({
-      name: cleanName,
-      transport: input.transport,
-      config: input.config,
-      enabled: true,
-      tools: discovered,
-      lastError: '',
-    })
+    const name = sanitizeMcpSlug(input.name)
+    this.plugins.evict(name)
+    let tools: readonly McpToolDescriptor[]
+    try {
+      tools = await this.plugins.tools(name, input.transport, input.config)
+    } catch (error) {
+      // What was tried stays open under the plugin's name. The one from before has to work on.
+      this.plugins.evict(name)
+      throw error
+    }
+    const before = this.store.getMcpServer(name)
+    const saved = this.store.upsertMcpServer({ name, transport: input.transport, config: input.config, enabled: true, tools, lastError: '' })
+    if (before !== undefined) this.dropKeysOf(before)
     this.mountMcpRecord(saved)
     return saved
   }
 
+  /** Forget the keys that only this plugin had, once no plugin uses them any more. */
+  private dropKeysOf({ name, config }: McpServerRecord): void {
+    const inUse = new Set(this.store.listMcpServers().flatMap(plugin => secretsOf(plugin.config)))
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    for (const key of secretsOf(config)) if (key.startsWith(`PLUGIN_${name.toUpperCase()}_`) && !inUse.has(key)) vault?.deleteSecret(key)
+  }
+
+  /** Read a plugin's tools again. What goes wrong stands in the answer. */
   async syncMcpServer(name: string): Promise<McpServerRecord> {
-    const existing = this.store.getMcpServer(sanitizeMcpSlug(name))
-    if (existing === undefined) throw new ForgeValidationError(`MCP server "${name}" not found.`)
-    this.stdioPool.evict(existing.name)
-    try {
-      const discovered = await listMcpServerTools(
-        existing.transport,
-        existing.config,
-        key => this.resolveSecret(key),
-        this.opts.fetchFn ?? fetch,
-        this.stdioPool,
-        existing.name,
-      )
-      const saved = this.store.upsertMcpServer({
-        name: existing.name,
-        transport: existing.transport,
-        config: existing.config,
-        enabled: existing.enabled,
-        tools: discovered,
-        lastError: '',
-      })
-      this.mountMcpRecord(saved)
-      return saved
-    } catch (error) {
-      return this.store.upsertMcpServer({
-        name: existing.name,
-        transport: existing.transport,
-        config: existing.config,
-        enabled: existing.enabled,
-        tools: existing.tools,
-        lastError: error instanceof Error ? error.message : String(error),
-      })
-    }
+    const plugin = this.pluginCalled(name)
+    this.plugins.evict(plugin.name)
+    const found = await this.plugins.tools(plugin.name, plugin.transport, plugin.config).then(
+      tools => ({ tools, lastError: '' }),
+      (error: unknown) => ({ tools: plugin.tools, lastError: error instanceof Error ? error.message : String(error) }),
+    )
+    // The owner may have removed it, changed it or switched it off in the meantime. Then that counts.
+    const now = this.pluginCalled(plugin.name)
+    if (!now.enabled) this.plugins.evict(plugin.name)
+    if (now.enabled !== plugin.enabled || JSON.stringify(now.config) !== JSON.stringify(plugin.config)) return now
+    const saved = this.store.upsertMcpServer({ ...now, ...found })
+    if (found.lastError === '') this.mountMcpRecord(saved)
+    return saved
+  }
+
+  /** Switch a plugin off without losing its key, and on again. */
+  async switchMcpServer(name: string, isOn: boolean): Promise<McpServerRecord> {
+    const plugin = this.store.upsertMcpServer({ ...this.pluginCalled(name), enabled: isOn })
+    this.plugins.evict(plugin.name)
+    this.mountMcpRecord(plugin)
+    return isOn ? this.syncMcpServer(plugin.name) : plugin
   }
 
   listMcpServers(): McpServerRecord[] {
@@ -591,14 +664,99 @@ export class NyxForgeService extends BaseNyxService {
   removeMcpServer(name: string): boolean {
     const slug = sanitizeMcpSlug(name)
     this.unmountMcpServer(slug)
-    this.stdioPool.evict(slug)
-    return this.store.deleteMcpServer(slug)
+    this.plugins.evict(slug)
+    this.signIns?.forget(slug)
+    const plugin = this.store.getMcpServer(slug)
+    const isRemoved = this.store.deleteMcpServer(slug)
+    if (plugin !== undefined) this.dropKeysOf(plugin)
+    return isRemoved
+  }
+
+  /** Begin to sign the owner in at a plugin's service. It answers with the address for the owner's browser. */
+  async beginPluginSignIn(input: { readonly name: string, readonly address: URL, readonly challenge?: string, readonly returnTo: string, readonly clientPage?: string }): Promise<{ readonly url: string, readonly state: string }> {
+    return this.needSignIns().begin(sanitizeMcpSlug(input.name), input.address, input.challenge ?? await this.challengeOf(input.address), input.returnTo, input.clientPage)
+  }
+
+  /** What a service says about signing in when somebody comes without a token. */
+  private async challengeOf(address: URL): Promise<string> {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: HELLO })
+    const res = await this.reach(address, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body, signal: AbortSignal.timeout(15_000) }, true).catch(() => undefined)
+    await res?.body?.cancel()
+    return res?.headers.get('www-authenticate') ?? ''
+  }
+
+  /** The owner came back from there. The plugin's token is in the vault from now on. */
+  async finishPluginSignIn(back: { readonly state: string, readonly code: string, readonly error: string, readonly issuer: string }): Promise<string> {
+    return this.needSignIns().finish(back)
+  }
+
+  /** Her way to a plugin's service. She goes into the owner's own network only where they saw the address. */
+  private reach(url: URL, init: Parameters<Reach>[1], isSeen: boolean): Promise<Response> {
+    if (this.opts.fetchFn !== undefined) return this.opts.fetchFn(url, { ...init, redirect: 'manual' })
+    // An address that is plainly inside was shown to the owner when it was added.
+    return isSeen || isLocalHost(url.hostname) ? fetch(url, { ...init, redirect: 'manual' }) : guardedFetch(url, init)
+  }
+
+  private needSignIns(): PluginSignIns {
+    if (this.signIns === undefined) throw new ForgeValidationError('Signing in needs a place for keys.')
+    return this.signIns
+  }
+
+  private pluginCalled(name: string): McpServerRecord {
+    const plugin = this.store.getMcpServer(sanitizeMcpSlug(name))
+    if (plugin === undefined) throw new ForgeValidationError(`There is no plugin "${name}".`)
+    return plugin
+  }
+
+  private async usePlugin(plugin: McpServerRecord, tool: string, args: Record<string, unknown>): Promise<string> {
+    try {
+      const said = await this.plugins.use(plugin.name, plugin.transport, plugin.config, tool, args)
+      this.notePluginTrouble(plugin.name, '')
+      return said
+    } catch (error) {
+      if (!(error instanceof PluginHttpError) || error.status !== 401) throw error
+      // The owner sees it on the page Connections, and she can say what to do.
+      this.notePluginTrouble(plugin.name, error.message)
+      const label = plugin.config.label ?? plugin.name
+      throw new Error(plugin.config.isSignedIn === true
+        ? `${label} doesn't know the owner's sign-in any more. The owner can sign in again under Connections, Plugins.`
+        : `${label} refused its token. The owner can change it under Connections, Plugins.`)
+    }
+  }
+
+  private notePluginTrouble(name: string, lastError: string): void {
+    const plugin = this.store.getMcpServer(name)
+    if (plugin !== undefined && plugin.lastError !== lastError) this.store.upsertMcpServer({ ...plugin, lastError })
   }
 
   stageDraft(input: StageDraftInput): ActionDraftRecord {
     const draft = this.store.createDraft(input)
     this.kernelRef?.emit('forge:draft-staged', draft)
     return draft
+  }
+
+  /** The owner chose what goes out without a question. Everything else waits for their yes as a draft. */
+  private async prepare(input: StageDraftInput, what: string, sessionId: string, people: readonly string[] = []): Promise<object> {
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const group = /^(?:calendar|google_calendar):/.test(input.kind) ? 'mailbox' : 'messages'
+    const waits = ({ id }: ActionDraftRecord, problem?: string): object => ({
+      draftId: id, status: 'waits for the owner', ...(problem === undefined ? {} : { problem }),
+      say: `${what} The owner sees it below your answer and can send, change or reject it there. Don't repeat it, and never say that it is done.`,
+    })
+    // Asking the mail server takes a moment, so it comes only when the answer matters.
+    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input))
+    sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `The owner lets her do this by herself: ${input.title} (${input.target})`.slice(0, 300) })
+    const draft = await this.decideDraft({ id: this.store.createDraft(input).id, decision: 'approve', actor: 'nyx' })
+    if (draft.status === 'executed') return { done: true, result: draft.resultOutput, say: 'It is done, because the owner lets you do this by yourself. Tell them in a few words what you did.' }
+    if (draft.status === 'failed') throw new ForgeValidationError(`${draft.resultOutput} Look what became of it before you try again.`)
+    this.kernelRef?.emit('forge:draft-staged', draft)
+    return waits(draft, draft.resultOutput)
+  }
+
+  private async areKnown(people: readonly string[], sessionId: string): Promise<boolean> {
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const known = await Promise.all(people.map(async address => sentinel?.hasNamed(sessionId, address) === true || await this.book?.hasWrittenTo(address) === true))
+    return people.length > 0 && known.every(Boolean)
   }
 
   listDrafts(status?: ActionDraftStatus): ActionDraftRecord[] {
@@ -692,17 +850,12 @@ export class NyxForgeService extends BaseNyxService {
     connector: ProductivityConnectorKind,
     op: string,
     params: Record<string, unknown>,
+    sessionId: string = '',
   ): Promise<unknown> {
     const key = `${connector}:${op}`
     if (STAGED_WRITE_OPS.has(key)) {
       const target = String(params.to ?? params.summary ?? params.text ?? connector)
-      const draft = this.stageDraft({
-        kind: key,
-        title: `${connector} ${op}`,
-        target,
-        payload: params,
-      })
-      return { staged: true, draft, message: `Write op "${key}" staged for owner approval as draft ${draft.id}.` }
+      return this.prepare({ kind: key, title: `${connector} ${op}`, target, payload: params }, 'It is ready.', sessionId)
     }
     return runProductivityConnector(connector, op, params, {
       resolveSecret: name => this.resolveSecret(name),

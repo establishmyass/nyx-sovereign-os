@@ -400,7 +400,7 @@ export class NyxMemoryService extends BaseNyxService {
     let used = 0
     const lines = this.learned.always().map(item => `- [${item.id}] ${showRule(item)}`).filter((line) => { used += Buffer.byteLength(line); return used <= room })
     const kinds = [...new Set(this.learned.list().filter(item => item.isOn && item.kind === 'rule' && item.fits !== '').map(item => item.fits.slice(0, 60)))]
-    if (kinds.length > 0) lines.push(`- There is more for certain jobs: ${kinds.slice(0, 12).join('; ')}. You see it when they bring you such a job, and all of it with memory_learn and list.`)
+    if (kinds.length > 0) lines.push(`- What you learned for certain jobs (${kinds.slice(0, 12).join('; ')}) comes with their message when they bring you such a job. Look at all of it, with memory_learn and list, only when they ask what you learned.`)
     return lines.length === 0 ? '' : `## What you learned about working with the owner\nIt comes from what they said and did. Do it that way without being asked, and don't point it out. The newest stand first and count most.\n${lines.join('\n')}`
   }
 
