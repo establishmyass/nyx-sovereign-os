@@ -45,6 +45,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && useradd --uid 10003 --gid 10003 --home-dir /var/lib/nyx-workspace/home --no-create-home --shell /bin/bash nyx \
   && mkdir -p /workspace /data/sovereign \
   && chown 10003:10003 /workspace \
+  # A login shell starts with a path of its own, which knows nothing of what she installed for herself.
+  && echo 'export PATH="$HOME/.local/bin:$PATH"' > /etc/profile.d/nyx.sh \
   # Old chats and plans name her files by the place where they were before.
   && ln -s /workspace /data/sovereign/workspace
 
