@@ -61,7 +61,7 @@ describe('nyx setup', () => {
     return screen
   }
   async function withNyx<T>(look: (os: NyxOsInstance) => T): Promise<T> {
-    const os = await createNyxOs({ homeDir, workspaceRoot: homeDir, env, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    const os = await createNyxOs({ homeDir, workspaceRoot: homeDir, env, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     try {
       return look(os)
     } finally {

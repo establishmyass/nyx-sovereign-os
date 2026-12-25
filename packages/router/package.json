@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/router",
   "version": "4.1.0",
-  "description": "5-Crown subscription fleet orchestrator, Declarative Model Role Matrix, PC GPU failover, vLLM Semantic Router, and UCB1 quality-per-dollar bandit.",
+  "description": "Chooses a model for each kind of work, counts what it costs, and keeps the daily limit.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

@@ -51,7 +51,6 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     rules: [
       { toolPattern: '^channel_send$', argPresent: ['to'] },
       { toolPattern: '^channel_send$', argPresent: ['targetId'] },
-      { toolPattern: '^mesh_a2a_delegate$' },
     ],
     reason: 'She wants to send a message to someone other than you.',
   },
@@ -89,7 +88,6 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     isHidden: true,
     rules: [
       { toolPattern: '^(?:draft_decide|skill_decide_diff)$', argEquals: { decision: ['approve'] } },
-      { toolPattern: '^skydive_confirm_action$', argEquals: { decision: ['confirm'] } },
     ],
     reason: 'She wants to approve something that she proposed.',
   },

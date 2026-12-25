@@ -59,7 +59,7 @@ describe('her plugins, when something is wrong', () => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-plugins-'))
     script = join(folder, 'program.cjs')
     writeFileSync(script, PROGRAM)
-    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: {}, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: {}, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     await os.listen()
   })
   afterEach(async () => {

@@ -24,7 +24,7 @@ describe('setting her up in the app', () => {
     os = await createNyxOs({
       homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789',
       env: { DEEPSEEK_BASE_URL: standin.baseUrl.replace('127.0.0.1', 'localhost'), ...env },
-      enableTelegramPolling: env.NYX_TEST_TELEGRAM === 'on', watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0,
+      enableTelegramPolling: env.NYX_TEST_TELEGRAM === 'on', watchdogIntervalMs: 0, schedulerIntervalMs: 0,
     })
     await os.listen()
   }

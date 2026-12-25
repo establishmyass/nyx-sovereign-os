@@ -75,6 +75,11 @@ export interface ScheduledTaskRecord {
   readonly createdAt: number
 }
 
+const OWNERS_MESSAGES = `FROM messages JOIN sessions ON sessions.id = messages.session_id
+  WHERE messages.role = 'user' AND audience = 'private' AND content NOT LIKE '[Scheduled Task%'
+    AND session_id NOT GLOB 'tm:*' AND session_id NOT GLOB 'grp:*' AND session_id NOT GLOB 'mission:*' AND session_id NOT GLOB 'event:*'
+    AND session_id NOT GLOB 'job:*' AND session_id NOT GLOB 'app-with-*' AND session_id NOT GLOB '*:sub:*'`
+
 /** Later than any clock that this program will see. */
 export const NEVER = 8_640_000_000_000_000
 
@@ -455,6 +460,21 @@ export class AgentSessionStore {
   /** Everything after a message, oldest first. */
   listMessagesAfter(sessionId: string, afterId: number): StoredMessageRecord[] {
     return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC').all(sessionId, afterId) as SqlRow[]).map(toMessage)
+  }
+
+  /** What the owner wrote to her in their own chats, oldest first. Plans, projects, helpers and rooms are left out. */
+  listOwnerMessages({ after = 0, before = Number.MAX_SAFE_INTEGER, limit = 60 }: { readonly after?: number, readonly before?: number, readonly limit?: number } = {}): { id: number, sessionId: string, text: string, at: number }[] {
+    const rows = this.db.prepare(`
+      SELECT messages.id AS id, session_id AS sessionId, content AS text, messages.created_at AS at ${OWNERS_MESSAGES}
+        AND route_override IS NULL AND messages.id > ? AND messages.id < ? ORDER BY messages.id DESC LIMIT ?
+    `).all(after, before, limit) as unknown as { id: number, sessionId: string, text: string, at: number }[]
+    return rows.reverse()
+  }
+
+  /** Since when the owner writes to her, and on how many days they did. */
+  timeTogether(): { since: number, days: number, messages: number } | undefined {
+    const row = this.db.prepare(`SELECT MIN(messages.created_at) AS since, COUNT(DISTINCT messages.created_at / 86400000) AS days, COUNT(*) AS messages ${OWNERS_MESSAGES}`).get() as { since: number | null, days: number, messages: number }
+    return row.since === null ? undefined : { ...row, since: row.since }
   }
 
   searchMessages(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {

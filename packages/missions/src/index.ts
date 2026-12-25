@@ -1,6 +1,5 @@
 /**
- * @nyx-os/missions — Persistent autonomous multi-stage mission engine with
- * verifiable step evidence, Reflexion failure-to-rule playbooks, and Pulse escalations.
+ * @nyx-os/missions — Projects: jobs with several steps that go on in the background, each step with its proof.
  * @module @nyx-os/missions
  */
 
@@ -17,10 +16,7 @@ import type { NyxPulseService } from '@nyx-os/pulse'
 import { MissionError, MissionStore } from './store.ts'
 import type {
   CreateMissionInput,
-  MissionLessonHit,
   MissionRecord,
-  MissionReflectionInput,
-  MissionReflectionRecord,
   MissionStatus,
   MissionStepStatus,
   UpdateMissionStepInput,
@@ -38,7 +34,6 @@ export type MissionStepExecutor = (ctx: {
   readonly stepIndex: number
   readonly stepTitle: string
   readonly verification?: string
-  readonly lessons?: readonly string[]
   /** Ends when the owner gives the mission up. */
   readonly signal: AbortSignal
 }) => Promise<{ readonly status: 'verified' | 'blocked' | 'retry'; readonly evidence: string }>
@@ -186,35 +181,6 @@ export class NyxMissionsService extends BaseNyxService {
             }),
           })),
           tools.register(defineTool({
-            name: 'mission_reflect',
-            description: 'Note what to do differently after something went wrong.',
-            parameters: {
-              missionId: { type: 'string' },
-              triggerPattern: { type: 'string', required: true },
-              failureSummary: { type: 'string', required: true },
-              rootCause: { type: 'string', required: true },
-              preventiveRule: { type: 'string', required: true },
-            },
-            execute: args => this.recordReflection({
-              ...(typeof args.missionId === 'string' && args.missionId.trim().length > 0 ? { missionId: args.missionId } : {}),
-              triggerPattern: String(args.triggerPattern ?? ''),
-              failureSummary: String(args.failureSummary ?? ''),
-              rootCause: String(args.rootCause ?? ''),
-              preventiveRule: String(args.preventiveRule ?? ''),
-            }),
-          })),
-          tools.register(defineTool({
-            name: 'mission_lessons',
-            description: 'Look up what you learned from earlier failures that fits a job.',
-            parameters: {
-              query: { type: 'string', required: true },
-              limit: { type: 'integer' },
-            },
-            execute: args => ({
-              lessons: this.recallReflections(String(args.query ?? ''), typeof args.limit === 'number' ? args.limit : 5),
-            }),
-          })),
-          tools.register(defineTool({
             name: 'mission_answer',
             description: 'Go on with a mission that is stuck, after the owner said what it needs, or drop a mission that they no longer want.',
             parameters: {
@@ -302,10 +268,6 @@ export class NyxMissionsService extends BaseNyxService {
         })
         return { executed: true, mission: done, outcome: 'completed' }
       }
-      const lessons = this.store
-        .recallReflections(`${mission.title} ${nextStep.title}`, 3)
-        .filter(hit => hit.score >= 0.15)
-        .map(hit => hit.reflection.preventiveRule)
       this.store.updateStep({
         missionId: mission.id,
         stepIndex: nextStep.stepIndex,
@@ -319,7 +281,6 @@ export class NyxMissionsService extends BaseNyxService {
         stepIndex: nextStep.stepIndex,
         stepTitle: nextStep.title,
         ...(nextStep.verification === undefined ? {} : { verification: nextStep.verification }),
-        ...(lessons.length > 0 ? { lessons } : {}),
         signal: controller.signal,
       })
       // Nyx stopped meanwhile. The step is still open, so it starts again later.
@@ -431,17 +392,8 @@ export class NyxMissionsService extends BaseNyxService {
     return this.store.listMissions(status)
   }
 
-  recordReflection(input: MissionReflectionInput): MissionReflectionRecord {
-    return this.store.recordReflection(input)
-  }
-
-  recallReflections(query: string, limit: number = 5): MissionLessonHit[] {
-    return this.store.recallReflections(query, limit)
-  }
-
-  listReflections(limit: number = 20): MissionReflectionRecord[] {
-    return this.store.listReflections(limit)
-  }
+  /** What earlier versions noted after a mistake. */
+  oldLessons(): { id: string, rule: string, wentWrong: string, fits: string }[] { return this.store.oldLessons() }
 
   renderActiveContext(): string {
     const open = this.store.listMissions().filter(m => m.status === 'active' || m.status === 'blocked').slice(0, 5)
@@ -455,13 +407,6 @@ export class NyxMissionsService extends BaseNyxService {
       const blocker = mission.status === 'blocked' && mission.blockerReason ? ` [BLOCKED: ${mission.blockerReason}]` : ''
       return `- [${mission.id}] (${mission.status}, P${mission.priority}, ${done}/${mission.steps.length}) ${mission.title} — ${nextText}${blocker}`
     })
-    const queryText = open.map(m => `${m.title} ${m.objective}`).join(' ')
-    const matchingLessons = this.store.recallReflections(queryText, 3).filter(hit => hit.score >= 0.22 && !isFromOutside(hit.reflection.id))
-    const parts = [`## Active autonomous missions\n${lines.join('\n')}`]
-    if (matchingLessons.length > 0) {
-      const ruleLines = matchingLessons.map(hit => `- [${hit.reflection.id}] ${hit.reflection.preventiveRule}`)
-      parts.push(`### Reflexion preventive rules (learned from past failures)\n${ruleLines.join('\n')}`)
-    }
-    return parts.join('\n\n')
+    return `## Projects under way\n${lines.join('\n')}`
   }
 }

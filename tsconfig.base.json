@@ -31,8 +31,6 @@
       "@nyx-os/missions": ["./packages/missions/src/index.ts"],
       "@nyx-os/forge": ["./packages/forge/src/index.ts"],
       "@nyx-os/channels": ["./packages/channels/src/index.ts"],
-      "@nyx-os/skydive": ["./packages/skydive/src/index.ts"],
-      "@nyx-os/cortex": ["./packages/cortex/src/index.ts"],
       "@nyx-os/agent": ["./packages/agent/src/index.ts"],
       "@nyx-os/web": ["./packages/web/src/index.ts"],
       "@nyx-os/cli": ["./packages/cli/src/index.ts"]

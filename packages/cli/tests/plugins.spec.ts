@@ -25,7 +25,7 @@ describe('her plugins', () => {
 
   beforeEach(async () => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-plugins-'))
-    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789', env: {}, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789', env: {}, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     await os.listen()
   })
   afterEach(async () => {
