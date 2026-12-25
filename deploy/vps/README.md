@@ -107,7 +107,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, a page in 
 
 **Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
 
-- **What keeps it apart:** it holds no memory, key or sign-in, and has a network of its own. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
+- **What keeps it apart:** it holds none of her memory, keys or sign-ins, and has a network of its own. The programs of plugins run there too, each as a user of its own, with only the key that you gave it. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
 - **What she installs** stays through updates and restarts: Debian packages with `apt-get install`, and programs for Python and Node.
 - **What it may use:** a third of the server's memory, at least 700 MB. Set `NYX_WORKSPACE_MEMORY=2g` in `.env` for another amount. When a program needs more, or fills the disk, it is stopped, and Nyx goes on.
 - **Your own server at home:** from her workspace she can't open other computers in your network. Connect them as devices in the app instead.
