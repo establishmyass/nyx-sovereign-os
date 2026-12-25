@@ -1,9 +1,8 @@
 /**
  * @nyx-os/agent — Autonomous ReAct runtime v4.1 with multimodal attachments,
  * mid-flight Hard Stop (`abortSession`), timezone-aware Cron, visual SoM browser + takeover,
- * persistent Named Teammates & Group Chat, `SKILL.md` crystallization, dynamic `tool_search`,
- * Artifact Studio signed sharing, Commerce Checkout spend-envelope guard,
- * cross-session FTS5 `session_recall`, Multi-Crown MoA `council_deliberate`, `vault_status`,
+ * lasting helpers, `SKILL.md` crystallization, dynamic `tool_search`,
+ * signed sharing of pages, cross-session FTS5 `session_recall`, `vault_status`,
  * secret-guarded `git_ops`, read-only SQLite/CSV/JSON `data_query`, and living companion auto-memory capture.
  * @module @nyx-os/agent
  */
@@ -29,7 +28,6 @@ import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
-import { CommerceStore, type CommerceOrderCheck } from './commerce.ts'
 import { LibraryStore, LostCellsError, cutWords, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
 import { findWorkspaceFile, listWorkspaceFiles, type WorkspaceFile } from './workspace-files.ts'
 import { isTimeZone, ownerTime } from './owner-time.ts'
@@ -98,7 +96,6 @@ export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
 export { SERVER_CARE_OFF, askServerCare, createServerCareTools } from './weapons/server-care.ts'
 export {
   AgentSessionStore,
-  CommerceStore,
   LibraryStore,
   LostCellsError,
   AudienceMismatchError,
@@ -138,7 +135,6 @@ export {
   type BrowserRemoteInput,
   type ChatAudience,
   type CellValue,
-  type CommerceOrderCheck,
   type SavedRow,
   type TrackerColumn,
   type TrackerRecord,
@@ -408,7 +404,6 @@ export class NyxAgentService extends BaseNyxService {
   private storeInstance: AgentSessionStore | undefined
   private teammateStoreInstance: TeammateStore | undefined
   private skillStoreInstance: SkillStore | undefined
-  private commerceInstance: CommerceStore | undefined
   private libraryInstance: LibraryStore | undefined
   private workspace = process.cwd()
   private weaponDisposer: (() => void) | undefined
@@ -436,10 +431,6 @@ export class NyxAgentService extends BaseNyxService {
     return this.skillStoreInstance
   }
 
-  private get commerce(): CommerceStore {
-    if (this.commerceInstance === undefined) throw new Error('NyxAgentService has not been started.')
-    return this.commerceInstance
-  }
   /** Her pages and the trackers that she keeps with the owner. */
   get library(): LibraryStore {
     if (this.libraryInstance === undefined) throw new Error('NyxAgentService has not been started.')
@@ -487,7 +478,6 @@ export class NyxAgentService extends BaseNyxService {
     )
     this.teammateStoreInstance = new TeammateStore(dbPath)
     this.skillStoreInstance = new SkillStore({ skillsDir, dbPath })
-    this.commerceInstance = new CommerceStore({ dbPath })
     this.libraryInstance = new LibraryStore({ artifactsDir, dbPath })
     this.workspace = baseRoot
 
@@ -628,23 +618,6 @@ export class NyxAgentService extends BaseNyxService {
             }),
           })),
           tools.register(defineTool({
-            name: 'teammate_group_chat',
-            description: 'Let several of your lasting helpers discuss a topic, and get a summary.',
-            parameters: {
-              teammateIds: { type: 'array', required: true, items: { type: 'string' } },
-              topic: { type: 'string', required: true },
-              rounds: { type: 'integer' },
-            },
-            execute: async (args, callCtx) => this.runTeammateGroupChat({
-              teammateIds: Array.isArray(args.teammateIds) ? args.teammateIds.map(String) : [],
-              topic: String(args.topic ?? ''),
-              rounds: typeof args.rounds === 'number' ? args.rounds : 1,
-              forSession: callCtx.sessionId,
-              ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
-              ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
-            }),
-          })),
-          tools.register(defineTool({
             name: 'skill_crystallize',
             description: 'Save how you did a job that worked as a playbook for the next time.',
             parameters: {
@@ -719,30 +692,6 @@ export class NyxAgentService extends BaseNyxService {
             changed: (id) => { this.noteLibraryChange(id) },
           }).map(tool => tools.register(tool)),
           tools.register(defineTool({
-            name: 'commerce_checkout_guard',
-            description: 'Check a purchase against the owner\'s limits and ask for their yes. Always use it before you buy anything.',
-            parameters: {
-              merchant: { type: 'string', required: true },
-              itemSummary: { type: 'string', required: true },
-              amountUsd: { type: 'number', required: true },
-              currency: { type: 'string' },
-            },
-            execute: (args) => {
-              const check = this.commerce.evaluateCommerceCheckout({
-                merchant: String(args.merchant ?? ''),
-                itemSummary: String(args.itemSummary ?? ''),
-                amountUsd: Number(args.amountUsd ?? 0),
-                ...(typeof args.currency === 'string' ? { currency: args.currency } : {}),
-                maxTxUsd: Number(this.resolveSecret('NYX_MAX_TX_USD') ?? '50'),
-                dailyCapUsd: Number(this.resolveSecret('NYX_DAILY_COMMERCE_USD') ?? '100'),
-              })
-              if (check.status === 'approval-required') {
-                kernel.emit('commerce:checkout-staged', check)
-              }
-              return check
-            },
-          })),
-          tools.register(defineTool({
             name: 'session_recall',
             description: 'Search the text of earlier conversations, in every app.',
             parameters: {
@@ -754,21 +703,6 @@ export class NyxAgentService extends BaseNyxService {
                 String(args.query ?? ''),
                 typeof args.limit === 'number' ? args.limit : 15,
               ),
-            }),
-          })),
-          tools.register(defineTool({
-            name: 'council_deliberate',
-            description: 'Ask several different AI models the same hard question and get one weighed answer. It costs several times a normal answer.',
-            parameters: {
-              question: { type: 'string', required: true },
-              routes: { type: 'array', items: { type: 'string' } },
-              synthesize: { type: 'boolean' },
-            },
-            execute: async (args, callCtx) => this.deliberateCouncil({
-              question: String(args.question ?? ''),
-              ...(Array.isArray(args.routes) ? { routes: args.routes.map(String) } : {}),
-              ...(typeof args.synthesize === 'boolean' ? { synthesize: args.synthesize } : {}),
-              ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
             }),
           })),
           tools.register(defineTool({
@@ -822,8 +756,6 @@ export class NyxAgentService extends BaseNyxService {
     this.weaponDisposer?.()
     this.weaponDisposer = undefined
     while (this.disposers.length > 0) this.disposers.pop()?.()
-    this.commerceInstance?.close()
-    this.commerceInstance = undefined
     this.libraryInstance?.close()
     this.libraryInstance = undefined
     this.skillStoreInstance?.close()
@@ -1035,94 +967,10 @@ export class NyxAgentService extends BaseNyxService {
   noteLibraryChange(id: string): void { this.kernelRef?.emit('agent:library', { id }) }
   listFiles(limit?: number): WorkspaceFile[] { return listWorkspaceFiles(this.workspace, limit) }
   findFile(path: string): { readonly path: string, readonly size: number } | undefined { return findWorkspaceFile(this.workspace, path) }
-  listCommerceOrders(limit: number = 25): CommerceOrderCheck[] {
-    return this.commerce.listCommerceOrders(limit)
-  }
   verifyAndReadSharedArtifact(id: string, expSec: number, sig: string): { readonly ok: true, readonly title: string, readonly html: string } | { readonly ok: false, readonly reason: string } {
     if (!this.library.isLinkGood(id, expSec, sig, this.resolveShareSecret())) return { ok: false, reason: 'invalid_or_expired_signature' }
     const page = this.library.render(id)
     return page === undefined ? { ok: false, reason: 'artifact_not_found' } : { ok: true, ...page }
-  }
-
-  /** Convene a parallel Multi-Crown Mixture-of-Agents tribunal and synthesize an adversarial consensus. */
-  async deliberateCouncil(input: {
-    readonly question: string
-    readonly routes?: readonly string[] | undefined
-    readonly synthesize?: boolean | undefined
-    readonly signal?: AbortSignal | undefined
-  }): Promise<{
-    question: string
-    panelists: { route: string; ok: boolean; opinion: string }[]
-    consensus: string
-  }> {
-    const question = input.question.trim()
-    if (question.length === 0) throw new Error('Council question cannot be empty.')
-    const llm = this.kernel.require<NyxLlmService>('llm')
-    const router = this.kernelRef?.get<NyxRouterService>('router')
-    let routes: string[] = input.routes !== undefined && input.routes.length > 0
-      ? [...new Set(input.routes.map(r => r.trim()).filter(Boolean))]
-      : []
-    if (routes.length === 0) {
-      if (router !== undefined) {
-        routes = [...new Set([
-          router.resolveRolePlan('architect').primaryRoute,
-          router.resolveRolePlan('researcher').primaryRoute,
-          router.resolveRolePlan('coder').primaryRoute,
-        ])]
-      }
-      if (routes.length < 3) {
-        for (const fb of ['anthropic/claude-opus-5-5', 'openai/gpt-6.2-astra', 'google/gemini-4-neon']) {
-          if (!routes.includes(fb)) routes.push(fb)
-        }
-      }
-      routes = routes.slice(0, 3)
-    }
-
-    const settled = await Promise.allSettled(routes.map(async (route) => {
-      const out = await llm.complete({
-        route,
-        systemPrompt: 'You are an independent expert panelist in a Mixture-of-Agents council. Provide a rigorous, concise analysis highlighting risks, trade-offs, and your clear recommendation.',
-        messages: [{ role: 'user', content: question }],
-        maxTokens: 1200,
-        purpose: 'interactive',
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-      })
-      return { route, opinion: out.text.trim() }
-    }))
-
-    const panelists = settled.map((item, idx) => {
-      if (item.status === 'fulfilled') {
-        return { route: item.value.route, ok: true, opinion: item.value.opinion }
-      }
-      return {
-        route: routes[idx] ?? 'unknown',
-        ok: false,
-        opinion: item.reason instanceof Error ? item.reason.message : String(item.reason),
-      }
-    })
-
-    const successful = panelists.filter(p => p.ok)
-    let consensus = ''
-    if (input.synthesize !== false && successful.length > 0) {
-      const synthPlan = this.resolveRoute('coordinator')
-      const panelText = successful.map((p, i) => `### Panelist ${i + 1} (${p.route})\n${p.opinion}`).join('\n\n')
-      const synth = await llm.complete({
-        route: synthPlan.route,
-        ...(synthPlan.fallbackRoute === undefined ? {} : { fallbackRoute: synthPlan.fallbackRoute }),
-        systemPrompt: 'You are the presiding Chief Justice of the Nyx OS MoA Council. Compare all expert opinions, resolve contradictions, and emit a crisp final verdict and concrete action checklist.',
-        messages: [{ role: 'user', content: `Question:\n${question}\n\n${panelText}` }],
-        maxTokens: 1500,
-        purpose: 'interactive',
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-      })
-      consensus = synth.text.trim()
-    } else if (successful.length === 0) {
-      consensus = 'Council failed: no panelist route returned a successful opinion.'
-    } else {
-      consensus = successful.map(p => `[${p.route}] ${p.opinion}`).join('\n\n')
-    }
-
-    return { question, panelists, consensus }
   }
 
   /** A turn that is part of another conversation. What the shield knows about outside text goes there and comes back. */
@@ -1176,40 +1024,6 @@ export class NyxAgentService extends BaseNyxService {
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
     return { ok: true, teammateId: target.id, hop, reply: res.text, routeUsed: res.routeUsed }
-  }
-
-  async runTeammateGroupChat(input: {
-    readonly teammateIds: readonly string[]
-    readonly topic: string
-    readonly rounds?: number
-    readonly forSession?: string
-    readonly allowedTools?: ReadonlySet<string>
-    readonly signal?: AbortSignal
-  }): Promise<{ topic: string; transcript: { teammateId: string; name: string; message: string }[]; summary: string }> {
-    const rounds = Math.max(1, Math.min(3, input.rounds ?? 1))
-    const members = input.teammateIds
-      .map(id => this.teammates.get(id))
-      .filter((t): t is TeammateRecord => t !== undefined)
-    if (members.length === 0) throw new Error('No valid teammateIds supplied for group chat.')
-    const transcript: { teammateId: string; name: string; message: string }[] = []
-    for (let r = 0; r < rounds; r += 1) {
-      for (const m of members) {
-        const recent = transcript.slice(-6).map(t => `${t.name}: ${t.message}`).join('\n')
-        const res = await this.chatFor(input.forSession, {
-      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
-          sessionId: `grp:${m.id}:${randomUUID().slice(0, 8)}`,
-          teammateId: m.id,
-          role: m.role,
-          message: `Group topic: ${input.topic}\n${recent ? `\nDiscussion so far:\n${recent}\n` : ''}\nContribute concisely from your specialty (${m.name}).`,
-          actor: `teammate:${m.id}`,
-          maxSteps: 4,
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
-        })
-        transcript.push({ teammateId: m.id, name: m.name, message: res.text })
-      }
-    }
-    const summary = transcript.map(t => `- **${t.name}**: ${t.message.slice(0, 240)}`).join('\n')
-    return { topic: input.topic, transcript, summary }
   }
 
   async runDueScheduledTasks(now: number = Date.now()): Promise<number> {
@@ -1602,7 +1416,6 @@ export class NyxAgentService extends BaseNyxService {
     const llm = this.kernel.require<NyxLlmService>('llm')
     const tools = this.kernelRef?.get<ToolRegistry>('tools')
     const prompts = this.kernelRef?.get<SystemPromptRegistry>('prompts')
-    const router = this.kernelRef?.get<NyxRouterService>('router')
 
     const teammate = req.teammateId !== undefined ? this.teammates.get(req.teammateId) : undefined
     const session = this.store.getSession(run.sessionId)
@@ -1726,7 +1539,6 @@ export class NyxAgentService extends BaseNyxService {
     /** How often the same call brought the same result in this turn. */
     const repeats = new Map<string, number>()
     let hasRemembered = false
-    const startedAt = performance.now()
 
     const saveToolResult = (call: LlmToolCall, output: string, attachments: readonly LlmAttachment[] = []): void => {
       this.keep(run, {
@@ -1871,13 +1683,7 @@ export class NyxAgentService extends BaseNyxService {
           void memory?.rememberAsync({ ...item, trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }).catch(() => undefined)
         }
       }
-      router?.recordFeedback(routeUsed, 0.9, Math.round(performance.now() - startedAt))
       return { sessionId: session.id, runId: run.id, text: finalText, thinking: finalThinking, routeUsed, steps }
-    } catch (error) {
-      if (!signal.aborted) {
-        router?.recordFeedback(routeUsed, 0.1, Math.round(performance.now() - startedAt))
-      }
-      throw error
     } finally {
       this.workingHelpers.delete(session.id)
     }

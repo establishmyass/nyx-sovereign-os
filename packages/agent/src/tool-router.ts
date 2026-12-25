@@ -52,11 +52,10 @@ const EVERYDAY_TOOLS = new Set<string>([
 
 /** More tools for the roles that work on one kind of thing. */
 const ROLE_PREFIXES: Partial<Record<ModelRoleId, readonly string[]>> = {
-  architect: ['mission_', 'git_', 'skill_', 'council_', 'mesh_'],
+  architect: ['mission_', 'git_', 'skill_', 'mesh_'],
   coder: ['git_', 'forge_', 'mcp_', 'ssh_', 'skill_'],
   researcher: ['email_', 'memory_'],
-  'vision-gui': ['skydive_'],
-  'heartbeat-daemon': ['pulse_', 'cortex_', 'mission_', 'email_', 'mesh_', 'router_status', 'memory_commitment_'],
+  'heartbeat-daemon': ['pulse_', 'mission_', 'email_', 'mesh_', 'router_status', 'memory_commitment_'],
   'private-local': ['git_', 'skill_'],
 }
 

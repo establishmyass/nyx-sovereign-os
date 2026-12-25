@@ -21,7 +21,7 @@ describe('@nyx-os/cli', () => {
     }
   })
 
-  it('boots full Nyx OS v4.1 micro-kernel with 106 native weapons, live HTTP/A2A routes, and dynamic PC-GPU resolution', async () => {
+  it('starts with all her tools and routes, and finds a model that runs on a computer at home', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-test-'))
     os = await createNyxOs({
       homeDir: tempDir,
@@ -36,7 +36,14 @@ describe('@nyx-os/cli', () => {
     })
     await os.listen()
 
-    expect(os.tools.list().length).toBe(106)
+    const names = os.tools.list().map(tool => tool.name)
+    expect(names.length).toBe(87)
+    // Experiments from the first version, which she doesn't have any more.
+    expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
+    // Nothing about her stands open on the internet, and no other company's agent can give her work.
+    const card = await fetch(`${os.http.baseUrl}/.well-known/agent-card.json`)
+    expect(card.status).toBe(404)
+    expect((await fetch(`${os.http.baseUrl}/a2a/jsonrpc`, { method: 'POST', body: '{}', headers: { authorization: 'Bearer mesh-cli-secret' } })).status).toBe(404)
 
     const health = await fetch(`${os.http.baseUrl}/api/health`)
     expect(health.status).toBe(200)
@@ -62,27 +69,6 @@ describe('@nyx-os/cli', () => {
       body: JSON.stringify({ sessionId: 'none' }),
     })
     expect(stopRes.status).toBe(200)
-
-    const card = await fetch(`${os.http.baseUrl}/.well-known/agent-card.json`)
-    expect(card.status).toBe(200)
-    const cardJson = await card.json() as { name: string; version: string }
-    expect(cardJson.name).toBe('Nyx OS')
-    expect(cardJson.version).toBe('4.1.0')
-
-    // End-to-end A2A JSON-RPC 2.0 SendMessage wired through createNyxOs
-    os.llm.setDriver('anthropic', async function* () {
-      yield { type: 'text-delta', delta: 'A2A peer verdict OK' }
-      yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-opus-5-5' }
-    })
-    const a2aRes = await fetch(`${os.http.baseUrl}/a2a/jsonrpc`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer mesh-cli-secret' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'SendMessage', params: { message: { text: 'status check' } } }),
-    })
-    expect(a2aRes.status).toBe(200)
-    const a2aJson = await a2aRes.json() as { result: { status: { state: string }; artifacts: { parts: { text: string }[] }[] } }
-    expect(a2aJson.result.status.state).toBe('completed')
-    expect(a2aJson.result.artifacts[0]?.parts[0]?.text).toContain('A2A peer verdict OK')
 
     const hb = await fetch(`${os.http.baseUrl}/nyx/mesh/heartbeat`, {
       method: 'POST',
@@ -130,14 +116,14 @@ describe('@nyx-os/cli', () => {
     expect(await overview({ cookie: done.cookie })).toBe(200)
     expect(await overview({ authorization: 'Bearer cli-test-tok' })).toBe(401)
     expect(await overview({ cookie: 'nyx_session=cli-test-tok' })).toBe(401)
-    // The start-up token is no longer a key for other agents either.
-    const rpc = (key: string): Promise<number> => fetch(`${os!.http.baseUrl}/a2a/jsonrpc`, {
+    // The start-up token is no longer a key for other computers either.
+    const beat = (key: string): Promise<number> => fetch(`${os!.http.baseUrl}/nyx/mesh/heartbeat`, {
       method: 'POST',
       headers: { authorization: `Bearer ${key}` },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'Nothing' }),
+      body: JSON.stringify({ id: 'home-pc', name: 'Home PC' }),
     }).then(res => res.status)
-    expect(await rpc('cli-test-tok')).toBe(401)
-    expect(await rpc('mesh-cli-secret')).toBe(200)
+    expect(await beat('cli-test-tok')).toBe(401)
+    expect(await beat('mesh-cli-secret')).toBe(200)
 
     // She can't read the sign-in data with her own file tools.
     const read = await os.tools.invoke('fs_read', { path: join(tempDir, 'state', 'auth.sqlite') }, { sessionId: 's', actor: 'agent' })

@@ -1,16 +1,11 @@
 /**
- * Built-in per-1M-token USD pricing table and workload tier classifier.
+ * Built-in per-1M-token USD pricing table.
  * @module @nyx-os/router/pricing
  */
 
 import type {
-  ComplexityAssessment,
   ModelPricingRule,
-  ModelTier,
-  ModelTierRoutes,
   SubscriptionPlanId,
-  TierRecommendation,
-  WorkloadSpecialty,
 } from './types.ts'
 
 /** Static specification of one flat-rate subscription crown in the 5-Crown fleet. */
@@ -21,7 +16,6 @@ export interface SubscriptionCrownSpec {
   readonly matchProviders: readonly string[]
   readonly primaryRoute: string
   readonly fastRoute: string
-  readonly specialty: WorkloadSpecialty
   readonly quotaMultiplier: number
 }
 
@@ -34,7 +28,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['anthropic'],
     primaryRoute: 'anthropic/claude-opus-5-5',
     fastRoute: 'anthropic/claude-sonnet-5-5',
-    specialty: 'coding-architecture',
     quotaMultiplier: 1,
   },
   {
@@ -44,7 +37,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['openai-codex', 'openai'],
     primaryRoute: 'openai-codex/gpt-6.2-astra',
     fastRoute: 'openai-codex/gpt-6.2-sol',
-    specialty: 'math-and-gui',
     quotaMultiplier: 1,
   },
   {
@@ -54,7 +46,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['google', 'google-ai-ultra'],
     primaryRoute: 'google/gemini-4-neon',
     fastRoute: 'google/gemini-3.8-flash',
-    specialty: 'multimodal-long-context',
     quotaMultiplier: 5,
   },
   {
@@ -64,7 +55,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['xai'],
     primaryRoute: 'xai/grok-4.7',
     fastRoute: 'xai/grok-4.6',
-    specialty: 'realtime-pulse',
     quotaMultiplier: 1,
   },
   {
@@ -74,7 +64,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['magpie', 'magpie-pool', 'magpie-gateway'],
     primaryRoute: 'magpie/group/smart',
     fastRoute: 'magpie/deepseek/deepseek-flash',
-    specialty: 'coding-architecture',
     quotaMultiplier: 4,
   },
   {
@@ -84,7 +73,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['github-copilot', 'copilot'],
     primaryRoute: 'github-copilot/claude-opus-5.5',
     fastRoute: 'github-copilot/claude-haiku-5.5',
-    specialty: 'coding-architecture',
     quotaMultiplier: 2,
   },
   {
@@ -94,7 +82,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['kimi-code', 'kimi-code-cn'],
     primaryRoute: 'kimi-code/kimi-k3.1-pro',
     fastRoute: 'kimi-code/kimi-k2.7-code',
-    specialty: 'coding-architecture',
     quotaMultiplier: 2,
   },
   {
@@ -104,7 +91,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['glm-coding', 'zai-coding'],
     primaryRoute: 'glm-coding/glm-5.4',
     fastRoute: 'glm-coding/glm-5.3-flash',
-    specialty: 'coding-architecture',
     quotaMultiplier: 2,
   },
   {
@@ -114,7 +100,6 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['volcengine-coding', 'volcengine', 'ark'],
     primaryRoute: 'volcengine-coding/ark-code-latest',
     fastRoute: 'volcengine-coding/deepseek-v4.1-flash-1214',
-    specialty: 'coding-architecture',
     quotaMultiplier: 2,
   },
   {
@@ -124,30 +109,11 @@ export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
     matchProviders: ['qwen-token-plan', 'bailian-token-plan'],
     primaryRoute: 'qwen-token-plan/qwen4-max',
     fastRoute: 'qwen-token-plan/qwen3.8-flash',
-    specialty: 'multimodal-long-context',
     quotaMultiplier: 2,
   },
 ]
 
 const PC_GPU_PATTERN = /(?:^|[/:])(?:pc-gpu|ollama|vllm|sglang|lmstudio|local)(?:$|[/:])/i
-const GUI_MATH_HINTS = new RegExp(
-  '\\b(skydive|gui|desktop|screenshot|click|drag|window|canvas|cursor|equation|'
-  + 'integral|matrix|bayesian|lemma|theorem|proof)\\b|点击|桌面|屏幕|截图|证明|定理',
-  'i',
-)
-const MULTIMODAL_LONG_HINTS = new RegExp(
-  '\\b(video|audio|pdf|multimodal|image|vision|1m|million|entire repo|whole codebase|'
-  + 'codebase digest|long document)\\b|视频|音频|长文档|多模态|全库|整库',
-  'i',
-)
-const REALTIME_PULSE_HINTS = new RegExp(
-  '\\b(twitter|x\\.com|breaking news|latest trend|realtime|real-time|live feed|'
-  + 'social sentiment|banter)\\b|实时|热点|推特|舆情|新闻|热搜',
-  'i',
-)
-const DAEMON_HINTS = /\b(heartbeat|cron|dream|digest|watchdog|batch|background|classify|tag|title|ping)\b|心跳|巡检|批处理|简报|分类/i
-const PRIVATE_LOCAL_HINTS = /\b(private only|zero-egress|pc gpu|local gpu|offline only|no cloud)\b|仅本地|不出域|断网|本地显卡/i
-
 /** Default per-1M-token USD estimates synced from Dec-23-2026 `models.dev` via `yetone/magpie`. */
 export const DEFAULT_PRICING_RULES: readonly ModelPricingRule[] = [
   // Flat-rate gateways, coding plans, free tiers & local GPU routes ($0 marginal cash)
@@ -236,20 +202,6 @@ const FALLBACK_PRICING: ModelPricingRule = {
   cacheReadPerMillion: 0.2,
 }
 
-const FAST_HINTS = /\b(classify|summarize|summary|tag|title|heartbeat|ping|remind|translate|format|extract|简报|摘要|分类|提醒|翻译)\b/i
-const DEEP_HINTS = new RegExp(
-  '\\b(architect|architecture|security|audit|refactor|debug|proof|theorem|'
-  + 'migrate|strategy|incident|vulnerability|threat|漏洞|审计|架构|重构|排查|深度)\\b',
-  'i',
-)
-const CODE_HINTS = /```|\b(function|class|interface|async|SELECT|CREATE TABLE|Dockerfile|nginx|systemd|regex)\b/i
-const MATH_HINTS = new RegExp(
-  '\\b(equation|integral|matrix|probability|bayesian|eigenvalue|big-o|'
-  + 'complexity|bound|invariant|lemma|theorem|proof)\\b|∑|∫|∀|∃',
-  'i',
-)
-const MULTI_STEP_HINTS = /\b(step\s+by\s+step|end-to-end|trade-?off|compare|design|plan|multi-stage|orchestrate|rollback|verify)\b/i
-
 /**
  * Resolve pricing rates for a provider and model pair, checking custom overrides first.
  * @param provider - route provider name.
@@ -298,92 +250,6 @@ export function estimateUsageCostUsd(
 }
 
 /**
- * Estimate multi-signal task complexity in `[0, 1]` using vLLM Semantic Router heuristics.
- * @param taskDescription - concise task or prompt text.
- * @returns complexity score, matched signals, and mapped tier.
- */
-export function estimateTaskComplexity(taskDescription: string): ComplexityAssessment {
-  const text = taskDescription.trim()
-  const signals: string[] = []
-  let score = 0.3
-
-  if (DEEP_HINTS.test(text)) {
-    score += 0.35
-    signals.push('deep_domain_keywords')
-  }
-  if (CODE_HINTS.test(text)) {
-    score += 0.14
-    signals.push('code_or_ast_structure')
-  }
-  if (MATH_HINTS.test(text)) {
-    score += 0.22
-    signals.push('formal_math_or_proof')
-  }
-  if (MULTI_STEP_HINTS.test(text)) {
-    score += 0.12
-    signals.push('multi_step_orchestration')
-  }
-  if (text.length > 600) {
-    score += 0.3
-    signals.push('long_context_constraint')
-  } else if (text.length > 260) {
-    score += 0.1
-    signals.push('medium_context')
-  }
-  if (FAST_HINTS.test(text) && text.length < 240 && !DEEP_HINTS.test(text)) {
-    score -= 0.22
-    signals.push('fast_utility_intent')
-  }
-
-  const clamped = Number(Math.max(0, Math.min(1, score)).toFixed(4))
-  let tier: ModelTier = 'standard'
-  if (DEEP_HINTS.test(text) || text.length > 600 || clamped >= 0.58) {
-    tier = 'deep'
-  } else if ((FAST_HINTS.test(text) && text.length < 240) || clamped < 0.25) {
-    tier = 'fast'
-  }
-  return { score: clamped, tier, signals }
-}
-
-/**
- * Recommend an optimal BYOM model tier and escalation fallback for a task description.
- * @param taskDescription - concise description of the work.
- * @param tiers - configured route identifiers per tier.
- * @returns recommended tier, route, fallback escalation route, complexity score, and rationale.
- */
-export function classifyWorkloadTier(taskDescription: string, tiers: ModelTierRoutes): TierRecommendation {
-  const assessment = estimateTaskComplexity(taskDescription)
-  if (assessment.tier === 'deep') {
-    return {
-      tier: 'deep',
-      recommendedRoute: tiers.deep,
-      fallbackRoute: tiers.deep,
-      complexityScore: assessment.score,
-      signals: assessment.signals,
-      reason: 'High-stakes reasoning, architecture, security, formal logic, or long multi-constraint task.',
-    }
-  }
-  if (assessment.tier === 'fast') {
-    return {
-      tier: 'fast',
-      recommendedRoute: tiers.fast,
-      fallbackRoute: tiers.standard,
-      complexityScore: assessment.score,
-      signals: assessment.signals,
-      reason: 'Lightweight classification, summary, translation, or heartbeat task suited for fast low-cost models.',
-    }
-  }
-  return {
-    tier: 'standard',
-    recommendedRoute: tiers.standard,
-    fallbackRoute: tiers.deep,
-    complexityScore: assessment.score,
-    signals: assessment.signals,
-    reason: 'General personal assistant or engineering task suited for the balanced primary model.',
-  }
-}
-
-/**
  * Return whether `(provider, model)` points at a local PC GPU / zero-cost self-hosted server.
  * @param provider - route provider id.
  * @param model - model identifier.
@@ -414,19 +280,4 @@ export function isSubscriptionCovered(
     }
   }
   return false
-}
-
-/**
- * Classify a task description into its strongest 5-Crown / PC-GPU / elastic-API specialty.
- * @param taskDescription - concise task or prompt description.
- * @returns inferred {@link WorkloadSpecialty}.
- */
-export function detectWorkloadSpecialty(taskDescription: string): WorkloadSpecialty {
-  const text = taskDescription.trim()
-  if (PRIVATE_LOCAL_HINTS.test(text)) return 'private-pc-gpu'
-  if (GUI_MATH_HINTS.test(text)) return 'math-and-gui'
-  if (MULTIMODAL_LONG_HINTS.test(text)) return 'multimodal-long-context'
-  if (REALTIME_PULSE_HINTS.test(text)) return 'realtime-pulse'
-  if (DAEMON_HINTS.test(text) && text.length < 260) return 'elastic-daemon'
-  return 'coding-architecture'
 }

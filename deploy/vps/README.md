@@ -147,7 +147,7 @@ The earlier cockpit is the advanced view at `/cockpit` (and `/sovereign`). It ke
 It opens in English. **中文** at the top changes it to Chinese, and the device remembers that.
 
 - **Everyday:** Chat with helpers and her computer, Projects and routines, Models, Memory and promises, Plugins and skills (also for your own documents).
-- **Everything else:** Skydive Live (she looks at your screen with you, and pairs your PC with six digits), Soul & Tuning, Studio & Team, Cortex & Research, Sovereign Forge, Sentinel Security with the vault, Overview & Pulse, Mesh & IoT, Router & Omnichannel.
+- **Everything else:** Soul & Tuning, Studio & Team, Cortex & Research, Sovereign Forge, Sentinel Security with the vault, Overview & Pulse, Mesh & IoT, Router & Omnichannel.
 
 ## 5. Models: API keys, and optional plan sign-in
 
@@ -166,14 +166,7 @@ Flat-rate subscriptions and coding plans are billed at \$0 marginal cash against
 
 ## 6. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
 
-Generate a single-use **6-digit pairing code** inside **Skydive Live** (expires in 10 min) and run on your home PC (Windows/macOS/Linux):
-
-```sh
-node deploy/vps/pc-agent/sovereign-pc-bridge.mjs \
-  --vps-url https://agent.example.com --pair-code 123456 --enable-skydive --hud-port 21435
-```
-
-Credentials are exchanged over `POST /nyx/mesh/pair` and cached locally in `~/.nyx-os/pc-pair.json` (`0600`). See [`pc-agent/README.md`](pc-agent/README.md) for Tailscale and SSH reverse tunnel modes.
+In the app, open **Connections**, press **Connect a computer**, and run the line it shows on your computer. See [`pc-agent/README.md`](pc-agent/README.md), also for Tailscale and an SSH tunnel.
 
 ## 7. Omnichannel & Native Web Push
 
