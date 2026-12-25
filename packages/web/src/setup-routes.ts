@@ -17,7 +17,7 @@ import type { NyxRouterService } from '@nyx-os/router'
 import { testDomain } from './app-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, type ModelChoiceId } from './model-choice.ts'
-import { OUTSIDE_CHOICES, OUTSIDE_SETTING, SEARCH_SERVICES, STEP_IDS, SetupRecord, judgeSearch, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
+import { OUTSIDE_CHOICES, OUTSIDE_SETTING, SEARCH_SERVICES, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
 
 /** `untried`: it is set, and nobody has tried it. `missing`: it isn't set up. */
 type StepState = CheckResult['state'] | 'untried' | 'missing'
@@ -85,7 +85,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     async search() { return keepSearch(await trySearch(name => vault().resolve(name))) },
     async accounts() {
       const book = accounts()
-      const all = book?.list() ?? []
+      const all = ownersAccounts(book)
       if (book === undefined || all.length === 0) return view('accounts')
       return keep('accounts', await tryAccounts(book), all.map(item => item.id).join())
     },
@@ -130,7 +130,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       }
       case 'search': return known(searchKeys().join(), 'Not tried yet. Without it she knows nothing new.')
       case 'accounts': {
-        const all = accounts()?.list() ?? []
+        const all = ownersAccounts(accounts())
         if (all.length === 0) return { id, state: 'missing', words: 'Without them she can\'t see your day, your appointments or who waits for an answer.' }
         const problem = all.find(item => item.problem !== '')
         return problem === undefined ? known(all.map(item => item.id).join(), 'Connected, but not tried since.') : { id, state: 'broken', words: `${problem.address || problem.label}: ${problem.problem}` }
@@ -179,7 +179,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         })),
       },
       search: SEARCH_SERVICES.map(service => ({ ...service, configured: vault().has(service.key) })),
-      accounts: accounts()?.list() ?? [],
+      accounts: ownersAccounts(accounts()),
       asks: { choice: settings().get(OUTSIDE_SETTING) === 'go' ? 'go' : 'ask', choices: OUTSIDE_CHOICES.map(({ id, label, about }) => ({ id, label, about })) },
       telegram: { hasToken: vault().has('TELEGRAM_BOT_TOKEN'), accounts: telegramUsers().length },
       phone: { canChange: vault().resolve('NYX_DOMAIN_IN_APP') === 'true', domain: chosenDomain(settings()) ?? '', url, serverAddress: readServerAddress(vault().resolve('NYX_SERVER_ADDRESS')), qr: url.startsWith('https:') ? qrSvg(`${url}/`, 'QR code with her address') : '' },

@@ -17,8 +17,10 @@ import {
   type NyxService,
   type NyxToolParameter,
   SettingsStore,
+  type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
+import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { LocalWorkspace, type Workspace } from '@nyx-os/workspace'
 import { AccountBook } from './accounts/index.ts'
@@ -238,7 +240,7 @@ export class NyxForgeService extends BaseNyxService {
     return this.storeInstance
   }
 
-  /** The owner's own mail and calendars. */
+  /** The owner's own mail and calendars, and her mailbox. */
   get accounts(): AccountBook {
     if (this.book === undefined) throw new ForgeValidationError('Mail and calendars need a place for passwords.')
     return this.book
@@ -395,6 +397,7 @@ export class NyxForgeService extends BaseNyxService {
         vault,
         workspace: this.workspace,
         timeZone,
+        persona: () => kernel.get<NyxMemoryService>('memory')?.getPersona() ?? { agentName: 'Nyx', ownerTitle: '' },
         ...(this.opts.fetchFn === undefined ? {} : { fetchFn: this.opts.fetchFn }),
       })
     }
@@ -402,6 +405,8 @@ export class NyxForgeService extends BaseNyxService {
     if (tools !== undefined) {
       if (this.book !== undefined && this.opts.registerTools !== false) {
         for (const tool of createAccountTools(this.book, timeZone, (draft, what, sessionId, people) => this.prepare(draft, what, sessionId, people))) this.disposers.push(tools.register(tool))
+        const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:mailbox', order: 137, render: () => this.accounts.aboutHers() })
+        if (mailbox !== undefined) this.disposers.push(mailbox)
       }
       for (const record of this.storeInstance.list()) {
         if (record.enabled) this.mountRecord(record)

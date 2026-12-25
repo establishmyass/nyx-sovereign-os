@@ -292,7 +292,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/nyx/account', async (body) => {
       const optional = (name: string): Record<string, string> => text(body[name]) === '' ? {} : { [name]: text(body[name]) }
-      const account = await inWords(() => needAccounts().add({ provider: text(body.provider), ...optional('address'), ...optional('password'), ...optional('name'), ...optional('label'), ...optional('user'), ...optional('imapHost'), ...optional('smtpHost'), ...optional('caldav'), ...optional('link') }))
+      const account = await inWords(() => needAccounts().add({ provider: text(body.provider), ...optional('address'), ...optional('password'), ...optional('name'), ...optional('label'), ...optional('user'), ...optional('imapHost'), ...optional('smtpHost'), ...optional('caldav'), ...optional('link'), isHers: body.isHers === true }))
       return { account }
     }),
     post('/api/nyx/account/microsoft', async body => inWords(() => needAccounts().startMicrosoft({ client: text(body.client), address: text(body.address), name: text(body.name) }))),

@@ -1,5 +1,5 @@
 /**
- * What she can do with the owner's mail and calendars.
+ * What she can do with the owner's mail and calendars, and with a mailbox of her own.
  * @module @nyx-os/forge/accounts/tools
  */
 
@@ -10,6 +10,7 @@ import { readTime, showTime, type AccountBook } from './index.ts'
 
 const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 const DAY = 86_400_000
+const WHICH = 'One mailbox: "own" for your own, "owner" or an address for one of the owner\'s.'
 
 /** Carry a step out when the owner lets her, and otherwise put it before them. `people` are the addresses that it reaches. */
 export type Prepare = (draft: StageDraftInput, what: string, sessionId: string, people?: readonly string[]) => Promise<object>
@@ -18,7 +19,7 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
   return [
     defineTool({
       name: 'mail_search',
-      description: 'Find mail of the owner, newest first. Without words it lists the newest. Gives ids for mail_read.',
+      description: 'Find mail, newest first, in the owner\'s mailboxes and in your own. `account` in the result says whose it is. Without words it lists the newest. Gives ids for mail_read.',
       parameters: {
         words: { type: 'string', description: 'Words that stand in the mail.' },
         from: { type: 'string' },
@@ -26,20 +27,24 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
         unread: { type: 'boolean' },
         since: { type: 'string', description: 'A day, like 2026-12-24.' },
         folder: { type: 'string', description: 'inbox (default), sent, archive, all, spam, trash or a name.' },
-        account: { type: 'string' },
+        account: { type: 'string', description: `${WHICH} Default: all of them.` },
         limit: { type: 'number' },
+        wait: { type: 'number', description: 'Seconds to wait for new mail that fits, at most 120. It ends as soon as one comes. For a confirmation code or link that you just asked for.' },
       },
-      execute: async (args) => {
+      execute: async (args, { signal }) => {
         const since = text(args.since)
         const [words, from, subject, folder, account] = [args.words, args.from, args.subject, args.folder, args.account].map(text)
-        const { mails, more, problems } = await book.search({
+        const { mails, more, problems, isNew } = await book.search({
           ...(words === undefined ? {} : { words }), ...(from === undefined ? {} : { from }), ...(subject === undefined ? {} : { subject }),
           ...(folder === undefined ? {} : { folder: folder === 'spam' ? 'junk' : folder }), ...(account === undefined ? {} : { account }),
           ...(typeof args.unread === 'boolean' ? { unread: args.unread } : {}),
           ...(since === undefined ? {} : { since: new Date(wallTime(readTime(since, zone()).at, zone())) }),
           ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+          ...(typeof args.wait === 'number' ? { wait: args.wait } : {}), ...(signal === undefined ? {} : { signal }),
         })
-        return { mails, ...(more > 0 ? { more } : {}), ...(problems.length > 0 ? { problems } : {}), ...(mails.length === 0 ? { hint: 'Nothing fits. Try fewer words, or folder: all.' } : {}) }
+        const hint = typeof args.wait === 'number' && isNew !== true ? `Nothing new that fits came in that time.${mails.length === 0 ? '' : ' These are older.'} It may be in folder: spam.`
+          : mails.length === 0 ? 'Nothing fits. Try fewer words, or folder: all.' : ''
+        return { mails, ...(more > 0 ? { more } : {}), ...(problems.length > 0 ? { problems } : {}), ...(hint === '' ? {} : { hint }) }
       },
     }),
     defineTool({
@@ -50,30 +55,30 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
     }),
     defineTool({
       name: 'mail_draft',
-      description: 'Write a mail in the owner\'s name. It goes out at once only when the owner allowed that and knows the people. Otherwise it waits for their yes, and the answer says which. For an answer give `answers`, and leave out `to` and `subject`.',
+      description: 'Write a mail in the owner\'s name, or from your own mailbox as yourself. It goes out at once only when the owner allowed that and knows the people. Otherwise it waits for their yes, and the answer says which. For an answer give `answers`, and leave out `to` and `subject`.',
       parameters: {
-        text: { type: 'string', required: true, description: 'The whole mail, with greeting and the owner\'s name, as plain text.' },
+        text: { type: 'string', required: true, description: 'The whole mail, with greeting and name, as plain text. The name is the owner\'s, and in a mail from your own mailbox it is yours. There, tell somebody new in one short line that you are the owner\'s AI assistant.' },
         to: { type: 'string', description: 'One or more addresses. Never guess one.' },
         cc: { type: 'string' },
         bcc: { type: 'string' },
         subject: { type: 'string' },
         answers: { type: 'string', description: 'The id of the mail that this answers.' },
         files: { type: 'array', description: 'Files from your workspace.' },
-        account: { type: 'string' },
+        account: { type: 'string', description: `${WHICH} Default: for an answer the one where the mail came in, and otherwise the owner's.` },
       },
       execute: async (args, { sessionId }) => {
         const [subject, answers, account] = [args.subject, args.answers, args.account].map(text)
-        const { people, ...draft } = await book.prepareMail({
+        const { people, from, ...draft } = await book.prepareMail({
           to: args.to, cc: args.cc, bcc: args.bcc, text: String(args.text ?? ''),
           ...(subject === undefined ? {} : { subject }), ...(answers === undefined ? {} : { answers }), ...(account === undefined ? {} : { account }),
           ...(Array.isArray(args.files) ? { files: args.files.map(String) } : {}),
         })
-        return prepare({ kind: 'mail:send', ...draft }, 'The mail is ready.', sessionId, people)
+        return { from, ...await prepare({ kind: 'mail:send', ...draft }, 'The mail is ready.', sessionId, people) }
       },
     }),
     defineTool({
       name: 'mail_organize',
-      description: 'Sort mail of the owner: mark it, or move it to another folder. Nothing is deleted for good.',
+      description: 'Sort mail of the owner or your own: mark it, or move it to another folder. Nothing is deleted for good.',
       parameters: {
         ids: { type: 'array', required: true },
         action: { type: 'string', required: true, enum: ['read', 'unread', 'star', 'unstar', 'archive', 'trash', 'spam', 'move'] },
