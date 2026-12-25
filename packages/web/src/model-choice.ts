@@ -50,6 +50,16 @@ export function routeForChoice(pair: ProviderTierPair, choice: ModelChoiceId, ro
   return role === 'architect' || role === 'researcher' ? pair.best : pair.fast
 }
 
+/** What a provider is called in the app. One of the owner's own has the name that they gave it. */
+export const providerName = (router: NyxRouterService, provider: string): string => router.listCustomProviders().find(item => item.id === provider)?.name
+  ?? PROVIDER_TIERS.find(item => item.provider === normalizeTierProvider(provider))?.label ?? findProviderPreset(provider)?.name ?? provider
+
+/** Who really answers the owner, also when it is none of the usual ones. Empty without a key. */
+export function thinksWith(router: NyxRouterService, llm: NyxLlmService | undefined): string {
+  const { provider } = splitRoute(router.resolveRolePlan('coordinator').primaryRoute)
+  return llm?.isProviderConfigured(provider) === true ? providerName(router, provider) : ''
+}
+
 /** The provider that answers the owner now, or the first one that could. */
 export function activePair(router: NyxRouterService, llm: NyxLlmService | undefined): ProviderTierPair {
   const { provider } = splitRoute(router.resolveRolePlan('coordinator').primaryRoute)

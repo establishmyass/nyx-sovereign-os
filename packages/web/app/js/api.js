@@ -61,9 +61,6 @@ export function callPatiently(path, body) {
   return call(path, body).catch(again).catch(again)
 }
 
-/** An action that the advanced view uses too. @param {string} action @param {object} payload */
-export const act = (action, payload) => call('/api/action', { action, payload })
-
 /**
  * Load something, and show the copy from last time while waiting or without a connection.
  * @param {string} path

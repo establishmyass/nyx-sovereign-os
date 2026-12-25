@@ -38,11 +38,11 @@ async function editLimit(current, refresh) {
 /** @param {() => unknown} refresh */
 async function copilotLogin(refresh) {
   let isOpen = true
-  const state = h('p', { role: 'status' }, t('Waiting for GitHub…'))
+  const state = h('p', { role: 'status' }, 'Waiting for GitHub…')
   /** @type {any} */
   let start
   try {
-    start = (await call('/api/models/manage', { action: 'oauth.copilotStart' })).result
+    start = await call('/api/models/sign-in/copilot', {})
   } catch (error) {
     say(error)
     return
@@ -57,9 +57,11 @@ async function copilotLogin(refresh) {
     while (isOpen) {
       await new Promise((resolve) => { setTimeout(resolve, waitMs) })
       if (!isOpen) return
-      const res = await call('/api/models/manage', { action: 'oauth.copilotPoll', deviceCode: start.deviceCode })
-      if (res.result?.status === 'ok') { state.textContent = t('Signed in.'); await refresh(); return }
-      if (res.result?.status === 'error') { state.textContent = t(res.result.error ?? 'Failed'); return }
+      const { status, words } = await call('/api/models/sign-in/copilot/check', { flowId: start.flowId })
+      if (status === 'pending') continue
+      state.textContent = t(words)
+      if (status === 'authorized') await refresh()
+      return
     }
   }
   poll().catch((error) => { state.textContent = t(error instanceof Error ? error.message : String(error)) })
@@ -102,8 +104,9 @@ export function modelPage({ models }, refresh) {
       switchRow({ title: 'Plan sign-in (OAuth)', on: Boolean(plan.enabled), change: async (value) => { await call('/api/nyx/plan-sign-in', { enabled: value }); await refresh() } }),
       ...plan.enabled ? plan.keys.map((/** @type {any} */ key) => row({ title: key.label, value: key.configured ? 'Saved' : '', onclick: () => key.name !== 'COPILOT_GITHUB_TOKEN' ? editKey({ ...key, isPlan: true }, refresh) : chooseFrom({ title: key.label, options: [
         ['out', 'Sign in', () => copilotLogin(refresh)], ['edit', key.configured ? 'Change the token' : 'Add a token', () => editKey({ ...key, isPlan: true }, refresh)],
+        key.configured ? ['trash', 'Sign out', () => call('/api/models/sign-in/copilot/forget', {}).then(refresh, say), { danger: true }] : undefined,
       ] }) })) : [],
     ], { note: 'Use personal subscriptions like Claude Max, ChatGPT Pro, Gemini Ultra or GitHub Copilot. Some providers restrict third-party apps; check their terms first.' }),
-    group('', [row({ title: 'All providers and models', sub: 'Other providers, and a model for each kind of work', href: '/cockpit#models', out: false, end: undefined })]),
+    group('', [row({ title: 'All providers and models', sub: 'Other providers, and a model for each kind of work', href: '/settings?page=providers' })]),
   ]
 }

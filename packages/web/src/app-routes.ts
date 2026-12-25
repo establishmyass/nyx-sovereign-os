@@ -27,7 +27,7 @@ import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService, SubscriptionPlanId } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
 /** Keys that the app may set. Everything else stays in the advanced view. */
 const APP_KEYS: Readonly<Record<string, string>> = {
@@ -205,11 +205,12 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         models: {
           choice: readModelChoice(router()),
           activeProvider: active.provider,
+          thinksWith: thinksWith(router(), llm),
           providers: PROVIDER_TIERS.filter(entry => llm?.isProviderConfigured(entry.provider) === true).map(entry => ({ id: entry.provider, label: entry.label })),
           keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
           planSignIn: {
             enabled: llm?.allowPlanSignIn ?? false,
-            keys: vault.listSecretStatus(Object.keys(PLAN_KEYS)).map(entry => ({ name: entry.key, label: PLAN_KEYS[entry.key], configured: entry.configured })),
+            keys: vault.listSecretStatus(Object.keys(PLAN_KEYS)).map(entry => ({ name: entry.key, label: PLAN_KEYS[entry.key], configured: entry.configured || entry.key === 'COPILOT_GITHUB_TOKEN' && vault.has('GITHUB_COPILOT_OAUTH_TOKEN') })),
           },
           dailyLimitUsd: router().dailySummary().dailyBudgetUsd,
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
@@ -338,6 +339,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         return { id, name, platform, lastSeenAt, isOnline: Date.now() - lastSeenAt < 90_000, models: gpuAvailable === true ? llmModels ?? [] : [] }
       }),
     })),
+    post('/api/computers/pair', () => ({ code: kernel.require<NyxMeshService>('mesh').createPairingCode().code })),
     post('/api/computers/remove', body => ({ removed: kernel.get<NyxMeshService>('mesh')?.removeNode(text(body.id)) ?? false })),
 
     get('/api/memories', (url) => {
