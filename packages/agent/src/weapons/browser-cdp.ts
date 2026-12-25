@@ -259,7 +259,6 @@ export async function dispatchBrowserRemoteInput(
 }
 
 export interface BrowserCdpHooks {
-  readonly resolveVaultSecret?: (name: string) => string | undefined
   readonly onHumanTakeover?: (info: { readonly url: string; readonly reason: string; readonly sessionId: string; readonly signal?: AbortSignal | undefined }) => Promise<{ approved: boolean; note?: string }>
 }
 
@@ -391,21 +390,7 @@ export async function executeBrowserCdpAction(
     if (op === 'type') {
       const markId = typeof args.markId === 'string' && args.markId.length > 0 ? args.markId : undefined
       const selector = markId !== undefined ? `[data-nyx-mark="${markId}"]` : String(args.selector ?? '')
-      const secretRef = typeof args.secretRef === 'string' && args.secretRef.trim().length > 0 ? args.secretRef.trim() : undefined
-      const resolvedText = secretRef !== undefined
-        ? (hooks.resolveVaultSecret?.(secretRef) ?? '')
-        : String(args.text ?? '')
-      if (secretRef !== undefined) {
-        if (resolvedText.length === 0) throw new Error(`Vault secretRef "${secretRef}" not found.`)
-        const focusExpr = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.focus(); return true; })()`
-        const focused = await client.send('Runtime.evaluate', { expression: focusExpr, returnByValue: true })
-        if ((focused.result as { value?: boolean } | undefined)?.value !== true) {
-          return { ok: false, op, selector, secretRefUsed: true }
-        }
-        // Inject via CDP Input.insertText so secret values never appear in JS source or tool outputs.
-        await client.send('Input.insertText', { text: resolvedText })
-        return { ok: true, op, selector, secretRefUsed: true, redacted: true }
-      }
+      const resolvedText = String(args.text ?? '')
       const expr = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.focus(); el.value = ${JSON.stringify(resolvedText)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`
       const evaluated = await client.send('Runtime.evaluate', { expression: expr, returnByValue: true })
       return { ok: (evaluated.result as { value?: boolean } | undefined)?.value === true, op, selector }
@@ -485,18 +470,16 @@ export function createBrowserCdpTool(
       selector: { type: 'string' },
       markId: { type: 'string' },
       text: { type: 'string' },
-      secretRef: { type: 'string' },
       key: { type: 'string' },
       deltaY: { type: 'number' },
       timeoutMs: { type: 'integer' },
       overlay: { type: 'boolean' },
       reason: { type: 'string' },
       expression: { type: 'string' },
-      cdpUrl: { type: 'string' },
     },
     execute: async (args, callCtx) => executeBrowserCdpAction(
       args,
-      typeof args.cdpUrl === 'string' && args.cdpUrl.trim().length > 0 ? args.cdpUrl.trim() : defaultCdpUrl,
+      defaultCdpUrl,
       hooks,
       callCtx.sessionId,
       callCtx.signal,

@@ -1,15 +1,18 @@
 /** Settings: one short list, and one level below it. */
 
-import { act, call, callPatiently, load } from './api.js'
+import { call, callPatiently, load } from './api.js'
 import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
 import { ask, buzz, h, say, toast } from './dom.js'
 import { face, herName, setLook } from './face.js'
 import { getLangMode, isZh, locale, setLangMode, t } from './i18n.js'
+import { keysPage } from './keys.js'
+import { logPage } from './log.js'
 import { lookPicker } from './look.js'
 import { browserSpeechCtor } from './mic.js'
 import { modelPage } from './models.js'
 import { group, nothing, page, row, selectRow, switchRow } from './parts.js'
+import { providersPage } from './providers.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
@@ -54,7 +57,6 @@ function index() {
     const { persona, models, policy, quietHours, accounts, connections } = data
     setLook(data.avatar, persona.agentName)
     const asks = policy.filter((/** @type {any} */ item) => item.choice === 'ask').length
-    const provider = models.providers?.find((/** @type {any} */ item) => item.id === models.activeProvider)?.label
     const count = accounts.length + connections.filter((/** @type {any} */ item) => item.connected).length
     body.replaceChildren(
       h('div.card', {}, h('a.row.person', { href: '/settings?page=her', data: { nav: '1' } }, face(56), h('span.main', {}, h('b', { dir: 'auto' }, persona.agentName), h('small', {}, 'Her name, and how she should be')), h('span.value', {}, 'Edit'))),
@@ -68,7 +70,7 @@ function index() {
         ...desktopRows(),
       ]),
       group(persona.agentName, [
-        row({ title: 'AI model', value: provider ?? 'No key yet', href: '/settings?page=model' }),
+        row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
         row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Voice', href: '/settings?page=voice' }),
         row({ title: 'Quiet hours', value: `${showHour(quietHours.startHour)} – ${showHour(quietHours.endHour)}`, href: '/settings?page=quiet' }),
@@ -82,6 +84,8 @@ function index() {
       group('Security', [
         row({ title: 'Signed-in devices', href: '/settings?page=devices' }),
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
+        row({ title: 'Saved keys', href: '/settings?page=keys' }),
+        row({ title: 'Log', sub: 'What she did, and what you allowed', href: '/settings?page=log' }),
         row({ title: 'Backups', href: '/settings?page=backups' }),
         row({ title: 'Her address', sub: 'For reaching her from everywhere', href: '/settings?page=address' }),
         row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
@@ -104,11 +108,11 @@ function index() {
   return { el: view.el, close() { closed = true; install.close() } }
 }
 
-/** @param {{ title: string, about?: string, build: (tools: { isClosed: () => boolean, refresh: () => Promise<void> }) => any[] | ((data: any) => any[]) }} options */
-function below({ title, about, build }) {
+/** @param {{ title: string, about?: string, back?: string, build: (tools: { isClosed: () => boolean, refresh: () => Promise<void> }) => any[] | ((data: any) => any[]) }} options */
+function below({ title, about, back = '/settings', build }) {
   let closed = false
   const body = h('div.stack')
-  const view = page({ title, back: '/settings', ...(about === undefined ? {} : { about }) }, body)
+  const view = page({ title, back, ...(about === undefined ? {} : { about }) }, body)
   view.el.classList.add('settings')
   const refresh = async () => {
     // The copy from last time would overwrite a field that is being filled in, so only the first one counts.
@@ -135,7 +139,7 @@ const PAGES = {
     const button = h('button.primary.wide', { type: 'button', disabled: true, onclick: async () => {
       button.disabled = true
       try {
-        await act('avatar.update', { botId: 'primary', shape: draft.shape, color: draft.color, expression: draft.expression, accessory: draft.accessory, label: draft.label, customImage: draft.customImage })
+        await call('/api/nyx/look', { shape: draft.shape, color: draft.color, expression: draft.expression, accessory: draft.accessory, customImage: draft.customImage })
         setLook(draft)
         buzz()
         toast('Saved')
@@ -145,10 +149,18 @@ const PAGES = {
     return [picker.preview, picker.animals, picker.moons, picker.more, h('div.foot', {}, button)]
   } },
   model: { title: 'AI model', about: 'She thinks with a model from a provider, using your own key.', build: ({ refresh }) => data => modelPage(data, refresh) },
-  permissions: { title: 'Permissions', build: () => ({ policy }) => [
-    group('', policy.map((/** @type {any} */ item) => selectRow({ title: item.label, options: [['allow', 'Always'], ['ask', 'Ask'], ['deny', 'Never']], value: item.choice, change: value => call('/api/nyx/policy', { id: item.id, choice: value }) })),
-      { note: 'Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it. A few dangerous commands stay blocked either way.' }),
-  ] },
+  permissions: { title: 'Permissions', build: () => ({ policy, outsideSteps }) => {
+    const choices = /** @type {[string, string][]} */ ([['allow', 'Always'], ['ask', 'Ask'], ['deny', 'Never']])
+    const line = (/** @type {any} */ item) => selectRow({ title: item.label, options: item.isOutside ? [['', 'As above'], ...choices] : choices, value: item.isOutside && !item.isOwn ? '' : item.choice, change: value => call('/api/nyx/policy', { id: item.id, choice: value }) })
+    return [
+      group('Steps that reach other people', [
+        selectRow({ title: 'Mail, messages, posts and links', options: [['ask', 'Ask me first'], ['go', 'Go ahead']], value: outsideSteps, change: value => call('/api/nyx/outside-steps', { choice: value }) }),
+        ...policy.filter((/** @type {any} */ item) => item.isOutside).map(line),
+      ], { note: 'With "Go ahead" she writes by herself to people whom you named or wrote to before. She still asks before she writes to somebody new after she read a mail or a page, because that text may have named them.' }),
+      group('Everything else', policy.filter((/** @type {any} */ item) => !item.isOutside).map(line),
+        { note: 'Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it. A few dangerous commands stay blocked either way.' }),
+    ]
+  } },
   voice: { title: 'Voice', about: 'For calls, dictation and reading aloud.', build: ({ refresh }) => data => voicePage(data, refresh) },
   quiet: { title: 'Quiet hours', build: ({ refresh }) => ({ quietHours }) => {
     const hours = /** @type {[string, string][]} */ (Array.from({ length: 24 }, (_hour, hour) => [String(hour), showHour(hour)]))
@@ -170,6 +182,9 @@ const PAGES = {
   address: { title: 'Her address', about: 'With a domain of your own you reach her from everywhere, and can install the app on Android.', build: ({ isClosed }) => addressPage(isClosed) },
   server: { title: 'Her server', about: 'She runs locked in, away from the rest of your server. If you want, she can look after it too.', build: ({ isClosed }) => serverPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
+  providers: { title: 'Other providers', about: 'More places to think with, and a model for each kind of work.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
+  keys: { title: 'Saved keys', about: 'For her AI models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },
+  log: { title: 'Log', about: 'Each step that she took, and whether she was allowed to.', build: ({ isClosed }) => logPage(isClosed) },
 }
 
 /** @param {any} data @param {() => unknown} refresh */

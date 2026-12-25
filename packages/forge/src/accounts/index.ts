@@ -411,7 +411,7 @@ export class AccountBook {
   }
 
   /** Put a mail together for the owner to look at. */
-  async prepareMail(input: { readonly to?: unknown, readonly cc?: unknown, readonly bcc?: unknown, readonly subject?: string, readonly text: string, readonly answers?: string, readonly account?: string, readonly files?: readonly string[] }): Promise<{ readonly title: string, readonly target: string, readonly payload: Record<string, unknown> }> {
+  async prepareMail(input: { readonly to?: unknown, readonly cc?: unknown, readonly bcc?: unknown, readonly subject?: string, readonly text: string, readonly answers?: string, readonly account?: string, readonly files?: readonly string[] }): Promise<{ readonly title: string, readonly target: string, readonly payload: Record<string, unknown>, readonly people: readonly string[] }> {
     const original = input.answers === undefined || input.answers === '' ? undefined : await this.open(input.answers)
     const account = input.account === undefined && original !== undefined ? original.account : this.mailAccount(input.account)
     const given = parseRecipients(input.to)
@@ -423,6 +423,7 @@ export class AccountBook {
     const files = (input.files ?? []).map((path) => { const { content, name } = this.attach(path); return { path, name, size: content.length, sha256: createHash('sha256').update(content).digest('hex') } })
     const show = (list: readonly MailAddress[]): string => list.map(showAddress).join(', ')
     return {
+      people: [to, parseRecipients(input.cc), parseRecipients(input.bcc)].flat().map(item => item.address),
       title: subject || 'Mail without a subject',
       target: show(to),
       payload: {
@@ -448,7 +449,19 @@ export class AccountBook {
     return { content: readFileSync(real), name: basename(real) }
   }
 
-  /** Send what the owner said yes to. Only their yes leads here. */
+  /** Whether a mail from one of the owner's accounts went to this address before. */
+  async hasWrittenTo(address: string): Promise<boolean> {
+    const wanted = address.toLowerCase()
+    const seen = await Promise.all(this.all().filter(item => item.imap !== undefined).map(account => this.withMailbox(account, async (imap) => {
+      await imap.select(await pickFolder(imap, 'sent'))
+      // The server also finds a part of an address, so the whole one is compared here.
+      const mails = await imap.fetch((await imap.search({ to: address })).slice(0, 5), 8000)
+      return mails.some(({ content }) => { const { to, cc } = parseMail(content); return [...to, ...cc].some(item => item.address.toLowerCase() === wanted) })
+    }).catch(() => false)))
+    return seen.includes(true)
+  }
+
+  /** Send what the owner said yes to, or what they let her send by herself. */
   async send(payload: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
     const account = this.mailAccount(String(payload.from ?? ''))
     if (account.smtp === undefined) throw new Error('This account can\'t send mail.')

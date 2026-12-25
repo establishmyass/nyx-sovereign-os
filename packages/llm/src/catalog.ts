@@ -166,6 +166,8 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     baseUrl: 'https://api.githubcopilot.com',
     baseUrlEnv: 'COPILOT_BASE_URL',
     apiKeyEnvs: ['COPILOT_GITHUB_TOKEN'],
+    // What the sign-in in the app brings back.
+    oauthTokenEnvs: ['GITHUB_COPILOT_TOKEN'],
     flatRatePlan: true,
     supportsLiveModels: true,
     docsUrl: 'https://docs.github.com/copilot',

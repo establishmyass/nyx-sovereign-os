@@ -256,7 +256,7 @@ export async function dispatchWebhookDevice(
   }
 
   try {
-    const res = await fetchWithTimeout(parsed.toString(), { method: 'POST', headers, body: bodyText }, options.timeoutMs, options.signal)
+    const res = await fetchWithTimeout(parsed.toString(), { method: 'POST', headers, body: bodyText, redirect: 'manual' }, options.timeoutMs, options.signal)
     const raw = await res.text()
     const bounded = truncateUtf8Bytes(scrubSecrets(raw, usedSecrets), options.maxResponseBytes)
     return {

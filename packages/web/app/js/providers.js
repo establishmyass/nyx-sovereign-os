@@ -1,0 +1,132 @@
+/** AI providers beyond the usual ones, addresses of the owner's own, and a model for each kind of work. */
+
+import { call } from './api.js'
+import { ask, chooseFrom, h, say, toast, when } from './dom.js'
+import { t } from './i18n.js'
+import { group, nothing, row } from './parts.js'
+
+/** Names stay as they are in every language. @param {string} name */
+const named = name => h('span', { dir: 'auto' }, name)
+/** @param {string} id @param {string} label @param {Record<string, unknown>} props */
+const field = (id, label, props) => h('div', {}, h('label', { for: id }, label), h('input', { id, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', ...props }))
+/** @param {string} id @param {string} label @param {[string, string][]} options @param {string} [value] */
+const choice = (id, label, options, value) => h('div', {}, h('label', { for: id }, label), h('select', { id, name: id }, options.map(([key, name]) => h('option', { value: key, selected: key === value }, name))))
+
+/** @param {() => boolean} isClosed */
+export function providersPage(isClosed) {
+  const body = h('div.stack')
+  /** @type {any} */
+  let data
+
+  async function refresh() {
+    try {
+      data = await call('/api/models')
+      if (!isClosed()) show()
+    } catch (error) {
+      if (data === undefined && !isClosed()) body.replaceChildren(nothing('This needs a connection.'))
+      else say(error)
+    }
+  }
+  /** Do something, and show what came of it. @param {() => Promise<any>} work */
+  const then = async (work) => {
+    try { const { words } = await work(); if (words) toast(words); await refresh() } catch (error) { say(error) }
+  }
+
+  /** @param {any} provider @param {string} work */
+  async function chooseModel(provider, work) {
+    const select = h('select', { id: 'model', name: 'model' })
+    const list = h('div', {}, h('label', { for: 'model' }, 'Model'), select)
+    const other = h('label', { for: 'other' })
+    const fill = (/** @type {{ id: string, name: string }[]} */ models) => {
+      select.replaceChildren(...models.map(model => h('option', { value: model.id, selected: model.id === select.value }, model.name)))
+      list.hidden = models.length === 0
+      other.textContent = t(models.length === 0 ? 'Name of the model' : 'Or the name of another one')
+    }
+    fill(provider.models)
+    // What it offers today, which may be more than she knows.
+    void call('/api/models/look', { id: provider.id }).then(({ models }) => { if (models.length > 0) fill(models) }, () => undefined)
+    const done = await ask({
+      title: provider.name,
+      about: 'She asks it something short first. If it doesn\'t answer, nothing changes.',
+      fields: [list, h('div', {}, other, h('input', { id: 'other', type: 'text', name: 'other', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }))],
+      action: 'Use it',
+      submit: async (form) => {
+        const model = String(form.get('other')).trim() || String(form.get('model') ?? '')
+        toast((await call('/api/models/work', { id: work, route: `${provider.id}/${model}` })).words)
+      },
+    })
+    if (done) await refresh()
+  }
+  /** @param {{ id: string, label: string, isUsual: boolean }} work */
+  const chooseProvider = ({ id, label, isUsual }) => {
+    const ready = data.providers.filter((/** @type {any} */ item) => item.configured)
+    if (ready.length === 0) { toast('Add a key first.'); return }
+    void chooseFrom({ title: label, about: 'Whose model should do this?', options: [
+      isUsual ? undefined : ['again', 'The usual one', () => then(() => call('/api/models/work', { id, route: '' }))],
+      ...ready.map((/** @type {any} */ item) => /** @type {[any, string, () => unknown]} */ (['spark', item.name, () => chooseModel(item, id)])),
+    ] })
+  }
+
+  /** A key for a provider that she knows, or the address of one at home. @param {any} provider */
+  async function editKnown(provider) {
+    const region = provider.regions.find((/** @type {any} */ item) => item.address === provider.address)
+    const done = await ask({
+      title: provider.name,
+      about: h('p', {}, provider.needsKey ? 'She tries the key first. It is stored encrypted on your server and never shown again.' : 'It runs on a computer of yours. Write the address where your server reaches it.', provider.page === '' ? '' : ' ', provider.page === '' ? '' : h('a', { href: provider.page, target: '_blank', rel: 'noopener noreferrer' }, 'Make a key there')),
+      fields: [
+        provider.needsKey ? '' : field('address', 'Address', { type: 'text', name: 'address', inputmode: 'url', required: true, value: provider.address }),
+        field('key', !provider.needsKey ? 'Key, if it needs one' : provider.configured ? 'New key, or empty to keep the one from before' : 'Key', { type: 'password', name: 'key', required: provider.needsKey && !provider.configured }),
+        provider.regions.length === 0 ? '' : choice('address', 'Where your account is', provider.regions.map((/** @type {any} */ item) => [item.address, item.name]), region?.address),
+      ],
+      action: 'Save',
+      submit: async form => { toast((await call('/api/models/provider', { id: provider.id, key: form.get('key'), address: form.get('address') ?? '' })).words) },
+    })
+    if (done) await refresh()
+  }
+  /** @param {any} [provider] */
+  async function editOwn(provider) {
+    const done = await ask({
+      title: provider === undefined ? 'An address of your own' : provider.name,
+      about: 'Any program or service that answers like one of the big providers, for example a model on a computer of yours. She tries it first.',
+      fields: [
+        field('own-name', 'Name', { type: 'text', name: 'name', maxlength: 40, required: true, value: provider?.name ?? '' }),
+        field('own-address', 'Address', { type: 'text', name: 'address', inputmode: 'url', required: true, placeholder: 'http://192.168.1.20:8000/v1', value: provider?.address ?? '' }),
+        field('own-key', provider === undefined ? 'Key, if it needs one' : 'New key, or empty to keep the one from before', { type: 'password', name: 'key' }),
+        field('own-model', 'Model, or empty to let her look', { type: 'text', name: 'model' }),
+        choice('protocol', 'It answers like', [['openai', 'OpenAI, as most do'], ['anthropic', 'Anthropic'], ['gemini', 'Google Gemini']], provider?.protocol),
+      ],
+      action: 'Save',
+      submit: async form => { toast((await call('/api/models/own', { id: provider?.id, ...Object.fromEntries(form) })).words) },
+    })
+    if (done) await refresh()
+  }
+  const addKnown = () => chooseFrom({ title: 'Add a provider', about: 'Which one is it?', options: data.providers.filter((/** @type {any} */ item) => !item.configured && !item.isUsual).map((/** @type {any} */ item) => ['plus', item.name, () => editKnown(item), item.needsKey ? {} : { sub: 'On a computer of yours' }]) })
+  /** @param {any} provider */
+  const openProvider = provider => chooseFrom({ title: provider.name, options: [
+    ['check', 'Test it', () => { toast('Asking…'); return then(() => call('/api/models/test', { id: provider.id })) }],
+    ['spark', 'Use it for everything', () => chooseModel(provider, 'all')],
+    ['edit', provider.isOwn ? 'Change it' : provider.needsKey ? 'Change the key' : 'Change the address', () => provider.isOwn ? editOwn(provider) : editKnown(provider)],
+    ['trash', 'Remove', async () => {
+      if (await ask({ title: `Remove ${provider.name}?`, about: 'She forgets its key. Work that used it goes back to the usual model.', action: 'Remove', danger: true, submit: () => call('/api/models/remove', { id: provider.id }) })) await refresh()
+    }, { danger: true }],
+  ] })
+
+  function show() {
+    const added = data.providers.filter((/** @type {any} */ item) => item.configured && !item.isUsual)
+    body.replaceChildren(
+      data.resting.length === 0 ? '' : group('Resting', data.resting.map((/** @type {any} */ item) => row({ title: named(item.name), sub: `Until ${when(item.until)}`, value: 'Use it now', onclick: () => then(() => call('/api/models/resume', { id: item.id })) })), { note: 'After too many requests, or when an account is empty, she leaves a provider alone for a while and uses another one.' }),
+      group('A model for each kind of work', [
+        ...data.work.map((/** @type {any} */ work) => row({ title: work.label, sub: h('small', { dir: 'auto' }, work.provider), value: named(work.model), onclick: () => chooseProvider(work) })),
+        row({ title: 'One model for everything', onclick: () => chooseProvider({ id: 'all', label: 'One model for everything', isUsual: data.work.every((/** @type {any} */ work) => work.isUsual) }) }),
+      ], { note: 'Fast, Mixed and Best on the page before set these for you. A change here counts for one kind of work.' }),
+      group('More providers', [
+        ...added.map((/** @type {any} */ item) => row({ title: named(item.name), value: 'Saved', onclick: () => openProvider(item) })),
+        row({ title: 'Add a provider', sub: 'Mistral, Kimi, GLM, Qwen, Groq and others', onclick: addKnown }),
+        row({ title: 'Add an address of your own', sub: 'A model at home, or a service that isn\'t in the list', onclick: () => editOwn() }),
+      ], { note: 'She uses them only for the work that you choose above. For an address of your own she counts an estimated price toward the daily limit.' }),
+    )
+  }
+  body.append(nothing('Looking…'))
+  void refresh()
+  return [body]
+}

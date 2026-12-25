@@ -49,6 +49,8 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly describe?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Who else will see what this step changes, such as people with a share link. Undefined when nobody does. */
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
+  /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */
+  readonly needsYes?: (args: Readonly<Record<string, unknown>>) => string | undefined
   readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
 }
 
