@@ -63,7 +63,7 @@ GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 an
 | --- | --- |
 | Install updates | What `apt` offers from the sources that the server already uses. The list is part of the question, and nothing is removed. |
 | Restart a service | One that runs now, such as `nginx`. |
-| Restart her own containers | Herself, her browser or her web server. |
+| Restart her own containers | Herself, her workspace, her browser or her web server. |
 | Clean up the disk | Downloaded packages, system logs older than 30 days, Docker images without a name, and old build files. No data, volumes or backups. |
 | Update herself | `nyx update`, for exactly the version in the question, with a backup first. |
 | Make a backup | `nyx backup`. |
@@ -105,6 +105,13 @@ GitHub starts this setup for every pull request and uses it: sign-in, a page in 
 
 **Her browser** locks every website in, and needs user namespaces on the server for that. Most servers have them. Where they are missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
 
+**Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
+
+- **What keeps it apart:** it holds no memory, key or sign-in, and has a network of its own. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
+- **What she installs** stays through updates and restarts: Debian packages with `apt-get install`, and programs for Python and Node.
+- **What it may use:** a third of the server's memory, at least 700 MB. Set `NYX_WORKSPACE_MEMORY=2g` in `.env` for another amount. When a program needs more, or fills the disk, it is stopped, and Nyx goes on.
+- **Your own server at home:** from her workspace she can't open other computers in your network. Connect them as devices in the app instead.
+
 **A program on the server itself**, such as a local model, is `http://host.docker.internal:<port>` for her. The firewall lets her containers reach the ports that `.env` names like this. For another one, run `ufw allow from 172.16.0.0/12 to any port <port> proto tcp`.
 
 **Tailscale**, as another way to reach the server: set `TAILSCALE_AUTHKEY` and `COMPOSE_PROFILES=browser,tailnet` in `.env`, then `./sovereignctl start`.
@@ -121,7 +128,7 @@ It needs Node 24 or newer in `/usr/local/bin` or `/usr/bin`, and pnpm for the bu
 
 The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080` as unprivileged user `sovereign` with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, and `PrivateTmp=true`.
 
-## 4. The app (`/`) and the advanced view (`/cockpit`)
+## 4. The app
 
 Open `https://<your-domain>/` and sign in (see section 4a). The app has four screens: Chat, Activity, Nyx and Devices.
 
@@ -130,7 +137,7 @@ Open `https://<your-domain>/` and sign in (see section 4a). The app has four scr
 - **Share to Nyx:** once installed, she appears in Android's share menu for text, pictures and documents.
 - **For developers:** the app is plain HTML, CSS and JavaScript in `packages/web/app`, with no build step. The server allows no code from anywhere else, and a changed file makes every phone load the new version.
 
-The earlier cockpit is the advanced view at `/cockpit` (and `/sovereign`). It keeps every setting, and this is what it holds:
+The earlier view at `/cockpit` is gone. Its address leads into the app, which has everything from it that people use.
 
 ### 4a. Sign-in
 
@@ -142,13 +149,6 @@ The earlier cockpit is the advanced view at `/cockpit` (and `/sovereign`). It ke
 
 **Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working, because they were signed with the start-up token.
 
-### In the advanced view
-
-It opens in English. **中文** at the top changes it to Chinese, and the device remembers that.
-
-- **Everyday:** Chat with helpers and her computer, Projects and routines, Models, Memory and promises, Plugins and skills (also for your own documents).
-- **Everything else:** Soul & Tuning, Studio & Team, Cortex & Research, Sovereign Forge, Sentinel Security with the vault, Overview & Pulse, Mesh & IoT, Router & Omnichannel.
-
 ## 5. Models: API keys, and optional plan sign-in
 
 Models use **API keys only** by default. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`.
@@ -157,11 +157,11 @@ The rest of this section applies only after you set `NYX_ALLOW_PLAN_SIGN_IN=true
 
 Flat-rate subscriptions and coding plans are billed at \$0 marginal cash against `SOVEREIGN_DAILY_BUDGET_USD` while tracking estimated API value saved across 29+ presets:
 
-- **Claude Max**: `ANTHROPIC_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` (or OAuth PKCE / Refresh Token)
-- **ChatGPT Pro (\$100)**: `OPENAI_OAUTH_TOKEN` / `OPENAI_API_KEY` (or OAuth PKCE / Refresh Token)
-- **Gemini Ultra (5x)**: `GOOGLE_OAUTH_ACCESS_TOKEN` / `GEMINI_API_KEY` (or OAuth PKCE / Refresh Token)
+- **Claude Max**: `ANTHROPIC_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`
+- **ChatGPT Pro (\$100)**: `OPENAI_OAUTH_TOKEN` / `OPENAI_API_KEY`
+- **Gemini Ultra (5x)**: `GOOGLE_OAUTH_ACCESS_TOKEN` / `GEMINI_API_KEY`
 - **X Premium**: `XAI_OAUTH_TOKEN` / `XAI_API_KEY`
-- **GitHub Copilot**: built-in Device Code flow in `Models & Providers`
+- **GitHub Copilot**: sign in with a code, in the app under **Settings**, **AI model**, after you turn on the plan sign-in there
 - **DeepSeek API / Magpie Pool / Kimi Code / GLM Coding / Volcengine Ark / Qwen Token Plan**
 
 ## 6. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
@@ -172,7 +172,7 @@ In the app, open **Connections**, press **Connect a computer**, and run the line
 
 **Nyx answers only you.** Every chat app has a list of your own account ids, and an empty list lets nobody in:
 `TELEGRAM_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_USER_IDS`, `SLACK_ALLOWED_USER_IDS`, `FEISHU_ALLOWED_USER_IDS`, `WHATSAPP_ALLOWED_PHONES`.
-If you don't know your id, write to her once and open the channel list in the cockpit, which shows who was turned away.
+If you don't know your id, write to her once and open **Connections** in the app, which shows who got no answer.
 What a stranger writes is not saved.
 
 **Rooms are different from private chats.** In a group, channel or thread that other people can read, Nyx has none of your
@@ -190,8 +190,9 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ## 8. Operations
 
 ```sh
-./sovereignctl backup                  # archive sovereign_data volume (0600)
-./sovereignctl restore <file.tar.gz>   # restore sovereign_data volume
+./sovereignctl backup                  # her memory, settings and files in one archive (0600)
+./sovereignctl restore <file.tar.gz>   # put them back
+./sovereignctl logs workspace          # what happened in her workspace
 ./sovereignctl logs sovereign          # tail live logs
 ./sovereignctl setup-link              # link to set your password and authenticator app
 ./sovereignctl auth status             # devices and recovery codes

@@ -3,9 +3,8 @@
  * @module @nyx-os/web/library-routes
  */
 
-import { createReadStream } from 'node:fs'
 import type { ServerResponse } from 'node:http'
-import { basename, extname } from 'node:path'
+import { extname } from 'node:path'
 import { pipeline } from 'node:stream'
 import { LostCellsError, type ArtifactRecord, type NyxAgentService, type TrackerRecord } from '@nyx-os/agent'
 import { writeJson, writeText, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
@@ -55,9 +54,11 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
   const list = (value: unknown): { readonly [name: string]: readonly unknown[] } | undefined => Array.isArray(value) ? { value } : undefined
 
   return [
-    get('/api/library', (_url, res) => {
+    get('/api/library', async (_url, res) => {
       const { library } = agent()
-      writeJson(res, 200, { ok: true, items: [...library.listTrackers().map(tracker), ...library.listPages().map(page)], files: agent().listFiles(60) })
+      // Her workspace can be starting. The rest is here all the same.
+      const files = await agent().listFiles(60).catch(() => [])
+      writeJson(res, 200, { ok: true, items: [...library.listTrackers().map(tracker), ...library.listPages().map(page)], files })
     }),
     get('/api/library/item', (url, res) => {
       const { library } = agent()
@@ -77,17 +78,17 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       if (file === undefined) { writeJson(res, 404, { ok: false, error: 'This is gone.' }); return }
       writeText(res, 200, file.type, file.content, { 'content-disposition': asFile(file.name, 'attachment'), 'content-security-policy': PAGE_CSP })
     }),
-    get('/api/library/file', (url, res) => {
-      const file = agent().findFile(url.searchParams.get('path') ?? '')
+    get('/api/library/file', async (url, res) => {
+      const file = await agent().openFile(url.searchParams.get('path') ?? '').catch(() => undefined)
       if (file === undefined) { writeJson(res, 404, { ok: false, error: 'This file is gone.' }); return }
-      const type = SHOWN[extname(file.path).toLowerCase()]
+      const type = SHOWN[extname(file.name).toLowerCase()]
       res.writeHead(200, {
         'content-type': type ?? 'application/octet-stream', 'content-length': file.size, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'SAMEORIGIN',
-        'content-disposition': asFile(basename(file.path), type === undefined || url.searchParams.has('save') ? 'attachment' : 'inline'),
+        'content-disposition': asFile(file.name, type === undefined || url.searchParams.has('save') ? 'attachment' : 'inline'),
         // A browser's own viewer for PDF doesn't work in a sandbox. It runs nothing with the sign-in of this server.
         ...(type === 'application/pdf' ? {} : { 'content-security-policy': PAGE_CSP }),
       })
-      pipeline(createReadStream(file.path, { end: Math.max(0, file.size - 1) }), res, () => undefined)
+      pipeline(file.content, res, () => undefined)
     }),
     post('/api/library/tracker', (body) => {
       const id = text(body.id)

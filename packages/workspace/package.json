@@ -1,0 +1,14 @@
+{
+  "name": "@nyx-os/workspace",
+  "version": "4.1.0",
+  "description": "The place where Nyx runs programs and keeps files: a folder on this computer, or a container of its own behind a door.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "dependencies": {
+    "@nyx-os/kernel": "workspace:*",
+    "@nyx-os/memory": "workspace:*"
+  }
+}

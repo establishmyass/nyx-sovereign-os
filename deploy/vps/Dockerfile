@@ -1,5 +1,6 @@
-# The image of Nyx for your own server.
-# Runs strictly as non-root user `sovereign` (UID 10001) using the pure `@nyx-os/cli` binary.
+# The images for your own server.
+# `runtime` is Nyx herself. She runs as a user without rights (10001).
+# `workspace` is where she runs programs and keeps files. It holds nothing of hers, and her programs run as another user (10003).
 
 FROM node:24-trixie-slim AS builder
 
@@ -17,6 +18,48 @@ WORKDIR /app
 COPY . .
 
 RUN pnpm install --frozen-lockfile && pnpm run build
+
+FROM node:24-trixie-slim AS workspace
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      file \
+      git \
+      iproute2 \
+      jq \
+      less \
+      nftables \
+      openssh-client \
+      procps \
+      python3 \
+      python3-pip \
+      python3-venv \
+      ripgrep \
+      sqlite3 \
+      unzip \
+      xz-utils \
+      zip \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --gid 10003 nyx \
+  && useradd --uid 10003 --gid 10003 --home-dir /var/lib/nyx-workspace/home --no-create-home --shell /bin/bash nyx \
+  && mkdir -p /workspace /data/sovereign \
+  && chown 10003:10003 /workspace \
+  # A login shell starts with a path of its own, which knows nothing of what she installed for herself.
+  && echo 'export PATH="$HOME/.local/bin:$PATH"' > /etc/profile.d/nyx.sh \
+  # Old chats and plans name her files by the place where they were before.
+  && ln -s /workspace /data/sovereign/workspace
+
+COPY deploy/vps/workspace/close-network deploy/vps/workspace/try-network /usr/local/lib/nyx/
+COPY deploy/vps/workspace/entrypoint.sh /usr/local/lib/nyx/entrypoint.sh
+COPY deploy/vps/workspace/apt-get /usr/local/bin/apt-get
+RUN ln -s apt-get /usr/local/bin/apt && ln -s apt-get /usr/local/bin/sudo
+COPY --from=builder /app/packages/kernel /app/packages/kernel
+COPY --from=builder /app/packages/memory /app/packages/memory
+COPY --from=builder /app/packages/workspace /app/packages/workspace
+
+WORKDIR /workspace
+CMD ["/usr/local/lib/nyx/entrypoint.sh"]
 
 FROM node:24-trixie-slim AS runtime
 
@@ -38,7 +81,7 @@ COPY --from=builder /app /app
 
 ENV NODE_ENV=production
 ENV NYX_HOME=/data/sovereign
-# Where Nyx may change files without asking. Never point it at /app, which holds her own program.
+# Without the container for her workspace. Never point it at /app, which holds her own program.
 ENV NYX_WORKSPACE=/data/sovereign/workspace
 ENV NYX_CDP_URL=http://browser-vault:9222
 

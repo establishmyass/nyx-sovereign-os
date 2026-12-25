@@ -200,7 +200,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         persona: memory().getPersona(),
         avatar: memory().getBotAvatar('primary'),
         outsideSteps: settings().get('outsideSteps') === 'go' ? 'go' : 'ask',
-        policy: readPolicy(settings()).filter(group => !HIDDEN_GROUPS.has(group.id)),
+        policy: readPolicy(settings(), kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true).filter(group => !group.isHidden),
         quietHours: pulse().quietHours,
         models: {
           choice: readModelChoice(router()),

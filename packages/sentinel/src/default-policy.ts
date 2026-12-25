@@ -14,6 +14,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     id: 'commands',
     label: 'Run commands on the server',
     defaultAction: 'ask',
+    whenSeparate: { label: 'Run programs and change files in her workspace' },
     rules: [
       { toolPattern: '^process_manage$', argEquals: { op: ['list', 'logs'] }, exempt: true },
       { toolPattern: '^bash_exec$', looksOnly: 'command', exempt: true },
@@ -30,6 +31,8 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     id: 'files',
     label: 'Change files outside her workspace',
     defaultAction: 'ask',
+    // Outside of it there is only the system of her own container.
+    whenSeparate: 'hidden',
     rules: [{ toolPattern: '^fs_(?:write|edit)$', pathOutsideWorkspace: 'path' }],
     reason: 'She wants to change a file outside her workspace.',
   },
@@ -49,10 +52,11 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     defaultAction: 'ask',
     isOutside: true,
     rules: [
+      { toolPattern: '^(?:bash_exec|process_manage)$', sendsOut: 'command' },
       { toolPattern: '^channel_send$', argPresent: ['to'] },
       { toolPattern: '^channel_send$', argPresent: ['targetId'] },
     ],
-    reason: 'She wants to send a message to someone other than you.',
+    reason: 'She wants to send something to other people.',
   },
   {
     id: 'mailbox',
@@ -116,12 +120,21 @@ export function readOwnChoices(saved: unknown): Record<string, SentinelAction> {
  * What counts for each group now. `outsideSteps` is the owner's one choice for every step that reaches other people:
  * `go` lets her go ahead, and anything else means that she asks.
  */
-export function readPolicy(settings: { get(name: string): unknown }): PolicyChoice[] {
+export function readPolicy(settings: { get(name: string): unknown }, isSeparate: boolean = false): PolicyChoice[] {
   const own = readOwnChoices(settings.get('policy'))
   const mayGo = settings.get('outsideSteps') === 'go'
-  return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside }) => ({
-    id, label, choice: own[id] ?? (isOutside === true && mayGo ? 'allow' : defaultAction), isOutside: isOutside === true, isOwn: own[id] !== undefined,
-  }))
+  return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside, isHidden, whenSeparate }) => {
+    const hers = isSeparate ? whenSeparate : undefined
+    const isOpen = hers !== undefined || (isOutside === true && mayGo)
+    return {
+      id,
+      label: typeof hers === 'object' ? hers.label : label,
+      choice: hers === 'hidden' ? 'allow' : own[id] ?? (isOpen ? 'allow' : defaultAction),
+      isOutside: isOutside === true,
+      isOwn: own[id] !== undefined,
+      isHidden: isHidden === true || hers === 'hidden',
+    }
+  })
 }
 
 export const policyActions = (choices: readonly PolicyChoice[]): Record<string, SentinelAction> => Object.fromEntries(choices.map(({ id, choice }) => [id, choice]))
@@ -139,5 +152,6 @@ export function buildPolicyRules(
     ...matcher,
     action: exempt === true ? 'allow' as const : (overrides[group.id] ?? group.defaultAction),
     reason: group.reason,
+    group: group.id,
   })))
 }
