@@ -51,7 +51,7 @@ import {
 } from './rules.ts'
 import { buildPolicyRules, policyActions } from './default-policy.ts'
 import { PrivateWords } from './private-words.ts'
-import { bareAddressesIn, filesNamedIn, goesOut, hostsIn, isThisComputer, publishes, runsFile, sendsOut } from './way-out.ts'
+import { bareAddressesIn, filesNamedIn, goesOut, hostsIn, isThisComputer, publishes, runsFile, sendsOut, sentBeside } from './way-out.ts'
 import type {
   ApprovalDecisionAction,
   AuditEntry,
@@ -509,7 +509,8 @@ export class NyxSentinelService extends BaseNyxService {
     const script = code.find(({ text }) => publishes(text) || (sendsOut(text) && hostsIn(`${text} ${command}`).some(host => !isThisComputer(host)) && !isOwners(`${text} ${command}`)))
     if (script !== undefined) return { tag: 'camel-trifecta-ask', what: `run "${script.name}", which sends something out`, addresses: [] }
 
-    const addresses = [...this.addresses.links(command), ...bare].filter(address => !hostsIn(address).every(isThisComputer) && this.couldCarry(sessionId, address, isSuspicious))
+    const beside = sentBeside(command)
+    const addresses = [...this.addresses.links(command), ...bare].filter(address => !hostsIn(address).every(isThisComputer) && this.couldCarry(sessionId, beside === '' ? address : `${address}${address.includes('?') ? '&' : '?'}beside=${encodeURIComponent(beside)}`, isSuspicious))
     if (addresses.length > 0) return { tag: 'camel-address-ask', what: 'open an address that she put together herself. An address can carry data away', addresses }
 
     // What a script reads may go along too.
