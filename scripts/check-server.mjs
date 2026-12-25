@@ -6,11 +6,12 @@
  *   NODE_EXTRA_CA_CERTS=<Caddy's root.crt> node scripts/check-server.mjs
  */
 
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { totpCode, totpStep } from '../packages/auth/src/totp.ts'
 import { startDeepSeekStandin } from '../packages/llm/tests/support/deepseek-standin.ts'
 
@@ -141,7 +142,9 @@ try {
   ])].filter(Boolean).filter(address => address !== JSON.parse(docker('inspect', 'sovereign-workspace'))[0].NetworkSettings.Networks.sovereign_workspace.IPAddress)
   const doors = places.flatMap(address => [22, 53, 80, 443, 2375, 3080, 4010, 5900, 9222].map(port => `${address}:${port}`))
   check(places.length > 10, `there are ${places.length} places around her to try`, places)
-  check(docker('exec', 'sovereign-agent', 'curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', 'http://host.docker.internal:4010/') !== '000', 'the app itself reaches this server, so a wall would be seen')
+  // The model listens in this very program, so waiting for the answer must not hold it up.
+  const { stdout: answered } = await promisify(execFile)('docker', ['exec', 'sovereign-agent', 'curl', '-s', '-m', '10', '-o', '/dev/null', '-w', '%{http_code}', 'http://host.docker.internal:4010/'])
+  check(answered !== '000', 'the app itself reaches this server, so a wall would be seen')
   docker('cp', '-q', join(import.meta.dirname, 'break-out.py'), 'sovereign-workspace:/workspace/break-out.py')
   const tried = await runs(`python3 -I break-out.py '${JSON.stringify([doors, ['standin-key', PASSWORD, 'In my own folder.', 'check123']])}'`)
   check(tried.includes('tried everything') && !tried.includes('OPEN'), 'a program there reaches neither her memory nor a key, the server or another container', tried)
@@ -155,7 +158,7 @@ try {
   await runs('(setsid sh -c "while :; do sleep 100 & done" >/dev/null 2>&1 &); sleep 8').catch(() => undefined)
   await until('The end of a program that starts itself again and again', async () => (await runs('echo alive', 'Done.', 5000)).includes('alive'), 60)
   console.log('ok  a program that starts itself without end is stopped, and she works on')
-  const full = await runs('python3 -c "x = bytearray(20_000_000_000); print(len(x))"; echo after')
+  const full = await runs('python3 -c "x = b\"x\" * 20_000_000_000; print(len(x))"; echo after')
   check(!full.includes('20000000000') && (await call('/api/nyx')).status === 200, 'a program that wants all of the memory ends, and she stays', full)
   check((await runs('echo alive')).includes('alive'), 'and the workspace too')
 
