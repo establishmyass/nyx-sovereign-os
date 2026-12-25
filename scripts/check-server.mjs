@@ -143,7 +143,7 @@ try {
   const doors = places.flatMap(address => [22, 53, 80, 443, 2375, 3080, 4010, 5900, 9222].map(port => `${address}:${port}`))
   check(places.length > 10, `there are ${places.length} places around her to try`, places)
   // The model listens in this very program, so waiting for the answer must not hold it up.
-  const { stdout: answered } = await promisify(execFile)('docker', ['exec', 'sovereign-agent', 'curl', '-s', '-m', '10', '-o', '/dev/null', '-w', '%{http_code}', 'http://host.docker.internal:4010/'])
+  const { stdout: answered } = await promisify(execFile)('docker', ['exec', 'sovereign-agent', 'curl', '-s', '-m', '10', '-o', '/dev/null', '-w', '%{http_code}', '-H', 'authorization: Bearer standin-key', 'http://host.docker.internal:4010/v1/models'])
   check(answered !== '000', 'the app itself reaches this server, so a wall would be seen')
   docker('cp', '-q', join(import.meta.dirname, 'break-out.py'), 'sovereign-workspace:/workspace/break-out.py')
   const tried = await runs(`python3 -I break-out.py '${JSON.stringify([doors, ['standin-key', PASSWORD, 'In my own folder.', 'check123']])}'`)
