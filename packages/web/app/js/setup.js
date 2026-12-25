@@ -73,7 +73,7 @@ const STEPS = [
     build({ data: { you } }) {
       const name = h('input', { type: 'text', maxlength: 40, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'What she calls you', value: you.isChosen ? you.ownerTitle : '' })
       this.next = () => call('/api/setup/you', { ownerTitle: name.value })
-      return [name]
+      return [h('section.group', {}, name)]
     },
   },
   {
@@ -259,7 +259,7 @@ function oneStep(id) {
   next.onclick = () => leave(true)
 
   /** @param {Step} [step] */
-  const show = (step) => { if (closed || step === undefined) return; result.replaceChildren(resultOf(step)); button(step) }
+  const show = (step) => { if (closed || step === undefined) return; if (TRIABLE.includes(id)) result.replaceChildren(resultOf(step)); button(step) }
   const reload = async () => {
     const fresh = await call('/api/setup')
     if (closed) return
@@ -313,7 +313,7 @@ function overview() {
         return row({
           title: plan.short, href: `/what-works?step=${plan.id}`, lead: isTrying ? h('span.dotted.busy') : mark(step),
           sub: isTrying ? 'Trying it…' : h(step.state === 'broken' ? 'small.bad' : 'small', {}, step.words, step.at === undefined || !isTriable(step) ? '' : h('span.tried', {}, ` ${t(`Tried ${when(step.at)}.`)}`)),
-          value: ['you', 'first'].includes(plan.id) ? '' : STATE_WORDS[step.state],
+          value: ['you', 'first'].includes(plan.id) || step.state === 'untried' ? '' : STATE_WORDS[step.state],
         })
       })), h('p.note', {}, 'Each of them is tried with a real call, not only looked at.')),
       h('div.buttons', {}, data.isFinished ? '' : h('button.primary', { type: 'button', onclick: () => go(`/what-works?step=${(open ?? STEPS[0])?.id}`) }, open?.id === 'you' ? 'Start' : 'Go on'),
