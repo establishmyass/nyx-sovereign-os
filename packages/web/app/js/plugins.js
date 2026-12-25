@@ -68,6 +68,7 @@ async function addPlugin(wanted) {
       title: `Start ${said.name}?`, about: 'This runs a program from somebody else on her server. Add it only if you trust who made it.',
       fields: [
         h('div.code', {}, h('pre', {}, h('code', {}, said.sure))),
+        said.showsKey !== true ? '' : h('p.note', {}, 'Its key stands in the command, where other programs in her workspace can see it.'),
         said.needsHome !== true ? '' : h('label.check', {}, h('input', { type: 'checkbox', name: 'home' }), h('span', {}, 'It needs your home network. Let it reach that, and with it also her memory and keys.')),
       ],
       action: 'Start it', submit: form => { more = { ...wanted, isSure: true, ...(said.needsHome === true ? { isBesideHer: form.has('home') } : {}) } },
@@ -199,7 +200,7 @@ export function pluginScreen(id) {
         plugin.state === 'off' ? '' : row({ title: 'Try it again', sub: trouble, onclick: again }),
         plugin.place === '' ? '' : switchRow({ title: 'Let it reach your home network', sub: 'It can then also reach her memory and keys.', on: plugin.place === 'beside-her', change: isOn => place(plugin, isOn) }),
         plugin.way === '' ? '' : row({ title: plugin.way === 'token' ? 'Change the token' : plugin.isSignedIn ? 'Sign in again' : 'Sign in', onclick: adding(() => letInAgain(plugin), refresh) }),
-      ], { note: plugin.isProgram ? h('span', {}, h('code', {}, plugin.where), plugin.place === 'workspace' && plugin.where.includes('…') ? ' Its key stands in the command, where other programs in her workspace can see it.' : '') : '' }),
+      ], { note: plugin.isProgram ? h('span', {}, h('code', {}, plugin.where), plugin.place === 'workspace' && plugin.where.includes('…') ? [' ', t('Its key stands in the command, where other programs in her workspace can see it.')] : '') : '' }),
       group('What it can do', plugin.tools.map(tool => row({ title: tool.name.replace(/[-_]+/g, ' '), sub: tool.about }))),
       group('', [row({ title: 'Remove', danger: true, onclick: async () => {
         if (await ask({ title: `Remove ${plugin.name}?`, about: 'She loses its tools and forgets its keys. What is in the service itself stays.', action: 'Remove', danger: true, submit: () => call('/api/plugins/remove', { id }) })) go(LIST)

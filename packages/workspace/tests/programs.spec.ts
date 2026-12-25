@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { userOf } from '../src/door/programs.ts'
+import { forgetPlugin, userOf } from '../src/door/programs.ts'
 import { DoorWorkspace, LocalWorkspace, type RunningProgram, type Workspace } from '../src/index.ts'
 import { startDoorStandin, type DoorStandin } from './support/door-standin.ts'
 
@@ -161,10 +161,15 @@ describe.each(['folder', 'door'])('the program of a plugin in a %s', (kind) => {
 })
 
 describe('the user of a plugin', () => {
-  it('is always the same and never that of another one', () => {
+  it('is always the same and never that of another one', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'nyx-users-'))
     const list = join(folder, 'users')
     expect(['notes', 'home', 'notes', '__proto__'].map(name => userOf(list, name))).toEqual([20_001, 20_002, 20_001, 20_003])
+    // The next plugin with the name of a removed one starts with nothing of it.
+    const cleared: number[] = []
+    for (const name of ['notes', 'notes', 'nobody', '-']) await forgetPlugin(list, name, (user) => { cleared.push(user) })
+    expect(cleared).toEqual([20_001])
+    expect(['notes', 'home'].map(name => userOf(list, name))).toEqual([20_004, 20_002])
     expect(readFileSync(list, 'utf8')).toBe('notes 20001\nhome 20002\n__proto__ 20003\n')
     for (const bad of ['notes 0\n', 'notes 10003\n', 'notes 20001', 'notes 20001\nho', 'notes 20000\n', 'x 30000\n']) {
       writeFileSync(list, bad)

@@ -23,6 +23,7 @@ export class LocalWorkspace implements Workspace {
   isSeparate(): boolean { return false }
   run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown> { return this.jobs.run(job, args, signal) }
   async startProgram(program: ProgramToStart): Promise<RunningProgram> { return startBesideHer(program) }
+  async forgetProgram(): Promise<void> { /* What it kept lies with her own data, where the plugins clear up. */ }
   async save(folder: string, name: string, content: Buffer): Promise<string> { return saveWorkspaceFile(this.root, folder, name, content) }
   async take(path: string, most: number): Promise<{ readonly name: string, readonly content: Buffer }> { return takeWorkspaceFile(this.root, path, most) }
   async open(path: string): Promise<OpenFile | undefined> { return openWorkspaceFile(this.root, path) }
