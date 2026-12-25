@@ -33,7 +33,7 @@ describe('her browser', () => {
     expect(standin.hand).toContainEqual(expect.objectContaining({ type: 'rawKeyDown', key: 'A', commands: ['selectAll'] }))
     expect((await her.go('one', 'back')).text).toContain('about:blank')
     await expect(her.go('one', 'back')).rejects.toThrow('no page to go back to')
-    await expect(her.click('one', 7)).rejects.toThrow('Look at the page first')
+    await expect(her.click('one', 7)).rejects.toThrow('There is no number 7')
   }, 15_000)
 
   it('waits for an answer when the page asks something', async () => {

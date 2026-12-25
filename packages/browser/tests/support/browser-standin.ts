@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { crc32, deflateSync } from 'node:zlib'
-import { LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, type Mark } from '../../src/page-scripts.ts'
+import { AGAIN, FIELD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, type Mark } from '../../src/page-scripts.ts'
 
 type Said = Record<string, unknown>
 
@@ -20,6 +20,8 @@ export interface StandinPage {
   readonly text?: string
   /** What can be pressed or filled. One stands below the other, 40 pixels apart. */
   readonly marks?: readonly Partial<Mark>[]
+  /** The number of what has the keyboard. */
+  readonly keyboard?: number
   /** What a sign-in finds there. */
   /** Where the page went right after the browser said where it is. */
   readonly movedTo?: string
@@ -39,6 +41,8 @@ export interface BrowserStandin {
   readonly size: () => { readonly width: number, readonly height: number }
   /** What the browser says by itself, such as that a page asks something. */
   readonly tell: (method: string, params: Said) => void
+  /** The page goes to another address by itself. */
+  readonly move: (address: string) => void
   /** The line breaks off, and the browser goes on. */
   readonly cut: () => void
   close(): Promise<void>
@@ -60,17 +64,21 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   let letters = 0
 
   const url = (): string => visited[at] ?? ''
-  const marks = (): Mark[] => (pages[url()]?.marks ?? []).map((mark, i) => ({ what: 'button', name: '', x: 20, y: 40 * i, width: 200, height: 30, ...mark }))
+  const marks = (): Mark[] => (pages[url()]?.marks ?? []).map((mark, i) => ({ number: i + 1, what: 'button', name: '', x: 20, y: 40 * i, width: 200, height: 30, ...mark }))
+  const keyboard = (): Said => { const on = marks().find(({ number }) => number === pages[url()]?.keyboard); return { ...(on === undefined ? {} : { on }), isHere: on !== undefined, takesCard: false } }
   const evaluate = (expression: string): Said => {
     if (expression.startsWith('[innerWidth')) return { value: [size.width, size.height] }
-    const thing = /__nyxMarks\?\.\[(\d+)\]|__nyxLogin\?\.(.+)$/.exec(expression)
+    const thing = /__nyxBook\?\.things\.get\((\d+)\)|__nyxLogin\?\.(.+)$/.exec(expression)
     if (thing !== null) return { objectId: thing[2] ?? thing[1] }
     if (expression.startsWith(LOGIN_FIELDS)) return { value: { page: pages[url()]?.movedTo ?? url(), around: [], hasUser: false, passwords: 0, hasCode: false, ...pages[url()]?.fields } }
     if (!expression.startsWith(READ)) return {}
-    return { value: { title: 'The page', url: url(), text: pages[url()]?.text ?? '# Are you a human?', marks: marks(), view: { ...size, top: 0, full: size.height }, showsSecret: false } }
+    return { value: { title: 'The page', url: url(), text: pages[url()]?.text ?? '# Are you a human?', marks: marks(), view: { ...size, top: 0, full: size.height }, showsSecret: false, isNew: false, next: marks().length + 1, keyboard: keyboard() } }
   }
   const onElement = ({ objectId, functionDeclaration: code, arguments: args }: Said): unknown => {
-    const mark = marks()[Number(objectId)]
+    const mark = marks().find(({ number }) => number === Number(objectId))
+    if (code === AGAIN) return mark
+    if (code === FIELD) return { isText: mark?.what === 'field', isRich: false, isPassword: false, isEmpty: true, isDate: false }
+    if (code === POINT && mark === undefined) return { isGone: true }
     if (code === POINT && mark !== undefined) return { x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 }
     if (code === NOTE_FILLED) return String(objectId).startsWith('password') ? 'password' : 'text'
     if (code === SET) filled[String(objectId)] = String((args as { value: unknown }[])[0]?.value)
@@ -121,6 +129,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     address: door === undefined ? `http://127.0.0.1:${(server.address() as AddressInfo).port}` : '',
     size: () => size,
     tell: (method, params) => { for (const write of lines.values()) write(JSON.stringify({ method, params, sessionId: 'line' })) },
+    move: (address) => { visited.splice(at + 1, Infinity, address); at += 1 },
     cut: () => { for (const line of lines.keys()) line.destroy() },
     close: () => new Promise((done) => { for (const line of lines.keys()) line.destroy(); server.close(() => { done() }) }),
   }

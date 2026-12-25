@@ -119,9 +119,11 @@ export function browserScreen() {
   }
   /** A page can ask something in a small window of its own, and shows nothing more until it is answered. @param {{ type: string, message: string }} dialog @param {string} site */
   function showQuestion({ type, message }, site) {
-    if (!question.hidden) return
+    if (!question.hidden && question.dataset.tab === tab) return
+    const on = tab
+    question.dataset.tab = on
     const field = type === 'prompt' ? h('input', { type: 'text', 'aria-label': 'Your answer', autocomplete: 'off' }) : undefined
-    const answer = (/** @type {boolean} */ isYes) => { question.hidden = true; void send({ kind: 'answer', isYes, ...(field === undefined ? {} : { text: field.value }) }) }
+    const answer = (/** @type {boolean} */ isYes) => { question.hidden = true; void send({ kind: 'answer', isYes, ...(field === undefined ? {} : { text: field.value }) }, on) }
     question.onsubmit = (/** @type {SubmitEvent} */ event) => { event.preventDefault(); answer(true) }
     question.replaceChildren(h('small', {}, `${site} asks:`), h('p', { dir: 'auto' }, message), field ?? '', h('div.buttons', {}, h('button.primary', { type: 'submit' }, 'OK'), h('button', { type: 'button', onclick: () => answer(false) }, 'Cancel')))
     question.hidden = false
@@ -171,8 +173,8 @@ export function browserScreen() {
   let sent = Promise.resolve(true)
   /** A move that hasn't left yet takes the next one along. @type {any} */
   let unsent
-  /** @param {any} input @returns {Promise<boolean>} whether it arrived */
-  function send(input) {
+  /** For the page that the owner sees now, also when another one comes up before it leaves. @param {any} input @returns {Promise<boolean>} whether it arrived */
+  function send(input, on = tab) {
     if (unsent !== undefined && unsent.kind === input.kind) {
       if (input.kind === 'wheel') { input.deltaX += unsent.deltaX; input.deltaY += unsent.deltaY }
       Object.assign(unsent, input)
@@ -183,7 +185,7 @@ export function browserScreen() {
     sent = sent.then(async () => {
       if (unsent === input) unsent = undefined
       try {
-        await inTime(call('/api/browser/input', { ...input, tab }))
+        await inTime(call('/api/browser/input', { ...input, tab: on }))
       } catch (error) {
         if (!isMove) say(error)
         return false
@@ -277,6 +279,7 @@ export function browserScreen() {
     if (!(await send({ kind: 'text', text })) && line.value === '' && !closed) line.value = text
   }
   function goTo() {
+    const on = tab
     void ask({
       title: 'Go to an address',
       fields: [h('input', { type: 'text', name: 'url', inputmode: 'url', placeholder: 'example.com', 'aria-label': 'Address', required: true, autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false' })],
@@ -284,7 +287,7 @@ export function browserScreen() {
       submit: (form) => {
         const url = String(form.get('url')).trim()
         // A slow page may take a while, and nothing else should wait for it.
-        void call('/api/browser/input', { kind: 'navigate', url: /^https?:\/\//i.test(url) ? url : `https://${url}` }).then(look, say)
+        void call('/api/browser/input', { tab: on, kind: 'navigate', url: /^https?:\/\//i.test(url) ? url : `https://${url}` }).then(look, say)
       },
     })
   }

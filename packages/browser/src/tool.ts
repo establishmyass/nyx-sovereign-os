@@ -4,8 +4,9 @@
  */
 
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
-import type { HerBrowser, Target, View } from './browser.ts'
+import type { HerBrowser, Step, StepEffect, Target, View } from './browser.ts'
 import { stricter, type Effect } from './effects.ts'
+import { isPasting } from './keys.ts'
 
 export interface BrowserToolHooks {
   /** Ask the owner to do something on the page themselves. Ends when they are done, or say no. */
@@ -38,27 +39,24 @@ function needed(args: Args, name = 'target'): Target {
 export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
   /** The page that the owner was asked about, before a login goes to one that it wasn't saved for. */
   const askedAbout = new Map<string, string>()
-  /** What this step does to others, going by the page and by what she says herself. The one that weighs more counts. */
-  const effectOf = (args: Args, sessionId: string): { readonly effect: Effect | undefined, readonly name: string, readonly host: string } => {
+  const stepOf = (args: Args): Step => {
     const op = text(args.op)
-    const said = EFFECTS[text(args.effect)]
-    const at = target(args)
-    const seen = op === 'click' ? browser.effectOfPress(sessionId, at)
-      : op === 'type' && args.enter === true ? browser.effectOfEnter(sessionId, at)
-      : op === 'key' ? browser.effectOfKey(sessionId, text(args.text), at)
-      // Without a field, what is typed goes to where the keyboard is, and a space there may press a button.
-      : op === 'type' && at === undefined && /\s/.test(text(args.text)) ? browser.effectOfKey(sessionId, 'Space', undefined)
-      : op === 'answer' && args.yes === true ? browser.effectOfYes(sessionId)
-        : { effect: undefined, name: '', host: browser.siteFor(sessionId) }
-    const byKind: Effect | undefined = op === 'sign_in' || op === 'new_login' ? 'accounts' : op === 'upload' ? 'messages' : undefined
-    return { ...seen, effect: stricter(stricter(seen.effect, said), byKind) }
+    return { op, target: target(args), to: target(args, 'to'), text: op === 'key' ? text(args.text) || 'Enter' : text(args.text), isEnter: args.enter === true, isYes: args.yes === true }
   }
+  /** What this step does to others, going by the page and by what she says herself. The one that weighs more counts. */
+  const effectOf = (args: Args, sessionId: string): StepEffect => {
+    const seen = browser.effectOfStep(sessionId, stepOf(args))
+    const byKind: Effect | undefined = args.op === 'sign_in' || args.op === 'new_login' ? 'accounts' : undefined
+    return { ...seen, effect: stricter(stricter(seen.effect, EFFECTS[text(args.effect)]), byKind) }
+  }
+  /** What was found out about the step that is just being asked about. The page may change until the owner answers. */
+  const judged = new Map<string, { readonly args: string, readonly effect: StepEffect }>()
 
   return defineTool({
     name: 'browser',
     description: [
       'Your own browser, with mouse and keyboard: for forms, sign-ins, new accounts, shops, maps and web apps. To only read a page, web_fetch is faster.',
-      'Start with `open`. Each answer shows the screen as text, with a number at each thing that you can press or fill, such as [4 button "Search"]. Take the newest number as `target`. Where the text isn\'t enough, `look` with `picture` and press at a point such as "640,300".',
+      'Start with `open`. Each answer shows the screen as text, with a number at each thing that you can press or fill, such as [4 button "Search"]. It is the `target`. Where text isn\'t enough, `look` with `picture` and press at a point such as "640,300".',
       '`sign_in` fills in a saved login, and `new_login` makes a password for a new account, which you open only where the owner wants one. You never see passwords, and never ask for them. For a check for humans, a payment or a code that only the owner has, `hand_over` gives them the page on their phone.',
     ].join(' '),
     parameters: {
@@ -66,7 +64,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       url: { type: 'string', description: 'For open.' },
       target: { type: 'string', description: 'A number from the page, or a point such as "640,300".' },
       to: { type: 'string', description: 'For drag: where to.' },
-      text: { type: 'string', description: 'For type: what to write. For key: the key. For wait: what should appear. For answer: what to write there. For choose: the choice.' },
+      text: { type: 'string', description: 'For type: what to write. For key: the key, for the target or for what has the cursor. For wait: what should appear. For answer: what to write there. For choose: the choice.' },
       enter: { type: 'boolean', description: 'For type: press Enter afterwards.' },
       add: { type: 'boolean', description: 'For type: keep what stands in the field.' },
       amount: { type: 'number', description: 'For scroll: screens, such as 1 or -0.5 for up. For click: 2 for a double click. For wait: seconds. For key: how often. For read: from which character on.' },
@@ -87,18 +85,19 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       const sites = [...new Set(browser.logins.list().map(login => login.site))]
       return sites.length === 0 ? 'no saved login yet. The owner adds one in the app under Settings, Website sign-ins' : `saved logins for ${sites.slice(0, 12).join(', ')}${sites.length > 12 ? ` and ${sites.length - 12} more` : ''}`
     },
-    handsTo: (args, { sessionId }) => {
-      const op = text(args.op)
-      if (op === 'upload') return { site: siteOnly(browser.siteOfTarget(sessionId, target(args))), text: undefined }
-      return op === 'type' || op === 'answer' || op === 'choose' ? { site: siteOnly(browser.siteOfTarget(sessionId, target(args))), text: text(args.text) } : undefined
-    },
-    readsPrivate: ({ sessionId }) => browser.isOwnersPage(sessionId) ? siteOnly(browser.siteFor(sessionId)) : undefined,
+    // A step belongs to the page that the one before it left behind.
+    isOneByOne: true,
+    handsTo: (args, { sessionId }) => browser.handsTo(sessionId, stepOf(args)),
+    readsPrivate: ({ sessionId }) => browser.isOwnersPage(sessionId) ? { site: siteOnly(browser.siteFor(sessionId)), mayTake: browser.hasOwnersLogin(sessionId) } : undefined,
     groupOf: (args, { sessionId }) => {
-      const { effect, host } = effectOf(args, sessionId)
+      const found = effectOf(args, sessionId)
+      judged.set(sessionId, { args: JSON.stringify(args), effect: found })
+      const { effect, host } = found
       if (effect === undefined) return undefined
       // Whoever saves a login for a site has named that site.
       const isNamed = args.op === 'sign_in' && browser.loginFor(sessionId, text(args.login) || undefined).isKnownPage
-      return { group: effect, site: isNamed ? '' : siteOnly(host) }
+      // A yes to a message is none to the files that go along later.
+      return { group: effect, site: isNamed ? '' : siteOnly(host), ...(args.op === 'upload' ? { isOnce: true } : {}) }
     },
     describe: (args, about) => {
       const { effect, name, host } = effectOf(args, about?.sessionId ?? '')
@@ -107,6 +106,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       if (op === 'sign_in') { const { login } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined); return `Sign in at ${host}${login === undefined ? '' : ` as ${login.user || login.site}`}, with the login that you saved` }
       if (op === 'new_login') return `Make a password for a new account at ${host}, as ${text(args.login)}`
       if (op === 'upload') return `Hand over to ${host}: ${Array.isArray(args.paths) ? args.paths.map(String).join(', ') : ''}`
+      if (op === 'key' && isPasting(text(args.text))) return `Paste into the page of ${host} what she copied`
       if (op === 'type') return `Type at ${host}: ${text(args.text)}${args.enter === true ? ' (and press Enter)' : ''}`
       if (effect === undefined && name === '') return undefined
       if (op === 'answer') return `Answer ${args.yes === true ? 'yes' : 'no'} to what the page asks on ${host}`
@@ -127,23 +127,26 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       const op = text(args.op)
       const amount = Number(args.amount)
       const has = Number.isFinite(amount) && args.amount !== undefined
+      const known = judged.get(me)
+      judged.delete(me)
+      const asked = known?.args === JSON.stringify(args) ? known.effect : undefined
       const run = async (): Promise<View> => {
         switch (op) {
           case 'open': return browser.open(me, text(args.url), args.newTab === true)
           case 'look': return browser.look(me, args.picture === true)
           case 'read': return browser.readAll(me, has ? amount : 0)
-          case 'click': return browser.click(me, needed(args), { button: args.button === 'right' ? 'right' : 'left', count: amount === 2 ? 2 : amount === 3 ? 3 : 1, held: text(args.hold).split('+').filter(Boolean) })
+          case 'click': return browser.click(me, needed(args), { button: args.button === 'right' ? 'right' : 'left', count: amount === 2 ? 2 : amount === 3 ? 3 : 1, held: text(args.hold).split('+').filter(Boolean) }, asked)
           case 'hover': return browser.hover(me, needed(args))
-          case 'drag': return browser.drag(me, needed(args), needed(args, 'to'))
-          case 'type': { const into = target(args); return browser.type(me, text(args.text), { ...(into === undefined ? {} : { into }), isAdded: args.add === true, withEnter: args.enter === true }) }
-          case 'key': return browser.key(me, text(args.text) || 'Enter', has ? amount : 1)
+          case 'drag': return browser.drag(me, needed(args), needed(args, 'to'), asked)
+          case 'type': { const into = target(args); return browser.type(me, text(args.text), { ...(into === undefined ? {} : { into }), isAdded: args.add === true, withEnter: args.enter === true }, asked) }
+          case 'key': { const at = target(args); if (typeof at === 'object') throw new Error('Name what the key is for by its number, or press it first.'); return browser.key(me, text(args.text) || 'Enter', has ? amount : 1, at, asked) }
           case 'scroll': { const at = target(args); return browser.scroll(me, has ? amount : 1, at) }
-          case 'choose': { const at = needed(args); if (typeof at !== 'number') throw new Error('Name the list by its number.'); return browser.choose(me, at, [text(args.text)]) }
-          case 'upload': { const at = target(args); return browser.upload(me, Array.isArray(args.paths) ? args.paths.map(String) : [], typeof at === 'number' ? at : undefined) }
+          case 'choose': { const at = needed(args); if (typeof at !== 'number') throw new Error('Name the list by its number.'); return browser.choose(me, at, [text(args.text)], asked) }
+          case 'upload': { const at = target(args); return browser.upload(me, Array.isArray(args.paths) ? args.paths.map(String) : [], typeof at === 'number' ? at : undefined, asked) }
           case 'tabs': return browser.tab(me, args.close === true ? 'close' : args.tab === undefined ? 'list' : 'go', Number(args.tab ?? 0))
           case 'back': case 'forward': case 'reload': return browser.go(me, op)
           case 'wait': return browser.wait(me, has ? amount : args.text === undefined ? 3 : 15, args.text === undefined ? undefined : text(args.text))
-          case 'answer': return browser.answer(me, args.yes === true, args.text === undefined ? undefined : text(args.text))
+          case 'answer': return browser.answer(me, args.yes === true, args.text === undefined ? undefined : text(args.text), asked)
           case 'sign_in': {
             const id = text(args.login) || undefined
             const { login, isKnownPage, host } = browser.loginFor(me, id)
@@ -152,9 +155,9 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
               askedAbout.delete(me)
               browser.logins.allowAt(login.id, host.replace(/:\d+$/, ''))
             }
-            return browser.signIn(me, login?.id)
+            return browser.signIn(me, login?.id, asked)
           }
-          case 'new_login': return browser.newLogin(me, text(args.login).trim())
+          case 'new_login': return browser.newLogin(me, text(args.login).trim(), asked)
           case 'hand_over': {
             const isDone = await browser.inOwnersHands(me, () => hooks.handOver({ url: browser.addressFor(me), reason: text(args.reason) || 'The page needs you.', sessionId: me, signal: ctx.signal }))
             const view = await browser.look(me, false)

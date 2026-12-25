@@ -37,6 +37,13 @@ describe('the owner\'s logins for websites', () => {
     expect(['accounts.google.com', 'google.com', 'mail.google.com', 'x.accounts.google.com'].map(isFor)).toEqual([true, true, false, false])
   })
 
+  it('remembers which sites the owner used, with all that belongs to one owner', () => {
+    for (const host of ['mail.example.co.uk', 'example.co.uk', 'joe.github.io', '192.168.1.5', '']) book.noteUse(host)
+    expect(settings.get('websitesOfOwner')).toEqual(['example.co.uk', 'joe.github.io', '192.168.1.5'])
+    for (const host of ['example.co.uk', 'www.example.co.uk', 'shop.example.co.uk', 'joe.github.io']) expect(book.isUsedByOwner(host), host).toBe(true)
+    for (const host of ['other.co.uk', 'co.uk', 'eve.github.io', 'github.io', '192.168.1.6', '']) expect(book.isUsedByOwner(host), host).toBe(false)
+  })
+
   it('shows a password nowhere but to the page', () => {
     const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon', code: CODE })
     expect(book.secrets(id)).toEqual({ password: 'quiet moon', code: expect.stringMatching(/^\d{6}$/) })

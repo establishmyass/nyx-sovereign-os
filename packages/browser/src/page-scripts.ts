@@ -6,6 +6,8 @@
 
 /** Something on a page that she can press or fill. */
 export interface Mark {
+  /** Stays the same for as long as the thing is on the page, and is never used again in this tab. */
+  readonly number: number
   readonly what: string
   readonly name: string
   /** Where it is, from the corner of its own frame. */
@@ -13,18 +15,19 @@ export interface Mark {
   readonly y: number
   readonly width: number
   readonly height: number
-  /** What stands on the button that sends the form around it, and whether that hands over what was filled in. */
+  /** What stands on the button that sends the form around it, and whether that writes something at the site. */
   readonly sends?: string
   readonly posts?: boolean
+  /** Something was filled in there. */
+  readonly isFilled?: boolean
   /** This is that button. */
   readonly isSender?: boolean
   /** A field to look something up. */
   readonly isSearch?: boolean
   /** A field for a card. */
   readonly isCard?: boolean
-  readonly href?: string
-  /** The keyboard speaks to this one. */
-  readonly isActive?: boolean
+  /** It only leads to another page. */
+  readonly isWay?: boolean
 }
 
 export interface PageText {
@@ -35,6 +38,19 @@ export interface PageText {
   readonly view: { readonly width: number, readonly height: number, readonly top: number, readonly full: number }
   /** A password that was filled in for her can be read on the page now. */
   readonly showsSecret: boolean
+  /** The first look at this page since it was loaded. */
+  readonly isNew: boolean
+  /** The next free number. */
+  readonly next: number
+  readonly keyboard: Keyboard
+}
+
+/** Where the keyboard is in a page, and whether a card is asked for anywhere in it. */
+export interface Keyboard {
+  readonly on?: Mark
+  /** The page has it now, and not only had it once. */
+  readonly isHere: boolean
+  readonly takesCard: boolean
 }
 
 const HELP = String.raw`
@@ -79,31 +95,61 @@ const freePoint = (el) => {
     }
   }
 }
+const isBook = globalThis.__nyxBook !== undefined
+const book = globalThis.__nyxBook ??= { next: 1, numbers: new WeakMap(), things: new Map() }
+const numberOf = (el) => {
+  let number = book.numbers.get(el)
+  if (number === undefined) { number = book.next++; book.numbers.set(el, number); book.things.set(number, new WeakRef(el)) }
+  return number
+}
+const kindOf = (el) => {
+  const role = el.getAttribute('role')
+  const type = el.localName === 'input' ? el.type : ''
+  if (el.localName === 'select') return 'choice'
+  if (type === 'password') return 'password field'
+  if (type === 'file') return 'file field'
+  if (/^(?:checkbox|radio|range)$/.test(type)) return type === 'range' ? 'slider' : type
+  if (/^(?:button|submit|reset|image)$/.test(type) || el.localName === 'button' || el.localName === 'summary') return role && role !== 'button' ? role : 'button'
+  if (type !== '' || el.localName === 'textarea' || el.isContentEditable || /^(?:textbox|searchbox|combobox)$/.test(role ?? '')) return 'field'
+  if (role) return role
+  return el.localName === 'a' || el.localName === 'area' ? 'link' : /^(?:video|audio)$/.test(el.localName) ? el.localName : 'button'
+}
+// Something that a visitor wrote there. A number is often there from the start, such as how many of something.
+const isFilled = el => (el.localName === 'textarea' || (el.localName === 'input' && !/^(?:hidden|submit|button|reset|image|checkbox|radio|search|range|color|number)$/.test(el.type))) && el.value !== '' && el.checkVisibility()
+const isCard = el => el.localName === 'input' && (/\bcc-(?:number|csc|exp)/.test(el.autocomplete ?? '') || /card.?(?:number|num|no)\b|\bcc.?(?:num|number)|\bcvv\b|\bcvc\b|kartennummer|n[uú]mero de (?:la )?tarjeta|num[ée]ro de (?:la )?carte|卡号|số thẻ/i.test([el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')))
+const formOf = el => el.form ?? el.closest('form') ?? undefined
+const isWay = el => (el.localName === 'a' || el.localName === 'area') && /^https?:/.test(el.href) && el.href.split('#')[0] !== location.href.split('#')[0] && !['onclick', 'data-method', 'data-turbo-method', 'data-remote'].some(name => el.hasAttribute(name))
+const markOf = (el) => {
+  const box = el.getBoundingClientRect()
+  const name = nameOf(el)
+  const form = formOf(el)
+  const sender = form === undefined ? undefined : [...form.querySelectorAll('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]')].find(isShown)
+  return {
+    number: numberOf(el), what: kindOf(el), name, x: box.left, y: box.top, width: box.width, height: box.height,
+    ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(form?.method === 'post' ? { posts: true } : {}), ...(form !== undefined && [...form.elements].some(isFilled) ? { isFilled: true } : {}), ...(sender === el ? { isSender: true } : {}),
+    ...(el.type === 'search' || /^(?:searchbox|combobox)$/.test(el.getAttribute('role') ?? '') || /search|find|filter|such|busca|recherch|cerca|搜|tìm/i.test([name, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')) ? { isSearch: true } : {}),
+    ...(isWay(el) ? { isWay: true } : {}),
+  }
+}
+const keyboard = () => {
+  let on = document.activeElement
+  while (on?.shadowRoot?.activeElement) on = on.shadowRoot.activeElement
+  const isOn = on !== null && on !== undefined && (on !== document.body || on.isContentEditable) && on !== document.documentElement && !/^(?:iframe|frame|object|embed)$/.test(on.localName)
+  return { ...(isOn ? { on: markOf(on) } : {}), isHere: document.hasFocus() && isOn, takesCard: [...document.querySelectorAll('input')].some(el => isCard(el) && isShown(el)) }
+}
 `
 
 /** Reads the page from top to bottom, with a number at everything that can be pressed or filled. */
-export const READ = String.raw`(({ isScreen, first }) => {
+export const READ = String.raw`(({ isScreen, next }) => {
 ${HELP}
+  book.next = Math.max(book.next, next)
   const marks = []
-  const elements = []
   let text = ''
   let showsSecret = false
   const line = () => { if (text !== '' && !text.endsWith('\n')) text += '\n' }
   const isHere = box => box.width > 1 && box.height > 1 && (!isScreen || (box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth))
   const filled = globalThis.__nyxFilled
   const hides = el => filled?.has(el) === true && el.value !== ''
-  const kindOf = (el) => {
-    const role = el.getAttribute('role')
-    const type = el.localName === 'input' ? el.type : ''
-    if (el.localName === 'select') return 'choice'
-    if (type === 'password') return 'password field'
-    if (type === 'file') return 'file field'
-    if (/^(?:checkbox|radio|range)$/.test(type)) return type === 'range' ? 'slider' : type
-    if (/^(?:button|submit|reset|image)$/.test(type) || el.localName === 'button' || el.localName === 'summary') return role && role !== 'button' ? role : 'button'
-    if (type !== '' || el.localName === 'textarea' || el.isContentEditable || /^(?:textbox|searchbox|combobox)$/.test(role ?? '')) return 'field'
-    if (role) return role
-    return el.localName === 'a' || el.localName === 'area' ? 'link' : /^(?:video|audio)$/.test(el.localName) ? el.localName : 'button'
-  }
   const stateOf = (el, what) => {
     const state = []
     if (what === 'field' || what === 'password field') {
@@ -126,25 +172,12 @@ ${HELP}
     if (el === el.getRootNode().activeElement && what.includes('field')) state.push('typing goes here')
     return state
   }
-  // Something that a visitor wrote or chose there, and not only a button or a hidden value.
-  const isFilled = el => (el.localName === 'textarea' || (el.localName === 'input' && !/^(?:hidden|submit|button|reset|image|checkbox|radio|search|range|color)$/.test(el.type))) && el.value !== '' && el.checkVisibility()
   const add = (el) => {
-    const box = el.getBoundingClientRect()
-    const what = kindOf(el)
-    const name = nameOf(el)
-    const form = el.form ?? el.closest('form')
-    const sender = form === null || form === undefined ? undefined : [...form.querySelectorAll('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]')].find(isShown)
-    if (what === 'password field' || hides(el)) { if (hides(el) && el.type !== 'password') showsSecret = true }
-    elements.push(el)
-    marks.push({
-      what, name, x: box.left, y: box.top, width: box.width, height: box.height,
-      ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(form?.method === 'post' && [...form.elements].some(isFilled) ? { posts: true } : {}), ...(sender === el ? { isSender: true } : {}),
-      ...(el.type === 'search' || /^(?:searchbox|combobox)$/.test(el.getAttribute('role') ?? '') || /search|find|filter|such|busca|recherch|cerca|搜|tìm/i.test([name, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')) ? { isSearch: true } : {}),
-      ...(/^cc-(?:number|csc|exp)/.test(el.autocomplete ?? '') ? { isCard: true } : {}),
-      ...(el.href && typeof el.href === 'string' ? { href: el.href } : {}), ...(el === el.getRootNode().activeElement ? { isActive: true } : {}),
-    })
+    const mark = markOf(el)
+    if ((mark.what === 'password field' || hides(el)) && hides(el) && el.type !== 'password') showsSecret = true
+    marks.push(mark)
     const place = el.href && !isScreen && /^https?:/.test(el.href) ? ' ' + tidy(new URL(el.href).origin === location.origin ? new URL(el.href).pathname + new URL(el.href).search : el.href, 90) : ''
-    text += '[' + (first + marks.length - 1) + ' ' + what + ' "' + name + '"' + place + stateOf(el, what).map(part => ', ' + part).join('') + ']'
+    text += '[' + mark.number + ' ' + mark.what + ' "' + mark.name + '"' + place + stateOf(el, mark.what).map(part => ', ' + part).join('') + ']'
   }
   const isPointer = el => getComputedStyle(el).cursor === 'pointer'
   const isPressed = el => el.matches(SIGNS) || (isPointer(el) && el.parentElement !== null && !isPointer(el.parentElement) && el.querySelector(SIGNS) === null && (el.innerText ?? '').length < 200 && !(el.localName === 'label' && el.control))
@@ -204,10 +237,24 @@ ${HELP}
     if (isBlock) line()
   }
   if (document.body) walk(document.body, false)
-  globalThis.__nyxMarks = elements
   text = text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim()
-  return { title: document.title, url: location.href, text, marks, showsSecret, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
+  return { title: document.title, url: location.href, text, marks, showsSecret, isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
 })`
+
+/** Only where the keyboard is, for a page inside the page that isn't on the screen. */
+export const KEYBOARD = String.raw`((next) => {
+${HELP}
+  book.next = Math.max(book.next, next)
+  return { keyboard: keyboard(), next: book.next }
+})`
+
+/** The thing with a number, as long as it is on the page. */
+export const THING = (number: number): string => `globalThis.__nyxBook?.things.get(${number})?.deref()`
+/** How it is right now. Called on the element. */
+export const AGAIN = String.raw`function () {
+${HELP}
+  return this.isConnected ? markOf(this) : undefined
+}`
 
 /** Where a press on this element lands, or what lies over it. Called on the element. */
 export const POINT = String.raw`function () {
@@ -244,9 +291,6 @@ export const FIELD = String.raw`function () {
   const isText = this.isContentEditable || this.localName === 'textarea' || (this.localName === 'input' && !/^(?:button|submit|reset|checkbox|radio|file|image|range|color)$/.test(this.type)) || /^(?:textbox|searchbox|combobox)$/.test(this.getAttribute('role') ?? '')
   return { isText, isRich: this.isContentEditable, isPassword: this.type === 'password' || globalThis.__nyxFilled?.has(this) === true, isEmpty: !(this.isContentEditable && this.value === undefined ? this.innerText : this.value), isDate: /^(?:date|time|month|week|datetime-local|color|range)$/.test(this.type) }
 }`
-
-/** What stands on a button at this moment. */
-export const WORDS = String.raw`function () { return (this.getAttribute('aria-label') || this.innerText || this.value || this.title || '').replace(/\s+/g, ' ').trim().slice(0, 100) }`
 
 /** Dates, times and sliders have parts of their own for typing, so they are set as a whole. */
 export const SET = String.raw`function (value) {

@@ -48,3 +48,15 @@ function plain(name: string): readonly [string, string, number, string] {
   const code = /^[A-Z]$/.test(upper) ? `Key${upper}` : /^\d$/.test(name) ? `Digit${name}` : ''
   return [name, code, /^[A-Z0-9]$/.test(upper) ? upper.charCodeAt(0) : 0, name]
 }
+
+const partsOf = (combination: string): string[] => combination.trim() === '+' ? ['+'] : combination.trim().split(/\+(?!$)/).map(part => part.trim().toLowerCase())
+/** The key that a combination ends with, in one spelling. */
+export function keyIn(combination: string): string {
+  const name = combination === ' ' ? 'space' : partsOf(combination).at(-1) || 'enter'
+  return name === 'return' ? 'enter' : name
+}
+const holds = (combination: string, key: RegExp): boolean => partsOf(combination).slice(0, -1).some(part => key.test(part))
+const isEdit = (combination: string, letters: RegExp): boolean => holds(combination, /^(?:control|ctrl|meta|cmd|command)$/) && letters.test(keyIn(combination))
+const isOldEdit = (combination: string, key: string): boolean => holds(combination, /^shift$/) && keyIn(combination) === key
+export const isPasting = (combination: string): boolean => isEdit(combination, /^v$/) || isOldEdit(combination, 'insert')
+export const isCopying = (combination: string): boolean => isEdit(combination, /^(?:c|x|insert)$/) || isOldEdit(combination, 'delete')

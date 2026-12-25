@@ -24,9 +24,20 @@ export interface LoginSecrets { readonly password: string, readonly code: string
 export class LoginError extends Error {}
 
 const SETTING = 'websiteLogins'
+const USED = 'websitesOfOwner'
 const passwordName = (id: string): string => `LOGIN_${id.toUpperCase()}_PASSWORD`
 const codeName = (id: string): string => `LOGIN_${id.toUpperCase()}_CODE`
 const bare = (host: string): string => host.toLowerCase().replace(/\.$/, '').replace(/^www\./, '')
+
+/** Where anybody can have a name of their own, so two names there belong to two people. */
+const SHARED = /(?:^|\.)(?:github|gitlab|bitbucket)\.io$|(?:^|\.)(?:pages|workers|web|netlify|vercel|fly|deno|glitch|now)\.(?:app|dev|me|sh)$|(?:^|\.)(?:blogspot|herokuapp|appspot|cloudfront|wordpress|weebly|wixsite|myshopify|firebaseapp|tumblr|substack)\.(?:com|net)$/
+/** The part of a host that belongs to one owner: `mail.example.co.uk` and `example.co.uk` do, and two shops at one builder don't. */
+export function domainOf(host: string): string {
+  const labels = bare(host).split('.')
+  if (/^[\d.]+$|:/.test(host)) return host
+  const isDouble = /^(?:com?|org|net|gov|ac|edu|gob|or|ne|go|in)$/.test(labels.at(-2) ?? '') && (labels.at(-1) ?? '').length === 2
+  return labels.slice(isDouble || SHARED.test(labels.slice(-2).join('.')) ? -3 : -2).join('.')
+}
 
 /** The host of what an owner types: an address, or only the name of the site. */
 export function siteOf(address: string): string {
@@ -92,6 +103,18 @@ export class LoginBook {
   }
 
   isFor(login: SavedLogin, host: string): boolean { return login.site === bare(host) || login.alsoAt?.includes(bare(host)) === true }
+
+  /** The owner used this site in her browser with their own hands, so they may be signed in there. */
+  noteUse(host: string): void {
+    const site = domainOf(host)
+    const known = this.used()
+    if (site !== '' && !known.includes(site)) this.settings().set(USED, [...known, site].slice(-500))
+  }
+  isUsedByOwner(host: string): boolean { return this.used().includes(domainOf(host)) }
+  private used(): string[] {
+    const saved = this.settings().get(USED)
+    return Array.isArray(saved) ? saved as string[] : []
+  }
 
   secrets(id: string): LoginSecrets {
     const code = this.vault().resolve(codeName(id))
