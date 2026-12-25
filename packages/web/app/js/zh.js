@@ -2,6 +2,8 @@
 
 /** For the parts of a sentence that have words of their own. @param {string} words @returns {string} */
 const t = words => translate(words)
+/** "2 plugins" as it stands inside a sentence. @param {string} words */
+const count = words => words.replace(/^(\d+) plugins?$/, '$1 个插件').replace(/^(\d+) skills?$/, '$1 项技能')
 
 /** @type {Readonly<Record<string, string>>} */
 const ZH = {
@@ -1003,6 +1005,21 @@ const ZH = {
   'A skill needs a name and its steps.': '技能需要名称和步骤。',
   'This skill is gone.': '这个技能已不存在。',
   'There is no such skill.': '没有这个技能。',
+  'Give her more to work with': '给她更多可用的东西',
+  'Plugins and skills': '插件和技能',
+  'Plugins are tools of services that you use. Skills say how a kind of job is done. Take what fits, now or any time later.': '插件是您所用服务的工具。技能说明某类事情怎么做。合适的就拿来用，现在或以后都行。',
+  'Before she writes to others': '在她联系别人之前',
+  'Writing to others': '联系别人',
+  'This counts for mail, messages, posts and links. You can change it at any time under Settings, Permissions.': '这适用于邮件、消息、发帖和链接。您可以随时在“设置”的“权限”里更改。',
+  'For each kind of step': '按步骤类型设置',
+  '1 plugin': '1 个插件',
+  '1 skill': '1 项技能',
+  'Tools of other services that you use, and ready ways to do a job.': '您所用其他服务的工具，以及现成的做事方法。',
+  'Whether she asks you before she writes to others.': '她联系别人之前要不要先问您。',
+  'You see every mail, message and post before it goes out.': '每封邮件、每条消息和每个帖子发出前您都能看到。',
+  'She shows you what she wants to send, and sends it when you say yes.': '她会给您看想发送的内容，您同意后才发送。',
+  'She writes by herself to people whom you named or wrote to before. For somebody new she still asks after she read a mail or a page.': '对您提到过或联系过的人，她会自己写。如果她读过邮件或网页，联系新的人之前仍会先问您。',
+  'She writes by herself to people whom you named or wrote to before.': '对您提到过或联系过的人，她会自己写。',
   'Read a skill': '阅读技能',
   'Not done': '未执行',
   'Didn\'t work': '未成功',
@@ -1207,7 +1224,7 @@ const ZH = {
   'The AI model has been quiet for a while. It may be busy. You can stop and try again.': 'AI 模型有一会儿没有回应了，可能正忙。你可以停止后再试。',
   'What should she call you? You can change it at any time.': '她该怎么称呼你？可以随时更改。',
   'What she calls you.': '她怎么称呼你。',
-  'Seven short steps, about ten minutes. Leave out what you don\'t need now. It stays here for later.': '七个小步骤，大约十分钟。暂时不需要的可以跳过，以后随时回来。',
+  'Nine short steps, about ten minutes. Leave out what you don\'t need now. It stays here for later.': '九个小步骤，大约十分钟。暂时不需要的可以跳过，以后随时回来。',
   'Other chat apps': '其他聊天应用',
   'Discord, Slack, WhatsApp and Feishu': 'Discord、Slack、WhatsApp 和飞书',
   'Write to her on Telegram': '在 Telegram 上给她发消息',
@@ -1255,6 +1272,9 @@ const ZH_PATTERNS = [
   [/^(.+) is set, but not tried yet\.$/, name => `已设置 ${name}，但还没有测试过。`],
   [/^Her address is (.+), but not tried yet\.$/, url => `她的网址是 ${url}，但还没有测试过。`],
   [/^She calls you (.+)\.$/, name => `她叫你 ${name}。`],
+  [/^She has (.+) and (.+)\.$/, (one, two) => `她有 ${count(one)}和 ${count(two)}。`],
+  [/^She has (\d+ (?:plugins?|skills?))\.$/, one => `她有 ${count(one)}。`],
+  [/^You sign in at (.+) in your browser\. Add it in her app, under Connections, Plugins\.$/, name => `您需要在浏览器里登录 ${name}。请在她的应用里添加：连接，插件。`],
   [/^(\d+) tools$/, n => `${n} 个工具`],
   [/^Sign in at (.+)$/, name => `登录 ${name}`],
   [/^Start (.+)\?$/, name => `启动 ${name}？`],

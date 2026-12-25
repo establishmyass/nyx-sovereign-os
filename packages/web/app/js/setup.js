@@ -9,6 +9,8 @@ import { startChat } from './home.js'
 import { t } from './i18n.js'
 import { bar, group, page, row, selectRow, switchRow } from './parts.js'
 import { IDEAS } from './plans.js'
+import { pluginsPart } from './plugins.js'
+import { skillsPart } from './skills.js'
 import { telegramForm } from './telegram.js'
 
 /** @typedef {{ id: string, state: 'works' | 'weak' | 'broken' | 'untried' | 'missing', words: string, at?: number, said?: string }} Step */
@@ -140,6 +142,21 @@ const STEPS = [
     },
   },
   {
+    id: 'more', title: 'Give her more to work with', short: 'Plugins and skills', about: 'Plugins are tools of services that you use. Skills say how a kind of job is done. Take what fits, now or any time later.',
+    build({ onClose }) {
+      const parts = [pluginsPart(), skillsPart()]
+      return parts.map((part) => { onClose(part.close); return part.el })
+    },
+  },
+  {
+    id: 'asks', title: 'Before she writes to others', short: 'Writing to others', about: 'This counts for mail, messages, posts and links. You can change it at any time under Settings, Permissions.',
+    build({ data: { asks } }) {
+      wantsFirst = asks.choice
+      return [group('', [choices('Before she writes to others', asks.choices.map((/** @type {any} */ item) => ({ id: item.id, title: item.label, about: item.about })), asks.choice, (id) => { wantsFirst = id })])]
+    },
+    next: async () => { await call('/api/nyx/outside-steps', { choice: wantsFirst }); await call('/api/setup/pass', { id: 'asks' }) },
+  },
+  {
     id: 'phone', title: 'Bring her to your phone', short: 'Your phone', about: 'The app opens like any other, and tells you when something needs you.',
     build(tools) {
       const { data: { phone }, isClosed, onClose } = tools
@@ -182,6 +199,8 @@ const STEPS = [
   },
 ]
 
+/** What the owner chose, until they go on. */
+let wantsFirst = 'ask'
 const finish = () => call('/api/setup/finish', {}).catch(() => undefined)
 /** Try one step for real. @type {(id: string, options?: { patient?: boolean }) => Promise<Step>} */
 let tryStep = async () => { throw new Error('Nothing is open.') }
@@ -306,14 +325,14 @@ function overview() {
     view.heading.textContent = t(data.isFinished ? 'What works' : 'Set her up')
     const apps = (nyx?.connections ?? []).filter((/** @type {any} */ app) => app.connected && app.channel !== 'telegram')
     body.replaceChildren(
-      data.isFinished ? '' : h('p.lead', {}, 'Seven short steps, about ten minutes. Leave out what you don\'t need now. It stays here for later.'),
+      data.isFinished ? '' : h('p.lead', {}, 'Nine short steps, about ten minutes. Leave out what you don\'t need now. It stays here for later.'),
       h('section.group', {}, h('div.card', {}, STEPS.map((plan) => {
         const step = /** @type {Step} */ (steps.find(item => item.id === plan.id))
         const isTrying = trying === step.id
         return row({
           title: plan.short, href: `/what-works?step=${plan.id}`, lead: isTrying ? h('span.dotted.busy') : mark(step),
           sub: isTrying ? 'Trying it…' : h(step.state === 'broken' ? 'small.bad' : 'small', {}, step.words, step.at === undefined || !isTriable(step) ? '' : h('span.tried', {}, ` ${t(`Tried ${when(step.at)}.`)}`)),
-          value: ['you', 'first'].includes(plan.id) || step.state === 'untried' ? '' : STATE_WORDS[step.state],
+          value: ['you', 'more', 'asks', 'first'].includes(plan.id) || step.state === 'untried' ? '' : STATE_WORDS[step.state],
         })
       })), h('p.note', {}, 'Each of them is tried with a real call, not only looked at.')),
       h('div.buttons', {}, data.isFinished ? '' : h('button.primary', { type: 'button', onclick: () => go(`/what-works?step=${(open ?? STEPS[0])?.id}`) }, open?.id === 'you' ? 'Start' : 'Go on'),
@@ -322,7 +341,7 @@ function overview() {
         row({ title: 'Other chat apps', sub: 'Discord, Slack, WhatsApp and Feishu', value: apps.length === 0 ? '' : STATE_WORDS.works, href: '/connections' }),
         row({ title: 'Voice', sub: nyx === undefined || nyx.voice.canListen ? 'Calls, dictation and reading aloud' : 'Your browser turns speech into text. An OpenAI or Gemini key does it better.', href: '/settings?page=voice' }),
         row({ title: 'Her browser', sub: 'For pages that need a click or a sign-in', href: '/settings?page=browser' }),
-        row({ title: 'What she may do alone', sub: 'When she asks you first', href: '/settings?page=permissions' }),
+        row({ title: 'What she may do alone', sub: 'For each kind of step', href: '/settings?page=permissions' }),
       ]),
       data.isFinished ? '' : h('div.center', {}, h('button.small', { type: 'button', onclick: async () => { await finish(); go('/') } }, `Everything is fine, show me ${herName()}`)),
     )
