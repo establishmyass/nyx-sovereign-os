@@ -13,7 +13,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import type { Workspace } from '@nyx-os/workspace'
 import { Connection, PageError, type Answer } from './cdp.ts'
 import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, isWayOut, namesPrice, showsPrice, stricter, type Effect } from './effects.ts'
-import { heldKeys, isCopying, isLetter, isPasting, isSending, isShortcut, keyIn, pressesOf } from './keys.ts'
+import { heldKeys, isCopying, isLetter, isPasting, isSending, isShortcut, keyIn, pressesOf, signOf } from './keys.ts'
 import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
 import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
 import { doorSocket, knock, type BrowserAddress } from './wire.ts'
@@ -78,9 +78,8 @@ interface Tab {
   takesCard: boolean
   showsPrice: boolean
   hasDraft: boolean
-  /** The line with the sum, as in "Total: $77.00", and the page where it stood. */
+  /** The line with the sum, as in "Total: $77.00". */
   total: string
-  totalAt: string
   /** A password can be read on it. */
   showsSecret: boolean
   /** Frames of other sites are pages of their own to the browser: their session, and the one of the page around them. */
@@ -97,7 +96,6 @@ const MOST_TABS = 12
 const MOST_TEXT = 6000
 const LARGEST_FILE = 100_000_000
 const cut = (text: string, most: number): string => text.length > most ? `${text.slice(0, most - 1)}…` : text
-const TOTAL = /\b(?:total|amount due|to pay|you(?:'ll)? pay|due (?:now|today)|gesamt\w*|summe|importe|montant)\b|合计|合計|总计|總計|应付|tổng|thành tiền/i
 const hostOf = (url: string): string => URL.parse(url)?.host ?? ''
 /** Whose a frame is. One without an address of its own was written by the page around it. */
 const siteOfFrame = (frame: FrameAt): string => [...frame.parents, frame.url].map(hostOf).findLast(host => host !== '') ?? ''
@@ -182,7 +180,7 @@ export class HerBrowser {
     if (again !== undefined) return again
     const tab: Tab = {
       targetId: String(info.targetId), session: String(sessionId), owner, url: String(info.url ?? ''), title: String(info.title ?? ''), isLoading: false, usedAt: Date.now(),
-      marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, total: '', totalAt: '', showsSecret: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
+      marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, total: '', showsSecret: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
     }
     this.tabs.set(tab.targetId, tab)
     await Promise.all([
@@ -402,6 +400,7 @@ export class HerBrowser {
     let [takesCard, hasDraft] = [false, false]
     let view: PageText['view'] = { width: 0, height: 0, top: 0, full: 0 }
     let showsSecret = false
+    let sum = ''
     for (const frame of await this.framesOf(tab)) {
       const isMain = frame.frameId === tab.targetId
       const corner = await this.cornerOf(tab, frame.session, frame.frameId)
@@ -424,15 +423,13 @@ export class HerBrowser {
       const page = answer.value as PageText
       if (isMain) { view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false } }
       showsSecret ||= page.showsSecret
+      sum = page.sum || sum
       note(page)
       marks.push(...page.marks.map(found))
       if (isMain) texts.push(page.text)
       else if (page.text !== '') texts.push(`— The page inside${hostOf(frame.url) === '' || hostOf(frame.url) === hostOf(tab.url) ? '' : `, from ${hostOf(frame.url)}`}:\n${page.text}`)
     }
-    const total = texts.flatMap(text => text.split('\n')).findLast(line => TOTAL.test(line) && showsPrice(line))
-    if (total !== undefined || tab.totalAt !== tab.url) { tab.total = ''; tab.totalAt = tab.url }
-    if (total !== undefined) tab.total = cut(total.replace(/\[\d+ [^\]]*\]/g, ' ').replace(/[\s|]+/g, ' ').trim(), 100)
-    Object.assign(tab, { marks, takesCard, hasDraft, showsSecret, showsPrice: tab.showsPrice || texts.some(showsPrice), keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
+    Object.assign(tab, { marks, takesCard, hasDraft, showsSecret, total: sum, showsPrice: tab.showsPrice || texts.some(showsPrice), keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
     for (const mark of [...marks, ...keyboards.map(({ on }) => on)]) tab.things.set(mark.number, mark)
     this.nextNumbers.set(tab.targetId, tab.next)
     return { text: texts.join('\n'), view, showsSecret }
@@ -444,7 +441,7 @@ export class HerBrowser {
     const most = isScreen ? MOST_TEXT : 9000
     const part = text.slice(from, from + most)
     const head = [
-      `${tabs.length > 1 ? `Tab ${tabs.indexOf(tab) + 1} of ${tabs.length}: ` : ''}"${cut(tab.title, 150)}" ${cut(tab.url, 300)}`,
+      `${tabs.length > 1 ? `Tab ${tabs.indexOf(tab) + 1} of ${tabs.length}: ` : ''}"${cut(tab.title, 150)}" ${cut(this.shownAddress(tab.url), 300)}`,
       ...tab.news.splice(0),
       ...(isScreen && view.full > view.height + 5 ? [`Screen ${Math.round(view.top / view.height) + 1} of ${Math.ceil(view.full / view.height)}.${view.top + view.height < view.full - 5 ? ' Scroll down for more, or use `read` for the whole page.' : ''}`] : []),
       ...(tab.isLoading ? ['It is still loading.'] : []),
@@ -604,7 +601,7 @@ export class HerBrowser {
       await this.read(tab, true)
     }
     this.compare(asked, this.effectOfStep(tab.owner, step))
-    if (step.op === 'click' && typeof step.target === 'object' && this.lastSeen(tab.owner, step.target) === undefined) await this.lookUnder(tab, step.target, asked)
+    for (const place of [step.target, step.op === 'drag' ? step.to : undefined]) if (/^(?:click|drag|type)$/.test(step.op) && typeof place === 'object' && this.lastSeen(tab.owner, place) === undefined) await this.lookUnder(tab, place, asked)
   }
 
   /** At a point where nothing has a number, only the words right there tell what a press does. */
@@ -785,7 +782,7 @@ export class HerBrowser {
     return this.step(owner, async () => {
       const tabs = this.tabsOf(owner)
       const tab = tabs[number - 1] ?? (what === 'close' && number === 0 ? this.tabFor(owner) : undefined)
-      if (what === 'list' || tab === undefined) return { text: tabs.length === 0 ? 'No page is open.' : tabs.map((item, i) => `${i + 1}. "${cut(item.title, 100)}" ${cut(item.url, 200)}${item.targetId === this.current.get(owner) ? ' (you are here)' : ''}`).join('\n') }
+      if (what === 'list' || tab === undefined) return { text: tabs.length === 0 ? 'No page is open.' : tabs.map((item, i) => `${i + 1}. "${cut(item.title, 100)}" ${cut(this.shownAddress(item.url), 200)}${item.targetId === this.current.get(owner) ? ' (you are here)' : ''}`).join('\n') }
       if (what === 'go') { this.current.set(owner, tab.targetId); await this.toFront(tab); return this.show(this.tabFor(owner)) }
       await this.leaving(tab, () => this.send('Target.closeTarget', { targetId: tab.targetId }, ''))
       this.forget(tab.targetId)
@@ -877,7 +874,7 @@ export class HerBrowser {
       // What wasn't sent must not stay there.
       for (const objectId of secrets) await this.onElement(frame.session, objectId, CLEAR).catch(() => undefined)
       // They are signed in there now, and what the pages show may be meant for them alone.
-      if (login.isHers !== true) this.logins.noteUse(URL.parse(now.url)?.hostname ?? '')
+      if (login.isHers !== true) this.noteUse(now)
       const view = await this.viewOf(now, true)
       return { ...view, text: `Filled in ${filled.join(' and ')} for ${login.site} and pressed Enter. Look whether it worked. If the page wants another step, such as a code, use \`sign_in\` again. At a check for humans, use \`hand_over\`.\n${view.text}` }
     })
@@ -995,14 +992,19 @@ export class HerBrowser {
     if (step.op === 'upload' || (step.op === 'key' && isPasting(step.text ?? ''))) return { site, text: undefined }
     // What is marked on one page can be dragged into another one inside it.
     if (step.op === 'drag') return (this.lastSeen(owner, step.target)?.host ?? site) === (this.lastSeen(owner, step.to)?.host ?? site) ? undefined : { site, text: undefined }
-    if (step.op === 'key') return [...(step.text ?? '')].length === 1 ? { site, text: step.text } : keyIn(step.text ?? '') === 'space' ? { site, text: ' ' } : undefined
-    return step.op === 'type' || step.op === 'answer' || step.op === 'choose' ? { site, text: step.text ?? '' } : undefined
+    if (step.op === 'key') { const sign = signOf(step.text ?? ''); return sign === undefined ? undefined : { site, text: sign } }
+    return /^(?:type|answer|choose|new_login)$/.test(step.op) ? { site, text: step.text ?? '' } : undefined
   }
 
   /** Whether this page may show what is meant for the owner alone: they used it themselves, or saved a login for it. */
   isOwnersPage(owner: string): boolean {
-    const name = URL.parse(this.addressFor(owner))?.hostname ?? ''
-    return this.logins.isUsedByOwner(name)
+    const page = URL.parse(this.addressFor(owner))
+    return page !== null && this.logins.isUsedByOwner(page.hostname, page.pathname)
+  }
+
+  private noteUse(tab: Tab): void {
+    const page = URL.parse(tab.url)
+    if (page !== null) this.logins.noteUse(page.hostname, page.pathname)
   }
 
   /** The owner saved a login for this page, and named it by that. */
@@ -1023,6 +1025,18 @@ export class HerBrowser {
     return this.logins.list().some(login => this.logins.isFor(login, name))
   }
 
+  /** An address without what nobody should read in it: a form that a page sends badly puts the password there. */
+  shownAddress(address: string): string {
+    const url = URL.parse(address)
+    if (url === null || (url.search === '' && !url.hash.includes('='))) return address
+    const clean = (part: string): string => part.replace(/([?#&;]|^)([^=&#;?]*)=([^&#;]*)/g, (whole, before: string, name: string, value: string) => {
+      let said = value.replaceAll('+', ' ')
+      try { said = decodeURIComponent(said) } catch { /* as it is */ }
+      return value !== '' && (/pass|pwd|kennwort|secret|otp|token|^(?:code|pin)$/i.test(name) || this.logins.isPassword(said)) ? `${before}${name}=•••` : whole
+    })
+    return `${address.slice(0, address.length - url.search.length - url.hash.length)}${clean(url.search)}${clean(url.hash)}`
+  }
+
   addressFor(owner: string): string { return this.tabs.get(this.current.get(owner) ?? '')?.url ?? '' }
   siteFor(owner: string): string { return hostOf(this.tabs.get(this.current.get(owner) ?? '')?.url ?? '') }
 
@@ -1033,7 +1047,7 @@ export class HerBrowser {
     await this.step(owner, async () => { this.tabFor(owner); this.inHand = owner }, true)
     try { return await work() } finally {
       this.inHand = undefined
-      for (const tab of this.tabsOf(owner)) this.logins.noteUse(URL.parse(tab.url)?.hostname ?? '')
+      for (const tab of this.tabsOf(owner)) this.noteUse(tab)
       await this.usualSize()
     }
   }
@@ -1125,7 +1139,7 @@ export class HerBrowser {
       default: throw new PageError('Her browser doesn\'t know this.')
     }
     // They may be signed in there from now on.
-    if (/^(?:click|up|text|key|answer)$/.test(input.kind)) { this.copiedBy = ''; this.logins.noteUse(URL.parse(tab.url)?.hostname ?? '') }
+    if (/^(?:click|up|text|key|answer)$/.test(input.kind)) { this.copiedBy = ''; this.noteUse(tab) }
   }
 
   /** Whether there is a browser at all, for what she knows about herself. */

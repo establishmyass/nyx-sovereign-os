@@ -50,6 +50,8 @@ describe('the owner\'s logins for websites', () => {
   it('takes what a search finds for public, also where the owner helped her past a check', () => {
     for (const host of ['www.google.com', 'www.google.co.uk', 'duckduckgo.com', 'mail.google.com']) book.noteUse(host)
     expect(['www.google.com', 'www.google.de', 'www.bing.com', 'mail.google.com', 'docs.google.com'].map(host => book.isUsedByOwner(host))).toEqual([false, false, false, true, true])
+    // The maps of somebody who is signed in may show where they live.
+    expect([book.isUsedByOwner('www.google.com', '/maps/place'), book.isUsedByOwner('www.google.com', '/search')]).toEqual([true, false])
   })
 
   it('shows a password nowhere but to the page', () => {

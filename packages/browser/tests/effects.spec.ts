@@ -36,10 +36,10 @@ describe('what a button does to others', () => {
   it('knows which words leave open what comes of it, and where money is in play', () => {
     expect(['Confirm UberX', 'Finish', '确认', 'Hoàn tất', 'Accept offer'].map(isUnclear)).toEqual([true, true, true, true, true])
     expect(['Accept', 'Accept all', 'Request a ride', 'Yes'].map(isUnclear)).toEqual([true, true, true, true])
-    expect(['Send', 'Message driver', 'Delete', 'Buy now', 'Accept all cookies', 'See the complete list', 'Completed'].map(isUnclear)).toEqual([false, false, false, false, false, false, false])
+    expect(['Send', 'Message driver', 'Delete', 'Buy now', 'Accept all cookies', 'See the complete list', 'Completed', 'Complete guide', 'OK, got it'].map(isUnclear)).toEqual([false, false, false, false, false, false, false, false, false])
     // Whatever word stands before the price, but no card about something for sale.
     for (const words of ['Rent $3.99', 'Bid $50', 'Join $4.99/month', 'Order · $12.00', 'Get for 5 €', 'Deposit $100']) expect(namesPrice(words), words).toBe(true)
-    for (const words of ['Add to cart $4.99', 'Send', 'Scraper with a long handle for flat tops, 16 inch $22.90 4.5 stars']) expect(namesPrice(words), words).toBe(false)
+    for (const words of ['View cart $23.40', 'Under $25', 'Jan 12 $89', 'Friday $120', 'Add to cart $4.99', 'Send', 'Scraper with a long handle for flat tops, 16 inch $22.90 4.5 stars']) expect(namesPrice(words), words).toBe(false)
     expect(['Total: $12', '19,90 €', '120.000 đ', '¥88', 'USD 40'].map(showsPrice)).toEqual([true, true, true, true, true])
     expect(['12 teapots', 'The $ sign', 'Room 40'].map(showsPrice)).toEqual([false, false, false])
   })

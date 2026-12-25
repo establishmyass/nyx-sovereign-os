@@ -1571,6 +1571,7 @@ const ZH_PATTERNS = [
   [/^You sign in at (.+) in your browser\. Add it in her app, under Connections, Plugins\.$/, name => `您需要在浏览器里登录 ${name}。请在她的应用里添加：连接，插件。`],
   [/^(\d+) tools$/, n => `${n} 个工具`],
   [/^Sign in at (\S+) as (.+), with the login that you saved$/, (site, user) => `在 ${site} 以 ${user} 登录，使用你保存的登录信息`],
+  [/^Sign in at (\S+) as (.+), with the login that she made there$/, (site, user) => `在 ${site} 以 ${user} 登录，使用她在那里注册的账号`],
   [/^Sign in at (\S+), with the login that you saved$/, site => `在 ${site} 登录，使用你保存的登录信息`],
   [/^Sign in at (.+)$/, name => `登录 ${name}`],
   [/^Start (.+)\?$/, name => `启动 ${name}？`],

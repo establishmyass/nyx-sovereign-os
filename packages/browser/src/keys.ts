@@ -67,7 +67,9 @@ export function isShortcut(combination: string): boolean {
   return holds(combination, /^(?:alt|option)$/) || !/^(?:[acxvzyfbiuk+=0-]|backspace|delete|insert)$/.test(key)
 }
 /** One sign alone, which many web apps take for an order when no field has the cursor. */
-export const isLetter = (combination: string): boolean => !isHeld(combination) && [...keyIn(combination)].length === 1 && !/^[jk/?\d]$/.test(keyIn(combination))
+export const isLetter = (combination: string): boolean => !isHeld(combination) && /^(?:delete|backspace|[^jk/?\d])$/u.test(keyIn(combination))
+/** The sign that such a key writes into a field. */
+export const signOf = (combination: string): string | undefined => isHeld(combination) ? undefined : keyIn(combination) === 'space' ? ' ' : [...keyIn(combination)].length === 1 ? keyIn(combination) : undefined
 const isEdit = (combination: string, letters: RegExp): boolean => holds(combination, /^(?:control|ctrl|meta|cmd|command)$/) && letters.test(keyIn(combination))
 const isOldEdit = (combination: string, key: string): boolean => holds(combination, /^shift$/) && keyIn(combination) === key
 export const isPasting = (combination: string): boolean => isEdit(combination, /^v$/) || isOldEdit(combination, 'insert')

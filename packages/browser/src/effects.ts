@@ -18,7 +18,7 @@ const HARMLESS = /\bcookies?\b|^\W*(?:search|find|filter|sort|apply filters?|sho
 /** After one of these, something else happens too: "View and send". */
 const ALSO = /(?:\band\b|&|,|\+|\bund\b|\by\b|\bet\b|并|並|\bvà\b)/i
 /** They end something, but don't say what. Where the page shows a price, that may be what it costs. */
-const UNCLEAR = /\b(?:confirm|request|finish|complete|finali[sz]e|proceed with|accept)\b|^(?:yes|agree|create|sign|ok(?:ay)?, .+)$|bestätigen|确认|確認|完成|同意|xác nhận|hoàn tất|đồng ý/i
+const UNCLEAR = /\b(?:confirm|request|finish|complete|finali[sz]e|proceed with|accept)\b|^(?:yes|agree|create|sign)$|bestätigen|确认|確認|完成|同意|xác nhận|hoàn tất|đồng ý/i
 
 /** What the words on a button say. `isSearch` for a form that only looks something up. */
 export function effectOf(words: string, isSearch = false): Effect | undefined {
@@ -29,9 +29,11 @@ export function effectOf(words: string, isSearch = false): Effect | undefined {
 }
 
 /** Whether the words leave open what comes of it, so that a yes to one such step says nothing about the next. */
-export const isUnclear = (words: string): boolean => UNCLEAR.test(words) && !/\bcookies?\b/i.test(words) && !(HARMLESS.test(words) && !ALSO.test(words))
+export const isUnclear = (words: string): boolean => UNCLEAR.test(words) && !/\bcomplete (?:guide|list|collection|set|series|stor(?:y|ies)|works|courses?|overview|history|edition)\b/i.test(words) && !/\bcookies?\b/i.test(words) && !(HARMLESS.test(words) && !ALSO.test(words))
+/** A range to filter by, or a day in a calendar with its fare. */
+const NO_PRICE = /^\W*(?:under|over|from|up to|below|above|less|more|dưới|trên|từ)\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)(?:\w*day|uary|ch|il|e|y|ust|t|tember|ober|ember)?\b|\d月/i
 /** An amount of money on the button itself, as in "Rent $3.99". A whole card about something for sale has more words. */
-export const namesPrice = (words: string): boolean => showsPrice(words) && !isOnTheWay(words) && words.length < 45 && (words.replace(/[\d.,]+/g, ' ').match(/\p{L}+/gu) ?? []).length < 6
+export const namesPrice = (words: string): boolean => showsPrice(words) && !isOnTheWay(words) && !(HARMLESS.test(words) && !ALSO.test(words)) && !NO_PRICE.test(words) && words.length < 45 && (words.replace(/[\d.,]+/g, ' ').match(/\p{L}+/gu) ?? []).length < 6
 /** An amount of money in the text of a page. */
 export const showsPrice = (text: string): boolean => /(?:[$€£¥₫]|\bUSD|\bEUR)\s?\d|\d\s?(?:[€£₫元]|đ(?!\p{L})|(?:USD|EUR|VND)\b)/u.test(text)
 

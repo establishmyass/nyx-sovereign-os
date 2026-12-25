@@ -41,14 +41,16 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
   const askedAbout = new Map<string, string>()
   const stepOf = (args: Args): Step => {
     const op = text(args.op)
-    return { op, target: target(args), to: target(args, 'to'), text: op === 'key' ? text(args.text) || 'Enter' : text(args.text), isEnter: args.enter === true, isYes: args.yes === true }
+    return { op, target: target(args), to: target(args, 'to'), text: op === 'key' ? text(args.text) || 'Enter' : op === 'new_login' ? text(args.login) : text(args.text), isEnter: args.enter === true, isYes: args.yes === true }
   }
   /** What this step does to others, going by the page and by what she says herself. The one that weighs more counts. */
   const effectOf = (args: Args, sessionId: string): StepEffect => {
     const seen = browser.effectOfStep(sessionId, stepOf(args))
     // A password for a new account does nothing before the button that opens it. Where there is an account already, it may.
     const byKind: Effect | undefined = args.op === 'sign_in' || (args.op === 'new_login' && browser.hasLogin(sessionId)) ? 'accounts' : undefined
-    return { ...seen, effect: stricter(stricter(seen.effect, EFFECTS[text(args.effect)]), byKind) }
+    // Only she says what it does, and nothing on the page tells what it is. No yes to another step covers that.
+    const isGuess = seen.effect === undefined && seen.name === '' && EFFECTS[text(args.effect)] !== undefined
+    return { ...seen, effect: stricter(stricter(seen.effect, EFFECTS[text(args.effect)]), byKind), ...(isGuess ? { isUnclear: true } : {}) }
   }
   /** What was found out about the step that is just being asked about. The page may change until the owner answers. */
   const judged = new Map<string, { readonly args: string, readonly effect: StepEffect }>()
@@ -94,7 +96,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
     readsPrivate: ({ sessionId }) => browser.isOwnersPage(sessionId) ? { site: siteOnly(browser.siteFor(sessionId)), mayTake: browser.hasOwnersLogin(sessionId) } : undefined,
     wasPrivate: (output) => {
       const page = URL.parse(/^(?:Tab \d+ of \d+: )?"[^\n]*" (https?:\/\/\S+)$/m.exec(output)?.[1] ?? '')
-      return page !== null && browser.logins.isUsedByOwner(page.hostname) ? page.hostname : undefined
+      return page !== null && browser.logins.isUsedByOwner(page.hostname, page.pathname) ? page.hostname : undefined
     },
     groupOf: (args, { sessionId }) => {
       const found = effectOf(args, sessionId)
@@ -102,7 +104,8 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       const { effect, host } = found
       if (effect === undefined) return undefined
       // Whoever saves a login for a site has named that site.
-      const isNamed = args.op === 'sign_in' && browser.loginFor(sessionId, text(args.login) || undefined).isKnownPage
+      const { login, isKnownPage } = browser.loginFor(sessionId, text(args.login) || undefined)
+      const isNamed = args.op === 'sign_in' && isKnownPage && login?.isHers !== true
       // A yes to a message is none to the files that go along later, and "Confirm" can be anything.
       return { group: effect, site: isNamed ? '' : siteOnly(host), ...(args.op === 'upload' || found.isUnclear === true ? { isOnce: true } : {}) }
     },
@@ -110,7 +113,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       const { effect, name, host, total } = effectOf(args, about?.sessionId ?? '')
       const op = text(args.op)
       if (op === 'open') return `Open ${text(args.url)}`
-      if (op === 'sign_in') { const { login } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined); return `Sign in at ${host}${login === undefined ? '' : ` as ${login.user || login.site}`}, with the login that you saved` }
+      if (op === 'sign_in') { const { login } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined); return `Sign in at ${host}${login === undefined ? '' : ` as ${login.user || login.site}`}, with the login that ${login?.isHers === true ? 'she made there' : 'you saved'}` }
       if (op === 'new_login') return `Make a password for a new account at ${host}, as ${text(args.login)}`
       if (op === 'upload') { const files = Array.isArray(args.paths) ? args.paths.map(String).join(', ') : ''; return name === '' || name.startsWith('file field') ? `Hand over to ${host}: ${files}` : `Hand over to ${host}, after a press on ${name}: ${files}` }
       if (op === 'key' && isPasting(text(args.text))) return `Paste into the page of ${host} what she copied`
@@ -168,7 +171,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
           }
           case 'new_login': return browser.newLogin(me, text(args.login).trim(), asked)
           case 'hand_over': {
-            const isDone = await browser.inOwnersHands(me, () => hooks.handOver({ url: browser.addressFor(me), reason: text(args.reason) || 'The page needs you.', sessionId: me, signal: ctx.signal }))
+            const isDone = await browser.inOwnersHands(me, () => hooks.handOver({ url: browser.shownAddress(browser.addressFor(me)), reason: text(args.reason) || 'The page needs you.', sessionId: me, signal: ctx.signal }))
             const view = await browser.look(me, false)
             return { ...view, text: `${isDone ? 'The owner did it and gave the page back.' : 'The owner didn\'t do it, or nobody answered in time.'}\n${view.text}` }
           }

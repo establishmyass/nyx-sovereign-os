@@ -26,6 +26,7 @@ export interface StandinPage {
   readonly keyboard?: number
   /** A message was begun there. */
   readonly hasDraft?: boolean
+  readonly sum?: string
   /** What stands where nothing has a number. */
   readonly under?: { readonly words: string, readonly isDrawn?: boolean }
   /** Where the page went right after the browser said where it is. */
@@ -87,7 +88,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     if (expression.startsWith(LOGIN_FIELDS)) return { value: { page: pages[url()]?.movedTo ?? url(), around: [], hasUser: false, passwords: 0, codes: 0, ...pages[url()]?.fields } }
     if (expression.startsWith(UNDER)) return { value: pages[url()]?.under ?? null }
     if (!expression.startsWith(READ)) return {}
-    return { value: { title: 'The page', url: url(), text: pages[url()]?.text ?? '# Are you a human?', marks: marks(), view: { ...size, top: 0, full: size.height }, showsSecret: false, isNew: false, next: marks().length + 1, keyboard: keyboard() } }
+    return { value: { title: 'The page', url: url(), text: pages[url()]?.text ?? '# Are you a human?', marks: marks(), view: { ...size, top: 0, full: size.height }, showsSecret: false, sum: pages[url()]?.sum ?? '', isNew: false, next: marks().length + 1, keyboard: keyboard() } }
   }
   const onElement = ({ objectId, functionDeclaration: code, arguments: args }: Said): unknown => {
     const mark = marks().find(({ number }) => number === Number(objectId))
