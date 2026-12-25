@@ -1,8 +1,8 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 16 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 15 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 106 tools. She sees about 30 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 87 tools. She sees about 30 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
 
 ## The packages
 
@@ -19,8 +19,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 10
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
 | `missions` | Projects with several steps, proof for each step, and rules learned from failures. |
-| `mesh` | The owner's other computers: pairing, models that run there, Home Assistant, and the A2A protocol for other agents. |
-| `skydive` | Sees a computer's screen when it is shared, and points things out on it. |
+| `mesh` | The owner's other computers: pairing, models that run there, and Home Assistant. |
 | `cortex` | Works at night: tidies memory, thinks ahead, and repairs what it finds broken. |
 | `web` | The app, its API, alerts by Web Push, and the advanced view. |
 | `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |

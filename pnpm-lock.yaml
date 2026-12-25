@@ -104,9 +104,6 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
-      '@nyx-os/skydive':
-        specifier: workspace:*
-        version: link:../skydive
       '@nyx-os/web':
         specifier: workspace:*
         version: link:../web
@@ -215,21 +212,6 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
-  packages/skydive:
-    dependencies:
-      '@nyx-os/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@nyx-os/memory':
-        specifier: workspace:*
-        version: link:../memory
-      '@nyx-os/mesh':
-        specifier: workspace:*
-        version: link:../mesh
-      '@nyx-os/sentinel':
-        specifier: workspace:*
-        version: link:../sentinel
-
   packages/web:
     dependencies:
       '@nyx-os/agent':
@@ -265,9 +247,6 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
-      '@nyx-os/skydive':
-        specifier: workspace:*
-        version: link:../skydive
     devDependencies:
       '@nyx-os/llm':
         specifier: workspace:*

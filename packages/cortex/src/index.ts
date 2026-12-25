@@ -7,11 +7,9 @@
 import {
   BaseNyxService,
   NyxError,
-  defineTool,
   type Disposer,
   type NyxKernel,
   type SystemPromptRegistry,
-  type ToolRegistry,
 } from '@nyx-os/kernel'
 import type { NyxForgeService } from '@nyx-os/forge'
 import type { NyxMemoryService } from '@nyx-os/memory'
@@ -47,7 +45,6 @@ export interface NyxCortexOptions {
   readonly dreamIntervalMs?: number
   readonly notifyOnScheduledDream?: boolean
   readonly injectContext?: boolean
-  readonly registerTools?: boolean
 }
 
 export class NyxCortexService extends BaseNyxService {
@@ -86,43 +83,6 @@ export class NyxCortexService extends BaseNyxService {
           order: CORTEX_CONTEXT_ORDER,
           render: () => this.renderAnticipationContext(),
         }))
-      }
-    }
-
-    if (this.opts.registerTools !== false) {
-      const tools = kernel.get<ToolRegistry>('tools')
-      if (tools !== undefined) {
-        this.disposers.push(
-          tools.register(defineTool({
-            name: 'cortex_dream',
-            description: 'Tidy up as at night: sort memories, look over missions and plans, and note what stands out.',
-            parameters: {
-              notifyDigest: { type: 'boolean' },
-            },
-            execute: async args => this.runDreamCycle({
-              trigger: 'tool',
-              notifyDigest: args.notifyDigest === true,
-            }),
-          })),
-          tools.register(defineTool({
-            name: 'cortex_anticipate',
-            description: 'See what will need attention soon: late promises, stuck missions, failing tools, the budget.',
-            parameters: {},
-            execute: () => this.anticipateNeeds(),
-          })),
-          tools.register(defineTool({
-            name: 'cortex_status',
-            description: 'See the state of your memory, lessons, own tools and protections.',
-            parameters: {},
-            execute: () => this.cognitiveStatus(),
-          })),
-          tools.register(defineTool({
-            name: 'cortex_self_heal',
-            description: 'Check the log of your actions, tidy your memory and reconnect plugins that failed.',
-            parameters: {},
-            execute: async () => this.runSelfHeal(),
-          })),
-        )
       }
     }
 
@@ -296,7 +256,7 @@ export class NyxCortexService extends BaseNyxService {
             severity: 'attention',
             category: 'budget',
             summary: `Daily AI budget runway low: $${daily.remainingUsd.toFixed(4)} left (${Math.round(ratio * 100)}%)`,
-            recommendedAction: 'Use router_plan_cascade or shift routine checks to local $0 models.',
+            recommendedAction: 'Leave out what can wait until tomorrow.',
           })
         }
       }
@@ -392,7 +352,6 @@ export class NyxCortexService extends BaseNyxService {
     const taints = this.kernelRef?.get<NyxSentinelService>('sentinel')?.taintStatus() ?? []
     const reflectionCount = this.kernelRef?.get<NyxMissionsService>('missions')?.listReflections(100).length ?? 0
     const forgeHealth = this.kernelRef?.get<NyxForgeService>('forge')?.healthAudit()
-    const banditArmCount = this.kernelRef?.get<NyxRouterService>('router')?.listBanditArms().length ?? 0
     const brief = this.anticipateNeeds()
 
     return {
@@ -404,7 +363,6 @@ export class NyxCortexService extends BaseNyxService {
       reflectionCount,
       forgeQuarantinedCount: forgeHealth?.quarantinedTools.length ?? 0,
       forgeDriftingCount: forgeHealth?.driftingTools.length ?? 0,
-      banditArmCount,
       urgentSignalCount: brief.signals.filter(s => s.severity === 'urgent').length,
       attentionSignalCount: brief.signals.filter(s => s.severity === 'attention').length,
     }

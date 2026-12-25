@@ -16,7 +16,6 @@
     { "path": "../pulse" },
     { "path": "../router" },
     { "path": "../sentinel" },
-    { "path": "../skydive" },
     { "path": "../web" }
   ]
 }

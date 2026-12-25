@@ -59,7 +59,6 @@ export interface CortexStatusSnapshot {
   readonly reflectionCount: number
   readonly forgeQuarantinedCount: number
   readonly forgeDriftingCount: number
-  readonly banditArmCount: number
   readonly urgentSignalCount: number
   readonly attentionSignalCount: number
 }

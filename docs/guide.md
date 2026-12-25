@@ -132,7 +132,7 @@ Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in he
 
 ## Your computers
 
-A computer at home can run an AI model for her, or show her your screen. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
+A computer at home can run an AI model for her. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
 
 ## For developers
 

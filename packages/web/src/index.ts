@@ -56,13 +56,6 @@ import {
   type RoutingPriority,
 } from '@nyx-os/router'
 import type { ApprovalDecisionAction, NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
-import type {
-  NyxSkydiveService,
-  SkydiveGuiActionKind,
-  SkydiveHudKind,
-  SkydiveMode,
-  SkydiveSurface,
-} from '@nyx-os/skydive'
 import { registerAppFiles } from './app-files.ts'
 import { registerAppRoutes } from './app-routes.ts'
 import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
@@ -573,21 +566,6 @@ export class NyxWebService extends BaseNyxService {
         http.register({
           kind: 'exact',
           method: 'GET',
-          path: `${base}/api/skydive/frame`,
-          auth: 'required',
-          handler: (_req, res) => {
-            const skydive = this.kernelRef?.get<NyxSkydiveService>('skydive')
-            writeJson(res, 200, {
-              ok: true,
-              frame: skydive?.getLatestVisualFrame() ?? null,
-              annotations: skydive?.snapshot().annotations ?? [],
-              state: skydive?.snapshot().state ?? 'idle',
-            })
-          },
-        }),
-        http.register({
-          kind: 'exact',
-          method: 'GET',
           path: `${base}/api/events/stream`,
           auth: 'required',
           handler: (_req, res) => {
@@ -600,7 +578,6 @@ export class NyxWebService extends BaseNyxService {
               'forge:draft-staged',
               'forge:draft-decided',
               'browser:takeover-requested',
-              'commerce:checkout-staged',
               'pulse:notify',
               'agent:run',
               'agent:answer',
@@ -631,7 +608,6 @@ export class NyxWebService extends BaseNyxService {
     const channels = this.kernelRef?.get<NyxChannelsService>('channels')
     const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
     const cortex = this.kernelRef?.get<NyxCortexService>('cortex')
-    const skydive = this.kernelRef?.get<NyxSkydiveService>('skydive')
     const agent = this.kernelRef?.get<NyxAgentService>('agent')
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     const llm = this.kernelRef?.get<NyxLlmService>('llm')
@@ -664,7 +640,6 @@ export class NyxWebService extends BaseNyxService {
         recentDays: router.recentDays(14),
       },
       routerFleet: router === undefined ? null : router.fleetStatus(),
-      routerBandit: router === undefined ? [] : router.listBanditArms(),
       routerRoles: router === undefined ? [] : router.listRoleRoutes(),
       routingProfiles: router === undefined ? [] : router.listRoutingProfiles(),
       customProviders: router === undefined ? [] : router.listCustomProviders(),
@@ -685,19 +660,16 @@ export class NyxWebService extends BaseNyxService {
         nodes: mesh.listNodes(),
         iotConfigured: await mesh.isHomeAssistantConfigured(),
       },
-      a2aTasks: mesh === undefined ? [] : mesh.listA2ATasks(20),
       cortex: cortex === undefined ? null : {
         status: cortex.cognitiveStatus(),
         anticipation: cortex.anticipateNeeds(),
         dreams: cortex.listDreams(10),
       },
-      skydive: skydive === undefined ? null : skydive.snapshot(),
       sessions: agent === undefined ? [] : agent.listSessions(20),
       teammates: agent === undefined ? [] : agent.listTeammates(),
       skills: agent === undefined ? [] : agent.listSkills(),
       skillDiffs: agent === undefined ? [] : agent.listPendingSkillDiffs(),
       artifacts: agent === undefined ? [] : agent.listArtifactsWithShareLinks(24),
-      commerceOrders: agent === undefined ? [] : agent.listCommerceOrders(20),
       vaultStatus: vault === undefined ? [] : vault.listSecretStatus(KNOWN_VAULT_SECRET_KEYS),
       vaultKeys: vault === undefined ? [] : vault.listVaultKeys(),
       planSignIn: llm?.allowPlanSignIn ?? false,
@@ -769,7 +741,6 @@ export class NyxWebService extends BaseNyxService {
     }
     const offs = ([
       ['forge:draft-staged', 'draft-staged'],
-      ['commerce:checkout-staged', 'commerce-staged'],
       ['browser:takeover-requested', 'takeover-requested'],
     ] as const).map(([source, name]) => this.kernelRef?.on(source, (d) => { if (isThisTurn(d)) sse.send(name, d) }))
     const finish = (): void => {
@@ -1218,155 +1189,6 @@ export class NyxWebService extends BaseNyxService {
       return { id, removed: router.removeCustomProvider(id) }
     }
 
-    if (action === 'skydive.start') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const goal = asString(payload.goal)
-      if (goal === undefined) throw new Error('Skydive goal is required.')
-      const rawSurface = asString(payload.surface)
-      const surface: SkydiveSurface | undefined = rawSurface === 'pc-desktop' || rawSurface === 'vps-browser-vault'
-        ? rawSurface
-        : undefined
-      const rawMode = asString(payload.mode)
-      const mode: SkydiveMode | undefined = rawMode === 'guide' || rawMode === 'dry-run' || rawMode === 'paced' || rawMode === 'turbo'
-        ? rawMode
-        : undefined
-      const preActionGraceMs = typeof payload.preActionGraceMs === 'number' ? payload.preActionGraceMs : undefined
-      return skydive.startSession({
-        goal,
-        ...(surface === undefined ? {} : { surface }),
-        ...(mode === undefined ? {} : { mode }),
-        ...(preActionGraceMs === undefined ? {} : { preActionGraceMs }),
-      })
-    }
-
-    if (action === 'skydive.mode') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const rawMode = asString(payload.mode)
-      if (rawMode !== 'guide' && rawMode !== 'dry-run' && rawMode !== 'paced' && rawMode !== 'turbo') {
-        throw new Error('mode must be guide, dry-run, paced, or turbo.')
-      }
-      return skydive.setMode(rawMode)
-    }
-
-    if (action === 'skydive.pause') return this.kernel.require<NyxSkydiveService>('skydive').pause()
-    if (action === 'skydive.resume') return this.kernel.require<NyxSkydiveService>('skydive').resume()
-
-    if (action === 'skydive.frame') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const cursorX = typeof payload.cursorX === 'number' ? payload.cursorX : undefined
-      const cursorY = typeof payload.cursorY === 'number' ? payload.cursorY : undefined
-      const imageBase64 = typeof payload.imageBase64 === 'string' && payload.imageBase64.length > 0 ? payload.imageBase64 : undefined
-      const mimeType = asString(payload.mimeType)
-      return skydive.ingestFrame({
-        windowTitle: asString(payload.windowTitle) ?? 'Screen',
-        width: typeof payload.width === 'number' ? payload.width : 1920,
-        height: typeof payload.height === 'number' ? payload.height : 1080,
-        digest: asString(payload.digest) ?? String(Date.now()),
-        summary: typeof payload.summary === 'string' ? payload.summary : '',
-        ...(cursorX === undefined ? {} : { cursorX }),
-        ...(cursorY === undefined ? {} : { cursorY }),
-        ...(imageBase64 === undefined ? {} : { imageBase64 }),
-        ...(mimeType === undefined ? {} : { mimeType }),
-      })
-    }
-
-    if (action === 'skydive.utterance') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const transcript = asString(payload.transcript)
-      if (transcript === undefined) throw new Error('transcript is required.')
-      return skydive.ingestUtterance({ transcript, isFinal: payload.isFinal !== false })
-    }
-
-    if (action === 'skydive.humanInput') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const rawKind = asString(payload.kind)
-      const kind: 'mouse-move' | 'mouse-click' | 'keydown' = rawKind === 'mouse-click' || rawKind === 'keydown'
-        ? rawKind
-        : 'mouse-move'
-      return skydive.reportHumanInput({ kind, doubleEscape: payload.doubleEscape === true })
-    }
-
-    if (action === 'skydive.annotate') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const rawKind = asString(payload.kind)
-      const validKinds = new Set<SkydiveHudKind>(['pointer', 'highlight-box', 'arrow', 'step-badge', 'note'])
-      if (rawKind === undefined || !validKinds.has(rawKind as SkydiveHudKind)) {
-        throw new Error('Valid HUD kind is required.')
-      }
-      const width = typeof payload.width === 'number' ? payload.width : undefined
-      const height = typeof payload.height === 'number' ? payload.height : undefined
-      const toX = typeof payload.toX === 'number' ? payload.toX : undefined
-      const toY = typeof payload.toY === 'number' ? payload.toY : undefined
-      const color = asString(payload.color)
-      return skydive.annotateHud({
-        kind: rawKind as SkydiveHudKind,
-        label: asString(payload.label) ?? '',
-        x: typeof payload.x === 'number' ? payload.x : 0,
-        y: typeof payload.y === 'number' ? payload.y : 0,
-        ...(width === undefined ? {} : { width }),
-        ...(height === undefined ? {} : { height }),
-        ...(toX === undefined ? {} : { toX }),
-        ...(toY === undefined ? {} : { toY }),
-        ...(color === undefined ? {} : { color }),
-      })
-    }
-
-    if (action === 'skydive.clearHud') {
-      this.kernel.require<NyxSkydiveService>('skydive').clearAnnotations()
-      return { cleared: true }
-    }
-
-    if (action === 'skydive.propose') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const rawAct = asString(payload.action)
-      const validActs = new Set<SkydiveGuiActionKind>([
-        'click', 'double_click', 'right_click', 'drag', 'type', 'hotkey', 'scroll', 'wait',
-      ])
-      if (rawAct === undefined || !validActs.has(rawAct as SkydiveGuiActionKind)) {
-        throw new Error('Valid GUI action kind is required.')
-      }
-      const targetLabel = asString(payload.targetLabel)
-      if (targetLabel === undefined) throw new Error('targetLabel is required.')
-      const x = typeof payload.x === 'number' ? payload.x : undefined
-      const y = typeof payload.y === 'number' ? payload.y : undefined
-      const text = typeof payload.text === 'string' ? payload.text : undefined
-      const hotkey = asString(payload.hotkey)
-      const windowTitle = asString(payload.windowTitle)
-      return skydive.proposeAction({
-        action: rawAct as SkydiveGuiActionKind,
-        targetLabel,
-        ...(x === undefined ? {} : { x }),
-        ...(y === undefined ? {} : { y }),
-        ...(text === undefined ? {} : { text }),
-        ...(hotkey === undefined ? {} : { hotkey }),
-        ...(windowTitle === undefined ? {} : { windowTitle }),
-      })
-    }
-
-    if (action === 'skydive.confirm') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const actionId = asString(payload.actionId)
-      if (actionId === undefined) throw new Error('actionId is required.')
-      return { confirmed: skydive.confirmAction(actionId) ?? null }
-    }
-
-    if (action === 'skydive.veto') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const actionId = asString(payload.actionId)
-      if (actionId === undefined) throw new Error('actionId is required.')
-      return { vetoed: skydive.vetoAction(actionId, asString(payload.reason)) ?? null }
-    }
-
-    if (action === 'skydive.stop') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const rawTrigger = asString(payload.trigger)
-      const trigger: 'double-escape' | 'voice-stop' | 'console-button' | 'sentinel' =
-        rawTrigger === 'double-escape' || rawTrigger === 'voice-stop' || rawTrigger === 'sentinel'
-          ? rawTrigger
-          : 'console-button'
-      return skydive.emergencyStop(trigger)
-    }
-
     if (action === 'draft.decide') {
       const forge = this.kernel.require<NyxForgeService>('forge')
       const id = asString(payload.id)
@@ -1408,18 +1230,6 @@ export class NyxWebService extends BaseNyxService {
         ...(Array.isArray(payload.allowedTools) ? { allowedTools: payload.allowedTools.map(String) } : {}),
         ...(Array.isArray(payload.handoffTargets) ? { handoffTargets: payload.handoffTargets.map(String) } : {}),
         ...(typeof payload.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: payload.dailyBudgetUsd } : {}),
-      })
-    }
-
-    if (action === 'teammate.groupChat') {
-      const agent = this.kernel.require<NyxAgentService>('agent')
-      const topic = asString(payload.topic)
-      const teammateIds = Array.isArray(payload.teammateIds) ? payload.teammateIds.map(String) : []
-      if (topic === undefined || teammateIds.length === 0) throw new Error('topic and teammateIds are required.')
-      return agent.runTeammateGroupChat({
-        teammateIds,
-        topic,
-        rounds: typeof payload.rounds === 'number' ? payload.rounds : 1,
       })
     }
 
@@ -1468,13 +1278,6 @@ export class NyxWebService extends BaseNyxService {
       const key = asString(payload.key)
       if (key === undefined) throw new Error('Secret key is required.')
       return { deleted: vault.deleteSecret(key), key }
-    }
-
-    if (action === 'a2a.cancel') {
-      const mesh = this.kernel.require<NyxMeshService>('mesh')
-      const taskId = asString(payload.taskId)
-      if (taskId === undefined) throw new Error('taskId is required.')
-      return { task: mesh.cancelA2ATask(taskId) ?? null }
     }
 
     if (action === 'mesh.createPairCode') {
@@ -1599,12 +1402,6 @@ export class NyxWebService extends BaseNyxService {
 
     if (action === 'kb.ingest') {
       return rememberDocument(this.kernel.require<NyxMemoryService>('memory'), payload)
-    }
-
-    if (action === 'skydive.visionStep') {
-      const skydive = this.kernel.require<NyxSkydiveService>('skydive')
-      const prompt = asString(payload.prompt)
-      return skydive.runVisionStep(prompt)
     }
 
     throw new Error(`Unsupported console action "${action}".`)

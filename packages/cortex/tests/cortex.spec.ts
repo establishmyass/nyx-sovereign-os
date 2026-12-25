@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
+import { NyxKernel, SystemPromptRegistry } from '@nyx-os/kernel'
 import { NyxForgeService } from '@nyx-os/forge'
 import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
@@ -22,9 +22,7 @@ describe('@nyx-os/cortex', () => {
   it('synthesizes sleep-time dream cycles and predictive-care anticipation across all services', async () => {
     kernel = new NyxKernel()
     const prompts = new SystemPromptRegistry()
-    const tools = new ToolRegistry(kernel)
     kernel.provide('prompts', prompts)
-    kernel.provide('tools', tools)
 
     const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
     await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:' }))
@@ -56,9 +54,6 @@ describe('@nyx-os/cortex', () => {
     expect(dream2.synthesis).toContain('[LLM Reflection]')
     expect(dream2.synthesis).toContain('Proactive insight: address 2 signal(s)')
 
-    const healRes = await tools.invoke('cortex_self_heal', {}, { sessionId: 'c1', actor: 'agent' })
-    expect(healRes.ok).toBe(true)
-    expect(healRes.output).toContain('"auditChainOk":true')
     const healDirect = await cortex.runSelfHeal()
     expect(healDirect.auditChainOk).toBe(true)
   })

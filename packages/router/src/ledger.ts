@@ -11,8 +11,6 @@ import type { CustomProviderRecord, ProviderProtocol } from '@nyx-os/llm'
 import {
   DEFAULT_ROLE_ROUTES,
   MODEL_ROLE_IDS,
-  type BanditArmStats,
-  type BanditSelection,
   type DailySpendSummary,
   type ModelRoleId,
   type ModelUsageRow,
@@ -138,20 +136,7 @@ function rowToUsage(row: SqlRow): ModelUsageRow {
   }
 }
 
-function rowToBanditArm(row: SqlRow): BanditArmStats {
-  const pulls = asNumber(row.pulls)
-  const rewardSum = asNumber(row.reward_sum)
-  return {
-    route: asString(row.route),
-    pulls,
-    rewardSum: Number(rewardSum.toFixed(4)),
-    meanReward: pulls > 0 ? Number((rewardSum / pulls).toFixed(4)) : 0,
-    avgLatencyMs: Number(asNumber(row.avg_latency_ms).toFixed(2)),
-    updatedAt: asNumber(row.updated_at),
-  }
-}
-
-/** Durable per-day, per-model usage ledger and UCB1 bandit arm store backed by `node:sqlite`. */
+/** Durable per-day, per-model usage ledger backed by `node:sqlite`. */
 export class ModelUsageLedger {
   private readonly db: DatabaseSync
   private closed = false
@@ -177,14 +162,6 @@ export class ModelUsageLedger {
         cost_usd REAL NOT NULL DEFAULT 0,
         saved_usd REAL NOT NULL DEFAULT 0,
         PRIMARY KEY (day, provider, model)
-      ) STRICT;
-
-      CREATE TABLE IF NOT EXISTS model_bandit_arms (
-        route TEXT PRIMARY KEY,
-        pulls INTEGER NOT NULL DEFAULT 0,
-        reward_sum REAL NOT NULL DEFAULT 0,
-        avg_latency_ms REAL NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS role_routes (
@@ -336,104 +313,6 @@ export class ModelUsageLedger {
       calls: asNumber(row.calls),
       costUsd: Number(asNumber(row.cost_usd).toFixed(6)),
     }))
-  }
-
-  /**
-   * Record an empirical quality-per-dollar reward in `[0, 1]` for one model route arm.
-   * @param route - model route identifier (e.g. `deepseek-official/deepseek-flash`).
-   * @param reward - normalized reward score in `[0, 1]`.
-   * @param latencyMs - optional observed latency in milliseconds.
-   * @returns updated bandit arm statistics.
-   */
-  recordBanditFeedback(route: string, reward: number, latencyMs: number = 0): BanditArmStats {
-    this.ensureOpen()
-    const trimmed = route.trim()
-    if (trimmed.length === 0) {
-      throw new NyxError('Bandit route cannot be empty.', 'MODEL_ROUTER_VALIDATION')
-    }
-    const clampedReward = Math.max(0, Math.min(1, reward))
-    const boundedLatency = Math.max(0, latencyMs)
-    const now = Date.now()
-    const existing = this.db.prepare('SELECT * FROM model_bandit_arms WHERE route = ?').get(trimmed) as SqlRow | undefined
-    if (existing === undefined) {
-      this.db.prepare(`
-        INSERT INTO model_bandit_arms (route, pulls, reward_sum, avg_latency_ms, updated_at)
-        VALUES (?, 1, ?, ?, ?)
-      `).run(trimmed, clampedReward, boundedLatency, now)
-    } else {
-      const nextPulls = asNumber(existing.pulls) + 1
-      const nextRewardSum = asNumber(existing.reward_sum) + clampedReward
-      const prevLatency = asNumber(existing.avg_latency_ms)
-      const nextLatency = prevLatency === 0 ? boundedLatency : prevLatency * 0.7 + boundedLatency * 0.3
-      this.db.prepare(`
-        UPDATE model_bandit_arms
-        SET pulls = ?, reward_sum = ?, avg_latency_ms = ?, updated_at = ?
-        WHERE route = ?
-      `).run(nextPulls, nextRewardSum, nextLatency, now, trimmed)
-    }
-    const row = this.db.prepare('SELECT * FROM model_bandit_arms WHERE route = ?').get(trimmed) as SqlRow
-    return rowToBanditArm(row)
-  }
-
-  /**
-   * List all recorded UCB1 bandit arms sorted by highest mean reward.
-   * @returns bandit arm statistics.
-   */
-  listBanditArms(): BanditArmStats[] {
-    this.ensureOpen()
-    const rows = this.db.prepare('SELECT * FROM model_bandit_arms ORDER BY updated_at DESC').all() as SqlRow[]
-    return rows.map(rowToBanditArm).sort((a, b) => b.meanReward - a.meanReward || b.pulls - a.pulls)
-  }
-
-  /**
-   * Select a model route among `candidates` using the Upper Confidence Bound (UCB1) formula.
-   * Unexplored routes are selected first in candidate order.
-   * @param candidates - ordered candidate route names.
-   * @param explorationC - exploration multiplier (default `0.7`).
-   * @returns selected route, UCB score, rationale, and observed candidate arms.
-   */
-  selectBanditRoute(candidates: readonly string[], explorationC: number = 0.7): BanditSelection {
-    this.ensureOpen()
-    const unique = [...new Set(candidates.map(c => c.trim()).filter(c => c.length > 0))]
-    if (unique.length === 0) {
-      throw new NyxError('At least one candidate route is required for UCB1 selection.', 'MODEL_ROUTER_VALIDATION')
-    }
-    const armMap = new Map(this.listBanditArms().map(arm => [arm.route, arm]))
-    const candidateArms: BanditArmStats[] = unique.map(route => armMap.get(route) ?? {
-      route,
-      pulls: 0,
-      rewardSum: 0,
-      meanReward: 0,
-      avgLatencyMs: 0,
-      updatedAt: 0,
-    })
-
-    const unexplored = candidateArms.find(arm => arm.pulls === 0)
-    if (unexplored !== undefined) {
-      return {
-        selectedRoute: unexplored.route,
-        ucbScore: 1,
-        reason: `Exploration: "${unexplored.route}" has 0 pulls.`,
-        arms: candidateArms,
-      }
-    }
-
-    const totalPulls = candidateArms.reduce((acc, arm) => acc + arm.pulls, 0)
-    let best = candidateArms[0] as BanditArmStats
-    let bestUcb = -Infinity
-    for (const arm of candidateArms) {
-      const ucb = arm.meanReward + explorationC * Math.sqrt(Math.log(totalPulls + 1) / arm.pulls)
-      if (ucb > bestUcb) {
-        bestUcb = ucb
-        best = arm
-      }
-    }
-    return {
-      selectedRoute: best.route,
-      ucbScore: Number(bestUcb.toFixed(4)),
-      reason: `UCB1 selected "${best.route}" (mean=${best.meanReward}, pulls=${best.pulls}, ucb=${bestUcb.toFixed(4)}).`,
-      arms: candidateArms,
-    }
   }
 
   /** List all persisted Declarative Model Role Matrix entries in canonical order. */

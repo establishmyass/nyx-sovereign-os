@@ -8,7 +8,6 @@ import { NyxLlmService } from '@nyx-os/llm'
 import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxRouterService } from '@nyx-os/router'
 import { NyxSentinelService } from '@nyx-os/sentinel'
-import { NyxSkydiveService } from '@nyx-os/skydive'
 import { NyxWebService } from '../src/index.ts'
 
 describe('@nyx-os/web', () => {
@@ -51,7 +50,6 @@ describe('@nyx-os/web', () => {
     await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
     await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:' }))
     await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
-    await kernel.mount(new NyxSkydiveService({}))
     await kernel.mount(new NyxAgentService({ dbPath: ':memory:', workspaceRoot: tempWs, schedulerIntervalMs: 0 }))
     await kernel.mount(new NyxWebService({}))
     await http.listen()
@@ -69,7 +67,6 @@ describe('@nyx-os/web', () => {
     expect(authed.status).toBe(200)
     const html = await authed.text()
     expect(html).toContain('Nyx Chat')
-    expect(html).toContain('Skydive Live')
     expect(html).toContain('Models &amp; Providers')
     expect(html).toContain('model-picker-modal')
     expect(html).toContain('avatar-studio-modal')
@@ -258,8 +255,7 @@ describe('@nyx-os/web', () => {
         rules: [{ toolPattern: '^bash_exec$', action: 'ask', reason: 'Confirm shell exec' }],
       }))
       await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
-      await kernel.mount(new NyxSkydiveService({}))
-      await kernel.mount(new NyxAgentService({ dbPath: ':memory:', workspaceRoot: dir, schedulerIntervalMs: 0 }))
+        await kernel.mount(new NyxAgentService({ dbPath: ':memory:', workspaceRoot: dir, schedulerIntervalMs: 0 }))
       await kernel.mount(new NyxWebService({}))
       await http.listen()
 
