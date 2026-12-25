@@ -84,9 +84,7 @@ export function connectionsScreen() {
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
       ], { note: isSet ? 'She uses the first of these that is set up, and the next one when it fails.' : 'Without one of these she asks DuckDuckGo, which often turns away servers.' }),
       h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your computers')), computers, h('p.note', {}, 'For an AI model that runs at home.')),
-      group('', [row({ title: 'Plugins and MCP servers', sub: 'More tools for her, in the advanced view', href: '/cockpit#marketplace' })]),
     )
-    for (const link of body.querySelectorAll('a[href^="/cockpit"]')) delete link.dataset.nav
   }
 
   async function showComputers() {

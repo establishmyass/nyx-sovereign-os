@@ -410,14 +410,6 @@ export class ModelUsageLedger {
     return { id: slug, name, description, builtIn: false, roles: input.roles, updatedAt }
   }
 
-  /** Delete a custom routing profile by id. Built-in profiles cannot be deleted. */
-  deleteRoutingProfile(id: string): boolean {
-    this.ensureOpen()
-    const trimmed = id.trim()
-    if (BUILTIN_ROUTING_PROFILES.some(p => p.id === trimmed)) return false
-    const res = this.db.prepare('DELETE FROM routing_profiles WHERE id = ?').run(trimmed)
-    return Number(res.changes) > 0
-  }
 
   /** Apply one built-in or custom routing profile across all cognitive roles. */
   applyRoutingProfile(id: string): { profile: RoutingProfileRecord; roles: RoleRouteEntry[] } {

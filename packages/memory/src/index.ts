@@ -352,7 +352,6 @@ export class NyxMemoryService extends BaseNyxService {
   completeCommitment(id: string): boolean { return this.store.completeCommitment(id) }
   listCommitments(status?: CommitmentStatus): CommitmentRecord[] { return this.store.listCommitments(status) }
   upsertEntity(name: string, kind: string, summary: string): EntityRecord { return this.store.upsertEntity(name, kind, summary) }
-  listEntities(limit: number = 50): EntityRecord[] { return this.store.listEntities(limit) }
   linkEntities(
     fromName: string,
     relation: string,

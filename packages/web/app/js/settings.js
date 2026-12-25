@@ -93,7 +93,6 @@ function index() {
         row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
       ]),
       group('More', [
-        row({ title: 'Advanced', sub: 'Every setting, plugin and log', href: '/cockpit' }),
         row({ title: 'Guide', href: `${HOME}/blob/main/docs/guide.md`, out: true }),
         row({ title: 'Report a problem', href: `${HOME}/issues`, out: true }),
         row({ title: 'License', value: 'MIT', href: `${HOME}/blob/main/LICENSE`, out: true }),
@@ -101,8 +100,6 @@ function index() {
       group('', [row({ title: 'Sign out', danger: true, onclick: signOut })]),
       h('footer.sign', {}, face(64), h('b', {}, herName()), version),
     )
-    // A real page load, because the advanced view is a page of its own.
-    for (const link of body.querySelectorAll('a[href^="/cockpit"]')) delete link.dataset.nav
   }
   const version = h('small')
   void call('/api/health').then((health) => { version.textContent = health.version }).catch(() => undefined)
@@ -124,7 +121,6 @@ function below({ title, about, back = '/settings', build }) {
       const at = view.el.scrollTop
       body.replaceChildren(...made(data))
       view.el.scrollTop = at
-      for (const link of body.querySelectorAll('a[href^="/cockpit"]')) delete link.dataset.nav
     } }).catch(say)
   }
   const made = build({ isClosed: () => closed, refresh })
