@@ -121,6 +121,20 @@ She knows when each message was sent, in the time zone of the device you used la
 
 Under **Connections** you connect Gmail, Outlook, iCloud, Yahoo, Fastmail or any provider with IMAP and CalDAV, or add a calendar by its private link. She finds and reads mail, sees where events overlap, and prepares answers and events. Each one shows as a card in the chat, where you send it, change it or say no. Passwords stay encrypted on your server and never reach the AI model. What she reads does go to the model.
 
+**A mailbox of her own.** Under **Connections, Give her a mailbox of her own** she gets an address beside yours. She can then sign up to websites, wait for the code that they send, and write to people as herself. She writes under her own name (**Settings, Who she is**, or another one in the form), and her first mail to somebody new says that she is your AI assistant. An answer goes out from the mailbox where the mail came in. A new mail comes from yours, unless you want it from hers. Your choice between "Ask me first" and "Go ahead" counts for both.
+
+You open the account, because it means agreeing to the provider's terms. It takes a few minutes. These fit, looked up on December 25, 2026:
+
+| Provider | Price | Good to know |
+| --- | --- | --- |
+| [AgentMail](https://www.agentmail.to/pricing) | Free: 3 addresses and 100 mails a day. More from $20 a month | The easiest one, made for AI assistants. Its [terms](https://www.agentmail.to/legal/terms-of-service) allow no advertising. A new free account may be limited in how many new people it writes to |
+| [Purelymail](https://purelymail.com/pricing) | $10 a year | An ordinary mailbox at purelymail.com or at a domain of your own. Its [terms](https://purelymail.com/termsofservice) forbid spam and mailing lists, and say nothing against assistants |
+| A second Gmail account | Free | Every website knows it. Google may want a phone number, and calls app passwords a second choice. Its [rules](https://support.google.com/mail/answer/16734397) forbid programs that mislead people, and spam |
+
+[mailbox.org](https://mailbox.org/en/prices/) works too, for €12 a year, as "Another provider". Fastmail, Migadu and Zoho forbid mail that a program writes, and Zoho's free plan has no IMAP.
+
+**Without a new account** she can sign up with your own address and a plus sign, such as you+nyx@gmail.com. The code comes into your mailbox, where she finds it. She can't write as herself that way, and some websites refuse such an address.
+
 She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
 
 ## Plugins and skills
