@@ -21,6 +21,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-roboto
+      - run: |
+          mkdir -p ~/.config/fontconfig
+          echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><alias binding="strong"><family>system-ui</family><prefer><family>Roboto</family></prefer></alias><alias binding="strong"><family>sans-serif</family><prefer><family>Roboto</family></prefer></alias></fontconfig>' > ~/.config/fontconfig/fonts.conf
+          fc-cache -f && fc-match system-ui && fc-match sans-serif
       # On a branch like "try-screens/03-,04-", the pictures whose names begin with 03- or 04- also stand in the log.
       - run: |
           names="${GITHUB_REF_NAME#try-screens/}"

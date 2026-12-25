@@ -219,4 +219,5 @@ try {
   await telegram.close()
 }
 console.log(failed === 0 ? `\nEverything works. Pictures: ${pictures}` : `\n${failed} didn't work.`)
+await wait(3000)
 process.exit(failed === 0 ? 0 : 1)

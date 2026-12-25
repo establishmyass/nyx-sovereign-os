@@ -30,11 +30,12 @@ export default async function ({ page, api, answer, wait }) {
     answer(/my mother for her birthday/, { content: 'An orchid, clearly. Three ideas for **Lan**:\n\n1. A white moth orchid, easy to care for\n2. A visit to an orchid show together\n3. A book on growing them\n\n| Idea | Price |\n| --- | --- |\n| Orchid | about $35 |\n| Show | about $20 each |\n\nWant me to remind you a week before March 3?' })
     answer(/headphones under/, { content: 'The Tern 2 is the best pick under $150. Two testers liked its sound, and it folds.' })
     answer(/skipped my run/, { content: 'One skipped run is no lost week. How about twenty easy minutes tomorrow before breakfast?' })
-    answer(/new in my mail/,
+    answer(/any new mail/,
       { toolCalls: [{ name: 'mail_search', arguments: { unread: true } }] },
-      { toolCalls: [{ name: 'mail_draft', arguments: { answers: `${account.id}:INBOX:1`, text: 'Hi Mom,\n\nYes, I will come on Sunday. Can I bring something?\n\nSee you then' } }] },
+      { toolCalls: [{ name: 'mail_draft', arguments: { answers: `${account.id}:INBOX:1`, text: 'Hi Mom,\n\nYes, I will come on Sunday. Can I bring something?' } }] },
       { content: '**Lan** asks whether you come for lunch on Sunday. An answer is ready below.' })
 
+    await api('/api/setup/hide', {})
     await page.open('/?new=1')
     await page.write('Please tidy my notes')
     await page.sees('Nothing had to move')
@@ -55,7 +56,7 @@ export default async function ({ page, api, answer, wait }) {
       await wait(400)
     }
     await page.open('/?new=1')
-    await page.write('Is there anything new in my mail?')
+    await page.write('Is there any new mail?')
     await page.sees('Hi Mom')
     await page.sees('ready below')
     await wait(1200)
