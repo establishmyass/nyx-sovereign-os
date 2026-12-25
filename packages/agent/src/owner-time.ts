@@ -26,6 +26,13 @@ export function ownerTime(at: number, timeZone: string): string {
   }).format(at)
 }
 
+/** Models often name the wrong weekday for a date, so they get the next ones to read. */
+export function nextDays(at: number, timeZone: string, count: number = 8): string {
+  const today = Date.parse(`${new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)}T12:00Z`)
+  const day = (ahead: number, options: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', ...options }).format(today + ahead * 86_400_000)
+  return `Today is ${day(0, { year: 'numeric' })}. The next days: ${Array.from({ length: count }, (_, index) => day(index + 1, {}).replace(',', '')).join(', ')}.`
+}
+
 /** How far the clock in a time zone is ahead of UTC at a moment. */
 function offsetAt(at: number, timeZone: string): number {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {

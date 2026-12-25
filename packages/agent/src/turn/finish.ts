@@ -67,7 +67,13 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
 function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuck }: Answer): boolean {
   const isEmpty = calls.length === 0 && text.trim() === ''
   if (isEmpty && wasStuck === undefined && DECLINED.test(stopReason)) throw new LlmAnswerError('declined', 'The AI model declined to answer this. Say it in other words, or choose another model in Settings, under AI model.')
-  // On the last step there is no other try. Then she says where the work stands without the model.
+  // Her last answer is what the owner reads of all the work. One without words, such as another call, gets one more try.
+  if (turn.lastStepNote !== undefined && text.trim() === '' && turn.lostAnswers === 0) {
+    turn.lostAnswers += 1
+    turn.steps -= 1
+    return true
+  }
+  // After that she says without the model that the work goes on later.
   if (turn.lastStepNote !== undefined || (!isEmpty && wasStuck !== 'call')) {
     turn.lostAnswers = 0
     return false

@@ -60,6 +60,14 @@ describe('the few tools that are always there, and the way to the others', () =>
     expect(seen(-1).length).toBeLessThan(26)
   })
 
+  it('leads her back to a tool that she has already when that is what fits', async () => {
+    await boot()
+    for (const query of ['weather forecast', 'latest news', 'opening hours', 'price of something']) {
+      const { found } = JSON.parse((await os.tools.invoke('tool_search', { query }, { sessionId: 'x', actor: 'owner' })).output) as { found: { name: string }[] }
+      expect(found[0]?.name, query).toBe('web_search')
+    }
+  })
+
   it('keeps what she found for the whole conversation, also after a restart, and for no other one', async () => {
     await boot([{ toolCalls: [{ name: 'tool_search', arguments: { query: 'plans to look at the drafts' } }] }, { toolCalls: [{ name: 'draft_list', arguments: {} }] }])
     await say('What waits for me?')
