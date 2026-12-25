@@ -5,8 +5,8 @@
  */
 
 import type { ServerResponse } from 'node:http'
-import { PluginHttpError, PluginSignIns, SignInProblem, isAtHome, sanitizeMcpSlug, whoSheIs, type McpServerConfig, type McpServerRecord, type McpTransportKind, type NyxForgeService } from '@nyx-os/forge'
-import { publicAddress, writeJson, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import { PluginHttpError, PluginSignIns, SignInProblem, sanitizeMcpSlug, whoSheIs, type McpServerConfig, type McpServerRecord, type McpTransportKind, type NyxForgeService } from '@nyx-os/forge'
+import { isLocalHost, publicAddress, writeJson, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { PLUGIN_PICKS } from './ready-made.ts'
 
@@ -207,7 +207,7 @@ export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Di
 
   async function addService(typed: string, how: 'sign-in' | 'token' | undefined, label: string, token: string, own: Readonly<Record<string, string>>, origin: string): Promise<object> {
     const address = URL.canParse(typed) ? new URL(typed) : undefined
-    if (address === undefined || address.protocol !== 'https:' && !(address.protocol === 'http:' && isAtHome(address))) throw new RequestError('An address on the internet starts with https://.')
+    if (address === undefined || address.protocol !== 'https:' && !(address.protocol === 'http:' && isLocalHost(address.hostname))) throw new RequestError('An address on the internet starts with https://.')
     const isPick = how !== undefined
     const name = freeName(label, plugin => plugin.config.url === address.href || vault().resolve(addressName(plugin.name)) === address.href)
     if (how === 'token' && token === '' && !vault().has(PluginSignIns.tokenName(name))) throw new RequestError('Paste the token first.')
@@ -222,7 +222,7 @@ export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Di
     if (token !== '' || how === 'token') headers.Authorization = `Bearer {{secret:${PluginSignIns.tokenName(name)}}}`
     // An address of one's own often has a key in it, so it is kept like one.
     if (!isPick) secrets[addressName(name)] = address.href
-    const config: McpServerConfig = { label, url: isPick ? address.href : `{{secret:${addressName(name)}}}`, headers }
+    const config: McpServerConfig = { label, isOwnersChoice: true, url: isPick ? address.href : `{{secret:${addressName(name)}}}`, headers }
     try {
       return { plugin: show(await connectWith(name, 'http', config, secrets)) }
     } catch (error) {

@@ -74,6 +74,8 @@ She asks you before she runs a command, makes a Git commit, controls another dev
 
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
 
+One choice there stands for everything that reaches other people: mail, messages, posts and links. It is "Ask me first" until you change it. With "Go ahead" she writes by herself to people whom you named in the chat or wrote to before. When she read a mail or a page in the same chat and wants to write to somebody new, she still asks, because that text may have named them.
+
 In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a project, no answer within 5 minutes means no. You can also write yes or no. That counts only for a single question that you can see.
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.

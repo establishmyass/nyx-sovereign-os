@@ -4,7 +4,7 @@
  * @module @nyx-os/forge/mcp
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
 export type McpTransportKind = 'stdio' | 'http'
@@ -20,6 +20,8 @@ export interface McpServerConfig {
   readonly label?: string
   /** The owner signed in for it, so its token runs out and is renewed. */
   readonly isSignedIn?: boolean
+  /** The owner gave the address, so it may also lie in their own network. */
+  readonly isOwnersChoice?: boolean
   readonly command?: string
   readonly args?: readonly string[]
   readonly env?: Readonly<Record<string, string>>
@@ -115,10 +117,15 @@ function answerIn(event: string, id: number): RpcAnswer | undefined {
 
 const waitFor = (config: McpServerConfig): number => Math.max(1000, Math.min(120_000, config.timeoutMs ?? 30_000))
 
+/** Ask an address, without following a redirect. Only with `isSeen` may a name lead into the owner's network. */
+export type Reach = (url: URL, init: { readonly method?: string, readonly headers: Readonly<Record<string, string>>, readonly body?: string, readonly signal: AbortSignal }, isSeen: boolean) => Promise<Response>
+
 /** What a plugin's connection needs from outside. */
 export interface PluginDoors {
   readonly resolveSecret: (name: string) => string | undefined
-  readonly fetchFn: typeof fetch
+  readonly reach: Reach
+  /** The folder where a program starts. */
+  readonly folder?: string | undefined
   /** Renew the token of a plugin where the owner signed in. False when only the owner can. */
   readonly renew?: ((server: string, isRefused: boolean) => Promise<boolean>) | undefined
 }
@@ -184,12 +191,13 @@ class HttpClient {
     const body = JSON.stringify({ jsonrpc: '2.0', ...(isNotice ? {} : { id }), method, ...(isNotice ? {} : { params }) })
     const signal = AbortSignal.timeout(waitFor(this.config))
     let address = new URL(resolveSecretRefs(this.config.url?.trim() ?? '', this.doors.resolveSecret))
-    let res = await this.doors.fetchFn(address, { method: 'POST', headers, body, signal, redirect: 'manual' })
+    const isSeen = this.config.isOwnersChoice === true
+    let res = await this.doors.reach(address, { method: 'POST', headers, body, signal }, isSeen)
     // Her token goes to the service that the owner chose, and to no other.
     const next = [307, 308].includes(res.status) ? new URL(res.headers.get('location') ?? '', address) : undefined
     if (next?.origin === address.origin) {
       address = next
-      res = await this.doors.fetchFn(address, { method: 'POST', headers, body, signal, redirect: 'manual' })
+      res = await this.doors.reach(address, { method: 'POST', headers, body, signal }, isSeen)
     }
     if (!res.ok) throw new PluginHttpError(res.status, method, await res.text().catch(() => ''), res.headers.get('www-authenticate') ?? '')
     this.session = res.headers.get('mcp-session-id') ?? this.session
@@ -209,22 +217,22 @@ interface PooledStdioClient {
 /** What a program needs to run. Her keys and passwords are not among it: a plugin gets only what its settings name. */
 const FOR_PROGRAMS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'PATHEXT', 'ComSpec', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'NPM_CONFIG_CACHE', 'npm_config_cache']
 
-async function spawnStdioClient(
-  config: McpServerConfig,
-  resolveSecret: (name: string) => string | undefined,
-): Promise<PooledStdioClient> {
-  const command = config.command?.trim() ?? ''
-  if (command.length === 0) {
-    throw new Error('MCP stdio transport requires config.command.')
-  }
-  const timeoutMs = waitFor(config)
+/**
+ * Start the program of a plugin. Everything that a program gets passes here, so that it can run somewhere else one day.
+ * @param program `env` holds only what the plugin's own settings name
+ */
+function startProgram(program: { readonly command: string, readonly args: readonly string[], readonly env: Readonly<Record<string, string>>, readonly cwd?: string | undefined }): ChildProcessWithoutNullStreams {
   const env: Record<string, string> = {}
   for (const key of FOR_PROGRAMS) if (process.env[key] !== undefined) env[key] = process.env[key]
-  for (const [k, v] of Object.entries(config.env ?? {})) env[k] = resolveSecretRefs(v, resolveSecret)
-  const child = spawn(command, [...(config.args ?? [])], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env,
-  })
+  return spawn(program.command, program.args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...env, ...program.env }, ...(program.cwd === undefined ? {} : { cwd: program.cwd }) })
+}
+
+async function connectProgram(config: McpServerConfig, doors: PluginDoors): Promise<PooledStdioClient> {
+  const command = config.command?.trim() ?? ''
+  if (command.length === 0) throw new Error('A plugin that is a program needs its command.')
+  const timeoutMs = waitFor(config)
+  const env = Object.fromEntries(Object.entries(config.env ?? {}).map(([key, value]) => [key, resolveSecretRefs(value, doors.resolveSecret)]))
+  const child = startProgram({ command, args: config.args ?? [], env, cwd: doors.folder })
   // What it says before it ends is often the reason. Unread, it would also stop the program some day.
   let lastWords = ''
   child.stderr.on('data', (chunk: Buffer) => { lastWords = (lastWords + chunk.toString('utf8')).slice(-2000) })
@@ -360,7 +368,7 @@ export class PluginClients {
     }
     // A program that ended in the meantime is started once more.
     for (let isAgain = false; ; isAgain = true) {
-      const starting = this.programs.get(name) ?? spawnStdioClient(config, this.doors.resolveSecret)
+      const starting = this.programs.get(name) ?? connectProgram(config, this.doors)
       this.programs.set(name, starting)
       const program = await starting.catch((error: unknown) => { this.evict(name); throw error })
       try {
