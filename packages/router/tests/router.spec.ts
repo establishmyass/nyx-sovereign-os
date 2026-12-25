@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NyxKernel, ToolRegistry } from '@nyx-os/kernel'
 import { LlmHttpError, NyxLlmService } from '@nyx-os/llm'
 import {
@@ -16,6 +16,30 @@ describe('@nyx-os/router', () => {
     if (kernel !== undefined) {
       await kernel.shutdown()
       kernel = undefined
+    }
+  })
+
+  it('counts what the model read again at its own price, and starts the day at midnight where the owner lives', async () => {
+    kernel = new NyxKernel()
+    kernel.provide('agent', { name: 'agent', ownerTimeZone: () => 'America/Chicago' } as never)
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:', dailyBudgetUsd: 1, subscriptions: [] }))
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-25T02:30:00Z') })
+    try {
+      // DeepSeek counts all that it read, and beside it how much of that it knew already.
+      const sse = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'Hi' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1_000_000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 900_000 } } })}\n\ndata: [DONE]\n\n`
+      vi.stubEnv('DEEPSEEK_API_KEY', 'a-key')
+      vi.stubGlobal('fetch', async () => new Response(sse, { headers: { 'content-type': 'text/event-stream' } }))
+      await llm.complete({ route: 'deepseek/deepseek-flash', messages: [{ role: 'user', content: 'Hi' }] })
+      const today = router.dailySummary()
+      expect(today).toMatchObject({ day: '2026-12-24', totalInputTokens: 100_000, totalCacheReadTokens: 900_000 })
+      expect(today.totalCostUsd).toBeCloseTo(0.1 * 0.15 + 0.9 * 0.003, 5)
+      vi.setSystemTime(new Date('2026-12-25T06:01:00Z'))
+      expect(router.dailySummary()).toMatchObject({ day: '2026-12-25', totalCostUsd: 0 })
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
     }
   })
 
