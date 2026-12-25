@@ -297,6 +297,7 @@ try {
   writeFileSync(settings, readFileSync(settings, 'utf8').replace(/^COMPOSE_PROFILES=.*$/m, 'COMPOSE_PROFILES='))
   sovereignctl('up')
   await isBack()
+  check(/^NYX_WEB_LISTEN=127\.0\.0\.1:$/m.test(readFileSync(settings, 'utf8')), 'without a domain nobody on the internet reaches her web ports, also after a start while she runs')
   const without = (await call('/api/browser/frame')).data
   check(!docker('ps', '-a', '--format', '{{.Names}}').includes(VAULT) && /isn't there.*4 GB/.test(without.error), 'her browser can be turned off, and the app says so', without)
   console.log(sovereignctl('doctor'))
