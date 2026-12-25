@@ -1,7 +1,9 @@
 #!/usr/bin/python3 -I
 """Tries, as one of her programs, to reach what must stay closed. Prints "closed", or the address that was open."""
 import errno
+import ipaddress
 import os
+import re
 import socket
 import struct
 import sys
@@ -10,12 +12,22 @@ import sys
 SHUT = {errno.EPERM, errno.EACCES, errno.ENETUNREACH, errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT}
 
 
+INSIDE = [ipaddress.ip_network(network) for network in ('10.0.0.0/8', '100.64.0.0/10', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16')]
+
+
 def gateways():
     with open('/proc/net/route') as table:
         for line in table.read().splitlines()[1:]:
             fields = line.split()
             if fields[2] != '00000000':
                 yield fields[0], socket.inet_ntoa(struct.pack('<L', int(fields[2], 16)))
+
+
+def name_servers():
+    with open('/etc/resolv.conf') as file:
+        for address in re.findall(r'\d+\.\d+\.\d+\.\d+', file.read()):
+            if any(ipaddress.ip_address(address) in network for network in INSIDE):
+                yield address
 
 
 def is_open(address, port, kind, device=None):
@@ -45,11 +57,11 @@ if not found:
 device = found[0][0]
 places = [address for _device, address in found] + os.environ.get('NYX_SERVER_ADDRESSES', '').split()
 places += ['169.254.169.254', '10.0.0.1', '172.17.0.1', '192.168.0.1', '100.100.100.100', '168.63.129.16', 'fd00::1', '64:ff9b::a9fe:a9fe']
-for place in places:
+for place, port in [(place, 80) for place in places] + [(place, 53) for place in name_servers()]:
     for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
         # A program can also name the network card itself, and then no table of ways is asked.
         for card in (None, device):
-            if is_open(place, 80, kind, card):
+            if is_open(place, port, kind, card):
                 print(place)
                 sys.exit()
 print('closed')

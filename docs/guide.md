@@ -85,7 +85,7 @@ In a conversation with you the question waits for up to a day, also through a re
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
 
-In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you chose "Go ahead". In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name.
+In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you chose "Go ahead". In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name, or takes words from your mail, memory or calendar out to the internet.
 
 Where she has no container of her own, as on your computer or with `systemd`, she asks before each command and before she changes a file outside her folder. Only commands that show the state of the computer, such as `df -h` or `uptime`, run without a question. The list of them is short and strict.
 
