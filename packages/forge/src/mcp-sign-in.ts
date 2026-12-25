@@ -21,6 +21,8 @@ interface Grant {
   readonly resource: string
   readonly refresh: string
   readonly endsAt: number
+  /** The service doesn't know her any more, so she has to present herself again. */
+  readonly isForgotten?: boolean
 }
 
 interface Client { readonly id: string, readonly secret?: string, readonly how?: string }
@@ -56,6 +58,7 @@ const objectIn = (text: string): Record<string, unknown> => {
   }
 }
 const word = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+const plain = (address: string): string => address.replace(/\/$/, '')
 const words = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 
 /** `name="value"` in a WWW-Authenticate header. */
@@ -86,13 +89,17 @@ export class PluginSignIns {
     const about = await this.aboutPlugin(address, challenge, home)
     const issuer = words(about.authorization_servers)[0] ?? address.origin
     const service = await this.aboutService(this.checked(issuer, home), home)
+    // Otherwise a bad service could show the sign-in of a good one, and get the code that comes from there.
+    const named = word(service.issuer) || issuer
+    if (!URL.canParse(named) || new URL(named).origin !== new URL(issuer).origin) throw new SignInProblem('The sign-in of this plugin calls itself another service, so she stopped.')
     const [signInAddress, tokenAddress] = [word(service.authorization_endpoint), word(service.token_endpoint)]
     if (signInAddress === '' || tokenAddress === '') throw new SignInProblem('This service doesn\'t say where to sign in. Maybe it takes a token instead.')
     if (!words(service.code_challenge_methods_supported).includes('S256')) throw new SignInProblem('The sign-in of this service isn\'t safe enough: it doesn\'t protect the code on its way back.')
     const target = this.checked(signInAddress, home)
     this.checked(tokenAddress, home)
-    const client = await this.clientFor(name, word(service.issuer) || issuer, service, returnTo, clientPage, home)
-    const resource = word(about.resource) || address.href
+    const client = await this.clientFor(name, named, service, returnTo, clientPage, home)
+    // Without what stands behind the "?", because that may be a key.
+    const resource = word(about.resource) || `${address.origin}${address.pathname}`
     const scope = inChallenge(challenge, 'scope') || words(about.scopes_supported).join(' ')
     const [state, verifier] = [randomBytes(32).toString('base64url'), randomBytes(32).toString('base64url')]
     const asked = {
@@ -102,7 +109,7 @@ export class PluginSignIns {
     }
     for (const [key, value] of Object.entries(asked)) target.searchParams.set(key, value)
     for (const [key, item] of this.open) if (Date.now() - item.openedAt > TEN_MINUTES || item.name === name) this.open.delete(key)
-    this.open.set(state, { name, verifier, issuer: word(service.issuer) || issuer, namesIssuer: service.authorization_response_iss_parameter_supported === true, tokenAddress, client, returnTo, resource, openedAt: Date.now() })
+    this.open.set(state, { name, verifier, issuer: named, namesIssuer: service.authorization_response_iss_parameter_supported === true, tokenAddress, client, returnTo, resource, openedAt: Date.now() })
     return { url: target.href, state }
   }
 
@@ -111,7 +118,7 @@ export class PluginSignIns {
     const open = this.open.get(back.state)
     this.open.delete(back.state)
     if (open === undefined || Date.now() - open.openedAt > TEN_MINUTES) throw new SignInProblem('This sign-in is too old. Press "Connect" once more.')
-    if (back.issuer === '' ? open.namesIssuer : back.issuer !== open.issuer) throw new SignInProblem('The answer came from another service than the one you signed in at, so she stopped.')
+    if (back.issuer === '' ? open.namesIssuer : plain(back.issuer) !== plain(open.issuer)) throw new SignInProblem('The answer came from another service than the one you signed in at, so she stopped.')
     if (back.error !== '' || back.code === '') throw new SignInProblem(back.error === 'access_denied' ? 'You said no there, so nothing is connected.' : 'The service ended the sign-in without a code. Try it once more.')
     const said = await this.token(open.tokenAddress, open.client, { grant_type: 'authorization_code', code: back.code, redirect_uri: open.returnTo, code_verifier: open.verifier, resource: open.resource })
     if (said.status >= 400) throw new SignInProblem('The service didn\'t take the code from your sign-in. Try it once more.')
@@ -145,7 +152,9 @@ export class PluginSignIns {
     const said = await this.token(grant.tokenAddress, grant.client, { grant_type: 'refresh_token', refresh_token: grant.refresh, resource: grant.resource })
     if (said.status < 400) { this.keep(name, grant, said.body, grant.refresh); return true }
     // Only the owner can sign in again. Without this, she would knock with a dead key every time.
-    if (said.status < 500 && ['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(word(said.body.error))) this.doors.vault.setSecret(PluginSignIns.grantName(name), JSON.stringify({ ...grant, refresh: '' }))
+    const reason = word(said.body.error)
+    const isForgotten = ['invalid_client', 'unauthorized_client'].includes(reason)
+    if (said.status < 500 && (isForgotten || reason === 'invalid_grant')) this.doors.vault.setSecret(PluginSignIns.grantName(name), JSON.stringify({ ...grant, refresh: '', isForgotten }))
     return false
   }
 
@@ -197,7 +206,9 @@ export class PluginSignIns {
   /** Tell the service who she is. One that knows her already isn't asked again. */
   private async clientFor(name: string, issuer: string, service: Record<string, unknown>, returnTo: string, clientPage: string | undefined, home: boolean): Promise<Client> {
     const before = this.grant(name)
-    if (before?.issuer === issuer && before.returnTo === returnTo) return before.client
+    // A sign-in that was begun and never came back is a sign that the service doesn't know her any more.
+    const isStuck = [...this.open.values()].some(item => item.name === name && item.client.id === before?.client.id)
+    if (before?.issuer === issuer && before.returnTo === returnTo && before.isForgotten !== true && !isStuck) return before.client
     const place = word(service.registration_endpoint)
     if (place === '') {
       if (service.client_id_metadata_document_supported === true && clientPage !== undefined) return { id: clientPage }

@@ -20,7 +20,7 @@ export interface McpServerConfig {
   readonly label?: string
   /** The owner signed in for it, so its token runs out and is renewed. */
   readonly isSignedIn?: boolean
-  /** The owner gave the address, so it may also lie in their own network. */
+  /** False when she added it herself. The owner's own may also lie in their network. */
   readonly isOwnersChoice?: boolean
   readonly command?: string
   readonly args?: readonly string[]
@@ -51,7 +51,7 @@ export function resolveSecretRefs(
 }
 
 /** The first thing that she says to a plugin. */
-const HELLO = { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'nyx-os', version: '4.1.0' } }
+export const HELLO = { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'nyx-os', version: '4.1.0' } }
 
 function normalizeTools(raw: unknown): McpToolDescriptor[] {
   const obj = typeof raw === 'object' && raw !== null ? raw as { tools?: unknown[] } : {}
@@ -124,8 +124,8 @@ export type Reach = (url: URL, init: { readonly method?: string, readonly header
 export interface PluginDoors {
   readonly resolveSecret: (name: string) => string | undefined
   readonly reach: Reach
-  /** The folder where a program starts. */
-  readonly folder?: string | undefined
+  /** The folder where the program of this plugin starts. She must not be able to write there: many programs read settings and code from it. */
+  readonly folder?: ((server: string) => string | undefined) | undefined
   /** Renew the token of a plugin where the owner signed in. False when only the owner can. */
   readonly renew?: ((server: string, isRefused: boolean) => Promise<boolean>) | undefined
 }
@@ -148,29 +148,24 @@ class HttpClient {
 
   async call(method: string, params: Record<string, unknown>): Promise<unknown> {
     if (this.config.isSignedIn === true) await this.doors.renew?.(this.name, false)
-    try {
-      return await this.ask(method, params)
-    } catch (error) {
-      if (!(error instanceof PluginHttpError)) throw error
-      // The token ran out before its time.
-      const isRenewed = error.status === 401 && this.config.isSignedIn === true && await this.doors.renew?.(this.name, true) === true
-      // It forgot the session. By the protocol that is a 404; some say 400.
-      const isForgotten = this.session !== undefined && (error.status === 404 || error.status === 400)
-      if (!isRenewed && !isForgotten) throw error
-      this.hello = undefined
-      return this.ask(method, params)
+    for (let isAgain = false; ; isAgain = true) {
+      const hello = this.hello ??= this.sayHello()
+      let [isGreeted, hadSession] = [false, false]
+      try {
+        await hello
+        isGreeted = true
+        hadSession = this.session !== undefined
+        return await this.send(method, params)
+      } catch (error) {
+        const status = error instanceof PluginHttpError ? error.status : 0
+        // The token ran out before its time.
+        const isRenewed = !isAgain && status === 401 && this.config.isSignedIn === true && await this.doors.renew?.(this.name, true) === true
+        // It forgot the session. By the protocol that is a 404; some say 400. Other questions may have found that out at the same time.
+        const isForgotten = !isAgain && hadSession && (status === 404 || status === 400)
+        if ((isRenewed || isForgotten || !isGreeted) && this.hello === hello) this.hello = undefined
+        if (!isRenewed && !isForgotten) throw error
+      }
     }
-  }
-
-  private async ask(method: string, params: Record<string, unknown>): Promise<unknown> {
-    this.hello ??= this.sayHello()
-    try {
-      await this.hello
-    } catch (error) {
-      this.hello = undefined
-      throw error
-    }
-    return this.send(method, params)
   }
 
   private async sayHello(): Promise<void> {
@@ -191,7 +186,7 @@ class HttpClient {
     const body = JSON.stringify({ jsonrpc: '2.0', ...(isNotice ? {} : { id }), method, ...(isNotice ? {} : { params }) })
     const signal = AbortSignal.timeout(waitFor(this.config))
     let address = new URL(resolveSecretRefs(this.config.url?.trim() ?? '', this.doors.resolveSecret))
-    const isSeen = this.config.isOwnersChoice === true
+    const isSeen = this.config.isOwnersChoice !== false
     let res = await this.doors.reach(address, { method: 'POST', headers, body, signal }, isSeen)
     // Her token goes to the service that the owner chose, and to no other.
     const next = [307, 308].includes(res.status) ? new URL(res.headers.get('location') ?? '', address) : undefined
@@ -211,7 +206,6 @@ class HttpClient {
 interface PooledStdioClient {
   alive: boolean
   call(method: string, params: Record<string, unknown> | undefined, timeoutMs: number): Promise<unknown>
-  close(): void
 }
 
 /** What a program needs to run. Her keys and passwords are not among it: a plugin gets only what its settings name. */
@@ -227,12 +221,16 @@ function startProgram(program: { readonly command: string, readonly args: readon
   return spawn(program.command, program.args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...env, ...program.env }, ...(program.cwd === undefined ? {} : { cwd: program.cwd }) })
 }
 
-async function connectProgram(config: McpServerConfig, doors: PluginDoors): Promise<PooledStdioClient> {
+/** @param stop ends the program, also while it still starts */
+async function connectProgram(name: string, config: McpServerConfig, doors: PluginDoors, stop: AbortSignal): Promise<PooledStdioClient> {
   const command = config.command?.trim() ?? ''
   if (command.length === 0) throw new Error('A plugin that is a program needs its command.')
   const timeoutMs = waitFor(config)
   const env = Object.fromEntries(Object.entries(config.env ?? {}).map(([key, value]) => [key, resolveSecretRefs(value, doors.resolveSecret)]))
-  const child = startProgram({ command, args: config.args ?? [], env, cwd: doors.folder })
+  const args = (config.args ?? []).map(word => resolveSecretRefs(word, doors.resolveSecret))
+  const child = startProgram({ command, args, env, cwd: doors.folder?.(name) })
+  // A program that ends at once closes its ear while she still speaks. What it says instead comes from "exit".
+  child.stdin.on('error', () => undefined)
   // What it says before it ends is often the reason. Unread, it would also stop the program some day.
   let lastWords = ''
   child.stderr.on('data', (chunk: Buffer) => { lastWords = (lastWords + chunk.toString('utf8')).slice(-2000) })
@@ -271,12 +269,13 @@ async function connectProgram(config: McpServerConfig, doors: PluginDoors): Prom
     }
   })
 
+  const goodbye = (): Error => new Error(stop.aborted ? 'This plugin was removed, changed or switched off in the meantime.' : `The program of this plugin exited. ${lastWords.trim().split('\n').at(-1)?.slice(0, 240) ?? ''}`.trim())
   child.on('error', (err) => { failWaiters(err instanceof Error ? err : new Error(String(err))) })
-  child.on('exit', () => { failWaiters(new Error(`The program of this plugin exited. ${lastWords.trim().split('\n').at(-1)?.slice(0, 240) ?? ''}`.trim())) })
+  child.on('exit', () => { failWaiters(goodbye()) })
 
   const call = (method: string, params: Record<string, unknown> | undefined, callTimeoutMs: number): Promise<unknown> => {
     if (!alive || child.stdin.destroyed) {
-      return Promise.reject(new Error(`The program of this plugin exited. ${lastWords.trim().split('\n').at(-1)?.slice(0, 240) ?? ''}`.trim()))
+      return Promise.reject(goodbye())
     }
     const id = ++seq
     const line = `${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })}\n`
@@ -291,20 +290,18 @@ async function connectProgram(config: McpServerConfig, doors: PluginDoors): Prom
         reject: (e) => { clearTimeout(timer); reject(e) },
       })
       child.stdin.write(line, (err) => {
-        if (err !== undefined && err !== null) {
-          clearTimeout(timer)
-          waiters.delete(id)
-          reject(err)
-        }
+        // It doesn't listen any more. Mostly it is just ending, and then its last words say more than this.
+        if (err !== undefined && err !== null) setTimeout(() => { waiters.get(id)?.reject(goodbye()); waiters.delete(id) }, 500).unref()
       })
     })
   }
 
   const close = (): void => {
-    alive = false
+    failWaiters(goodbye())
     rl.close()
     try { child.kill('SIGTERM') } catch { /* already exited */ }
   }
+  stop.addEventListener('abort', close, { once: true })
 
   try {
     await call('initialize', HELLO, timeoutMs)
@@ -312,7 +309,6 @@ async function connectProgram(config: McpServerConfig, doors: PluginDoors): Prom
     return {
       get alive() { return alive },
       call,
-      close,
     }
   } catch (error) {
     close()
@@ -324,7 +320,7 @@ async function connectProgram(config: McpServerConfig, doors: PluginDoors): Prom
 export class PluginClients {
   private readonly doors: PluginDoors
   private readonly services = new Map<string, HttpClient>()
-  private readonly programs = new Map<string, Promise<PooledStdioClient>>()
+  private readonly programs = new Map<string, { readonly client: Promise<PooledStdioClient>, readonly stop: AbortController }>()
 
   constructor(doors: PluginDoors) {
     this.doors = doors
@@ -349,9 +345,10 @@ export class PluginClients {
     return wordsOf(await this.ask(name, transport, config, 'tools/call', { name: tool, arguments: args }))
   }
 
+  /** End the connection to a plugin. What still waits for an answer gets none. */
   evict(name: string): void {
     this.services.delete(name)
-    this.programs.get(name)?.then(program => { program.close() }, () => undefined)
+    this.programs.get(name)?.stop.abort()
     this.programs.delete(name)
   }
 
@@ -366,19 +363,26 @@ export class PluginClients {
       this.services.set(name, service)
       return service.call(method, params)
     }
-    // A program that ended in the meantime is started once more.
+    // A program that ended by itself in the meantime is started once more. One that was ended on purpose stays ended.
     for (let isAgain = false; ; isAgain = true) {
-      const starting = this.programs.get(name) ?? connectProgram(config, this.doors)
-      this.programs.set(name, starting)
-      const program = await starting.catch((error: unknown) => { this.evict(name); throw error })
+      const running = this.programs.get(name) ?? this.start(name, config)
+      let program: PooledStdioClient | undefined
       try {
+        program = await running.client
         return await program.call(method, params, waitFor(config))
       } catch (error) {
-        if (program.alive) throw error
-        if (this.programs.get(name) === starting) this.evict(name)
-        if (isAgain) throw error
+        if (program?.alive === true) throw error
+        if (this.programs.get(name) === running) this.programs.delete(name)
+        if (program === undefined || isAgain || running.stop.signal.aborted) throw error
       }
     }
+  }
+
+  private start(name: string, config: McpServerConfig): { readonly client: Promise<PooledStdioClient>, readonly stop: AbortController } {
+    const stop = new AbortController()
+    const running = { client: connectProgram(name, config, this.doors, stop.signal), stop }
+    this.programs.set(name, running)
+    return running
   }
 }
 
