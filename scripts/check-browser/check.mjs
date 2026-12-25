@@ -331,6 +331,13 @@ await check('cookies ask nothing, and "Accept" anywhere else does', async () => 
   if (JSON.stringify(groups) !== '[null,null,"money","money"]') throw new Error(JSON.stringify(groups))
   hasNot(await use({ op: 'click', target: numberOf(said, 'Reject all') }), 'We use cookies')
 })
+await check('a form with a choice in it is asked about before it goes out, and one without isn\'t', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/visit` })
+  const groups = () => ['That one', 'Go'].map(name => tool.groupOf({ op: 'click', target: numberOf(said, name) }, about)?.group)
+  if (JSON.stringify(groups()) !== '[null,null]') throw new Error(JSON.stringify(groups()))
+  said = await use({ op: 'click', target: numberOf(said, '1 PM') })
+  if (JSON.stringify(groups()) !== '["messages",null]') throw new Error(JSON.stringify(groups()))
+})
 await check('a question about money names the sum, also when that is far away on the page', async () => {
   await use({ op: 'open', url: `${web.here}/till` })
   const said = await use({ op: 'scroll', amount: 10 })
