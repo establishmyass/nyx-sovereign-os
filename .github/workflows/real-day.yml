@@ -3,6 +3,12 @@ name: A day with a real AI model
 # Plays a whole made-up day with a real AI model, and keeps what both said. It costs money, so it runs only when somebody
 # with the right to change this project starts it: by hand, or by pushing a branch that begins with "try/". Pull requests
 # never start it, and those from other people's copies couldn't read the key anyway.
+#
+#   git push origin HEAD:refs/heads/try/<any name>         both days, about 11 cents with DeepSeek
+#   git push origin HEAD:refs/heads/try/only-work-<name>   only the day full of work, about 8 cents
+#   git push origin HEAD:refs/heads/try/only-first-<name>  only the first hours of a new owner, about 3 cents
+#
+# What both said stands in the log of the step "The day".
 on:
   workflow_dispatch:
   push:
@@ -18,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        day: [work, first]
+        day: ${{ fromJSON(startsWith(github.ref_name, 'try/only-work') && '["work"]' || startsWith(github.ref_name, 'try/only-first') && '["first"]' || '["work","first"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -35,8 +41,8 @@ jobs:
           NYX_TEST_KEY: ${{ secrets.NYX_TEST_KEY }}
         run: node scripts/try-day/meter.mjs "$RUNNER_TEMP" 0.5 --try
       - run: docker build -q -t nyx-day scripts/try-day
-      # She lives in a network without the internet. The only thing in it is the meter, under the name of the provider.
-      # The key exists only in the meter, so nothing that the model makes her run can find it.
+      # In her network the meter goes by the name of the provider. The key exists only in the meter, so nothing that the
+      # model makes her run can find it.
       - name: The meter
         env:
           NYX_TEST_KEY: ${{ secrets.NYX_TEST_KEY }}
@@ -45,7 +51,7 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -keyout notes/requests/tls.key -out notes/requests/tls.crt -days 2 \
             -subj /CN=api.deepseek.com -addext subjectAltName=DNS:api.deepseek.com 2>/dev/null
           chmod 644 notes/requests/tls.key
-          docker network create --internal day
+          docker network create day
           docker run -d --name meter -e NYX_TEST_KEY -v "$PWD:/repo:ro" -v "$PWD/notes/requests:/meter" \
             --add-host "api.deepseek.com:$(getent ahostsv4 api.deepseek.com | awk 'NR == 1 { print $1 }')" \
             nyx-day node /repo/scripts/try-day/meter.mjs /meter 0.5
