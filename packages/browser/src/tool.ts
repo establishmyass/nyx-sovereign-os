@@ -89,6 +89,10 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
     isOneByOne: true,
     handsTo: (args, { sessionId }) => browser.handsTo(sessionId, stepOf(args)),
     readsPrivate: ({ sessionId }) => browser.isOwnersPage(sessionId) ? { site: siteOnly(browser.siteFor(sessionId)), mayTake: browser.hasOwnersLogin(sessionId) } : undefined,
+    wasPrivate: (output) => {
+      const page = URL.parse(/^(?:Tab \d+ of \d+: )?"[^\n]*" (https?:\/\/\S+)$/m.exec(output)?.[1] ?? '')
+      return page !== null && browser.logins.isUsedByOwner(page.hostname) ? page.hostname : undefined
+    },
     groupOf: (args, { sessionId }) => {
       const found = effectOf(args, sessionId)
       judged.set(sessionId, { args: JSON.stringify(args), effect: found })
@@ -96,8 +100,8 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       if (effect === undefined) return undefined
       // Whoever saves a login for a site has named that site.
       const isNamed = args.op === 'sign_in' && browser.loginFor(sessionId, text(args.login) || undefined).isKnownPage
-      // A yes to a message is none to the files that go along later.
-      return { group: effect, site: isNamed ? '' : siteOnly(host), ...(args.op === 'upload' ? { isOnce: true } : {}) }
+      // A yes to a message is none to the files that go along later, and "Confirm" can be anything.
+      return { group: effect, site: isNamed ? '' : siteOnly(host), ...(args.op === 'upload' || found.isUnclear === true ? { isOnce: true } : {}) }
     },
     describe: (args, about) => {
       const { effect, name, host } = effectOf(args, about?.sessionId ?? '')
@@ -105,15 +109,17 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       if (op === 'open') return `Open ${text(args.url)}`
       if (op === 'sign_in') { const { login } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined); return `Sign in at ${host}${login === undefined ? '' : ` as ${login.user || login.site}`}, with the login that you saved` }
       if (op === 'new_login') return `Make a password for a new account at ${host}, as ${text(args.login)}`
-      if (op === 'upload') return `Hand over to ${host}: ${Array.isArray(args.paths) ? args.paths.map(String).join(', ') : ''}`
+      if (op === 'upload') { const files = Array.isArray(args.paths) ? args.paths.map(String).join(', ') : ''; return name === '' || name.startsWith('file field') ? `Hand over to ${host}: ${files}` : `Hand over to ${host}, after a press on ${name}: ${files}` }
       if (op === 'key' && isPasting(text(args.text))) return `Paste into the page of ${host} what she copied`
-      if (op === 'type') return `Type at ${host}: ${text(args.text)}${args.enter === true ? ' (and press Enter)' : ''}`
+      if (op === 'type') return `Type at ${host}: ${text(args.text)}${args.enter === true ? `\nThen press ${name || 'Enter'}` : ''}`
       if (effect === undefined && name === '') return undefined
       if (op === 'answer') return `Answer ${args.yes === true ? 'yes' : 'no'} to what the page asks on ${host}`
       if (op === 'choose') return `Choose "${text(args.text)}" on ${host}`
       return `${op === 'drag' ? 'Drag' : 'Press'} ${name || (op === 'key' ? text(args.text) || 'Enter' : `at ${text(args.target)}`)} on ${host}`
     },
     needsYes: (args, about) => {
+      const known = judged.get(about?.sessionId ?? '')
+      if (known?.effect.givesAccess === true && known.args === JSON.stringify(args)) return `This page at ${known.effect.host} gives an app or a device access to an account. Say yes only when you wanted that yourself, and know who gets it.`
       if (args.op !== 'sign_in') return undefined
       // A no, or a question about another page, is no yes for this one.
       askedAbout.delete(about?.sessionId ?? '')

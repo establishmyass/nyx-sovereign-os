@@ -41,6 +41,9 @@ describe('the owner\'s logins for websites', () => {
     for (const host of ['mail.example.co.uk', 'example.co.uk', 'joe.github.io', '192.168.1.5', '']) book.noteUse(host)
     expect(settings.get('websitesOfOwner')).toEqual(['example.co.uk', 'joe.github.io', '192.168.1.5'])
     for (const host of ['example.co.uk', 'www.example.co.uk', 'shop.example.co.uk', 'joe.github.io']) expect(book.isUsedByOwner(host), host).toBe(true)
+    book.save({ site: 'accounts.mail.example', user: 'sam', password: 'quiet moon' })
+    book.save({ site: 'club.example', user: 'nyx', password: 'loud sun', isHers: true })
+    expect(['inbox.mail.example', 'mail.example', 'club.example'].map(host => book.isUsedByOwner(host))).toEqual([true, true, false])
     for (const host of ['other.co.uk', 'co.uk', 'eve.github.io', 'github.io', '192.168.1.6', '']) expect(book.isUsedByOwner(host), host).toBe(false)
   })
 

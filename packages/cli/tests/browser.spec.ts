@@ -117,6 +117,8 @@ describe('her browser and the owner', () => {
     for (const step of [{ navAction: 'forward' }, { url: 'file:///etc/passwd' }, { url: 'chrome://settings' }]) await press({ kind: 'navigate', ...step })
     expect(told.filter(step => step.includes('avigate'))).toEqual([])
     await press({ kind: 'key', key: 'Tab' })
+    // They tapped on the picture of a page that is gone.
+    expect(await press({ kind: 'key', key: 'Enter', page: 'https://bank.example/' })).toMatchObject({ ok: false, error: expect.stringContaining('Another page came up') })
     expect(browser.hand.map(item => `${String(item.type)} ${String(item.key)}`)).toEqual(['rawKeyDown Tab', 'keyUp Tab'])
     expect(await press({ kind: 'evaluate', text: 'document.cookie' })).toMatchObject({ ok: false })
     for (const [path, method] of [['frame', 'GET'], ['input', 'POST']]) expect((await fetch(`${os.http.baseUrl}/api/browser/${path}`, { method: method ?? '' })).status).toBe(401)
@@ -149,7 +151,7 @@ describe('her browser and the owner', () => {
       const before = browser?.hand.length
       for (const [args, question] of [
         [{ op: 'click', target: SEND }, { toolName: 'browser:messages shop.example', reason: 'She wants to send something to other people.', detail: 'Press button "Send" on shop.example', canTrust: true }],
-        [{ op: 'type', target: NOTE, text: 'Hi', enter: true }, { toolName: 'browser:messages shop.example', detail: 'Type at shop.example: Hi (and press Enter)' }],
+        [{ op: 'type', target: NOTE, text: 'Hi', enter: true }, { toolName: 'browser:messages shop.example', detail: 'Type at shop.example: Hi\nThen press Enter in "Your note", which is "Send"' }],
         [{ op: 'click', target: OPEN }, { toolName: 'browser:accounts shop.example', reason: 'She wants to sign in or open an account on a website.', canTrust: false }],
         [{ op: 'click', target: BUY }, { toolName: 'browser:money shop.example', reason: 'She wants to do something that may cost money.', detail: 'Press button "Buy now" on shop.example', canTrust: false }],
       ] as const) {
@@ -184,7 +186,7 @@ describe('her browser and the owner', () => {
       os.sentinel.recallSession('s', [{ toolName: 'mail_search', output: JSON.stringify({ mails }) }])
       os.sentinel.notePrivateAccess('s')
       for (const text of ['KX42-77B9', 'KX4277B9', '2026', '12345']) { await use({ op: 'type', target: NOTE, text }); expect(asked, text).toEqual([]) }
-      for (const text of ['483920', 'It is 483 920']) { await use({ op: 'type', target: NOTE, text }); expect(asked[0]?.reason, text).toContain('to shop.example') }
+      for (const text of ['483920', 'It is 483 920', '4 8 3 9 2 0', '920']) { await use({ op: 'type', target: NOTE, text }); expect(asked[0]?.reason, text).toContain('to shop.example') }
       // One digit for each box, and she is asked long before the last one.
       await use({ op: 'type', target: NOTE, text: '4' })
       expect(asked).toEqual([])
@@ -204,6 +206,8 @@ describe('her browser and the owner', () => {
         [{ op: 'click', target: SEND }, change(marks.map(mark => mark.name === 'Send' ? { ...mark, name: 'Send to everybody' } : mark))],
         // Something else under the same point.
         [{ op: 'click', target: '100,55' }, change(other)],
+        // Something else came to lie over it.
+        [{ op: 'click', target: SEND }, () => { pages[SHOP] = { ...before, covered: SEND } }],
         // Another field gets the cursor.
         [{ op: 'type', target: NOTE, text: 'Hi', enter: true }, change([...marks, { what: 'field', name: 'Card', sends: 'Pay now', y: 300 }], 6)],
         [{ op: 'key', text: 'Enter', effect: 'sends' }, change(marks, BUY)],
@@ -223,6 +227,60 @@ describe('her browser and the owner', () => {
       await use({ op: 'open', url: SHOP })
       expect(await use({ op: 'click', target: SEND })).toMatchObject({ ok: true })
     }, 40_000)
+
+    it('presses twice only what was asked about twice', async () => {
+      answer = 'approve'
+      const marks = pages[SHOP]?.marks ?? []
+      // After the first press, the button is another one.
+      browser?.onPress(() => { pages[SHOP] = { text: '', keyboard: NEXT, marks: marks.map(mark => mark.name === 'Next' ? { ...mark, name: 'Pay now' } : mark) } })
+      for (const args of [{ op: 'click', target: NEXT, amount: 3 }, { op: 'key', target: NEXT, text: 'Enter', amount: 3 }]) {
+        pages[SHOP] = { text: '', marks, keyboard: NEXT }
+        await use({ op: 'open', url: SHOP })
+        const before = presses()
+        expect(await use(args), JSON.stringify(args)).toMatchObject({ ok: false, output: expect.stringMatching(/would press button "Pay now" now/) })
+        expect(asked).toEqual([])
+        if (args.op === 'click') expect(presses()).toBe(before + 1)
+      }
+    }, 20_000)
+
+    it('names everything in one question that a yes would do', async () => {
+      os.sentinel.notePrivateWords('s', 'Grandpa Joe is allergic to penicillin and lives at 12 Harbour Street.')
+      os.sentinel.notePrivateAccess('s')
+      pages[SHOP] = { text: '', marks: [{ what: 'field', name: 'Your note', sends: 'Pay now', posts: true }, { name: 'Delete repository' }] }
+      await use({ op: 'look' })
+      await use({ op: 'type', target: 1, text: 'Grandpa Joe is allergic to penicillin', enter: true })
+      expect(asked).toEqual([expect.objectContaining({ reason: expect.stringMatching(/may cost money.*words from your own data to shop\.example/), detail: expect.stringContaining('which is "Pay now"') })])
+      await use({ op: 'upload', target: 2, paths: ['a.txt'] })
+      expect(asked).toEqual([expect.objectContaining({ detail: expect.stringContaining('after a press on button "Delete repository"') })])
+    }, 20_000)
+
+    it('knows private words also when they come in pieces, and a piece that was refused counts for nothing', async () => {
+      os.sentinel.notePrivateWords('s', 'Grandpa Joe is allergic to penicillin and lives at 12 Harbour Street.')
+      os.sentinel.notePrivateAccess('s')
+      for (const text of ['Grandpa Joe', 'blue teapots']) { await use({ op: 'type', target: NOTE, text }); expect(asked, text).toEqual([]) }
+      await use({ op: 'type', target: NOTE, text: 'Grandpa Joe' })
+      for (const text of ['is allergic', 'to penicillin']) { await use({ op: 'type', target: NOTE, text }); expect(asked.length, text).toBe(text === 'is allergic' ? 1 : 0) }
+      await use({ op: 'type', target: NOTE, text: 'A green one, please' })
+      expect(asked).toEqual([])
+    }, 20_000)
+
+    it('keeps what stood on the owner\'s own pages private, also after a restart, and lets it go back there', async () => {
+      await post('/api/logins/save', { site: 'accounts.mail.example', user: 'sam', password: 'quiet moon' })
+      pages['https://inbox.mail.example/'] = { text: 'Grandpa Joe is allergic to penicillin', marks: [{ what: 'field', name: 'Search', isSearch: true }] }
+      const mine = await use({ op: 'open', url: 'https://inbox.mail.example/' })
+      const words = { op: 'type', target: 1, text: 'Grandpa Joe is allergic' }
+      expect(await use(words)).toMatchObject({ ok: true })
+      expect(asked).toEqual([])
+      await use({ op: 'open', url: SHOP })
+      await use({ ...words, target: NOTE })
+      expect(asked[0]?.reason).toContain('hand words from your own data to shop.example')
+      // Another chat knows it from what was written down before the restart.
+      os.sentinel.recallSession('t', [{ toolName: 'browser', output: mine.output }])
+      const other = async (args: object): Promise<void> => { asked = []; await os.tools.invoke('browser', args as Record<string, unknown>, { sessionId: 't', actor: 'owner' }) }
+      await other({ op: 'open', url: SHOP })
+      await other({ ...words, target: NOTE })
+      expect(asked[0]?.reason).toContain('hand words from your own data to shop.example')
+    }, 20_000)
 
     it('takes several steps at once one after the other', async () => {
       const order: string[] = []

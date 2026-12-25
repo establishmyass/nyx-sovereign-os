@@ -120,7 +120,8 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly addresses = new AddressBook()
   private readonly ownerWords = new Map<string, string>()
   private readonly leases = new Map<string, TrustLease>()
-  private readonly typedRows = new Map<string, { readonly site: string, readonly text: string }>()
+  /** What she typed on one site in each chat, piece by piece, and the piece that is just being judged. */
+  private readonly typed = new Map<string, { readonly site: string, readonly before: readonly string[], readonly now?: string }>()
   /** Calls in this process that wait for an answer. */
   private readonly waiting = new Map<string, (status: ApprovalStatus) => void>()
   private readonly startedSteps = new Map<string, string>()
@@ -357,13 +358,17 @@ export class NyxSentinelService extends BaseNyxService {
         const kind = ownGroup === undefined ? req.toolName : `${`${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()}${ownGroup.isOnce === true ? ONCE : ''}`
         const once = `${req.toolName}${ONCE}`
         const leaseActive = this.hasActiveLease(sessionId, kind) && canTrust(kind)
+        const own = tool?.needsYes?.(req.args, { sessionId })
+        // One yes answers everything that there is to ask about a step, so the question has to name all of it.
+        const also = own ?? (ownGroup !== undefined && ruleMatch?.action === 'ask' && !leaseActive ? ruleMatch.reason : undefined)
+        const all = (reason: string): string => also === undefined ? reason : `${also} ${reason}`
         const isFresh = this.taintTracker.isFresh(sessionId)
         // In a workspace apart from her memory and keys, a program may do what it likes, as long as it stays in there.
         const isInside = this.isWorkspaceSeparate() && /^(?:bash_exec|process_manage)$/.test(req.toolName)
         const isMinor = isMinorStep(req.toolName, req.args) && !(isFresh && !isInside && (activeTaint?.suspicious === true || this.taintTracker.hasReadPrivate(sessionId)))
         if (activeTaint?.suspicious === true && isPrivilegedSinkTool(req.toolName, req.args) && !isMinor) {
           const reason = `Something she read with ${activeTaint.sourceTool} looks like an attempt to give her orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
-          return this.handleAskHold(req, 'camel-ask', reason, next, once)
+          return this.handleAskHold(req, 'camel-ask', all(reason), next, once)
         }
 
         if (activeTaint !== undefined && writesLastingWords(req.toolName, req.args) && !leaseActive && !this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? '')) {
@@ -391,7 +396,7 @@ export class NyxSentinelService extends BaseNyxService {
           }
           const site = this.takesPrivateWords(sessionId, tool?.handsTo?.(req.args, { sessionId }))
           if (site !== undefined) {
-            return this.handleAskHold(req, 'camel-private-ask', `She wants to hand words from your own data to ${site}, a site that you didn't name in this chat. Check that they may go there.`, (approved) => {
+            return this.handleAskHold(req, 'camel-private-ask', all(`She wants to hand words from your own data to ${site}, a site that you didn't name in this chat. Check that they may go there.`), (approved) => {
               this.allowSite(sessionId, site)
               return next(approved)
             }, once)
@@ -408,7 +413,6 @@ export class NyxSentinelService extends BaseNyxService {
           }
         }
 
-        const own = tool?.needsYes?.(req.args, { sessionId })
         if (own !== undefined || (ruleMatch?.action === 'ask' && !leaseActive)) {
           return this.handleAskHold(req, 'ask', own ?? ruleMatch?.reason ?? '', next, kind)
         }
@@ -434,10 +438,11 @@ export class NyxSentinelService extends BaseNyxService {
         const ownersSite = kernel.get<ToolRegistry>('tools')?.get(event.toolName)?.readsPrivate?.({ sessionId: event.ctx.sessionId })
         if (ownersSite !== undefined) {
           this.taintTracker.markPrivateAccess(event.ctx.sessionId, true)
-          this.privateWords.note(event.ctx.sessionId, event.output)
+          this.privateWords.note(event.ctx.sessionId, event.output, false, ownersSite.site)
           // What stands there may be written there, when the owner chose this site for her.
           if (ownersSite.mayTake) this.allowSite(event.ctx.sessionId, ownersSite.site)
         }
+        if (event.ok) this.noteTyped(event.ctx.sessionId, String(event.args?.text ?? ''))
         const texts = await this.textsOf(event)
         const isFromPrograms = this.isFromPrograms(event, texts)
         this.carryMark(event, texts, isFromPrograms)
@@ -531,15 +536,20 @@ export class NyxSentinelService extends BaseNyxService {
   /** The site that a step in her browser gives private words to, when the owner neither named nor allowed it here. */
   private takesPrivateWords(sessionId: string, handed: { readonly site: string, readonly text: string | undefined } | undefined): string | undefined {
     if (handed === undefined || this.addresses.isOwners(sessionId, handed.site) || this.approvedSites.get(sessionId)?.has(handed.site) === true) return undefined
-    const row = this.rowOf(sessionId, handed.site, handed.text)
-    return handed.text === undefined || this.privateWords.holds(sessionId, handed.text, handed.site) || (row !== handed.text && this.privateWords.startsCode(sessionId, row, handed.site)) ? handed.site : undefined
+    if (handed.text === undefined) return handed.site
+    const typed = this.typed.get(sessionId)
+    const before = typed?.site === handed.site ? typed.before : []
+    this.typed.set(sessionId, { site: handed.site, before, now: handed.text })
+    // Private words may come in pieces: one part for each field, or a code one sign at a time.
+    const pieces = [...before, handed.text]
+    const row = pieces.slice(pieces.findLastIndex(piece => piece.length > 4) + 1).join('')
+    const isPrivate = [handed.text, pieces.join(' '), pieces.join('')].some(text => this.privateWords.holds(sessionId, text, handed.site)) || [handed.text, row].some(signs => this.privateWords.isPartOfCode(sessionId, signs, handed.site))
+    return isPrivate ? handed.site : undefined
   }
-  /** What was typed in small pieces one after the other, as a code goes into a row of boxes. */
-  private rowOf(sessionId: string, site: string, text: string = ''): string {
-    const last = this.typedRows.get(sessionId)
-    const row = [...text].length > 4 ? text : `${last?.site === site ? last.text.slice(-40) : ''}${text}`
-    this.typedRows.set(sessionId, { site, text: [...text].length > 4 ? '' : row })
-    return row
+  /** What was really typed belongs to what comes next. */
+  private noteTyped(sessionId: string, text: string): void {
+    const typed = this.typed.get(sessionId)
+    if (typed?.now !== undefined && typed.now === text) this.typed.set(sessionId, { site: typed.site, before: [...typed.before, text].slice(-30) })
   }
   private allowSite(sessionId: string, site: string): void { this.approvedSites.set(sessionId, new Set([...this.approvedSites.get(sessionId) ?? [], site])) }
 
@@ -876,6 +886,8 @@ export class NyxSentinelService extends BaseNyxService {
     for (const { toolName, output } of results) {
       if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId, true)
       this.notePrivateOutput(sessionId, toolName, output)
+      const ownersSite = kernelTool(this.kernelRef, toolName)?.wasPrivate?.(output)
+      if (ownersSite !== undefined) { this.taintTracker.markPrivateAccess(sessionId, true); this.privateWords.note(sessionId, output, false, ownersSite) }
       if (!this.isFromOthers(toolName, undefined, output)) continue
       this.noteOutput(sessionId, toolName, output)
       const match = detectIndirectPromptInjection(output)

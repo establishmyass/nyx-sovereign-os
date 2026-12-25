@@ -24,6 +24,7 @@ export function browserScreen() {
   let size = { width: 1280, height: 800 }
   /** The page that the picture shows. What the owner does goes to that one. */
   let tab = ''
+  let page = ''
 
   const where = h('bdi', { dir: 'auto' })
   const need = h('div.need', { role: 'region', 'aria-label': 'What she needs from you', hidden: true })
@@ -120,8 +121,8 @@ export function browserScreen() {
   /** A page can ask something in a small window of its own, and shows nothing more until it is answered. @param {{ type: string, message: string }} dialog @param {string} site */
   function showQuestion({ type, message }, site) {
     if (!question.hidden && question.dataset.tab === tab) return
-    const on = tab
-    question.dataset.tab = on
+    const on = { tab, page }
+    question.dataset.tab = tab
     const field = type === 'prompt' ? h('input', { type: 'text', 'aria-label': 'Your answer', autocomplete: 'off' }) : undefined
     const answer = (/** @type {boolean} */ isYes) => { question.hidden = true; void send({ kind: 'answer', isYes, ...(field === undefined ? {} : { text: field.value }) }, on) }
     question.onsubmit = (/** @type {SubmitEvent} */ event) => { event.preventDefault(); answer(true) }
@@ -131,6 +132,7 @@ export function browserScreen() {
   /** @param {any} shot */
   function show(shot) {
     tab = shot.tab
+    page = shot.url
     if (shot.dialog !== undefined) { showQuestion(shot.dialog, siteOf(shot.url)); setThere(true); return }
     question.hidden = true
     size = { width: shot.width, height: shot.height }
@@ -174,7 +176,7 @@ export function browserScreen() {
   /** A move that hasn't left yet takes the next one along. @type {any} */
   let unsent
   /** For the page that the owner sees now, also when another one comes up before it leaves. @param {any} input @returns {Promise<boolean>} whether it arrived */
-  function send(input, on = tab) {
+  function send(input, on = { tab, page }) {
     if (unsent !== undefined && unsent.kind === input.kind) {
       if (input.kind === 'wheel') { input.deltaX += unsent.deltaX; input.deltaY += unsent.deltaY }
       Object.assign(unsent, input)
@@ -185,7 +187,7 @@ export function browserScreen() {
     sent = sent.then(async () => {
       if (unsent === input) unsent = undefined
       try {
-        await inTime(call('/api/browser/input', { ...input, tab: on }))
+        await inTime(call('/api/browser/input', { ...input, ...on }))
       } catch (error) {
         if (!isMove) say(error)
         return false

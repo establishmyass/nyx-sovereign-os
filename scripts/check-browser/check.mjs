@@ -172,12 +172,48 @@ await check('a press does only what was asked about, also when the page changes 
   await use({ op: 'click', target: numberOf(said, 'Wait for it') })
   has((await judged({ op: 'click', target: send }, () => wait(2500))).error ?? 'It was pressed.', 'Look again')
 })
+await check('each press counts by itself, and so does what the way there changes', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/twice` })
+  has((await judged({ op: 'click', target: numberOf(said, 'Next'), amount: 3 })).error ?? 'It was pressed three times.', 'would press button "Pay now" now')
+  has(await use({ op: 'look' }), 'Step 2')
+  for (const target of ['number', 'point']) {
+    said = await use({ op: 'open', url: `${web.here}/hasty` })
+    await use({ op: 'hover', target: '600,500' })
+    has((await judged({ op: 'click', target: target === 'number' ? numberOf(said, 'Look inside') : '60,235' })).error ?? 'It was pressed.', 'would press button "Buy now for $900" now')
+    has(await use({ op: 'look' }), 'Nothing pressed')
+  }
+  said = await use({ op: 'open', url: `${web.here}/count` })
+  has((await judged({ op: 'click', target: numberOf(said, 'Confirm \\(\\d+s\\)') }, () => wait(700))).said ?? 'A countdown is no other button.', 'It is confirmed')
+})
+await check('honest pages that move the cursor still work', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/overlay` })
+  has((await judged({ op: 'type', target: numberOf(said, 'Search the shop'), text: 'teapot', enter: true })).said ?? 'It failed.', 'You looked for teapot')
+  said = await use({ op: 'open', url: `${web.here}/editor` })
+  has((await judged({ op: 'type', target: numberOf(said, 'Text'), text: 'New words' })).said ?? 'It failed.', 'It holds New words')
+})
+await check('a chat sends nothing unasked, and a field for a word asks nothing', async () => {
+  const group = args => tool.groupOf(args, about)?.group
+  let said = await use({ op: 'open', url: `${web.here}/chat` })
+  const box = numberOf(said, 'Message to user-research')
+  if (group({ op: 'type', target: box, text: 'Hello', enter: true }) !== 'messages') throw new Error('Enter would send it unasked.')
+  if (group({ op: 'type', target: numberOf(said, 'City'), text: 'Chicago', enter: true }) !== undefined) throw new Error('A city is no message.')
+  const picture = /\[(\d+) button ""/.exec(said)?.[1]
+  if (group({ op: 'click', target: picture }) !== undefined) throw new Error('Nothing is written yet.')
+  await use({ op: 'type', target: box, text: 'Hello' })
+  if (group({ op: 'click', target: picture }) !== 'messages') throw new Error('The picture would send it unasked.')
+  said = await use({ op: 'type', target: numberOf(said, 'Your mail'), text: 'joe@example.com' })
+  if (group({ op: 'click', target: numberOf(said, 'OK') }) !== 'messages') throw new Error('The address would go out unasked.')
+})
 await check('what she types stays on the page that it is for', async () => {
   let said = await use({ op: 'open', url: `${web.here}/thief` })
   const args = { op: 'type', target: numberOf(said, 'Your words'), text: 'grandpa is ill' }
   if (tool.handsTo(args, about).site !== '127.0.0.1') throw new Error('It has the wrong site.')
   has((await judged(args)).error ?? 'It was typed.', 'took the cursor away')
   hasNot(await use({ op: 'look' }), 'It has')
+  said = await use({ op: 'open', url: `${web.here}/ghost` })
+  has((await judged({ op: 'type', target: numberOf(said, 'Your words'), text: 'grandpa is ill' })).error ?? 'It was typed into a frame that nobody sees.', 'took the cursor away')
+  await use({ op: 'open', url: `${web.here}/thief` })
+  await use({ op: 'click', target: numberOf(await use({ op: 'look' }), 'Your words') })
   // By the cursor alone it would go to the other site, and that is what counts.
   if (tool.handsTo({ op: 'type', text: 'x' }, about).site !== 'localhost') throw new Error('The cursor is in the frame.')
   said = await use({ op: 'open', url: `${web.here}/written` })
@@ -251,6 +287,15 @@ await check('a password that the page shows afterwards stays hidden from her', a
   const looked = await use({ op: 'look', picture: true })
   hasNot(made + shown + looked, saved)
   has(looked, 'No picture, because a password can be read')
+})
+await check('a password that the owner typed by hand stays hidden too', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/show` })
+  const field = /\[(\d+) password field/.exec(said)?.[1]
+  await use({ op: 'click', target: field })
+  await browser.inOwnersHands('one', async () => { const { tab, url } = await browser.frame(); await browser.input({ kind: 'text', text: 'my-own-Secret7', tab, page: url }) })
+  said = await use({ op: 'click', target: numberOf(said, 'Show password') })
+  hasNot(said + await use({ op: 'read' }), 'my-own-Secret7')
+  has(await use({ op: 'look', picture: true }), 'No picture, because a password can be read')
 })
 await check('a new account gets a password of its own, in both fields', async () => {
   let said = await use({ op: 'open', url: `${web.there}/register` })

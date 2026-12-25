@@ -9,7 +9,7 @@ import type { Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const NUMBERS = ['x', 'y', 'deltaX', 'deltaY', 'count'] as const
-const WORDS = ['kind', 'text', 'key', 'url', 'button', 'navAction', 'tab'] as const
+const WORDS = ['kind', 'text', 'key', 'url', 'button', 'navAction', 'tab', 'page'] as const
 
 export function registerBrowserRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBodyBytes: number): Disposer[] {
   const browser = (): HerBrowser => kernel.require<NyxAgentService>('agent').browser

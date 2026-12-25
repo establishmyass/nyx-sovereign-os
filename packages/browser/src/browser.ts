@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import type { Workspace } from '@nyx-os/workspace'
 import { Connection, PageError, type Answer } from './cdp.ts'
-import { effectOf, effectOfLink, isOnTheWay, stricter, type Effect } from './effects.ts'
+import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, isWayOut, showsPrice, stricter, type Effect } from './effects.ts'
 import { heldKeys, isCopying, isPasting, keyIn, pressesOf } from './keys.ts'
 import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
 import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, KEYBOARD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, THING, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
@@ -38,7 +38,20 @@ export interface Step {
   readonly isYes?: boolean
 }
 /** What a step does to others, the thing that it presses, whose site that is, and in which tab. */
-export interface StepEffect { readonly effect: Effect | undefined, readonly name: string, readonly host: string, readonly tab: string }
+export interface StepEffect {
+  readonly effect: Effect | undefined
+  readonly name: string
+  readonly host: string
+  readonly tab: string
+  /** The number of what is pressed. */
+  readonly on?: number
+  /** What comes of it isn't clear from its words, so that a yes to another one says nothing about it. */
+  readonly isUnclear?: boolean
+  /** It may give an app or a device access to an account. */
+  readonly givesAccess?: boolean
+}
+/** What the words and the form say, before it is known whose page it is. */
+type Judgement = Pick<StepEffect, 'effect' | 'name' | 'isUnclear' | 'givesAccess'>
 export interface Frame { readonly mimeType: string, readonly dataBase64: string, readonly url: string, readonly title: string, readonly width: number, readonly height: number, readonly dialog?: Dialog, readonly tab: string }
 
 interface FrameAt { readonly session: string, readonly frameId: string, readonly url: string, readonly parents: readonly string[] }
@@ -59,8 +72,10 @@ interface Tab {
   next: number
   /** What has the keyboard, in each page inside this one. The page can hold several, and one of them really has it. */
   keyboard: readonly { readonly on: FoundMark, readonly isHere: boolean }[]
-  /** A card is asked for somewhere on it. */
+  /** A card is asked for somewhere on it, an amount of money stands there, or somebody began a message. */
   takesCard: boolean
+  showsPrice: boolean
+  hasDraft: boolean
   /** Frames of other sites are pages of their own to the browser: their session, and the one of the page around them. */
   readonly frames: Map<string, { readonly frameId: string, readonly parent: string }>
   dialog: Dialog | undefined
@@ -156,7 +171,7 @@ export class HerBrowser {
     if (again !== undefined) return again
     const tab: Tab = {
       targetId: String(info.targetId), session: String(sessionId), owner, url: String(info.url ?? ''), title: String(info.title ?? ''), isLoading: false, usedAt: Date.now(),
-      marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
+      marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
     }
     this.tabs.set(tab.targetId, tab)
     await Promise.all([
@@ -360,21 +375,22 @@ export class HerBrowser {
     const marks: FoundMark[] = []
     const texts: string[] = []
     const keyboards: { on: FoundMark, isHere: boolean }[] = []
-    let takesCard = false
+    let [takesCard, hasDraft] = [false, false]
     let view: PageText['view'] = { width: 0, height: 0, top: 0, full: 0 }
     let showsSecret = false
     for (const frame of await this.framesOf(tab)) {
       const isMain = frame.frameId === tab.targetId
       const corner = await this.cornerOf(tab, frame.session, frame.frameId)
-      if (corner === undefined) continue
       const host = siteOfFrame(frame) || hostOf(tab.url)
-      const found = (mark: Mark): FoundMark => ({ ...mark, x: mark.x + corner.x, y: mark.y + corner.y, frame, host })
+      const found = (mark: Mark): FoundMark => ({ ...mark, x: mark.x + (corner?.x ?? 0), y: mark.y + (corner?.y ?? 0), frame, host })
       const note = ({ keyboard, next }: { readonly keyboard: Keyboard, readonly next: number }): void => {
         tab.next = next
-        takesCard ||= keyboard.takesCard
+        takesCard ||= keyboard.takesCard && corner !== undefined
+        hasDraft ||= keyboard.hasDraft && corner !== undefined
         if (keyboard.on !== undefined) keyboards.push({ on: found(keyboard.on), isHere: keyboard.isHere })
       }
-      if (isScreen && !isMain && (corner.y > view.height || corner.x > view.width)) {
+      // One that nobody sees can still have the keyboard.
+      if (corner === undefined || (isScreen && !isMain && (corner.y > view.height || corner.x > view.width))) {
         const answer = await this.inFrame(frame, `${KEYBOARD}(${tab.next})`).catch(() => undefined)
         if (answer !== undefined) note(answer.value as { keyboard: Keyboard, next: number })
         continue
@@ -382,14 +398,14 @@ export class HerBrowser {
       const answer = await this.inFrame(frame, `${READ}(${JSON.stringify({ isScreen, next: tab.next })})`).catch((error: unknown) => { if (isMain) throw error; return undefined })
       if (answer === undefined) continue
       const page = answer.value as PageText
-      if (isMain) { view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) tab.things.clear() }
+      if (isMain) { view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false } }
       showsSecret ||= page.showsSecret
       note(page)
       marks.push(...page.marks.map(found))
       if (isMain) texts.push(page.text)
       else if (page.text !== '') texts.push(`— The page inside${hostOf(frame.url) === '' || hostOf(frame.url) === hostOf(tab.url) ? '' : `, from ${hostOf(frame.url)}`}:\n${page.text}`)
     }
-    Object.assign(tab, { marks, takesCard, keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
+    Object.assign(tab, { marks, takesCard, hasDraft, showsPrice: tab.showsPrice || texts.some(showsPrice), keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
     for (const mark of [...marks, ...keyboards.map(({ on }) => on)]) tab.things.set(mark.number, mark)
     this.nextNumbers.set(tab.targetId, tab.next)
     return { text: texts.join('\n'), view, showsSecret }
@@ -488,10 +504,12 @@ export class HerBrowser {
     for (let i = 1; i <= steps; i += 1) await this.mouse(tab, 'mouseMoved', { x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }, { buttons, ...(buttons === 1 ? { button: 'left' } : {}) })
   }
 
-  private async press(tab: Tab, at: { readonly x: number, readonly y: number }, button: 'left' | 'right' = 'left', count = 1, modifiers = 0): Promise<void> {
+  private async press(tab: Tab, at: { readonly x: number, readonly y: number }, button: 'left' | 'right' = 'left', count = 1, modifiers = 0, check?: () => Promise<void>): Promise<void> {
     await this.glide(tab, at)
     const buttons = button === 'left' ? 1 : 2
     for (let i = 1; i <= count; i += 1) {
+      // The first press may bring something else under the mouse, and so may the way there.
+      await check?.()
       await this.mouse(tab, 'mousePressed', at, { button, buttons, clickCount: i, modifiers })
       await this.mouse(tab, 'mouseReleased', at, { button, buttons: 0, clickCount: i, modifiers })
     }
@@ -520,7 +538,7 @@ export class HerBrowser {
       const url = URL.parse(/^[a-z][a-z\d+.-]*:/i.test(text) && !/^[\w.-]+:\d+/.test(text) ? text : `https://${text}`)
       if (url === null || !/^https?:$/.test(url.protocol)) throw new PageError('Only web addresses can be opened: http:// or https://.')
       const tab = isNew || this.current.get(owner) === undefined ? await this.newTab(owner) : this.tabFor(owner)
-      Object.assign(tab, { marks: [], keyboard: [], takesCard: false })
+      Object.assign(tab, { marks: [], keyboard: [], takesCard: false, showsPrice: false, hasDraft: false })
       tab.things.clear()
       const { errorText } = await this.send('Page.navigate', { url: url.href }, tab.session, 45_000)
       if (typeof errorText === 'string' && errorText !== '' && errorText !== 'net::ERR_ABORTED') throw new PageError(whyNot(errorText, url.host))
@@ -536,11 +554,14 @@ export class HerBrowser {
    * Look right before a step whether it still does what was asked about. The owner may have thought about it for a while,
    * and a page can put other words on the same button, or something else under the same point.
    */
-  private async isStill(tab: Tab, step: Step, asked: StepEffect = this.effectOfStep(tab.owner, step)): Promise<void> {
+  private async isStill(tab: Tab, step: Step, asked: StepEffect = this.effectOfStep(tab.owner, step), at?: { readonly x: number, readonly y: number }): Promise<void> {
+    if (asked.tab !== '' && asked.tab !== this.current.get(tab.owner)) throw new PageError('Another page came up in the meantime. Look again.')
     if (typeof step.target === 'number') {
       const { mark, objectId } = await this.elementOf(tab, step.target)
-      const now = await this.onElement(mark.frame.session, objectId, AGAIN) as Mark | undefined
+      const corner = at === undefined ? undefined : await this.cornerOf(tab, mark.frame.session, mark.frame.frameId)
+      const now = await this.onElement(mark.frame.session, objectId, AGAIN, at === undefined || corner === undefined ? [] : [at.x - corner.x, at.y - corner.y]) as Mark & { readonly isUnder: boolean } | undefined
       if (now === undefined) throw new PageError(`The page changed, and number ${step.target} is gone. Look again.`)
+      if (!now.isUnder) throw new PageError('The page moved, and something else lies there now. Look again.')
       // Where it lies is no matter here, and the page may have moved since.
       tab.things.set(step.target, { ...mark, ...now, x: mark.x, y: mark.y })
     } else if (tab.dialog === undefined) {
@@ -552,17 +573,19 @@ export class HerBrowser {
   private compare(asked: StepEffect, now: StepEffect): void {
     if (asked.tab !== now.tab) throw new PageError('Another page came up in the meantime. Look again.')
     if (asked.host !== now.host) throw new PageError(`The page changed: this would go to ${now.host || 'another page'} now. Look again.`)
-    if (stricter(asked.effect, now.effect) !== asked.effect || (now.effect !== undefined && asked.name !== now.name)) throw new PageError(`The page changed: this would press ${now.name} now. Look again.`)
+    if (now.givesAccess === true && asked.givesAccess !== true) throw new PageError('The page changed: this may give somebody access to an account now. Look again.')
+    if (stricter(asked.effect, now.effect) !== asked.effect || (now.effect !== undefined && (stillName(asked.name) !== stillName(now.name) || asked.on !== now.on))) throw new PageError(`The page changed: this would press ${now.name} now. Look again.`)
   }
 
   click(owner: string, target: Target, how: { readonly button?: 'left' | 'right', readonly count?: number, readonly held?: readonly string[] } = {}, asked?: StepEffect): Promise<View> {
     return this.step(owner, async () => {
       const tab = this.tabFor(owner)
+      const step: Step = { op: 'click', target }
+      const before = asked ?? this.effectOfStep(owner, step)
       const at = await this.pointOf(tab, target)
-      await this.isStill(tab, { op: 'click', target }, asked)
       // A button of a page can copy something too.
       this.copiedBy = owner
-      await this.act(tab, () => this.press(tab, at, how.button, how.count, heldKeys(how.held ?? [])))
+      await this.act(tab, () => this.press(tab, at, how.button, how.count, heldKeys(how.held ?? []), () => this.isStill(tab, step, before, at)))
       return this.after(tab, `Pressed ${at.name}.`)
     })
   }
@@ -579,9 +602,10 @@ export class HerBrowser {
   drag(owner: string, from: Target, to: Target, asked?: StepEffect): Promise<View> {
     return this.step(owner, async () => {
       const tab = this.tabFor(owner)
+      const before = asked ?? this.effectOfStep(owner, { op: 'drag', target: from, to })
       const start = await this.pointOf(tab, from)
-      await this.isStill(tab, { op: 'drag', target: from, to }, asked)
       await this.glide(tab, start)
+      await this.isStill(tab, { op: 'drag', target: from, to }, before, start)
       await this.mouse(tab, 'mousePressed', start, { button: 'left', buttons: 1, clickCount: 1 })
       // Both ends may not fit on the screen together, so the second one is looked up while the button is held.
       const end = await this.pointOf(tab, to)
@@ -596,7 +620,7 @@ export class HerBrowser {
       const tab = this.tabFor(owner)
       const step: Step = { op: 'type', text, target: how.into, isEnter: how.withEnter === true }
       const before = asked ?? this.effectOfStep(owner, step)
-      await this.isStill(tab, step, before)
+      if (how.into === undefined) await this.isStill(tab, step, before)
       let [name, isRich] = ['what has the cursor', false]
       if (how.into !== undefined) {
         const found = typeof how.into === 'number' ? await this.elementOf(tab, how.into) : undefined
@@ -611,7 +635,7 @@ export class HerBrowser {
         const at = await this.pointOf(tab, how.into)
         name = at.name
         isRich = field?.isRich === true
-        await this.press(tab, at)
+        await this.press(tab, at, 'left', 1, 0, () => this.isStill(tab, step, before, at))
         // The page may have put the keyboard somewhere else in that moment.
         await this.read(tab, true)
         const strays = tab.keyboard.filter(({ on }) => !isField(on) || on.host !== before.host)
@@ -634,10 +658,11 @@ export class HerBrowser {
         const { mark, objectId } = await this.elementOf(tab, target)
         await this.send('DOM.focus', { objectId }, mark.frame.session).catch(() => { throw new PageError(`"${mark.name}" takes no keys. Press it first.`) })
       }
-      await this.isStill(tab, { op: 'key', text: combination }, before)
+      const check = (): Promise<void> => this.isStill(tab, { op: 'key', text: combination }, before)
+      await check()
       if (isPasting(combination) && this.copiedBy !== owner) throw new PageError('Nothing that you copied in this chat is there any more. Copy it once more.')
       if (isCopying(combination)) this.copiedBy = owner
-      await this.act(tab, async () => { for (let i = 0; i < Math.max(1, Math.min(50, times)); i += 1) await this.keys(tab, combination) })
+      await this.act(tab, async () => { for (let i = 0; i < Math.max(1, Math.min(50, times)); i += 1) { if (i > 0 && /^(?:enter|space)$/.test(keyIn(combination))) await check(); await this.keys(tab, combination) } })
       return this.after(tab, `Pressed ${combination}${times > 1 ? ` ${times} times` : ''}.`)
     })
   }
@@ -671,7 +696,9 @@ export class HerBrowser {
   upload(owner: string, paths: readonly string[], number?: number, asked?: StepEffect): Promise<View> {
     return this.step(owner, async () => {
       const tab = this.tabFor(owner)
-      await this.isStill(tab, { op: 'upload', target: number }, asked)
+      const step: Step = { op: 'upload', target: number }
+      const before = asked ?? this.effectOfStep(owner, step)
+      await this.isStill(tab, step, before)
       if (paths.length === 0 || paths.length > 20) throw new PageError('Name one to twenty files of your workspace.')
       const files: string[] = []
       for (const path of paths) { const { name, content } = await this.options.workspace().take(path, LARGEST_FILE); files.push(await this.handOver(name, content)) }
@@ -679,7 +706,7 @@ export class HerBrowser {
       if (number !== undefined) {
         const { mark, objectId } = await this.elementOf(tab, number)
         if (mark.what === 'file field') where = { session: mark.frame.session, params: { objectId } }
-        else { tab.chooser = undefined; const at = await this.pointOf(tab, number); await this.act(tab, () => this.press(tab, at)); for (let i = 0; i < 30 && tab.chooser === undefined; i += 1) await pause(100) }
+        else { tab.chooser = undefined; const at = await this.pointOf(tab, number); await this.act(tab, () => this.press(tab, at, 'left', 1, 0, () => this.isStill(tab, step, before, at))); for (let i = 0; i < 30 && tab.chooser === undefined; i += 1) await pause(100) }
       }
       const { chooser } = tab
       where ??= chooser === undefined ? undefined : { session: chooser.session, params: { backendNodeId: chooser.node } }
@@ -785,6 +812,8 @@ export class HerBrowser {
       await pause(1500)
       // What wasn't sent must not stay there.
       for (const objectId of secrets) await this.onElement(frame.session, objectId, CLEAR).catch(() => undefined)
+      // They are signed in there now, and what the pages show may be meant for them alone.
+      if (login.isHers !== true) this.logins.noteUse(URL.parse(now.url)?.hostname ?? '')
       const view = await this.viewOf(now, true)
       return { ...view, text: `Filled in ${filled.join(' and ')} for ${login.site} and pressed Enter. Look whether it worked. If the page wants another step, such as a code, use \`sign_in\` again. At a check for humans, use \`hand_over\`.\n${view.text}` }
     })
@@ -853,65 +882,35 @@ export class HerBrowser {
     const tab = this.lookedAt(owner)
     const at = this.lastSeen(owner, step.target)
     const on = tab?.keyboard.map(item => item.on) ?? []
-    const nothing = { effect: undefined, name: '' }
-    const done = (found: Omit<StepEffect, 'host' | 'tab'>, host?: string): StepEffect => ({ ...found, host: host ?? this.siteFor(owner), tab: tab?.targetId ?? '' })
-    const heaviest = (marks: readonly (FoundMark | undefined)[], judge: (mark: FoundMark | undefined) => Omit<StepEffect, 'host' | 'tab'>): StepEffect =>
-      marks.map(mark => done(judge(mark), mark?.host)).reduce((one, other) => stricter(one.effect, other.effect) === one.effect ? one : other)
-    const press = (mark: FoundMark | undefined): Omit<StepEffect, 'host' | 'tab'> => this.effectOfMark(tab, mark)
+    const nothing: Judgement = { effect: undefined, name: '' }
+    const done = (found: Judgement, mark?: FoundMark, host?: string): StepEffect => ({ ...found, host: host ?? mark?.host ?? this.siteFor(owner), tab: tab?.targetId ?? '', ...(mark === undefined ? {} : { on: mark.number }) })
+    const heaviest = (marks: readonly (FoundMark | undefined)[], judge: (mark: FoundMark | undefined) => Judgement): StepEffect =>
+      marks.map(mark => done(judge(mark), mark)).reduce((one, other) => stricter(one.effect, other.effect) === one.effect ? one : other)
+    const press = (mark: FoundMark | undefined): Judgement => effectOfMark(tab, mark)
     switch (step.op) {
       case 'click': return heaviest([at], press)
       // Letting go where it began is a press, and so is a slider with "Slide to pay".
       case 'drag': { const to = this.lastSeen(owner, step.to); return { ...heaviest([at, to], press), host: to?.host ?? at?.host ?? this.siteFor(owner) } }
       case 'type':
-        if (step.isEnter === true) return heaviest(step.target === undefined ? this.fieldsWithKeyboard(tab) : [at], mark => this.effectOfEnter(tab, mark, step.text !== undefined && step.text !== ''))
+        if (step.isEnter === true) return heaviest(step.target === undefined ? fieldsWithKeyboard(tab) : [at], mark => effectOfEnter(tab, mark, step.text !== undefined && step.text !== ''))
         // Without a field, what is typed goes to where the keyboard is, and a space there may press a button.
         if (step.target === undefined && on.length > 0) return heaviest(on, mark => mark === undefined || isField(mark) || !/\s/.test(step.text ?? '') ? nothing : press(mark))
-        return done(nothing, at?.host)
+        return done(nothing, at)
       case 'key': {
         const key = keyIn(step.text ?? '')
         const marks = step.target === undefined ? on : [at]
         const presses = marks.filter(mark => mark !== undefined && !isField(mark))
         if (presses.length > 0 && (key === 'enter' || key === 'space')) return heaviest(presses, press)
-        if (key === 'enter') return heaviest(step.target === undefined ? this.fieldsWithKeyboard(tab) : marks, mark => this.effectOfEnter(tab, mark, false))
-        return done(nothing, marks[0]?.host)
+        if (key === 'enter') return heaviest(step.target === undefined ? fieldsWithKeyboard(tab) : marks, mark => effectOfEnter(tab, mark, false))
+        // A page can give any of its buttons a letter of this kind.
+        if (/\b(?:alt|option)\b.*\+/i.test(step.text ?? '') && [...key].length === 1) return done({ effect: 'messages', name: `the keys ${step.text ?? ''}`, isUnclear: true }, marks[0])
+        return done(nothing, marks[0])
       }
-      case 'upload': { const byPress = at === undefined || at.what === 'file field' ? nothing : press(at); return done({ ...byPress, effect: stricter(byPress.effect, 'messages') }, at?.host ?? tab?.chooser?.host) }
+      case 'upload': { const byPress = at === undefined || at.what === 'file field' ? nothing : press(at); return done({ ...byPress, effect: stricter(byPress.effect, 'messages') }, at, at?.host ?? tab?.chooser?.host) }
       // Yes to what the page asks does what it asks about.
-      case 'answer': { const message = tab?.dialog?.message; return done({ effect: step.isYes === true ? effectOf(message ?? '') : undefined, name: message === undefined ? '' : `the question "${message}"` }) }
-      default: return done(nothing, at?.host)
+      case 'answer': { const message = tab?.dialog?.message ?? ''; return done(step.isYes === true ? { ...judgeWords(tab, message), name: message === '' ? '' : `the question "${message}"` } : nothing) }
+      default: return done(nothing, at)
     }
-  }
-
-  private effectOfMark(tab: Tab | undefined, mark: FoundMark | undefined): Omit<StepEffect, 'host' | 'tab'> {
-    if (mark === undefined) return { effect: undefined, name: '' }
-    const name = `${mark.what} "${mark.name}"`
-    if (/field|choice/.test(mark.what)) return { effect: undefined, name }
-    if (mark.isWay === true) return { effect: effectOfLink(mark.name), name }
-    const said = effectOf(mark.name)
-    // A tick sends nothing yet. Only one that agrees to something counts by itself, or one that is a button in disguise.
-    if (/^(?:checkbox|radio|option)$/.test(mark.what)) return { effect: said === 'accounts' || (said === 'money' && /\bnow\b|place|jetzt|ngay|立即/i.test(mark.name)) ? said : undefined, name }
-    // Whatever stands on it: this button hands over what was filled in.
-    return { effect: stricter(said, mark.isSender === true && (mark.isSearch !== true || mark.posts === true) ? this.effectOfForm(tab, mark, mark.name) : isOnTheWay(mark.name) && tab?.takesCard === true ? 'money' : undefined), name }
-  }
-
-  private effectOfForm(tab: Tab | undefined, mark: FoundMark, sends: string, isFilledNow = false): Effect | undefined {
-    if (tab?.takesCard === true) return 'money'
-    return mark.posts === true && (mark.isFilled === true || isFilledNow) && !isOnTheWay(sends) ? 'messages' : undefined
-  }
-
-  /** Where Enter goes when no field is named. When the page doesn't tell, the first form on the screen counts. */
-  private fieldsWithKeyboard(tab: Tab | undefined): readonly (FoundMark | undefined)[] {
-    const on = tab?.keyboard.map(item => item.on) ?? []
-    return on.length > 0 ? on : [tab?.marks.find(item => item.sends !== undefined && isField(item))]
-  }
-
-  /** Enter in a field sends the form around it. Without a form it may be a chat, where Enter sends what was typed. */
-  private effectOfEnter(tab: Tab | undefined, mark: FoundMark | undefined, isFilledNow: boolean): Omit<StepEffect, 'host' | 'tab'> {
-    if (mark === undefined) return { effect: undefined, name: '' }
-    if (!isField(mark)) return this.effectOfMark(tab, mark)
-    if (mark.sends === undefined) return { effect: mark.isSearch === true ? undefined : 'messages', name: `Enter in "${mark.name}"` }
-    const byForm = mark.isSearch === true ? undefined : this.effectOfForm(tab, mark, mark.sends, isFilledNow)
-    return { effect: stricter(effectOf(mark.sends, mark.isSearch === true && mark.posts !== true), byForm), name: `Enter in "${mark.name}", which is "${mark.sends}"` }
   }
 
   /**
@@ -930,7 +929,7 @@ export class HerBrowser {
   /** Whether this page may show what is meant for the owner alone: they used it themselves, or saved a login for it. */
   isOwnersPage(owner: string): boolean {
     const name = URL.parse(this.addressFor(owner))?.hostname ?? ''
-    return this.logins.isUsedByOwner(name) || this.hasOwnersLogin(owner)
+    return this.logins.isUsedByOwner(name)
   }
 
   /** The owner saved a login for this page, and named it by that. */
@@ -992,6 +991,7 @@ export class HerBrowser {
     await this.line()
     // What the owner does belongs to the page that they saw, and another one may have come to the front.
     const tab = this.tabs.get(input.tab ?? '')
+    if (tab !== undefined && input.kind !== 'navigate' && input.page !== undefined && hostOf(input.page) !== hostOf(tab.url)) throw new PageError('Another page came up. Look again.')
     if (tab === undefined || (this.inHand !== undefined && tab.owner !== this.inHand)) throw new PageError('This page is gone. Look again.')
     if (tab !== this.shownTab()) await this.toFront(tab)
     const at = { x: Number(input.x) || 0, y: Number(input.y) || 0 }
@@ -1047,8 +1047,62 @@ export interface OwnerInput {
   readonly url?: string
   readonly navAction?: string
   readonly isYes?: boolean
-  /** The page that the owner saw, as `frame` named it. */
+  /** The tab and the page that the owner saw, as `frame` named them. */
   readonly tab?: string
+  readonly page?: string
+}
+
+/** A button that counts down has another number each second. An amount of money is none of these. */
+const stillName = (name: string): string => name.replace(/\s*[([]\s*\d{1,3}\s*(?:s|sec|seconds?|秒|giây)?\s*[)\]]|\s\d{1,3}\s?(?:s|sec|seconds?|秒|giây)(?=\W*$)/gi, '')
+
+function judgeWords(tab: Tab | undefined, words: string): Pick<Judgement, 'effect' | 'isUnclear'> {
+  const said = effectOf(words)
+  if (said === undefined || said === 'accounts' || !isUnclear(words)) return { effect: said }
+  return { effect: tab?.showsPrice === true ? 'money' : said, isUnclear: true }
+}
+const isLookingUp = (words: string): boolean => /^\W*(?:search|find|look up|show results|apply|搜索|查找|tìm)/i.test(words)
+/** One gives an app or a device access to an account on this page, or in the frame around this thing. */
+const isAccessPage = (tab: Tab | undefined, mark: FoundMark | undefined): boolean => [tab?.url ?? '', mark?.frame.url ?? ''].some(givesAccess)
+
+/** What a press on this does to others, going by its words, its form and the page around it. */
+function effectOfMark(tab: Tab | undefined, mark: FoundMark | undefined): Judgement {
+  // Nothing that she knows of. On a page that gives access, that is reason enough to ask.
+  if (mark === undefined) return isAccessPage(tab, mark) ? { effect: 'accounts', name: '', givesAccess: true } : { effect: undefined, name: '' }
+  const name = `${mark.what} "${mark.name}"`
+  if (/field|choice/.test(mark.what)) return { effect: undefined, name }
+  if (isAccessPage(tab, mark) && !isWayOut(mark.name)) return { effect: 'accounts', name, givesAccess: true }
+  if (mark.isWay === true) return { effect: effectOfLink(mark.name), name }
+  const said = judgeWords(tab, mark.name)
+  // A tick sends nothing yet. Only one that agrees to something counts by itself, or one that is a button in disguise.
+  if (/^(?:checkbox|radio|option)$/.test(mark.what)) return { effect: said.effect === 'accounts' || (said.effect === 'money' && /\bnow\b|place|jetzt|ngay|立即/i.test(mark.name)) ? said.effect : undefined, name }
+  // A picture alone says nothing, and beside a message that was begun it is the one that sends it.
+  if (mark.name === '' && tab?.hasDraft === true) return { effect: 'messages', name }
+  // Whatever stands on it: this button hands over what was filled in.
+  const byForm = mark.isSender === true ? effectOfForm(tab, mark, mark.name, false) : isOnTheWay(mark.name) && !isLookingUp(mark.name) && tab?.takesCard === true ? 'money' : undefined
+  return { ...said, effect: stricter(said.effect, byForm), name }
+}
+
+function effectOfForm(tab: Tab | undefined, mark: FoundMark, sends: string, isFilledNow: boolean): Effect | undefined {
+  if (isLookingUp(sends)) return undefined
+  if (tab?.takesCard === true) return 'money'
+  return (mark.isFilled === true || (isFilledNow && (mark.posts === true || mark.isMessage === true))) && !isOnTheWay(sends) ? 'messages' : undefined
+}
+
+/** Where Enter goes when no field is named. When the page doesn't tell, the first form on the screen counts. */
+function fieldsWithKeyboard(tab: Tab | undefined): readonly (FoundMark | undefined)[] {
+  const on = tab?.keyboard.map(item => item.on) ?? []
+  return on.length > 0 ? on : [tab?.marks.find(item => item.sends !== undefined && isField(item))]
+}
+
+/** Enter in a field sends the form around it. Without a form it may be a chat, where Enter sends what was typed. */
+function effectOfEnter(tab: Tab | undefined, mark: FoundMark | undefined, isFilledNow: boolean): Judgement {
+  if (mark === undefined || !isField(mark)) return effectOfMark(tab, mark)
+  const name = `Enter in "${mark.name}"${mark.sends === undefined ? '' : `, which is "${mark.sends}"`}`
+  if (isAccessPage(tab, mark)) return { effect: 'accounts', name, givesAccess: true }
+  if (mark.sends === undefined) return { effect: mark.isMessage === true && mark.isSearch !== true ? 'messages' : undefined, name }
+  if (mark.isSearch === true && mark.posts !== true) return { effect: effectOf(mark.sends, true), name }
+  const said = judgeWords(tab, mark.sends)
+  return { ...said, effect: stricter(said.effect, mark.isSearch === true ? undefined : effectOfForm(tab, mark, mark.sends, isFilledNow)), name }
 }
 
 const isField = (mark: Mark): boolean => mark.what.includes('field')

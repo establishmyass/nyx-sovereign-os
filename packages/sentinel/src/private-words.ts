@@ -13,8 +13,9 @@ const RUN = 3
 const OWNERS_RUN = 7
 
 interface Known {
-  readonly runs: Set<number>
-  readonly marks: Set<string>
+  /** Each with the site that it was read on. Empty when it comes from somewhere else too. */
+  readonly runs: Map<number, string>
+  readonly marks: Map<string, string>
   /** Codes for a sign-in, each with the sites that sent it. */
   readonly codes: Map<string, Set<string>>
 }
@@ -22,18 +23,15 @@ interface Known {
 export class PrivateWords {
   private readonly sessions = new Map<string, Known>()
 
-  /** `isOwners` for what the owner typed in this conversation. */
-  note(sessionId: string, text: string, isOwners = false): void {
-    const known = this.sessions.get(sessionId) ?? { runs: new Set(), marks: new Set(), codes: new Map() }
+  /** `isOwners` for what the owner typed in this conversation. `site` for what stood on a page there: it may go back to that site. */
+  note(sessionId: string, text: string, isOwners = false, site = ''): void {
+    const known = this.sessions.get(sessionId) ?? { runs: new Map(), marks: new Map(), codes: new Map() }
     this.sessions.delete(sessionId)
     this.sessions.set(sessionId, known)
     if (this.sessions.size > MOST_SESSIONS) this.sessions.delete(this.sessions.keys().next().value ?? '')
-    for (const run of runsOf(text, isOwners ? OWNERS_RUN : RUN)) {
-      if (known.runs.size >= MOST_RUNS) known.runs.delete(known.runs.values().next().value ?? 0)
-      known.runs.add(run)
-    }
-    for (const mark of marksOf(text)) if (known.marks.size < MOST_RUNS) known.marks.add(mark)
-    if (!isOwners) for (const [code, site] of codesIn(text)) if (known.codes.size < MOST_RUNS) known.codes.set(code, new Set([...known.codes.get(code) ?? [], ...(site === '' ? [] : [site])]))
+    for (const run of runsOf(text, isOwners ? OWNERS_RUN : RUN)) keep(known.runs, run, site)
+    for (const mark of marksOf(text)) keep(known.marks, mark, site)
+    if (!isOwners) for (const [code, sender] of codesIn(text)) if (known.codes.size < MOST_RUNS) known.codes.set(code, new Set([...known.codes.get(code) ?? [], ...[sender, site].filter(Boolean)]))
   }
 
   /** Whether a text repeats some of it: a few words in a row, a phone number, a mail address, or a code from a mail. `site` is where it goes: a code may go back to whoever sent it. */
@@ -41,44 +39,58 @@ export class PrivateWords {
     const known = this.sessions.get(sessionId)
     if (known === undefined) return false
     if (known.codes.size > 0) {
-      const parts = plain(text).toUpperCase().match(/[A-Z\d]+/g) ?? []
-      for (let at = 0; at < parts.length; at += 1) for (let many = 1; many <= 3; many += 1) {
-        const senders = known.codes.get(parts.slice(at, at + many).join(''))
-        if (senders !== undefined && !isFrom(senders, site)) return true
-      }
+      const said = plain(text).toUpperCase()
+      const parts = said.match(/[A-Z\d]+/g) ?? []
+      const whole = parts.join('')
+      const isOut = (code: string): boolean => { const senders = known.codes.get(code); return senders !== undefined && !isFrom(senders, site) }
+      for (let at = 0; at < parts.length; at += 1) for (let many = 1; many <= 3; many += 1) if (isOut(parts.slice(at, at + many).join(''))) return true
+      // One sign at a time, whatever stands between them.
+      const digits = said.replace(/\D/g, '')
+      if (parts.length > 3) for (const code of known.codes.keys()) if (code.length > 4 && (whole.includes(code) || digits.includes(code)) && isOut(code)) return true
     }
-    for (const run of runsOf(text, RUN)) if (known.runs.has(run)) return true
-    for (const run of runsOf(text, OWNERS_RUN)) if (known.runs.has(run)) return true
-    for (const mark of marksOf(text)) if (known.marks.has(mark)) return true
+    const isStranger = (home: string | undefined): boolean => home !== undefined && (home === '' || !isFrom(new Set([home]), site))
+    for (const length of [RUN, OWNERS_RUN]) for (const run of runsOf(text, length)) if (isStranger(known.runs.get(run))) return true
+    for (const mark of marksOf(text)) if (isStranger(known.marks.get(mark))) return true
     return false
   }
 
-  /** Whether what was typed in small pieces begins such a code, as it goes into a row of boxes. */
-  startsCode(sessionId: string, row: string, site: string): boolean {
-    const typed = bareCode(row)
-    return typed.length > 1 && [...this.sessions.get(sessionId)?.codes ?? []].some(([code, senders]) => code.startsWith(typed) && !isFrom(senders, site))
+  /** Whether a few signs are a part of such a code, as somebody types it in pieces or into a row of boxes. */
+  isPartOfCode(sessionId: string, signs: string, site: string): boolean {
+    const typed = bareCode(signs)
+    return typed.length > 1 && [...this.sessions.get(sessionId)?.codes ?? []].some(([code, senders]) => (typed.length > 2 ? code.includes(typed) : code.startsWith(typed)) && !isFrom(senders, site))
   }
 
   pass(from: string, to: string): void {
     const known = this.sessions.get(from)
-    if (known === undefined) return
+    if (known === undefined || from === to) return
     this.note(to, '')
     const target = this.sessions.get(to)
-    for (const run of known.runs) target?.runs.add(run)
-    for (const mark of known.marks) target?.marks.add(mark)
+    if (target !== undefined) { for (const [run, site] of known.runs) keep(target.runs, run, site); for (const [mark, site] of known.marks) keep(target.marks, mark, site) }
     for (const [code, sites] of known.codes) target?.codes.set(code, new Set([...target.codes.get(code) ?? [], ...sites]))
   }
 }
 
-const isFrom = (senders: ReadonlySet<string>, site: string): boolean => [...senders].some(sender => site === sender || site.endsWith(`.${sender}`) || sender.endsWith(`.${site}`))
+function keep<T>(all: Map<T, string>, item: T, site: string): void {
+  const old = all.get(item)
+  all.delete(item)
+  if (all.size >= MOST_RUNS) all.delete(all.keys().next().value as T)
+  all.set(item, old === undefined || old === site ? site : '')
+}
+
+const isFrom = (senders: ReadonlySet<string>, site: string): boolean => site !== '' && [...senders].some(sender => site === sender || site.endsWith(`.${sender}`) || sender.endsWith(`.${site}`))
 const bareCode = (code: string): string => code.replace(/[ -]/g, '').toUpperCase()
-/** Words that stand beside a code in a mail, in the languages that the app speaks and some others. */
-const ABOUT_CODE = /(?:\b(?:codes?|pin|otp|tan|passcode|password|kod|c[oó]digo|codice|verif\w*|confirm\w*|authenti\w*|(?:sign|log)(?:ing)?.?in|enter|use|type|expires?)\b|code\b|passwort|kennwort|mã|xác (?:nhận|minh|thực)|验证码|驗證碼|代码|代碼|校验码|動態密碼|动态密码)/i
-/** A code of digits, or of capitals and digits, also behind the letters of a site: G-482913. */
+/** The words for a code in a mail, in the languages that the app speaks and some others. */
+const CODE = /(?:\b(?:codes?|pin|otp|tan|passcode|password|kod|c[oó]digo|codice)\b|code\b|passwort|kennwort|mã|验证码|驗證碼|代码|代碼|校验码|動態密碼|动态密码)/i
+/** Without such a word, a number is a code when the sentence or the line holds nothing else that it could be. */
+const USE_IT = /\b(?:use|enter|type)\s+(\d{4,8}|\d{3}[ -]\d{3,4})\b/gi
+const TO_SIGN_IN = /\b(?:verif\w*|confirm\w*|authenti\w*|(?:sign|log)(?:ing)?[ -]?in)\b|xác (?:nhận|minh|thực)/i
+/** Digits, or capitals and digits, also behind the letters of a site: G-482913. */
 const WITH_DIGITS = /(?<![\w@./:-])(?:[A-Z]{1,4}-)?(?=[A-Z\d -]*\d)[A-Z\d]{2,8}(?:[ -]?[A-Z\d]{2,8})?(?![\w@])/g
+const SMALL = /(?<![\w@./:-])(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{5,10}(?![\w@])/g
+const SPACED = /(?<![\w.])(?:[A-Z\d][ -]){3,9}[A-Z\d](?!\w)/g
 /** Only capitals make a code when the sentence says so, or when they stand alone in their line. */
 const LETTERS = /(?:\b(?:code|pin|otp|passcode|kod|c[oó]digo|codice)|code|mã(?: xác \S+)?|验证码|驗證碼|代码|代碼)\s*(?:is|ist|es|est|là|是|为|為|:|：)*\s*["“']?([A-Z]{4,10}(?:-[A-Z]{3,6})?)(?![\w@])/gi
-const ALONE = /^\s*([A-Z]{4,10}(?:-[A-Z]{3,6})?)\s*$/
+const ALONE = /^\s*(?:([A-Z]{4,10}(?:-[A-Z]{3,6})?)|(\d{4,8}|\d{3}[ -]\d{3,4}))\s*$/
 
 /** Codes such as "Your code is 483920", with the site of whoever sent the mail that holds them. */
 function* codesIn(text: string): Generator<readonly [string, string]> {
@@ -89,16 +101,19 @@ function* codesIn(text: string): Generator<readonly [string, string]> {
     const site = /@([\w.-]+)/.exec(from)?.[1]?.toLowerCase().replace(/\.+$/, '') ?? ''
     // As it is read, with its lines.
     const words = typeof mail === 'string' ? mail : textsIn(mail).join('\n')
-    if (!ABOUT_CODE.test(words)) continue
     const lines = words.split(/\r?\n/)
     for (let at = 0; at < lines.length; at += 1) {
-      // The code often stands in a line of its own, some lines below the words about it.
-      if (!ABOUT_CODE.test(lines.slice(Math.max(0, at - 4), at + 3).join('\n'))) continue
       const line = (lines[at] ?? '').slice(0, 2000)
-      for (const [whole] of line.matchAll(WITH_DIGITS)) for (const code of new Set([whole, whole.replace(/^[A-Z]{1,4}-/, '')])) if (bareCode(code).length >= 4 && bareCode(code).length <= 12 && !/^(?:19|20)\d\d$/.test(code)) yield [bareCode(code), site]
+      const alone = ALONE.exec(line)
+      // The code often stands in a line of its own, some lines below the words about it.
+      const around = lines.slice(Math.max(0, at - 4), at + 3).join('\n')
+      for (const [, code = ''] of line.matchAll(USE_IT)) if (TO_SIGN_IN.test(around) || CODE.test(around)) yield [bareCode(code), site]
+      if (!CODE.test(around)) { if (alone?.[2] !== undefined && TO_SIGN_IN.test(around)) yield [bareCode(alone[2]), site]; continue }
+      const isHere = CODE.test(line) || line.length < 40
+      const found = [...line.matchAll(WITH_DIGITS), ...(isHere ? [...line.matchAll(SPACED), ...line.matchAll(SMALL)] : [])].flatMap(([whole]) => [whole, whole.replace(/^[A-Z]{1,4}-/, '')])
+      for (const code of new Set(found)) if (bareCode(code).length >= 4 && bareCode(code).length <= 12 && !/^(?:19|20)\d\d$/.test(code)) yield [bareCode(code), site]
       for (const [, code = ''] of line.matchAll(LETTERS)) if (code === code.toUpperCase()) yield [bareCode(code), site]
-      const alone = ALONE.exec(line)?.[1]
-      if (alone !== undefined && /code|mã|验证码|驗證碼|代码|代碼|\b(?:otp|pin|kod|c[oó]digo|codice)\b/i.test(lines.slice(Math.max(0, at - 3), at).join(' '))) yield [bareCode(alone), site]
+      if (alone?.[1] !== undefined && CODE.test(lines.slice(Math.max(0, at - 3), at).join(' '))) yield [bareCode(alone[1]), site]
     }
   }
 }

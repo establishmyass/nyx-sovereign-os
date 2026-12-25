@@ -55,6 +55,8 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly handsTo?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly site: string, readonly text: string | undefined } | undefined
   /** The site whose page she reads now, when that is one where the owner is signed in, so that it may show what is meant for them alone. `mayTake` when they chose this site for her, so that what stands there may be written there. */
   readonly readsPrivate?: (about: { readonly sessionId: string }) => { readonly site: string, readonly mayTake: boolean } | undefined
+  /** The same for an earlier answer of this tool, after a restart: the site that it showed, when that is one of the owner's. */
+  readonly wasPrivate?: (output: string) => string | undefined
   /** Who else will see what this step changes, such as people with a share link. Undefined when nobody does. */
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */
