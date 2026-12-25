@@ -1,7 +1,7 @@
 /** The AI model that she thinks with: whose it is, how much she uses, and the keys. */
 
 import { call } from './api.js'
-import { ask, chooseFrom, h, say } from './dom.js'
+import { ask, chooseFrom, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { group, row, selectRow, switchRow } from './parts.js'
 
@@ -10,10 +10,15 @@ export async function editKey(key, refresh) {
   const isAddress = key.name.endsWith('_URL')
   const done = await ask({
     title: isAddress ? key.label : `${key.label} key`,
-    about: isAddress ? 'Its address, for example http://192.168.1.20:8888. Its settings must allow the format "json". Leave it empty to stop using it.' : 'It is stored encrypted on your server and never shown again. Leave it empty to remove the key.',
+    about: isAddress ? 'Its address, for example http://192.168.1.20:8888. Its settings must allow the format "json". Leave it empty to stop using it.' : 'She tries it first. It is stored encrypted on your server and never shown again. Leave it empty to remove the key.',
     fields: [h('input', { type: isAddress ? 'text' : 'password', name: 'value', autocomplete: 'off', 'aria-label': isAddress ? 'Address' : 'Key' })],
     action: 'Save',
-    submit: form => call('/api/nyx/key', { name: key.name, value: form.get('value') }),
+    submit: async (form) => {
+      const value = String(form.get('value')).trim()
+      // An empty field removes it. Anything else is tried for real first, and a key that is refused isn't kept.
+      const answer = value === '' || key.isPlan === true ? await call('/api/nyx/key', { name: key.name, value }) : await call('/api/setup/key', { name: key.name, value })
+      if (answer.step !== undefined) toast(answer.step.words)
+    },
   })
   if (done) await refresh()
 }
@@ -73,8 +78,7 @@ export function modelPage({ models }, refresh) {
     button.disabled = true
     result.textContent = t(`Asking ${label}…`)
     try {
-      const answer = await call('/api/nyx/test-model', { provider: active })
-      result.textContent = t(answer.works ? `${label} answers, and your key works.` : `It didn't work: ${answer.reason}`)
+      result.textContent = t((await call('/api/nyx/test-model', {})).words)
     } catch (error) {
       result.textContent = t(error instanceof Error ? error.message : String(error))
     }
@@ -96,8 +100,8 @@ export function modelPage({ models }, refresh) {
     ], { note: 'What you write goes to the provider whose model she uses.' }),
     group('Subscription', [
       switchRow({ title: 'Plan sign-in (OAuth)', on: Boolean(plan.enabled), change: async (value) => { await call('/api/nyx/plan-sign-in', { enabled: value }); await refresh() } }),
-      ...plan.enabled ? plan.keys.map((/** @type {any} */ key) => row({ title: key.label, value: key.configured ? 'Saved' : '', onclick: () => key.name !== 'COPILOT_GITHUB_TOKEN' ? editKey(key, refresh) : chooseFrom({ title: key.label, options: [
-        ['out', 'Sign in', () => copilotLogin(refresh)], ['edit', key.configured ? 'Change the token' : 'Add a token', () => editKey(key, refresh)],
+      ...plan.enabled ? plan.keys.map((/** @type {any} */ key) => row({ title: key.label, value: key.configured ? 'Saved' : '', onclick: () => key.name !== 'COPILOT_GITHUB_TOKEN' ? editKey({ ...key, isPlan: true }, refresh) : chooseFrom({ title: key.label, options: [
+        ['out', 'Sign in', () => copilotLogin(refresh)], ['edit', key.configured ? 'Change the token' : 'Add a token', () => editKey({ ...key, isPlan: true }, refresh)],
       ] }) })) : [],
     ], { note: 'Use personal subscriptions like Claude Max, ChatGPT Pro, Gemini Ultra or GitHub Copilot. Some providers restrict third-party apps; check their terms first.' }),
     group('', [row({ title: 'All providers and models', sub: 'Other providers, and a model for each kind of work', href: '/cockpit#models', out: false, end: undefined })]),

@@ -72,8 +72,12 @@ import { registerHomeRoutes, rememberDocument } from './home-routes.ts'
 import { registerServerCareRoutes } from './server-care-routes.ts'
 import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerPlanRoutes } from './plan-routes.ts'
+import { registerSetupRoutes } from './setup-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
 
+export { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice } from './model-choice.ts'
+export { helloOnTelegram } from './setup-routes.ts'
+export { SEARCH_SERVICES, STEP_IDS, SetupRecord, judgeSearch, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
 export { NYX_ICON_SVG, SOVEREIGN_ICON_SVG, buildManifestJson, renderCockpitHtml } from './ui-html.ts'
 export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } from './web-push.ts'
 
@@ -213,7 +217,7 @@ export class NyxWebService extends BaseNyxService {
       }),
     )
 
-    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http), ...registerCrewRoutes(kernel, http), ...registerHomeRoutes(kernel, http), ...registerServerCareRoutes(kernel, http))
+    this.disposers.push(...registerRunRoutes(kernel, http, maxMediaBytes), ...registerAppFiles(http), ...registerAppRoutes(kernel, http), ...registerPlanRoutes(kernel, http), ...registerLibraryRoutes(kernel, http), ...registerCrewRoutes(kernel, http), ...registerHomeRoutes(kernel, http), ...registerServerCareRoutes(kernel, http), ...registerSetupRoutes(kernel, http))
 
     // The app lives at `/`. The cockpit is the advanced view. Its API also answers at `/`, for programs that use it.
     for (const base of ['', '/cockpit', '/sovereign']) {

@@ -24,7 +24,7 @@ How to install Nyx, and how each part of her works. The short version is in the 
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 ```
 
-It installs what she needs, starts her, asks a few questions, and ends with the link for your password. You can change every answer in the app later. The same line updates her. More is in [deploy/vps](../deploy/vps/README.md).
+It builds her, offers the parts below one after the other, and ends with the link for your password. `nyx setup` shows the parts again. The same line updates her. More is in [deploy/vps](../deploy/vps/README.md).
 
 **On your own computer** you need Node 24 or newer, and pnpm (`npm install -g pnpm`). In her folder:
 
@@ -34,7 +34,19 @@ pnpm run build
 node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 ```
 
-The first start prints a setup link. Open it to choose a password and add your authenticator app. Then add an API key in the app, under **Settings, AI model**.
+The first start prints a setup link. Open it to choose a password and add your authenticator app.
+
+**Setting her up** works the same way in the terminal and in the app. Take what you want, leave out the rest, and come back at any time.
+
+| Part | What you need | What she tries |
+| --- | --- | --- |
+| AI model | A key from DeepSeek, Anthropic, OpenAI, Google, xAI or OpenRouter | One real question to the model |
+| Web search | A key from Tavily or Brave, or your own SearXNG server | One real search |
+| Telegram | A token from @BotFather, and one press on Start in Telegram | That she hears you and you hear her |
+| Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
+| Your phone | A domain that leads to your server | The way that your phone takes |
+
+**Settings, What works** shows the same list at any time: what works, when it was tried, and what she can't do without the rest. When something stops working, such as a key without money, the first screen of the app says so.
 
 **On your phone,** open her address and choose **Settings, Install the app**, or "Install app" in the browser's menu. This needs an address with `https`: set a domain under **Settings, Her address**.
 

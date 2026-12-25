@@ -63,7 +63,7 @@ describe('@nyx-os/llm', () => {
     const mock = await startMockServer(() => ({
       status: 200,
       body: [
-        'data: {"candidates":[{"content":{"parts":[{"text":"Ready!"},{"functionCall":{"name":"scan","args":{"host":"vps"}}}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":8}}',
+        'data: {"candidates":[{"content":{"parts":[{"text":"Ready!"},{"functionCall":{"name":"scan","args":{"host":"vps"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":8}}',
         '',
       ].join('\n\n'),
     }))
