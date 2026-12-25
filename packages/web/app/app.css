@@ -314,6 +314,35 @@ html[data-size=huge] .sides { display: flex; overflow-x: auto; scrollbar-width: 
 html[data-size=huge] .sides a { flex: 1 0 auto; min-width: 5rem; padding-inline: .7rem; }
 .sides a[aria-current] { background: var(--raise); color: var(--text); }
 
+/* ── Setting her up ────────────────────────────────────────────────── */
+.setup .page > :empty, .setup .stack > :empty { display: none; }
+.setup .lead { padding: 0 .35rem; color: var(--soft); margin-top: -1rem; }
+.setup .group > input { background: var(--group); border-radius: 1.35rem; min-height: 3.4rem; padding-inline: 1.1rem; }
+.progress { display: flex; justify-content: center; gap: .35rem; width: 100%; max-width: 12rem; margin: 0 auto; }
+.progress i { flex: 1; height: .3rem; border-radius: .2rem; background: var(--raise); }
+.progress i.done { background: var(--soft); }
+.progress i.now { background: var(--text); }
+.pickmark { flex: none; width: 1.35rem; height: 1.35rem; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--faint); }
+[aria-checked=true] > .pickmark { box-shadow: inset 0 0 0 .4rem var(--text); }
+.row[aria-checked=true] { background: color-mix(in srgb, var(--raise) 55%, transparent); }
+.key-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .9rem; padding: 1.1rem; border-radius: 1.35rem; background: var(--group); }
+.key-form .inline input { background: var(--field) !important; }
+.key-form .copy-me { color: var(--text); user-select: all; overflow-wrap: anywhere; }
+.trying { color: var(--soft); }
+.scan + .trying { padding: .7rem 1.1rem 0; }
+.trying:empty { display: none; }
+.result { display: flex; gap: .8rem; padding: 1rem 1.1rem; border-radius: 1.35rem; background: var(--group); }
+.result > svg.i { flex: none; margin-top: .1rem; color: var(--gold); }
+.result.works > svg.i { color: var(--good); }
+.result.broken > svg.i { color: var(--bad); }
+.result > div { display: grid; gap: .3rem; min-width: 0; overflow-wrap: anywhere; }
+.result .said { font-size: 1.1rem; }
+.result .said + p { color: var(--soft); }
+.scan { display: flex; flex-wrap: wrap; align-items: center; gap: 1.1rem; padding: 1.1rem; }
+.scan img { width: 11rem; height: 11rem; border-radius: 1rem; background: #fff; }
+.scan > div { flex: 1 1 14rem; }
+.tried { color: var(--faint); }
+
 /* ── Choosing a face ───────────────────────────────────────────────── */
 .preview { display: grid; place-items: center; }
 .faces { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .3rem; justify-items: center; }

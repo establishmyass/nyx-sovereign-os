@@ -102,6 +102,9 @@ async function connect(way, refresh) {
   await refresh()
 }
 
+/** One line for each way to connect an account. @param {() => unknown} refresh */
+export const accountWays = refresh => WAYS.map(way => row({ title: way.label, sub: way.about, lead: way.id === 'link' ? 'calendar' : 'mail', onclick: () => connect(way, refresh) }))
+
 /** @param {any} data @param {() => unknown} refresh */
 export function accountsGroup({ accounts }, refresh) {
   const add = () => chooseFrom({ title: 'Connect an account', options: WAYS.map(way => [way.id === 'link' ? 'calendar' : 'mail', way.label, () => connect(way, refresh), { sub: way.about }]) })

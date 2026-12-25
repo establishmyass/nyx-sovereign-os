@@ -13,6 +13,7 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { totpCode, totpStep } from '../../packages/auth/src/totp.ts'
+import { startTelegramStandin } from '../../packages/channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
 
 const [chromeProgram = 'google-chrome', pictures = mkdtempSync(join(tmpdir(), 'nyx-screens-')), only = ''] = process.argv.slice(2)
@@ -24,6 +25,8 @@ const SIZES = { phone: { width: 390, height: 844, deviceScaleFactor: 2, mobile: 
 const folder = mkdtempSync(join(tmpdir(), 'nyx-screens-home-'))
 const wait = ms => new Promise(done => setTimeout(done, ms))
 mkdirSync(pictures, { recursive: true })
+/** Pictures that also stand in the log, for somebody who can read only that. */
+const SHOWN = process.env.NYX_PICTURES_IN_LOG ? new RegExp(process.env.NYX_PICTURES_IN_LOG) : undefined
 
 async function until(what, attempt, seconds = 12) {
   let problem
@@ -40,6 +43,7 @@ async function until(what, attempt, seconds = 12) {
 
 // ── The AI model, played from a script ─────────────────────────────────────
 const parts = []
+const telegram = await startTelegramStandin()
 const model = await startDeepSeekStandin({
   replies: (request) => {
     const asked = request.messages.findLastIndex(message => message.role === 'user')
@@ -59,8 +63,8 @@ function start(program, args, env = {}) {
   return child
 }
 const server = start(process.execPath, [join(import.meta.dirname, '../../packages/cli/dist/bin.js'), 'up', '--port', String(PORT)], {
-  NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TZ: 'America/Chicago',
-  NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'),
+  NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TELEGRAM_API_URL: telegram.url, TZ: 'America/Chicago',
+  NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'), NYX_DOMAIN_IN_APP: 'true', NYX_SERVER_ADDRESS: '203.0.113.7',
 })
 const chrome = start(chromeProgram, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--remote-debugging-port=9334', `--user-data-dir=${join(folder, 'chrome')}`, 'about:blank'], { TZ: 'America/Chicago' })
 
@@ -157,6 +161,10 @@ async function openTab() {
       })()`)
       const { data } = await send('Page.captureScreenshot')
       writeFileSync(join(pictures, `${name}-${tab.sizeName}.png`), Buffer.from(data, 'base64'))
+      if (SHOWN !== undefined && SHOWN.test(`${name}-${tab.sizeName}`)) {
+        const small = await send('Page.captureScreenshot', { format: 'jpeg', quality: 45 })
+        for (let at = 0; at < small.data.length; at += 8000) console.log(`PICTURE ${name}-${tab.sizeName} ${small.data.slice(at, at + 8000)}`)
+      }
       if (wide.length > 0) throw new Error(`${name} is wider than the ${tab.sizeName}: ${wide.join('\n')}`)
     },
   }
@@ -190,7 +198,7 @@ try {
     const { default: scenario, title } = await import(`./scenarios/${file}`)
     page.problems.length = 0
     try {
-      await scenario({ page, api, answer, model, until, wait, folder, home: HOME })
+      await scenario({ page, api, answer, model, telegram, until, wait, folder, home: HOME })
       if (page.problems.length > 0) throw new Error(`The page reported: ${page.problems.join('\n')}`)
       console.log(`ok      ${title}`)
     } catch (error) {
@@ -208,6 +216,7 @@ try {
   chrome.kill()
   server.kill()
   await model.close()
+  await telegram.close()
 }
 console.log(failed === 0 ? `\nEverything works. Pictures: ${pictures}` : `\n${failed} didn't work.`)
 process.exit(failed === 0 ? 0 : 1)

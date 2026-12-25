@@ -4,10 +4,12 @@
   "include": ["src"],
   "references": [
     { "path": "../agent" },
+    { "path": "../auth" },
     { "path": "../channels" },
     { "path": "../cortex" },
     { "path": "../forge" },
     { "path": "../kernel" },
+    { "path": "../llm" },
     { "path": "../memory" },
     { "path": "../mesh" },
     { "path": "../missions" },

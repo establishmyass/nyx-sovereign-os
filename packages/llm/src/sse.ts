@@ -6,6 +6,8 @@
 export async function* iterateSseData(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
+  /** Called for every piece that comes, also for the ones that only keep the connection open. */
+  onSign?: () => void,
 ): AsyncGenerator<string, void> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -17,6 +19,7 @@ export async function* iterateSseData(
       }
       const { value, done } = await reader.read()
       if (done) break
+      onSign?.()
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split(/\r?\n/)
       buffer = lines.pop() ?? ''
