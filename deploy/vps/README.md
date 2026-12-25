@@ -13,12 +13,10 @@ curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/mai
 Without `curl`, run `apt-get update && apt-get install -y curl` first. The line works as root, and as a user who may use `sudo`.
 
 1. **It says what it will do, and asks once.** Then it installs Docker from Docker's own packages if it isn't there, gets her code into `/opt/nyx`, and builds her. That takes a few minutes. It also turns on the server's firewall, as below.
-2. **It asks for your domain,** and shows the record to add where you got it. Enter leaves it for later.
+2. **It offers the parts that she can use:** an AI model, web search, a Telegram bot, mail and calendar, and her address. For each it says what it is for and where to get the key, and tries it with a real call. What works is saved at once, encrypted in her own storage and not in `.env`. A key stays invisible while you paste it. Enter leaves a part out.
 3. **It ends with your way in.** With a domain that already leads to the server, that is a link. Without one, it shows the `ssh` command for your own computer and a link to open there.
 
-**The rest happens in the app.** After the first sign-in it goes through her AI model, web search, mail and calendar, and your phone with you, and tries each of them for real. **Settings, What works** shows it again at any time.
-
-**Without the app:** `nyx setup` asks for her name, what she calls you, her character, a DeepSeek key, the daily limit and your domain in the terminal. The key stays invisible while you paste it. It is kept encrypted in her own storage, not in `.env`. Nothing is saved before the last question.
+**Later:** `nyx setup` shows the same list, with what is set up, and she rests while you change something. The app has the same steps under **Settings, What works**.
 
 **Without a domain** nobody on the internet gets to her, not even to the sign-in page. You reach her through SSH, from a computer. **Android needs a domain:** add an A record with the server's IP address where you got the domain, and set it in the app under Settings, Her address. Her web ports then open by themselves. She gets the certificate by herself, without a restart, and only for that domain.
 

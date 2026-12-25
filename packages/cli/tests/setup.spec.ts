@@ -1,37 +1,63 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { STANDIN_TOKEN, startTelegramStandin, type TelegramStandin } from '../../channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin, type DeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 import { SetupStopped, runSetup } from '../src/setup.ts'
 
+/** Leave out every part, and be done. */
+const NOTHING = ['', '', '', '', '', '', '']
+const CALENDAR = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Stand-up\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n'
+
 describe('nyx setup', () => {
   let homeDir: string
   let standin: DeepSeekStandin
+  let telegram: TelegramStandin
+  let web: Server
+  let site: string
   let env: NodeJS.ProcessEnv
 
   beforeEach(async () => {
     homeDir = mkdtempSync(join(tmpdir(), 'nyx-setup-'))
     standin = await startDeepSeekStandin({ replies: () => ({ content: 'I am ready.' }) })
-    env = { DEEPSEEK_BASE_URL: standin.baseUrl }
+    telegram = await startTelegramStandin()
+    // One server that is a search service and a calendar.
+    web = createServer((request, response) => {
+      response.end(request.url?.startsWith('/calendar') === true ? CALENDAR : JSON.stringify({ results: [{ title: 'The weather for tomorrow', url: 'https://example.com/' }] }))
+    })
+    await new Promise<void>((resolve) => { web.listen(0, '127.0.0.1', resolve) })
+    site = `http://127.0.0.1:${(web.address() as AddressInfo).port}`
+    env = { DEEPSEEK_BASE_URL: standin.baseUrl, TELEGRAM_API_URL: telegram.url, NYX_SERVER_ADDRESS: '203.0.113.7' }
   })
   afterEach(async () => {
     await standin.close()
+    await telegram.close()
+    web.close()
     rmSync(homeDir, { recursive: true, force: true })
   })
 
   /** Answer the questions line by line, and return all that the screen showed. */
-  const answer = (...lines: string[]): Promise<string> => run({}, lines)
-  async function run(options: Partial<Parameters<typeof runSetup>[0]>, lines: readonly string[]): Promise<string> {
+  async function answer(...lines: string[]): Promise<string> {
     const input = new PassThrough()
     const output = new PassThrough()
-    const seen: Buffer[] = []
-    output.on('data', (part: Buffer) => { seen.push(part) })
+    let screen = ''
+    output.on('data', (part: Buffer) => {
+      screen += part.toString('utf8')
+      // The owner opens the link on the phone and presses Start. Before that a stranger tries it without the word.
+      const word = /t\.me\/luna_test_bot\?start=([\w-]+)/.exec(part.toString('utf8'))?.[1]
+      if (word === undefined) return
+      telegram.write(666, '/start')
+      telegram.write(666, `/start ${word}`, -100)
+      telegram.write(4242, `/start ${word}`)
+    })
     input.end(lines.map(line => `${line}\n`).join(''))
-    await runSetup({ homeDir, input, output, env, findAddresses: async () => ['127.0.0.1'], ...options })
-    return Buffer.concat(seen).toString('utf8')
+    await runSetup({ homeDir, input, output, env, findAddresses: async () => ['127.0.0.1'] })
+    return screen
   }
   async function withNyx<T>(look: (os: NyxOsInstance) => T): Promise<T> {
     const os = await createNyxOs({ homeDir, workspaceRoot: homeDir, env, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
@@ -41,74 +67,84 @@ describe('nyx setup', () => {
       await os.shutdown()
     }
   }
+  const readSettings = (): any => JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'))
 
-  it('saves the answers where the app reads and changes them, and never shows the key', async () => {
-    const screen = await answer('Luna', 'Sam', '2', 'standin-key', '7,5', 'https://Nyx.Localhost/', 'y')
-    expect(screen).toContain('the key works. It says: I am ready.')
+  it('offers every part, tries each for real, and saves it where the app reads it', async () => {
+    const screen = await answer(
+      'Sam',
+      '1', 'refused-key', 'standin-key', '7,5',
+      '3', 'my search', site,
+      'no-token', STANDIN_TOKEN,
+      '6', `${site}/calendar.ics`, '',
+      'my server', 'https://Nyx.Localhost/', 'n',
+      '',
+    )
+    expect(screen).toContain('https://platform.deepseek.com/api_keys')
+    expect(screen).toContain('DeepSeek refuses this key')
+    expect(screen).toContain('She says: I am ready.')
+    expect(screen).toContain('An address starts with http')
+    expect(screen).toContain('The first page that she found: The weather for tomorrow')
+    expect(screen).toContain('That is not a token from @BotFather')
+    expect(screen).toContain('It works, Sam. She wrote to you there')
+    expect(telegram.sent).toEqual([{ chatId: '4242', text: expect.stringContaining('I answer only you') }])
+    expect(screen).toContain('next in your calendar: Stand-up')
+    expect(screen).toContain('type only the name')
+    expect(screen).toContain('Value: 203.0.113.7')
+    expect(screen).toContain('leads to 127.0.0.1, but this server has 203.0.113.7')
+    // The list at the end names what is set up now.
+    expect(screen).toMatch(/AI model +DeepSeek[\s\S]*Web search +Your own SearXNG server[\s\S]*Telegram +your own bot[\s\S]*Her address +nyx\.localhost/)
+
     expect(screen).not.toContain('standin-key')
-    expect(readFileSync(join(homeDir, 'vault.enc.json'), 'utf8')).not.toContain('standin-key')
+    expect(screen).not.toContain(STANDIN_TOKEN)
+    const stored = readFileSync(join(homeDir, 'vault.enc.json'), 'utf8')
+    expect(stored).not.toContain('standin-key')
     expect(statSync(join(homeDir, 'vault.enc.json')).mode & 0o777).toBe(0o600)
     expect(statSync(join(homeDir, 'settings.json')).mode & 0o777).toBe(0o600)
+    expect(readSettings()).toMatchObject({ domain: 'nyx.localhost', dailyLimitUsd: 7.5, setup: { isOlder: false, passed: ['you'], checks: { model: { state: 'works' }, search: { state: 'works' }, accounts: { state: 'works' } } } })
     await withNyx((os) => {
-      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Luna', ownerTitle: 'Sam', archetype: 'chief-of-staff' })
+      expect(os.memory.getPersona().ownerTitle).toBe('Sam')
       expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
+      expect(os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('4242')
       expect(os.router.dailySummary().dailyBudgetUsd).toBe(7.5)
+      expect(os.forge.accounts.list()).toHaveLength(1)
     })
   })
 
-  it('asks again after an answer that makes no sense', async () => {
-    const screen = await answer('sk-0123456789abcdef', 'Nyx', 'x'.repeat(41), 'Sam', '9', '1', 'has a space', 'refused-key', 'standin-key', 'ten', '-1', '0', 'my server', 'none', 'perhaps', 'y')
-    expect(screen).toContain('looks like a key')
-    expect(screen).toContain('from 1 to 4')
-    expect(screen).toContain('without spaces')
-    expect(screen).toContain('refuses this key')
-    expect(screen).toContain('type only the name')
-    expect(screen).toContain('type y or n')
+  it('leaves everything as it was when the owner only presses Enter, and doesn\'t count as undone', async () => {
+    const screen = await answer(...NOTHING)
+    expect(screen.match(/not set up/g)).toHaveLength(5)
+    expect(readSettings()).toMatchObject({ domain: '', setup: { isOlder: false } })
     await withNyx((os) => {
-      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Nyx', ownerTitle: 'Sam', archetype: 'warm-companion' })
-      expect(os.router.dailySummary().dailyBudgetUsd).toBe(0)
-    })
-  })
-
-  it('takes what was there when the owner only presses Enter', async () => {
-    await answer('Luna', 'Sam', '4', 'standin-key', '3', 'nyx.localhost', '')
-    const screen = await answer('', '', '', '', '', '', '')
-    expect(screen).toContain('nyx.localhost')
-    expect(screen).toContain('the saved one')
-    await withNyx((os) => {
-      expect(os.memory.getPersona()).toMatchObject({ agentName: 'Luna', ownerTitle: 'Sam', archetype: 'shadow-operator' })
-      expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
-      expect(os.router.dailySummary().dailyBudgetUsd).toBe(3)
-    })
-    expect(JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'))).toMatchObject({ domain: 'nyx.localhost' })
-  })
-
-  it('changes nothing when the owner stops before the end or says no', async () => {
-    await expect(answer('Luna', 'Sam', '2', 'standin-key')).rejects.toThrow(SetupStopped)
-    await expect(answer('Luna', 'Sam', '2', 'standin-key', '3', '', 'n')).rejects.toThrow(SetupStopped)
-    await withNyx((os) => {
-      expect(os.memory.getPersona().agentName).toBe('Nyx')
       expect(os.vault.has('DEEPSEEK_API_KEY')).toBe(false)
       expect(os.router.dailySummary().dailyBudgetUsd).toBe(10)
     })
   })
 
-  it('asks only for the address on a new server, and shows where it has to lead', async () => {
-    const screen = await run({ onlyAddress: true, env: { NYX_SERVER_ADDRESS: '203.0.113.7' } }, ['my server', 'nyx.localhost', '', 'n'])
-    expect(screen).toContain('Value: 203.0.113.7')
-    expect(screen).toContain('type only the name')
-    expect(screen.match(/leads to .*, but this server has 203\.0\.113\.7/g)).toHaveLength(2)
-    expect(screen).not.toContain('Her name')
-    expect(JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'))).toEqual({ domain: 'nyx.localhost' })
-    // Leaving it out is an answer too, so the setup doesn't ask again.
-    rmSync(join(homeDir, 'settings.json'))
-    await run({ onlyAddress: true }, [''])
-    expect(JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'))).toEqual({ domain: '' })
+  it('goes to one part at once when something is set up already', async () => {
+    await answer('', '1', 'standin-key', '3', '', '', '', '', '')
+    const screen = await answer('perhaps', '9', '1', '1', '', '', '5', 'nyx.localhost', 'n', '')
+    expect(screen).not.toContain('What should she call you')
+    expect(screen).toContain('Please type a number from 1 to 5')
+    expect(screen).toMatch(/AI model +DeepSeek/)
+    expect(readSettings()).toMatchObject({ domain: 'nyx.localhost', dailyLimitUsd: 3 })
   })
 
-  it('keeps a key that can\'t be tested right now, and says so', async () => {
+  it('keeps what worked when the owner leaves in the middle', async () => {
+    await expect(answer('Sam', '1', 'standin-key', '3')).rejects.toThrow(SetupStopped)
+    await withNyx((os) => {
+      expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
+      expect(os.router.dailySummary().dailyBudgetUsd).toBe(3)
+    })
+  })
+
+  it('keeps a key that can\'t be tried right now, and says so', async () => {
     await standin.close()
-    expect(await answer('', '', '', 'standin-key', '', '', '')).toContain('can\'t reach DeepSeek right now')
-    await withNyx((os) => { expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key') })
+    const screen = await answer('', '1', 'standin-key', 'ten', '-1', '0', '', '', '', '', '')
+    expect(screen).toContain('can\'t reach DeepSeek right now')
+    expect(screen).toContain('Please type a number, for example 10.')
+    await withNyx((os) => {
+      expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
+      expect(os.router.dailySummary().dailyBudgetUsd).toBe(0)
+    })
   })
 })

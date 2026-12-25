@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SettingsStore } from '@nyx-os/kernel'
+import { STANDIN_TOKEN, startTelegramStandin } from '../../channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
@@ -23,7 +24,7 @@ describe('setting her up in the app', () => {
     os = await createNyxOs({
       homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789',
       env: { DEEPSEEK_BASE_URL: standin.baseUrl.replace('127.0.0.1', 'localhost'), ...env },
-      enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0,
+      enableTelegramPolling: env.NYX_TEST_TELEGRAM === 'on', watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0,
     })
     await os.listen()
   }
@@ -44,7 +45,7 @@ describe('setting her up in the app', () => {
     await boot()
     expect((await get('/api/setup/notice')).notice).toMatchObject({ step: 'model', kind: 'missing' })
     const setup = await get('/api/setup')
-    expect(setup.steps.map((step: { id: string }) => step.id)).toEqual(['you', 'model', 'search', 'accounts', 'phone', 'first'])
+    expect(setup.steps.map((step: { id: string }) => step.id)).toEqual(['you', 'model', 'search', 'accounts', 'telegram', 'phone', 'first'])
     const deepseek = setup.model.providers[0]
     expect(deepseek).toMatchObject({ id: 'deepseek', key: 'DEEPSEEK_API_KEY', page: 'https://platform.deepseek.com/api_keys', configured: false })
     expect(deepseek.dayUsd).toBeGreaterThan(0.05)
@@ -106,12 +107,12 @@ describe('setting her up in the app', () => {
   it('remembers what the owner chose, and asks a server from before for nothing', async () => {
     await boot({ DEEPSEEK_API_KEY: 'standin-key', NYX_DOMAIN_IN_APP: 'true', NYX_SERVER_ADDRESS: '203.0.113.7', NYX_PUBLIC_URL: 'http://localhost:3080' })
     expect((await get('/api/setup')).you).toMatchObject({ isChosen: false })
-    await post('/api/setup/you', { ownerTitle: ' Sam ', archetype: 'chief-of-staff' })
-    expect(os.memory.getPersona()).toMatchObject({ ownerTitle: 'Sam', archetype: 'chief-of-staff' })
+    await post('/api/setup/you', { ownerTitle: ' Sam ' })
+    expect(os.memory.getPersona().ownerTitle).toBe('Sam')
     // Leaving a field empty changes nothing.
-    await post('/api/setup/you', { ownerTitle: '', archetype: '' })
+    await post('/api/setup/you', { ownerTitle: '' })
     const setup = await get('/api/setup')
-    expect(setup.you).toMatchObject({ ownerTitle: 'Sam', archetype: 'chief-of-staff', isChosen: true })
+    expect(setup.you).toMatchObject({ ownerTitle: 'Sam', isChosen: true })
     expect(setup.phone).toMatchObject({ canChange: true, domain: '', serverAddress: '203.0.113.7', qr: '' })
     expect(await stepOf('phone')).toMatchObject({ state: 'missing' })
     expect(await stepOf('accounts')).toMatchObject({ state: 'missing' })
@@ -133,5 +134,47 @@ describe('setting her up in the app', () => {
     expect(phone.url).toBe('https://nyx.example.com')
     expect(phone.qr).toMatch(/^<svg /)
     expect(await stepOf('phone')).toMatchObject({ state: 'works', words: 'Your phone reaches her at nyx.example.com.' })
+  })
+
+  it('connects Telegram with the token and one press on Start, and answers nobody else', async () => {
+    const telegram = await startTelegramStandin()
+    try {
+      await boot({ TELEGRAM_API_URL: telegram.url })
+      expect(await stepOf('telegram')).toMatchObject({ state: 'missing' })
+      expect(await post('/api/setup/telegram', { token: '123456:AAE-a-token-of-somebody-else' })).toMatchObject({ ok: false, error: expect.stringContaining('doesn\'t know this token') })
+      const bot = await post('/api/setup/telegram', { token: STANDIN_TOKEN })
+      expect(bot).toMatchObject({ bot: 'luna_test_bot', link: expect.stringMatching(/^https:\/\/t\.me\/luna_test_bot\?start=[\w-]{24}$/) })
+      expect(os.vault.has('TELEGRAM_BOT_TOKEN')).toBe(false)
+
+      const waiting = post('/api/setup/telegram/wait', { id: bot.id })
+      telegram.write(666, '/start')
+      const word = bot.link.split('=')[1]
+      telegram.write(666, `/start ${word}`, -100)
+      telegram.write(4242, `/start ${word}`)
+      let step = (await waiting).step
+      while (step === null) step = (await post('/api/setup/telegram/wait', { id: bot.id })).step
+      expect(step).toMatchObject({ state: 'works', words: 'Write to her at @luna_test_bot. She answers only you.' })
+      expect(os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('4242')
+      expect(telegram.sent).toEqual([{ chatId: '4242', text: expect.stringContaining('I answer only you') }])
+      expect(await stepOf('telegram')).toMatchObject({ state: 'works' })
+      expect((await post('/api/setup/telegram/wait', { id: bot.id })).ok).toBe(false)
+      expect(JSON.stringify(await get('/api/setup'))).not.toContain(STANDIN_TOKEN)
+    } finally {
+      await telegram.close()
+    }
+  })
+
+  it('lets one more account in with the bot that she listens to already', async () => {
+    const telegram = await startTelegramStandin()
+    try {
+      await boot({ TELEGRAM_API_URL: telegram.url, TELEGRAM_BOT_TOKEN: STANDIN_TOKEN, TELEGRAM_ALLOWED_USER_IDS: '4242', NYX_TEST_TELEGRAM: 'on' })
+      const bot = await post('/api/setup/telegram')
+      const waiting = post('/api/setup/telegram/wait', { id: bot.id })
+      telegram.write(77, `/start ${bot.link.split('=')[1]}`)
+      expect((await waiting).step).toMatchObject({ state: 'works' })
+      expect(os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('4242,77')
+    } finally {
+      await telegram.close()
+    }
   })
 })

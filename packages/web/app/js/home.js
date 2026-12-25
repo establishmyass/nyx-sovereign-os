@@ -8,6 +8,8 @@ import { t } from './i18n.js'
 import * as live from './live.js'
 import { bar } from './parts.js'
 
+/** @type {Record<string, string>} */
+const BROKEN = { model: 'Her AI model doesn\'t work', accounts: 'She can\'t read your mail or calendar', telegram: 'Telegram doesn\'t work' }
 const STARTERS = [
   'What can you do for me?',
   'Every weekday at 8, tell me what I planned for the day',
@@ -86,7 +88,7 @@ export function homeScreen() {
   async function showNotice() {
     const { notice: item } = await call('/api/setup/notice').catch(() => ({ notice: null }))
     if (item === null || !el.isConnected) { notice.replaceChildren(); return }
-    const [title, words] = item.kind === 'broken' ? [item.step === 'model' ? 'Her AI model doesn\'t work' : 'She can\'t read your mail or calendar', item.words]
+    const [title, words] = item.kind === 'broken' ? [BROKEN[item.step] ?? 'What works', item.words]
       : item.kind === 'missing' ? ['She needs an AI model first', 'It takes a few minutes, one step at a time.']
       : item.kind === 'look' ? ['See what works', 'New: she tries every connection for real, and shows what is missing.'] : ['Finish setting her up', 'See what works, and what she still needs.']
     const isOpen = item.kind === 'open' || item.kind === 'look'
