@@ -244,7 +244,7 @@ export class NyxSentinelService extends BaseNyxService {
 
   /** Ask the owner and wait until they answer, the time is up or the signal stops it. */
   async askOwner(
-    input: { sessionId: string, toolName: string, reason: string, detail?: string, runId?: string },
+    input: { sessionId: string, toolName: string, reason: string, detail?: string, runId?: string, waitMs?: number },
     signal?: AbortSignal,
   ): Promise<ApprovalStatus> {
     const { approval, promise } = this.createPendingApproval(input)
@@ -1004,7 +1004,7 @@ function textOf(path: string): string {
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !/^(?:forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change|browser:money)$/.test(toolName)
+const canTrust = (toolName: string): boolean => !/^(?:forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change|browser:(?:money|hand_over))$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 

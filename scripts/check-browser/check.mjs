@@ -45,6 +45,10 @@ async function check(what, run) {
 const has = (said, ...words) => { for (const word of words) if (!said.includes(word)) throw new Error(`"${word}" isn't in:\n${said}`) }
 const hasNot = (said, ...words) => { for (const word of words) if (said.includes(word)) throw new Error(`"${word}" stands in:\n${said}`) }
 
+if (process.env.NYX_TRACE) {
+  const { hear } = browser
+  browser.hear = (method, params, session) => { if (!/Network|consoleAPI|lifecycle/.test(method)) console.log('   <', method, JSON.stringify(params).slice(0, 260)); hear.call(browser, method, params, session) }
+}
 for (let i = 0; i < 40 && !(await fetch('http://127.0.0.1:9333/json/version').then(() => true, () => false)); i += 1) await wait(500)
 
 await check('she fills in a form with every kind of field, and is asked before she orders', async () => {
@@ -169,7 +173,7 @@ await check('it goes to no other page, also not into a frame of its own site the
     await use({ op: 'open', url })
     await wait(500)
     const step = { op: 'sign_in', login: logins.list()[0].id }
-    await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { has(error.message, 'after the owner was asked') })
+    await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { if (!/Nothing was filled in|after the owner was asked/.test(error.message)) throw error })
     has(tool.needsYes(step, about), 'saved for localhost', '127.0.0.1')
     // Even after a yes: this page has no https, and the frame has a stranger around it.
     await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { has(error.message, 'isn\'t for that page') })

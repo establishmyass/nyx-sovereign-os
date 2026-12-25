@@ -558,7 +558,7 @@ export class NyxAgentService extends BaseNyxService {
               const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
               if (sentinel === undefined) throw new Error('Nobody can be asked here.')
               kernel.emit('browser:takeover-requested', { url, reason, sessionId })
-              return await sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url }, signal) === 'approved'
+              return await sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000 }, signal) === 'approved'
             },
           })),
           tools.register(defineTool({

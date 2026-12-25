@@ -27,7 +27,8 @@ export function browserScreen() {
   const need = h('div.need', { role: 'region', 'aria-label': 'What she needs from you', hidden: true })
   const picture = h('img', { alt: 'What her browser shows', draggable: 'false', hidden: true })
   const words = h('p.none', { role: 'status' }, 'Looking…')
-  const place = h('div.window', {}, picture, words)
+  const question = h('form.card.asks', { hidden: true })
+  const place = h('div.window', {}, picture, question, words)
   const { el: lineField, input: line } = secretField({ placeholder: 'Write into the field', 'aria-label': 'Write into the field', enterkeyhint: 'send' }, false)
   const drag = h('button', { type: 'button', 'aria-pressed': 'false', onclick: () => {
     isDragging = !isDragging
@@ -47,10 +48,10 @@ export function browserScreen() {
   // ── What she needs ──
 
   /** @type {any} */
-  let question
+  let waiting
   /** @param {any} next */
   function showNeed(next) {
-    question = next
+    waiting = next
     const answer = async (/** @type {'approve' | 'deny'} */ decision) => {
       for (const button of need.querySelectorAll('button')) button.disabled = true
       try {
@@ -70,18 +71,18 @@ export function browserScreen() {
   }
   /** @param {string} status */
   function showEnd(status) {
-    if (question === undefined) return
+    if (waiting === undefined) return
     need.className = 'need over'
-    need.replaceChildren(h('p', { role: 'status' }, endingOf(question, status)),
-      h('a.button.small', { href: `/?chat=${encodeURIComponent(question.sessionId)}`, data: { nav: '1' } }, 'To the chat'))
-    question = undefined
+    need.replaceChildren(h('p', { role: 'status' }, endingOf(waiting, status)),
+      h('a.button.small', { href: `/?chat=${encodeURIComponent(waiting.sessionId)}`, data: { nav: '1' } }, 'To the chat'))
+    waiting = undefined
   }
   async function findNeed() {
     const { pending, recent } = await call('/api/approvals').catch(() => ({}))
     if (closed || pending === undefined) return
     const next = pending.find(isHandOver)
-    if (next === undefined) showEnd(recent.find((/** @type {any} */ item) => item.code === question?.code)?.status ?? 'cancelled')
-    else if (next.code !== question?.code) showNeed(next)
+    if (next === undefined) showEnd(recent.find((/** @type {any} */ item) => item.code === waiting?.code)?.status ?? 'cancelled')
+    else if (next.code !== waiting?.code) showNeed(next)
   }
 
   // ── What her browser shows ──
@@ -114,8 +115,19 @@ export function browserScreen() {
     isAsking = false
     timer = setTimeout(look, misses > 0 ? 2000 : isWanted ? 0 : Math.max(0, PICTURE_EVERY - (Date.now() - began)))
   }
+  /** A page can ask something in a small window of its own, and shows nothing more until it is answered. @param {{ type: string, message: string }} dialog */
+  function showQuestion({ type, message }) {
+    if (!question.hidden) return
+    const field = type === 'prompt' ? h('input', { type: 'text', 'aria-label': 'Your answer', autocomplete: 'off' }) : undefined
+    const answer = (/** @type {boolean} */ isYes) => { question.hidden = true; void send({ kind: 'answer', isYes, ...(field === undefined ? {} : { text: field.value }) }) }
+    question.onsubmit = (/** @type {SubmitEvent} */ event) => { event.preventDefault(); answer(true) }
+    question.replaceChildren(h('p', { dir: 'auto' }, message), field ?? '', h('div.buttons', {}, h('button.primary', { type: 'submit' }, 'OK'), h('button', { type: 'button', onclick: () => answer(false) }, 'Cancel')))
+    question.hidden = false
+  }
   /** @param {any} shot */
   function show(shot) {
+    if (shot.dialog !== undefined) { showQuestion(shot.dialog); setThere(true); return }
+    question.hidden = true
     size = { width: shot.width, height: shot.height }
     picture.src = `data:${shot.mimeType};base64,${shot.dataBase64}`
     where.textContent = siteOf(shot.url) || t('No page is open yet')
