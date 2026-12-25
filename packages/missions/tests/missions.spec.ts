@@ -106,4 +106,25 @@ describe('@nyx-os/missions', () => {
     const done = await first
     expect(done.outcome).toBe('completed')
   })
+
+  it('begins a job at once, and goes on from step to step without a pause', async () => {
+    kernel = new NyxKernel()
+    // A round every hour. Whatever happens in this test doesn't wait for one.
+    const missions = await kernel.mount(new NyxMissionsService({ dbPath: ':memory:', autopilotIntervalMs: 3_600_000 }))
+    const done: string[] = []
+    missions.setStepExecutor(async ({ stepTitle }) => {
+      done.push(stepTitle)
+      return stepTitle === 'Ask' && done.length === 2 ? { status: 'blocked', evidence: 'Which colour?' } : { status: 'verified', evidence: 'ok' }
+    })
+    const statusOf = async (wanted: string, id: string): Promise<void> => {
+      for (let i = 0; i < 100 && missions.getMission(id)?.status !== wanted; i += 1) await new Promise(resolve => setTimeout(resolve, 20))
+      expect(missions.getMission(id)?.status).toBe(wanted)
+    }
+    const { id } = missions.createMission({ title: 'Paint', objective: 'A blue door', steps: [{ title: 'Look' }, { title: 'Ask' }, { title: 'Paint' }] })
+    await statusOf('blocked', id)
+    expect(done).toEqual(['Look', 'Ask'])
+    missions.resumeMission(id, 'Blue')
+    await statusOf('completed', id)
+    expect(done).toEqual(['Look', 'Ask', 'Ask', 'Paint'])
+  })
 })
