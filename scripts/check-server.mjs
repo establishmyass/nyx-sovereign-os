@@ -62,12 +62,13 @@ async function freshCode(secret) {
 const replies = []
 const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', replies: () => replies.shift() ?? { content: 'Nothing to add.' } })
 /** Write to her and wait for the end of her answer. */
-async function say(text, ...answers) {
+async function say(text, ...answers) { return sayIn('check', text, ...answers) }
+async function sayIn(sessionId, text, ...answers) {
   replies.push(...answers)
-  const sent = await call('/api/messages', { text, sessionId: 'check' })
+  const sent = await call('/api/messages', { text, sessionId })
   if (!sent.data.ok) throw new Error(`The message was refused: ${sent.text}`)
   return until('Her answer', async () => {
-    const { data } = await call('/api/conversation?sessionId=check')
+    const { data } = await call(`/api/conversation?sessionId=${sessionId}`)
     return data.openRuns.length === 0 ? data.messages : undefined
   })
 }
@@ -102,7 +103,8 @@ try {
   }
   /** A step in her browser, and what she reads afterwards. */
   const browses = async (args) => {
-    const messages = await say('Go on.', { toolCalls: [{ name: 'browser', arguments: args }] }, { content: 'Done.' })
+    // In a chat of its own, because the tries in her workspace wrote down addresses that nobody gave her.
+    const messages = await sayIn('websites', 'Go on.', { toolCalls: [{ name: 'browser', arguments: args }] }, { content: 'Done.' })
     return messages.findLast(message => message.role === 'tool').content
   }
   const nobodyWasAsked = async () => (await call('/api/approvals')).data.pending.length === 0
