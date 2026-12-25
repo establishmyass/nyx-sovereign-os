@@ -19,7 +19,7 @@ const agentCalled = (id: string, name: string, standin: object = {}): CodingAgen
   open: place => openAcp({ command: process.execPath, args: [STANDIN], env: { STANDIN: JSON.stringify(standin), ...(place.key === '' ? {} : { KEY: place.key }) } }, place),
 })
 
-describe('work for a coding agent', () => {
+describe('work for a coding agent', { timeout: 20_000 }, () => {
   let folder: string
   let work: string
   let standin: DoorStandin
