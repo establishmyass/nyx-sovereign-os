@@ -112,6 +112,27 @@ describe('@nyx-os/sentinel', () => {
     expect(denied.blocked).toBe(true)
   })
 
+  it('asks nobody about a step that can\'t work, and takes back the question when it can\'t work any more', async () => {
+    kernel = new NyxKernel()
+    const tools = new ToolRegistry(kernel)
+    kernel.provide('tools', tools)
+    const sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:', blockOnAsk: true, approvalTimeoutMs: 5000, rules: [{ toolPattern: 'ssh_exec', action: 'ask', reason: 'Remote SSH' }] }))
+    let missing: string | undefined
+    let runs = 0
+    tools.register(defineTool({ name: 'ssh_exec', description: 'remote ssh', parameters: {}, missing: () => missing, execute: () => { runs += 1 } }))
+    const call = { sessionId: 's', actor: 'agent', runId: 'run-1', callId: 'call-1', durable: true }
+
+    const first = tools.invoke('ssh_exec', {}, call)
+    await new Promise(r => setTimeout(r, 10))
+    expect(sentinel.pendingApprovals()).toHaveLength(1)
+    // As after a restart: the same call comes again, and what it needs is gone.
+    missing = 'No computer is connected.'
+    expect(await tools.invoke('ssh_exec', {}, call)).toEqual({ ok: false, output: 'No computer is connected.' })
+    expect(sentinel.pendingApprovals()).toEqual([])
+    expect(await first).toMatchObject({ ok: false, blocked: true })
+    expect(runs).toBe(0)
+  })
+
   it('lets her look around in her browser after outside text, and watches every step that does something', () => {
     for (const op of ['look', 'read', 'scroll', 'hover', 'tabs', 'back', 'forward', 'reload', 'wait', 'hand_over']) expect(isPrivilegedSinkTool('browser', { op }), op).toBe(false)
     for (const op of ['open', 'click', 'type', 'key', 'choose', 'drag', 'upload', 'answer', 'new_login', 'something new', undefined]) expect(isPrivilegedSinkTool('browser', { op }), op).toBe(true)

@@ -7,6 +7,7 @@
  * @module @nyx-os/agent/weapons/server-care
  */
 
+import { lstatSync } from 'node:fs'
 import { connect } from 'node:net'
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
@@ -18,6 +19,8 @@ const MAX_ANSWER = 1_000_000
 const JOB_MINUTES = 60
 
 export const SERVER_CARE_OFF = 'Server care is off, so I can\'t see or change anything on the server itself. The owner turns it on there, with SSH, with this command: nyx server-care on'
+/** For a setup that has no such door at all. */
+export const NO_SERVER_CARE = 'It needs server care, and that is there only when Nyx was set up on a server with Docker, by the command for a server in her guide. Here she runs in another way.'
 
 /** Ask the program on the server. It answers one line for one line. */
 export function askServerCare(socketPath: string, request: object, { signal, seconds = 30 }: { readonly signal?: AbortSignal | undefined, readonly seconds?: number } = {}): Promise<Record<string, unknown>> {
@@ -63,9 +66,12 @@ export function createServerCareTools({ socketPath, sentinel, ownerTimeZone, pol
   readonly ownerTimeZone: () => string
   readonly pollMs?: number
 }): NyxTool[] {
+  // While it is off, there is no socket behind the door.
+  const missing = (): string | undefined => lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket() === true ? undefined : SERVER_CARE_OFF
   return [
     defineTool({
       name: 'server_look',
+      missing,
       description: 'Look at the server (VPS) that you run on: `overview` (load, memory, disk, updates, what failed), `updates`, `disk`, `services`, `containers`, `logs` of a service or container, `firewall`, `sign_ins` with SSH, and `changes` that you made there. Use this for questions about the server, because bash_exec only sees your own container.',
       parameters: {
         what: { type: 'string', required: true, enum: LOOKS },
@@ -83,6 +89,7 @@ export function createServerCareTools({ socketPath, sentinel, ownerTimeZone, pol
     }),
     defineTool({
       name: 'server_change',
+      missing,
       description: 'Change something on the server (VPS) that you run on, when the owner wants it: `install_updates`, `restart_service`, `restart_container`, `clean_disk`, `update_nyx` (your own newest version), `backup`, `restart_server`, `cancel_restart`. Nothing else is possible there: no commands, and nothing about SSH, the firewall, users or keys. The owner sees exactly what will happen and says yes on their own device, so don\'t ask in words first.',
       parameters: {
         action: { type: 'string', required: true, enum: CHANGES },

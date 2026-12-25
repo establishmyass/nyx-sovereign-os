@@ -65,7 +65,13 @@ describe('when something goes wrong', () => {
       os.sentinel.decidePending(question.code, 'deny')
     })
     await os.tools.invoke('git_ops', { op: 'commit', message: 'x' }, { sessionId: 's', actor: 'owner' })
-    await os.tools.invoke('mesh_iot_control', { mode: 'call_service', domain: 'scene', service: 'apply', data: { entities: { 'lock.door': 'unlocked' } } }, { sessionId: 's', actor: 'owner' })
+    const scene = { mode: 'call_service', domain: 'scene', service: 'apply', data: { entities: { 'lock.door': 'unlocked' } } }
+    // Nobody is asked about something that can't work.
+    expect((await os.tools.invoke('mesh_iot_control', scene, { sessionId: 's', actor: 'owner' })).output).toContain('Home Assistant isn\'t connected')
+    expect(asked).toEqual(['git_ops'])
+    os.vault.setSecret('HOME_ASSISTANT_URL', 'http://127.0.0.1:9')
+    os.vault.setSecret('HOME_ASSISTANT_TOKEN', 'home-token-123456')
+    await os.tools.invoke('mesh_iot_control', scene, { sessionId: 's', actor: 'owner' })
     expect(asked).toEqual(['git_ops', 'mesh_iot_control'])
   })
 
@@ -75,6 +81,8 @@ describe('when something goes wrong', () => {
       await os.tools.invoke('connector_execute', { connector, op, paramsJson: '{"to":"a@example.com"}' }, { sessionId: 's', actor: 'owner' })
       return os.forge.listDrafts('pending').find(draft => draft.kind === `${connector}:${op}`)?.id ?? ''
     }
+    expect(await drafted('linear', 'create_issue')).toBe('')
+    for (const name of ['LINEAR_API_KEY', 'NOTION_API_KEY', 'GOOGLE_OAUTH_ACCESS_TOKEN']) os.vault.setSecret(name, 'a-key-for-this-test')
     for (const [connector, op] of [['linear', 'create_issue'], ['notion', 'append_note'], ['google_drive', 'create_doc'], ['gmail', 'create_draft']] as const) {
       expect(await drafted(connector, op), op).not.toBe('')
     }

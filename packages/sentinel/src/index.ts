@@ -295,6 +295,11 @@ export class NyxSentinelService extends BaseNyxService {
     this.shuttingDown = false
 
     this.disposers.push(
+      // The question from before a restart may be about something that isn't connected any more.
+      kernel.on<NyxToolCallContext>('tools:missing', ({ runId = '', callId = '' }) => {
+        const asked = this.approvals.forCall(runId, callId)
+        if (asked !== undefined && this.approvals.move(asked.code, 'pending', 'cancelled')) this.settle(asked, 'cancelled')
+      }),
       kernel.intercept<ToolPreExecuteRequest, ToolPreExecuteDecision>('tools:pre-execute', async (req, next) => {
         const argsText = redactSecrets(serializeArgs(req.args))
         // Check the arguments whole and unmasked. `argsText` is cut and redacted for the records.
@@ -462,7 +467,7 @@ export class NyxSentinelService extends BaseNyxService {
       if (tools !== undefined) {
         this.disposers.push(tools.register(defineTool({
           name: 'sentinel_status',
-          description: 'See the safety log, open questions to the owner and what they allowed for a while.',
+          description: 'See whether the safety log is whole, which questions wait for the owner, what they allowed for a while, and which chats hold text from outside. What they allow in general they set in the app under Settings, Permissions.',
           parameters: {},
           execute: () => ({
             audit: this.verifyAuditChain(),

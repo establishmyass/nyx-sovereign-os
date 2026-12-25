@@ -26,7 +26,11 @@ import { AccountBook } from './accounts/index.ts'
 import { MaybeSentError } from './accounts/smtp.ts'
 import { createAccountTools } from './accounts/tools.ts'
 import {
+  CONNECTOR_STEPS,
+  HOW_TO_CONNECT,
+  NO_SERVICE,
   STAGED_WRITE_OPS,
+  connectedServices,
   runProductivityConnector,
   type ProductivityConnectorKind,
 } from './connectors.ts'
@@ -411,7 +415,7 @@ export class NyxForgeService extends BaseNyxService {
     if (tools !== undefined) {
       if (this.book !== undefined && this.opts.registerTools !== false) {
         for (const tool of createAccountTools(this.book, timeZone, (draft, what, sessionId, people) => this.prepare(draft, what, sessionId, people))) this.disposers.push(tools.register(tool))
-        const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:mailbox', order: 137, render: () => this.accounts.aboutHers() })
+        const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:mailbox', order: 110, render: () => this.accounts.aboutMailboxes() })
         if (mailbox !== undefined) this.disposers.push(mailbox)
       }
       for (const record of this.storeInstance.list()) {
@@ -425,14 +429,14 @@ export class NyxForgeService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'forge_create_tool',
-            description: 'Make a new tool for yourself, for something that you need again and again: a call to a web service or a command with blanks. A key stands there as {{secret:NAME}} and only in http-json; the owner is shown where it goes.',
+            description: 'Make a new tool for yourself, for something that you need again and again: a call to a web service, or a command in your workspace, both with blanks. You can use it from your next step on. A key stands in it as {{secret:NAME}}, only in a call to a web service, and the owner saves it in the app under Settings, Saved keys. One with a key, or for the owner\'s own network, always waits for their yes.',
             parameters: {
-              name: { type: 'string', required: true },
-              description: { type: 'string', required: true },
-              kind: { type: 'string', required: true, enum: ['http-json', 'shell-template'] },
-              parametersJson: { type: 'string' },
-              specJson: { type: 'string', required: true },
-              enabled: { type: 'boolean' },
+              name: { type: 'string', required: true, description: 'Begins with custom_, then small letters, digits and _, such as custom_next_train. The name of one that you have replaces it.' },
+              description: { type: 'string', required: true, description: 'What it does and when it helps, for yourself later.' },
+              kind: { type: 'string', required: true, enum: ['http-json', 'shell-template'], description: 'http-json calls a web service, shell-template runs a command.' },
+              parametersJson: { type: 'string', description: 'The blanks, as JSON such as {"city": {"type": "string", "required": true, "description": "Where"}}. Types: string, number, boolean.' },
+              specJson: { type: 'string', required: true, description: 'As JSON. For http-json {"method": "POST", "url": "https://api.example.com/v1/{{city}}", "headers": {"x-key": "{{secret:NAME}}"}, "bodyTemplate": "{\\"q\\": {{city}}}"}. For shell-template {"command": "wc -l {{file}}"}. Put no quotes around a blank.' },
+              enabled: { type: 'boolean', description: 'False to make it, but leave it off.' },
             },
             needsYes: args => whyAsk(readSpec(args.specJson)),
             describe: (args) => {
@@ -462,38 +466,42 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'forge_list_tools',
-            description: 'List the tools that you made.',
+            description: 'List the tools that you made, with what each one does, how often it worked, and why one was turned off.',
+            worksWith: () => {
+              const off = this.listTools().filter(tool => !tool.enabled).map(tool => tool.name)
+              return off.length === 0 ? undefined : `turned off: ${off.slice(0, 10).join(', ')}`
+            },
             parameters: {},
             execute: () => ({ tools: this.listTools() }),
           })),
           tools.register(defineTool({
             name: 'forge_toggle_tool',
-            description: 'Turn a tool that you made on or off.',
+            description: 'Turn a tool that you made on or off. One that fails three times out of four turns itself off.',
             parameters: {
-              name: { type: 'string', required: true },
+              name: { type: 'string', required: true, description: 'Such as custom_next_train.' },
               enabled: { type: 'boolean', required: true },
             },
             execute: args => this.toggleTool(String(args.name ?? ''), args.enabled === true),
           })),
           tools.register(defineTool({
             name: 'forge_delete_tool',
-            description: 'Delete a tool that you made.',
+            description: 'Delete a tool that you made. It can\'t be brought back.',
             parameters: { name: { type: 'string', required: true } },
             execute: args => ({ deleted: this.deleteTool(String(args.name ?? '')), name: String(args.name ?? '') }),
           })),
           tools.register(defineTool({
             name: 'forge_health_audit',
-            description: 'See which of the tools that you made fail often.',
+            description: 'See which of the tools that you made fail often or were turned off for that.',
             parameters: {},
             execute: () => this.healthAudit(),
           })),
           tools.register(defineTool({
             name: 'mcp_connect_server',
-            description: 'Add a plugin (an MCP server) by its address or its command. Its tools then belong to yours. Notion, Todoist, Linear, GitHub and Zapier the owner adds in the app under Connections, Plugins, because they sign in there.',
+            description: 'Add a plugin (an MCP server) by its address or its command. It is kept only when it answers, and its tools are yours from your next step on. One that is a program, gets a key or lies in the owner\'s own network always waits for their yes. Notion, Todoist, Linear, GitHub and Zapier the owner adds in the app under Connections, Plugins, where they sign in or paste a token.',
             parameters: {
-              name: { type: 'string', required: true },
-              transport: { type: 'string', required: true, enum: ['stdio', 'http'] },
-              configJson: { type: 'string', required: true },
+              name: { type: 'string', required: true, description: 'A short name, such as Weather.' },
+              transport: { type: 'string', required: true, enum: ['stdio', 'http'], description: 'http for an address, stdio for a program.' },
+              configJson: { type: 'string', required: true, description: 'As JSON. For http {"url": "https://example.com/mcp", "headers": {"authorization": "Bearer {{secret:NAME}}"}}. For stdio {"command": "npx", "args": ["-y", "some-server"], "env": {"API_KEY": "{{secret:NAME}}"}}. The owner saves a key in the app under Settings, Saved keys.' },
             },
             needsYes: (args) => { const plugin = pluginFrom(args); return whyAskForPlugin(plugin, this.store.getMcpServer(plugin.name)) },
             describe: (args) => {
@@ -515,29 +523,31 @@ export class NyxForgeService extends BaseNyxService {
           tools.register(defineTool({
             name: 'mcp_list_servers',
             description: 'List the plugins, whether they work, and the tools of each one.',
+            worksWith: () => this.listMcpServers().slice(0, 20).map(({ name, config, enabled, lastError, tools: its }) =>
+              `${config.label ?? name}: ${its.length} ${its.length === 1 ? 'tool' : 'tools'} that begin with mcp_${sanitizeMcpSlug(name)}_${enabled ? lastError === '' ? '' : ', and it did not work the last time' : ', turned off'}`).join('; ') || undefined,
             parameters: {},
             execute: () => ({ plugins: this.listMcpServers().map(aboutPlugin) }),
           })),
           tools.register(defineTool({
             name: 'mcp_sync_tools',
-            description: 'Read a plugin\'s list of tools again.',
-            parameters: { name: { type: 'string', required: true } },
+            description: 'Read a plugin\'s list of tools again, when it got new ones or did not work. The answer says whether it works now.',
+            parameters: { name: { type: 'string', required: true, description: 'From mcp_list_servers.' } },
             execute: async args => aboutPlugin(await this.syncMcpServer(String(args.name ?? ''))),
           })),
           tools.register(defineTool({
             name: 'mcp_remove_server',
-            description: 'Remove a plugin and its tools.',
-            parameters: { name: { type: 'string', required: true } },
+            description: 'Remove a plugin with its tools and its keys. In the app the owner can also just switch one off.',
+            parameters: { name: { type: 'string', required: true, description: 'From mcp_list_servers.' } },
             execute: args => ({ removed: this.removeMcpServer(String(args.name ?? '')) }),
           })),
           tools.register(defineTool({
             name: 'draft_stage',
-            description: 'Prepare a mail, message, invitation or post for the owner to approve, change or reject before it goes out.',
+            description: 'Put a text or a step before the owner, to approve, change or reject. A yes carries it out only for the kinds that `kind` names. For any other kind nothing is sent, and you only learn that they agree. Mail and events have mail_draft, calendar_draft and calendar_remove.',
             parameters: {
-              kind: { type: 'string', required: true },
+              kind: { type: 'string', required: true, description: `Carried out after a yes: ${[...STAGED_WRITE_OPS].join(', ')}. Otherwise a word of your own.` },
               title: { type: 'string', required: true },
-              target: { type: 'string', required: true },
-              payloadJson: { type: 'string', required: true },
+              target: { type: 'string', required: true, description: 'Who or what it is for, as the owner knows them.' },
+              payloadJson: { type: 'string', required: true, description: 'As JSON, with the fields that connector_execute names for this step, or any for a kind of your own.' },
             },
             execute: (args) => {
               // These come only from tools that check every field, so that the card shows all that happens.
@@ -556,7 +566,7 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'draft_list',
-            description: 'List prepared drafts and what became of them.',
+            description: 'List prepared mails, events and other drafts, and what became of them.',
             parameters: {
               status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'executed', 'failed'] },
             },
@@ -566,12 +576,12 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'draft_decide',
-            description: 'Send or reject a prepared draft, as the owner said.',
+            description: 'Send or reject a prepared draft, as the owner said in the chat. Sending one always asks them once more. They can also do both on the card in the app.',
             parameters: {
-              id: { type: 'string', required: true },
+              id: { type: 'string', required: true, description: 'From draft_list.' },
               decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
-              editedPayloadJson: { type: 'string' },
-              actor: { type: 'string' },
+              editedPayloadJson: { type: 'string', description: 'Only when something changes: the fields as JSON, as they should be.' },
+              actor: { type: 'string', description: 'Leave it out.' },
             },
             describe: (args) => {
               const draft = this.getDraft(String(args.id ?? ''))
@@ -586,11 +596,13 @@ export class NyxForgeService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'connector_execute',
-            description: 'Use Google Drive or X, and Gmail, Google Calendar, Notion, Linear or GitHub where no other tool of yours reaches them. Anything that changes or sends something waits as a draft for the owner\'s yes, unless they let you go ahead.',
+            description: 'Use a service with a key that the owner saved for it: Google Drive, X, Notion, Linear or GitHub, and Gmail or Google Calendar. The mail and calendar tools and the plugins do more, where they are connected. Whether something that changes or sends waits for the owner\'s yes is their choice, and the answer says which.',
+            missing: () => connectedServices(name => this.resolveSecret(name)).length === 0 ? NO_SERVICE : undefined,
+            worksWith: () => connectedServices(name => this.resolveSecret(name)).join(', '),
             parameters: {
               connector: { type: 'string', required: true, enum: ['gmail', 'google_calendar', 'google_drive', 'notion', 'linear', 'github', 'x'] },
-              op: { type: 'string', required: true },
-              paramsJson: { type: 'string' },
+              op: { type: 'string', required: true, description: `The step, with its fields for paramsJson. ${CONNECTOR_STEPS}` },
+              paramsJson: { type: 'string', description: 'The fields as JSON, such as {"query": "budget"}.' },
             },
             execute: async (args, { sessionId }) => {
               const params = parseJsonObject<Record<string, unknown>>(
@@ -896,6 +908,8 @@ export class NyxForgeService extends BaseNyxService {
     sessionId: string = '',
   ): Promise<unknown> {
     const key = `${connector}:${op}`
+    // Otherwise the owner says yes to a draft that can't go anywhere.
+    if (!connectedServices(name => this.resolveSecret(name)).includes(connector)) throw new ForgeValidationError(HOW_TO_CONNECT[connector] ?? `There is no service "${connector}".`)
     if (STAGED_WRITE_OPS.has(key)) {
       const target = String(params.to ?? params.summary ?? params.text ?? connector)
       return this.prepare({ kind: key, title: `${connector} ${op}`, target, payload: params }, 'It is ready.', sessionId)

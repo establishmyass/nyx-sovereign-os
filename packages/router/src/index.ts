@@ -166,12 +166,12 @@ export class NyxRouterService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'router_role_matrix',
-            description: 'See or change which AI model does which kind of work.',
+            description: 'See or change which AI model does which kind of work. The owner can do it in the app too, under Settings, AI model.',
             parameters: {
               op: { type: 'string', enum: ['list', 'set'], required: true },
-              role: { type: 'string', enum: MODEL_ROLE_IDS },
-              primaryRoute: { type: 'string' },
-              fallbackRoute: { type: 'string' },
+              role: { type: 'string', enum: MODEL_ROLE_IDS, description: 'For set: the kind of work. coordinator answers the owner.' },
+              primaryRoute: { type: 'string', description: 'The provider and the model, such as deepseek/deepseek-flash. router_catalog knows them.' },
+              fallbackRoute: { type: 'string', description: 'The one that steps in when the first fails.' },
               priority: { type: 'string', enum: ROUTING_PRIORITIES },
             },
             execute: (args) => {
@@ -189,22 +189,23 @@ export class NyxRouterService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'router_catalog',
-            description: 'See AI providers and their models, switch between saved setups, or add a provider.',
+            description: 'See AI providers and their models and whether each has a key, switch between saved setups, or add a provider. The owner saves a key in the app under Settings, AI model.',
             parameters: {
               op: {
                 type: 'string',
                 enum: ['presets', 'sync_live', 'list_profiles', 'apply_profile', 'save_profile', 'add_custom_provider', 'remove_custom_provider'],
                 required: true,
+                description: 'presets: all providers. sync_live: ask one which models it has now. The profiles are saved setups.',
               },
-              providerId: { type: 'string' },
-              profileId: { type: 'string' },
+              providerId: { type: 'string', description: 'Such as deepseek.' },
+              profileId: { type: 'string', description: 'From list_profiles.' },
               name: { type: 'string' },
               description: { type: 'string' },
               protocol: { type: 'string', enum: ['openai', 'anthropic', 'gemini'] },
-              baseUrl: { type: 'string' },
-              apiKeyEnv: { type: 'string' },
-              models: { type: 'array' },
-              flatRatePlan: { type: 'boolean' },
+              baseUrl: { type: 'string', description: 'For add_custom_provider: its address, such as https://api.example.com/v1.' },
+              apiKeyEnv: { type: 'string', description: 'For add_custom_provider: the name of the saved key, never the key.' },
+              models: { type: 'array', items: { type: 'string' } },
+              flatRatePlan: { type: 'boolean', description: 'True when a subscription pays for it.' },
             },
             execute: async (args) => {
               const op = String(args.op ?? 'presets')
