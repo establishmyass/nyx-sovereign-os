@@ -305,7 +305,7 @@ summary > svg.i:last-child, summary .end svg.i { transition: transform .18s; }
 .pen { position: absolute; right: -.25rem; bottom: -.1rem; display: grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: 50%; background: var(--raise); color: var(--text); box-shadow: 0 0 0 .25rem var(--bg); }
 .pen svg.i { width: 1.1rem; height: 1.1rem; }
 .center { display: grid; justify-items: center; gap: .9rem; }
-.sides { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
+.sides { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .5rem; }
 .sides a { display: grid; justify-items: center; gap: .3rem; padding: .8rem .25rem .7rem; border-radius: 1.25rem; background: var(--group); color: var(--soft); text-decoration: none; font-size: .875rem; font-weight: 500; }
 .sides a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 22rem) { .sides a { font-size: .78rem; } }

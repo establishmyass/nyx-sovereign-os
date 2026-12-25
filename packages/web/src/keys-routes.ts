@@ -44,6 +44,7 @@ const NAMES: Readonly<Record<string, string>> = {
 /** What she made herself. Each of these belongs to something else, and goes when that is removed. */
 const HERS: readonly (readonly [RegExp, string])[] = [
   [/^ACCOUNT_/, 'A mail or calendar account'],
+  [/^PLUGIN_/, 'A plugin'],
   [/^NYX_PC_KEY_/, 'A computer that you connected'],
   [/^(?:VAPID_|WEB_PUSH_)/, 'Alerts on your devices'],
   [/^NYX_SHARE_SECRET$/, 'Links to things that you shared'],

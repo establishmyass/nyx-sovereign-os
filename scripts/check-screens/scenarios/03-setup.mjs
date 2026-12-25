@@ -17,7 +17,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.sees('Finish setting her up')
     await page.shot('03-home')
     await page.press('Finish setting her up')
-    await page.sees('Seven short steps')
+    await page.sees('Nine short steps')
     await page.shot('03-overview')
 
     await page.press('Start')
@@ -66,6 +66,19 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.sees('Write to her at @luna_test_bot')
     if (telegram.sent.at(-1)?.chatId !== '4242') throw new Error('She said nothing in Telegram.')
     await page.press('Continue')
+
+    await page.sees('Give her more to work with')
+    await page.press('Compare before I buy', 'main')
+    await until('The skill is hers', async () => (await api('/api/crew')).playbooks.length > 0)
+    await page.shot('03-more')
+    await page.press('Continue')
+
+    await page.sees('Before she writes to others')
+    await page.shot('03-asks')
+    await page.press('Go ahead', '[role=radiogroup]')
+    await page.press('Continue')
+    await until('The choice is saved', async () => (await api('/api/nyx')).outsideSteps === 'go')
+    await api('/api/nyx/outside-steps', { choice: 'ask' })
 
     await page.sees('She needs an address of her own')
     await page.sees('203.0.113.7')

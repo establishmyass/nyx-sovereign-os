@@ -69,7 +69,7 @@ const STEPS = {
   library_look: ['Look in the library', 'library'],
   library_share: ['Make a link for others', 'send'],
   persona_tune: ['Change something about herself', 'moon'],
-  skill_read: ['Read a playbook', 'file', 'name'],
+  skill_read: ['Read a skill', 'file', 'name'],
   memory_profile: ['Look at what she knows about you', 'moon'],
   memory_commitment_list: ['Look at her promises', 'list'],
   memory_entity_link: ['Note how things belong together', 'moon'],
@@ -101,9 +101,9 @@ const STEPS = {
   router_role_matrix: ['Look which AI model does what', 'list'],
   sentinel_status: ['Look at what she may do', 'list'],
   vault_status: ['Look which keys are saved', 'list'],
-  skill_list: ['Look at the playbooks', 'list'],
+  skill_list: ['Look at the skills', 'list'],
   skill_crystallize: ['Write down how you want something done', 'file'],
-  skill_decide_diff: ['Change a playbook', 'file'],
+  skill_decide_diff: ['Change a skill', 'file'],
   teammate_manage: ['Change a helper', 'edit'],
 }
 

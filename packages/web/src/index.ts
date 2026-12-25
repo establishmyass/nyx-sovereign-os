@@ -26,6 +26,7 @@ import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerLogRoutes } from './log-routes.ts'
 import { registerOwnToolRoutes } from './own-tools-routes.ts'
 import { registerPlanRoutes } from './plan-routes.ts'
+import { registerPluginRoutes } from './plugin-routes.ts'
 import { registerProviderRoutes } from './provider-routes.ts'
 import { registerPushRoutes } from './push-routes.ts'
 import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
@@ -34,8 +35,10 @@ import { registerSetupRoutes } from './setup-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
 
 export { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice } from './model-choice.ts'
+export { PluginDesk, readPasted, wordsForTrouble, wordsOfCommand, type AddAnswer, type PluginView } from './plugin-desk.ts'
+export { PLUGIN_PICKS, SKILL_PICKS, type PluginPick, type SkillPick } from './ready-made.ts'
 export { helloOnTelegram } from './setup-routes.ts'
-export { SEARCH_SERVICES, STEP_IDS, SetupRecord, judgeSearch, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
+export { OUTSIDE_CHOICES, OUTSIDE_SETTING, SEARCH_SERVICES, STEP_IDS, SetupRecord, judgeSearch, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
 export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } from './web-push.ts'
 
 export interface NyxWebOptions {
@@ -170,6 +173,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerPlanRoutes(kernel, http),
       ...registerLibraryRoutes(kernel, http),
       ...registerCrewRoutes(kernel, http),
+      ...registerPluginRoutes(kernel, http),
       ...registerLearnedRoutes(kernel, http),
       ...registerProviderRoutes(kernel, http),
       ...registerKeyRoutes(kernel, http),

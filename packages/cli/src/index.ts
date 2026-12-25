@@ -24,7 +24,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxMissionsService } from '@nyx-os/missions'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService, type SubscriptionPlanId } from '@nyx-os/router'
-import { NyxSentinelService, buildPolicyRules, readPolicyChoices, type PendingImApproval } from '@nyx-os/sentinel'
+import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
 
 import { holdHome, tidyRestores } from './backup.ts'
@@ -180,7 +180,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     auditDbPath: join(dbDir, 'sentinel-audit.sqlite'),
     approvalsDbPath: join(dbDir, 'approvals.sqlite'),
     blockOnAsk: options.sentinelBlockOnAsk ?? true,
-    rules: buildPolicyRules(readPolicyChoices(settings.get('policy'))),
+    policy: () => readPolicy(settings),
     workspaceRoot,
   }))
   const webhookUrl = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_URL')
