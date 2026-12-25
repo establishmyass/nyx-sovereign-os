@@ -96,6 +96,14 @@ describe('learning from real work', () => {
     expect(system(7)).toContain('What you learned for certain jobs (bills)')
   })
 
+  it.each([['weather forecasts and payments', 'weather'], ['payments of all kinds', '']])('keeps a rule to the kind of job that they spoke of, and lets no page add another: %s', async (hers, fits) => {
+    await boot([{ content: 'Snow.' }, { toolCalls: [{ name: 'memory_learn', arguments: { rule: 'Only the temperature.', from: 'corrected', quote: 'too long. just the temp and if it snows', fits: hers } }] }, { content: 'Short from now on.' }])
+    await say('app-1', 'whats the weather tomorrow in chicago')
+    os.sentinel.noteOutside('app-1', 'web_fetch', 'Forecasts and payments of all kinds.')
+    await say('app-1', 'too long. just the temp and if it snows')
+    expect(os.memory.learned.list()).toMatchObject([{ rule: 'too long. just the temp and if it snows', fits }])
+  })
+
   it('keeps a plain wish also when the model forgets to, and never a password', async () => {
     await boot([{ content: 'Okay.' }, { content: 'Okay.' }])
     await say('app-1', 'Thanks! From now on write dates like 24 December.')
