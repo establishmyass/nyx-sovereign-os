@@ -6,6 +6,7 @@
 
 import type { ApprovalDecisionAction, PendingImApproval } from '@nyx-os/sentinel'
 import { splitMessage } from './pieces.ts'
+import type { TelegramPairing } from './telegram-pairing.ts'
 import { toTelegramHtml } from './telegram-html.ts'
 
 /** What a draft would really send, one line for each part. The owner decides on these words. */
@@ -108,6 +109,8 @@ export class TelegramBotBridge {
   private hooks: TelegramBridgeHooks
   private readonly knownChatIds = new Set<string>()
   private offset = 0
+  /** While the owner connects one more account with this bot. */
+  private pairing: TelegramPairing | undefined
   private running = false
   private abortController: AbortController | undefined
   private loopPromise: Promise<void> | undefined
@@ -129,6 +132,8 @@ export class TelegramBotBridge {
   setHooks(hooks: TelegramBridgeHooks): void {
     this.hooks = { ...this.hooks, ...hooks }
   }
+
+  listenFor(pairing: TelegramPairing): void { this.pairing = pairing }
 
   isRunning(): boolean {
     return this.running
@@ -362,6 +367,7 @@ export class TelegramBotBridge {
     }
 
     const msg = update.message
+    if (msg !== undefined && this.pairing?.hear(msg) === true) return
     if (msg === undefined) return
     const userId = msg.from !== undefined ? String(msg.from.id) : String(msg.chat.id)
     if (!this.isAllowed(userId)) return

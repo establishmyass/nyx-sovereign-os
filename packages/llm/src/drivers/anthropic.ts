@@ -3,8 +3,6 @@
  * @module @nyx-os/llm/drivers/anthropic
  */
 
-import { fetchWithRetry } from '../retry.ts'
-import { iterateSseData } from '../sse.ts'
 import {
   LlmHttpError,
   type LlmAttachment,
@@ -13,6 +11,7 @@ import {
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
+import { answerLimit, cutOff, openStream, readArguments } from './request.ts'
 
 function attachmentToAnthropicBlock(att: LlmAttachment): Record<string, unknown> {
   if (att.kind === 'image') {
@@ -107,6 +106,9 @@ export function formatAnthropicMessages(messages: readonly LlmMessage[]): Record
   return out
 }
 
+/** These think before every answer. How much is set with the effort, and it counts towards the longest answer. */
+const THINKS_FIRST = /claude-(?:fable|mythos|opus|sonnet|haiku)-[5-9]/
+
 export function buildAnthropicPayload(
   endpoint: ResolvedEndpoint,
   req: LlmStreamRequest,
@@ -130,11 +132,15 @@ export function buildAnthropicPayload(
     }))
     : undefined
 
+  const thinksFirst = THINKS_FIRST.test(endpoint.model)
+  const effort = req.reasoningEffort ?? (req.purpose === 'auxiliary' ? 'low' : undefined)
+
   return {
     model: endpoint.model,
-    max_tokens: req.maxTokens ?? 4096,
+    max_tokens: answerLimit(endpoint, req) ?? (thinksFirst ? 32_000 : 8192),
     stream: true,
     messages: formatAnthropicMessages(req.messages),
+    ...(thinksFirst && effort !== undefined ? { output_config: { effort } } : {}),
     ...(systemField === undefined ? {} : { system: systemField }),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
     ...(toolsField === undefined ? {} : { tools: toolsField }),
@@ -160,29 +166,16 @@ export async function* streamAnthropic(
 
   const payload = buildAnthropicPayload(endpoint, req)
   const url = `${endpoint.baseUrl.replace(/\/+$/, '')}/v1/messages`
-  const res = await fetchWithRetry(
-    url,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      ...(req.signal === undefined ? {} : { signal: req.signal }),
-    },
-    { maxRetries: req.maxRetries, signal: req.signal, fetchFn: endpoint.fetchFn },
-  )
-  if (!res.ok || res.body === null) {
-    const errText = await res.text().catch(() => '')
-    throw new LlmHttpError(endpoint.provider, endpoint.model, res.status, errText)
-  }
+  const answer = await openStream(endpoint, req, url, headers, payload)
 
   let inputTokens = 0
   let outputTokens = 0
   let cacheReadTokens = 0
   let cacheWriteTokens = 0
-  let stopReason = 'end_turn'
+  let stopReason: string | undefined
   const activeTools = new Map<number, { id: string; name: string; jsonBuf: string }>()
 
-  for await (const raw of iterateSseData(res.body, req.signal)) {
+  for await (const raw of answer.lines()) {
     if (raw === '[DONE]') break
     let event: Record<string, unknown>
     try {
@@ -191,6 +184,12 @@ export async function* streamAnthropic(
       continue
     }
     const type = typeof event.type === 'string' ? event.type : ''
+    if (type === 'error') {
+      // It comes after a 200, when the provider fails in the middle of the answer.
+      const problem = event.error as { type?: string } | undefined
+      const status = { overloaded_error: 529, rate_limit_error: 429, authentication_error: 401, permission_error: 403, billing_error: 402, invalid_request_error: 400 }[problem?.type ?? '']
+      throw new LlmHttpError(endpoint.provider, endpoint.model, status ?? 500, JSON.stringify(problem ?? {}))
+    }
     if (type === 'message_start') {
       const msg = event.message as {
         usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
@@ -220,16 +219,7 @@ export async function* streamAnthropic(
       const slot = activeTools.get(idx)
       if (slot !== undefined) {
         activeTools.delete(idx)
-        let args: Record<string, unknown> = {}
-        try {
-          const parsed = slot.jsonBuf.length > 0 ? JSON.parse(slot.jsonBuf) as unknown : {}
-          if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-            args = parsed as Record<string, unknown>
-          }
-        } catch {
-          args = {}
-        }
-        yield { type: 'tool-call', call: { id: slot.id, name: slot.name, arguments: args } }
+        yield { type: 'tool-call', call: { id: slot.id, name: slot.name, ...readArguments(slot.jsonBuf) } }
       }
     } else if (type === 'message_delta') {
       const usage = event.usage as { output_tokens?: number } | undefined
@@ -238,6 +228,8 @@ export async function* streamAnthropic(
       if (typeof delta?.stop_reason === 'string') stopReason = delta.stop_reason
     }
   }
+
+  if (stopReason === undefined) throw cutOff(endpoint)
 
   yield {
     type: 'usage',

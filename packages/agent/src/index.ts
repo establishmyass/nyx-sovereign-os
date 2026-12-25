@@ -24,7 +24,7 @@ import {
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
-import type { LlmAttachment, LlmMessage, LlmToolCall, NyxLlmService, ReasoningEffort } from '@nyx-os/llm'
+import { LlmAnswerError, explainLlmProblem, type LlmAttachment, type LlmMessage, type LlmToolCall, type NyxLlmService, type ReasoningEffort } from '@nyx-os/llm'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
@@ -95,6 +95,7 @@ import { assertSafeExternalUrl, isBlockedPrivateIp } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
+export { trySearch, type SearchTrial } from './weapons/web.ts'
 export { SERVER_CARE_OFF, askServerCare, createServerCareTools } from './weapons/server-care.ts'
 export {
   AgentSessionStore,
@@ -1445,12 +1446,14 @@ export class NyxAgentService extends BaseNyxService {
       this.publish(run, req, { type: 'done', sessionId: run.sessionId, text: done.text, routeUsed: done.routeUsed, steps: done.steps })
       return done
     }, (error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error)
+      const problem = explainLlmProblem(error)
+      const message = problem?.words ?? (error instanceof Error ? error.message : String(error))
       const status: RunStatus = !run.controller.signal.aborted ? 'failed' : this.stopping ? 'interrupted' : 'stopped'
       // A lasting run keeps its open status while Nyx shuts down, and goes on at the next start.
       if (!(this.stopping && run.durable)) this.setRunStatus(run, status, message)
       this.publish(run, req, { type: 'failed', status, error: message })
-      throw error
+      // Who waits for the answer, like a chat app, gets the plain words too.
+      throw problem === undefined ? error : new Error(message, { cause: error })
     }).finally(() => {
       req.signal?.removeEventListener('abort', onOutsideAbort)
       this.liveRuns.delete(run.id)
@@ -1726,6 +1729,7 @@ export class NyxAgentService extends BaseNyxService {
     /** How often the same call brought the same result in this turn. */
     const repeats = new Map<string, number>()
     let hasRemembered = false
+    let wasEmpty = false
     const startedAt = performance.now()
 
     const saveToolResult = (call: LlmToolCall, output: string, attachments: readonly LlmAttachment[] = []): void => {
@@ -1807,6 +1811,7 @@ export class NyxAgentService extends BaseNyxService {
 
         let turnText = ''
         let turnThinking = ''
+        let stopReason = ''
         const toolCalls: LlmToolCall[] = []
 
         try {
@@ -1831,6 +1836,7 @@ export class NyxAgentService extends BaseNyxService {
               toolCalls.push(event.call)
             } else if (event.type === 'done') {
               routeUsed = event.routeUsed
+              stopReason = event.stopReason
             }
           }
         } catch (error) {
@@ -1847,6 +1853,18 @@ export class NyxAgentService extends BaseNyxService {
           throw error
         }
 
+        if (toolCalls.length === 0 && turnText.trim() === '') {
+          if (DECLINED.test(stopReason)) throw new LlmAnswerError('declined', 'The AI model declined to answer this. Say it in other words, or choose another model in Settings, under AI model.')
+          // It happens now and then, and the same question again usually brings an answer.
+          if (wasEmpty) throw new LlmAnswerError('empty', 'The AI model sent an empty answer twice. Try again, or choose another model in Settings, under AI model.')
+          wasEmpty = true
+          continue
+        }
+        // Nobody should take half an answer for a whole one.
+        if (toolCalls.length === 0 && CUT_SHORT.test(stopReason)) {
+          this.publish(run, req, { type: 'text-delta', delta: CUT_SHORT_NOTE })
+          turnText += CUT_SHORT_NOTE
+        }
         finalText = turnText
         finalThinking += turnThinking
         const calls = isLastStep ? [] : toolCalls
@@ -1891,6 +1909,11 @@ function assertWithinBudget(helper: TeammateRecord | undefined): void {
 }
 
 const NOTHING_TO_TELL = 'NOTHING_TO_TELL'
+
+/** How the providers say that an answer reached the longest length, or that a model doesn't want to give one. */
+const CUT_SHORT = /^(?:length|max_tokens|model_context_window_exceeded)$/i
+const DECLINED = /^(?:refusal|content_filter|safety|prohibited_content|blocklist|recitation|spii|other)$/i
+const CUT_SHORT_NOTE = '\n\n*This is as long as one answer can be. Say "go on" for the rest.*'
 
 const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was turned from speech into text, so a word may be wrong: go by what makes sense. Your answer is read aloud. Say it in one to three short sentences, the way people talk, without lists, headings, links, code or symbols. If the full answer is longer, say the main point and offer to write the rest in the chat.'
 

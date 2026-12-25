@@ -1,6 +1,6 @@
 /** The first screen: her, what waits for the owner, and the chats. */
 
-import { newKey } from './api.js'
+import { call, newKey } from './api.js'
 import { chatRow, helperRow, home, isLoaded, loadHome, onHome, searchChats } from './chats.js'
 import { chooseFrom, go, h, icon, iconButton } from './dom.js'
 import { face, herName, setMood } from './face.js'
@@ -8,6 +8,8 @@ import { t } from './i18n.js'
 import * as live from './live.js'
 import { bar } from './parts.js'
 
+/** @type {Record<string, string>} */
+const BROKEN = { model: 'Her AI model doesn\'t work', accounts: 'She can\'t read your mail or calendar', telegram: 'Telegram doesn\'t work' }
 const STARTERS = [
   'What can you do for me?',
   'Every weekday at 8, tell me what I planned for the day',
@@ -40,6 +42,7 @@ export function homeScreen() {
   const state = h('small', { role: 'status' })
   const hero = h('a.hero', { href: '/nyx', data: { nav: '1' } }, herFace, name, state)
   const waiting = h('div.waits-card')
+  const notice = h('div.waits-card')
   const list = h('nav.chats', { 'aria-label': 'Chats' })
   const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search your chats', oninput: () => { clearTimeout(timer); timer = setTimeout(show, 180) } })
   const words = h('textarea', { rows: 1, placeholder: `Message ${herName()}`, 'aria-label': `Message ${herName()}`, onkeydown: (/** @type {KeyboardEvent} */ event) => {
@@ -51,7 +54,7 @@ export function homeScreen() {
   const start = h('div.start', {}, h('div.composer', {}, h('div.box', {}, words, iconButton('send', 'Send', begin, '.send'))),
     h('div.starters', {}, STARTERS.map(starter => h('button', { type: 'button', onclick: () => { words.value = t(starter); words.focus() } }, starter))))
   const el = h('div.home', {},
-    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, waiting, start, list),
+    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, waiting, notice, start, list),
     h('div.dock', {}, h('label.search', {}, icon('search'), search), iconButton('compose', 'New chat', () => startChat(), '.round.strong')))
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
@@ -81,7 +84,19 @@ export function homeScreen() {
       list.append(h('div.starters', {}, STARTERS.map(starter => h('button', { type: 'button', onclick: () => startChat(t(starter)) }, starter))))
     }
   }
-  const offs = [onHome(show), live.on('online', show)]
+  /** What she still needs, or what stopped working, before the owner finds out in a chat. */
+  async function showNotice() {
+    const { notice: item } = await call('/api/setup/notice').catch(() => ({ notice: null }))
+    if (item === null || !el.isConnected) { notice.replaceChildren(); return }
+    const [title, words] = item.kind === 'broken' ? [BROKEN[item.step] ?? 'What works', item.words]
+      : item.kind === 'missing' ? ['She needs an AI model first', 'It takes a few minutes, one step at a time.']
+      : item.kind === 'look' ? ['See what works', 'New: she tries every connection for real, and shows what is missing.'] : ['Finish setting her up', 'See what works, and what she still needs.']
+    const isOpen = item.kind === 'open' || item.kind === 'look'
+    const line = h(`a.row${isOpen ? '' : '.card'}`, { href: item.step === '' ? '/what-works' : `/what-works?step=${item.step}`, data: { nav: '1' } }, h(`span.dotted.${item.kind === 'broken' ? 'bad' : 'busy'}`), h('span.main', {}, h('b', {}, title), h('small', {}, words)), isOpen ? '' : icon('arrow'))
+    notice.replaceChildren(!isOpen ? line : h('div.card.with-end', {}, line, iconButton('close', 'Leave this out', () => { notice.replaceChildren(); void call('/api/setup/hide', {}).catch(() => undefined) })))
+  }
+  const offs = [onHome(show), live.on('online', show), live.on('agent:run', () => { void showNotice() })]
+  queueMicrotask(() => { void showNotice() })
   void show()
   void loadHome()
   if (matchMedia('(pointer: fine) and (min-width: 960px)').matches) queueMicrotask(() => words.focus({ preventScroll: true }))
