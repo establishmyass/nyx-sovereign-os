@@ -27,7 +27,7 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     os = await createNyxOs({
       homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789',
       env: { DEEPSEEK_BASE_URL: standin.baseUrl, DEEPSEEK_API_KEY: 'standin-key', MISTRAL_BASE_URL: standin.baseUrl },
-      enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0,
+      enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
     })
     await os.listen()
     await post('/api/nyx/model', { provider: 'deepseek', choice: 'mixed' })

@@ -32,14 +32,13 @@ describe('@nyx-os/cli', () => {
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
     })
     await os.listen()
 
     const names = os.tools.list().map(tool => tool.name)
-    expect(names.length).toBe(87)
+    expect(names.length).toBe(85)
     // Experiments from the first version, which she doesn't have any more.
-    expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
+    expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|mission_reflect|mission_lessons|memory_consolidate|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
     // Nothing about her stands open on the internet, and no other company's agent can give her work.
     const card = await fetch(`${os.http.baseUrl}/.well-known/agent-card.json`)
     expect(card.status).toBe(404)
@@ -99,7 +98,6 @@ describe('@nyx-os/cli', () => {
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
       scryptCost: 1024,
     })
     await os.listen()
@@ -134,7 +132,7 @@ describe('@nyx-os/cli', () => {
     await exportSovereignBackup({ homeDir: tempDir, outPath: copy, passphrase: 'a long passphrase' })
     const restored = join(tempDir, 'restored')
     await importSovereignBackup({ homeDir: restored, inPath: copy, passphrase: 'a long passphrase' })
-    const again = await createNyxOs({ homeDir: restored, workspaceRoot: tempDir, port: 0, env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    const again = await createNyxOs({ homeDir: restored, workspaceRoot: tempDir, port: 0, env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     expect(again.auth.isSetUp).toBe(true)
     expect(again.auth.listDevices()).toEqual([])
     await again.shutdown()
@@ -158,7 +156,6 @@ describe('@nyx-os/cli', () => {
         enableTelegramPolling: false,
         watchdogIntervalMs: 0,
         schedulerIntervalMs: 0,
-        dreamIntervalMs: 0,
       })
       // A plan token is ignored, and no plan is assumed to pay for the calls.
       expect(os.llm.allowPlanSignIn).toBe(false)
@@ -185,7 +182,6 @@ describe('@nyx-os/cli', () => {
         enableTelegramPolling: false,
         watchdogIntervalMs: 0,
         schedulerIntervalMs: 0,
-        dreamIntervalMs: 0,
       })
       booted.vault.setSecret('BACKUP_CHECK_SECRET', 'secret-survived-restore-99')
       booted.memory.remember({ key: 'fav.editor', category: 'preference', content: 'Prefers minimal zero-dep TypeScript.' })
@@ -202,7 +198,6 @@ describe('@nyx-os/cli', () => {
         enableTelegramPolling: false,
         watchdogIntervalMs: 0,
         schedulerIntervalMs: 0,
-        dreamIntervalMs: 0,
       })
       try {
         expect(booted2.vault.resolve('BACKUP_CHECK_SECRET')).toBe('secret-survived-restore-99')

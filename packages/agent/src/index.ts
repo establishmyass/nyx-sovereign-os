@@ -24,7 +24,7 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import { LlmAnswerError, explainLlmProblem, type LlmAttachment, type LlmMessage, type LlmToolCall, type NyxLlmService, type ReasoningEffort } from '@nyx-os/llm'
-import type { NyxMemoryService } from '@nyx-os/memory'
+import { showRule, type NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
@@ -66,6 +66,7 @@ import {
   type SessionRecord,
   type StoredMessageRecord,
 } from './session-store.ts'
+import { LOOK_BACK_PROMPT, createLearningTool, ownWords, readLookBack, renderLookBack, wishesIn, type LookBackInput } from './learning.ts'
 import { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry } from './skills.ts'
 import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 import { searchToolSchemas, selectToolsForTurn } from './tool-router.ts'
@@ -267,6 +268,7 @@ interface MailSource {
     list(): readonly { readonly id: string, readonly hasMail: boolean }[]
     newMail(id: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: readonly { readonly from: string, readonly address: string, readonly subject: string }[] }>
   }
+  listDrafts?(status: 'rejected'): readonly { readonly title: string, readonly decidedAt?: number }[]
 }
 
 /** Whether something fits one of the owner's words. No words fit everything. */
@@ -400,6 +402,8 @@ export class NyxAgentService extends BaseNyxService {
   private readonly workingHelpers = new Map<string, string>()
   private readonly runningTasks = new Set<string>()
   /** Planned tasks that failed and are tried again. */
+  /** When to look again whether there is something to tidy or to learn. */
+  private nextLook = 0
   private readonly failedTasks = new Map<string, { readonly count: number, readonly dueAt: number }>()
   private readonly sessionUnlockedTools = new Map<string, Set<string>>()
   private storeInstance: AgentSessionStore | undefined
@@ -490,10 +494,22 @@ export class NyxAgentService extends BaseNyxService {
         return trackers.length === 0 ? '' : `Trackers that you keep with the owner. When they mention something that belongs into one, add it with tracker_change and say so in a few words.\n${trackers.map(({ id, title, columns }) => this.kernelRef?.get<NyxSentinelService>('sentinel')?.isFromOutside(id) === true ? `- ${id}: see library_look for what it is about` : `- ${id} "${title.slice(0, 60)}": ${columns.map(column => column.name).join(', ').slice(0, 200)}`).join('\n')}`
       },
     })
-    if (context !== undefined) this.disposers.push(context)
+    const together = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:together', order: 120, render: () => this.renderTogether() })
+    for (const each of [context, together]) if (each !== undefined) this.disposers.push(each)
 
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
+      if (tools !== undefined && kernel.get<NyxMemoryService>('memory') !== undefined) {
+        this.disposers.push(tools.register(createLearningTool({
+          learned: () => kernel.require<NyxMemoryService>('memory').learned,
+          wordsOf: sessionId => this.store.getSession(sessionId)?.audience === 'private' && !/^(?:tm|grp|mission|event):|:sub:/.test(sessionId)
+            ? this.store.listMessages(sessionId, 200).filter(message => message.role === 'user' && !message.content.startsWith('[Scheduled Task')).map(message => ownWords(message.content))
+            : [],
+          answersOf: sessionId => this.store.listMessages(sessionId, 100).filter(message => message.role === 'tool').map(message => message.content),
+          hasOutsideText: sessionId => kernel.get<NyxSentinelService>('sentinel')?.hasOutsideText(sessionId) ?? false,
+          isInTheirWords: (sessionId, sentence) => kernel.get<NyxSentinelService>('sentinel')?.isOwnersOwn(sessionId, sentence) ?? false,
+        })))
+      }
       if (tools !== undefined) {
         const core = createCoreWeapons({
           workspaceRoot: baseRoot,
@@ -737,6 +753,7 @@ export class NyxAgentService extends BaseNyxService {
     if (intervalMs > 0) {
       this.schedulerTimer = setInterval(() => {
         void this.runDueScheduledTasks().catch(() => undefined)
+        void this.lookAfterHerself().catch(() => undefined)
       }, intervalMs)
       this.schedulerTimer.unref?.()
     }
@@ -1407,6 +1424,73 @@ export class NyxAgentService extends BaseNyxService {
     return [fallbackRoute, vision?.primaryRoute, vision?.fallbackRoute].find((item): item is string => item !== undefined && llm.seesPictures(item)) ?? route
   }
 
+  /** How long they know each other, from the chats themselves, so that she neither forgets it nor makes it up. */
+  private renderTogether(): string {
+    const time = this.store.timeTogether()
+    if (time === undefined || time.messages <= 1) return 'This is the first time that the owner writes to you. You know nothing about them beyond what stands here.'
+    const [, day, year] = ownerTime(time.since, this.ownerTimeZone()).split(',')
+    return `The owner writes to you since${day},${year}, ${time.days === 1 ? 'all on one day' : `on ${time.days} different days`}.`
+  }
+
+  /** While nobody needs her: tidy her memory, and once a day look back at what the owner's words teach her. */
+  private async lookAfterHerself(now: number = Date.now()): Promise<void> {
+    if (now < this.nextLook || this.liveRuns.size > 0) return
+    this.nextLook = now + 600_000
+    const memory = this.kernelRef?.get<NyxMemoryService>('memory')
+    const settings = this.kernelRef?.get<SettingsStore>('settings')
+    if (memory === undefined || settings === undefined) return
+    if (now - Number(settings.get('memoryTidiedAt') ?? 0) > 20 * 3_600_000) {
+      settings.set('memoryTidiedAt', now)
+      memory.consolidateMemories({ now })
+    }
+    await this.lookBack(now)
+  }
+
+  /**
+   * Read what the owner wrote since the last time, and keep what she should do differently. It is one question to the
+   * same model that answers them, and none on a day without at least a few messages.
+   */
+  async lookBack(now: number = Date.now(), { isAsked = false }: { readonly isAsked?: boolean } = {}): Promise<number> {
+    const memory = this.kernel.require<NyxMemoryService>('memory')
+    const settings = this.kernelRef?.get<SettingsStore>('settings')
+    const last = settings?.get('lookedBack') as { readonly at?: number, readonly upTo?: number } | undefined
+    const messages = this.store.listOwnerMessages({ after: last?.upTo ?? 0, limit: 60 })
+    const newest = messages.at(-1)
+    if (newest === undefined) return 0
+    if (!isAsked) {
+      const isTime = now - (last?.at ?? 0) > 20 * 3_600_000 && now - newest.at > 3_600_000 && messages.length >= 4
+      if (settings?.get('looksBack') === false || !isTime || await this.isKeyMissing()) return 0
+    }
+    settings?.set('lookedBack', { at: now, upTo: newest.id })
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    const forge = this.kernelRef?.get<MailSource & NyxService>('forge')
+    const since = Math.min(last?.at ?? now - 14 * 86_400_000, now - 86_400_000)
+    const input: LookBackInput = {
+      messages,
+      earlier: this.store.listOwnerMessages({ before: messages[0]?.id ?? 0, limit: 80 }).filter(message => now - message.at < 30 * 86_400_000),
+      // The words of a step can come from a mail or a page. Then they teach nothing.
+      refused: [
+        ...(sentinel?.recentApprovals(200) ?? []).filter(item => item.status === 'denied' && item.decidedAt > since && !sentinel?.hasOutsideText(item.sessionId)).map(item => `${item.toolName}: ${item.detail}`),
+        ...(forge?.listDrafts?.('rejected') ?? []).filter(item => (item.decidedAt ?? 0) > since).map(item => `Draft: ${item.title}`),
+      ].map(line => line.replace(/\s+/g, ' ').slice(0, 200)).slice(0, 20),
+      learned: memory.learned.list(),
+      plans: this.listScheduledTasks().filter(task => task.enabled).map(task => (task.title || task.prompt).slice(0, 120)).slice(0, 40),
+      showTime: at => ownerTime(at, this.ownerTimeZone()),
+    }
+    const { route, fallbackRoute } = this.resolveRoute('coordinator')
+    const { text } = await this.kernel.require<NyxLlmService>('llm').complete({
+      route,
+      ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
+      systemPrompt: LOOK_BACK_PROMPT,
+      messages: [{ role: 'user', content: renderLookBack(input) }],
+      maxTokens: 2000,
+      purpose: 'auxiliary',
+    })
+    const kept = readLookBack(text, input).filter(item => memory.learned.keep(item).outcome !== 'taken-back')
+    if (kept.length > 0) this.kernelRef?.emit('agent:learned', { count: kept.length })
+    return kept.length
+  }
+
   /** Execute one full autonomous ReAct conversation turn with multimodal attachments, streaming, Hard Stop, and parallel tool calls. */
   private async executeRun(run: LiveRun, req: AgentChatRequest, resumed: { readonly messageSaved: boolean, readonly round: number } | undefined): Promise<AgentChatResult> {
     const { signal } = run.controller
@@ -1488,7 +1572,16 @@ export class NyxAgentService extends BaseNyxService {
       if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
       // One that she wrote down from a mail or a page is outside text in this chat too.
       for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
-      const context = [...alreadyDone, ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`)].join('\n')
+      const learned = audience === 'private' ? memory?.learned.fitting(req.message) ?? [] : []
+      if (learned.length > 0) memory?.learned.noteUse(learned.map(item => item.id))
+      const offer = isOwnerTurn && teammate === undefined ? memory?.learned.openOffers()[0] : undefined
+      if (offer !== undefined) memory?.learned.noteUse([offer.id])
+      const context = [
+        ...alreadyDone,
+        ...learned.map(item => `- How they want it [${item.id}]: ${showRule(item)}`),
+        ...(offer === undefined ? [] : [`- They asked for this several times: ${offer.quote}. Offer it once, at the end of your answer: ${offer.rule}`]),
+        ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`),
+      ].join('\n')
       const saved = this.keep(run, {
         role: 'user',
         content: enrichedMessage,
@@ -1542,6 +1635,7 @@ export class NyxAgentService extends BaseNyxService {
     /** How often the same call brought the same result in this turn. */
     const repeats = new Map<string, number>()
     let hasRemembered = false
+    let hasLearned = false
     let wasEmpty = false
 
     const saveToolResult = (call: LlmToolCall, output: string, attachments: readonly LlmAttachment[] = []): void => {
@@ -1572,6 +1666,7 @@ export class NyxAgentService extends BaseNyxService {
       if (this.stopping && run.durable) return
       let output = stripInternalAttachmentField(res.output)
       if (/^memory_(?:remember|supersede)$/.test(call.name)) hasRemembered = true
+      if (call.name === 'memory_learn' && res.ok) hasLearned = true
       const key = JSON.stringify([call.name, call.arguments, output])
       const count = (repeats.get(key) ?? 0) + 1
       repeats.set(key, count)
@@ -1699,6 +1794,11 @@ export class NyxAgentService extends BaseNyxService {
       if (isOwnerTurn && !hasRemembered && this.opts.autoCaptureMemory !== false) {
         for (const item of extractCompanionSignals(req.message)) {
           void memory?.rememberAsync({ ...item, trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }).catch(() => undefined)
+        }
+      }
+      if (isOwnerTurn && !hasLearned && teammate === undefined) {
+        for (const wish of wishesIn(req.message)) {
+          try { memory?.learned.keep({ rule: wish, from: 'said', quote: wish, sessionId: session.id }) } catch { /* It holds a password, or it is no rule. */ }
         }
       }
       return { sessionId: session.id, runId: run.id, text: finalText, thinking: finalThinking, routeUsed, steps }

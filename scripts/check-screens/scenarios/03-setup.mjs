@@ -5,7 +5,7 @@ export const title = 'She is set up one step at a time, each step is tried for r
 
 const READY = /friendly sentence that you are ready/
 
-export default async function ({ page, api, answer, until, telegram }) {
+export default async function ({ page, api, answer, until, telegram, model }) {
   const search = createServer((_request, response) => { response.end(JSON.stringify({ results: [{ title: 'The weather for tomorrow', url: 'https://example.com/' }] })) })
   await new Promise(resolve => search.listen(0, '127.0.0.1', resolve))
   const before = (await api('/api/nyx')).persona
@@ -80,18 +80,20 @@ export default async function ({ page, api, answer, until, telegram }) {
     await page.sees('Here for you')
     await lost('Finish setting her up')
     const { persona } = await api('/api/nyx')
+    // The browser notes each key and token that was refused on purpose.
+    if (page.problems.every(problem => /\(Bad Request\) .*\/api\/setup\/(?:key|telegram)$/.test(problem))) page.problems.length = 0
     if (persona.ownerTitle !== 'Sam') throw new Error(`She didn't take the answers: ${JSON.stringify(persona)}`)
 
     for (const size of ['phone', 'desktop']) {
       await page.size(size)
-      await page.open('/setup')
+      await page.open('/what-works')
       await page.sees('What works')
       await page.press('Try everything now')
       await page.sees('Tried ')
       await page.shot('04-what-works')
     }
     for (const step of ['you', 'model', 'search', 'accounts', 'telegram', 'phone', 'first']) {
-      await page.open(`/setup?step=${step}`)
+      await page.open(`/what-works?step=${step}`)
       await page.sees(step === 'first' ? 'Finish' : /Continue|Go on without it/)
       await page.shot(`04-${step}`)
     }
@@ -106,10 +108,12 @@ export default async function ({ page, api, answer, until, telegram }) {
     await page.shot('04-home-broken')
   } finally {
     search.close()
+    // The refused key and the empty account were a part of this.
+    model.refusals.length = 0
     answer(READY, { content: 'Hi! I am here and ready when you are.' })
     await api('/api/setup/check', { id: 'model' })
     await api('/api/nyx/key', { name: 'SEARXNG_URL', value: '' })
-    await api('/api/action', { action: 'persona.update', payload: { ownerTitle: before.ownerTitle } })
+    await api('/api/nyx/her', { ownerTitle: before.ownerTitle })
     await api('/api/nyx/chat-app', { channel: 'telegram', remove: true })
     for (const plan of (await api('/api/plans')).plans) await api('/api/plans/delete', { id: plan.id })
   }

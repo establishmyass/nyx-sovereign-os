@@ -23,7 +23,6 @@ describe('long conversations', () => {
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
     })
   }
   const say = (message: string, attachments?: LlmAttachment[]): Promise<{ text: string }> =>

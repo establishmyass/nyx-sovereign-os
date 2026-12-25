@@ -73,7 +73,7 @@ const STEPS = [
     build({ data: { you } }) {
       const name = h('input', { type: 'text', maxlength: 40, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'What she calls you', value: you.isChosen ? you.ownerTitle : '' })
       this.next = () => call('/api/setup/you', { ownerTitle: name.value })
-      return [name]
+      return [h('section.group', {}, name)]
     },
   },
   {
@@ -234,7 +234,7 @@ function oneStep(id) {
   const next = h('button.primary.wide', { type: 'button' })
   const later = h('button.small', { type: 'button', onclick: () => leave(false) }, following === undefined ? 'Skip' : 'Later')
   const progress = h('div.progress', { role: 'img', 'aria-label': `Step ${at + 1} of ${STEPS.length}` }, STEPS.map((_step, index) => h(`i${index < at ? '.done' : index === at ? '.now' : ''}`)))
-  const el = h('div.scroll.setup', {}, bar({ title: progress, back: '/setup', right: later }),
+  const el = h('div.scroll.setup', {}, bar({ title: progress, back: '/what-works', right: later }),
     h('div.page', {}, h('div.head', {}, h('h1', {}, plan.title), h('p', {}, plan.about)), result, content, h('div.foot', {}, next)))
   /** @type {any} */
   let data
@@ -250,7 +250,7 @@ function oneStep(id) {
     try {
       if (isDone && plan.next !== undefined) await plan.next()
       else await call('/api/setup/pass', { id })
-      if (following === undefined) { await finish(); go('/') } else go(`/setup?step=${following.id}`)
+      if (following === undefined) { await finish(); go('/') } else go(`/what-works?step=${following.id}`)
     } catch (error) {
       say(error)
     }
@@ -259,7 +259,7 @@ function oneStep(id) {
   next.onclick = () => leave(true)
 
   /** @param {Step} [step] */
-  const show = (step) => { if (closed || step === undefined) return; result.replaceChildren(resultOf(step)); button(step) }
+  const show = (step) => { if (closed || step === undefined) return; if (TRIABLE.includes(id)) result.replaceChildren(resultOf(step)); button(step) }
   const reload = async () => {
     const fresh = await call('/api/setup')
     if (closed) return
@@ -311,12 +311,12 @@ function overview() {
         const step = /** @type {Step} */ (steps.find(item => item.id === plan.id))
         const isTrying = trying === step.id
         return row({
-          title: plan.short, href: `/setup?step=${plan.id}`, lead: isTrying ? h('span.dotted.busy') : mark(step),
+          title: plan.short, href: `/what-works?step=${plan.id}`, lead: isTrying ? h('span.dotted.busy') : mark(step),
           sub: isTrying ? 'Trying it…' : h(step.state === 'broken' ? 'small.bad' : 'small', {}, step.words, step.at === undefined || !isTriable(step) ? '' : h('span.tried', {}, ` ${t(`Tried ${when(step.at)}.`)}`)),
-          value: ['you', 'first'].includes(plan.id) ? '' : STATE_WORDS[step.state],
+          value: ['you', 'first'].includes(plan.id) || step.state === 'untried' ? '' : STATE_WORDS[step.state],
         })
       })), h('p.note', {}, 'Each of them is tried with a real call, not only looked at.')),
-      h('div.buttons', {}, data.isFinished ? '' : h('button.primary', { type: 'button', onclick: () => go(`/setup?step=${(open ?? STEPS[0])?.id}`) }, open?.id === 'you' ? 'Start' : 'Go on'),
+      h('div.buttons', {}, data.isFinished ? '' : h('button.primary', { type: 'button', onclick: () => go(`/what-works?step=${(open ?? STEPS[0])?.id}`) }, open?.id === 'you' ? 'Start' : 'Go on'),
         steps.some(isTriable) ? h('button', { type: 'button', disabled: trying !== '', onclick: () => tryAll() }, 'Try everything now') : ''),
       group('More that she can do', [
         row({ title: 'Other chat apps', sub: 'Discord, Slack, WhatsApp and Feishu', value: apps.length === 0 ? '' : STATE_WORDS.works, href: '/connections' }),

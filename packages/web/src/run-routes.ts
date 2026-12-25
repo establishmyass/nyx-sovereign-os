@@ -13,6 +13,7 @@ import {
   type NyxKernel,
   type SettingsStore,
 } from '@nyx-os/kernel'
+import type { NyxMemoryService } from '@nyx-os/memory'
 import type { LlmAttachment } from '@nyx-os/llm'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ApprovalDecisionAction, NyxSentinelService } from '@nyx-os/sentinel'
@@ -159,6 +160,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         hasMore: messages.length === 100,
         openRuns,
         problem,
+        learned: (kernel.get<NyxMemoryService>('memory')?.learned.list() ?? []).filter(item => item.sessionId === sessionId && item.kind === 'rule').map(({ id, rule, isOn, updatedAt }) => ({ id, rule, isOn, at: updatedAt })),
         isKeyMissing: await agent().isKeyMissing(),
         helper: helperOf(sessionId)?.name ?? '',
       })

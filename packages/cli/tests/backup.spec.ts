@@ -15,7 +15,7 @@ describe('backups', () => {
   let os: NyxOsInstance | undefined
 
   const boot = async (homeDir: string, env: NodeJS.ProcessEnv = {}): Promise<NyxOsInstance> => {
-    os = await createNyxOs({ homeDir, workspaceRoot: join(homeDir, 'workspace'), port: 0, authToken: 'start-token-0123456789', env, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0, scryptCost: 1024 })
+    os = await createNyxOs({ homeDir, workspaceRoot: join(homeDir, 'workspace'), port: 0, authToken: 'start-token-0123456789', env, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, scryptCost: 1024 })
     await os.listen()
     return os
   }

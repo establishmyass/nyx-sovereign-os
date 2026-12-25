@@ -1,7 +1,7 @@
 /** Everything outside of her that she can reach: mail, calendars, chat apps, web search and the owner's computers. */
 
 import { accountsGroup } from './accounts.js'
-import { act, call, load } from './api.js'
+import { call, load } from './api.js'
 import { ask, chooseFrom, go, h, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { editKey } from './models.js'
@@ -47,7 +47,7 @@ export function connectionsScreen() {
   }
 
   /** @param {any} app */
-  const openApp = app => app.channel === 'telegram' && (!app.connected || app.allowedCount === 0) ? go('/setup?step=telegram') : !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
+  const openApp = app => app.channel === 'telegram' && (!app.connected || app.allowedCount === 0) ? go('/what-works?step=telegram') : !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
     ['edit', 'Change the token or the accounts', () => connectApp(app)],
     ['trash', 'Disconnect', async () => {
       if (await ask({ title: `Disconnect ${APPS[app.channel]}?`, about: 'She forgets the token and no longer answers there. Your chats stay.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/chat-app', { channel: app.channel, remove: true }) })) await refresh()
@@ -103,11 +103,11 @@ export function connectionsScreen() {
   }
   async function connectComputer() {
     try {
-      const { result } = await act('mesh.createPairCode', {})
+      const { code } = await call('/api/computers/pair', {})
       await ask({
         title: 'Connect a computer',
         about: 'Then she can use an AI model that runs there. Run this on that computer within 10 minutes, in the folder with her code. It then says how to go on.',
-        fields: [h('div.code', {}, h('pre', {}, h('code', {}, `pnpm nyx pair ${location.origin} ${result.code}`)))],
+        fields: [h('div.code', {}, h('pre', {}, h('code', {}, `pnpm nyx pair ${location.origin} ${code}`)))],
         action: 'Done', cancel: null, submit: () => undefined,
       })
       await showComputers()

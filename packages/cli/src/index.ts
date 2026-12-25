@@ -1,6 +1,5 @@
 /**
- * @nyx-os/cli — Unified v4.1 bootstrapper (`createNyxOs`) mounting the pure
- * 16-package Nyx OS v4.1 sovereign micro-kernel, all 106 native tools, and full closed-loop autonomous wiring.
+ * @nyx-os/cli — Puts all parts of Nyx together (`createNyxOs`) and starts them.
  * @module @nyx-os/cli
  */
 
@@ -10,7 +9,6 @@ import { join, resolve as resolvePath } from 'node:path'
 import { NyxAgentService, type ChatAudience } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
 import { NyxChannelsService, type ChannelAccessStatus } from '@nyx-os/channels'
-import { NyxCortexService } from '@nyx-os/cortex'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import {
   CredentialsVault,
@@ -21,7 +19,7 @@ import {
   ToolRegistry,
 } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
-import { DEFAULT_PERSONA_PROFILE, NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
+import { EARLIER_CHARACTERS, NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxMissionsService } from '@nyx-os/missions'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
@@ -50,7 +48,6 @@ export interface NyxOsBootOptions {
   readonly schedulerIntervalMs?: number
   /** How often she looks whether a backup is due. Default: as often as for plans, and never without a server. */
   readonly backupIntervalMs?: number
-  readonly dreamIntervalMs?: number
   readonly missionAutopilotIntervalMs?: number
   /** Work factor of the password hash. Only tests lower it. */
   readonly scryptCost?: number
@@ -74,7 +71,6 @@ export interface NyxOsInstance {
   readonly missions: NyxMissionsService
   readonly forge: NyxForgeService
   readonly channels: NyxChannelsService
-  readonly cortex: NyxCortexService
   readonly agent: NyxAgentService
   readonly web: NyxWebService
   listen(): Promise<void>
@@ -165,14 +161,20 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ? savedPlanSignIn
     : /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_ALLOW_PLAN_SIGN_IN')?.trim() ?? '')
   const subscriptions = allowPlanSignIn ? parseSubscriptions(vault.resolve('SOVEREIGN_SUBSCRIPTIONS')) : []
-  const agentName = vault.resolve('SOVEREIGN_AGENT_NAME') ?? 'Nyx'
-  const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE') ?? DEFAULT_PERSONA_PROFILE.ownerTitle
-  const archetype = (vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE') ?? 'hacker-girlfriend') as PersonaArchetype
+  const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
+  const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
+  // Every earlier settings file came with the first character in it, so only another one was chosen.
+  const character = vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE') ?? ''
+  const isChosen = character !== 'hacker-girlfriend' && Object.hasOwn(EARLIER_CHARACTERS, character)
 
   const llm = await kernel.mount(new NyxLlmService({ allowPlanSignIn }))
   const memory = await kernel.mount(new NyxMemoryService({
     path: join(dbDir, 'memory.sqlite'),
-    initialPersona: { agentName, ownerTitle, archetype },
+    initialPersona: {
+      ...(agentName === undefined ? {} : { agentName }),
+      ...(ownerTitle === undefined ? {} : { ownerTitle }),
+      ...(isChosen ? { archetype: character as PersonaArchetype } : {}),
+    },
   }))
   const sentinel = await kernel.mount(new NyxSentinelService({
     auditDbPath: join(dbDir, 'sentinel-audit.sqlite'),
@@ -225,10 +227,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(slackCh === undefined ? {} : { slackDefaultChannel: slackCh }),
     ...(emailFrom === undefined ? {} : { emailFromAddress: emailFrom }),
     ...(emailTo === undefined ? {} : { emailDefaultTo: emailTo }),
-  }))
-  const cortex = await kernel.mount(new NyxCortexService({
-    dbPath: join(dbDir, 'cortex.sqlite'),
-    dreamIntervalMs: options.dreamIntervalMs ?? 6 * 3_600_000,
   }))
   const cdpUrl = vault.resolve('NYX_CDP_URL') ?? vault.resolve('SOVEREIGN_BROWSER_CDP_URL')
   const agent = await kernel.mount(new NyxAgentService({
@@ -284,12 +282,18 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     }
   })
 
-  // Wire autonomous mission autopilot step executor with Reflexion preventive rules.
-  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification, lessons, signal }) => {
+  // What she noted after mistakes in earlier versions stands with everything else that she learned now.
+  if (settings.get('lessonsMoved') !== true) {
+    for (const { id, rule, wentWrong, fits } of missions.oldLessons()) {
+      if (sentinel.isFromOutside(id)) continue
+      try { memory.learned.keep({ rule, from: 'mistake', quote: wentWrong, fits }) } catch { /* It holds something that she may not keep. */ }
+    }
+    settings.set('lessonsMoved', true)
+  }
+
+  // The steps of a project, one after the other, while the owner is away.
+  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification, signal }) => {
     try {
-      const rulesBlock = lessons !== undefined && lessons.length > 0
-        ? `\nPreventive Reflexion Rules:\n- ${lessons.join('\n- ')}`
-        : ''
       const sessionId = `mission:${mission.id}:step:${stepIndex}`
       const words = `${mission.title}\n${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
       sentinel.startMarked(`project:${mission.id}`, sessionId, words)
@@ -302,7 +306,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
           ...mission.steps.filter(step => step.stepIndex < stepIndex).map(step => `Done before: ${step.title}. ${step.evidence.slice(0, 600)}`),
           `Your step: ${stepTitle}`,
           verification ? `It is done when: ${verification}` : '',
-          rulesBlock.trim(),
           'Do only this step, and check the result with a tool. End with one line that starts with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.',
         ].filter(Boolean).join('\n'),
         actor: 'mission-autopilot',
@@ -321,22 +324,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       // A restart or a break in the connection is no question for the owner. Their stop is.
       return { status: reason === 'Stopped by the owner.' ? 'blocked' : 'retry', evidence: reason }
     }
-  })
-
-  // Wire LLM-backed Cortex sleep-time reflection dreaming.
-  cortex.setDreamSynthesizer(async ({ deterministicSummary, signals, pinnedMemoriesContext }) => {
-    const plan = router.resolveRolePlan('heartbeat-daemon')
-    const out = await llm.complete({
-      route: plan.primaryRoute,
-      fallbackRoute: plan.fallbackRoute,
-      systemPrompt: 'You are Nyx OS sleeping consciousness. Produce 2-4 crisp bullet insights and proactive next actions for the owner.',
-      messages: [{
-        role: 'user',
-        content: `Summary:\n${deterministicSummary}\n\nSignals:\n${JSON.stringify(signals.slice(0, 8))}\n\nPinned memories:\n${pinnedMemoriesContext.slice(0, 1200)}`,
-      }],
-      purpose: 'auxiliary',
-    })
-    return out.text.trim()
   })
 
   // Wire Telegram multimodal voice/photo + streaming editMessageText + /stop + Sentinel & Draft inline buttons.
@@ -502,7 +489,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     missions,
     forge,
     channels,
-    cortex,
     agent,
     web,
     listen: async () => {

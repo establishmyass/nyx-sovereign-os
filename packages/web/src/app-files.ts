@@ -39,7 +39,7 @@ const APP_CSP = [
 ].join('; ')
 
 /** The addresses of the app's own screens. All of them open the same page. */
-export const APP_SCREENS = ['/', '/activity', '/plans', '/memory', '/playbooks', '/library', '/helpers', '/connections', '/settings', '/setup', '/nyx', '/devices'] as const
+export const APP_SCREENS = ['/', '/activity', '/plans', '/memory', '/playbooks', '/library', '/helpers', '/connections', '/settings', '/what-works', '/nyx', '/devices'] as const
 
 interface AppFile {
   readonly type: string

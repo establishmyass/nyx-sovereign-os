@@ -15,7 +15,7 @@ import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/ch
 import { AccountBook, PROVIDERS } from '@nyx-os/forge'
 import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
-import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
+import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxRouterService } from '@nyx-os/router'
 import { CHOICE_IDS, PROVIDER_TIERS, SEARCH_SERVICES, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, readModelChoice, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from '@nyx-os/web'
 
@@ -143,6 +143,7 @@ const readAddresses = (domain: string): Promise<string[]> => lookup(domain, { al
 
 async function askDomain(questions: Questions, current: string | undefined, serverAddress: string, findAddresses: (domain: string) => Promise<string[]> = readAddresses): Promise<string> {
   questions.say([
+    '',
     '  1. If you have no domain yet, any domain shop sells one for about $10 a year.',
     '  2. Where you got it, open its DNS settings and add an A record.',
     `     Name: nyx     Value: ${serverAddress || 'the IP address of this server, which your provider shows you'}`,
@@ -215,7 +216,6 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   kernel.provide('settings', settings)
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
-  const archetype = vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE')
   const llm = await kernel.mount(new NyxLlmService())
   const router = await kernel.mount(new NyxRouterService({ dbPath: join(state, 'router.sqlite') }))
   const memory = await kernel.mount(new NyxMemoryService({
@@ -223,7 +223,6 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
-      ...(archetype === undefined ? {} : { archetype: archetype as PersonaArchetype }),
     },
   }))
   const accounts = new AccountBook({ settings, vault, workspace: homeDir, timeZone: () => 'UTC' })
