@@ -288,7 +288,7 @@ $('download').addEventListener('click',()=>{
 });
 onSubmit($('step-recovery'),$('recovery-error'),async()=>{
   if(!$('saved').checked)throw new Error(t('Save the codes first, then tick the box.'));
-  location.replace('/setup?step=you');
+  location.replace('/what-works?step=you');
 });
 `)
 }
