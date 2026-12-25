@@ -2,6 +2,8 @@
   "files": [],
   "references": [
     { "path": "./packages/kernel" },
+    { "path": "./packages/slots" },
+    { "path": "./packages/adapters" },
     { "path": "./packages/auth" },
     { "path": "./packages/llm" },
     { "path": "./packages/memory" },

@@ -4,6 +4,7 @@
  * @module @nyx-os/kernel/tools
  */
 
+import type { AbilityRegistry } from './abilities.ts'
 import { HiddenSecrets } from './hidden-secrets.ts'
 import type { Disposer, NyxKernel } from './kernel.ts'
 import type { CredentialsVault } from './vault.ts'
@@ -39,11 +40,23 @@ export interface NyxToolSchema {
   readonly inputSchema: Readonly<Record<string, unknown>>
 }
 
+/**
+ * What a step touches outside of her own notes. The shield goes by these, so a new tool needs no change there:
+ * - `outside-text`: its answer can hold words of strangers.
+ * - `private-data`: its answer can hold what is the owner's alone.
+ * - `others`: it hands something to other people or services.
+ * - `money`: it can cost the owner money.
+ * - `devices`: it does something on another computer, or at home.
+ * - `lasting`: what it writes stands in every later conversation.
+ */
+export type ToolTouch = 'outside-text' | 'private-data' | 'others' | 'money' | 'devices' | 'lasting'
+
 export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly name: string
   readonly description: string
   readonly parameters: Readonly<Record<string, NyxToolParameter>>
   readonly rawInputSchema?: Readonly<Record<string, unknown>>
+  readonly touches?: readonly ToolTouch[]
   /** The tool starts a shell or another program on this server. */
   readonly runsCommands?: boolean
   /** It works in her own workspace. So it may get a key back that was hidden from her. See `hidden-secrets.ts`. */
@@ -185,8 +198,18 @@ export class ToolRegistry {
     return this.tools.get(name)
   }
 
+  /** The tools that she has now, without those of an ability that is switched off. */
   list(): NyxTool<Record<string, unknown>, unknown>[] {
+    return [...this.tools.values()].filter(({ name }) => this.offReason(name) === undefined).sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  /** Every tool, also of an ability that is off. */
+  listAll(): NyxTool<Record<string, unknown>, unknown>[] {
     return [...this.tools.values()].sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  private offReason(name: string): string | undefined {
+    return this.kernel.get<AbilityRegistry>('abilities')?.offReason(name)
   }
 
   toJsonSchemas(): NyxToolSchema[] {
@@ -219,7 +242,7 @@ export class ToolRegistry {
     }
     const callCtx: NyxToolCallContext = { ...ctx, kernel: this.kernel }
     // Before anybody is asked, because a yes to a step that can't work would be for nothing.
-    const missing = await tool.missing?.(rawArgs)
+    const missing = this.offReason(name) ?? await tool.missing?.(rawArgs)
     if (missing !== undefined) {
       this.kernel.emit('tools:missing', callCtx)
       return { ok: false, output: missing }
@@ -240,6 +263,12 @@ export class ToolRegistry {
     if (!preDecision.allow) {
       const reason = preDecision.reason ?? `Blocked by policy for tool "${name}".`
       return { ok: false, blocked: true, output: hide(reason) }
+    }
+    // The owner can have switched it off while the question waited.
+    const gone = this.offReason(name)
+    if (gone !== undefined) {
+      this.kernel.emit('tools:missing', callCtx)
+      return { ok: false, output: gone }
     }
     const started = Date.now()
     let rawResult: unknown

@@ -8,6 +8,7 @@ import type { Disposer, NyxTool, ToolRegistry } from '@nyx-os/kernel'
 import type { AbsentTool } from '../abilities.ts'
 import type { Helpers } from '../helpers.ts'
 import { createLearningTool, ownWords } from '../learning.ts'
+import type { WebSlots } from '../own-abilities.ts'
 import { ownerTime } from '../owner-time.ts'
 import type { AgentParts } from '../parts.ts'
 import { createReceivedFilesTool } from '../received-files.ts'
@@ -29,6 +30,7 @@ export interface OwnToolsContext {
   readonly shareSecret: () => string
   readonly addressForOthers: () => string | undefined
   readonly noteLibraryChange: (id: string) => void
+  readonly web: WebSlots
 }
 
 /** Add them all. What comes back takes them away again. */
@@ -49,7 +51,7 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
       ownerTimeZone,
       startPlan: ctx.startPlan,
       hasMail: () => parts.mail?.accounts.list().some(account => account.hasMail) ?? false,
-      resolveVaultSecret: name => parts.secret(name),
+      web: ctx.web,
     }),
     ...(socketPath === '' ? [] : serverCare),
     createBrowserTool(ctx.browser, {

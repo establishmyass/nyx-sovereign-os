@@ -129,6 +129,33 @@ describe('the app', () => {
     expect(await post('/api/nyx/key', { name: 'OPENAI_API_KEY', value: '' })).toMatchObject({ configured: false })
   })
 
+  it('switches off what the owner never wants her to do, and on what they want', async () => {
+    await boot()
+    const { abilities } = await get('/api/abilities')
+    const isOn = (all: { id: string, isOn: boolean }[], id: string): boolean | undefined => all.find(item => item.id === id)?.isOn
+    expect(abilities.length).toBeGreaterThan(15)
+    expect([isOn(abilities, 'mail'), isOn(abilities, 'home'), isOn(abilities, 'own-models')]).toEqual([true, false, false])
+    expect(isOn((await post('/api/abilities', { id: 'mail', isOn: false })).abilities, 'mail')).toBe(false)
+    expect(isOn((await post('/api/abilities', { id: 'home', isOn: true })).abilities, 'home')).toBe(true)
+    expect(os.tools.list().map(({ name }) => name)).toEqual(expect.arrayContaining(['mesh_iot_control']))
+    expect(os.tools.list().map(({ name }) => name)).not.toContain('mail_search')
+    // What she can't be without has no switch, and neither has what isn't there.
+    for (const body of [{ id: 'memory', isOn: false }, { id: 'nothing', isOn: false }, { id: 'mail' }, { id: 'mail', isOn: 'no' }, {}]) expect((await post('/api/abilities', body)).ok, JSON.stringify(body)).toBe(false)
+    expect(isOn((await get('/api/abilities')).abilities, 'memory')).toBe(true)
+  })
+
+  it('asks the search service first that the owner put first', async () => {
+    await boot()
+    for (const name of ['TAVILY_API_KEY', 'EXA_API_KEY']) os.vault.setSecret(name, `a-key-for-${name}`)
+    const first = (): string | undefined => os.abilities.slot('search')?.ready[0]?.id
+    expect(first()).toBe('tavily')
+    expect((await post('/api/slots/first', { slot: 'search', maker: 'exa' })).ok).not.toBe(false)
+    expect(first()).toBe('exa')
+    expect((await get('/api/nyx')).search.map((item: { id: string }) => item.id)[0]).toBe('exa')
+    for (const body of [{ slot: 'search', maker: 'duckduckgo' }, { slot: 'search', maker: 'nobody' }, { slot: 'nothing', maker: 'exa' }, {}]) expect((await post('/api/slots/first', body)).ok, JSON.stringify(body)).toBe(false)
+    expect(first()).toBe('exa')
+  })
+
   it('searches the web on the owner\'s own server, and asks before an address could carry something away', async () => {
     const asked: string[] = []
     const searx = createServer((request, response) => {
@@ -141,7 +168,7 @@ describe('the app', () => {
       const address = `http://127.0.0.1:${(searx.address() as AddressInfo).port}`
       expect((await post('/api/nyx/key', { name: 'SEARXNG_URL', value: 'my-server' })).ok).toBe(false)
       expect(await post('/api/nyx/key', { name: 'SEARXNG_URL', value: address })).toMatchObject({ configured: true })
-      expect((await get('/api/nyx')).search[0]).toEqual({ name: 'SEARXNG_URL', label: 'Your own SearXNG server', configured: true })
+      expect((await get('/api/nyx')).search[0]).toEqual({ id: 'searxng', name: 'SEARXNG_URL', label: 'Your own SearXNG server', about: expect.stringContaining('private'), configured: true })
       expect(await post('/api/nyx/test-search')).toMatchObject({ works: true, with: 'your own search server' })
 
       const ctx = { sessionId: 's', actor: 'owner' as const }

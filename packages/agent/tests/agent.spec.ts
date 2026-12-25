@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
-import { NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
+import { Slot, NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
+import type { PageReader, SearchMaker } from '@nyx-os/slots'
 import { NyxLlmService } from '@nyx-os/llm'
 import { NyxRouterService } from '@nyx-os/router'
 import { NyxSentinelService } from '@nyx-os/sentinel'
@@ -262,7 +263,7 @@ describe('@nyx-os/agent', () => {
         workspace: new LocalWorkspace({ root: tempWs, confinementMode: 'workspace' }),
         getSessionStore: () => { throw new Error('unused') },
         ownerTimeZone: () => 'UTC', startPlan: () => false, hasMail: () => false,
-        resolveVaultSecret: () => undefined,
+        web: { search: new Slot<SearchMaker>({ id: 'search', secret: () => undefined }), reader: new Slot<PageReader>({ id: 'reader', secret: () => undefined }) },
         fetchFn: async (input) => {
           const url = String(input)
           if (url.includes('8.8.8.8/start')) {

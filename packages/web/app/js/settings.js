@@ -1,5 +1,6 @@
 /** Settings: one short list, and one level below it. */
 
+import { abilitiesPage } from './abilities.js'
 import { call, callPatiently, load } from './api.js'
 import { browserScreen } from './browser.js'
 import { desktopRows } from './desktop.js'
@@ -75,6 +76,7 @@ function index() {
       ]),
       group(persona.agentName, [
         row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
+        row({ title: 'What she can do', href: '/settings?page=can' }),
         row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Voice', href: '/settings?page=voice' }),
         row({ title: 'Quiet hours', value: `${showHour(quietHours.startHour)} – ${showHour(quietHours.endHour)}`, href: '/settings?page=quiet' }),
@@ -162,6 +164,7 @@ const PAGES = {
         { note: 'Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it. A few dangerous commands stay blocked either way.' }),
     ]
   } },
+  can: { title: 'What she can do', build: ({ isClosed }) => abilitiesPage(isClosed) },
   voice: { title: 'Voice', about: 'For calls, dictation and reading aloud.', build: ({ refresh }) => data => voicePage(data, refresh) },
   quiet: { title: 'Quiet hours', build: ({ refresh }) => ({ quietHours }) => {
     const hours = /** @type {[string, string][]} */ (Array.from({ length: 24 }, (_hour, hour) => [String(hour), showHour(hour)]))

@@ -11,6 +11,7 @@ import { dirname, resolve } from 'node:path'
 import {
   BaseNyxService,
   defineTool,
+  type AbilityRegistry,
   type Disposer,
   type NyxKernel,
   type NyxTool,
@@ -19,6 +20,7 @@ import {
   type ToolPreExecuteDecision,
   type ToolPreExecuteRequest,
   type ToolRegistry,
+  type ToolTouch,
 } from '@nyx-os/kernel'
 import { editAnswer, type Workspace } from '@nyx-os/workspace'
 import { ApprovalStore, type ApprovalRecord, type ApprovalStatus } from './approval-store.ts'
@@ -278,6 +280,9 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   private dropQuestion({ runId = '', callId = '' }: Pick<NyxToolCallContext, 'runId' | 'callId'>): void {
+    // It got its yes, and then couldn't begin.
+    const begun = this.startedSteps.get(`${runId}:${callId}`)
+    if (begun !== undefined && this.startedSteps.delete(`${runId}:${callId}`)) this.approvals.move(begun, 'started', 'cancelled')
     const asked = callId === '' ? undefined : this.approvals.forCall(runId, callId)
     if (asked !== undefined && this.approvals.move(asked.code, 'pending', 'cancelled')) this.settle(asked, 'cancelled')
   }
@@ -303,6 +308,12 @@ export class NyxSentinelService extends BaseNyxService {
     this.disposers.push(
       // The question from before a restart may be about something that isn't connected any more.
       kernel.on<NyxToolCallContext>('tools:missing', (ctx) => { this.dropQuestion(ctx) }),
+      // Nobody needs an answer about a step of an ability that the owner just switched off.
+      kernel.on('abilities:changed', () => {
+        for (const { code, sessionId, runId, toolName } of this.approvals.list('pending', 1000)) {
+          if (kernel.get<AbilityRegistry>('abilities')?.offReason(toolName.replace(/:.*$/, '')) !== undefined && this.approvals.move(code, 'pending', 'cancelled')) this.settle({ code, sessionId, runId }, 'cancelled')
+        }
+      }),
       kernel.intercept<ToolPreExecuteRequest, ToolPreExecuteDecision>('tools:pre-execute', async (req, next) => {
         const argsText = redactSecrets(serializeArgs(req.args))
         // Check the arguments whole and unmasked, with the keys that were hidden from her. The records see `shown`.
@@ -339,7 +350,10 @@ export class NyxSentinelService extends BaseNyxService {
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
         })
         const ownGroup = tool?.groupOf?.(req.args, { sessionId: req.ctx.sessionId })
-        const ruleMatch = this.ofGroup(ownGroup, req.ctx.sessionId) ?? byName
+        // A tool without a group of its own is held against its name and against all that it says it touches. The strictest counts.
+        const ruleMatch = ownGroup === undefined
+          ? strictest([byName, ...(tool?.groupOf === undefined ? groupsByTouch(tool?.touches) : []).map(group => this.ofGroup(group, req.ctx.sessionId))])
+          : this.ofGroup(ownGroup, req.ctx.sessionId) ?? byName
         if (ruleMatch?.action === 'deny') {
           this.recordAudit({
             sessionId: req.ctx.sessionId,
@@ -351,30 +365,32 @@ export class NyxSentinelService extends BaseNyxService {
           return { allow: false, reason: `Sentinel denied: ${ruleMatch.reason}`, args: req.args }
         }
 
-        if (isPrivateDataSourceTool(req.toolName)) {
+        if (this.readsPrivateData(req.toolName)) {
           this.taintTracker.markPrivateAccess(req.ctx.sessionId, true)
         }
 
         const { sessionId } = req.ctx
         const activeTaint = this.taintTracker.inspectSession(sessionId)
         // Thirty minutes count for the same kind of step on the same site, and not for all that this tool can do.
-        const kind = ownGroup === undefined ? req.toolName : `${`${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()}${ownGroup.isOnce === true ? ONCE : ''}`
+        // Every payment is about something else, so no yes to one covers the next.
+        const isOnce = ownGroup === undefined ? this.touches(req.toolName, 'money', 'lasting') : ownGroup.isOnce === true
+        const kind = `${ownGroup === undefined ? req.toolName : `${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()}${isOnce ? ONCE : ''}`
         const once = `${req.toolName}${ONCE}`
         const leaseActive = this.hasActiveLease(sessionId, kind) && canTrust(kind)
         const own = tool?.needsYes?.(req.args, { sessionId })
         // One yes answers everything that there is to ask about a step, so the question has to name all of it.
-        const also = own ?? (ownGroup !== undefined && ruleMatch?.action === 'ask' && !leaseActive ? ruleMatch.reason : undefined)
+        const also = own ?? ((ownGroup !== undefined || tool?.touches !== undefined) && ruleMatch?.action === 'ask' && !leaseActive ? ruleMatch.reason : undefined)
         const all = (reason: string): string => also === undefined ? reason : `${also} ${reason}`
         const isFresh = this.taintTracker.isFresh(sessionId)
         // In a workspace apart from her memory and keys, a program may do what it likes, as long as it stays in there.
         const isInside = this.isWorkspaceSeparate() && /^(?:bash_exec|process_manage)$/.test(req.toolName)
         const isMinor = isMinorStep(req.toolName, req.args) && !(isFresh && !isInside && (activeTaint?.suspicious === true || this.taintTracker.hasReadPrivate(sessionId)))
-        if (activeTaint?.suspicious === true && isPrivilegedSinkTool(req.toolName, req.args) && !isMinor) {
+        if (activeTaint?.suspicious === true && (isPrivilegedSinkTool(req.toolName, req.args) || this.touches(req.toolName, 'others', 'money', 'devices', 'lasting')) && !isMinor) {
           const reason = `Something she read with ${activeTaint.sourceTool} looks like an attempt to give her orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
           return this.handleAskHold(req, 'camel-ask', all(reason), next, once)
         }
 
-        if (activeTaint !== undefined && writesLastingWords(req.toolName, req.args) && !leaseActive && !this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? '')) {
+        if (activeTaint !== undefined && (writesLastingWords(req.toolName, req.args) || this.touches(req.toolName, 'lasting')) && !leaseActive && !this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? '')) {
           return this.handleAskHold(req, 'camel-lasting-ask', `She read outside content in this chat (${activeTaint.sourceTool}), and now wants to write something that she will keep in mind in every chat. Check that you want all of it.`, next, once)
         }
 
@@ -390,8 +406,9 @@ export class NyxSentinelService extends BaseNyxService {
             }, way.tag === 'camel-trifecta-ask' ? req.toolName : once)
           }
         } else if (activeTaint !== undefined && this.taintTracker.hasPrivateAccess(sessionId)) {
-          if (!leaseActive && isExternalEgressSinkTool(req.toolName, req.args) && !isMinor) {
-            return this.handleAskHold(req, 'camel-trifecta-ask', `She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${req.toolName === 'mesh_iot_control' ? 'change something at home. Check that you want it' : 'send something out. Check that it holds nothing private'}.`, next)
+          if (!leaseActive && (isExternalEgressSinkTool(req.toolName, req.args) || this.touches(req.toolName, 'others', 'money', 'devices')) && !isMinor) {
+            const what = req.toolName === 'mesh_iot_control' ? 'change something at home. Check that you want it' : this.touches(req.toolName, 'devices') ? 'do something on another device. Check that you want it, and that it holds nothing private' : 'send something out. Check that it holds nothing private'
+            return this.handleAskHold(req, 'camel-trifecta-ask', all(`She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${what}.`), next, ownGroup === undefined && isOnce ? once : req.toolName)
           }
           const others = tool?.seenByOthers?.(req.args)
           if (others !== undefined) {
@@ -526,6 +543,18 @@ export class NyxSentinelService extends BaseNyxService {
       actor: entry.actor ?? 'nyx',
       reason: combinedReason,
     })
+  }
+
+  /** What a tool says of itself. That only adds to what is known by its name, and takes nothing away. */
+  private touches(toolName: string, ...what: readonly ToolTouch[]): boolean {
+    const own = kernelTool(this.kernelRef, toolName)?.touches ?? []
+    return what.some(item => own.includes(item))
+  }
+  private readsPrivateData(toolName: string): boolean { return isPrivateDataSourceTool(toolName) || this.touches(toolName, 'private-data') }
+
+  /** Whether one of these tools ever did something for the owner. Only looking at a list doesn't count. */
+  hasRun(names: RegExp): boolean {
+    return this.audit.toolsThatRan().some(name => names.test(name) && !/_(?:list|status|audit)(?:_|$)/.test(name))
   }
 
   /** What the owner chose for a step that says itself to which group it belongs. */
@@ -870,12 +899,12 @@ export class NyxSentinelService extends BaseNyxService {
 
   private notePrivateOutput(sessionId: string, toolName: string, output: string): void {
     // What stands in her workspace is no secret to the programs there.
-    if (isPrivateDataSourceTool(toolName) && !(this.isWorkspaceSeparate() && toolName.startsWith('fs_'))) this.privateWords.note(sessionId, output)
+    if (this.readsPrivateData(toolName) && !(this.isWorkspaceSeparate() && toolName.startsWith('fs_'))) this.privateWords.note(sessionId, output)
   }
 
   /** Whether the answer of a tool holds text that anyone may have written. What the owner typed in an unmarked chat is theirs. */
   private isFromOthers(toolName: string, args: Readonly<Record<string, unknown>> | undefined, output: string): boolean {
-    if (toolName !== 'session_recall') return isUntrustedSourceTool(toolName, args, output)
+    if (toolName !== 'session_recall') return isUntrustedSourceTool(toolName, args, output) || this.touches(toolName, 'outside-text')
     try {
       const { hits } = JSON.parse(output) as { readonly hits: readonly { readonly sessionId: string, readonly from?: string }[] }
       return hits.some(hit => hit.from !== 'owner' || this.taintTracker.inspectSession(hit.sessionId) !== undefined) || detectIndirectPromptInjection(output) !== undefined
@@ -902,7 +931,7 @@ export class NyxSentinelService extends BaseNyxService {
    */
   recallSession(sessionId: string, results: readonly { readonly toolName: string, readonly output: string }[]): void {
     for (const { toolName, output } of results) {
-      if (isPrivateDataSourceTool(toolName)) this.taintTracker.markPrivateAccess(sessionId, true)
+      if (this.readsPrivateData(toolName)) this.taintTracker.markPrivateAccess(sessionId, true)
       this.notePrivateOutput(sessionId, toolName, output)
       const ownersSite = kernelTool(this.kernelRef, toolName)?.wasPrivate?.(output)
       if (ownersSite !== undefined) { this.taintTracker.markPrivateAccess(sessionId, true); this.privateWords.note(sessionId, output, false, ownersSite) }
@@ -1088,6 +1117,17 @@ const ONCE = ':once'
 const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over))$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
+
+/** The groups under Settings, Permissions for a tool that only says what it touches. "Always" is no yes to spend any sum. */
+const groupsByTouch = (touches: readonly ToolTouch[] = []): readonly { readonly group: string, readonly site: string, readonly isOnce?: boolean }[] => [
+  ...(touches.includes('money') ? [{ group: 'money', site: '', isOnce: true }] : []),
+  ...(touches.includes('devices') ? [{ group: 'devices', site: '' }] : []),
+  ...(touches.includes('others') ? [{ group: 'messages', site: '' }] : []),
+]
+type RuleMatch = { readonly action: 'allow' | 'ask' | 'deny', readonly reason: string }
+/** The first of the strictest ones. */
+const strictest = (rules: readonly (RuleMatch | undefined)[]): RuleMatch | undefined =>
+  (['deny', 'ask', 'allow'] as const).map(action => rules.find(rule => rule?.action === action)).find(rule => rule !== undefined)
 
 const kernelTool = (kernel: NyxKernel | undefined, name: string): NyxTool<Record<string, unknown>, unknown> | undefined => kernel?.get<ToolRegistry>('tools')?.get(name)
 

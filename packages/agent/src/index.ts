@@ -14,11 +14,9 @@ export { NyxAgentService } from './service.ts'
 export type { AgentChatEvent, AgentChatRequest, AgentChatResult, FinishedAnswer, NyxAgentOptions, OpenRun } from './types.ts'
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 
-export { AREAS, areaOf } from './abilities.ts'
 export { AudienceMismatchError, toolsForAudience, type ChatAudience } from './audience.ts'
 export { extractCompanionSignals, type ExtractedMemorySignal } from './companion-extractor.ts'
 export { computeNextCronRunMs, parseCronExpression, type ParsedCron } from './cron.ts'
-export { KNOWN_VAULT_SECRET_KEYS } from './known-keys.ts'
 export { LibraryStore, LostCellsError, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
 export { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from './owner-time.ts'
 export { ReceivedFiles } from './received-files.ts'
@@ -28,7 +26,7 @@ export { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './
 export { searchToolSchemas, selectToolsForTurn } from './tool-router.ts'
 export { createCoreWeapons } from './weapons/core-weapons.ts'
 export { SERVER_CARE_OFF, askServerCare, createServerCareTools } from './weapons/server-care.ts'
-export { assertSafeExternalUrl, trySearch, type SearchTrial } from './weapons/web.ts'
+export { assertSafeExternalUrl } from './weapons/web.ts'
 
 // What other packages used to find here.
 export { extractReadableHtml } from '@nyx-os/kernel'

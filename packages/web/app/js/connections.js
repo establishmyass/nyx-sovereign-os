@@ -20,9 +20,6 @@ const STEPS = {
   telegram: ['In Telegram, open @BotFather and send /newbot. Any name works.', 'Copy the token that it gives you to here.', 'To allow somebody by their ID, let them write to @userinfobot. It answers with it.'],
   discord: ['At discord.com/developers, make an application, and in it a bot.', 'Under Bot, turn on "Message Content Intent" and copy the token to here.', 'In Discord, turn on the developer mode, then hold or right-click your name and copy your user ID.'],
 }
-/** @type {Record<string, string>} */
-const SEARCH = { SEARXNG_URL: 'The most private way: a search program on a computer of yours.', BRAVE_API_KEY: 'Has its own index. Needs a key from Brave.', TAVILY_API_KEY: 'Made for AI. Needs a key from Tavily.' }
-
 const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 
 /** @type {Record<string, [any, string, string, () => { el: HTMLElement, close: () => void }]>} */
@@ -79,6 +76,12 @@ function appsPart() {
     }, { danger: true }],
   ] })
 
+  /** @param {any} key */
+  const openSearch = key => !key.configured ? editKey(key, refresh) : chooseFrom({ title: key.label, options: [
+    ['arrow', 'Ask this one first', async () => { await call('/api/slots/first', { slot: 'search', maker: key.id }); await refresh() }],
+    ['edit', 'Change the key or remove it', () => editKey(key, refresh)],
+  ] })
+
   /** @param {any} data */
   function show(data) {
     const result = h('small', { role: 'status' }, 'She looks something up and says whether it worked.')
@@ -106,7 +109,7 @@ function appsPart() {
       })), { note: 'There she answers only the accounts that you allow.' }),
       data.turnedAway.length === 0 ? '' : group('Got no answer', data.turnedAway.slice(0, 5).map((/** @type {any} */ item) => row({ title: item.senderName || item.senderId, sub: `Wrote on ${APPS[item.channel] ?? item.channel}. Account ${item.senderId}` })), { note: 'If one of these is you, allow the account above.' }),
       group('Web search', [
-        ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.configured ? '' : SEARCH[key.name], value: key.configured ? [dot('.good'), 'On'] : 'Set up', onclick: () => editKey(key, refresh) })),
+        ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.configured ? '' : key.about, value: key.configured ? [dot('.good'), 'On'] : 'Set up', onclick: () => openSearch(key) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
       ], { note: isSet ? 'She uses the first of these that is set up, and the next one when it fails.' : 'Without one of these she asks DuckDuckGo, which often turns away servers.' }),
       h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your computers')), computers, h('p.note', {}, 'For an AI model that runs at home.')),

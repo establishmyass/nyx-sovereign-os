@@ -1,14 +1,16 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 16 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 18 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85 tools. She sees about 40 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 87 tools, of which 11 are off until the owner wants them. She sees about 40 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
 
 ## The packages
 
 | Package | What it does |
 | --- | --- |
-| `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, the web server with live events, limits on wrong sign-ins, and backups. |
+| `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, her abilities and their switches, the slots, the web server with live events, limits on wrong sign-ins, and backups. |
+| `slots` | The contracts: what a service for web search, a reader of pages, a way to mail or a host of models has to do. |
+| `adapters` | What fills the slots, one small file for each service. Only `cli` knows that it exists. |
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, moves to another model before the first word, and turns speech into text and back. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
@@ -17,7 +19,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 | `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
 | `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
-| `forge` | Mail (IMAP and SMTP) and calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
+| `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
 | `missions` | Projects with several steps, and proof for each step. |
@@ -39,7 +41,26 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 
 ## How she knows what she can do
 
-Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by area, with what is connected and what is missing (`packages/agent/src/abilities.ts`). A new tool belongs to one of these areas.
+Every package that brings an ability, such as mail, the browser or plans, says so in one place: its name, what it is for, which tools belong to it, and whether it starts off (`offerAbility` in `packages/kernel/src/abilities.ts`). The app shows the same list with switches under Settings, What she can do. An ability that is off is gone for her, tools and all. She only knows that it exists, so she can say when it would help. What the owner connects something for, or used before it started off, is on.
+
+Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by ability, with what is connected, what is missing and what is off (`packages/agent/src/abilities.ts`).
+
+## Slots: where a better one next month fits in
+
+For some things the best service changes every few months. Each of them has a slot: a small contract in `packages/slots`, and any number of makers that keep to it in `packages/adapters`.
+
+| Slot | What a maker does | Makers now |
+| --- | --- | --- |
+| `search` | Finds pages for a question | SearXNG, Brave, Tavily, Exa, Firecrawl, and DuckDuckGo when nothing else is there |
+| `reader` | Reads a page that a plain request can't, because a program in it writes the text or the site turns servers away | Firecrawl, Tavily |
+| `mail-ways` | Opens mailboxes and hands mails over | IMAP with SMTP |
+| `model-hosts` | Runs an AI model on a computer of the owner | The paired computers |
+
+The slot asks the makers one after the other, in the owner's order, and only those that have what they need. When one fails, the next one is asked, and she hears why the first brought nothing.
+
+**To add one,** write a file that exports a maker and put it into the list in `packages/adapters/src/index.ts`. Its key then shows up in the setup, in the app and in `vault_status` by itself. What keeps the owner safe stays outside of the slots. A maker gets its own key and one way out, which has a time limit and never takes the key to another computer. It doesn't decide whether a step needs a yes. A page goes to a reader only when anybody may know its address, so no private link from a mail does. And a way to mail has to say for sure that a mail didn't go out, or she takes it for sent.
+
+A tool of a new ability says what it `touches`: text of strangers, private data, other people, money, devices, or what lasts. The shield goes by that and by the rules for its name, and the strictest one counts. For money she asks every time, also with "Always".
 
 ## How one answer comes about
 

@@ -9,16 +9,19 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 import { Writable } from 'node:stream'
-import { SkillStore, isTimeZone, ownerTime, readClock, trySearch, zoneOfClock } from '@nyx-os/agent'
+import { MAIL_WAYS, SEARCH_MAKERS } from '@nyx-os/adapters'
+import { SkillStore, isTimeZone, ownerTime, readClock, zoneOfClock } from '@nyx-os/agent'
 import { qrText } from '@nyx-os/auth'
 import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/channels'
 import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
 import { LocalWorkspace, openWorkspace } from '@nyx-os/workspace'
-import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
+import { AbilityRegistry, CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, Slot, chosenDomain, parseDomain } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
 import { NyxMemoryService } from '@nyx-os/memory'
+import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxRouterService } from '@nyx-os/router'
-import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SEARCH_SERVICES, SKILL_PICKS, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, ownersAccounts, readModelChoice, telegramMark, telegramWorks, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
+import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
+import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SKILL_PICKS, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, ownersAccounts, readModelChoice, telegramMark, telegramWorks, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 
 const LONGEST_NAME = 40
 
@@ -227,6 +230,8 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const settings = new SettingsStore(join(homeDir, 'settings.json'))
   kernel.provide('vault', vault)
   kernel.provide('settings', settings)
+  const abilities = new AbilityRegistry(settings, kernel)
+  kernel.provide('abilities', abilities)
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
   const llm = await kernel.mount(new NyxLlmService())
@@ -238,12 +243,13 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
     },
   }))
-  const accounts = new AccountBook({ settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => { const known = settings.get('timeZone'); return isTimeZone(known) ? known : 'UTC' } })
+  const accounts = new AccountBook({ ways: new Slot<MailWay>({ id: MAIL_SLOT, secret: name => vault.resolve(name) }, MAIL_WAYS), settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => { const known = settings.get('timeZone'); return isTimeZone(known) ? known : 'UTC' } })
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(state, 'forge.sqlite'), registerTools: false,
     // Where she has a container for programs, those of plugins start there from the first moment on.
     ...(env.NYX_WORKSPACE_DOOR?.trim() ? { workspace: openWorkspace({ root: env.NYX_WORKSPACE ?? homeDir, door: env.NYX_WORKSPACE_DOOR.trim() }, { watches: false }) } : {}),
   }))
+  await kernel.mount(new NyxMeshService({ dbPath: join(state, 'mesh.sqlite'), registerTools: false }))
   const desk = new PluginDesk(() => forge, () => vault)
   const skills = new SkillStore({ skillsDir: join(homeDir, 'skills') })
   const record = new SetupRecord(() => settings, () => wasInUse)
@@ -300,22 +306,22 @@ export async function runSetup(options: SetupOptions): Promise<void> {
 
   async function setUpSearch(): Promise<void> {
     for (;;) {
-      const service = await questions.choose(SEARCH_SERVICES, item => `${item.label.padEnd(25)}${item.about}`, 'Number (Enter to skip)')
+      const service = await questions.choose(searchChoices(SEARCH_MAKERS), item => `${item.label.padEnd(25)}${item.about ?? ''}`, 'Number (Enter to skip)')
       if (service === undefined) return
-      const isAddress = service.page === ''
+      const isAddress = service.page === undefined
       steps(isAddress ? ['Its settings must allow the format "json".', 'Write its address here, the way that this server reaches it.'] : [`Open ${service.page} and make an account.`, 'Copy the key from there, and paste it here. It stays invisible, and is kept encrypted.'])
       for (;;) {
         const value = isAddress ? await questions.ask('Address, like http://192.168.1.20:8888 (Enter to go back)') : await askKey(`${service.label} key`)
         if (value === '') break
         if (isAddress && !/^https?:\/\/[^\s/]+/.test(value)) { say('An address starts with http:// or https://.'); continue }
         say('Searching for the weather…')
-        const trial = await trySearch(name => name === service.key ? value : undefined, { onlyKeys: true })
+        const trial = await trySearchKey(SEARCH_MAKERS, service.name, value)
         if (!trial.works) {
           say(`! ${trial.problems.join(' ') || 'It found nothing.'}`)
           continue
         }
-        vault.setSecret(service.key, value)
-        report(record.keep('search', judgeSearch(trial, true), SEARCH_SERVICES.map(item => item.key).filter(name => vault.has(name)).join()))
+        vault.setSecret(service.name, value)
+        report(record.keep('search', judgeSearch(trial, true), searchChoices(SEARCH_MAKERS).map(item => item.name).filter(name => vault.has(name)).join()))
         if (trial.found !== '') say(`  The first page that she found: ${trial.found}`)
         return
       }
@@ -459,6 +465,16 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     }
   }
 
+  /** What starts off, because most people never need it. */
+  async function setUpAbilities(): Promise<void> {
+    const extra = abilities.list().filter(item => item.startsOff === true)
+    const chosen = await questions.chooseSome(extra, item => `${item.name.padEnd(30)}${abilities.isOn(item.id) ? '(on) ' : ''}${item.about}`, 'Numbers with spaces to switch them on or off (Enter to skip)')
+    for (const { id, name } of chosen) {
+      abilities.turn(id, !abilities.isOn(id))
+      report({ state: 'works', words: `${name}: ${abilities.isOn(id) ? 'on' : 'off'}.` })
+    }
+  }
+
   async function setUpAsking(): Promise<void> {
     const now = settings.get(OUTSIDE_SETTING) === 'go' ? 'go' : 'ask'
     const chosen = await questions.choose(OUTSIDE_CHOICES, item => `${item.label.padEnd(15)}${item.about}${item.id === now ? ' (now)' : ''}`, 'Number (Enter leaves it as it is)')
@@ -480,7 +496,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     {
       title: 'Web search', run: setUpSearch,
       about: ['For news, prices, opening hours and everything else that changes. You need only one of these.', 'Without one she asks DuckDuckGo, which often turns away servers.'],
-      now: () => SEARCH_SERVICES.filter(item => vault.has(item.key)).map(item => item.label).join(', '),
+      now: () => searchChoices(SEARCH_MAKERS).filter(item => vault.has(item.name)).map(item => item.label).join(', '),
     },
     {
       title: 'Telegram', run: setUpTelegram,
@@ -501,6 +517,11 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       title: 'Plugins', run: setUpPlugins,
       about: ['With a plugin she works in a service that you use. For Notion, Todoist and Linear you sign in with your browser,', 'so you add them in her app, under Connections, Plugins. The others work from here.'],
       now: () => forge.listMcpServers().map(item => item.config.label ?? item.name).join(', '),
+    },
+    {
+      title: 'More that she can do', run: setUpAbilities,
+      about: ['Most people need none of these. In the app, under Settings, What she can do, there is a switch for everything', 'that she can do, also for what is on from the start.'],
+      now: () => abilities.list().filter(item => item.startsOff === true && abilities.isOn(item.id)).map(item => item.name).join(', '),
     },
     {
       title: 'Before she writes to others', run: setUpAsking,

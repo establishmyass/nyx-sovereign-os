@@ -36,7 +36,7 @@ Sign in to the server with SSH and paste this:
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 ```
 
-It builds her, and then offers the parts that she can use, one after the other: an AI model, web search, a Telegram bot, your mail and calendar, skills, plugins, whether she asks before she writes to others, and an address for your phone. For each it says what it is for and where to get it, and tries it for real where there is something to try. Enter leaves a part out. It ends with a link. Open it, choose a password and add your authenticator app. **The same line updates her later** and keeps everything that she knows.
+It builds her, and then offers the parts that she can use, one after the other: an AI model, web search, a Telegram bot, your mail and calendar, skills, plugins, what else she can do, whether she asks before she writes to others, and an address for your phone. For each it says what it is for and where to get it, and tries it for real where there is something to try. Enter leaves a part out. It ends with a link. Open it, choose a password and add your authenticator app. **The same line updates her later** and keeps everything that she knows.
 
 **What you left out** waits in the app, with the same steps. **Settings, What works** shows what is connected, when it was tried and what is missing.
 

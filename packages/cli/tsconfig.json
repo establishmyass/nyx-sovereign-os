@@ -3,6 +3,8 @@
   "compilerOptions": { "rootDir": "src", "outDir": "dist" },
   "include": ["src"],
   "references": [
+    { "path": "../adapters" },
+    { "path": "../slots" },
     { "path": "../agent" },
     { "path": "../auth" },
     { "path": "../channels" },

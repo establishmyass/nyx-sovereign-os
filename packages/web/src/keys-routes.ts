@@ -3,42 +3,15 @@
  * @module @nyx-os/web/keys-routes
  */
 
-import { KNOWN_VAULT_SECRET_KEYS } from '@nyx-os/agent'
 import type { NyxForgeService } from '@nyx-os/forge'
-import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
-import { PROVIDER_PRESETS } from '@nyx-os/llm'
+import type { AbilityRegistry, CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxRouterService } from '@nyx-os/router'
+import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
-const NAMES: Readonly<Record<string, string>> = {
-  ...Object.fromEntries(PROVIDER_PRESETS.flatMap(preset => [
-    ...preset.apiKeyEnvs.map(name => [name, preset.name]),
-    ...(preset.baseUrlEnv === undefined ? [] : [[preset.baseUrlEnv, `${preset.name}: address`]]),
-  ])),
-  // From when she could use a personal plan. Nothing reads these any more, and the owner can remove them.
-  ...Object.fromEntries(['ANTHROPIC_OAUTH_TOKEN', 'OPENAI_OAUTH_TOKEN', 'XAI_OAUTH_TOKEN', 'COPILOT_GITHUB_TOKEN', 'GITHUB_COPILOT_TOKEN', 'GITHUB_COPILOT_OAUTH_TOKEN', 'NYX_OAUTH_META_GITHUB_COPILOT'].map(name => [name, 'An old plan sign-in, not used any more'])),
-  GOOGLE_OAUTH_ACCESS_TOKEN: 'Google: access token',
-  SEARXNG_URL: 'Your own SearXNG server',
-  BRAVE_API_KEY: 'Brave Search',
-  TAVILY_API_KEY: 'Tavily',
-  TELEGRAM_BOT_TOKEN: 'Telegram: token of her bot',
-  TELEGRAM_ALLOWED_USER_IDS: 'Telegram: accounts that she answers',
-  DISCORD_BOT_TOKEN: 'Discord: token of her bot',
-  DISCORD_ALLOWED_USER_IDS: 'Discord: accounts that she answers',
-  SLACK_BOT_TOKEN: 'Slack: token of her bot',
-  SLACK_SIGNING_SECRET: 'Slack: signing secret',
-  WHATSAPP_ACCESS_TOKEN: 'WhatsApp: access token',
-  WHATSAPP_VERIFY_TOKEN: 'WhatsApp: verify token',
-  GITHUB_TOKEN: 'GitHub',
-  NOTION_API_KEY: 'Notion',
-  LINEAR_API_KEY: 'Linear',
-  X_BEARER_TOKEN: 'X',
-  HOME_ASSISTANT_URL: 'Home Assistant: address',
-  HOME_ASSISTANT_TOKEN: 'Home Assistant: token',
-  SOVEREIGN_PC_STT_URL: 'Your own speech server: listens',
-  SOVEREIGN_TTS_URL: 'Your own speech server: speaks',
-}
+/** From when she could use a personal plan. Nothing reads these any more, and the owner can remove them. */
+const OLD_SIGN_INS = ['ANTHROPIC_OAUTH_TOKEN', 'OPENAI_OAUTH_TOKEN', 'XAI_OAUTH_TOKEN', 'COPILOT_GITHUB_TOKEN', 'GITHUB_COPILOT_TOKEN', 'GITHUB_COPILOT_OAUTH_TOKEN', 'NYX_OAUTH_META_GITHUB_COPILOT']
 /** What she made herself. Each of these belongs to something else, and goes when that is removed. */
 const HERS: readonly (readonly [RegExp, string])[] = [
   [/^ACCOUNT_/, 'A mail or calendar account'],
@@ -54,14 +27,20 @@ const herOwn = (name: string): string | undefined => HERS.find(([pattern]) => pa
 export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const vault = (): CredentialsVault => kernel.require<CredentialsVault>('vault')
 
+  /** Every key that some ability of hers can use, with its label. */
+  const names = (): ReadonlyMap<string, string> => new Map([
+    ...OLD_SIGN_INS.map((name): [string, string] => [name, 'An old plan sign-in, not used any more']),
+    ...kernel.get<AbilityRegistry>('abilities')?.keys().map(({ name, label }): [string, string] => [name, label]) ?? [],
+  ])
+
   const labelOf = (name: string): string => {
-    if (!name.startsWith('ACCOUNT_')) return herOwn(name) ?? NAMES[name] ?? kernel.get<NyxRouterService>('router')?.listCustomProviders().find(item => item.apiKeyEnv === name)?.name ?? name
+    if (!name.startsWith('ACCOUNT_')) return herOwn(name) ?? names().get(name) ?? kernel.get<NyxRouterService>('router')?.listCustomProviders().find(item => item.apiKeyEnv === name)?.name ?? name
     const account = kernel.get<NyxForgeService>('forge')?.accounts.list().find(item => `ACCOUNT_${item.id.toUpperCase()}` === name)
     return account === undefined ? 'A mail or calendar account' : account.address || account.label
   }
   const read = (): object => {
     const saved = vault().listVaultKeys()
-    const onServer = vault().listSecretStatus([...new Set([...KNOWN_VAULT_SECRET_KEYS, ...Object.keys(NAMES)])])
+    const onServer = vault().listSecretStatus([...names().keys()])
       .filter(item => item.configured && item.source !== 'vault' && herOwn(item.key) === undefined).map(item => item.key)
     const show = (name: string): object => ({ name, label: labelOf(name) })
     return {
@@ -115,6 +94,7 @@ export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       names.forEach((name, i) => { if (wanted[i]) vault().setSecret(name, wanted[i]) })
       const answer = await kernel.require<NyxMeshService>('mesh').controlIot({ mode: 'list_states' })
         .catch((error: unknown) => ({ ok: false, status: 0, output: error instanceof Error ? error.message : String(error) })) as { ok: boolean, status: number }
+      if (answer.ok) wants(kernel, 'home')
       if (answer.ok) return { words: 'It works. She sees your home now.' }
       names.forEach((name, i) => { const old = before[i]; if (old === undefined) vault().deleteSecret(name); else vault().setSecret(name, old) })
       throw new RequestError(answer.status === 401 || answer.status === 403 ? 'Home Assistant refused the token. Make a new one there and copy it whole.' : 'Your server can\'t reach Home Assistant at this address.')

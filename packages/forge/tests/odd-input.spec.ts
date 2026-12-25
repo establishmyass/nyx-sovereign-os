@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { extractReadableHtml, plainText } from '@nyx-os/kernel'
-import { decodeFolder } from '../src/accounts/imap.ts'
+import { decodeFolder } from '@nyx-os/adapters'
 import { readEvents } from '../src/accounts/ical.ts'
 import { decodeWords, parseMail, parseRecipients, readAddresses, readableText, showAddress } from '../src/accounts/mime.ts'
 

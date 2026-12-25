@@ -6,18 +6,19 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { trySearch, type NyxAgentService, type SearchTrial } from '@nyx-os/agent'
+import type { NyxAgentService } from '@nyx-os/agent'
 import { qrSvg } from '@nyx-os/auth'
 import { TelegramProblem, parseTelegramAllowlist, type NyxChannelsService, type TelegramPairing } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
-import { chosenDomain, publicAddress, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import { Slot, chosenDomain, publicAddress, type AbilityRegistry, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
 import { LASTING_PROBLEMS, splitRoute, type NyxLlmService } from '@nyx-os/llm'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxRouterService } from '@nyx-os/router'
+import { SEARCH_SLOT, searchChoices, trySearch, trySearchKey, type SearchMaker, type SearchTrial } from '@nyx-os/slots'
 import { testDomain } from './app-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, type ModelChoiceId } from './model-choice.ts'
-import { OUTSIDE_CHOICES, OUTSIDE_SETTING, SEARCH_SERVICES, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
+import { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
 
 /** `untried`: it is set, and nobody has tried it. `missing`: it isn't set up. */
 type StepState = CheckResult['state'] | 'untried' | 'missing'
@@ -67,7 +68,8 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     const { provider } = splitRoute(route)
     return PROVIDER_TIERS.find(item => item.provider === provider)?.label ?? provider
   }
-  const searchKeys = (): string[] => SEARCH_SERVICES.map(item => item.key).filter(name => vault().has(name))
+  const searchSlot = (): Slot<SearchMaker> => kernel.require<AbilityRegistry>('abilities').slot<SearchMaker>(SEARCH_SLOT) ?? new Slot({ id: SEARCH_SLOT, secret: () => undefined })
+  const searchKeys = (): string[] => searchChoices(searchSlot().makers).map(item => item.name).filter(name => vault().has(name))
   const address = (): string => publicAddress(settings(), vault().resolve('NYX_PUBLIC_URL')) ?? ''
   const keepSearch = (trial: SearchTrial): StepView => keep('search', judgeSearch(trial, searchKeys().length > 0), searchKeys().join())
   const telegramUsers = (): string[] => parseTelegramAllowlist(vault().resolve('TELEGRAM_ALLOWED_USER_IDS'))
@@ -82,7 +84,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         ? { ...keep('model', { state: 'works', words: `${labelOf(route)} answers, and your key works.` }, route), said: trial.text }
         : keep('model', { state: 'broken', words: trial.problem.words }, route)
     },
-    async search() { return keepSearch(await trySearch(name => vault().resolve(name))) },
+    async search() { return keepSearch(await trySearch(searchSlot())) },
     async accounts() {
       const book = accounts()
       const all = ownersAccounts(book)
@@ -178,7 +180,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
           id: provider, label, key, about, pay: pay ?? '', page: keyPage(provider), dayUsd: dayCost(fast), configured: key !== undefined && vault().has(key),
         })),
       },
-      search: SEARCH_SERVICES.map(service => ({ ...service, configured: vault().has(service.key) })),
+      search: searchChoices(searchSlot().makers).map(({ name, label, about = '', page = '' }) => ({ key: name, label, about, page, configured: vault().has(name) })),
       accounts: ownersAccounts(accounts()),
       asks: { choice: settings().get(OUTSIDE_SETTING) === 'go' ? 'go' : 'ask', choices: OUTSIDE_CHOICES.map(({ id, label, about }) => ({ id, label, about })) },
       telegram: { hasToken: vault().has('TELEGRAM_BOT_TOKEN'), accounts: telegramUsers().length },
@@ -225,7 +227,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       const name = text(body.name)
       const value = text(body.value)
       const pair = PROVIDER_TIERS.find(item => item.key === name)
-      if (pair === undefined && !SEARCH_SERVICES.some(item => item.key === name)) throw new RequestError('That key can\'t be set here.')
+      if (pair === undefined && !searchChoices(searchSlot().makers).some(item => item.name === name)) throw new RequestError('That key can\'t be set here.')
       if (value === '') throw new RequestError(name.endsWith('_URL') ? 'Write the address first.' : 'Paste the key first.')
       if (/\s/.test(value)) throw new RequestError('A key has no spaces in it. Copy it again.')
       if (name.endsWith('_URL') && !/^https?:\/\/[^\s/]+/.test(value)) throw new RequestError('An address starts with http:// or https://.')
@@ -240,7 +242,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
           ? { ...keep('model', { state: 'works', words: `${pair.label} answers, and your key works.` }, await answeringRoute()), said: trial.text }
           : keep('model', { state: 'broken', words: trial.problem.words }, await answeringRoute()) }
       }
-      const trial = await trySearch(asked => asked === name ? value : undefined, { onlyKeys: true })
+      const trial = await trySearchKey(searchSlot().makers, name, value)
       const isBusy = trial.problems.some(problem => /too many searches/.test(problem))
       if (!trial.works && !isBusy) throw new RequestError(trial.problems.join(' ') || 'It found nothing.')
       vault().setSecret(name, value)
@@ -287,7 +289,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       return { works: step.state === 'works', provider: splitRoute(await answeringRoute()).provider, words: step.words, ...(step.state === 'works' ? {} : { reason: step.words }) }
     }),
     post('/api/nyx/test-search', async () => {
-      const trial = await trySearch(name => vault().resolve(name))
+      const trial = await trySearch(searchSlot())
       keepSearch(trial)
       return { works: trial.works, with: trial.with, problems: trial.problems }
     }),

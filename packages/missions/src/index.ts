@@ -5,7 +5,9 @@
 
 import {
   BaseNyxService,
+  offerAbility,
   defineTool,
+  type AbilityRegistry,
   type Disposer,
   type NyxKernel,
   type NyxService,
@@ -78,6 +80,7 @@ export class NyxMissionsService extends BaseNyxService {
     super.start(kernel)
     this.storeInstance = new MissionStore(this.opts.dbPath ?? ':memory:')
 
+    this.disposers.push(offerAbility(kernel, { id: 'projects', order: 85, name: 'Long jobs', about: 'Works on a job with several steps in the background, and proves each one.', tools: /^mission_/ }))
     if (this.opts.injectContext !== false) {
       const prompts = kernel.get<SystemPromptRegistry>('prompts')
       if (prompts !== undefined) {
@@ -244,6 +247,9 @@ export class NyxMissionsService extends BaseNyxService {
   }> {
     if (this.stepExecutor === undefined) {
       return { executed: false, outcome: 'no_step_executor_configured' }
+    }
+    if (this.kernelRef?.get<AbilityRegistry>('abilities')?.isOn('projects') === false) {
+      return { executed: false, outcome: 'switched_off' }
     }
     if (this.autopilotInFlight) {
       return { executed: false, outcome: 'autopilot_busy' }

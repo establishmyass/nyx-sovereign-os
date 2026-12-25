@@ -25,6 +25,7 @@
     "@nyx-os/missions": "workspace:*",
     "@nyx-os/pulse": "workspace:*",
     "@nyx-os/router": "workspace:*",
-    "@nyx-os/sentinel": "workspace:*"
+    "@nyx-os/sentinel": "workspace:*",
+    "@nyx-os/slots": "workspace:*"
   }
 }
