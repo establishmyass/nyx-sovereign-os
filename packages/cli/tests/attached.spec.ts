@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -75,6 +75,15 @@ describe('files that the owner attaches', () => {
     expect(readdirSync(join(folder, 'home', 'received'))).toHaveLength(1)
     os.agent.deleteSession('s')
     expect(readdirSync(join(folder, 'home', 'received'))).toHaveLength(0)
+  })
+
+  it('come back to the owner as a card, and only from her workspace', async () => {
+    await boot([])
+    const show = async (path: string): Promise<{ ok: boolean, output: string }> => os.tools.invoke('file_show', { path }, { sessionId: 's', actor: 'agent' })
+    mkdirSync(join(folder, 'work', 'done'), { recursive: true })
+    writeFileSync(join(folder, 'work', 'done', 'truck.png'), PHOTO)
+    for (const path of ['done/truck.png', join(folder, 'work', 'done', 'truck.png')]) expect(await show(path), path).toMatchObject({ ok: true, output: expect.stringContaining('"file":"done/truck.png","name":"truck.png","size":9') })
+    for (const path of ['', '../home/settings.json', '/etc/passwd', 'done', 'gone.txt']) expect((await show(path)).ok, path).toBe(false)
   })
 
   it('stay for a month', () => {
