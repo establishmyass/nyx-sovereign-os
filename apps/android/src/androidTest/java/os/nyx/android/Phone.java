@@ -106,7 +106,10 @@ final class Phone {
         sees(button);
         until("Answering with " + button, () -> {
             UiObject2 found = device.findObject(button);
-            if (found != null) found.click();
+            // On a slow phone it still counts as there while Android's next question stands over it already. A second
+            // press would answer that one, and with "Don't allow".
+            String inFront = device.getCurrentPackageName();
+            if (found != null && (inFront == null || inFront.equals(found.getApplicationPackage()))) found.click();
             return device.wait(Until.gone(button), 2_000);
         });
     }
