@@ -126,7 +126,7 @@ function tidy(folder: string): void {
 
 const problem = process.env.NYX_NETWORK_PROBLEM ?? 'the network rules were not set'
 if (problem !== '') {
-  note(`Her browser stays off, because it isn't apart from the rest of the server: ${problem}`)
+  note(`Her browser stays off, because something that keeps it apart is missing: ${problem}`)
   setInterval(() => undefined, 3_600_000)
 } else {
   note('Apart from the rest of the server.')
