@@ -74,6 +74,12 @@ describe('setting her up in the app', () => {
     }
   })
 
+  it('doesn\'t take the usual settings of a server for a model', async () => {
+    await boot({ SOVEREIGN_PC_LLM_URL: '', SOVEREIGN_PC_LLM_MODEL: 'qwen4-32b', SOVEREIGN_PC_LLM_API_KEY: 'local-pc', DEEPSEEK_API_KEY: '' })
+    expect(await stepOf('model')).toMatchObject({ state: 'missing' })
+    expect((await get('/api/setup/notice')).notice).toMatchObject({ step: 'model', kind: 'missing' })
+  })
+
   it('keeps a key whose account is empty, and says what is missing', async () => {
     await boot()
     replies = [{ status: 402, errorMessage: 'Insufficient Balance' }]
