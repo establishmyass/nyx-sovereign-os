@@ -9,7 +9,19 @@ export interface MailSource {
     list(): readonly { readonly id: string, readonly hasMail: boolean }[]
     newMail(id: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: readonly { readonly from: string, readonly address: string, readonly subject: string }[] }>
   }
-  listDrafts?(status: 'rejected'): readonly { readonly title: string, readonly decidedAt?: number }[]
+  listDrafts?(status?: 'rejected'): readonly DraftNews[]
+}
+
+/** What she needs to know of a draft that the owner decided. */
+export interface DraftNews {
+  readonly id: string
+  readonly kind: string
+  readonly title: string
+  readonly status: 'pending' | 'approved' | 'rejected' | 'executed' | 'failed'
+  readonly payloadJson: string
+  readonly editedPayloadJson: string
+  readonly decidedAt?: number
+  readonly decidedBy: string
 }
 
 /** Whether something fits one of the owner's words. No words fit everything. */
