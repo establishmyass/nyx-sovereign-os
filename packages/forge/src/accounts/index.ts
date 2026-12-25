@@ -319,6 +319,7 @@ export class AccountBook {
   // ── Mail ─────────────────────────────────────────────────────────────────
 
   private get mailboxes(): Account[] { return this.all().filter(item => item.imap !== undefined) }
+  get hasOwnMailbox(): boolean { return this.hers !== undefined }
   private get hers(): Account | undefined { return this.mailboxes.find(item => item.isHers) }
 
   /** What she reads about a mailbox, so that she never takes one for the other. */

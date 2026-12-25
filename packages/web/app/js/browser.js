@@ -22,6 +22,8 @@ export function browserScreen() {
   let isDragging = false
   /** The size of her page, in which places on it are counted. */
   let size = { width: 1280, height: 800 }
+  /** The page that the picture shows. What the owner does goes to that one. */
+  let tab = ''
 
   const where = h('bdi', { dir: 'auto' })
   const need = h('div.need', { role: 'region', 'aria-label': 'What she needs from you', hidden: true })
@@ -115,18 +117,19 @@ export function browserScreen() {
     isAsking = false
     timer = setTimeout(look, misses > 0 ? 2000 : isWanted ? 0 : Math.max(0, PICTURE_EVERY - (Date.now() - began)))
   }
-  /** A page can ask something in a small window of its own, and shows nothing more until it is answered. @param {{ type: string, message: string }} dialog */
-  function showQuestion({ type, message }) {
+  /** A page can ask something in a small window of its own, and shows nothing more until it is answered. @param {{ type: string, message: string }} dialog @param {string} site */
+  function showQuestion({ type, message }, site) {
     if (!question.hidden) return
     const field = type === 'prompt' ? h('input', { type: 'text', 'aria-label': 'Your answer', autocomplete: 'off' }) : undefined
     const answer = (/** @type {boolean} */ isYes) => { question.hidden = true; void send({ kind: 'answer', isYes, ...(field === undefined ? {} : { text: field.value }) }) }
     question.onsubmit = (/** @type {SubmitEvent} */ event) => { event.preventDefault(); answer(true) }
-    question.replaceChildren(h('p', { dir: 'auto' }, message), field ?? '', h('div.buttons', {}, h('button.primary', { type: 'submit' }, 'OK'), h('button', { type: 'button', onclick: () => answer(false) }, 'Cancel')))
+    question.replaceChildren(h('small', {}, `${site} asks:`), h('p', { dir: 'auto' }, message), field ?? '', h('div.buttons', {}, h('button.primary', { type: 'submit' }, 'OK'), h('button', { type: 'button', onclick: () => answer(false) }, 'Cancel')))
     question.hidden = false
   }
   /** @param {any} shot */
   function show(shot) {
-    if (shot.dialog !== undefined) { showQuestion(shot.dialog); setThere(true); return }
+    tab = shot.tab
+    if (shot.dialog !== undefined) { showQuestion(shot.dialog, siteOf(shot.url)); setThere(true); return }
     question.hidden = true
     size = { width: shot.width, height: shot.height }
     picture.src = `data:${shot.mimeType};base64,${shot.dataBase64}`
@@ -180,7 +183,7 @@ export function browserScreen() {
     sent = sent.then(async () => {
       if (unsent === input) unsent = undefined
       try {
-        await inTime(call('/api/browser/input', input))
+        await inTime(call('/api/browser/input', { ...input, tab }))
       } catch (error) {
         if (!isMove) say(error)
         return false

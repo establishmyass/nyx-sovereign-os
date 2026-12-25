@@ -30,16 +30,18 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
         unread: { type: 'boolean' },
         since: { type: 'string', description: 'A day, like 2026-12-24.' },
         folder: { type: 'string', description: 'inbox (default), sent, archive, all, spam, trash or a name.' },
-        account: { type: 'string', description: `${WHICH} Default: all of them.` },
+        account: { type: 'string', description: `${WHICH} Default: all of them, and with \`wait\` your own if you have one.` },
         limit: { type: 'number' },
         wait: { type: 'number', description: 'Seconds to wait for new mail that fits, at most 120. It ends as soon as one comes. For a confirmation code or link that you just asked for.' },
       },
       execute: async (args, { signal }) => {
         const since = text(args.since)
         const [words, from, subject, folder, account] = [args.words, args.from, args.subject, args.folder, args.account].map(text)
+        // A code that she waits for was sent to her own address, when she has one.
+        const box = account ?? (typeof args.wait === 'number' && book.hasOwnMailbox ? 'own' : undefined)
         const { mails, more, problems, isNew } = await book.search({
           ...(words === undefined ? {} : { words }), ...(from === undefined ? {} : { from }), ...(subject === undefined ? {} : { subject }),
-          ...(folder === undefined ? {} : { folder: folder === 'spam' ? 'junk' : folder }), ...(account === undefined ? {} : { account }),
+          ...(folder === undefined ? {} : { folder: folder === 'spam' ? 'junk' : folder }), ...(box === undefined ? {} : { account: box }),
           ...(typeof args.unread === 'boolean' ? { unread: args.unread } : {}),
           ...(since === undefined ? {} : { since: new Date(wallTime(readTime(since, zone()).at, zone())) }),
           ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),

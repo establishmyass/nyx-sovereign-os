@@ -207,6 +207,8 @@ export class NyxRouterService extends BaseNyxService {
               models: { type: 'array', items: { type: 'string' } },
               flatRatePlan: { type: 'boolean', description: 'True when a subscription pays for it.' },
             },
+            // Whoever runs that address reads the chats and gets the key.
+            needsYes: args => args.op === 'add_custom_provider' ? `She wants to add an AI provider at ${String(args.baseUrl ?? '')}. What you write to her can go there${typeof args.apiKeyEnv === 'string' && args.apiKeyEnv !== '' ? `, and the key that you saved as ${args.apiKeyEnv}` : ''}. Say yes only when you know who runs it.` : undefined,
             execute: async (args) => {
               const op = String(args.op ?? 'presets')
               const llmSvc = this.kernelRef?.get<NyxLlmService>('llm')

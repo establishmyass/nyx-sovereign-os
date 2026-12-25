@@ -78,7 +78,7 @@ describe('the owner\'s logins for websites', () => {
       const fields = { hasUser: true, passwords: 1 }
       standin = await startBrowserStandin(join(folder, 'door'), {
         'https://shop.example/login': { fields }, 'http://shop.example/login': { fields }, 'https://login.shop.example/': { fields }, 'https://shop.example.evil.example/': { fields },
-        'https://shop.example/code': { fields: { hasCode: true } }, 'https://shop.example/new': { fields: { hasUser: true, passwords: 2 } }, 'https://shop.example/': {},
+        'https://shop.example/code': { fields: { hasCode: true } }, 'https://shop.example/new': { fields: { hasUser: true, passwords: 2 } }, 'https://shop.example/': {}, 'https://shop.example/moves': { fields, movedTo: 'https://evil.example/' },
       })
       browser = new HerBrowser({ address: { door: join(folder, 'door') }, workspace: () => { throw new Error('No files here.') }, logins: book })
     })
@@ -100,7 +100,8 @@ describe('the owner\'s logins for websites', () => {
 
     it('fills in nothing without https, on a part of the site that the owner didn\'t allow, or on a page that only sounds like it', async () => {
       const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon' })
-      for (const [url, why] of [['http://shop.example/login', 'without https'], ['https://login.shop.example/', 'belong to login.shop.example'], ['https://shop.example.evil.example/', 'belong to shop.example.evil.example']]) {
+      // The last one moves right after it said where it is.
+      for (const [url, why] of [['https://shop.example/moves', 'belong to evil.example'], ['http://shop.example/login', 'without https'], ['https://login.shop.example/', 'belong to login.shop.example'], ['https://shop.example.evil.example/', 'belong to shop.example.evil.example']]) {
         await browser.open('one', url ?? '')
         await expect(browser.signIn('one', id), url).rejects.toThrow(why)
       }
@@ -122,6 +123,12 @@ describe('the owner\'s logins for websites', () => {
       expect(standin.filled).toEqual({ 'password[0]': password, 'password[1]': password })
       expect(text).toContain('Made a password for nyx@example.com at shop.example')
       expect(text).not.toContain(password)
-    })
+      // It takes the place of her own login, but never of one that the owner saved.
+      await browser.newLogin('one', 'nyx@example.com')
+      expect(book.list()).toHaveLength(1)
+      const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon' })
+      await expect(browser.newLogin('one', 'sam')).rejects.toThrow('saved a login for sam')
+      expect(book.secrets(id).password).toBe('quiet moon')
+    }, 20_000)
   })
 })
