@@ -104,13 +104,14 @@ describe('the app', () => {
   })
 
   it('stores a key without ever showing it, and says whether it works', async () => {
-    await boot()
+    await boot([{ content: 'I am ready.' }, { status: 401, errorMessage: 'Authentication Fails, Your api key is invalid' }])
     expect((await post('/api/nyx/key', { name: 'PATH', value: 'x' })).ok).toBe(false)
     expect(await post('/api/nyx/key', { name: 'OPENAI_API_KEY', value: 'fake-key-for-a-test' })).toMatchObject({ configured: true })
     const settings = await get('/api/nyx')
     expect(settings.models.keys.find((key: { name: string }) => key.name === 'OPENAI_API_KEY').configured).toBe(true)
     expect(JSON.stringify(settings)).not.toContain('fake-key-for-a-test')
-    expect(await post('/api/nyx/test-model')).toMatchObject({ works: true })
+    expect(await post('/api/nyx/test-model')).toMatchObject({ works: true, words: 'DeepSeek answers, and your key works.' })
+    expect(await post('/api/nyx/test-model')).toMatchObject({ works: false, reason: expect.stringContaining('refused the key') })
     expect(await post('/api/nyx/key', { name: 'OPENAI_API_KEY', value: '' })).toMatchObject({ configured: false })
   })
 
@@ -180,7 +181,7 @@ describe('the app', () => {
     expect((await get('/api/conversation?sessionId=app-1')).isKeyMissing).toBe(true)
     const { runId } = await post('/api/messages', { sessionId: 'app-1', text: 'Hi' })
     await until('the refusal', () => os.agent.getRun(runId)?.status === 'failed')
-    expect(os.agent.getRun(runId)?.error).toContain('No API key for an AI model is set')
+    expect(os.agent.getRun(runId)?.error).toContain('She has no key for an AI model yet')
     await post('/api/nyx/key', { name: 'DEEPSEEK_API_KEY', value: 'a-key' })
     expect((await get('/api/conversation?sessionId=app-1')).isKeyMissing).toBe(false)
   })

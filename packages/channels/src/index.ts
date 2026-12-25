@@ -48,6 +48,7 @@ import {
   type SlackInboundEvent,
 } from './slack-events.ts'
 import { TelegramBotBridge, parseTelegramAllowlist, type TelegramBridgeHooks } from './telegram.ts'
+import { TelegramPairing } from './telegram-pairing.ts'
 import {
   extractWhatsAppMessages,
   parseWhatsAppAllowlist,
@@ -95,6 +96,7 @@ export {
   type TelegramMediaItem,
   type TelegramUpdate,
 } from './telegram.ts'
+export { TelegramPairing, TelegramProblem, looksLikeTelegramToken, type TelegramOwner } from './telegram-pairing.ts'
 export {
   extractWhatsAppMessages,
   parseWhatsAppAllowlist,
@@ -460,6 +462,22 @@ export class NyxChannelsService extends BaseNyxService {
     }
   }
 
+  /** Telegram's own server, unless the owner runs one. */
+  private telegramWay(): { apiBaseUrl?: string, fetchFn?: typeof fetch } {
+    const apiBaseUrl = this.resolveSecret('TELEGRAM_API_URL')
+    return { ...(apiBaseUrl === undefined ? {} : { apiBaseUrl }), ...(this.opts.fetchFn === undefined ? {} : { fetchFn: this.opts.fetchFn }) }
+  }
+
+  /** Connect a bot, or one more account of the owner with the bot that is saved. */
+  async pairTelegram(token: string): Promise<TelegramPairing> {
+    const pairing = await TelegramPairing.start({ token, ...this.telegramWay() })
+    if (this.telegramBridge?.isRunning() === true && token === this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')) {
+      pairing.isHeardElsewhere = true
+      this.telegramBridge.listenFor(pairing)
+    }
+    return pairing
+  }
+
   private startTelegram(): void {
     const tgToken = this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')
     const tgUsers = parseTelegramAllowlist(
@@ -470,6 +488,7 @@ export class NyxChannelsService extends BaseNyxService {
         token: tgToken,
         allowedUserIds: tgUsers,
         hooks: this.telegramHooks,
+        ...this.telegramWay(),
       })
       if (this.opts.enableTelegramPolling !== false) {
         this.telegramBridge.start()

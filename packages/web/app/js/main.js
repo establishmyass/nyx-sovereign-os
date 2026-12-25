@@ -15,6 +15,7 @@ import { libraryScreen } from './library.js'
 import * as live from './live.js'
 import { createMenu } from './menu.js'
 import { settingsScreen } from './settings.js'
+import { setupScreen } from './setup.js'
 
 /** @typedef {{ el: HTMLElement, close: () => void }} Screen */
 /** @type {Record<string, [string, () => Screen]>} */
@@ -29,6 +30,7 @@ const SCREENS = {
   '/helpers': ['Helpers', helpersScreen],
   '/connections': ['Connections', connectionsScreen],
   '/settings': ['Settings', settingsScreen],
+  '/what-works': ['Set her up', setupScreen],
 }
 /** Addresses from before, for alerts and bookmarks that still have them. */
 const MOVED = /** @type {Record<string, string>} */ ({ '/devices': '/settings', '/nyx?go=ai-model': '/settings?page=model', '/nyx?go=accounts': '/connections', '/nyx?go=playbooks': '/playbooks', '/nyx?go=helpers': '/helpers' })
