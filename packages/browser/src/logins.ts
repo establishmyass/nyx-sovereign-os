@@ -1,0 +1,110 @@
+/**
+ * The owner's logins for websites. Passwords and authenticator keys are sealed in the vault. She learns only for which
+ * site there is one and which user name it has.
+ * @module @nyx-os/browser/logins
+ */
+
+import { randomBytes, randomInt } from 'node:crypto'
+import { base32Decode, totpCode, totpStep } from '@nyx-os/auth'
+import type { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
+
+export interface SavedLogin {
+  readonly id: string
+  /** The host of the page where it is used, such as `github.com`. */
+  readonly site: string
+  /** Other pages where the owner allowed it, such as `accounts.google.com` for `google.com`. */
+  readonly alsoAt?: readonly string[]
+  readonly user: string
+  readonly hasCode: boolean
+  /** She made the account herself. */
+  readonly isHers?: boolean
+  readonly savedAt: number
+}
+export interface LoginSecrets { readonly password: string, readonly code: string | undefined }
+export class LoginError extends Error {}
+
+const SETTING = 'websiteLogins'
+const passwordName = (id: string): string => `LOGIN_${id.toUpperCase()}_PASSWORD`
+const codeName = (id: string): string => `LOGIN_${id.toUpperCase()}_CODE`
+const bare = (host: string): string => host.toLowerCase().replace(/\.$/, '').replace(/^www\./, '')
+
+/** The host of what an owner types: an address, or only the name of the site. */
+export function siteOf(address: string): string {
+  const text = address.trim()
+  const url = URL.parse(/^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : `https://${text}`)
+  if (url === null || !/^https?:$/.test(url.protocol) || (!url.hostname.includes('.') && url.hostname !== 'localhost')) throw new LoginError('Type the address of the page where you sign in, such as github.com/login.')
+  return bare(url.hostname)
+}
+
+/** The key of an authenticator app, as a site shows it: letters in groups, or a whole otpauth:// address. */
+function codeKey(text: string): string {
+  const key = (/[?&]secret=([^&]+)/i.exec(text)?.[1] ?? text).replace(/[\s-]/g, '').toUpperCase()
+  if (key !== '' && (!/^[A-Z2-7]+=*$/.test(key) || base32Decode(key).length < 10)) throw new LoginError('This is no key of an authenticator app. It is the long one that a site shows beside the QR code, and not the six digits.')
+  return key
+}
+
+export class LoginBook {
+  private readonly vault: () => CredentialsVault
+  private readonly settings: () => SettingsStore
+
+  constructor(vault: () => CredentialsVault, settings: () => SettingsStore) {
+    this.vault = vault
+    this.settings = settings
+  }
+
+  list(): SavedLogin[] {
+    const saved = this.settings().get(SETTING)
+    return Array.isArray(saved) ? saved as SavedLogin[] : []
+  }
+
+  /** Save a new one, or change one by its id. An empty password keeps the old one. */
+  save(input: { readonly id?: string, readonly site: string, readonly user: string, readonly password: string, readonly code?: string, readonly isHers?: boolean }): SavedLogin {
+    const site = siteOf(input.site)
+    const old = this.list().find(login => login.id === input.id)
+    const user = input.user.trim().slice(0, 200)
+    if (input.password === '' && old === undefined) throw new LoginError('The password is missing.')
+    if (input.password.length > 500) throw new LoginError('This password is too long.')
+    // A key of another site must not travel along when the site is changed.
+    if (old !== undefined && old.site !== site && input.password === '') throw new LoginError('For another site, type the password again.')
+    const id = old?.id ?? randomBytes(5).toString('hex')
+    const code = input.code === undefined ? undefined : codeKey(input.code)
+    if (input.password !== '') this.vault().setSecret(passwordName(id), input.password)
+    if (code !== undefined && code !== '') this.vault().setSecret(codeName(id), code)
+    else if (code === '') this.vault().deleteSecret(codeName(id))
+    const login: SavedLogin = {
+      id, site, user, savedAt: Date.now(), hasCode: this.vault().has(codeName(id)),
+      ...(old?.site === site && old.alsoAt !== undefined ? { alsoAt: old.alsoAt } : {}),
+      ...(input.isHers === true || old?.isHers === true ? { isHers: true } : {}),
+    }
+    this.settings().set(SETTING, [...this.list().filter(item => item.id !== id), login])
+    return login
+  }
+
+  remove(id: string): void {
+    this.settings().set(SETTING, this.list().filter(login => login.id !== id))
+    this.vault().deleteSecret(passwordName(id))
+    this.vault().deleteSecret(codeName(id))
+  }
+
+  /** The owner allowed this login on one more page. */
+  allowAt(id: string, host: string): void {
+    this.settings().set(SETTING, this.list().map(login => login.id === id ? { ...login, alsoAt: [...new Set([...login.alsoAt ?? [], bare(host)])] } : login))
+  }
+
+  isFor(login: SavedLogin, host: string): boolean { return login.site === bare(host) || login.alsoAt?.includes(bare(host)) === true }
+
+  secrets(id: string): LoginSecrets {
+    const code = this.vault().resolve(codeName(id))
+    return { password: this.vault().resolve(passwordName(id)) ?? '', code: code === undefined || code === '' ? undefined : totpCode(code, totpStep()) }
+  }
+}
+
+/** Long enough that nobody guesses it, with a sign of each kind that sites ask for, and none that is easily mistaken. */
+export function makePassword(): string {
+  const kinds = ['abcdefghijkmnpqrstuvwxyz', 'ABCDEFGHJKLMNPQRSTUVWXYZ', '23456789', '!#%+-_=?']
+  const signs = kinds.flatMap(kind => [pick(kind), pick(kind)])
+  while (signs.length < 20) signs.push(pick(kinds[randomInt(3)] ?? ''))
+  for (let i = signs.length - 1; i > 0; i -= 1) { const j = randomInt(i + 1); [signs[i], signs[j]] = [signs[j] ?? '', signs[i] ?? ''] }
+  return signs.join('')
+}
+const pick = (from: string): string => from[randomInt(from.length)] ?? 'x'
