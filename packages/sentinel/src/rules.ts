@@ -17,7 +17,7 @@ interface PatternCheck {
 }
 
 const CATASTROPHIC_ARG_PATTERNS: readonly PatternCheck[] = [
-  { label: 'recursive deletion of root or critical system path', regex: /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*)\s+(\/(\*|\s|["';|&]|$)|\/(?:etc|usr|bin|sbin|lib|var|boot|root|home)(\/|\s|["';|&]|$))/ },
+  { label: 'recursive deletion of root or critical system path', regex: /\brm\s+-(?=[a-zA-Z]*r)(?=[a-zA-Z]*f)[a-zA-Z]+\s+(\/(\*|\s|["';|&]|$)|\/(?:etc|usr|bin|sbin|lib|var|boot|root|home)(\/|\s|["';|&]|$))/ },
   { label: 'filesystem formatting command (mkfs)', regex: /\bmkfs(?:\.[a-z0-9]+)?\b/ },
   { label: 'raw disk overwrite via dd', regex: /\bdd\b[^\n]*\bof=\/dev\// },
   { label: 'access to /etc/shadow password database', regex: /\/etc\/shadow\b/ },

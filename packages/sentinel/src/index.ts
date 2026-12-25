@@ -79,6 +79,7 @@ export {
 } from './camel-shield.ts'
 export type { ApprovalRecord, ApprovalStatus } from './approval-store.ts'
 export { DEFAULT_POLICY_GROUPS, buildPolicyRules, readOwnChoices, readPolicy } from './default-policy.ts'
+export { sendsOut } from './way-out.ts'
 export {
   RateCircuitBreaker,
   SentinelConfigError,
@@ -202,6 +203,13 @@ export class NyxSentinelService extends BaseNyxService {
       return { allow: false, reason: UNCLEAR_AFTER_RESTART, args: req.args }
     }
     return { allow: false, reason: explainRefusal(status, reason), args: req.args }
+  }
+
+  /** Whether the owner said yes to this very step of this tool, and it runs now. For a tool that wants to be sure by itself. */
+  hasYes({ runId = '', callId = '' }: Pick<NyxToolCallContext, 'runId' | 'callId'>, toolName: string): boolean {
+    const code = this.startedSteps.get(`${runId}:${callId}`)
+    const asked = code === undefined ? undefined : this.approvals.get(code)
+    return asked?.status === 'started' && (asked.toolName === toolName || asked.toolName.startsWith(`${toolName}:`))
   }
 
   /** Only one attempt gets past this, also when two processes try. */
@@ -410,7 +418,7 @@ export class NyxSentinelService extends BaseNyxService {
         } else if (activeTaint !== undefined && this.taintTracker.hasPrivateAccess(sessionId)) {
           if (!leaseActive && (isExternalEgressSinkTool(req.toolName, req.args) || this.touches(req.toolName, 'others', 'money', 'devices')) && !isMinor) {
             const what = req.toolName === 'mesh_iot_control' ? 'change something at home. Check that you want it' : this.touches(req.toolName, 'devices') ? 'do something on another device. Check that you want it, and that it holds nothing private' : 'send something out. Check that it holds nothing private'
-            return this.handleAskHold(req, 'camel-trifecta-ask', all(`She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${what}.`), next, ownGroup === undefined && isOnce ? once : req.toolName)
+            return this.handleAskHold(req, 'camel-trifecta-ask', all(`She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${what}.`), next, isOnce ? once : req.toolName)
           }
           const others = tool?.seenByOthers?.(req.args)
           if (others !== undefined) {
@@ -1116,7 +1124,7 @@ const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file
 /** Stands behind the name of a step when the question is about this one step alone. */
 const ONCE = ':once'
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|skill_history|teammate_manage|persona_tune|memory_remember|memory_supersede|memory_history|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over))$/.test(toolName)
+const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|skill_history|teammate_manage|persona_tune|memory_remember|memory_supersede|memory_history|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over)|computer:hand_over)$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 

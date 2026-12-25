@@ -193,6 +193,9 @@ export function writesLastingWords(toolName: string, args: Readonly<Record<strin
 /** Steps in her browser that only look. They tell nobody anything that a page doesn't see anyway. */
 const BROWSER_LOOKS = new Set(['look', 'read', 'scroll', 'hover', 'tabs', 'back', 'forward', 'reload', 'wait', 'hand_over', 'sign_in'])
 
+/** The same for the apps on a computer. */
+const COMPUTER_LOOKS = new Set(['list', 'look', 'hand_over', 'close'])
+
 function isReadOnlyBrowserOp(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
   return toolName === 'browser' && typeof args?.op === 'string' && BROWSER_LOOKS.has(args.op)
 }
@@ -207,6 +210,7 @@ function isReadOnlyBrowserOp(toolName: string, args?: Readonly<Record<string, un
  */
 export function isPrivilegedSinkTool(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
   if (isReadOnlyBrowserOp(toolName, args)) return false
+  if (toolName === 'computer') return !COMPUTER_LOOKS.has(String(args?.op))
   return PRIVILEGED_SINK_PATTERN.test(toolName)
 }
 

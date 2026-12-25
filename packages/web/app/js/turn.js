@@ -54,6 +54,10 @@ const STEPS = {
   goal_start: ['Start a goal', 'activity', 'title'],
   goal_update: ['Note how a goal stands', 'activity', 'text'],
   goal_answer: ['Go on with a goal', 'activity', 'answer'],
+  coding_agent: ['Work with a coding agent', 'terminal', 'task'],
+  coding_agent_step: ['A step of a coding agent', 'terminal', 'command'],
+  payment: ['Pay for something', 'check', 'purpose'],
+  computer: ['Use the apps on a computer', 'devices', 'reason'],
   // These four and the others with this beginning stand only in chats from before there were goals.
   mission_create: ['Start a project', 'activity', 'title'],
   mission_step_update: ['Update a project', 'activity', 'evidence'],

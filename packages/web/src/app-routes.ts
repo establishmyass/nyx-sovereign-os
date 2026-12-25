@@ -30,6 +30,7 @@ import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
+import { OWN_SERVER, type NyxVoiceService } from '@nyx-os/voice'
 import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { OWNER } from './version-routes.ts'
@@ -201,10 +202,10 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         accounts: accounts()?.list() ?? [],
         search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name) }]),
         voice: {
-          canListen: llm?.canTranscribe() ?? false,
-          canSpeak: llm?.canSpeak() ?? false,
-          listenUrl: vault.resolve('SOVEREIGN_PC_STT_URL') ?? '',
-          speakUrl: vault.resolve('SOVEREIGN_TTS_URL') ?? '',
+          canListen: kernel.get<NyxVoiceService>('voice')?.canHear() ?? false,
+          canSpeak: kernel.get<NyxVoiceService>('voice')?.canSpeak() ?? false,
+          listenUrl: vault.resolve(OWN_SERVER.hear) ?? '',
+          speakUrl: vault.resolve(OWN_SERVER.speak) ?? '',
         },
         connections: channels?.listAccess() ?? [],
         turnedAway: channels?.listBlockedSenders() ?? [],
@@ -341,9 +342,10 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     // Speech services on the owner's own computers, so that no recording leaves the house.
     post('/api/nyx/voice', (body) => {
       const vault = kernel.require<CredentialsVault>('vault')
-      const urls = [['SOVEREIGN_PC_STT_URL', text(body.listenUrl)], ['SOVEREIGN_TTS_URL', text(body.speakUrl)]] as const
+      const voice = kernel.require<NyxVoiceService>('voice')
+      const urls = [[OWN_SERVER.hear, text(body.listenUrl)], [OWN_SERVER.speak, text(body.speakUrl)]] as const
       for (const [, url] of urls) {
-        if (url !== '' && !/^https?:\/\/[^\s/]+/.test(url)) throw new RequestError('An address starts with http:// or https://.')
+        if (url !== '' && !voice.knows(url)) throw new RequestError('Write it like http://192.168.1.20:8080/v1, or like tcp://192.168.1.20:10300 for a program that speaks Wyoming.')
       }
       for (const [name, url] of urls) {
         if (url === '') vault.deleteSecret(name)
@@ -352,24 +354,23 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       return {}
     }),
     post('/api/voice/transcribe', async (body) => {
-      const llm = kernel.require<NyxLlmService>('llm')
-      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one under Settings, Voice.', 409)
+      const voice = kernel.require<NyxVoiceService>('voice')
+      if (!voice.canHear()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one under Settings, Voice.', 409)
       const audio = text(body.audio)
       if (audio === '') throw new RequestError('The recording is empty.')
       try {
-        const heard = await llm.transcribeAudio({ dataBase64: audio, mimeType: text(body.mimeType) || 'audio/wav', signal: AbortSignal.timeout(60_000) })
-        return { text: heard.text }
+        return { text: await voice.hear({ bytes: Buffer.from(audio, 'base64'), mimeType: text(body.mimeType) || 'audio/wav' }) }
       } catch (error) {
         throw new RequestError(`The speech service didn't work: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`, 422)
       }
     }, MAX_RECORDING_BYTES),
     post('/api/voice/speak', async (body) => {
-      const llm = kernel.require<NyxLlmService>('llm')
+      const voice = kernel.require<NyxVoiceService>('voice')
       const words = text(body.text).slice(0, 2000)
-      if (words === '' || !llm.canSpeak()) throw new RequestError('Nyx has no voice of her own yet.', 409)
+      if (words === '' || !voice.canSpeak()) throw new RequestError('Nyx has no voice of her own yet.', 409)
       try {
-        const { mimeType, dataBase64 } = await llm.synthesizeSpeech({ text: words, signal: AbortSignal.timeout(30_000) })
-        return { mimeType, audio: dataBase64 }
+        const { mimeType, bytes } = await voice.speak(words, { signal: AbortSignal.timeout(30_000) })
+        return { mimeType, audio: bytes.toString('base64') }
       } catch (error) {
         throw new RequestError(`The voice service didn't work: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`, 422)
       }

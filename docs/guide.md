@@ -84,7 +84,7 @@ A file that you attach in a chat, such as a photo or a table, stays with your me
 
 She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
 
-Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Four start off, because most people never need them: smart home, your other computers, tools that she makes herself, and an AI model on your own computer. They switch themselves on when you connect something for them.
+Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Five start off, because most people never need them: smart home, your other computers, tools that she makes herself, an AI model on your own computer, and coding agents. They switch themselves on when you connect something for them.
 
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
 
@@ -197,13 +197,21 @@ Under **Settings, AI model** you add a key, choose the provider and how she thin
 
 A model that can't see pictures gives way to one that can.
 
-A personal plan, such as Claude Max or ChatGPT Pro, is no key. The companies allow it only inside their own programs, so she thinks with an API key.
+A personal plan, such as Claude Max or ChatGPT Pro, is no key. The companies allow it only inside their own programs, so she thinks with an API key. For code there is a way to use your plan:
+
+## Coding agents
+
+Under **Settings, Coding agents** you connect Claude Code, Codex or the Gemini CLI, and she gives them larger tasks in your projects. Claude Code and Codex work with your plan or with a key, Gemini with a key only. A key there is for that agent alone, so make a new one for it.
+
+Such an agent is a program of its maker. It runs in her workspace, apart from her memory and your keys, and gets a copy of one project. `.env` files and files with keys stay out, and so does what Git ignores. **Keys that stand inside ordinary files of the project go along,** so keep them out of there. The company of the agent gets to read the project, and that is why she asks you the first time that an agent gets one.
+
+What it made comes back as a branch in your project, for example `agent/3f2a…`. Nothing else changes, and none of your own `.env` files can be replaced by a merge. She reads it, tries it and merges it, or tells you why not. On the same page you see every job, what it cost if you pay by use, and can stop one. All this needs a server that was set up with the install script.
 
 ## Voice
 
 Press the phone in a chat. She listens, answers aloud sentence by sentence, and stops when you start to speak. A question still needs your tap on the screen, so a voice from the television can't say yes for you.
 
-For turning speech into text she uses an OpenAI or Gemini key, or your own server with OpenAI's speech addresses, such as whisper.cpp. Without them the app uses the browser's own speech recognition, where there is one. The browser's maker may then hear the recording. Set it up under **Settings, Voice**.
+For turning speech into text she uses an OpenAI or Gemini key, or a program of your own: a server with OpenAI's speech addresses, such as whisper.cpp, or one that speaks Wyoming, such as the voices for Home Assistant. For those, write the address as `tcp://192.168.1.20:10300`. When you name your own, your recordings go only there, also when it doesn't answer, and also those from Telegram. Voice messages from Telegram don't work with Wyoming, because they come in a format that it doesn't take. Without them the app uses the browser's own speech recognition, where there is one. The browser's maker may then hear the recording. Set it up under **Settings, Voice**.
 
 ## Sign-in and backups
 

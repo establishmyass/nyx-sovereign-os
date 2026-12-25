@@ -274,10 +274,37 @@ export class NyxRouterService extends BaseNyxService {
 
   /** Whether the limit for today stands in the way of this kind of work. */
   isUsedUpFor(role: ModelRoleId): boolean {
-    const { dailyBudgetUsd, totalCostUsd } = this.dailySummary()
-    if (dailyBudgetUsd <= 0 || totalCostUsd < dailyBudgetUsd || !this.opts.hardStopOverBudget) return false
+    if (!this.isUsedUp()) return false
     const { provider, model } = splitRoute(this.resolveRolePlan(role).primaryRoute)
     return !this.isFree(provider, model)
+  }
+
+  /** Count what something else cost that the owner pays for by use, such as a coding agent. False when no more may be spent today. */
+  noteCost({ provider, model, sessionId, costUsd }: { readonly provider: string, readonly model: string, readonly sessionId: string, readonly costUsd: number }): boolean {
+    const day = this.today()
+    this.ledger.recordUsage({ day, provider, model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd })
+    this.kernelRef?.emit('router:usage', { sessionId, costUsd })
+    this.warnOnce(day)
+    return !this.isUsedUp()
+  }
+  /** Whether nothing more may be spent today. */
+  isUsedUp(): boolean {
+    const { dailyBudgetUsd, totalCostUsd } = this.dailySummary()
+    return this.opts.hardStopOverBudget && dailyBudgetUsd > 0 && totalCostUsd >= dailyBudgetUsd
+  }
+
+  /** Tell the owner once a day that most of what may be spent is gone. */
+  private warnOnce(day: string): void {
+    const { dailyBudgetUsd, warnPercent } = this.opts
+    if (dailyBudgetUsd <= 0 || this.warnedDays.has(day)) return
+    const { totalCostUsd } = this.ledger.dailySummary(dailyBudgetUsd, day)
+    if (totalCostUsd < (dailyBudgetUsd * warnPercent) / 100) return
+    this.warnedDays.add(day)
+    void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({
+      title: 'Daily AI spend warning',
+      body: `Cash spend reached $${totalCostUsd.toFixed(4)} of $${dailyBudgetUsd.toFixed(2)} (${Math.round((totalCostUsd / dailyBudgetUsd) * 100)}%).`,
+      urgency: 'high', source: 'router', tags: ['budget', 'cost'],
+    })
   }
 
   private interceptStream(
@@ -302,9 +329,7 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     const ledger = this.ledger
-    const dailyBudgetUsd = this.opts.dailyBudgetUsd
-    const warnPercent = this.opts.warnPercent
-    const warnedDays = this.warnedDays
+    const warnOnce = (): void => { this.warnOnce(day) }
     const cooldownMs = this.opts.cooldownDefaultMs
     const kernelRef = this.kernelRef
     const markCooldown = (reason: string): void => {
@@ -343,34 +368,9 @@ export class NyxRouterService extends BaseNyxService {
           outputTokens = Math.ceil(received / 4)
         }
         const costUsd = isFree ? 0 : estimateUsageCostUsd(price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
-        ledger.recordUsage({
-          day,
-          provider,
-          model,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          costUsd,
-        })
+        ledger.recordUsage({ day, provider, model, inputTokens, outputTokens, cacheReadTokens, costUsd })
         kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
-        if (!isFree && dailyBudgetUsd > 0 && !warnedDays.has(day)) {
-          const updated = ledger.dailySummary(dailyBudgetUsd, day)
-          const threshold = (dailyBudgetUsd * warnPercent) / 100
-          if (updated.totalCostUsd >= threshold) {
-            warnedDays.add(day)
-            const pulse = kernelRef?.get<NyxPulseService>('pulse')
-            if (pulse !== undefined) {
-              void pulse.notify({
-                title: 'Daily AI spend warning',
-                body: `Cash spend reached $${updated.totalCostUsd.toFixed(4)} of $${dailyBudgetUsd.toFixed(2)} `
-                  + `(${Math.round((updated.totalCostUsd / dailyBudgetUsd) * 100)}%).`,
-                urgency: 'high',
-                source: 'router',
-                tags: ['budget', 'cost'],
-              })
-            }
-          }
-        }
+        if (!isFree) warnOnce()
       }
     }
 
