@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 
 const ROOT = resolve(import.meta.dirname, '..')
-const SCAN_TARGETS = ['packages', 'deploy', 'scripts', '.github', 'package.json', 'README.md', 'LICENSE']
+const SCAN_TARGETS = ['packages', 'deploy', 'scripts', '.github', 'package.json', 'README.md', 'LICENSE', 'NOTICE', 'CONSTITUTION.md']
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.git'])
 const BANNED_TOKENS = [
   ['@deepseek', '-ai'].join(''),
@@ -30,6 +30,9 @@ const STARTS_PROGRAMS = new Set([
 ])
 
 const violations = []
+/** Files that hold parts of another project. Each says so itself, and NOTICE names it. */
+const ADAPTED = ['Parts', 'adapted from'].join(' ')
+const notice = readFileSync(join(ROOT, 'NOTICE'), 'utf8')
 
 function scanPath(target) {
   if (!existsSync(target)) return
@@ -47,6 +50,9 @@ function scanPath(target) {
   const text = buf.toString('utf8')
   const rel = relative(ROOT, target)
   if (/^packages\/(?!workspace\/)[^/]+\/src\/.*\.ts$/.test(rel) && /child_process/.test(text) && !STARTS_PROGRAMS.has(rel)) violations.push(`${rel} starts programs, and only packages/workspace may`)
+  const isNamed = notice.split('\n').some(line => line.trim().split(/\s+/)[0] === rel)
+  if (text.includes(ADAPTED) && !isNamed) violations.push(`${rel} holds parts of another project, and NOTICE doesn't name it`)
+  if (!text.includes(ADAPTED) && isNamed) violations.push(`${rel} is named in NOTICE, and doesn't say itself where its parts are from`)
   const lines = text.split('\n')
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? ''
@@ -62,6 +68,8 @@ function scanPath(target) {
 for (const name of SCAN_TARGETS) {
   scanPath(join(ROOT, name))
 }
+
+for (const named of notice.matchAll(/^ +(packages\/\S+)/gm)) if (!existsSync(join(ROOT, named[1]))) violations.push(`NOTICE names ${named[1]}, which isn't there`)
 
 // Verify git commit history contains zero legacy author emails when a committed repo exists.
 if (existsSync(join(ROOT, '.git'))) {

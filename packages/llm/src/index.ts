@@ -574,7 +574,7 @@ export class NyxLlmService extends BaseNyxService {
     let yieldedAny = false
     try {
       for await (const ev of this.callNativeDriver(activeEndpoint, req)) {
-        yieldedAny = true
+        yieldedAny ||= ev.type !== 'tool-input-delta'
         yield ev
       }
     } catch (error) {
@@ -619,7 +619,8 @@ export class NyxLlmService extends BaseNyxService {
     try {
       const iterable = await invokeSingle(req)
       for await (const event of iterable) {
-        emitted = true
+        // Half a tool call is nothing that anybody has read, so another model may still take over.
+        emitted ||= event.type !== 'tool-input-delta'
         yield event
       }
     } catch (error) {

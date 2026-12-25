@@ -39,6 +39,8 @@ export interface LlmUsage {
 export type LlmStreamEvent =
   | { readonly type: 'text-delta'; readonly delta: string }
   | { readonly type: 'thinking-delta'; readonly delta: string }
+  /** A piece of the arguments of a tool call, while the model still writes them. The whole call follows as `tool-call`. */
+  | { readonly type: 'tool-input-delta'; readonly id: string; readonly name: string; readonly delta: string }
   | { readonly type: 'tool-call'; readonly call: LlmToolCall }
   | { readonly type: 'usage'; readonly usage: LlmUsage }
   | { readonly type: 'done'; readonly stopReason: string; readonly routeUsed: string }

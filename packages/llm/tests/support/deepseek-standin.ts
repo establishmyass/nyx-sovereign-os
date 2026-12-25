@@ -67,6 +67,8 @@ export interface DeepSeekStandin {
   readonly requests: StandinRequest[]
   /** Requests that the stand-in refused, with the reason. */
   readonly refusals: { status: number; message: string }[]
+  /** Answers that nobody read to the end: which request, and how many pieces went out until then. */
+  readonly leftEarly: { index: number; pieces: number }[]
   close(): Promise<void>
 }
 
@@ -136,7 +138,7 @@ function sendError(res: ServerResponse, status: number, message: string): void {
   res.end(JSON.stringify({ error: { message, type: 'invalid_request_error', param: null, code: 'invalid_request_error' } }))
 }
 
-async function streamReply(res: ServerResponse, req: StandinRequest, reply: StandinReply, index: number): Promise<void> {
+async function streamReply(res: ServerResponse, req: StandinRequest, reply: StandinReply, index: number, leftEarly: DeepSeekStandin['leftEarly']): Promise<void> {
   const size = Math.max(1, reply.chunkSize ?? 24)
   const base = { id: `standin-${index}`, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: req.model, system_fingerprint: 'standin' }
   const deltas: Record<string, unknown>[] = [{ role: 'assistant', content: null, reasoning_content: '' }]
@@ -152,7 +154,10 @@ async function streamReply(res: ServerResponse, req: StandinRequest, reply: Stan
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
   res.flushHeaders()
   for (const [i, delta] of deltas.entries()) {
-    if (res.destroyed) return
+    if (res.destroyed) {
+      leftEarly.push({ index, pieces: i })
+      return
+    }
     if (reply.dropAfterChunks !== undefined && i >= reply.dropAfterChunks) {
       res.destroy()
       return
@@ -213,6 +218,7 @@ export async function startDeepSeekStandin(options: {
   const apiKey = options.apiKey ?? 'standin-key'
   const requests: StandinRequest[] = []
   const refusals: { status: number; message: string }[] = []
+  const leftEarly: DeepSeekStandin['leftEarly'] = []
   if (options.queueDir !== undefined) mkdirSync(options.queueDir, { recursive: true })
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -261,7 +267,7 @@ export async function startDeepSeekStandin(options: {
       refuse(reply.status, reply.errorMessage ?? `Scripted HTTP ${reply.status}`)
       return
     }
-    await streamReply(res, body, reply, index)
+    await streamReply(res, body, reply, index, leftEarly)
   }
 
   const server = createServer((req, res) => {
@@ -275,6 +281,7 @@ export async function startDeepSeekStandin(options: {
     baseUrl: `http://127.0.0.1:${port}/v1`,
     requests,
     refusals,
+    leftEarly,
     close: () => new Promise<void>((resolve) => {
       server.close(() => { resolve() })
       server.closeAllConnections()

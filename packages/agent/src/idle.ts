@@ -1,0 +1,84 @@
+/**
+ * What she does while nobody needs her: she tidies her memory, and once a day she looks back at what the owner's words
+ * teach her.
+ * @module @nyx-os/agent/idle
+ */
+
+import type { LiveRuns } from './live-runs.ts'
+import { LOOK_BACK_PROMPT, readLookBack, renderLookBack, type LookBackInput } from './learning.ts'
+import { ownerTime } from './owner-time.ts'
+import type { AgentParts } from './parts.ts'
+
+const DAY_MS = 86_400_000
+const ONCE_A_DAY_MS = 20 * 3_600_000
+const BETWEEN_LOOKS_MS = 600_000
+
+export class IdleWork {
+  private readonly parts: AgentParts
+  private readonly live: LiveRuns
+  private nextLook = 0
+
+  constructor(parts: AgentParts, live: LiveRuns) {
+    this.parts = parts
+    this.live = live
+  }
+
+  async look(now: number = Date.now()): Promise<void> {
+    if (now < this.nextLook || this.live.count > 0) return
+    this.nextLook = now + BETWEEN_LOOKS_MS
+    const { memory, settings } = this.parts
+    if (memory === undefined || settings === undefined) return
+    if (now - Number(settings.get('memoryTidiedAt') ?? 0) > ONCE_A_DAY_MS) {
+      settings.set('memoryTidiedAt', now)
+      memory.consolidateMemories({ now })
+    }
+    await this.lookBack(now)
+  }
+
+  /**
+   * Read what the owner wrote since the last time, and keep what she should do differently. It is one question to the
+   * same model that answers them, and none on a day without at least a few messages.
+   */
+  async lookBack(now: number, { isAsked = false }: { readonly isAsked?: boolean } = {}): Promise<number> {
+    const { kernel, llm, mail, memory, sentinel, settings, store } = this.parts
+    if (memory === undefined) return 0
+    const last = settings?.get('lookedBack') as { readonly at?: number, readonly upTo?: number } | undefined
+    const messages = store.listOwnerMessages({ after: last?.upTo ?? 0, limit: 60 })
+    const newest = messages.at(-1)
+    if (newest === undefined) return 0
+    if (!isAsked) {
+      const isTime = now - (last?.at ?? 0) > ONCE_A_DAY_MS && now - newest.at > 3_600_000 && messages.length >= 4
+      if (settings?.get('looksBack') === false || !isTime || await isKeyMissing(this.parts)) return 0
+    }
+    settings?.set('lookedBack', { at: now, upTo: newest.id })
+    const since = Math.min(last?.at ?? now - 14 * DAY_MS, now - DAY_MS)
+    const input: LookBackInput = {
+      messages,
+      earlier: store.listOwnerMessages({ before: messages[0]?.id ?? 0, limit: 80 }).filter(message => now - message.at < 30 * DAY_MS),
+      // The words of a step can come from a mail or a page. Then they teach nothing.
+      refused: [
+        ...(sentinel?.recentApprovals(200) ?? []).filter(item => item.status === 'denied' && item.decidedAt > since && !sentinel?.hasOutsideText(item.sessionId)).map(item => `${item.toolName}: ${item.detail}`),
+        ...(mail?.listDrafts?.('rejected') ?? []).filter(item => (item.decidedAt ?? 0) > since).map(item => `Draft: ${item.title}`),
+      ].map(line => line.replace(/\s+/g, ' ').slice(0, 200)).slice(0, 20),
+      learned: memory.learned.list(),
+      plans: store.listScheduledTasks().filter(plan => plan.enabled).map(plan => (plan.title || plan.prompt).slice(0, 120)).slice(0, 40),
+      showTime: at => ownerTime(at, this.parts.ownerTimeZone()),
+    }
+    const { text } = await llm.complete({
+      ...this.parts.routeFor('coordinator'),
+      systemPrompt: LOOK_BACK_PROMPT,
+      messages: [{ role: 'user', content: renderLookBack(input) }],
+      maxTokens: 2000,
+      purpose: 'auxiliary',
+    })
+    const kept = readLookBack(text, input).filter(item => memory.learned.keep(item).outcome !== 'taken-back')
+    if (kept.length > 0) kernel.emit('agent:learned', { count: kept.length })
+    return kept.length
+  }
+}
+
+/** Whether she can't answer yet, because no model has a key. */
+export async function isKeyMissing(parts: AgentParts): Promise<boolean> {
+  const { route, fallbackRoute } = parts.routeFor('coordinator')
+  return await parts.llm.missingKey(route) !== undefined && (fallbackRoute === undefined || await parts.llm.missingKey(fallbackRoute) !== undefined)
+}

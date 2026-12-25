@@ -20,6 +20,7 @@ export type LlmProblemKind =
   | 'cut-off'
   | 'declined'
   | 'empty'
+  | 'stuck'
   | 'other'
 
 export interface LlmProblem {
@@ -35,7 +36,7 @@ export const LASTING_PROBLEMS: ReadonlySet<LlmProblemKind> = new Set(['no-key', 
 export class LlmAnswerError extends Error {
   readonly kind: LlmProblemKind
 
-  constructor(kind: 'declined' | 'empty' | 'no-key', message: string) {
+  constructor(kind: 'declined' | 'empty' | 'no-key' | 'stuck', message: string) {
     super(message)
     this.name = 'LlmAnswerError'
     this.kind = kind

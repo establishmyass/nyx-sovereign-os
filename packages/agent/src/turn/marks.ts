@@ -1,0 +1,30 @@
+/**
+ * Tells the shield again what a conversation holds, after a restart: which words are the owner's, and which came from
+ * outside. It keeps its marks on disk, but the addresses that were seen stand only in the conversation.
+ * @module @nyx-os/agent/turn/marks
+ */
+
+import type { AgentParts } from '../parts.ts'
+import { DOCUMENT_START, filePart, ownPart } from './files.ts'
+
+/** How the message of a plan begins. */
+export const PLAN_START = '[Scheduled Task]'
+
+export function recallMarks({ sentinel, store }: AgentParts, sessionId: string, isOwners: boolean): void {
+  if (sentinel === undefined) return
+  sentinel.recallSession(sessionId, store.listMessages(sessionId, 300).filter(message => message.role === 'tool').map(message => ({ toolName: message.toolName ?? '', output: message.content })))
+  // What the owner said long ago still counts.
+  for (const { role, content, context } of store.listMessagesAfter(sessionId, 0)) {
+    if (role !== 'user') continue
+    if (content.includes(DOCUMENT_START)) sentinel.noteOutside(sessionId, 'attached_document', filePart(content))
+    if (context) sentinel.startMarked(sessionId, sessionId, context)
+    // The words of a plan may have come from outside, and the mail that woke her did.
+    if (!content.startsWith(PLAN_START)) {
+      if (isOwners) sentinel.noteOwnerWords(sessionId, ownPart(content))
+    } else if (content.includes('\n<<<\n')) {
+      sentinel.noteOutside(sessionId, 'mail_search', content)
+    } else {
+      sentinel.startMarked(sessionId, sessionId, content)
+    }
+  }
+}

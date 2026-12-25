@@ -33,6 +33,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
   const tools: NyxTool[] = [
     defineTool({
       name: 'bash_exec',
+      usesHidden: true,
       runsCommands: true,
       description: 'Run a bash command in your workspace and get its output. Where the workspace is a container of your own, `apt-get install NAME`, pip and npm add what is missing. What a command started ends with it, so a program that keeps running starts with process_manage.',
       parameters: {
@@ -44,6 +45,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'process_manage',
+      usesHidden: true,
       runsCommands: true,
       description: 'Start a program that keeps running in your workspace, such as a server or a long download. Also lists them, reads their output, or stops one. They end when the workspace starts again.',
       parameters: {
@@ -66,6 +68,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'fs_write',
+      usesHidden: true,
       description: 'Write a whole text file, and make its folder if needed. It replaces what was there. For a small change, use fs_edit. A page for the owner to look at is made with artifact_publish.',
       parameters: {
         path: { type: 'string', required: true },
@@ -75,6 +78,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'fs_edit',
+      usesHidden: true,
       description: 'Change a part of a text file: oldText must stand in the file exactly once, character for character, and is replaced by newText.',
       parameters: {
         path: { type: 'string', required: true },

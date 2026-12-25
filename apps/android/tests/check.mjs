@@ -187,7 +187,11 @@ async function onPhone(name) {
   const tooLong = setTimeout(() => { console.log('It takes too long.'); run.kill() }, 8 * 60_000)
   await new Promise(done => run.on('close', done))
   clearTimeout(tooLong)
-  if (failed > 0 || !wasOk) throw new Error(`${name} didn't pass on the phone.`)
+  if (failed > 0 || !wasOk) {
+    // When the app itself went down, only the phone's own log says why.
+    console.log(shell('logcat -b crash -d -t 80 || true'))
+    throw new Error(`${name} didn't pass on the phone.`)
+  }
 }
 const notices = () => shell(`dumpsys notification --noredact | grep -A60 'pkg=${APP}' || true`)
 
