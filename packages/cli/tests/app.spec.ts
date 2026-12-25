@@ -77,7 +77,6 @@ describe('the app', () => {
     }
     const etag = (await fetch(`${baseUrl}/app/app.css`)).headers.get('etag') ?? ''
     expect((await fetch(`${baseUrl}/app/app.css`, { headers: { 'if-none-match': etag } })).status).toBe(304)
-    expect(await (await fetch(`${baseUrl}/cockpit`, { headers })).text()).toContain('Models &amp; Providers')
   })
 
   it('changes what she may do at once, and keeps the choice after a restart', async () => {
@@ -406,13 +405,5 @@ describe('the app', () => {
     expect(await post('/api/nyx/model', { provider: 'anthropic', choice: 'fast' })).toMatchObject({ ok: true, provider: 'anthropic', choice: 'fast' })
     expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-sonnet-5-5')
     expect((await get('/api/nyx')).models).toMatchObject({ activeProvider: 'anthropic', choice: 'fast' })
-  })
-
-  it('serves /cockpit in Chinese for zh Accept-Language and English otherwise', async () => {
-    await boot()
-    const zhHtml = await (await fetch(`${os.http.baseUrl}/cockpit`, { headers: { ...headers, 'accept-language': 'zh-CN,zh;q=0.9' } })).text()
-    expect(zhHtml).toContain('对话与委托')
-    const enHtml = await (await fetch(`${os.http.baseUrl}/cockpit`, { headers: { ...headers, 'accept-language': 'en-US,en;q=0.9' } })).text()
-    expect(enHtml).toContain('Models &amp; Providers')
   })
 })

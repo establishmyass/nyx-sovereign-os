@@ -926,14 +926,6 @@ export class PersonalMemoryStore {
    * @param limit - max entities returned (1-100).
    * @returns entity records ordered by recency.
    */
-  listEntities(limit: number = 50): EntityRecord[] {
-    this.ensureOpen()
-    const clamped = Math.max(1, Math.min(100, Math.trunc(limit)))
-    const rows = this.db.prepare(
-      'SELECT * FROM entities ORDER BY updated_at DESC LIMIT ?',
-    ).all(clamped) as SqlRow[]
-    return rows.map(rowToEntity)
-  }
 
   /**
    * Connect two named entities with a directed bi-temporal relation, creating either node if absent.

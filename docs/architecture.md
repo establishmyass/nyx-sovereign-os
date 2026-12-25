@@ -21,7 +21,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
 | `missions` | Projects with several steps, and proof for each step. |
 | `mesh` | The owner's other computers: pairing, models that run there, and Home Assistant. |
-| `web` | The app, its API, alerts by Web Push, and the advanced view. |
+| `web` | The app, its API and alerts by Web Push. |
 | `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |
 
 `apps/desktop` is the desktop app, a window around the same pages. It is the only part that uses Electron, and has a folder of its own for it.
@@ -32,7 +32,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 
 - `main.js` switches between the screens. `parts.js` has the few pieces that every screen is made of: the bar, groups, rows, switches and choices.
 - `app.css` has all colors and sizes at the top. Gold is only for Nyx and for what waits for the owner.
-- `face-drawing.js` draws the characters: a night animal in front of a moon, with eyes that change like the moon. The icons and the advanced view use the same file.
+- `face-drawing.js` draws the characters: a night animal in front of a moon, with eyes that change like the moon. The icons use the same file.
 - `zh.js` has the Chinese words. English is the key, so a missing entry shows in English. A check in `scripts/check-screens` fails when a screen still has some.
 - `sw.js` keeps the app and the last chats on the device, and sends what was written without a connection.
 
