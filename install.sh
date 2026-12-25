@@ -4,7 +4,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 #
-# It installs Docker if it is missing, gets her code into /opt/nyx, builds and starts her, and asks a few questions.
+# It installs Docker if it is missing, gets her code into /opt/nyx and builds her. Then you pick what she can use, such
+# as an AI model, web search, Telegram and mail, and it tries each of them. It ends with a link to choose a password.
 # Run it again at any time to update her. Her memory, chats and settings stay.
 #
 # For special cases, set these before "bash": NYX_DIR (/opt/nyx), NYX_REPO, NYX_BRANCH (main), NYX_BROWSER=no (leaves
@@ -173,13 +174,18 @@ nyx_main() {
   if [ -f "$NYX_DIR/deploy/vps/.env" ]; then is_new=false; fi
 
   if [ "$is_new" = true ]; then
-    nyx_say "This sets up Nyx on this server:"
+    nyx_say "Nyx, your own assistant, on your own server. You do three things:"
+    nyx_say "  1. Say yes here. Then wait a few minutes while it builds her."
+    nyx_say "  2. Pick what she can use: an AI model, web search, Telegram, your mail and calendar, an address for your phone."
+    nyx_say "     It says where you get each of them and tries it for real. Enter leaves out what you don't need now."
+    nyx_say "  3. Open the link that comes at the end, and choose a password."
+    nyx_say ""
+    nyx_say "What changes on this server:"
     nyx_say "  - Docker, if it isn't here yet"
     nyx_say "  - her code in $NYX_DIR, and her data in Docker's own storage"
     nyx_say "  - the command 'nyx', to look after her"
     nyx_say "  - the firewall of this server (ufw), if it is off: from outside only SSH stays open, and her web address once"
     nyx_say "    she has a domain. The port that you use for SSH now is let in first, and rules of yours stay."
-    nyx_say "It takes a few minutes. Then it asks you six questions."
     if [ -n "$NYX_PROFILES" ] && [ "$memory_mb" -lt 3500 ]; then
       NYX_PROFILES=
       nyx_say ""
@@ -218,10 +224,10 @@ nyx_main() {
 
   if ! "$control" is-configured; then
     if nyx_has_terminal; then
-      nyx_step "Now your questions"
-      "$control" setup --before-start </dev/tty || nyx_say "She starts with the usual settings. Answer the questions later with: nyx setup"
+      nyx_step "Now pick what she can use"
+      "$control" setup --before-start </dev/tty || nyx_say "She starts with what you have so far. Go on later in the app, or with: nyx setup"
     else
-      nyx_say "No terminal to ask in, so she starts with the usual settings. Answer the questions later with: nyx setup"
+      nyx_say "No terminal to ask in, so she starts without an AI model. Set her up in the app, or with: nyx setup"
     fi
   fi
 

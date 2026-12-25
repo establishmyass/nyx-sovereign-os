@@ -13,6 +13,7 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { totpCode, totpStep } from '../../packages/auth/src/totp.ts'
+import { startTelegramStandin } from '../../packages/channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
 
 const [chromeProgram = 'google-chrome', pictures = mkdtempSync(join(tmpdir(), 'nyx-screens-')), only = ''] = process.argv.slice(2)
@@ -40,6 +41,7 @@ async function until(what, attempt, seconds = 12) {
 
 // ── The AI model, played from a script ─────────────────────────────────────
 const parts = []
+const telegram = await startTelegramStandin()
 const model = await startDeepSeekStandin({
   replies: (request) => {
     const asked = request.messages.findLastIndex(message => message.role === 'user')
@@ -59,8 +61,8 @@ function start(program, args, env = {}) {
   return child
 }
 const server = start(process.execPath, [join(import.meta.dirname, '../../packages/cli/dist/bin.js'), 'up', '--port', String(PORT)], {
-  NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TZ: 'America/Chicago',
-  NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'),
+  NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TELEGRAM_API_URL: telegram.url, TZ: 'America/Chicago',
+  NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'), NYX_DOMAIN_IN_APP: 'true', NYX_SERVER_ADDRESS: '203.0.113.7',
 })
 const chrome = start(chromeProgram, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--remote-debugging-port=9334', `--user-data-dir=${join(folder, 'chrome')}`, 'about:blank'], { TZ: 'America/Chicago' })
 
@@ -190,7 +192,7 @@ try {
     const { default: scenario, title } = await import(`./scenarios/${file}`)
     page.problems.length = 0
     try {
-      await scenario({ page, api, answer, model, until, wait, folder, home: HOME })
+      await scenario({ page, api, answer, model, telegram, until, wait, folder, home: HOME })
       if (page.problems.length > 0) throw new Error(`The page reported: ${page.problems.join('\n')}`)
       console.log(`ok      ${title}`)
     } catch (error) {
@@ -208,6 +210,7 @@ try {
   chrome.kill()
   server.kill()
   await model.close()
+  await telegram.close()
 }
 console.log(failed === 0 ? `\nEverything works. Pictures: ${pictures}` : `\n${failed} didn't work.`)
 process.exit(failed === 0 ? 0 : 1)

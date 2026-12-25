@@ -110,7 +110,7 @@ describe('runs', () => {
     const os = await boot()
     await post(os, '/api/messages', { text: 'Hello', sessionId: 's' })
     await until('it failed', () => os.agent.openRuns('s').length === 0)
-    expect(await read(os, '/api/conversation?sessionId=s')).toMatchObject({ openRuns: [], problem: expect.stringContaining('Insufficient Balance') })
+    expect(await read(os, '/api/conversation?sessionId=s')).toMatchObject({ openRuns: [], problem: expect.stringContaining('no money left') })
     await post(os, '/api/messages', { text: 'Again', sessionId: 's' })
     await until('it is answered', () => os.agent.openRuns('s').length === 0 && os.agent.listMessages('s').length === 3)
     expect(await read(os, '/api/conversation?sessionId=s')).toMatchObject({ problem: '' })

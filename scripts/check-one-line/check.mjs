@@ -14,6 +14,7 @@ import { request } from 'node:https'
 import { connect as open } from 'node:net'
 import { connect } from 'node:tls'
 import { totpCode, totpStep } from '../../packages/auth/src/totp.ts'
+import { STANDIN_TOKEN, startTelegramStandin } from '../../packages/channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
 import { checkServerCare, replyWithStep } from './server-care.mjs'
 
@@ -48,7 +49,7 @@ const run = command => execFileSync('ssh', [...SSH, `${user}@${server}`, user ==
 
 /**
  * A command in a real terminal. Each step waits for words on the screen, and then types an answer.
- * @param {string} command @param {[string, string][]} steps
+ * @param {string} command @param {[string, string | ((screen: string) => void)][]} steps What to type, or what else the owner does.
  */
 async function talk(command, steps, seconds = 60) {
   const terminal = spawn('ssh', ['-tt', ...SSH, `${user}@${server}`, command])
@@ -69,7 +70,8 @@ async function talk(command, steps, seconds = 60) {
     }, seconds)
     // People don't type before they have read the question.
     await wait(300)
-    terminal.stdin.write(`${answer}\r`)
+    if (typeof answer === 'function') answer(screen)
+    else terminal.stdin.write(`${answer}\r`)
   }
   await until('The end', () => ended !== undefined, seconds)
   if (ended !== 0) throw new Error(`"${command.slice(0, 40)}" ended with ${ended}.`)
@@ -117,6 +119,7 @@ async function call(path, body) {
 }
 
 const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', apiKey: KEY, replies: request => replyWithStep(request) ?? { content: 'Hello from her.' } })
+const telegram = await startTelegramStandin({ port: 4011, host: '0.0.0.0' })
 async function say(text) {
   const sent = await call('/api/messages', { text, sessionId: 'check' })
   if (!sent.data.ok) throw new Error(`The message was refused: ${sent.text}`)
@@ -153,10 +156,9 @@ try {
   await until('The first sign-in to the server', () => run('echo ready').includes('ready'), 60)
   check(run('command -v docker git nyx || echo nothing').trim() === 'nothing', 'the server is new')
 
-  // ── The line, with a few wrong answers, and no key yet ──
-  const first = await talk(line, [
-    ['Go on? [Y/n]', 'perhaps'],
-    ['Please type y or n.', 'y'],
+  // ── The line, with a few wrong answers ──
+  // The version from before asked six questions here.
+  const sixQuestions = [
     ['Her name [Nyx]:', 'Luna'],
     ['What should she call you? [darling]:', 'Sam'],
     ['Number [3]:', '9'],
@@ -167,9 +169,23 @@ try {
     ['Your domain (Enter for none yet):', 'my server'],
     ['type only the name', ''],
     ['Save them?', ''],
+  ]
+  const first = await talk(line, [
+    ['Go on? [Y/n]', 'perhaps'],
+    ['Please type y or n.', 'y'],
+    ...(kind === 'older' ? sixQuestions : [
+      ['What should she call you? (Enter to skip):', 'Sam'],
+      ['Number (Enter to skip):', 'x'], ['or press Enter.', ''],
+      ['2 of 5', () => {}], ['Number (Enter to skip):', ''],
+      ['Token (Enter to skip):', ''],
+      ['Number (Enter to skip):', ''],
+      ['Your domain (Enter to skip):', 'my server'], ['type only the name', ''],
+      ['when you are done:', ''],
+    ]),
     ...(kind === 'new' ? [['[close/keep]', 'what?'], ['Please type close or keep.', 'close']] : []),
     ...(kind === 'other-ssh-port' ? [['[close/keep]', 'keep']] : []),
   ], 1200)
+  if (kind !== 'older') check(first.includes('add an A record'), 'it says how the domain has to lead here')
   const linkIn = screen => /http:\/\/localhost:3080\/setup#token=\S+/.exec(screen)?.[0] ?? ''
   let link = linkIn(first)
   tunnelCommand = /ssh .*-L .*/.exec(first)?.[0].trim() ?? ''
@@ -203,27 +219,34 @@ try {
   const finished = await call('/api/auth/setup/finish', { token, draftId: draft.draftId, password: PASSWORD, code: totpCode(draft.secret, totpStep()), deviceName: 'First device' })
   cookie = /nyx_session=[^;]+/.exec(finished.headers.get('set-cookie') ?? '')?.[0] ?? ''
   check(cookie !== '', 'the link sets the password and signs in', finished.text)
-  const { data: nyx } = await call('/api/nyx')
-  check(nyx.persona.agentName === 'Luna' && nyx.persona.ownerTitle === 'Sam' && nyx.persona.archetype === 'chief-of-staff' && nyx.models.dailyLimitUsd === 4, 'the app shows the answers', nyx)
+  const { data: setup } = await call('/api/setup')
+  const stateOf = id => setup.steps.find(step => step.id === id).state
+  check(stateOf('model') === 'missing' && stateOf('accounts') === 'missing' && stateOf('phone') === 'missing', 'the app says what is missing', setup.steps)
 
-  // ── The key, later. The stand-in takes the place of DeepSeek here. ──
-  run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://${server.replace(/\.\d+$/, '.1')}:4010/v1|' /opt/nyx/deploy/vps/.env && nyx start`)
-  const second = await talk('nyx setup', [
-    ['Her name [Luna]:', ''], ['[Sam]:', ''], ['Number [2]:', ''],
-    ['DeepSeek key (Enter to add it later):', 'wrong-key-123'],
-    ['refuses this key', KEY],
-    ['Dollars per day [4]:', ''], ['none yet):', ''], ['Save them?', 'y'],
-  ], 90)
-  check(second.includes('the key works') && !second.includes(KEY) && !second.includes('wrong-key-123'), 'it tests the key, and never shows it')
-  check(run(`docker logs sovereign-agent 2>&1 | grep -c ${KEY} || true; grep -rl ${KEY} /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'the key stands in no log and no file')
+  // ── The key, later. Stand-ins take the place of DeepSeek and Telegram here. ──
+  const here = `http://${server.replace(/\.\d+$/, '.1')}`
+  run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=${here}:4010/v1|' /opt/nyx/deploy/vps/.env && echo TELEGRAM_API_URL=${here}:4011 >> /opt/nyx/deploy/vps/.env && nyx start`)
+  const model1 = [['Number (Enter to skip):', '1'], ['DeepSeek key (Enter to go back):', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day [', '4']]
+  const telegram1 = [['Token (Enter to skip):', STANDIN_TOKEN], ['Waiting for you to press Start…', (screen) => { telegram.write(4242, `/start ${/luna_test_bot\?start=([\w-]+)/.exec(screen)?.[1]}`) }]]
+  const second = await talk('nyx setup', kind === 'older'
+    ? [['What should she call you?', ''], ...model1, ['Number (Enter to skip):', ''], ...telegram1, ['Number (Enter to skip):', ''], ['Your domain (Enter to skip):', ''], ['when you are done:', '']]
+    : [['when you are done:', '1'], ...model1, ['when you are done:', '3'], ...telegram1, ['when you are done:', '']], 240)
+  check(second.includes('She says: Hello from her.') && !second.includes(KEY) && !second.includes('wrong-key-123') && !second.includes(STANDIN_TOKEN), 'it tries the key and the bot, and never shows either')
+  check(run(`docker logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
+  const { data: nyx } = await call('/api/nyx')
+  check(nyx.persona.ownerTitle === 'Sam' && nyx.models.dailyLimitUsd === 4, 'the app shows the answers', nyx)
+  for (const id of ['model', 'telegram']) check((await call('/api/setup/check', { id })).data.step?.state === 'works', `the app tries it too: ${id}`)
+  telegram.write(4242, 'Are you there?')
+  await until('Her answer in Telegram', () => telegram.sent.some(message => message.chatId === '4242' && message.text.includes('Hello from her.')))
+  console.log('ok  she answers in Telegram')
   await say('Hi')
   check(await remembers(), 'she answers')
   await until('Her browser', () => run('docker inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy', 90)
   console.log('ok  her browser runs')
 
   // ── What the app changes ──
-  await call('/api/action', { action: 'persona.update', payload: { agentName: 'Nyx' } })
+  await call('/api/action', { action: 'persona.update', payload: { agentName: 'Stella' } })
   check((await call('/api/nyx/daily-limit', { usd: 6 })).data.ok, 'the app changes the daily limit')
 
   // ── The server restarts ──
@@ -236,10 +259,10 @@ try {
 
   // ── The same line again ──
   const again = await talk(kind === 'older' ? 'nyx update' : line, [['Go on? [Y/n]', '']], 1200)
-  check(again.includes('Backup created') && !again.includes('Her name') && !again.includes('/setup#token='), 'the line updates her, and asks nothing again')
+  check(again.includes('Backup created') && !again.includes('call you') && !again.includes('AI model') && !again.includes('/setup#token='), 'the line updates her, and asks nothing again')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')
-  check(await remembers() && kept.persona.agentName === 'Nyx' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)
+  check(await remembers() && kept.persona.agentName === 'Stella' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)
 
   await checkServerCare({
     run, talk, call, until, check,
@@ -288,5 +311,6 @@ try {
 } finally {
   tunnel?.kill()
   await model.close()
+  await telegram.close()
 }
 process.exit(0)

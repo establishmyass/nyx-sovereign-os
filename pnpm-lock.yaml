@@ -217,6 +217,9 @@ importers:
       '@nyx-os/agent':
         specifier: workspace:*
         version: link:../agent
+      '@nyx-os/auth':
+        specifier: workspace:*
+        version: link:../auth
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels
@@ -229,6 +232,9 @@ importers:
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@nyx-os/llm':
+        specifier: workspace:*
+        version: link:../llm
       '@nyx-os/memory':
         specifier: workspace:*
         version: link:../memory
@@ -247,10 +253,6 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
-    devDependencies:
-      '@nyx-os/llm':
-        specifier: workspace:*
-        version: link:../llm
 
 packages:
 
