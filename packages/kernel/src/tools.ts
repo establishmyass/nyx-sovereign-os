@@ -46,13 +46,27 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   /** The tool starts a shell or another program on this server. */
   readonly runsCommands?: boolean
   /** Plain words for the owner when they are asked about this step, if its arguments alone don't say what happens. */
-  readonly describe?: (args: Readonly<Record<string, unknown>>) => string | undefined
+  readonly describe?: (args: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined
+  /** The group under Settings, Permissions that this very step belongs to, when the tool's name alone doesn't say it. `isOnce` for a step that no yes to another one covers. */
+  readonly groupOf?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly group: string, readonly site: string, readonly isOnce?: boolean } | undefined
+  /** The steps of one conversation run one after the other, also when she asks for several at once. */
+  readonly isOneByOne?: boolean
+  /** The site that this step hands words or files to, for a step that types or uploads there. Without a text it is something that can't be read before. */
+  readonly handsTo?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly site: string, readonly text: string | undefined } | undefined
+  /** The site whose page she reads now, when that is one where the owner is signed in, so that it may show what is meant for them alone. `mayTake` when they chose this site for her, so that what stands there may be written there. */
+  readonly readsPrivate?: (about: { readonly sessionId: string }) => { readonly site: string, readonly mayTake: boolean } | undefined
+  /** The same for an earlier answer of this tool, after a restart: the site that it showed, when that is one of the owner's. */
+  readonly wasPrivate?: (output: string) => string | undefined
+  /** The addresses that this step opens, written out in full, so that the shield judges what is really opened. */
+  readonly opens?: (args: Readonly<Record<string, unknown>>) => readonly string[]
   /** Who else will see what this step changes, such as people with a share link. Undefined when nobody does. */
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */
-  readonly needsYes?: (args: Readonly<Record<string, unknown>>) => string | undefined
-  /** Why this step can't work now, such as an app that isn't connected. Then the owner isn't asked about it either. */
-  readonly cannot?: (args: Readonly<Record<string, unknown>>) => string | undefined
+  readonly needsYes?: (args: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined
+  /** Why this step can't work now, and how that changes, such as a mailbox that nobody connected. Without a step, why none can. Then the owner isn't asked about it either. */
+  readonly missing?: (args?: Readonly<Record<string, unknown>>) => string | undefined | Promise<string | undefined>
+  /** What it works with now, in a few words, such as the connected mailboxes. She reads it when she looks what she can do. */
+  readonly worksWith?: () => string | undefined
   readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
 }
 
@@ -131,10 +145,14 @@ export function toolToJsonSchema(tool: NyxTool<never, unknown>): NyxToolSchema {
   }
 }
 
+export interface ToolOutcome { ok: boolean, output: string, raw?: unknown, blocked?: boolean }
+
 /** Runtime registry executing tools through kernel pre/post waterfall guards and secret redaction. */
 export class ToolRegistry {
   private readonly tools = new Map<string, NyxTool<Record<string, unknown>, unknown>>()
   private readonly kernel: NyxKernel
+  /** The last step of each conversation, for tools that take one at a time. */
+  private readonly lines = new Map<string, Promise<void>>()
 
   constructor(kernel: NyxKernel) {
     this.kernel = kernel
@@ -167,11 +185,16 @@ export class ToolRegistry {
   }
 
   /** Invoke a registered tool through pre-execute guards, vault redaction, and post-execute hooks. */
-  async invoke(
-    name: string,
-    rawArgs: Record<string, unknown>,
-    ctx: Omit<NyxToolCallContext, 'kernel'>,
-  ): Promise<{ ok: boolean; output: string; raw?: unknown; blocked?: boolean }> {
+  async invoke(name: string, rawArgs: Record<string, unknown>, ctx: Omit<NyxToolCallContext, 'kernel'>): Promise<ToolOutcome> {
+    if (this.tools.get(name)?.isOneByOne !== true) return this.run(name, rawArgs, ctx)
+    const line = `${name} ${ctx.sessionId}`
+    const next = (this.lines.get(line) ?? Promise.resolve()).then(() => ctx.signal?.aborted === true ? { ok: false, output: 'This step was stopped before it began.' } : this.run(name, rawArgs, ctx))
+    const end = next.then(() => undefined, () => undefined).then(() => { if (this.lines.get(line) === end) this.lines.delete(line) })
+    this.lines.set(line, end)
+    return next
+  }
+
+  private async run(name: string, rawArgs: Record<string, unknown>, ctx: Omit<NyxToolCallContext, 'kernel'>): Promise<ToolOutcome> {
     const tool = this.tools.get(name)
     if (ctx.allowedTools !== undefined && !ctx.allowedTools.has(name)) {
       return { ok: false, blocked: true, output: `Tool "${name}" is not available in this conversation.` }
@@ -179,9 +202,13 @@ export class ToolRegistry {
     if (tool === undefined) {
       return { ok: false, output: `Tool "${name}" is not registered.` }
     }
-    const hindrance = tool.cannot?.(rawArgs)
-    if (hindrance !== undefined) return { ok: false, output: hindrance }
     const callCtx: NyxToolCallContext = { ...ctx, kernel: this.kernel }
+    // Before anybody is asked, because a yes to a step that can't work would be for nothing.
+    const missing = await tool.missing?.(rawArgs)
+    if (missing !== undefined) {
+      this.kernel.emit('tools:missing', callCtx)
+      return { ok: false, output: missing }
+    }
     const preDecision = await this.kernel.runWaterfall<ToolPreExecuteRequest, ToolPreExecuteDecision>(
       'tools:pre-execute',
       { toolName: name, args: rawArgs, ctx: callCtx },
@@ -198,7 +225,7 @@ export class ToolRegistry {
     let textOutput = ''
     try {
       rawResult = await tool.execute(preDecision.args, callCtx)
-      textOutput = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null)
+      textOutput = textOf(rawResult)
     } catch (error) {
       ok = false
       textOutput = error instanceof Error ? error.message : String(error)
@@ -218,4 +245,12 @@ export class ToolRegistry {
       ...(ok ? { raw: rawResult } : {}),
     }
   }
+}
+
+/** What the model reads. Pictures go to it beside the text, and never as signs in it. */
+function textOf(result: unknown): string {
+  if (typeof result === 'string') return result
+  if (typeof result !== 'object' || result === null || !('__nyxAttachments' in result)) return JSON.stringify(result ?? null)
+  const { __nyxAttachments: _pictures, ...rest } = result as Record<string, unknown>
+  return typeof rest.page === 'string' && Object.keys(rest).length === 1 ? rest.page : JSON.stringify(rest)
 }

@@ -82,7 +82,7 @@ describe('the web', () => {
     expect(first.more).toMatch(/Go on with from: 20000\./)
     expect((await run('web_fetch', { url: 'https://8.8.8.8/long', from: 40_000 })).more).toBeUndefined()
     expect((await run('web_fetch', { url: 'https://8.8.8.8/latin' })).body).toBe('Grüße')
-    expect((await run('web_fetch', { url: 'https://8.8.8.8/shell' })).hint).toContain('browser_cdp')
+    expect((await run('web_fetch', { url: 'https://8.8.8.8/shell' })).hint).toContain('Open it with `browser`')
     expect(await run('web_fetch', { url: 'https://8.8.8.8/x.png' })).toMatchObject({ ok: false, error: 'This is no text but image/png.' })
     // Nothing in a request may lead back to the owner.
     expect(JSON.stringify(calls.map(call => call.init?.headers))).not.toMatch(/github|establishmyass/)

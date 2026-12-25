@@ -1,70 +1,27 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+# Starts the container of her browser: first the way out is limited to the internet, then everything runs as a user
+# without rights. If something is missing, the browser stays off and the log says why. Nyx works without it.
+set -eu
+as_user() { setpriv --reuid 10002 --regid 10002 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"; }
 
-export DISPLAY=:99
-PROFILE_DIR="${BROWSER_PROFILE_DIR:-/data/browser-profile}"
-RESOLUTION="${BROWSER_RESOLUTION:-1440x900x24}"
-CDP_PORT="${BROWSER_CDP_PORT:-9222}"
-CHROMIUM_PORT=9223
-NOVNC_PORT="${BROWSER_NOVNC_PORT:-6080}"
+chown 10002:10002 /data/browser-profile
+# The socket in this folder belongs to the group of the app. Only the owner of a folder may set its rights, so root takes
+# it back for that.
+chown 0:0 /run/nyx-browser
+chmod 2750 /run/nyx-browser
+chown 10002:10001 /run/nyx-browser
 
-mkdir -p "$PROFILE_DIR"
-
-# After a crash or an update these say that the screen and the profile are still in use by a container that is gone.
-rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 "$PROFILE_DIR"/Singleton*
-
-Xvfb "$DISPLAY" -screen 0 "$RESOLUTION" -nolisten tcp &
-XVFB_PID=$!
-
-# Wait briefly for Xvfb socket before launching VNC and Chromium.
-for _ in $(seq 1 20); do
-  if [ -e /tmp/.X11-unix/X99 ]; then
-    break
-  fi
-  sleep 0.25
-done
-
-if [ -n "${VNC_PASSWORD:-}" ]; then
-  mkdir -p "$HOME/.vnc"
-  x11vnc -storepasswd "$VNC_PASSWORD" "$HOME/.vnc/passwd" >/dev/null
-  VNC_AUTH_ARGS=(-rfbauth "$HOME/.vnc/passwd")
-else
-  VNC_AUTH_ARGS=(-nopw)
+problem="$(/usr/local/lib/nyx/close-network || echo 'the network rules could not be set')"
+if [ -z "$problem" ]; then
+  tried="$(as_user /usr/local/lib/nyx/try-network 2>&1 | tail -n 1 || true)"
+  if [ "$tried" != closed ]; then problem="from here it could reach $tried"; fi
 fi
-
-x11vnc -display "$DISPLAY" -forever -shared -localhost -rfbport 5900 "${VNC_AUTH_ARGS[@]}" &
-VNC_PID=$!
-
-websockify --web=/usr/share/novnc/ "0.0.0.0:${NOVNC_PORT}" 127.0.0.1:5900 &
-NOVNC_PID=$!
-
-# Chromium takes commands only from its own computer, so this passes them on to the internal network.
-socat "TCP-LISTEN:${CDP_PORT},fork,reuseaddr" "TCP:127.0.0.1:${CHROMIUM_PORT}" &
-CDP_PID=$!
-
-SANDBOX_ARGS=()
-if ! unshare --user true 2>/dev/null; then
-  if [ "${BROWSER_ALLOW_NO_SANDBOX:-false}" != "true" ]; then
-    echo "This server doesn't let Chromium lock its pages in, so the browser stays off. Nyx works without it." >&2
-    echo "Allow user namespaces on the server, or set BROWSER_ALLOW_NO_SANDBOX=true in .env to go without that protection." >&2
-    exec sleep infinity
+if ! as_user unshare --user true 2>/dev/null; then
+  if [ "${BROWSER_ALLOW_NO_SANDBOX:-false}" = true ]; then
+    export NYX_BROWSER_NO_SANDBOX=1
+  else
+    problem="this server doesn't let Chromium lock its pages in. Allow user namespaces on the server, or set BROWSER_ALLOW_NO_SANDBOX=true in .env to go without that protection"
   fi
-  SANDBOX_ARGS=(--no-sandbox)
 fi
-
-chromium "${SANDBOX_ARGS[@]}" \
-  --user-data-dir="$PROFILE_DIR" \
-  --no-first-run \
-  --no-default-browser-check \
-  --disable-dev-shm-usage \
-  --disable-gpu \
-  --remote-debugging-port="$CHROMIUM_PORT" \
-  about:blank &
-CHROME_PID=$!
-
-cleanup() {
-  kill "$CHROME_PID" "$CDP_PID" "$NOVNC_PID" "$VNC_PID" "$XVFB_PID" 2>/dev/null || true
-}
-trap cleanup TERM INT EXIT
-
-wait -n "$CHROME_PID" "$CDP_PID" "$NOVNC_PID" "$VNC_PID" "$XVFB_PID"
+export NYX_NETWORK_PROBLEM="$problem" HOME=/data/browser-profile
+exec setpriv --reuid 10002 --regid 10002 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- node --disable-sigusr1 /app/packages/browser/dist/door/keeper.js

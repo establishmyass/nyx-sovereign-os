@@ -132,7 +132,7 @@ describe('@nyx-os/llm', () => {
       {
         role: 'tool' as const,
         toolCallId: 'tc_1',
-        toolName: 'browser_cdp',
+        toolName: 'browser',
         content: '{"ok":true}',
         attachments: [{ kind: 'image' as const, mimeType: 'image/png', dataBase64: 'AAABBB' }],
       },

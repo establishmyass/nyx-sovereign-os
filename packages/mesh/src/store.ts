@@ -19,6 +19,8 @@ import type {
 /** Valid device node identifier grammar. */
 export const MESH_NODE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{1,47}$/
 
+/** A computer that only tells that it is on, and which AI model runs there. Nothing listens for commands. */
+export const ONLY_TELLS = 'https://device.local/heartbeat'
 const VALID_KINDS = new Set<MeshNodeKind>(['ssh', 'webhook-device', 'tailscale-peer', 'iot-hub'])
 const VALID_PLATFORMS = new Set<MeshPlatform>(['linux', 'macos', 'windows', 'ios', 'android', 'iot'])
 const VALID_STATUSES = new Set<MeshNodeStatus>(['online', 'idle', 'offline'])
@@ -220,8 +222,8 @@ export class MeshStore {
     const platform: MeshPlatform = input.platform !== undefined && VALID_PLATFORMS.has(input.platform) ? input.platform : 'ios'
     this.db.prepare(`
       INSERT INTO mesh_nodes (id, name, kind, platform, endpoint, secret_ref, capabilities_json, status, last_seen_at, telemetry_json, created_at, updated_at)
-      VALUES (?, ?, 'webhook-device', ?, 'https://device.local/heartbeat', '', '["heartbeat"]', ?, ?, ?, ?, ?)
-    `).run(id, name, platform, status, now, telemetryJson, now, now)
+      VALUES (?, ?, 'webhook-device', ?, ?, '', '["heartbeat"]', ?, ?, ?, ?, ?)
+    `).run(id, name, platform, ONLY_TELLS, status, now, telemetryJson, now, now)
     const created = this.getNode(id)
     if (created === undefined) throw new MeshError(`Failed to create heartbeat node "${id}".`)
     return created

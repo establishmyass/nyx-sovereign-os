@@ -50,6 +50,23 @@ jobs:
       - if: failure()
         run: sudo tail -n 50 /tmp/check-mail/*.log
 
+  # Her browser on pages that are hard for programs, and the owner's logins in it, with a real Chrome.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: node scripts/check-browser/check.mjs google-chrome
+
   # The server setup from deploy/vps, started the way the guide says, with a stand-in for the AI model.
   server:
     runs-on: ubuntu-latest
@@ -69,7 +86,7 @@ jobs:
         run: |
           cp .env.example .env
           chmod 600 .env
-          sed -i 's/^SOVEREIGN_DOMAIN=.*/SOVEREIGN_DOMAIN=localhost/; s/^VNC_PASSWORD=.*/VNC_PASSWORD=check123/; s/^DEEPSEEK_API_KEY=.*/DEEPSEEK_API_KEY=standin-key/; s|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://host.docker.internal:4010/v1|' .env
+          sed -i 's/^SOVEREIGN_DOMAIN=.*/SOVEREIGN_DOMAIN=localhost/; s/^DEEPSEEK_API_KEY=.*/DEEPSEEK_API_KEY=standin-key/; s|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://host.docker.internal:4010/v1|' .env
       # Some of GitHub's computers use port 443 of 127.0.0.2 themselves, and then nobody can have it on all addresses.
       - run: echo 'NYX_WEB_LISTEN=127.0.0.1:' >> deploy/vps/.env
       - run: ./install.sh --mode docker

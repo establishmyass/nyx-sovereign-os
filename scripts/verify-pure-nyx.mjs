@@ -25,6 +25,8 @@ const STARTS_PROGRAMS = new Set([
   // ssh to a computer of the owner.
   'packages/agent/src/weapons/core-weapons.ts',
   'packages/mesh/src/dispatch.ts',
+  // Chromium and its screen. This part runs in the container of her browser, where nothing else of her is.
+  'packages/browser/src/door/keeper.ts',
 ])
 
 const violations = []

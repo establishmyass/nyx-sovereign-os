@@ -158,7 +158,7 @@ describe('what she sees and does every day', () => {
     os.kernel.on('sentinel:approval-requested', () => { asked += 1 })
     expect(await say('Tell me on Telegram when it is done')).toBe('It is done.')
     expect(asked).toBe(0)
-    expect(seen(1)).toContain('telegram isn\'t connected. No messaging app is')
+    expect(seen(1)).toContain('No chat app is connected.')
   })
 
   it('keeps alerts from the quiet hours through a restart', async () => {

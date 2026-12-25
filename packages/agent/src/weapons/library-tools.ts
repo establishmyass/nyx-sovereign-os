@@ -53,8 +53,8 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
       parameters: {
         title: { type: 'string', description: 'Needed for a new page.' },
         kind: { type: 'string', enum: PAGE_KINDS, description: 'Needed for a new page. A part of HTML without <html> gets a clean style for phones, light and dark. Nothing loads from the internet, so put all styles, scripts and pictures (data:) inside.' },
-        content: { type: 'string' },
-        id: { type: 'string', description: 'The page to change.' },
+        content: { type: 'string', description: 'The whole page.' },
+        id: { type: 'string', description: 'The page to change, from library_look.' },
         find: { type: 'string', description: 'Text that stands in the page exactly once.' },
         replace: { type: 'string' },
         uses: { type: 'array', items: { type: 'string' }, description: 'Ids of trackers that an HTML page shows. Their rows are always fresh in window.nyx.trackers["Title"].rows, a list of {"Column": value}.' },
@@ -103,7 +103,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
       name: 'tracker_change',
       description: 'Add, change or remove rows of a tracker, or change its columns. When the owner mentions something that belongs into one of their trackers, add it there. See the rows with library_look first when you change or remove some.',
       parameters: {
-        id: { type: 'string', required: true },
+        id: { type: 'string', required: true, description: 'From library_look.' },
         add: { type: 'array', items: { type: 'object' }, description: 'New rows, each like {"Column": value}.' },
         change: { type: 'array', items: { type: 'object' }, description: 'Each like {"row": 12, "values": {"Column": value}}. An empty value clears a cell.' },
         remove: { type: 'array', items: { type: 'integer' }, description: 'Numbers of rows.' },
@@ -138,7 +138,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
     }),
     defineTool({
       name: 'library_look',
-      description: 'See the owner\'s pages and trackers, or with an id read one of them.',
+      description: 'List the owner\'s pages and trackers in the library, or with an id read one of them. Files of your workspace are in fs_list.',
       parameters: { id: { type: 'string' } },
       execute: (args) => {
         if (typeof args.id === 'string' && args.id.trim() !== '') return whole(args.id.trim())
@@ -150,8 +150,9 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
     }),
     defineTool({
       name: 'library_share',
-      description: 'Make a link to a page or tracker that anybody who has it can open, without a sign-in, until it ends. Only when the owner wants to show it to others.',
-      parameters: { id: { type: 'string', required: true }, hours: { type: 'number', description: 'How long the link works. 72 without it, 720 at most.' } },
+      description: 'Make a link to a page or tracker that anybody who has it can open, without a sign-in, until it ends. Only when the owner wants to show it to others. The owner opens their own pages without a link.',
+      worksWith: () => ctx.address() ?? 'no address of the server that others can open. The owner sets one in the app under Settings, Her address',
+      parameters: { id: { type: 'string', required: true, description: 'From library_look.' }, hours: { type: 'number', description: 'How long the link works. 72 without it, 720 at most.' } },
       describe: args => `"${titleOf(String(args.id ?? ''))}"\nFor ${typeof args.hours === 'number' ? args.hours : 72} hours.${(library.getPage(String(args.id ?? ''))?.uses ?? []).map(id => `\nIt also shows "${titleOf(id)}".`).join('')}`,
       execute: (args) => {
         const id = String(args.id ?? '')

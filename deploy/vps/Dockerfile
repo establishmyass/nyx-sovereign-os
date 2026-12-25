@@ -1,6 +1,7 @@
 # The images for your own server.
 # `runtime` is Nyx herself. She runs as a user without rights (10001).
 # `workspace` is where she runs programs and keeps files. It holds nothing of hers, and her programs run as another user (10003). Each plugin's program has a user of its own there.
+# `browser` is her Chromium, as a third user (10002).
 
 FROM node:24-trixie-slim AS builder
 
@@ -61,6 +62,31 @@ COPY --from=builder /app/packages/workspace /app/packages/workspace
 WORKDIR /workspace
 CMD ["/usr/local/lib/nyx/entrypoint.sh"]
 
+FROM node:24-trixie-slim AS browser
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      chromium \
+      fonts-liberation \
+      fonts-noto-cjk \
+      fonts-noto-color-emoji \
+      iproute2 \
+      nftables \
+      python3 \
+      xvfb \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --gid 10002 vault \
+  && useradd --uid 10002 --gid 10002 --home-dir /data/browser-profile --create-home --shell /bin/sh vault \
+  && mkdir -p /data/files && chown 10002:10002 /data/files \
+  && mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+
+COPY deploy/vps/workspace/close-network deploy/vps/workspace/try-network /usr/local/lib/nyx/
+COPY deploy/vps/browser/entrypoint.sh /usr/local/lib/nyx/entrypoint.sh
+COPY deploy/vps/browser/policies.json /etc/chromium/policies/managed/nyx.json
+COPY --from=builder /app/packages/browser /app/packages/browser
+
+CMD ["/usr/local/lib/nyx/entrypoint.sh"]
+
 FROM node:24-trixie-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -83,7 +109,6 @@ ENV NODE_ENV=production
 ENV NYX_HOME=/data/sovereign
 # Without the container for her workspace. Never point it at /app, which holds her own program.
 ENV NYX_WORKSPACE=/data/sovereign/workspace
-ENV NYX_CDP_URL=http://browser-vault:9222
 
 RUN chmod +x /app/deploy/vps/entrypoint.sh /app/deploy/vps/install.sh /app/deploy/vps/sovereignctl
 

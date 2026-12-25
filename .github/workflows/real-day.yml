@@ -9,6 +9,7 @@ name: A day with a real AI model
 #   git push origin HEAD:refs/heads/try/only-first-<name>  only the first hours of a new owner, about 3 cents
 #   git push origin HEAD:refs/heads/try/only-learn-<name>  corrections, a night, and what she makes of them, about 2 cents
 #   git push origin HEAD:refs/heads/try/only-plugins-<name>  a plugin and skills that the owner added, about 2 cents
+#   git push origin HEAD:refs/heads/try/only-browser-<name>  orders, appointments and sign-ins on made-up websites, about 5 cents
 #   git push origin HEAD:refs/heads/try/only-files-<name>  a picture and a big table to work on, about 1 cent
 #
 # What both said stands in the log of the step "The day".
@@ -27,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        day: ${{ fromJSON(startsWith(github.ref_name, 'try/only-work') && '["work"]' || startsWith(github.ref_name, 'try/only-first') && '["first"]' || startsWith(github.ref_name, 'try/only-learn') && '["learn"]' || startsWith(github.ref_name, 'try/only-plugins') && '["plugins"]' || startsWith(github.ref_name, 'try/only-files') && '["files"]' || '["work","first"]') }}
+        day: ${{ fromJSON(startsWith(github.ref_name, 'try/only-work') && '["work"]' || startsWith(github.ref_name, 'try/only-first') && '["first"]' || startsWith(github.ref_name, 'try/only-learn') && '["learn"]' || startsWith(github.ref_name, 'try/only-plugins') && '["plugins"]' || startsWith(github.ref_name, 'try/only-browser') && '["browser"]' || startsWith(github.ref_name, 'try/only-files') && '["files"]' || '["work","first"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

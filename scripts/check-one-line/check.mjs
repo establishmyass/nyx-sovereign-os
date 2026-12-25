@@ -44,6 +44,9 @@ async function until(what, attempt, seconds = 60) {
   throw new Error(`${what} didn't happen within ${seconds} seconds.${problem === undefined ? '' : ` ${problem.cause ?? problem}`}`)
 }
 
+/** A program for Node in her container. */
+const runInside = code => run(`echo ${Buffer.from(code).toString('base64')} | base64 -d | docker exec -i sovereign-agent node --input-type=module -`)
+
 /** A command as root, without a terminal. */
 const run = command => execFileSync('ssh', [...SSH, `${user}@${server}`, user === 'root' ? command : `sudo sh -c '${command.replaceAll('\'', '\'\\\'\'')}'`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
 
@@ -198,6 +201,15 @@ try {
   if (kind === 'older') {
     check((await openPorts()).startsWith('22 80 443 9000'), 'the version from before leaves the web ports and other programs open')
     run('docker exec sovereign-agent sh -c "mkdir -p /data/sovereign/workspace/trip && echo Lisbon > /data/sovereign/workspace/trip/plan.md"')
+    // A sign-in in the browser of that version, which had another container and listened at a port.
+    await until('The browser from before', () => runInside(`
+      import { lookup } from 'node:dns/promises'
+      const about = await fetch(\`http://\${(await lookup('browser-vault')).address}:9222/json/version\`)
+      const line = new WebSocket((await about.json()).webSocketDebuggerUrl)
+      line.onopen = () => line.send(JSON.stringify({ id: 1, method: 'Storage.setCookies', params: { cookies: [{ name: 'nyx-check', value: 'kept', domain: 'example.com', path: '/', secure: true, expires: Math.round(Date.now() / 1000) + 86400 }] } }))
+      line.onmessage = ({ data }) => { console.log(data); process.exit(0) }`).includes('"result":{}'), 90)
+    // It wrote that down after half a minute at the latest.
+    await wait(35_000)
     run(`git -C /srv/nyx.git update-ref refs/heads/main ${process.env.COMMIT}`)
     const updated = await talk('nyx update', [['Go on? [Y/n]', ''], ['Go on with the firewall? [Y/n]', ''], ['[close/keep]', 'close']], 1200)
     check(updated.includes('SSH, port 22') && updated.includes('The firewall is on.'), 'an update turns the firewall on, and says so first')
@@ -254,6 +266,15 @@ try {
   console.log('ok  her workspace is apart from the rest of the server')
   await until('Her browser', () => run('docker inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy', 90)
   console.log('ok  her browser runs')
+  if (kind === 'older') {
+    const cookies = runInside(`
+      import { Connection } from '/app/packages/browser/dist/cdp.js'
+      const line = new Connection(() => {})
+      await line.open({ door: '/run/nyx-browser' }, () => {})
+      console.log(JSON.stringify(await line.send('Storage.getCookies')))
+      process.exit(0)`)
+    check(cookies.includes('nyx-check') && cookies.includes('kept'), 'and goes on with the sign-ins of the browser from before', cookies)
+  }
 
   // ── What the app changes ──
   await call('/api/nyx/her', { agentName: 'Stella' })

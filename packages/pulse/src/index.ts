@@ -113,12 +113,12 @@ export class NyxPulseService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'pulse_notify',
-            description: 'Alert the owner on their phone and computer. Only for something that they would want to know now. `low` and `normal` wait until their quiet hours are over.',
+            description: 'Alert the owner on the devices where they allowed alerts, and in Telegram when it is connected. Only for something that they would want to know now, because your answer in this chat reaches them anyway. In their quiet hours `low` and `normal` wait until these are over.',
             parameters: {
-              title: { type: 'string', required: true },
+              title: { type: 'string', required: true, description: 'A few words.' },
               body: { type: 'string', required: true },
-              urgency: { type: 'string', enum: ['low', 'normal', 'high', 'critical'] },
-              source: { type: 'string' },
+              urgency: { type: 'string', enum: ['low', 'normal', 'high', 'critical'], description: 'normal without it. high and critical also come in the quiet hours.' },
+              source: { type: 'string', description: 'Leave it out.' },
             },
             execute: async args => this.notify({
               title: String(args.title ?? ''),
@@ -129,7 +129,7 @@ export class NyxPulseService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'pulse_status',
-            description: 'See how the server is doing: processor, memory, disk, and recent alerts.',
+            description: 'See how busy the computer is that you run on (processor, memory, disk), the owner\'s quiet hours and the latest alerts. Updates, services and logs of a server belong to server care.',
             parameters: {},
             execute: () => ({
               health: this.health(),

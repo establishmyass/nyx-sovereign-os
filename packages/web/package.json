@@ -6,10 +6,16 @@
   "license": "MIT",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
   "dependencies": {
     "@nyx-os/agent": "workspace:*",
     "@nyx-os/auth": "workspace:*",
+    "@nyx-os/browser": "workspace:*",
     "@nyx-os/channels": "workspace:*",
     "@nyx-os/forge": "workspace:*",
     "@nyx-os/kernel": "workspace:*",

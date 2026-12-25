@@ -6,13 +6,14 @@
 
 import type { NyxToolSchema } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
+import { areaOf, isFromPlugin } from './abilities.ts'
 
 /** What nearly every conversation may need. A short list costs less and leads to better choices. */
 const EVERYDAY_TOOLS = new Set<string>([
   'tool_search',
   'web_search',
   'web_fetch',
-  'browser_cdp',
+  'browser',
   'bash_exec',
   'process_manage',
   'fs_read',
@@ -63,8 +64,7 @@ const ROLE_PREFIXES: Partial<Record<ModelRoleId, readonly string[]>> = {
 }
 
 /** Tools that the owner added: plugins, and tools that she made with them. */
-const isAdded = (name: string): boolean => name.startsWith('custom_') || name.startsWith('mcp_') && !BUILT_IN_MCP_TOOLS.has(name)
-const BUILT_IN_MCP_TOOLS = new Set(['mcp_connect_server', 'mcp_list_servers', 'mcp_remove_server', 'mcp_sync_tools'])
+const isAdded = (name: string): boolean => name.startsWith('custom_') || isFromPlugin(name)
 /** With more plugins than this, she finds their tools with `tool_search`. */
 const MAX_ADDED_TOOLS = 40
 
@@ -99,25 +99,22 @@ export function searchToolSchemas(
   query: string,
   limit: number = 10,
 ): NyxToolSchema[] {
-  const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2 && !FILLER.has(word))
-  if (words.length === 0) return []
+  const words = [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}]+/u))].filter(word => word.length > 1 && !FILLER.has(word))
+  const scores = new Map<string, number>()
+  const texts = allSchemas.map(({ name, description, inputSchema }) => ({ name, inName: spaced(name), about: spaced(`${description} ${areaOf(name) ?? ''}`), details: spaced(JSON.stringify(inputSchema)) }))
+  for (const word of words) {
+    // "lights" finds "light", and "commit" finds "commits". "off" doesn't find "handoff".
+    const stem = ` ${word.length > 4 ? word.replace(/(?:ing|es|s)$/, '') : word}`
+    const fits = (text: string): number => text.includes(` ${word} `) ? 1.5 : text.includes(stem) ? 1 : 0
+    const found = texts.map(({ name, inName, about, details }) => ({ name, score: 3 * fits(inName) || fits(about) || 0.5 * fits(details) })).filter(({ score }) => score > 0)
+    // A word that stands nearly everywhere says little.
+    for (const { name, score } of found) scores.set(name, (scores.get(name) ?? 0) + score * Math.log2(1 + texts.length / found.length))
+  }
   return allSchemas
-    .map((schema) => {
-      const name = schema.name.toLowerCase()
-      const about = schema.description.toLowerCase()
-      let score = 0
-      for (const word of words) {
-        // "lights" finds "light", and "commit" finds "commits".
-        const stem = word.length > 4 ? word.replace(/(?:ing|es|s)$/, '') : word
-        if (name.includes(stem)) score += 3
-        if (about.includes(stem)) score += 1
-      }
-      return { schema, score }
-    })
-    .filter(item => item.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .filter(schema => scores.has(schema.name))
+    .sort((a, b) => (scores.get(b.name) ?? 0) - (scores.get(a.name) ?? 0))
     .slice(0, Math.max(1, Math.min(25, limit)))
-    .map(item => item.schema)
 }
 
-const FILLER = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'tool', 'tools', 'use', 'how', 'can', 'you', 'your', 'one', 'all', 'any', 'owner'])
+const spaced = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `
+const FILLER = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'as', 'is', 'it', 'me', 'my', 'we', 'do', 'if', 'for', 'with', 'from', 'that', 'this', 'use', 'how', 'can', 'you', 'your', 'one', 'all', 'any', 'owner'])

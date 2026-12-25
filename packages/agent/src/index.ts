@@ -14,15 +14,19 @@ import {
   BaseNyxService,
   defineTool,
   publicAddress,
+  toolToJsonSchema,
   type CredentialsVault,
   type Disposer,
   type NyxKernel,
   type NyxService,
+  type NyxTool,
+  type NyxToolSchema,
   type SettingsStore,
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import { LlmAnswerError, explainLlmProblem, type LlmAttachment, type LlmMessage, type LlmToolCall, type NyxLlmService, type ReasoningEffort } from '@nyx-os/llm'
+import { HerBrowser, LoginBook, createBrowserTool, type BrowserAddress } from '@nyx-os/browser'
 import { showRule, type NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
@@ -84,23 +88,17 @@ import {
 import { LOOK_BACK_PROMPT, createLearningTool, ownWords, readLookBack, renderLookBack, wishesIn, type LookBackInput } from './learning.ts'
 import { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry } from './skills.ts'
 import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
+import { AREAS, showAbilities, stateOf, type AbsentTool } from './abilities.ts'
 import { searchToolSchemas, selectToolsForTurn } from './tool-router.ts'
-import {
-  MinimalCdpClient,
-  captureRawBrowserFrame,
-  createBrowserCdpTool,
-  dispatchBrowserRemoteInput,
-  executeBrowserCdpAction,
-  type BrowserRemoteInput,
-} from './weapons/browser-cdp.ts'
 import { createLibraryTools } from './weapons/library-tools.ts'
 import { createCoreWeapons } from './weapons/core-weapons.ts'
-import { createServerCareTools } from './weapons/server-care.ts'
+import { NO_SERVER_CARE, createServerCareTools } from './weapons/server-care.ts'
 import { assertSafeExternalUrl } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export { ReceivedFiles } from './received-files.ts'
 export { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from './owner-time.ts'
+export { AREAS, areaOf } from './abilities.ts'
 export { trySearch, type SearchTrial } from './weapons/web.ts'
 export { SERVER_CARE_OFF, askServerCare, createServerCareTools } from './weapons/server-care.ts'
 export {
@@ -108,19 +106,14 @@ export {
   LibraryStore,
   LostCellsError,
   AudienceMismatchError,
-  MinimalCdpClient,
   SkillStore,
   TeammateStore,
   assertReadOnlySql,
   assertSafeExternalUrl,
   assertSafeFilePath,
   buildSanitizedChildEnv,
-  captureRawBrowserFrame,
   computeNextCronRunMs,
-  createBrowserCdpTool,
   createCoreWeapons,
-  dispatchBrowserRemoteInput,
-  executeBrowserCdpAction,
   extractCompanionSignals,
   extractDocumentText,
   extractReadableHtml,
@@ -138,7 +131,6 @@ export {
   wrapSandboxedCommand,
   type ArtifactKind,
   type ArtifactRecord,
-  type BrowserRemoteInput,
   type ChatAudience,
   type CellValue,
   type SavedRow,
@@ -257,9 +249,10 @@ export interface NyxAgentOptions {
   readonly workspaceRoot?: string
   readonly skillsDir?: string
   readonly artifactsDir?: string
+  /** Where her browser is. Without it, the debugging port of a browser on this computer. */
+  readonly browser?: BrowserAddress
   /** Where files stay that the owner attaches. Without it she reads their text, and can't get at the file. */
   readonly receivedDir?: string
-  readonly cdpUrl?: string
   readonly maxSteps?: number
   readonly schedulerIntervalMs?: number
   readonly registerTools?: boolean
@@ -386,20 +379,6 @@ function extractAttachmentsFromRaw(raw: unknown): LlmAttachment[] {
   )
 }
 
-function stripInternalAttachmentField(output: string): string {
-  if (!output.includes('__nyxAttachments')) return output
-  try {
-    const parsed = JSON.parse(output) as Record<string, unknown>
-    if ('__nyxAttachments' in parsed) {
-      const { __nyxAttachments: _removed, ...clean } = parsed
-      return JSON.stringify(clean)
-    }
-  } catch {
-    // Return original text when not JSON.
-  }
-  return output
-}
-
 export class NyxAgentService extends BaseNyxService {
   private readonly opts: NyxAgentOptions
   private readonly disposers: Disposer[] = []
@@ -422,6 +401,7 @@ export class NyxAgentService extends BaseNyxService {
   private libraryInstance: LibraryStore | undefined
   private received: ReceivedFiles | undefined
   private workspaceInstance: Workspace | undefined
+  private browserInstance: HerBrowser | undefined
   /** When each plan with an address was called last, so that nobody can keep her busy. */
   private readonly hookCalls = new Map<string, number>()
   private schedulerTimer: ReturnType<typeof setInterval> | undefined
@@ -474,8 +454,18 @@ export class NyxAgentService extends BaseNyxService {
     return this.workspaceInstance
   }
 
-  get cdpBaseUrl(): string {
-    return this.opts.cdpUrl ?? this.resolveSecret('NYX_CDP_URL') ?? this.resolveSecret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222'
+  /** Her browser, with the owner's website logins. It connects when it is used for the first time. */
+  get browser(): HerBrowser {
+    const kernel = (): NyxKernel => {
+      if (this.kernelRef === undefined) throw new Error('She is not running.')
+      return this.kernelRef
+    }
+    this.browserInstance ??= new HerBrowser({
+      address: this.opts.browser ?? { url: this.resolveSecret('NYX_CDP_URL') ?? this.resolveSecret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222' },
+      workspace: () => this.workspace,
+      logins: new LoginBook(() => kernel().require<CredentialsVault>('vault'), () => kernel().require<SettingsStore>('settings')),
+    })
+    return this.browserInstance
   }
 
   override start(kernel: NyxKernel): void {
@@ -506,12 +496,17 @@ export class NyxAgentService extends BaseNyxService {
     this.libraryInstance = new LibraryStore({ artifactsDir, dbPath })
     this.received = this.opts.receivedDir === undefined ? undefined : new ReceivedFiles(this.opts.receivedDir)
 
-    const place = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({
+    // Both hardly ever change, so they stand at the front, where the provider can keep them.
+    const place = kernel.get<SystemPromptRegistry>('prompts')?.registerSection({
       name: 'nyx:workspace',
-      order: 135,
-      render: () => this.workspace.isSeparate()
-        ? `Your workspace is the folder ${this.workspace.root}, in a container of your own with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with apt-get, pip or npm. The owner's memory, keys, accounts and home network can't be reached from there. What you make for the owner in it, they find in the app under Library.`
-        : `Your workspace is the folder ${this.workspace.root}. Your files belong there. A path without a slash in front starts in it.`,
+      order: -900,
+      render: () => [
+        '## What you have',
+        this.workspace.isSeparate()
+          ? `- **A workspace:** the folder ${this.workspace.root}, in a container of your own with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with apt-get, pip or npm. The owner's memory, keys, accounts and home network can't be reached from there. What you make for the owner in it, they find in the app under Library.`
+          : `- **A workspace:** the folder ${this.workspace.root}. Your files belong there. A path without a slash in front starts in it.`,
+        ...(this.browser.isThere ? ['- **A browser** of your own, with mouse and keyboard, for websites that need more than reading.'] : []),
+      ].join('\n'),
     })
     if (place !== undefined) this.disposers.push(place)
     const context = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({
@@ -524,6 +519,8 @@ export class NyxAgentService extends BaseNyxService {
     })
     const together = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:together', order: 120, render: () => this.renderTogether() })
     for (const each of [context, together]) if (each !== undefined) this.disposers.push(each)
+
+    this.disposers.push(() => { this.browserInstance?.close(); this.browserInstance = undefined })
 
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
@@ -552,35 +549,28 @@ export class NyxAgentService extends BaseNyxService {
         for (const tool of core) {
           this.disposers.push(tools.register(tool))
         }
-        // Only the setup for a server names this door. On other computers she has no such tools.
-        const socketPath = this.resolveSecret('NYX_SERVER_CARE_SOCKET')
-        if (socketPath !== undefined && socketPath !== '') {
-          for (const tool of createServerCareTools({ socketPath, sentinel: () => this.kernelRef?.get<NyxSentinelService>('sentinel'), ownerTimeZone: () => this.ownerTimeZone() })) this.disposers.push(tools.register(tool))
-        }
+        const socketPath = this.resolveSecret('NYX_SERVER_CARE_SOCKET') ?? ''
+        const serverCare = createServerCareTools({ socketPath, sentinel: () => this.kernelRef?.get<NyxSentinelService>('sentinel'), ownerTimeZone: () => this.ownerTimeZone() })
+        // Only the setup for a server names this door. On other computers she has no such tools, and knows why.
+        const absent: AbsentTool[] = socketPath === '' ? serverCare.map(tool => ({ tool, needs: NO_SERVER_CARE })) : []
+        if (socketPath !== '') for (const tool of serverCare) this.disposers.push(tools.register(tool))
+        void this.browser.missing()
         this.disposers.push(
-          tools.register(createBrowserCdpTool(this.cdpBaseUrl, {
-            onHumanTakeover: async ({ url, reason, sessionId, signal }) => {
-              kernel.emit('browser:takeover-requested', { url, reason, sessionId })
+          tools.register(createBrowserTool(this.browser, {
+            handOver: async ({ url, reason, sessionId, signal }) => {
               const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
-              if (sentinel !== undefined) {
-                const decision = await sentinel.askOwner({
-                  sessionId,
-                  toolName: 'browser_cdp:takeover',
-                  reason,
-                  detail: url,
-                }, signal)
-                return { approved: decision === 'approved', note: `human:${decision}` }
-              }
-              return { approved: true, note: 'takeover-notified' }
+              if (sentinel === undefined) throw new Error('Nobody can be asked here.')
+              kernel.emit('browser:takeover-requested', { url, reason, sessionId })
+              return await sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000 }, signal) === 'approved'
             },
           })),
           tools.register(defineTool({
             name: 'subagent_delegate',
-            description: 'Give a clear part of a job to a helper that works on its own and reports back. Say everything it needs, because it doesn\'t see this conversation.',
+            description: 'Give a clear part of a job to a helper that works on its own and reports back. Several that you call at once work side by side. Say everything it needs, because it doesn\'t see this conversation.',
             parameters: {
-              role: { type: 'string', required: true, enum: VALID_ROLES },
+              role: { type: 'string', required: true, enum: VALID_ROLES, description: 'The kind of work. It decides which AI model does it.' },
               task: { type: 'string', required: true },
-              maxSteps: { type: 'integer' },
+              maxSteps: { type: 'integer', description: '6 without it, 12 at most.' },
             },
             execute: async (args, callCtx) => {
               const role = String(args.role ?? 'coder') as ModelRoleId
@@ -600,16 +590,16 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'teammate_manage',
-            description: 'Create, change, list or remove helpers that stay: each with a name, a role, its own folder, the tools it may use and a daily budget.',
+            description: 'Create, change, list or remove helpers that stay: each with a name, a job, a chat with the owner, its own folder, the tools it may use and a daily limit. For one task now, subagent_delegate needs no such helper.',
             parameters: {
               op: { type: 'string', required: true, enum: ['create', 'list', 'update', 'delete'] },
-              id: { type: 'string' },
+              id: { type: 'string', description: 'For update and delete: from op: list.' },
               name: { type: 'string' },
-              role: { type: 'string', enum: VALID_ROLES },
-              personaPrompt: { type: 'string' },
-              allowedTools: { type: 'array', items: { type: 'string' } },
-              dailyBudgetUsd: { type: 'number' },
-              handoffTargets: { type: 'array', items: { type: 'string' } },
+              role: { type: 'string', enum: VALID_ROLES, description: 'Decides which AI model it thinks with.' },
+              personaPrompt: { type: 'string', description: 'Its job, in full sentences to it.' },
+              allowedTools: { type: 'array', items: { type: 'string' }, description: 'Names of tools. Without it, all of yours.' },
+              dailyBudgetUsd: { type: 'number', description: 'Dollars that it may use in a day. 5 without it, and 0 is no limit.' },
+              handoffTargets: { type: 'array', items: { type: 'string' }, description: 'Ids of the helpers to which it may hand work on. Without it, all.' },
             },
             execute: (args) => {
               const op = String(args.op ?? 'list')
@@ -633,13 +623,13 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'teammate_handoff',
-            description: 'Give a task to one of your lasting helpers by name.',
+            description: 'Give a task to one of your lasting helpers and get its answer. It doesn\'t see this conversation. teammate_manage lists them.',
             parameters: {
-              fromTeammateId: { type: 'string' },
-              toTeammateId: { type: 'string', required: true },
+              fromTeammateId: { type: 'string', description: 'Only when you are a helper yourself: your id.' },
+              toTeammateId: { type: 'string', required: true, description: 'Its id, not its name.' },
               task: { type: 'string', required: true },
-              context: { type: 'string' },
-              hop: { type: 'integer' },
+              context: { type: 'string', description: 'What it has to know for that.' },
+              hop: { type: 'integer', description: 'When the task was handed to you: one more than there.' },
             },
             execute: async (args, callCtx) => this.handoffToTeammate({
               ...(typeof args.fromTeammateId === 'string' && args.fromTeammateId.length > 0 ? { fromTeammateId: args.fromTeammateId } : {}),
@@ -654,12 +644,12 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skill_crystallize',
-            description: 'Save how you did a job that worked as a skill for the next time.',
+            description: 'Save how a kind of job is done as a skill, so that you do it the same way the next time. A change to one that is there already waits until the owner has seen it.',
             parameters: {
               name: { type: 'string', required: true },
-              description: { type: 'string', required: true },
-              triggers: { type: 'array', required: true, items: { type: 'string' } },
-              stepsMarkdown: { type: 'string', required: true },
+              description: { type: 'string', required: true, description: 'When it helps, in one sentence.' },
+              triggers: { type: 'array', required: true, items: { type: 'string' }, description: 'Words in the owner\'s message that bring it to mind.' },
+              stepsMarkdown: { type: 'string', required: true, description: 'The steps, as you want to read them then.' },
             },
             execute: (args, callCtx) => this.crystallizeSkill({
               name: String(args.name ?? ''),
@@ -671,7 +661,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skill_list',
-            description: 'List your skills and changes to them that wait for the owner.',
+            description: 'List your skills, and the changes to them that wait for the owner. Ready ones the owner picks in the app under Connections, Skills.',
             parameters: {},
             execute: () => ({ skills: this.listSkills(), pendingDiffs: this.listPendingSkillDiffs() }),
           })),
@@ -683,9 +673,9 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skill_decide_diff',
-            description: 'Accept or refuse a waiting change to a skill, as the owner said.',
+            description: 'Accept or refuse a waiting change to a skill, as the owner said in the chat. Accepting always asks them once more.',
             parameters: {
-              diffId: { type: 'string', required: true },
+              diffId: { type: 'string', required: true, description: 'From skill_list.' },
               decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
             },
             describe: (args) => {
@@ -699,24 +689,27 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'tool_search',
-            description: 'Find more tools by saying in a few words what you want to do. You see only the everyday tools. There are others for: long jobs in the background (missions), helpers with their own role (teammates), the owner\'s other computers, smart home, Git, screen sharing, plugins and own tools, skills (how the owner wants a kind of job done), drafts and purchases, models and their cost, and security. You can use the tools it finds from your next step on.',
+            description: `Find more tools by saying in a few words what you want to do. You see only the everyday ones. The areas are: ${AREAS.map(([area]) => area.toLowerCase()).join('; ')}. You can use what it finds from your next step on, unless \`missing\` says what it still needs. Without a query you get everything that you can do, with what is connected and what is missing.`,
             parameters: {
-              query: { type: 'string', required: true },
-              limit: { type: 'integer' },
+              query: { type: 'string', description: 'In English, such as "turn off a light", or the name of a tool.' },
+              limit: { type: 'integer', description: '10 without it, 25 at most.' },
             },
-            execute: (args, callCtx) => {
-              const found = searchToolSchemas(
-                tools.toJsonSchemas().filter(schema => schema.name !== 'tool_search'),
-                String(args.query ?? ''),
-                typeof args.limit === 'number' ? args.limit : 10,
-              )
+            execute: async (args, callCtx) => {
+              const usable = tools.list().filter(tool => callCtx.allowedTools?.has(tool.name) !== false)
+              // A helper with a few tools of its own needn't hear what the others are.
+              const others = callCtx.allowedTools === undefined ? absent : []
+              const query = String(args.query ?? '').trim()
+              if (query === '') return showAbilities(usable, others)
+              const known = [...usable.filter(tool => tool.name !== 'tool_search'), ...others.map(({ tool, needs }) => ({ ...tool, missing: () => needs }))]
+              const found = searchToolSchemas(known.map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>)), query, typeof args.limit === 'number' ? args.limit : 10)
               let bucket = this.sessionUnlockedTools.get(callCtx.sessionId)
               if (bucket === undefined) {
                 bucket = new Set<string>()
                 this.sessionUnlockedTools.set(callCtx.sessionId, bucket)
               }
               for (const s of found) bucket.add(s.name)
-              return { found: found.map(({ name, description }) => ({ name, description })), note: found.length === 0 ? 'Nothing fits. Try other words.' : 'You can call these now.' }
+              const hits = await Promise.all(found.map(async ({ name, description }) => ({ name, description, ...await stateOf(known.find(tool => tool.name === name) ?? { name }) })))
+              return { found: hits, note: hits.length === 0 ? 'Nothing fits. Try other words, or no query to see everything.' : `You can call these now${hits.some(hit => 'missing' in hit) ? ', except where something is missing' : ''}.` }
             },
           })),
           ...createLibraryTools({
@@ -729,10 +722,10 @@ export class NyxAgentService extends BaseNyxService {
           }).map(tool => tools.register(tool)),
           tools.register(defineTool({
             name: 'session_recall',
-            description: 'Search the text of earlier conversations, in every app.',
+            description: 'Search the text of earlier conversations, in every app. What you noted about the owner is in memory_recall.',
             parameters: {
-              query: { type: 'string', required: true },
-              limit: { type: 'integer' },
+              query: { type: 'string', required: true, description: 'A few words that were said.' },
+              limit: { type: 'integer', description: '15 without it.' },
             },
             execute: args => ({
               hits: this.searchSessions(
@@ -743,9 +736,9 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'vault_status',
-            description: 'See which keys and passwords are saved. You never see the values.',
+            description: 'See which keys for AI models, search, chat apps and services are saved, without their values. The owner adds one in the app under Settings, Saved keys. Mailboxes and logins for websites aren\'t among them.',
             parameters: {
-              keys: { type: 'array', items: { type: 'string' } },
+              keys: { type: 'array', items: { type: 'string' }, description: 'Ask for these names, such as the key of a tool that you made. Without it, all that Nyx knows by name.' },
             },
             execute: (args) => {
               const targetKeys = Array.isArray(args.keys) && args.keys.length > 0
@@ -1641,12 +1634,13 @@ export class NyxAgentService extends BaseNyxService {
     const toolLimits = [
       toolsForAudience(audience),
       req.allowedTools,
-      teammate !== undefined && teammate.allowedTools.length > 0 ? new Set([...teammate.allowedTools, 'tool_search']) : undefined,
+      teammate !== undefined && teammate.allowedTools.length > 0 ? new Set([...teammate.allowedTools.map(tool => tool === 'browser_cdp' ? 'browser' : tool), 'tool_search']) : undefined,
     ].filter((limit): limit is ReadonlySet<string> => limit !== undefined)
     const allowedTools = toolLimits.length === 0
       ? undefined
       : new Set([...(toolLimits[0] ?? [])].filter(name => toolLimits.every(limit => limit.has(name))))
-    const allSchemas = (tools !== undefined ? tools.toJsonSchemas() : [])
+    // Read again before each step, because she may have made a tool or added a plugin.
+    const usableTools = (): NyxToolSchema[] => (tools?.toJsonSchemas() ?? [])
       .filter(schema => allowedTools === undefined || allowedTools.has(schema.name))
       // Most chats have no file, so there it would only cost attention.
       .filter(schema => schema.name !== ATTACHED_FILE || (this.received?.list(session.id).length ?? 0) > 0)
@@ -1707,7 +1701,7 @@ export class NyxAgentService extends BaseNyxService {
         })
       // This step ends after the restart, so leave it open.
       if (this.stopping && run.durable) return
-      let output = stripInternalAttachmentField(res.output)
+      let { output } = res
       if (/^memory_(?:remember|supersede)$/.test(call.name)) hasRemembered = true
       if (call.name === 'memory_learn' && res.ok) hasLearned = true
       const key = JSON.stringify([call.name, call.arguments, output])
@@ -1751,7 +1745,7 @@ export class NyxAgentService extends BaseNyxService {
           ...this.toLlmMessages(rows, timeZone),
         ])
         const unlocked = this.sessionUnlockedTools.get(session.id) ?? new Set<string>()
-        const turnSchemas = selectToolsForTurn(allSchemas, {
+        const turnSchemas = selectToolsForTurn(usableTools(), {
           role,
           mode: this.opts.toolLoadingMode ?? 'role-smart',
           sessionUnlocked: unlocked,

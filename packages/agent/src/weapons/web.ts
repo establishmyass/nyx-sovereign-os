@@ -204,16 +204,19 @@ export async function trySearch(secret: (name: string) => string | undefined, op
   return { works: pages.length > 0, with: id, found: pages[0]?.title ?? '', problems }
 }
 
+/** What the owner can do for a better search. */
+const MORE_SEARCH = 'The owner can add a key for Tavily or Brave, or the address of their own SearXNG server, in the app under Connections, Web search.'
+
 export function createWebTools(options: { readonly secret: (name: string) => string | undefined, readonly fetchFn?: typeof fetch }): NyxTool[] {
   const fetchFn: typeof fetch = options.fetchFn ?? ((...args) => fetch(...args))
   return [
     defineTool({
       name: 'web_fetch',
-      description: 'Read a web page or a PDF on the web as text, with its links. A long one comes in parts: ask for the next with `from`. For a page that needs a click, a sign-in or scripts, use browser_cdp.',
+      description: 'Read a web page or a PDF on the web as text, with its links. A long one comes in parts: ask for the next with `from`. For a page that needs a click, a sign-in or scripts, or that turns this away, use `browser`. Neither of them reaches the owner\'s own network.',
       parameters: {
         url: { type: 'string', required: true },
         from: { type: 'integer', description: 'The character at which to go on reading.' },
-        rawHtml: { type: 'boolean' },
+        rawHtml: { type: 'boolean', description: 'True for the source of the page.' },
       },
       execute: async (args, callCtx) => {
         const from = Math.max(0, Math.floor(Number(args.from ?? 0)) || 0)
@@ -259,7 +262,7 @@ export function createWebTools(options: { readonly secret: (name: string) => str
           ...(title === '' ? {} : { title }),
           body,
           ...(end < text.length ? { more: `This is up to character ${end} of ${text.length}. Go on with from: ${end}.` } : isWhole ? {} : { more: 'The file is larger than 8 MB, so its end is missing.' }),
-          ...(isShell ? { hint: 'The page builds itself with scripts, so there is little to read here. Open it with browser_cdp.' } : {}),
+          ...(isShell ? { hint: 'The page builds itself with scripts, so there is little to read here. Open it with `browser`.' } : {}),
         }
       },
     }),
@@ -267,6 +270,10 @@ export function createWebTools(options: { readonly secret: (name: string) => str
     defineTool({
       name: 'web_search',
       description: 'Search the web. You get titles, addresses, short extracts and, where known, dates. Read a page with web_fetch before you rely on it, and check a claim that matters on a second page.',
+      worksWith: () => {
+        const ready = searchSources(options.secret).filter(({ search }) => search !== undefined).map(({ id }) => id)
+        return ready.length > 1 ? ready.join(', then ') : `only DuckDuckGo, which often turns servers away. ${MORE_SEARCH}`
+      },
       parameters: {
         query: { type: 'string', required: true },
         limit: { type: 'integer', description: '6 without it, 15 at most.' },
@@ -284,7 +291,7 @@ export function createWebTools(options: { readonly secret: (name: string) => str
           problems,
           hint: problems.every(item => item.endsWith('found nothing.'))
             ? 'Try fewer or other words.'
-            : 'The search itself didn\'t work. If it stays that way, tell the owner that they can add a key for Brave or Tavily, or the address of their own SearXNG server, in the app under Connections, Web search.',
+            : `The search itself didn't work. ${MORE_SEARCH} An address that you know can still be read with web_fetch.`,
         }
       },
     }),
