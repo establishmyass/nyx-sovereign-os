@@ -78,8 +78,9 @@ interface Tab {
   takesCard: boolean
   showsPrice: boolean
   hasDraft: boolean
-  /** The line with the sum, as in "Total: $77.00". */
+  /** The line with the sum, as in "Total: $77.00", and the page where it stood. */
   total: string
+  totalAt: string
   /** A password can be read on it. */
   showsSecret: boolean
   /** Frames of other sites are pages of their own to the browser: their session, and the one of the page around them. */
@@ -181,7 +182,7 @@ export class HerBrowser {
     if (again !== undefined) return again
     const tab: Tab = {
       targetId: String(info.targetId), session: String(sessionId), owner, url: String(info.url ?? ''), title: String(info.title ?? ''), isLoading: false, usedAt: Date.now(),
-      marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, total: '', showsSecret: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
+      marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, total: '', totalAt: '', showsSecret: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
     }
     this.tabs.set(tab.targetId, tab)
     await Promise.all([
@@ -421,7 +422,7 @@ export class HerBrowser {
       const answer = await this.inFrame(frame, `${READ}(${JSON.stringify({ isScreen, next: tab.next })})`).catch((error: unknown) => { if (isMain) throw error; return undefined })
       if (answer === undefined) continue
       const page = answer.value as PageText
-      if (isMain) { view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false; tab.total = '' } }
+      if (isMain) { view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false } }
       showsSecret ||= page.showsSecret
       note(page)
       marks.push(...page.marks.map(found))
@@ -429,6 +430,7 @@ export class HerBrowser {
       else if (page.text !== '') texts.push(`— The page inside${hostOf(frame.url) === '' || hostOf(frame.url) === hostOf(tab.url) ? '' : `, from ${hostOf(frame.url)}`}:\n${page.text}`)
     }
     const total = texts.flatMap(text => text.split('\n')).findLast(line => TOTAL.test(line) && showsPrice(line))
+    if (total !== undefined || tab.totalAt !== tab.url) { tab.total = ''; tab.totalAt = tab.url }
     if (total !== undefined) tab.total = cut(total.replace(/\[\d+ [^\]]*\]/g, ' ').replace(/[\s|]+/g, ' ').trim(), 100)
     Object.assign(tab, { marks, takesCard, hasDraft, showsSecret, showsPrice: tab.showsPrice || texts.some(showsPrice), keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
     for (const mark of [...marks, ...keyboards.map(({ on }) => on)]) tab.things.set(mark.number, mark)
@@ -628,7 +630,7 @@ export class HerBrowser {
     if (asked.tab !== now.tab) throw new PageError('Another page came up in the meantime. Look again.')
     if (asked.host !== now.host) throw new PageError(`The page changed: this would go to ${now.host || 'another page'} now. Look again.`)
     if (now.givesAccess === true && asked.givesAccess !== true) throw new PageError('The page changed: this may give somebody access to an account now. Look again.')
-    if (asked.effect === 'money' && asked.total !== now.total) throw new PageError(`The page changed: it says "${now.total ?? 'no sum'}" now. Look again.`)
+    if (asked.effect === 'money' && amountsIn(asked.total ?? '') !== amountsIn(now.total ?? '')) throw new PageError(`The page changed: it says "${now.total ?? 'no sum'}" now. Look again.`)
     if (stricter(asked.effect, now.effect) !== asked.effect || ((asked.effect ?? now.effect) !== undefined && (!isSameName(asked.name, now.name) || asked.on !== now.on))) throw new PageError(`The page changed: this would press ${now.name} now. Look again.`)
   }
 
@@ -1155,6 +1157,9 @@ export interface OwnerInput {
   readonly tab?: string
   readonly page?: string
 }
+
+/** Only the amounts, because the words around them may count down. */
+const amountsIn = (text: string): string => (text.match(/(?:[$€£¥₫]|US\$|USD|EUR)\s?\d[\d.,]*|\d[\d.,]*\s?(?:[€£₫元đ]|USD|EUR|VND)/g) ?? []).join(' ')
 
 /** A button that counts down has a smaller number each second. One with a larger number, or an amount of money, is another one. */
 function isSameName(asked: string, now: string): boolean {

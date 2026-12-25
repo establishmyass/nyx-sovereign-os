@@ -247,9 +247,16 @@ describe('her browser and the owner', () => {
       meanwhile = () => { pages[SHOP] = { text: 'Teapot $20.00\nTotal: $95.00 with delivery', marks } }
       expect(await use({ op: 'click', target: 1 })).toMatchObject({ ok: false, output: expect.stringContaining('it says "Total: $95.00 with delivery" now') })
       expect(asked[0]?.detail).toBe('Press button "Place order" on shop.example\nThe page says: Total: $25.00 with delivery')
-      meanwhile = undefined
+      // Only the amount counts, and not the words beside it.
+      meanwhile = () => { pages[SHOP] = { text: 'Total: $95.00 for 9 more minutes', marks } }
       expect(await use({ op: 'click', target: 1 })).toMatchObject({ ok: true })
       expect(asked[0]?.detail).toContain('Total: $95.00')
+      // The next page has no sum of its own.
+      pages['https://shop.example/next'] = { text: 'Tips $5.00', marks: [{ name: 'Pay' }] }
+      await use({ op: 'open', url: 'https://shop.example/next' })
+      meanwhile = undefined
+      await use({ op: 'click', target: 1 })
+      expect(asked[0]?.detail).toBe('Press button "Pay" on shop.example')
     }, 20_000)
 
     it('looks at what stands under a point before it presses there', async () => {
@@ -328,7 +335,7 @@ describe('her browser and the owner', () => {
       const at = async (url: string, args: object): Promise<number> => { await use({ op: 'open', url }); await use(args); return asked.length }
       expect([await at(OTHER, { op: 'type', target: 1, text: 'Grandpa Joe' }), await at(SHOP, { op: 'type', target: NOTE, text: 'teapots' }), await at(OTHER, { op: 'type', target: 1, text: 'is allergic' })]).toEqual([0, 0, 1])
       let questions = 0
-      for (const sign of 'lives at 12 Harbour Street') { await use({ op: 'key', text: sign === ' ' ? 'Space' : sign }); questions += asked.length }
+      for (const sign of '12 Harbour Street') { await use({ op: 'key', text: sign === ' ' ? 'Space' : sign }); questions += asked.length }
       expect(questions).toBeGreaterThan(0)
     }, 20_000)
 
