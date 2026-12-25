@@ -143,11 +143,11 @@ describe('@nyx-os/forge', () => {
         to: 'boss@example.com',
         subject: 'Daily digest',
         body: 'All systems nominal.',
-      }) as { staged: boolean; draft: { id: string } }
-      expect(staged.staged).toBe(true)
+      }) as { status: string; draftId: string }
+      expect(staged.status).toBe('waits for the owner')
       expect(gmailSent).toBe(false)
 
-      const executed = await forge.decideDraft({ id: staged.draft.id, decision: 'approve', actor: 'telegram:owner' })
+      const executed = await forge.decideDraft({ id: staged.draftId, decision: 'approve', actor: 'telegram:owner' })
       expect(executed.status).toBe('executed')
       expect(gmailSent).toBe(true)
     } finally {
@@ -219,11 +219,11 @@ describe('@nyx-os/forge', () => {
       repo: 'establishmyass/nyx-sovereign-os',
       title: 'Verify v4.0',
       body: 'Auto-staged issue',
-    }) as { staged: boolean; draft: { id: string } }
-    expect(stagedIssue.staged).toBe(true)
+    }) as { status: string; draftId: string }
+    expect(stagedIssue.status).toBe('waits for the owner')
     expect(issuePosted).toBe(false)
 
-    const approved = await forge.decideDraft({ id: stagedIssue.draft.id, decision: 'approve', actor: 'owner' })
+    const approved = await forge.decideDraft({ id: stagedIssue.draftId, decision: 'approve', actor: 'owner' })
     expect(approved.status).toBe('executed')
     expect(issuePosted).toBe(true)
   })

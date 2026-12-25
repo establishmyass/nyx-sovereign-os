@@ -26,7 +26,7 @@ import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxMissionsService } from '@nyx-os/missions'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService, SubscriptionPlanId } from '@nyx-os/router'
-import { DEFAULT_POLICY_GROUPS, buildPolicyRules, readPolicyChoices, type NyxSentinelService } from '@nyx-os/sentinel'
+import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 /** Keys that the app may set. Everything else stays in the advanced view. */
@@ -74,6 +74,8 @@ function parsePlanSubscriptions(raw: string | undefined): SubscriptionPlanId[] {
 const SEARCH_KEYS: Readonly<Record<string, string>> = { SEARXNG_URL: 'Your own SearXNG server', BRAVE_API_KEY: 'Brave Search', TAVILY_API_KEY: 'Tavily' }
 
 /** The roles that talk with the owner or work for them. Background jobs always use the cheapest model. */
+/** She always asks before she says yes to something of her own, so there is nothing to choose. */
+const HIDDEN_GROUPS = new Set(DEFAULT_POLICY_GROUPS.filter(group => group.isHidden === true).map(group => group.id))
 const WORKING_ROLES: readonly ModelRoleId[] = ['coordinator', 'architect', 'coder', 'researcher', 'companion']
 
 type ModelChoiceId = 'fast' | 'mixed' | 'best'
@@ -247,7 +249,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
 
     get('/api/nyx', () => {
-      const choices = readPolicyChoices(settings().get('policy'))
       const vault = kernel.require<CredentialsVault>('vault')
       const channels = kernel.get<NyxChannelsService>('channels')
       const llm = kernel.get<NyxLlmService>('llm')
@@ -255,7 +256,8 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       return {
         persona: memory().getPersona(),
         avatar: memory().getBotAvatar('primary'),
-        policy: DEFAULT_POLICY_GROUPS.map(group => ({ id: group.id, label: group.label, choice: choices[group.id] ?? group.defaultAction })),
+        outsideSteps: settings().get('outsideSteps') === 'go' ? 'go' : 'ask',
+        policy: readPolicy(settings()).filter(group => !HIDDEN_GROUPS.has(group.id)),
         quietHours: pulse().quietHours,
         models: {
           choice: readModelChoice(),
@@ -282,13 +284,19 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         memoryCount: memory().stats().totalMemories,
       }
     }),
+    post('/api/nyx/outside-steps', (body) => {
+      if (body.choice !== 'ask' && body.choice !== 'go') throw new RequestError('Choose whether she asks first or goes ahead.')
+      settings().set('outsideSteps', body.choice)
+      return {}
+    }),
     post('/api/nyx/policy', (body) => {
       const id = text(body.id)
       const choice = text(body.choice)
-      const next = readPolicyChoices({ ...readPolicyChoices(settings().get('policy')), [id]: choice })
-      if (next[id] !== choice) throw new RequestError('Choose always, ask or never for one of the groups.')
-      settings().set('policy', next)
-      kernel.require<NyxSentinelService>('sentinel').setRules(buildPolicyRules(next))
+      const group = HIDDEN_GROUPS.has(id) ? undefined : DEFAULT_POLICY_GROUPS.find(item => item.id === id)
+      // An empty choice follows the one for all steps that reach other people.
+      if (group === undefined || !(['allow', 'ask', 'deny'].includes(choice) || (choice === '' && group.isOutside === true))) throw new RequestError('Choose always, ask or never for one of the groups.')
+      const { [id]: _old, ...others } = readOwnChoices(settings().get('policy'))
+      settings().set('policy', choice === '' ? others : { ...others, [id]: choice })
       return {}
     }),
     post('/api/nyx/quiet-hours', (body) => {

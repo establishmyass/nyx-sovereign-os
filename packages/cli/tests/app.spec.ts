@@ -86,6 +86,8 @@ describe('the app', () => {
     expect((await get('/api/nyx')).policy.find((group: { id: string }) => group.id === 'commands').choice).toBe('ask')
     expect((await post('/api/nyx/policy', { id: 'commands', choice: 'maybe' })).ok).toBe(false)
     expect((await post('/api/nyx/policy', { id: 'nothing', choice: 'allow' })).ok).toBe(false)
+    expect((await post('/api/nyx/policy', { id: 'commands', choice: '' })).ok).toBe(false)
+    expect((await post('/api/nyx/policy', { id: 'own-requests', choice: 'allow' })).ok).toBe(false)
     expect((await post('/api/nyx/policy', { id: 'commands', choice: 'deny' })).ok).toBe(true)
     const { runId } = await post('/api/messages', { text: 'Say hi', sessionId: 's' })
     await until('the run ends', () => os.agent.getRun(runId)?.status === 'done')
@@ -101,6 +103,19 @@ describe('the app', () => {
     expect(after.policy.find((group: { id: string }) => group.id === 'commands').choice).toBe('deny')
     expect(after.quietHours).toEqual({ startHour: 22, endHour: 7, timeZone: 'America/Chicago' })
     expect(after.models.choice).toBe('best')
+  })
+
+  it('has one choice for every step that reaches other people', async () => {
+    await boot()
+    const messages = async (): Promise<unknown> => (await get('/api/nyx')).policy.find((group: { id: string }) => group.id === 'messages')
+    expect((await get('/api/nyx')).outsideSteps).toBe('ask')
+    expect((await post('/api/nyx/outside-steps', { choice: 'always' })).ok).toBe(false)
+    expect((await post('/api/nyx/outside-steps', { choice: 'go' })).ok).toBe(true)
+    expect(await messages()).toMatchObject({ choice: 'allow', isOutside: true, isOwn: false })
+    expect((await post('/api/nyx/policy', { id: 'messages', choice: 'ask' })).ok).toBe(true)
+    expect(await messages()).toMatchObject({ choice: 'ask', isOwn: true })
+    expect((await post('/api/nyx/policy', { id: 'messages', choice: '' })).ok).toBe(true)
+    expect(await messages()).toMatchObject({ choice: 'allow', isOwn: false })
   })
 
   it('stores a key without ever showing it, and says whether it works', async () => {

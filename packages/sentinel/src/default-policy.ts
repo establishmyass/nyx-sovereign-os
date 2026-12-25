@@ -4,7 +4,7 @@
  * @module @nyx-os/sentinel/default-policy
  */
 
-import type { PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
+import type { PolicyChoice, PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
 
 /** Home Assistant domains where a wrong call is harmless and easy to undo. A scene isn't one, because it can open a lock. */
 const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player', 'input_boolean', 'input_number', 'input_select']
@@ -27,13 +27,6 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     reason: 'She wants to run a command on the server.',
   },
   {
-    id: 'remote',
-    label: 'Run commands on your other devices',
-    defaultAction: 'ask',
-    rules: [{ toolPattern: '^(?:ssh_exec|mesh_dispatch)$' }],
-    reason: 'She wants to run a command on another device.',
-  },
-  {
     id: 'files',
     label: 'Change files outside her workspace',
     defaultAction: 'ask',
@@ -52,8 +45,9 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
   {
     id: 'messages',
-    label: 'Message other people',
+    label: 'Send mail, messages and posts in your name',
     defaultAction: 'ask',
+    isOutside: true,
     rules: [
       { toolPattern: '^channel_send$', argPresent: ['to'] },
       { toolPattern: '^channel_send$', argPresent: ['targetId'] },
@@ -63,7 +57,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
   {
     id: 'mailbox',
-    label: 'Move your mail to another folder',
+    label: 'Sort your mail and change your calendar',
     defaultAction: 'ask',
     rules: [{ toolPattern: '^mail_organize$', argEquals: { action: ['archive', 'trash', 'spam', 'move'] } }],
     reason: 'She wants to move mail in your mailbox.',
@@ -72,24 +66,27 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     id: 'sharing',
     label: 'Make a link that anybody can open',
     defaultAction: 'ask',
+    isOutside: true,
     rules: [{ toolPattern: '^library_share$' }],
     reason: 'She wants to make a link that anybody can open.',
   },
   {
-    id: 'home',
-    label: 'Control locks, alarms and other home devices',
+    id: 'devices',
+    label: 'Control your other computers, and locks and alarms at home',
     defaultAction: 'ask',
     rules: [
+      { toolPattern: '^(?:ssh_exec|mesh_dispatch)$' },
       { toolPattern: '^mesh_iot_control$', argEquals: { mode: ['list_states', 'get_state'] }, exempt: true },
       { toolPattern: '^mesh_iot_control$', argEquals: { domain: LOW_RISK_HOME_DOMAINS }, exempt: true },
       { toolPattern: '^mesh_iot_control$' },
     ],
-    reason: 'She wants to control a device in your home.',
+    reason: 'She wants to control another computer or a device in your home.',
   },
   {
     id: 'own-requests',
     label: 'Approve something she proposed herself',
     defaultAction: 'ask',
+    isHidden: true,
     rules: [
       { toolPattern: '^(?:draft_decide|skill_decide_diff)$', argEquals: { decision: ['approve'] } },
       { toolPattern: '^skydive_confirm_action$', argEquals: { decision: ['confirm'] } },
@@ -98,16 +95,38 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
 ]
 
-/** Read the owner's saved choices. Anything unknown is left out, so its group keeps the careful default. */
-export function readPolicyChoices(saved: unknown): Record<string, SentinelAction> {
+/** Groups that were two in older versions. */
+const OLD_GROUPS: Readonly<Record<string, readonly string[]>> = { devices: ['remote', 'home'] }
+const isAction = (value: unknown): value is SentinelAction => value === 'allow' || value === 'ask' || value === 'deny'
+
+/** What the owner chose for single groups. Anything unknown is left out, so its group keeps the careful default. */
+export function readOwnChoices(saved: unknown): Record<string, SentinelAction> {
   const choices: Record<string, SentinelAction> = {}
   if (typeof saved !== 'object' || saved === null) return choices
-  for (const [id, action] of Object.entries(saved)) {
-    const isKnown = DEFAULT_POLICY_GROUPS.some(group => group.id === id)
-    if (isKnown && (action === 'allow' || action === 'ask' || action === 'deny')) choices[id] = action
+  const all = saved as Record<string, unknown>
+  for (const { id, isHidden } of DEFAULT_POLICY_GROUPS) {
+    const old = (OLD_GROUPS[id] ?? []).map(name => all[name])
+    // Of two old choices the stricter one counts for both.
+    const action = all[id] ?? (old.some(isAction) ? old.includes('deny') ? 'deny' : old.every(item => item === 'allow') ? 'allow' : 'ask' : undefined)
+    // A yes to her own proposals is the owner's, whatever an older version offered.
+    if (isAction(action) && (isHidden !== true || action === 'deny')) choices[id] = action
   }
   return choices
 }
+
+/**
+ * What counts for each group now. `outsideSteps` is the owner's one choice for every step that reaches other people:
+ * `go` lets her go ahead, and anything else means that she asks.
+ */
+export function readPolicy(settings: { get(name: string): unknown }): PolicyChoice[] {
+  const own = readOwnChoices(settings.get('policy'))
+  const mayGo = settings.get('outsideSteps') === 'go'
+  return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside }) => ({
+    id, label, choice: own[id] ?? (isOutside === true && mayGo ? 'allow' : defaultAction), isOutside: isOutside === true, isOwn: own[id] !== undefined,
+  }))
+}
+
+export const policyActions = (choices: readonly PolicyChoice[]): Record<string, SentinelAction> => Object.fromEntries(choices.map(({ id, choice }) => [id, choice]))
 
 /**
  * Turn the groups into ordered rules.

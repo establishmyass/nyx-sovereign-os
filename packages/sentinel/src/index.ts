@@ -46,11 +46,13 @@ import {
   serializeArgs,
   type CompiledSentinelRule,
 } from './rules.ts'
+import { buildPolicyRules, policyActions } from './default-policy.ts'
 import type {
   ApprovalDecisionAction,
   AuditEntry,
   AuditVerifyResult,
   PendingImApproval,
+  PolicyChoice,
   SentinelRule,
   TrustLease,
 } from './types.ts'
@@ -69,7 +71,7 @@ export {
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
 export type { ApprovalRecord, ApprovalStatus } from './approval-store.ts'
-export { DEFAULT_POLICY_GROUPS, buildPolicyRules, readPolicyChoices } from './default-policy.ts'
+export { DEFAULT_POLICY_GROUPS, buildPolicyRules, readOwnChoices, readPolicy } from './default-policy.ts'
 export {
   RateCircuitBreaker,
   SentinelConfigError,
@@ -89,6 +91,8 @@ export interface NyxSentinelOptions {
   readonly maxCallsPerWindow?: number
   readonly windowMs?: number
   readonly rules?: readonly SentinelRule[]
+  /** What the owner allows, read again at each step, so a change counts at once. Goes before `rules`. */
+  readonly policy?: () => readonly PolicyChoice[]
   /** Folder that rules on file paths treat as her own. */
   readonly workspaceRoot?: string
   readonly approvalsDbPath?: string
@@ -102,7 +106,8 @@ export interface NyxSentinelOptions {
 
 export class NyxSentinelService extends BaseNyxService {
   private readonly opts: NyxSentinelOptions
-  private compiledRules: CompiledSentinelRule[]
+  private compiledRules: readonly CompiledSentinelRule[]
+  private compiledFor = ''
   private readonly breaker: RateCircuitBreaker
   private taintTracker = new CaMeLTaintTracker()
   private readonly addresses = new AddressBook()
@@ -303,7 +308,7 @@ export class NyxSentinelService extends BaseNyxService {
         }
 
         const tool = kernel.get<ToolRegistry>('tools')?.get(req.toolName)
-        const ruleMatch = evaluatePolicyRules(this.compiledRules, req.toolName, argsText, {
+        const ruleMatch = evaluatePolicyRules(this.currentRules(), req.toolName, argsText, {
           args: req.args,
           runsCommands: tool?.runsCommands === true,
           ...(this.opts.workspaceRoot === undefined ? {} : { workspaceRoot: this.opts.workspaceRoot }),
@@ -456,9 +461,31 @@ export class NyxSentinelService extends BaseNyxService {
     })
   }
 
-  /** Replace the policy rules, for example after the owner changed what needs approval. */
-  setRules(rules: readonly SentinelRule[]): void {
-    this.compiledRules = compileSentinelRules(rules)
+  private currentRules(): readonly CompiledSentinelRule[] {
+    if (this.opts.policy === undefined) return this.compiledRules
+    const actions = policyActions(this.opts.policy())
+    const key = JSON.stringify(actions)
+    if (key !== this.compiledFor) {
+      this.compiledRules = compileSentinelRules(buildPolicyRules(actions))
+      this.compiledFor = key
+    }
+    return this.compiledRules
+  }
+
+  /**
+   * Whether a step of this group may go out without a question. `isKnown` says that it reaches only people whom the owner
+   * named or has written to. Somebody else gets nothing by itself once outside text and private data are in the chat,
+   * because that text may have named them.
+   */
+  mayGoAhead(groupId: string, sessionId: string, isKnown: boolean): boolean {
+    if (this.opts.policy?.().find(group => group.id === groupId)?.choice !== 'allow') return false
+    const mark = this.taintTracker.inspectSession(sessionId)
+    return mark === undefined || (!mark.suspicious && (isKnown || !this.taintTracker.hasPrivateAccess(sessionId)))
+  }
+
+  /** The owner wrote this mail address in this chat. */
+  hasNamed(sessionId: string, address: string): boolean {
+    return (this.ownerWords.get(sessionId) ?? '').toLowerCase().match(MAIL_ADDRESS)?.includes(address.toLowerCase()) === true
   }
 
   verifyAuditChain(): AuditVerifyResult { return this.audit.verifyChain() }
@@ -771,6 +798,7 @@ function toPending(record: ApprovalRecord): PendingImApproval {
 /** What these write comes back in other chats. */
 const KEEPS_WORDS = /^(?:memory_remember|memory_supersede|memory_commitment_add|tracker_make|tracker_change)$/
 
+const MAIL_ADDRESS = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu
 const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.filter(word => word.length > 2 || /\d/.test(word)) ?? []
 /** Words that she adds herself when she writes down what the owner said. */
 const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'user', 'remember', 'remind', 'reminder', 'nyx'])
