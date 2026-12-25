@@ -809,7 +809,7 @@ export class NyxSentinelService extends BaseNyxService {
     const firsts = content.match(/(?<=[.!?:]\s*|^\s*)\p{Lu}[\p{L}\p{N}]*/gu) ?? []
     if (names.some(name => !isKnown(name.toLowerCase())) || firsts.some(name => !isKnown(name.toLowerCase()) && !beginnings.has(name.toLowerCase().slice(0, 4)))) return false
     // "Not allergic" is no way to write down "allergic".
-    if (/\b(?:not?|never|none|without|cannot|\w+n['’]t)\b/i.test(content) && !/\b(?:not?|never|none|without|cannot|\w+n['’]t)\b/i.test(this.ownerWords.get(sessionId) ?? '')) return false
+    if (SAYS_NO.test(content) && !SAYS_NO.test(this.ownerWords.get(sessionId) ?? '')) return false
     const words = wordsIn(content).filter(word => !GLUE.has(word))
     return words.length > 0 && words.filter(word => known.has(word) || beginnings.has(word.slice(0, 4))).length / words.length >= 0.8
   }
@@ -1018,7 +1018,9 @@ const KEEPS_WORDS = /^(?:memory_remember|memory_supersede|memory_commitment_add|
 const MAIL_ADDRESS = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu
 const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.filter(word => word.length > 2 || /\d/.test(word)) ?? []
 /** Words that she adds herself when she writes down what the owner said. */
-const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'user', 'remember', 'remind', 'reminder', 'nyx', 'name', 'named', 'called'])
+const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'user', 'remember', 'remind', 'reminder', 'nyx', 'name', 'named', 'called', 'important', 'critical', 'health', 'safety', 'family', 'note', 'always', 'never', 'forget', 'keep', 'mind'])
+/** Also as people type it in a chat. */
+const SAYS_NO = /\b(?:not?|never|none|without|cannot|\w+n['’]t|(?:do|does|did|is|are|was|ca|wo|could|should|would|has|have)nt)\b/i
 /** The words that a step wants to keep, when it is a short note or a name. Undefined for anything longer, such as a skill. */
 function wordsToKeep(toolName: string, args: Readonly<Record<string, unknown>>): string | undefined {
   if (toolName === 'persona_tune') return [args.agentName, args.ownerTitle].filter(Boolean).join('. ')
