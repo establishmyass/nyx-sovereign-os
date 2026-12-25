@@ -310,7 +310,7 @@ ${HELP}
   if (el === null) return null
   if (/^(?:iframe|frame)$/.test(el.localName)) return { words: '', isFrame: true }
   const isDrawn = /^(?:canvas|img|svg|path|image|video|object|embed)$/.test(el.localName)
-  const words = tidy(nameOf(el) || el.textContent, 160)
+  const words = spokenName(el) || tidy(el.textContent, 160)
   return { words: /^(?:html|body|main)$/.test(el.localName) ? '' : words, isDrawn: isDrawn && words === '' }
 })`
 
