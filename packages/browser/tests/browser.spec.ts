@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { HerBrowser, type BrowserAddress, type LoginBook } from '../src/index.ts'
 import { startBrowserStandin, type BrowserStandin } from './support/browser-standin.ts'
@@ -45,6 +46,24 @@ describe('her browser', () => {
     expect((await her.answer('one', false)).text).toContain('Answered no.')
     expect(standin.told).toContain('Page.handleJavaScriptDialog {"accept":false}')
   })
+
+  it('goes on after the browser started again, and after a break in the line', async () => {
+    const door = join(folder, 'door')
+    standin = await startBrowserStandin(door)
+    const her = connect({ door })
+    await her.open('one', SHOP)
+    standin.cut()
+    await pause(50)
+    expect((await her.look('one', false)).text).toContain(SHOP)
+    expect((await her.tab('one', 'list')).text).toContain('(you are here)')
+
+    await standin.close()
+    await pause(50)
+    await expect(her.look('one', false)).rejects.toThrow('isn\'t there')
+    standin = await startBrowserStandin(door)
+    await expect(her.look('one', false)).rejects.toThrow('no page open here')
+    expect((await her.open('one', SHOP)).text).toContain('Opened shop.example.')
+  }, 15_000)
 
   it('opens web pages only', async () => {
     standin = await startBrowserStandin(join(folder, 'door'))

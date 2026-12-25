@@ -4,7 +4,7 @@
  * is told.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -37,6 +37,8 @@ export interface BrowserStandin {
   readonly size: () => { readonly width: number, readonly height: number }
   /** What the browser says by itself, such as that a page asks something. */
   readonly tell: (method: string, params: Said) => void
+  /** The line breaks off, and the browser goes on. */
+  readonly cut: () => void
   close(): Promise<void>
 }
 
@@ -50,6 +52,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   /** Every line to the app, with the way to write on it. */
   const lines = new Map<Duplex, (text: string) => void>()
   const visited = ['about:blank']
+  const targetId = randomUUID()
   let at = 0
   let size = USUAL
   let letters = 0
@@ -72,12 +75,12 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     return undefined
   }
   const answers: Record<string, (params: Said) => Said> = {
-    'Target.getTargets': () => ({ targetInfos: [{ targetId: 'page', type: 'page', url: url(), title: 'The page' }] }),
+    'Target.getTargets': () => ({ targetInfos: [{ targetId, type: 'page', url: url(), title: 'The page' }] }),
     'Target.attachToTarget': () => ({ sessionId: 'line' }),
     'Page.navigate': (params) => { visited.splice(at + 1, Infinity, String(params.url)); at += 1; return {} },
     'Page.getNavigationHistory': () => ({ currentIndex: at, entries: visited.map((address, id) => ({ id, url: address })) }),
     'Page.navigateToHistoryEntry': (params) => { at = Number(params.entryId); return {} },
-    'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'page', url: url() } } }),
+    'Page.getFrameTree': () => ({ frameTree: { frame: { id: targetId, url: url() } } }),
     'Page.createIsolatedWorld': () => ({ executionContextId: 1 }),
     'Runtime.evaluate': params => ({ result: evaluate(String(params.expression)) }),
     'Runtime.callFunctionOn': params => ({ result: { value: onElement(params) } }),
@@ -116,6 +119,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     address: door === undefined ? `http://127.0.0.1:${(server.address() as AddressInfo).port}` : '',
     size: () => size,
     tell: (method, params) => { for (const write of lines.values()) write(JSON.stringify({ method, params, sessionId: 'line' })) },
+    cut: () => { for (const line of lines.keys()) line.destroy() },
     close: () => new Promise((done) => { for (const line of lines.keys()) line.destroy(); server.close(() => { done() }) }),
   }
 }
