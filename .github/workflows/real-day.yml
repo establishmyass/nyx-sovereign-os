@@ -1,0 +1,72 @@
+name: A day with a real AI model
+
+# Plays a whole made-up day with a real AI model, and keeps what both said. It costs money, so it runs only when somebody
+# with the right to change this project starts it: by hand, or by pushing a branch that begins with "try/". Pull requests
+# never start it, and those from other people's copies couldn't read the key anyway.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['try/**']
+
+permissions:
+  contents: read
+
+jobs:
+  day:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        day: [work, first]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: One small question to the model
+        env:
+          NYX_TEST_KEY: ${{ secrets.NYX_TEST_KEY }}
+        run: node scripts/try-day/meter.mjs "$RUNNER_TEMP" 0.5 --try
+      - run: docker build -q -t nyx-day scripts/try-day
+      # She lives in a network without the internet. The only thing in it is the meter, under the name of the provider.
+      # The key exists only in the meter, so nothing that the model makes her run can find it.
+      - name: The meter
+        env:
+          NYX_TEST_KEY: ${{ secrets.NYX_TEST_KEY }}
+        run: |
+          mkdir -p notes/requests && chmod 777 notes notes/requests
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout notes/requests/tls.key -out notes/requests/tls.crt -days 2 \
+            -subj /CN=api.deepseek.com -addext subjectAltName=DNS:api.deepseek.com 2>/dev/null
+          chmod 644 notes/requests/tls.key
+          docker network create --internal day
+          docker run -d --name meter -e NYX_TEST_KEY -v "$PWD:/repo:ro" -v "$PWD/notes/requests:/meter" \
+            --add-host "api.deepseek.com:$(getent ahostsv4 api.deepseek.com | awk 'NR == 1 { print $1 }')" \
+            nyx-day node /repo/scripts/try-day/meter.mjs /meter 0.5
+          docker network connect --alias api.deepseek.com day meter
+          sleep 3
+          docker logs meter
+      - name: The day
+        run: |
+          docker run --rm --network day -v "$PWD:/repo:ro" -v "$PWD/notes:/notes" -e TZ=UTC \
+            -e NODE_EXTRA_CA_CERTS=/repo/notes/requests/tls.crt nyx-day bash /repo/scripts/try-day/start.sh /notes ${{ matrix.day }}
+      - name: What it cost
+        if: always()
+        run: |
+          cat notes/requests/spent.json
+          docker logs meter 2>&1 | tail -n 5
+          docker rm -f meter >/dev/null
+          rm -f notes/requests/tls.key notes/requests/tls.crt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: day-${{ matrix.day }}
+          path: notes
+          if-no-files-found: ignore
+          retention-days: 14
