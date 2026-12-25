@@ -4,7 +4,7 @@ const SCREENS = [['/', 'Nyx'], ['/activity', 'Activity'], ['/plans', 'What she d
   ['/helpers?new=1', 'Its job'], ['/connections', 'Chat apps'], ['/what-works', 'What works'], ...['you', 'model', 'search', 'accounts', 'telegram', 'phone', 'first'].map(id => [`/what-works?step=${id}`, ' ']), ['/settings', 'Sign out'], ...[['her', 'She calls you'], ['look', 'Her look'], ['model', 'How she thinks'], ['permissions', 'Run commands'], ['voice', 'Speed'], ['quiet', 'Time zone'],
     ['browser', 'Her browser'], ['devices', 'This device'], ['sign-in', 'Recovery codes'], ['backups', 'Every night'], ['address', 'Her address'], ['server', 'nyx server-care on']].map(([id, words]) => [`/settings?page=${id}`, words])]
 /** Names that are the same in every language. */
-const NAMES = /\b(?:Nyx|AI|English|CalDAV|Nextcloud|Telegram|Discord|Slack|WhatsApp|Gmail|Outlook|iCloud|Yahoo|Fastmail|SearXNG|Brave(?: Search)?|Tavily|DuckDuckGo|OpenRouter|Anthropic|Google|Grok|DNS|Weber|nyx|json|Telegram|Discord|Slack|BotFather|newbot|Start|Billing|Top up|API|DeepSeek|OpenAI|Gemini|Claude|Max|Ultra|ChatGPT|Pro|GitHub|Copilot|OAuth|MCP|iPhone|IMAP|GB|MIT|America|Chicago|Etc|UTC|App|SKILL|md|The check|SQL|SSH)\b/g
+const NAMES = /\b(?:Nyx|Sam|AI|English|CalDAV|Nextcloud|Telegram|Discord|Slack|WhatsApp|Gmail|Outlook|iCloud|Yahoo|Fastmail|SearXNG|Brave(?: Search)?|Tavily|DuckDuckGo|OpenRouter|Anthropic|Google|Grok|DNS|Weber|nyx|json|Telegram|Discord|Slack|BotFather|newbot|Start|Billing|Top up|API|DeepSeek|OpenAI|Gemini|Claude|Max|Ultra|ChatGPT|Pro|GitHub|Copilot|OAuth|MCP|iPhone|IMAP|GB|MIT|America|Chicago|Etc|UTC|App|SKILL|md|The check|SQL|SSH)\b/g
 
 export default async function ({ page }) {
   const set = (name, value) => page.run(`localStorage.setItem('nyx.${name}', '${value}')`)
