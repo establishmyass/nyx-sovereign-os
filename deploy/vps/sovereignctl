@@ -54,8 +54,23 @@ take_turn() {
   fi
 }
 
+# The address of this server on the internet, as the owner's own connection to it knows it. Behind a translating
+# router nobody here knows it, and then she says where to look instead of asking a stranger on the web.
+note_address() {
+  local found
+  found="$(printf '%s' "${SSH_CONNECTION:-}" | awk '{ print $3 }')"
+  case "$found" in
+    '' | *:*) found="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')" ;;
+  esac
+  case "$found" in
+    '' | 10.* | 127.* | 169.254.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) return 0 ;;
+  esac
+  if [ "$(read_env NYX_SERVER_ADDRESS)" != "$found" ]; then set_env NYX_SERVER_ADDRESS "$found"; fi
+}
+
 start_her() {
   take_turn
+  note_address
   # Server care may update her, but it never touches the firewall.
   if [ "${NYX_KEEP_FIREWALL:-}" != 1 ]; then
     guard_server "${NYX_FIREWALL_AGREED:+install}"
@@ -108,7 +123,8 @@ show_link() {
 
   echo
   if [ -n "$soon" ]; then
-    echo "Nyx is running. Now choose your password. Have an authenticator app ready on your phone."
+    echo "Nyx is running. Now go on in your browser. First you choose a password, so have an authenticator app ready on"
+    echo "your phone. Then she takes you through the rest: an AI model, web search, your mail and calendar, your phone."
   else
     echo "Nyx is running."
   fi
@@ -116,6 +132,11 @@ show_link() {
   if [ "$is_reachable" = true ]; then
     echo "Open this in your browser$soon:"
     echo "  $link"
+    if [ -t 1 ]; then
+      echo
+      echo "Or go on with your phone. Scan this with its camera:"
+      printf '%s' "$link" | compose exec -T sovereign node "$NYX_BIN" qr || true
+    fi
     return 0
   fi
   echo "1. On your own computer, open a terminal, run this, and leave it open:"
@@ -124,8 +145,8 @@ show_link() {
   echo "     http://localhost:3080${link#"$address"}"
   if [[ "$address" == *://localhost* ]]; then
     echo
-    echo "Your phone can't use this way. The app on Android needs a domain of your own, with an A record for this server."
-    echo "You can set it in the app, under Settings, Her address."
+    echo "Your phone can't use this way. It needs a domain of your own that leads to this server. She shows you how to add it,"
+    echo "in the step \"Bring her to your phone\"."
   fi
 }
 
@@ -186,17 +207,20 @@ case "$cmd" in
     ;;
   setup)
     # The questions run beside her. She reads the answers when she starts again.
-    compose --progress quiet run --rm --no-deps sovereign node "$NYX_BIN" setup --no-hint
+    note_address
     if [ "${1:-}" = --before-start ]; then
+      # Only the domain belongs to the server. Everything else is easier in the app, where a key can be pasted.
+      compose --progress quiet run --rm --no-deps sovereign node "$NYX_BIN" setup --no-hint --only-address
       if is_running; then compose restart sovereign; fi
     else
+      compose --progress quiet run --rm --no-deps sovereign node "$NYX_BIN" setup --no-hint
       if is_running; then compose restart sovereign; fi
       start_her
       show_link
     fi
     ;;
   is-configured)
-    compose run --rm --no-deps -T sovereign grep -qs dailyLimitUsd /data/sovereign/settings.json </dev/null 2>/dev/null
+    compose run --rm --no-deps -T sovereign grep -qsE '"(dailyLimitUsd|domain)"' /data/sovereign/settings.json </dev/null 2>/dev/null
     ;;
   link)
     show_link
@@ -288,7 +312,7 @@ case "$cmd" in
 Looks after Nyx on this server.
 
   link                     How to open her, with the link for the first sign-in
-  setup                    Ask the questions again: name, character, model key, daily limit, domain
+  setup                    Answer the first questions here instead of in the app: name, character, model key, limit, domain
   update                   Make a backup, get her newest version and start it
   status                   What is running, and what the internet can reach
   firewall [on|off]        What the internet can reach, or turn the firewall on or off

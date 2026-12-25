@@ -153,10 +153,9 @@ try {
   await until('The first sign-in to the server', () => run('echo ready').includes('ready'), 60)
   check(run('command -v docker git nyx || echo nothing').trim() === 'nothing', 'the server is new')
 
-  // ── The line, with a few wrong answers, and no key yet ──
-  const first = await talk(line, [
-    ['Go on? [Y/n]', 'perhaps'],
-    ['Please type y or n.', 'y'],
+  // ── The line, with a few wrong answers ──
+  // The version from before asked six questions here. Now the app asks all but one of them.
+  const sixQuestions = [
     ['Her name [Nyx]:', 'Luna'],
     ['What should she call you? [darling]:', 'Sam'],
     ['Number [3]:', '9'],
@@ -167,9 +166,15 @@ try {
     ['Your domain (Enter for none yet):', 'my server'],
     ['type only the name', ''],
     ['Save them?', ''],
+  ]
+  const first = await talk(line, [
+    ['Go on? [Y/n]', 'perhaps'],
+    ['Please type y or n.', 'y'],
+    ...(kind === 'older' ? sixQuestions : [['Your domain (Enter to do it later):', 'my server'], ['type only the name', '']]),
     ...(kind === 'new' ? [['[close/keep]', 'what?'], ['Please type close or keep.', 'close']] : []),
     ...(kind === 'other-ssh-port' ? [['[close/keep]', 'keep']] : []),
   ], 1200)
+  if (kind !== 'older') check(first.includes('Add an A record') || first.includes('add an A record'), 'it says how the domain has to lead here')
   const linkIn = screen => /http:\/\/localhost:3080\/setup#token=\S+/.exec(screen)?.[0] ?? ''
   let link = linkIn(first)
   tunnelCommand = /ssh .*-L .*/.exec(first)?.[0].trim() ?? ''
@@ -203,20 +208,25 @@ try {
   const finished = await call('/api/auth/setup/finish', { token, draftId: draft.draftId, password: PASSWORD, code: totpCode(draft.secret, totpStep()), deviceName: 'First device' })
   cookie = /nyx_session=[^;]+/.exec(finished.headers.get('set-cookie') ?? '')?.[0] ?? ''
   check(cookie !== '', 'the link sets the password and signs in', finished.text)
-  const { data: nyx } = await call('/api/nyx')
-  check(nyx.persona.agentName === 'Luna' && nyx.persona.ownerTitle === 'Sam' && nyx.persona.archetype === 'chief-of-staff' && nyx.models.dailyLimitUsd === 4, 'the app shows the answers', nyx)
+  const { data: setup } = await call('/api/setup')
+  const stateOf = id => setup.steps.find(step => step.id === id).state
+  check(stateOf('model') === 'missing' && stateOf('accounts') === 'missing' && stateOf('phone') === 'missing', 'the app says what is missing', setup.steps)
 
   // ── The key, later. The stand-in takes the place of DeepSeek here. ──
   run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=http://${server.replace(/\.\d+$/, '.1')}:4010/v1|' /opt/nyx/deploy/vps/.env && nyx start`)
+  const isAnswered = kind === 'older'
   const second = await talk('nyx setup', [
-    ['Her name [Luna]:', ''], ['[Sam]:', ''], ['Number [2]:', ''],
+    [`Her name [${isAnswered ? 'Luna' : 'Nyx'}]:`, 'Luna'], [`[${isAnswered ? 'Sam' : 'darling'}]:`, 'Sam'], [`Number [${isAnswered ? 2 : 3}]:`, '2'],
     ['DeepSeek key (Enter to add it later):', 'wrong-key-123'],
     ['refuses this key', KEY],
-    ['Dollars per day [4]:', ''], ['none yet):', ''], ['Save them?', 'y'],
+    [`Dollars per day [${isAnswered ? 4 : 10}]:`, '4'], ['do it later):', ''], ['Save them?', 'y'],
   ], 90)
   check(second.includes('the key works') && !second.includes(KEY) && !second.includes('wrong-key-123'), 'it tests the key, and never shows it')
   check(run(`docker logs sovereign-agent 2>&1 | grep -c ${KEY} || true; grep -rl ${KEY} /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'the key stands in no log and no file')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
+  const { data: nyx } = await call('/api/nyx')
+  check(nyx.persona.agentName === 'Luna' && nyx.persona.ownerTitle === 'Sam' && nyx.persona.archetype === 'chief-of-staff' && nyx.models.dailyLimitUsd === 4, 'the app shows the answers', nyx)
+  check((await call('/api/setup/check', { id: 'model' })).data.step.state === 'works', 'the app tries the model with a real question')
   await say('Hi')
   check(await remembers(), 'she answers')
   await until('Her browser', () => run('docker inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy', 90)
@@ -236,7 +246,7 @@ try {
 
   // ── The same line again ──
   const again = await talk(kind === 'older' ? 'nyx update' : line, [['Go on? [Y/n]', '']], 1200)
-  check(again.includes('Backup created') && !again.includes('Her name') && !again.includes('/setup#token='), 'the line updates her, and asks nothing again')
+  check(again.includes('Backup created') && !again.includes('Her name') && !again.includes('Your domain') && !again.includes('/setup#token='), 'the line updates her, and asks nothing again')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')
   check(await remembers() && kept.persona.agentName === 'Nyx' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)

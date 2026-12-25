@@ -4,8 +4,6 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { fetchWithRetry } from '../retry.ts'
-import { iterateSseData } from '../sse.ts'
 import {
   LlmHttpError,
   type LlmAttachment,
@@ -14,6 +12,7 @@ import {
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
+import { answerLimit, cutOff, openStream } from './request.ts'
 
 function attachmentToGeminiPart(att: LlmAttachment): Record<string, unknown> {
   if (att.kind === 'image' || att.kind === 'audio') {
@@ -122,11 +121,12 @@ export async function* streamGemini(
     ...(req.systemPrompt !== undefined && req.systemPrompt.length > 0 ? [req.systemPrompt] : []),
     ...req.messages.filter(m => m.role === 'system').map(m => m.content),
   ]
+  const limit = answerLimit(endpoint, req)
   const payload: Record<string, unknown> = {
     contents: formatGeminiContents(req.messages),
     ...(sysParts.length > 0 ? { systemInstruction: { parts: [{ text: sysParts.join('\n\n') }] } } : {}),
     generationConfig: {
-      ...(req.maxTokens !== undefined ? { maxOutputTokens: req.maxTokens } : {}),
+      ...(limit === undefined ? {} : { maxOutputTokens: limit }),
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
     },
     ...(req.tools !== undefined && req.tools.length > 0 ? {
@@ -143,27 +143,14 @@ export async function* streamGemini(
     } : {}),
   }
 
-  const res = await fetchWithRetry(
-    url,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      ...(req.signal === undefined ? {} : { signal: req.signal }),
-    },
-    { maxRetries: req.maxRetries, signal: req.signal, fetchFn: endpoint.fetchFn },
-  )
-  if (!res.ok || res.body === null) {
-    const errText = await res.text().catch(() => '')
-    throw new LlmHttpError(endpoint.provider, endpoint.model, res.status, errText)
-  }
+  const answer = await openStream(endpoint, req, url, headers, payload)
 
   let inputTokens = 0
   let outputTokens = 0
   let cacheReadTokens = 0
-  let stopReason = 'STOP'
+  let stopReason: string | undefined
 
-  for await (const raw of iterateSseData(res.body, req.signal)) {
+  for await (const raw of answer.lines()) {
     if (raw === '[DONE]') break
     let chunk: Record<string, unknown>
     try {
@@ -171,6 +158,13 @@ export async function* streamGemini(
     } catch {
       continue
     }
+    if (typeof chunk.error === 'object' && chunk.error !== null) {
+      const { code } = chunk.error as { code?: unknown }
+      throw new LlmHttpError(endpoint.provider, endpoint.model, typeof code === 'number' ? code : 500, JSON.stringify(chunk.error))
+    }
+    // A question that Google refuses has no answer in it at all, only the reason.
+    const { blockReason } = (chunk.promptFeedback ?? {}) as { blockReason?: string }
+    if (typeof blockReason === 'string') stopReason = blockReason
     const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : []
     const first = candidates[0] as {
       finishReason?: string
@@ -207,6 +201,8 @@ export async function* streamGemini(
       cacheReadTokens = meta.cachedContentTokenCount ?? cacheReadTokens
     }
   }
+
+  if (stopReason === undefined) throw cutOff(endpoint)
 
   yield { type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens } }
   yield { type: 'done', stopReason, routeUsed: `${endpoint.provider}/${endpoint.model}` }

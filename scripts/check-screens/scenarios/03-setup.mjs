@@ -1,0 +1,102 @@
+import { createServer } from 'node:http'
+
+export const title = 'She is set up one step at a time, each step is tried for real, and the first screen says when something stops working'
+
+const READY = /friendly sentence that you are ready/
+
+export default async function ({ page, api, answer, until }) {
+  const search = createServer((_request, response) => { response.end(JSON.stringify({ results: [{ title: 'The weather for tomorrow', url: 'https://example.com/' }] })) })
+  await new Promise(resolve => search.listen(0, '127.0.0.1', resolve))
+  const before = (await api('/api/nyx')).persona
+  const lost = words => until(`"${words}" gone`, async () => !(await page.text()).includes(words))
+  try {
+    answer(READY, { content: 'Hi! I am here and ready when you are.' })
+    await page.size('phone')
+    await page.open('/')
+    await page.sees('Finish setting her up')
+    await page.shot('03-home')
+    await page.press('Finish setting her up')
+    await page.sees('Six short steps')
+    await page.shot('03-overview')
+
+    await page.press('Start')
+    await page.sees('First, about you')
+    await page.fill('What she calls you', 'Sam')
+    await page.press('Chief of staff', '[role=radiogroup]')
+    await page.shot('03-you')
+    await page.press('Continue')
+
+    // The key from the server's own settings is tried at once.
+    await page.sees('DeepSeek answers, and your key works')
+    await page.shot('03-model-works')
+    await page.press('DeepSeek', '.setup .stack')
+    await page.press('DeepSeek', '[role=radiogroup]')
+    await page.fill('DeepSeek key', 'a-key-from-last-year')
+    await page.press('Try it')
+    await page.sees('DeepSeek refused the key')
+    await page.shot('03-model-refused')
+    await page.fill('DeepSeek key', 'standin-key')
+    await page.press('Try it')
+    await lost('DeepSeek refused the key')
+    await page.sees('I am here and ready when you are')
+    await page.press('Continue')
+
+    await page.sees('Let her search the web')
+    await lost('Trying it…')
+    await page.press('Your own SearXNG server', '[role=radiogroup]')
+    await page.fill('Address', `http://127.0.0.1:${search.address().port}`)
+    await page.press('Try it')
+    await page.sees('It works, with your own search server')
+    await page.shot('03-search')
+    await page.press('Continue')
+
+    await page.sees('Connect your mail and calendar')
+    await page.shot('03-accounts')
+    await page.press('Go on without it')
+
+    await page.sees('She needs an address of her own')
+    await page.sees('203.0.113.7')
+    await page.shot('03-phone')
+    await page.press('Go on without it')
+
+    await page.sees('Give her something to do')
+    await page.run('document.querySelector(".setup .switch input").click()')
+    await page.sees('She does something by herself already')
+    await page.shot('03-first')
+    await page.press('Finish')
+    await page.sees('Here for you')
+    await lost('Finish setting her up')
+    const { persona } = await api('/api/nyx')
+    if (persona.ownerTitle !== 'Sam' || persona.archetype !== 'chief-of-staff') throw new Error(`She didn't take the answers: ${JSON.stringify(persona)}`)
+
+    for (const size of ['phone', 'desktop']) {
+      await page.size(size)
+      await page.open('/setup')
+      await page.sees('What works')
+      await page.press('Try everything now')
+      await page.sees('Tried ')
+      await page.shot('04-what-works')
+    }
+    for (const step of ['you', 'model', 'search', 'accounts', 'phone', 'first']) {
+      await page.open(`/setup?step=${step}`)
+      await page.sees(step === 'first' ? 'Finish' : /Continue|Go on without it/)
+      await page.shot(`04-${step}`)
+    }
+
+    // The money on the account runs out.
+    answer(READY, { status: 402, errorMessage: 'Insufficient Balance' })
+    await api('/api/setup/check', { id: 'model' })
+    await page.size('phone')
+    await page.open('/')
+    await page.sees('Her AI model doesn\'t work')
+    await page.sees('no money left')
+    await page.shot('04-home-broken')
+  } finally {
+    search.close()
+    answer(READY, { content: 'Hi! I am here and ready when you are.' })
+    await api('/api/setup/check', { id: 'model' })
+    await api('/api/nyx/key', { name: 'SEARXNG_URL', value: '' })
+    await api('/api/action', { action: 'persona.update', payload: { ownerTitle: before.ownerTitle, archetype: before.archetype } })
+    for (const plan of (await api('/api/plans')).plans) await api('/api/plans/delete', { id: plan.id })
+  }
+}

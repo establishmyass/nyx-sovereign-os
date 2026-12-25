@@ -14,7 +14,7 @@ describe('nyx setup', () => {
 
   beforeEach(async () => {
     homeDir = mkdtempSync(join(tmpdir(), 'nyx-setup-'))
-    standin = await startDeepSeekStandin({ replies: [] })
+    standin = await startDeepSeekStandin({ replies: () => ({ content: 'I am ready.' }) })
     env = { DEEPSEEK_BASE_URL: standin.baseUrl }
   })
   afterEach(async () => {
@@ -23,13 +23,14 @@ describe('nyx setup', () => {
   })
 
   /** Answer the questions line by line, and return all that the screen showed. */
-  async function answer(...lines: string[]): Promise<string> {
+  const answer = (...lines: string[]): Promise<string> => run({}, lines)
+  async function run(options: Partial<Parameters<typeof runSetup>[0]>, lines: readonly string[]): Promise<string> {
     const input = new PassThrough()
     const output = new PassThrough()
     const seen: Buffer[] = []
     output.on('data', (part: Buffer) => { seen.push(part) })
     input.end(lines.map(line => `${line}\n`).join(''))
-    await runSetup({ homeDir, input, output, env })
+    await runSetup({ homeDir, input, output, env, findAddresses: async () => ['127.0.0.1'], ...options })
     return Buffer.concat(seen).toString('utf8')
   }
   async function withNyx<T>(look: (os: NyxOsInstance) => T): Promise<T> {
@@ -43,7 +44,7 @@ describe('nyx setup', () => {
 
   it('saves the answers where the app reads and changes them, and never shows the key', async () => {
     const screen = await answer('Luna', 'Sam', '2', 'standin-key', '7,5', 'https://Nyx.Localhost/', 'y')
-    expect(screen).toContain('the key works')
+    expect(screen).toContain('the key works. It says: I am ready.')
     expect(screen).not.toContain('standin-key')
     expect(readFileSync(join(homeDir, 'vault.enc.json'), 'utf8')).not.toContain('standin-key')
     expect(statSync(join(homeDir, 'vault.enc.json')).mode & 0o777).toBe(0o600)
@@ -92,9 +93,22 @@ describe('nyx setup', () => {
     })
   })
 
+  it('asks only for the address on a new server, and shows where it has to lead', async () => {
+    const screen = await run({ onlyAddress: true, env: { NYX_SERVER_ADDRESS: '203.0.113.7' } }, ['my server', 'nyx.localhost', '', 'n'])
+    expect(screen).toContain('Value: 203.0.113.7')
+    expect(screen).toContain('type only the name')
+    expect(screen.match(/leads to .*, but this server has 203\.0\.113\.7/g)).toHaveLength(2)
+    expect(screen).not.toContain('Her name')
+    expect(JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'))).toEqual({ domain: 'nyx.localhost' })
+    // Leaving it out is an answer too, so the setup doesn't ask again.
+    rmSync(join(homeDir, 'settings.json'))
+    await run({ onlyAddress: true }, [''])
+    expect(JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'))).toEqual({ domain: '' })
+  })
+
   it('keeps a key that can\'t be tested right now, and says so', async () => {
     await standin.close()
-    expect(await answer('', '', '', 'standin-key', '', '', '')).toContain('isn\'t tested')
+    expect(await answer('', '', '', 'standin-key', '', '', '')).toContain('can\'t reach DeepSeek right now')
     await withNyx((os) => { expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key') })
   })
 })
