@@ -63,7 +63,6 @@ The first start prints a setup link. Open it to choose a password and add your a
 - **Her page:** press her face. It shows what she did, day by day, what she plans, and what she remembers.
 - **Connections:** everything that she can use, in one place: the apps that she reaches, her plugins and her skills.
 - **Settings:** the look, language and text size of the app, alerts, who she is, her AI model, what she may do, voice, quiet hours, connections, security and backups.
-- **Advanced:** every other setting and log, at the end of the settings.
 
 Chats that you opened stay readable without a connection. A message that you write there is sent when the connection is back.
 

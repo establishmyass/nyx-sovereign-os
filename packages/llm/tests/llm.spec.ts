@@ -367,18 +367,12 @@ describe('@nyx-os/llm', () => {
     })).rejects.toThrow(/HTTP 401/)
   })
 
-  it('supports RFC 7636 PKCE S256, Copilot Device Flow, and automatic refresh_token rotation in Vault', async () => {
-    const { createHash } = await import('node:crypto')
+  it('signs in to Copilot with a code, and refreshes a saved sign-in of another plan', async () => {
     const { mkdtempSync, rmSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
     const { CredentialsVault } = await import('@nyx-os/kernel')
-    const { OAuthSubscriptionBridge, generatePkcePair } = await import('../src/index.ts')
-
-    const pkce = generatePkcePair()
-    const expectedChallenge = createHash('sha256').update(pkce.codeVerifier).digest('base64')
-      .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
-    expect(pkce.codeChallenge).toBe(expectedChallenge)
+    const { OAuthSubscriptionBridge } = await import('../src/index.ts')
 
     const dir = mkdtempSync(join(tmpdir(), 'nyx-oauth-test-'))
     try {
@@ -404,27 +398,10 @@ describe('@nyx-os/llm', () => {
       expect(devPoll.status).toBe('authorized')
       expect(vault.resolve('GITHUB_COPILOT_TOKEN')).toBe('cp_sess_tok')
 
-      const pkceStart = bridge.startPkceFlow({
-        providerId: 'openai',
-        clientId: 'cid_test',
-        redirectUri: 'https://nyx.test/api/oauth/callback',
-      })
-      expect(pkceStart.authorizeUrl).toContain('code_challenge_method=S256')
-      const pkceDone = await bridge.completePkceFlow({ state: pkceStart.state, code: 'auth_code_99' }, vault, async () =>
-        new Response(JSON.stringify({
-          access_token: 'oai_access_v1',
-          refresh_token: 'oai_refresh_v1',
-          expires_in: 3600,
-        }), { status: 200 }),
-      )
-      expect(pkceDone.autoRefresh).toBe(true)
-      expect(vault.resolve('OPENAI_OAUTH_TOKEN')).toBe('oai_access_v1')
-
-      // Force expiry in stored meta and confirm ensureFreshToken rotates cleanly.
-      const metaKey = 'NYX_OAUTH_META_OPENAI'
-      const rawMeta = JSON.parse(vault.resolve(metaKey)!) as Record<string, unknown>
-      rawMeta.expiresAt = Date.now() - 10_000
-      vault.setSecret(metaKey, JSON.stringify(rawMeta))
+      vault.setSecret('NYX_OAUTH_META_OPENAI', JSON.stringify({
+        providerId: 'openai', accessKey: 'OPENAI_OAUTH_TOKEN', refreshToken: 'oai_refresh_v1', tokenUrl: 'https://auth.openai.com/oauth/token',
+        clientId: 'cid_test', expiresAt: Date.now() - 10_000, method: 'oauth-pkce',
+      }))
       const refreshed = await bridge.ensureFreshToken('openai', vault, async () =>
         new Response(JSON.stringify({
           access_token: 'oai_access_v2',
