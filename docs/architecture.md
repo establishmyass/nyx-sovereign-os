@@ -1,8 +1,8 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 16 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 15 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 106 tools. She sees about 30 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85 tools. She sees about 30 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
 
 ## The packages
 
@@ -12,16 +12,14 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 10
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, moves to another model before the first word, and turns speech into text and back. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
-| `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also her character and the faces. |
+| `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, playbooks and pages. Reads PDF, Word, Excel and PowerPoint files, the web, a browser over its debugging port, Git and SQLite. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
 | `forge` | Mail (IMAP and SMTP) and calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
-| `missions` | Projects with several steps, proof for each step, and rules learned from failures. |
-| `mesh` | The owner's other computers: pairing, models that run there, Home Assistant, and the A2A protocol for other agents. |
-| `skydive` | Sees a computer's screen when it is shared, and points things out on it. |
-| `cortex` | Works at night: tidies memory, thinks ahead, and repairs what it finds broken. |
+| `missions` | Projects with several steps, and proof for each step. |
+| `mesh` | The owner's other computers: pairing, models that run there, and Home Assistant. |
 | `web` | The app, its API, alerts by Web Push, and the advanced view. |
 | `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |
 

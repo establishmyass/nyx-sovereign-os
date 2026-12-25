@@ -6,6 +6,7 @@ import { buzz, h, icon, iconButton, say, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { currentLang, t } from './i18n.js'
 import { jobLine } from './jobs.js'
+import { correct } from './learned.js'
 import * as live from './live.js'
 import { BLOCK_MS, browserSpeechCtor, openMic, toWav } from './mic.js'
 import { bar } from './parts.js'
@@ -28,6 +29,8 @@ export function chatScreen() {
   const withHelper = /^app-with-(.+?)--/.exec(sessionId)?.[1] ?? ''
   /** @type {any[]} */
   let messages = []
+  /** What she learned in this chat. @type {any[]} */
+  let learned = []
   let hasMore = false
   let isAnswering = false
   /** @type {{ runId: string, turn: any, bubble: any, stream: EventSource } | undefined} */
@@ -135,6 +138,7 @@ export function chatScreen() {
           input.focus()
         },
         onAgain: (message, words) => { replaces = message.id; void send(words || 'Please look at this.') },
+        ...(withHelper !== '' ? {} : { learned, onCorrect: messageId => { void correct(sessionId, messageId, refresh) } }),
       }),
     )
   }
@@ -177,6 +181,7 @@ export function chatScreen() {
         if (closed || count !== loadCount || id !== sessionId) return
         messages = data.messages
         hasMore = data.hasMore
+        learned = data.learned ?? []
         isAnswering = data.openRuns.length > 0
         isKeyMissing = data.isKeyMissing === true
         helper = data.helper ?? ''

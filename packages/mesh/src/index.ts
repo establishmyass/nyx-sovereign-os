@@ -1,6 +1,6 @@
 /**
  * @nyx-os/mesh — Cross-platform SSH/Tailscale/webhook device mesh,
- * Home Assistant IoT, live PC GPU bridge discovery, and A2A Protocol v1.0.0.
+ * Home Assistant IoT, and live PC GPU bridge discovery.
  * @module @nyx-os/mesh
  */
 
@@ -20,15 +20,6 @@ import {
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import {
-  A2ATaskHub,
-  buildSovereignAgentCard,
-  discoverA2APeer,
-  sendA2AMessage,
-  type A2AAgentCard,
-  type A2AInboundHandler,
-  type A2ATaskRecord,
-} from './a2a.ts'
-import {
   MeshError,
   dispatchSshCommand,
   dispatchWebhookDevice,
@@ -46,7 +37,6 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
-export * from './a2a.ts'
 export { MeshError, verifyMeshHeartbeatAuth } from './dispatch.ts'
 export { MeshStore } from './store.ts'
 
@@ -66,7 +56,6 @@ export interface NyxMeshOptions {
   readonly timeoutMs?: number
   readonly maxResponseBytes?: number
   readonly maxBodyBytes?: number
-  readonly a2aPublicCard?: boolean
   readonly registerTools?: boolean
   readonly injectContext?: boolean
 }
@@ -79,7 +68,6 @@ const pcKeyName = (id: string): string => `NYX_PC_KEY_${Buffer.from(id).toString
 export class NyxMeshService extends BaseNyxService {
   private readonly opts: NyxMeshOptions
   private readonly disposers: Disposer[] = []
-  private readonly a2aHub = new A2ATaskHub()
   private readonly pairingCodes = new Map<string, { createdAt: number; expiresAt: number; used: boolean }>()
   private wrongPairCodes = 0
   private readonly pairFailures = new Map<string, { count: number; resetAt: number }>()
@@ -88,21 +76,6 @@ export class NyxMeshService extends BaseNyxService {
   constructor(options: NyxMeshOptions = {}) {
     super('mesh')
     this.opts = options
-  }
-
-  /** Bind inbound A2A JSON-RPC `SendMessage` handler (typically wired to `agent.chat`). */
-  setA2AInboundHandler(fn: A2AInboundHandler | undefined): void {
-    this.a2aHub.setHandler(fn)
-  }
-
-  /** List recent inbound A2A peer tasks. */
-  listA2ATasks(limit: number = 25): A2ATaskRecord[] {
-    return this.a2aHub.listTasks(limit)
-  }
-
-  /** Cancel an inbound A2A peer task by id. */
-  cancelA2ATask(taskId: string): A2ATaskRecord | undefined {
-    return this.a2aHub.cancelTask(taskId)
   }
 
   /** Make a 6-digit code that pairs one PC, once. */
@@ -214,50 +187,6 @@ export class NyxMeshService extends BaseNyxService {
 
       this.disposers.push(http.register({
         kind: 'exact',
-        method: 'GET',
-        path: '/.well-known/agent-card.json',
-        auth: this.opts.a2aPublicCard === true ? 'anonymous' : 'required',
-        handler: (_req, res) => {
-          writeJson(res, 200, this.agentCard())
-        },
-      }))
-
-      this.disposers.push(http.register({
-        kind: 'exact',
-        method: 'POST',
-        path: '/a2a/jsonrpc',
-        auth: 'anonymous',
-        handler: async (req, res) => {
-          const raw = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
-          if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return }
-          const sig = typeof req.headers['x-nyx-signature'] === 'string'
-            ? req.headers['x-nyx-signature']
-            : (typeof req.headers['x-sovereign-signature'] === 'string' ? req.headers['x-sovereign-signature'] : undefined)
-          const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined
-          const meshOk = verifyHmacOrBearer(this.resolveMeshSecret(), raw, sig, auth)
-          const adminOk = auth !== undefined && http.authenticate(req) !== undefined
-          if (!meshOk && !adminOk) {
-            writeJson(res, 401, { ok: false, error: 'unauthorized' })
-            return
-          }
-          let body: unknown
-          try {
-            body = JSON.parse(raw.toString('utf8'))
-          } catch {
-            writeJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
-            return
-          }
-          const vault = this.kernelRef?.get<CredentialsVault>('vault')
-          const rpcOut = await this.a2aHub.handleJsonRpc(
-            body,
-            vault === undefined ? undefined : (text: string) => vault.redact(text),
-          )
-          writeJson(res, 200, rpcOut)
-        },
-      }))
-
-      this.disposers.push(http.register({
-        kind: 'exact',
         method: 'POST',
         path: '/nyx/mesh/pair',
         auth: 'anonymous',
@@ -327,7 +256,6 @@ export class NyxMeshService extends BaseNyxService {
             nodeId: node.id,
             meshSecret,
             heartbeatPath: '/nyx/mesh/heartbeat',
-            skydiveBridgePath: '/nyx/skydive/bridge',
           })
         },
       }))
@@ -414,52 +342,6 @@ export class NyxMeshService extends BaseNyxService {
               ...(typeof args.data === 'object' && args.data !== null ? { data: args.data as Record<string, unknown> } : {}),
             }),
           })),
-          tools.register(defineTool({
-            name: 'mesh_a2a_discover',
-            description: 'Look up another AI agent on the network and what it can do.',
-            parameters: { baseUrl: { type: 'string', required: true } },
-            execute: async args => discoverA2APeer(String(args.baseUrl), {
-              timeoutMs: this.opts.timeoutMs ?? 20_000,
-              maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
-            }),
-          })),
-          tools.register(defineTool({
-            name: 'mesh_a2a_delegate',
-            description: 'Give a task to another AI agent on the network.',
-            parameters: {
-              rpcUrl: { type: 'string', required: true },
-              messageText: { type: 'string', required: true },
-              secretRef: { type: 'string' },
-            },
-            execute: async (args) => {
-              const ref = typeof args.secretRef === 'string' && args.secretRef.trim().length > 0 ? args.secretRef.trim() : undefined
-              const token = ref === undefined ? undefined : this.resolveSecret(ref)
-              return sendA2AMessage({
-                rpcUrl: String(args.rpcUrl),
-                messageText: String(args.messageText),
-                ...(token === undefined ? {} : { bearerToken: token }),
-                timeoutMs: this.opts.timeoutMs ?? 20_000,
-                maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
-              })
-            },
-          })),
-          tools.register(defineTool({
-            name: 'mesh_a2a_tasks',
-            description: 'List or cancel tasks that other AI agents gave to you.',
-            parameters: {
-              op: { type: 'string', required: true, enum: ['list', 'cancel'] },
-              taskId: { type: 'string' },
-              limit: { type: 'integer' },
-            },
-            execute: (args) => {
-              if (args.op === 'cancel') {
-                const taskId = typeof args.taskId === 'string' ? args.taskId : ''
-                return { task: this.cancelA2ATask(taskId) ?? null }
-              }
-              const limit = typeof args.limit === 'number' ? args.limit : 25
-              return { tasks: this.listA2ATasks(limit) }
-            },
-          })),
         )
       }
     }
@@ -509,7 +391,6 @@ export class NyxMeshService extends BaseNyxService {
         llmEndpoint,
         models,
         ...(typeof telemetry.vramFreeMb === 'number' ? { vramFreeMb: telemetry.vramFreeMb } : {}),
-        skydiveReady: telemetry.skydiveReady === true,
         lastSeenAt: node.lastSeenAt,
       })
     }
@@ -525,14 +406,6 @@ export class NyxMeshService extends BaseNyxService {
       ? `\n[GPU LLM ready: ${gpus.map(g => `${g.models.join('/') || 'local-model'} @ ${g.llmEndpoint}`).join('; ')}]`
       : ''
     return `Paired Mesh Devices:\n${lines.join('\n')}${gpuNote}`
-  }
-
-  agentCard(): A2AAgentCard {
-    const http = this.kernelRef?.get<NyxHttpServer>('http')
-    return buildSovereignAgentCard({
-      agentName: 'Nyx OS',
-      baseUrl: http?.baseUrl ?? 'http://127.0.0.1:3080',
-    })
   }
 
   async dispatch(input: { nodeId: string; command?: string; payload?: Record<string, unknown> }): Promise<unknown> {

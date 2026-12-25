@@ -74,7 +74,7 @@ No software is free of mistakes, and an AI model can be wrong. Look at what she 
 
 - [Guide](docs/guide.md): every part of the app, chat apps, voice, backups and troubleshooting
 - [Running her on a server](deploy/vps/README.md): Docker, addresses, updates and operations
-- [How she is built](docs/architecture.md): the 16 packages, for people who read code. They use no outside packages when they run.
+- [How she is built](docs/architecture.md): the packages, for people who read code. They use no outside packages when they run.
 - [Report a problem](https://github.com/establishmyass/nyx-sovereign-os/issues)
 
 [MIT license](LICENSE)

@@ -6,7 +6,6 @@
     { "path": "../agent" },
     { "path": "../auth" },
     { "path": "../channels" },
-    { "path": "../cortex" },
     { "path": "../forge" },
     { "path": "../kernel" },
     { "path": "../llm" },
@@ -16,7 +15,6 @@
     { "path": "../pulse" },
     { "path": "../router" },
     { "path": "../sentinel" },
-    { "path": "../skydive" },
     { "path": "../web" }
   ]
 }

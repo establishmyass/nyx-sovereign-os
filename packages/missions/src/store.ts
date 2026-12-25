@@ -9,24 +9,10 @@ import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { brandString } from '@nyx-os/kernel'
 import { NyxError } from '@nyx-os/kernel'
-import {
-  MemoryPoisoningError,
-  MemorySecretError,
-  cosineSimilarity,
-  deserializeEmbedding,
-  detectEmbeddedSecret,
-  detectMemoryPoisoning,
-  embedText,
-  serializeEmbedding,
-} from '@nyx-os/memory'
 import type {
   CreateMissionInput,
   MissionId,
-  MissionLessonHit,
   MissionRecord,
-  MissionReflectionId,
-  MissionReflectionInput,
-  MissionReflectionRecord,
   MissionStatus,
   MissionStepRecord,
   MissionStepStatus,
@@ -49,36 +35,8 @@ function asString(value: SQLOutputValue | undefined): string {
   return typeof value === 'string' ? value : ''
 }
 
-function asOptionalString(value: SQLOutputValue | undefined): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
-
 function asNumber(value: SQLOutputValue | undefined): number {
   return typeof value === 'number' ? value : 0
-}
-
-function asBlob(value: SQLOutputValue | undefined): Uint8Array | undefined {
-  return value instanceof Uint8Array ? value : undefined
-}
-
-function assertCleanReflectionField(label: string, text: string): void {
-  const secret = detectEmbeddedSecret(text)
-  if (secret !== undefined) throw new MemorySecretError(`${secret} (${label})`)
-  const poisoned = detectMemoryPoisoning(text)
-  if (poisoned !== undefined) throw new MemoryPoisoningError(`${poisoned} (${label})`)
-}
-
-function rowToReflection(row: SqlRow): MissionReflectionRecord {
-  const missionId = asOptionalString(row.mission_id)
-  return {
-    id: brandString<MissionReflectionId>(asString(row.id)),
-    ...(missionId === undefined ? {} : { missionId }),
-    triggerPattern: asString(row.trigger_pattern),
-    failureSummary: asString(row.failure_summary),
-    rootCause: asString(row.root_cause),
-    preventiveRule: asString(row.preventive_rule),
-    createdAt: asNumber(row.created_at),
-  }
 }
 
 function parseMissionStatus(raw: string): MissionStatus {
@@ -141,17 +99,6 @@ export class MissionStore {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (mission_id, step_index),
         FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
-      ) STRICT;
-
-      CREATE TABLE IF NOT EXISTS mission_reflections (
-        id TEXT PRIMARY KEY,
-        mission_id TEXT,
-        trigger_pattern TEXT NOT NULL,
-        failure_summary TEXT NOT NULL,
-        root_cause TEXT NOT NULL,
-        preventive_rule TEXT NOT NULL,
-        embedding BLOB,
-        created_at INTEGER NOT NULL
       ) STRICT;
     `)
   }
@@ -340,74 +287,11 @@ export class MissionStore {
     return rows.map(row => this.hydrateMission(row))
   }
 
-  /**
-   * Persist a Reflexion failure-to-rule lesson with local semantic embedding after secret/poisoning checks.
-   * @param input - trigger pattern, failure summary, root cause, and preventive rule.
-   * @returns stored reflection record.
-   */
-  recordReflection(input: MissionReflectionInput): MissionReflectionRecord {
+  /** What earlier versions noted after a mistake. The table stays as it was. */
+  oldLessons(): { id: string, rule: string, wentWrong: string, fits: string }[] {
     this.ensureOpen()
-    const triggerPattern = input.triggerPattern.trim()
-    const failureSummary = input.failureSummary.trim()
-    const rootCause = input.rootCause.trim()
-    const preventiveRule = input.preventiveRule.trim()
-    if (!triggerPattern || !failureSummary || !rootCause || !preventiveRule) {
-      throw new MissionError('Reflection triggerPattern, failureSummary, rootCause, and preventiveRule must be non-empty.')
-    }
-    assertCleanReflectionField('triggerPattern', triggerPattern)
-    assertCleanReflectionField('failureSummary', failureSummary)
-    assertCleanReflectionField('rootCause', rootCause)
-    assertCleanReflectionField('preventiveRule', preventiveRule)
-
-    const id = `rfl_${randomUUID()}`
-    const now = Date.now()
-    const embedding = serializeEmbedding(embedText(`${triggerPattern} ${failureSummary} ${rootCause} ${preventiveRule}`))
-    this.db.prepare(`
-      INSERT INTO mission_reflections (id, mission_id, trigger_pattern, failure_summary, root_cause, preventive_rule, embedding, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, input.missionId?.trim() || null, triggerPattern, failureSummary, rootCause, preventiveRule, embedding, now)
-    const row = this.db.prepare('SELECT * FROM mission_reflections WHERE id = ?').get(id) as SqlRow
-    return rowToReflection(row)
-  }
-
-  /**
-   * Retrieve semantically relevant Reflexion preventive rules for a task description.
-   * @param query - task or mission description.
-   * @param limit - max lessons returned (1-20).
-   * @returns ranked lesson hits.
-   */
-  recallReflections(query: string, limit: number = 5): MissionLessonHit[] {
-    this.ensureOpen()
-    const trimmed = query.trim()
-    const clamped = Math.max(1, Math.min(20, Math.trunc(limit)))
-    const rows = this.db.prepare('SELECT * FROM mission_reflections ORDER BY created_at DESC LIMIT 200').all() as SqlRow[]
-    if (trimmed.length === 0) {
-      return rows.slice(0, clamped).map(row => ({ reflection: rowToReflection(row), score: 0 }))
-    }
-    const queryVec = embedText(trimmed)
-    return rows
-      .map((row) => {
-        const reflection = rowToReflection(row)
-        const blob = asBlob(row.embedding)
-        const storedVec = (blob !== undefined ? deserializeEmbedding(blob) : undefined)
-          ?? embedText(`${reflection.triggerPattern} ${reflection.failureSummary} ${reflection.rootCause} ${reflection.preventiveRule}`)
-        const score = Number(cosineSimilarity(queryVec, storedVec).toFixed(4))
-        return { reflection, score }
-      })
-      .sort((a, b) => b.score - a.score || b.reflection.createdAt - a.reflection.createdAt)
-      .slice(0, clamped)
-  }
-
-  /**
-   * List recent Reflexion lessons newest first.
-   * @param limit - max lessons returned (1-100).
-   * @returns stored reflection records.
-   */
-  listReflections(limit: number = 20): MissionReflectionRecord[] {
-    this.ensureOpen()
-    const clamped = Math.max(1, Math.min(100, Math.trunc(limit)))
-    const rows = this.db.prepare('SELECT * FROM mission_reflections ORDER BY created_at DESC LIMIT ?').all(clamped) as SqlRow[]
-    return rows.map(rowToReflection)
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'mission_reflections'").get() === undefined) return []
+    return this.db.prepare('SELECT id, preventive_rule AS rule, failure_summary AS wentWrong, trigger_pattern AS fits FROM mission_reflections ORDER BY created_at').all() as unknown as { id: string, rule: string, wentWrong: string, fits: string }[]
   }
 
   /** Close the underlying SQLite connection. Idempotent. */

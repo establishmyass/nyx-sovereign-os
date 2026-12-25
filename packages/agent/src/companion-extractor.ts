@@ -19,7 +19,6 @@ const SKIP_PREFIXES = [
   '[Reactive Webhook',
   '[Handoff hop',
   'Execute mission step',
-  'Process inbound A2A',
 ]
 
 function stableAutoKey(category: MemoryCategory, content: string): string {

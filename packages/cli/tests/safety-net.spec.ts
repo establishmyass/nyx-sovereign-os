@@ -25,7 +25,6 @@ describe('when something goes wrong', () => {
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
     })
     os.pulse.setQuietHours({ startHour: 0, endHour: 0, timeZone: 'UTC' })
     alerts = []

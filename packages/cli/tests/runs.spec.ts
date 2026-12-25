@@ -30,7 +30,6 @@ describe('runs', () => {
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
     })
     open.push(os)
     await os.listen()
@@ -228,7 +227,7 @@ describe('runs', () => {
     const after = await createNyxOs({
       homeDir: home, workspaceRoot: folder, port: 0,
       env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl },
-      enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0,
+      enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
     })
     open.push(after)
     after.kernel.on<{ text: string }>('agent:resumed-answer', (answer) => { answers.push(answer) })

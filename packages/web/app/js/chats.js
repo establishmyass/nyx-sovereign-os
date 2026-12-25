@@ -10,7 +10,7 @@ import * as live from './live.js'
 /** @typedef {{ id: string, title: string, updatedAt: number, words: string, isMine: boolean, isBusy: boolean, isWaiting: boolean, helper: string }} Chat */
 /** @typedef {{ id: string, name: string, job: string, look: any }} Helper */
 
-/** @type {{ chats: Chat[], helpers: Helper[], waiting: number }} */
+/** @type {{ chats: Chat[], helpers: Helper[], waiting: number, earlier?: string }} */
 export let home = { chats: [], helpers: [], waiting: 0 }
 export let isLoaded = false
 const listeners = new Set()

@@ -22,7 +22,7 @@ describe('the library', () => {
   }
   const boot = async (replies: StandinReply[] = []): Promise<void> => {
     standin = await startDeepSeekStandin({ replies })
-    os = await createNyxOs({ homeDir: home, workspaceRoot: work, port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    os = await createNyxOs({ homeDir: home, workspaceRoot: work, port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     await os.listen()
   }
 

@@ -28,7 +28,7 @@ const os = await createNyxOs({
   homeDir: join(place, 'home'), workspaceRoot: work, port: 0, authToken: 'app-token-0123456789',
   // The meter knows the key. This opens nothing anywhere else.
   env: { DEEPSEEK_API_KEY: 'through-the-meter', ...(process.env.DEEPSEEK_BASE_URL === undefined ? {} : { DEEPSEEK_BASE_URL: process.env.DEEPSEEK_BASE_URL }), PATH: process.env.PATH, HOME: work },
-  enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 3000, dreamIntervalMs: 0, missionAutopilotIntervalMs: 5000,
+  enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 3000, missionAutopilotIntervalMs: 5000,
 })
 await os.listen()
 os.kernel.require('settings').set('timeZone', 'America/Chicago')

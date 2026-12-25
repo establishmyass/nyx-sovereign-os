@@ -295,7 +295,7 @@ export const AVATAR_MODALS_HTML = `
           <div class="studio-stage" id="avatar-studio-preview"></div>
           <div style="text-align:center;">
             <strong id="avatar-preview-name" style="font-size:15px;color:var(--text);">Nyx</strong>
-            <div id="avatar-preview-label" class="sub" style="margin-top:2px;">私人主权搭档</div>
+            <div id="avatar-preview-label" class="sub" style="margin-top:2px;">你的助手</div>
           </div>
           <div class="studio-state-pills" id="avatar-state-pills">
             <button type="button" class="chip-btn active" data-astate="idle">待命</button>
@@ -321,22 +321,13 @@ export const AVATAR_MODALS_HTML = `
             </div>
             <div>
               <div class="studio-section-label"><span>对你的称呼</span></div>
-              <input id="avatar-owner-input" placeholder="例如：亲爱的" />
+              <input id="avatar-owner-input" placeholder="例如：Sam" />
             </div>
           </div>
           <div class="row2">
             <div>
               <div class="studio-section-label"><span>一句话定位标签</span></div>
-              <input id="avatar-label-input" placeholder="例如：私人主权搭档" />
-            </div>
-            <div id="avatar-archetype-wrap">
-              <div class="studio-section-label"><span>性格氛围</span></div>
-              <select id="avatar-archetype-select">
-                <option value="hacker-girlfriend">超级黑客女友 · 默契平衡</option>
-                <option value="chief-of-staff">首席参谋 · 干练果决</option>
-                <option value="warm-companion">温暖伴侣 · 贴心倾听</option>
-                <option value="shadow-operator">暗影执行官 · 极简利落</option>
-              </select>
+              <input id="avatar-label-input" placeholder="例如：你的助手" />
             </div>
           </div>
 
@@ -422,7 +413,7 @@ export const AVATAR_SCRIPT = `${AVATAR_DRAWING_SCRIPT}
       ];
 
       let __nyxAvatarsMap = { primary: Object.assign({}, DEFAULT_NYX_AVATAR) };
-      let __nyxPersonaCache = { agentName: 'Nyx', ownerTitle: '亲爱的', archetype: 'hacker-girlfriend', mood: 'balanced', intimacyLevel: 5 };
+      let __nyxPersonaCache = { agentName: 'Nyx', ownerTitle: '' };
       let __nyxTeammatesCache = [];
       let __nyxLiveState = 'idle';
       let __nyxLiveText = '在线待命';
@@ -456,7 +447,7 @@ export const AVATAR_SCRIPT = `${AVATAR_DRAWING_SCRIPT}
         }
         const sa = document.getElementById('sidebar-persona-arch');
         const primAv = window.__nyxGetAvatar('primary');
-        if (sa) sa.textContent = (primAv.label || '私人主权搭档') + ' · ' + labelText;
+        if (sa) sa.textContent = (primAv.label || '你的助手') + ' · ' + labelText;
         const hero = document.getElementById('hero-nyx-face');
         if (hero) {
           const activeBot = window.__nyxActiveBotId ? window.__nyxActiveBotId() : 'primary';
@@ -551,7 +542,7 @@ export const AVATAR_SCRIPT = `${AVATAR_DRAWING_SCRIPT}
         const pName = document.getElementById('avatar-preview-name');
         if (pName) pName.textContent = (document.getElementById('avatar-name-input')?.value || '').trim() || (__studioTargetBotId === 'primary' ? (__nyxPersonaCache.agentName || 'Nyx') : 'Bot');
         const pLab = document.getElementById('avatar-preview-label');
-        if (pLab) pLab.textContent = (document.getElementById('avatar-label-input')?.value || '').trim() || '私人主权搭档';
+        if (pLab) pLab.textContent = (document.getElementById('avatar-label-input')?.value || '').trim() || '你的助手';
         const clearBtn = document.getElementById('avatar-photo-clear');
         if (clearBtn) clearBtn.style.display = __studioDraft.customImage ? 'block' : 'none';
 
@@ -595,9 +586,7 @@ export const AVATAR_SCRIPT = `${AVATAR_DRAWING_SCRIPT}
         __studioState = 'idle';
         const isPrimary = __studioTargetBotId === 'primary';
         const idFields = document.getElementById('avatar-identity-fields');
-        const archWrap = document.getElementById('avatar-archetype-wrap');
         if (idFields) idFields.style.display = isPrimary ? 'grid' : 'none';
-        if (archWrap) archWrap.style.display = isPrimary ? 'block' : 'none';
         const heading = document.getElementById('avatar-studio-heading');
         if (heading) {
           if (isPrimary) heading.textContent = '脸面与身份工坊 · ' + (__nyxPersonaCache.agentName || 'Nyx');
@@ -609,11 +598,9 @@ export const AVATAR_SCRIPT = `${AVATAR_DRAWING_SCRIPT}
         const nameIn = document.getElementById('avatar-name-input');
         const ownerIn = document.getElementById('avatar-owner-input');
         const labelIn = document.getElementById('avatar-label-input');
-        const archSel = document.getElementById('avatar-archetype-select');
         if (nameIn) nameIn.value = __nyxPersonaCache.agentName || 'Nyx';
-        if (ownerIn) ownerIn.value = __nyxPersonaCache.ownerTitle || '亲爱的';
-        if (labelIn) labelIn.value = cur.label || (isPrimary ? '私人主权搭档' : '');
-        if (archSel) archSel.value = __nyxPersonaCache.archetype || 'hacker-girlfriend';
+        if (ownerIn) ownerIn.value = __nyxPersonaCache.ownerTitle || '';
+        if (labelIn) labelIn.value = cur.label || (isPrimary ? '你的助手' : '');
         document.querySelectorAll('#avatar-state-pills .chip-btn').forEach(function(b) {
           b.classList.toggle('active', b.dataset.astate === 'idle');
         });
@@ -733,9 +720,8 @@ export const AVATAR_SCRIPT = `${AVATAR_DRAWING_SCRIPT}
           if (__studioTargetBotId === 'primary') {
             const agentName = (document.getElementById('avatar-name-input')?.value || '').trim();
             const ownerTitle = (document.getElementById('avatar-owner-input')?.value || '').trim();
-            const archetype = document.getElementById('avatar-archetype-select')?.value;
-            if (agentName && ownerTitle) {
-              await postAction('persona.update', { agentName, ownerTitle, archetype });
+            if (agentName) {
+              await postAction('persona.update', { agentName, ownerTitle });
             }
           }
           notify('新脸面已保存并换上');

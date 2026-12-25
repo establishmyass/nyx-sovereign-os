@@ -3,9 +3,6 @@
  * @module @nyx-os/router/types
  */
 
-/** Workload tier recommended for routing a task across cheap/fast vs frontier models. */
-export type ModelTier = 'fast' | 'standard' | 'deep'
-
 /** Per-1M-token USD pricing rates for one model matcher. */
 export interface ModelPricingRule {
   /** Case-insensitive substring matched against the provider or model name. */
@@ -71,18 +68,6 @@ export interface RoutingProfileRecord {
   readonly updatedAt: number
 }
 
-/** Domain specialty routed to the strongest matching crown, elastic API, or PC GPU. */
-export type WorkloadSpecialty =
-  | 'coding-architecture'
-  | 'math-and-gui'
-  | 'multimodal-long-context'
-  | 'realtime-pulse'
-  | 'elastic-daemon'
-  | 'private-pc-gpu'
-
-/** Marginal cash billing mode applied to one routed request. */
-export type BillingMode = 'subscription' | 'pc-gpu' | 'pay-per-token'
-
 /** Multi-objective routing priority inspired by vLLM Semantic Router (`vllm-project/semantic-router`). */
 export type RoutingPriority =
   | 'balanced'
@@ -92,14 +77,13 @@ export type RoutingPriority =
   | 'pc-gpu-preferred'
   | 'sovereign-local'
 
-/** Live health and specialty metadata for one active subscription crown. */
+/** Live health metadata for one active subscription crown. */
 export interface SubscriptionCrownStatus {
   readonly plan: SubscriptionPlanId
   readonly label: string
   readonly provider: string
   readonly primaryRoute: string
   readonly fastRoute: string
-  readonly specialty: WorkloadSpecialty
   readonly quotaMultiplier: number
   readonly cooldownUntil?: number
   readonly cooldownReason?: string
@@ -111,90 +95,6 @@ export interface RouteCooldownEntry {
   readonly providerOrRoute: string
   readonly until: number
   readonly reason: string
-}
-
-/** Specialty-aware route selection across subscriptions, local PC GPU, and DeepSeek API. */
-export interface FleetRecommendation {
-  readonly specialty: WorkloadSpecialty
-  readonly selectedRoute: string
-  readonly fallbackRoute: string
-  readonly billingMode: BillingMode
-  readonly pcGpuOnline: boolean
-  readonly rationale: string
-}
-
-/** Multi-signal semantic prompt complexity assessment. */
-export interface ComplexityAssessment {
-  readonly score: number
-  readonly tier: ModelTier
-  readonly signals: readonly string[]
-}
-
-/** Tier classification returned by `recommendTier()`. */
-export interface TierRecommendation {
-  readonly tier: ModelTier
-  readonly recommendedRoute: string
-  readonly fallbackRoute: string
-  readonly complexityScore: number
-  readonly signals: readonly string[]
-  readonly reason: string
-}
-
-/** Empirical UCB1 bandit arm metrics for one model route. */
-export interface BanditArmStats {
-  readonly route: string
-  readonly pulls: number
-  readonly rewardSum: number
-  readonly meanReward: number
-  readonly avgLatencyMs: number
-  readonly updatedAt: number
-}
-
-/** Selection decision produced by the UCB1 quality-per-dollar bandit. */
-export interface BanditSelection {
-  readonly selectedRoute: string
-  readonly ucbScore: number
-  readonly reason: string
-  readonly arms: readonly BanditArmStats[]
-}
-
-/** Budget-aware multi-objective cascade routing plan (primary route + escalation route). */
-export interface CascadePlan {
-  readonly taskComplexity: number
-  readonly signals: readonly string[]
-  readonly primaryTier: ModelTier
-  readonly primaryRoute: string
-  readonly escalationRoute: string
-  readonly budgetConstrained: boolean
-  readonly priority?: RoutingPriority
-  readonly specialty?: WorkloadSpecialty
-  readonly billingMode?: BillingMode
-  readonly pcGpuOnline?: boolean
-  readonly rationale: string
-}
-
-/** Plugin configuration for {@link ModelRouterService}. */
-export interface ModelRouterConfig {
-  /** SQLite file path for the spend ledger, or `:memory:` for ephemeral testing. */
-  dbPath: string
-  /** Daily USD spend cap (`0` disables the budget firewall). */
-  dailyBudgetUsd: number
-  /** Percentage of `dailyBudgetUsd` triggering a one-per-day high-urgency Proactive Pulse alert. */
-  warnPercent: number
-  /** Block requests over `dailyBudgetUsd` when true; otherwise block only auxiliary background calls. */
-  hardStopOverBudget: boolean
-  /** Custom pricing overrides evaluated ahead of the built-in catalog. */
-  customPricing: ModelPricingRule[]
-  /** Preferred model routes for each workload tier. */
-  tiers: ModelTierRoutes
-  /** Local zero-egress PC GPU route used when routing priority is `sovereign-local` or `pc-gpu-preferred`. */
-  localRoute?: string | undefined
-  /** Active flat-rate subscriptions billed at $0 against the daily cash cap. */
-  subscriptions?: SubscriptionPlanId[] | undefined
-  /** Default cooldown duration in ms after a provider 429 or quota failure (default 15 min). */
-  cooldownDefaultMs?: number | undefined
-  /** Register router tools when `kernel.tools` is mounted. */
-  registerTools: boolean
 }
 
 /** Declarative cognitive role identifiers mapped to primary + fallback routes in SQLite. */

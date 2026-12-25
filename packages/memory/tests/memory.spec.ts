@@ -12,7 +12,7 @@ describe('@nyx-os/memory', () => {
     }
   })
 
-  it('starts without memories, mounts 13 tools, recalls, supersedes, guards poisoning, and tunes persona', async () => {
+  it('starts without memories, mounts 12 tools, recalls, supersedes, guards poisoning, and tunes persona', async () => {
     kernel = new NyxKernel()
     const prompts = new SystemPromptRegistry()
     const tools = new ToolRegistry(kernel)
@@ -20,7 +20,7 @@ describe('@nyx-os/memory', () => {
     kernel.provide('tools', tools)
 
     const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
-    expect(tools.list().length).toBe(13)
+    expect(tools.list().length).toBe(12)
     expect(memory.stats().totalMemories).toBe(0)
 
     const charter = prompts.assemble()
@@ -59,9 +59,9 @@ describe('@nyx-os/memory', () => {
     expect(graph?.relations.length).toBe(1)
     expect(memory.invalidateEntityRelation('Nyx OS', 'serves', 'Owner')).toBe(true)
 
-    const tuned = memory.updatePersona({ agentName: 'Nyx Prime', mood: 'playful', intimacyLevel: 4 })
+    const tuned = memory.updatePersona({ agentName: 'Nyx Prime', customCharter: 'Short answers.' })
     expect(tuned.agentName).toBe('Nyx Prime')
-    expect(tuned.mood).toBe('playful')
+    expect(prompts.assemble().systemPrompt).toContain('in their own words\nShort answers.')
   })
 
   it('recalls zero-lexical-overlap synonyms via setDenseEmbedder and RRF fusion', async () => {
@@ -97,7 +97,7 @@ describe('@nyx-os/memory', () => {
     kernel.provide('tools', tools)
     const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
 
-    expect(tools.list().length).toBe(13)
+    expect(tools.list().length).toBe(12)
     const initial = memory.listBotAvatars()
     expect(initial.length).toBe(1)
     expect(initial[0]?.botId).toBe('primary')
@@ -122,17 +122,16 @@ describe('@nyx-os/memory', () => {
     const tuneTool = tools.list().find(t => t.name === 'persona_tune')
     expect(tuneTool).toBeDefined()
     const tuned = await tuneTool!.execute({
-      mood: 'focused',
+      ownerTitle: 'Sam',
       avatarShape: 'crystal',
       avatarColor: 'jade',
       avatarExpression: 'excited',
       avatarAccessory: 'visor',
-      avatarLabel: '黑客搭档',
     }, { sessionId: 'test-session', actor: 'owner', signal: new AbortController().signal, kernel }) as {
-      mood: string
+      ownerTitle: string
       avatar?: { shape: string; color: string; expression: string; accessory: string; label: string }
     }
-    expect(tuned.mood).toBe('focused')
+    expect(tuned.ownerTitle).toBe('Sam')
     expect(tuned.avatar?.shape).toBe('crystal')
     expect(tuned.avatar?.color).toBe('jade')
     expect(memory.getBotAvatar('primary').accessory).toBe('visor')

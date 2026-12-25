@@ -54,7 +54,7 @@ describe('@nyx-os/router', () => {
       dailyBudgetUsd: 0.001,
       subscriptions: ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
     }))
-    expect(tools.list().length).toBe(7)
+    expect(tools.list().length).toBe(4)
     expect(router.listRoleRoutes()).toHaveLength(DEFAULT_ROLE_ROUTES.length)
 
     llm.setDriver('anthropic', async function* () {
@@ -93,11 +93,6 @@ describe('@nyx-os/router', () => {
     expect(updated.primaryRoute).toBe('google/gemini-4-neon')
     expect(router.resolveRolePlan('vision-gui').cooledDownFallback).toBe(true)
     expect(router.resolveRolePlan('vision-gui').primaryRoute).toBe('google/gemini-4-neon')
-
-    const arm = router.recordFeedback('anthropic/claude-opus-5-5', 0.95, 120)
-    expect(arm.pulls).toBe(1)
-    expect(router.selectBanditRoute(['anthropic/claude-opus-5-5', 'google/gemini-4-neon']).selectedRoute)
-      .toBe('google/gemini-4-neon')
   })
 
   it('skips both cooled-down primary and fallback crowns, covers openai alias, prices cacheWriteTokens & Magpie $0, and manages profiles', async () => {

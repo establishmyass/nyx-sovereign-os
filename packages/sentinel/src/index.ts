@@ -512,7 +512,6 @@ export class NyxSentinelService extends BaseNyxService {
     } else if (toolName.startsWith('mission_') && toolName !== 'mission_list') {
       const project = id ?? String(args.missionId ?? args.id ?? '')
       if (project !== '') mark(`project:${project}`)
-      if (toolName === 'mission_reflect' && project !== '') mark(`item:${project}`)
     } else if (toolName === 'memory_entity_link') {
       for (const key of relationsIn(output)) mark(key)
     } else if (id !== undefined && KEEPS_WORDS.test(toolName) && args.pinned !== true && !(toolName === 'tracker_change' && args.title === undefined && args.columns === undefined)) {
@@ -576,7 +575,11 @@ export class NyxSentinelService extends BaseNyxService {
     this.taintTracker.clearTaint(`project:${id}`)
   }
 
-  private isOwnersOwn(sessionId: string, content: string): boolean {
+  /** Whether a chat holds text that anyone may have written. */
+  hasOutsideText(sessionId: string): boolean { return this.taintTracker.inspectSession(sessionId) !== undefined }
+
+  /** Whether a sentence says no more than the owner said in this chat. */
+  isOwnersOwn(sessionId: string, content: string): boolean {
     if (/\w\.\w|:\/\//.test(content)) return false
     const said = wordsIn(this.ownerWords.get(sessionId) ?? '')
     const known = new Set(said)
@@ -798,7 +801,7 @@ function textOf(path: string): string {
 const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file|source)":\s*("(?:[^"\\]|\\.)*")/g)].map(match => String(JSON.parse(match[1] ?? '""')))
 
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !/^(?:library_share|draft_decide|skill_decide_diff|skydive_confirm_action|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change)$/.test(toolName)
+const canTrust = (toolName: string): boolean => !/^(?:library_share|draft_decide|skill_decide_diff|skill_crystallize|teammate_manage|persona_tune|memory_remember|memory_supersede|server_change)$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 
