@@ -512,7 +512,6 @@ export class NyxSentinelService extends BaseNyxService {
     } else if (toolName.startsWith('mission_') && toolName !== 'mission_list') {
       const project = id ?? String(args.missionId ?? args.id ?? '')
       if (project !== '') mark(`project:${project}`)
-      if (toolName === 'mission_reflect' && project !== '') mark(`item:${project}`)
     } else if (toolName === 'memory_entity_link') {
       for (const key of relationsIn(output)) mark(key)
     } else if (id !== undefined && KEEPS_WORDS.test(toolName) && args.pinned !== true && !(toolName === 'tracker_change' && args.title === undefined && args.columns === undefined)) {
@@ -576,7 +575,11 @@ export class NyxSentinelService extends BaseNyxService {
     this.taintTracker.clearTaint(`project:${id}`)
   }
 
-  private isOwnersOwn(sessionId: string, content: string): boolean {
+  /** Whether a chat holds text that anyone may have written. */
+  hasOutsideText(sessionId: string): boolean { return this.taintTracker.inspectSession(sessionId) !== undefined }
+
+  /** Whether a sentence says no more than the owner said in this chat. */
+  isOwnersOwn(sessionId: string, content: string): boolean {
     if (/\w\.\w|:\/\//.test(content)) return false
     const said = wordsIn(this.ownerWords.get(sessionId) ?? '')
     const known = new Set(said)

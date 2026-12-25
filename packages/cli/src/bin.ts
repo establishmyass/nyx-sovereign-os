@@ -265,7 +265,6 @@ async function main(): Promise<void> {
       enableFeishuWs: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
     })
     try {
       const checks: [string, boolean, string][] = [
@@ -320,7 +319,6 @@ async function main(): Promise<void> {
       enableFeishuWs: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
       // With nobody to answer, a risky step is refused at once instead of waiting for an approval.
       sentinelBlockOnAsk: canAnswer,
     })

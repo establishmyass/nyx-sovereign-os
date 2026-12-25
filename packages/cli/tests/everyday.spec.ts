@@ -21,7 +21,6 @@ describe('what she sees and does every day', () => {
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,
-      dreamIntervalMs: 0,
     })
     await os.listen()
   }

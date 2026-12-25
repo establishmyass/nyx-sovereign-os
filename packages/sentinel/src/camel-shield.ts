@@ -59,7 +59,7 @@ const PRIVILEGED_SINK_PATTERN = new RegExp(
   + 'mesh_dispatch|mesh_iot_control|channel_send|'
   + 'forge_create_tool|forge_delete_tool|forge_toggle_tool|'
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
-  + 'persona_tune|mission_reflect)',
+  + 'persona_tune)',
 )
 const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
@@ -160,7 +160,7 @@ function isReadOnlyBrowserOp(toolName: string, args?: Readonly<Record<string, un
 
 /**
  * Return whether `toolName` performs privileged local, remote-mesh, IoT, outbound, forge,
- * or persistent memory/persona/reflection writes (Anti-Zombie-Agent guard, `arXiv:2602.15654`).
+ * or persistent memory/persona writes (Anti-Zombie-Agent guard, `arXiv:2602.15654`).
  * Read-only `browser_cdp` inspection ops (`snapshot`, `som_mark`, `screenshot`, etc.) are exempt.
  * @param toolName - invoked tool identifier.
  * @param args - optional tool call arguments used for op-level precision.
