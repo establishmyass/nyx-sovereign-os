@@ -170,7 +170,7 @@ describe('the user of a plugin', () => {
     for (const name of ['notes', 'notes', 'nobody', '-']) await forgetPlugin(list, name, (user) => { cleared.push(user) })
     expect(cleared).toEqual([20_001])
     expect(['notes', 'home'].map(name => userOf(list, name))).toEqual([20_004, 20_002])
-    expect(readFileSync(list, 'utf8')).toBe('notes 20001\nhome 20002\n__proto__ 20003\n')
+    expect(readFileSync(list, 'utf8')).toBe('- 20001\nhome 20002\n__proto__ 20003\nnotes 20004\n')
     for (const bad of ['notes 0\n', 'notes 10003\n', 'notes 20001', 'notes 20001\nho', 'notes 20000\n', 'x 30000\n']) {
       writeFileSync(list, bad)
       if (bad === 'notes 20001') expect(userOf(list, 'home')).toBe(20_002)
