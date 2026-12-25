@@ -171,8 +171,16 @@ func start(t *testing.T, settings string) *world {
 	}
 	names := []string{"app", "owner", "workspace", "browser"}
 	w := &world{router: newRouter(path, names), t: t, doors: map[string]string{}}
+	// A server doesn't wait for the lines that it handed over, and they still read what the next test changes.
+	var busy sync.WaitGroup
+	t.Cleanup(busy.Wait)
 	for _, name := range names {
-		server := httptest.NewServer(w.openDoor(door{name: name, mayBeInside: name == "owner"}))
+		opened := w.openDoor(door{name: name, mayBeInside: name == "owner"})
+		server := httptest.NewServer(http.HandlerFunc(func(answer http.ResponseWriter, ask *http.Request) {
+			busy.Add(1)
+			defer busy.Done()
+			opened.ServeHTTP(answer, ask)
+		}))
 		t.Cleanup(server.Close)
 		w.doors[name] = server.URL
 	}
