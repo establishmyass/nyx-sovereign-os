@@ -36,7 +36,7 @@ describe('@nyx-os/cli', () => {
     await os.listen()
 
     const names = os.tools.list().map(tool => tool.name)
-    expect(names.length).toBe(85)
+    expect(names.length).toBe(86)
     // Experiments from the first version, which she doesn't have any more.
     expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|mission_reflect|mission_lessons|memory_consolidate|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
     // Nothing about her stands open on the internet, and no other company's agent can give her work.

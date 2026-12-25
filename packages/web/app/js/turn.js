@@ -46,6 +46,7 @@ const STEPS = {
   session_recall: ['Look in earlier chats', 'chat', 'query'],
   schedule_manage: ['Plan something', 'activity', 'prompt'],
   tool_search: ['Look for the right tool', 'spark', 'query'],
+  attached_file: ['Get your file into her workspace', 'file'],
   subagent_delegate: ['Give a task to a helper', 'spark', 'task'],
   teammate_handoff: ['Give a task to a helper', 'spark', 'task'],
   mission_create: ['Start a project', 'activity', 'title'],
@@ -334,9 +335,11 @@ export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned =
       }
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File')),
       message === last && onEdit !== undefined ? h('div.tools', {}, iconButton('edit', 'Change this message', () => onEdit(message, wordsOf(message.content)))) : undefined))
-      if (message.context) {
+      // How she gets at a file is nothing that she remembered.
+      const inMind = (message.context ?? '').split('\n').filter((/** @type {string} */ line) => line !== '' && !line.startsWith('- They attached "'))
+      if (inMind.length > 0) {
         out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What she remembered')),
-          h('ul.in-mind', {}, message.context.split('\n').map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
+          h('ul.in-mind', {}, inMind.map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
       }
     } else if (message.role === 'assistant') {
       answerId = message.id

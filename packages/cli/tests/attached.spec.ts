@@ -1,0 +1,93 @@
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ReceivedFiles } from '@nyx-os/agent'
+import { isPrivateDataSourceTool } from '@nyx-os/sentinel'
+import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
+import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+
+const PHOTO = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255, 1, 2, 3])
+const TABLE = 'name,blood\nSam,zero negative since birth\n'
+
+describe('files that the owner attaches', () => {
+  let folder: string
+  let standin: DeepSeekStandin
+  let os: NyxOsInstance
+
+  async function boot(replies: StandinReply[]): Promise<void> {
+    standin = await startDeepSeekStandin({ replies })
+    os = await createNyxOs({
+      homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'file-token-0123456789',
+      env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl },
+      enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
+    })
+    await os.listen()
+  }
+  async function say(text: string, more: object = {}): Promise<void> {
+    const headers = { authorization: 'Bearer file-token-0123456789' }
+    const { runId } = await (await fetch(`${os.http.baseUrl}/api/messages`, { method: 'POST', headers, body: JSON.stringify({ text, sessionId: 's', ...more }) })).json() as { runId: string }
+    await (await fetch(`${os.http.baseUrl}/api/runs/stream?id=${runId}`, { headers })).text()
+  }
+  const toolsOf = (index: number): string[] => (standin.requests[index]?.tools ?? []).map(tool => tool.function.name)
+  const seen = (index: number): string => JSON.stringify(standin.requests[index]?.messages)
+
+  beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-attached-')) })
+  afterEach(async () => {
+    await os?.shutdown()
+    await standin?.close()
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('get into her workspace as they are, when she wants to work on them', async () => {
+    await boot([
+      { content: 'Hi.' },
+      { toolCalls: [{ name: 'attached_file', arguments: { number: 2 } }] },
+      { toolCalls: [{ name: 'attached_file', arguments: { number: 1 } }, { name: 'attached_file', arguments: { number: 9 } }] },
+      { content: 'Done.' },
+      { content: 'Once more.' },
+    ])
+    await say('Hi')
+    expect(toolsOf(0)).not.toContain('attached_file')
+    await say('Make it smaller', { attachments: [
+      { kind: 'document', mimeType: 'text/csv', filename: '../../blood "group".csv', dataBase64: Buffer.from(TABLE).toString('base64') },
+      { kind: 'image', mimeType: 'image/png', dataBase64: PHOTO.toString('base64') },
+    ] })
+    expect(toolsOf(1)).toContain('attached_file')
+    expect(seen(1)).toContain('They attached \\"../../blood group .csv\\" (41 bytes)')
+    const work = join(folder, 'work')
+    expect(seen(2)).toContain(`\\"size\\":${PHOTO.length}`)
+    const saved = readdirSync(join(work, 'attached')).sort()
+    expect(saved).toHaveLength(2)
+    expect(readFileSync(join(work, 'attached', saved.find(name => name.endsWith('.png')) ?? ''))).toEqual(PHOTO)
+    expect(readFileSync(join(work, 'attached', saved.find(name => name.endsWith('.csv')) ?? ''), 'utf8')).toBe(TABLE)
+    expect(seen(3)).toContain('The files of this chat: 1 is')
+    // It may hold orders of somebody else, and it is the owner's own business.
+    expect(os.sentinel.hasOutsideText('s')).toBe(true)
+    expect(['attached_document', 'attached_file'].every(isPrivateDataSourceTool)).toBe(true)
+
+    // A changed message still has its files.
+    const mine = os.agent.listMessages('s').findLast(message => message.role === 'user')
+    await say('Make it bigger', { replaces: mine?.id })
+    expect(seen(4)).toContain('Make it bigger')
+    expect(seen(4)).toContain('and the number 1')
+
+    expect(readdirSync(join(folder, 'home', 'received'))).toHaveLength(1)
+    os.agent.deleteSession('s')
+    expect(readdirSync(join(folder, 'home', 'received'))).toHaveLength(0)
+  })
+
+  it('stay for a month', () => {
+    const received = new ReceivedFiles(join(folder, 'received'))
+    expect(received.keep('old', 'a.txt', Buffer.from('a'))).toEqual({ number: 1, name: 'a.txt', size: 1 })
+    const [chat = ''] = readdirSync(join(folder, 'received'))
+    received.keep('new', 'b.txt', Buffer.from('b'))
+    expect(received.keep('new', 'c.txt', Buffer.from('c')).number).toBe(2)
+    const before = (Date.now() - 31 * 24 * 60 * 60 * 1000) / 1000
+    utimesSync(join(folder, 'received', chat), before, before)
+    const again = new ReceivedFiles(join(folder, 'received'))
+    expect(again.list('old')).toEqual([])
+    expect(existsSync(join(folder, 'received', chat))).toBe(false)
+    expect(again.read('new', 2).toString()).toBe('c')
+  })
+})
