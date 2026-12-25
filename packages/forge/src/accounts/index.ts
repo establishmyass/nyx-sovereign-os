@@ -311,23 +311,27 @@ export class AccountBook {
     const problems: string[] = []
     let more = 0
     const found = await Promise.all(accounts.map(account => this.withMailbox(account, async (imap) => {
-      const folder = await pickFolder(imap, input.folder ?? 'inbox')
-      await imap.select(folder)
-      const uids = await imap.search(input)
-      more += Math.max(0, uids.length - limit)
-      return (await imap.fetch(uids.slice(0, limit), 24_000)).map((mail) => {
-        const read = parseMail(mail.content)
-        return {
-          at: mail.receivedAt ?? read.date ?? 0,
-          id: `${account.id}:${encodeURIComponent(folder)}:${mail.uid}`,
-          from: read.from.map(showAddress).join(', '),
-          subject: read.subject || '(No subject)',
-          when: showTime(mail.receivedAt ?? read.date ?? 0, zone),
-          unread: !mail.flags.some(flag => flag.toLowerCase() === '\\seen'),
-          starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220),
-          ...(accounts.length > 1 ? { account: account.address } : {}),
+      const folders = await pickFolders(imap, input.folder ?? 'inbox')
+      const inAll: (FoundMail & { readonly at: number })[] = []
+      for (const folder of folders) {
+        await imap.select(folder)
+        const uids = await imap.search(input)
+        more += Math.max(0, uids.length - limit)
+        for (const mail of await imap.fetch(uids.slice(0, limit), 24_000)) {
+          const read = parseMail(mail.content)
+          inAll.push({
+            at: mail.receivedAt ?? read.date ?? 0,
+            id: `${account.id}:${encodeURIComponent(folder)}:${mail.uid}`,
+            from: read.from.map(showAddress).join(', '),
+            subject: read.subject || '(No subject)',
+            when: showTime(mail.receivedAt ?? read.date ?? 0, zone),
+            unread: !mail.flags.some(flag => flag.toLowerCase() === '\\seen'),
+            starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220),
+            ...(accounts.length > 1 ? { account: account.address } : {}),
+          })
         }
-      })
+      }
+      return inAll
     }).catch((error: unknown) => {
       if (accounts.length === 1) throw error
       problems.push(`${account.address}: ${error instanceof Error ? error.message : String(error)}`)
@@ -603,6 +607,14 @@ export class AccountBook {
 
 export const NO_MAIL = 'No mail account is connected. The owner connects one in the app under Connections.'
 export const NO_CALENDAR = 'No calendar is connected. The owner connects one in the app under Connections.'
+
+/** Only some services have a folder with everything in it. With the others, "all" is every folder but spam, trash and drafts. */
+async function pickFolders(imap: Imap, wanted: string): Promise<string[]> {
+  if (wanted.trim().toLowerCase() !== 'all') return [await pickFolder(imap, wanted)]
+  const folders = await imap.folders()
+  const whole = folders.find(item => item.use === 'all')
+  return whole === undefined ? folders.filter(item => !['junk', 'trash', 'drafts'].includes(item.use)).slice(0, 20).map(item => item.name) : [whole.name]
+}
 
 async function pickFolder(imap: Imap, wanted: string): Promise<string> {
   if (/^inbox$/i.test(wanted)) return 'INBOX'

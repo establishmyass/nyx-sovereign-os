@@ -89,6 +89,8 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     await expect(workspace.run('fs_read', { path: 'gone.txt' })).rejects.toThrow('ENOENT')
     writeFileSync(join(root, 'rows.csv'), 'name,age\nLan,7\n')
     expect(await workspace.run('data_query', { filePath: 'rows.csv', sql: 'select age from dataset' })).toMatchObject({ rows: [{ age: 7 }] })
+    // She can call the table what she likes.
+    expect(await workspace.run('data_query', { jsonRows: '[{"n":1},{"n":2}]', sql: 'select sum(n) as all_of_it from (select n from "rows" where n > 1)' })).toMatchObject({ rows: [{ all_of_it: 2 }] })
     expect(await workspace.run('git_ops', { op: 'status' })).toMatchObject({ ok: false })
   })
 
