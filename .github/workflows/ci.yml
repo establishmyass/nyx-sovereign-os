@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/new-core']
   # Every pull request, so one that builds on another pull request is checked too.
   pull_request:
 
@@ -24,6 +24,33 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm run build
       - run: pnpm test
+
+  # The owner's data through an update to this version, and back to the one before it. The tests that know nothing about
+  # her inside run on the older one too, so that they say the same about both.
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OTHER: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Build the other version beside it
+        run: |
+          git worktree add ../other "$(git rev-parse "$OTHER")"
+          cd ../other && pnpm install --frozen-lockfile && pnpm run build
+      - run: NYX_OLD_BIN="$PWD/../other/packages/cli/dist/bin.js" pnpm exec vitest run packages/cli/tests/outside
+      - run: NYX_OUTSIDE_BIN="$PWD/../other/packages/cli/dist/bin.js" pnpm exec vitest run packages/cli/tests/outside
 
   # Mail and calendar with real servers, because every one of them reads the rules in its own way.
   mail:

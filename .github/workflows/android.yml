@@ -4,7 +4,7 @@ name: Android app
 # It also runs when her pages or her sign-in change, because the app shows them.
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/new-core']
     paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
   pull_request:
     paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
