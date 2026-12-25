@@ -645,7 +645,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skill_crystallize',
-            description: 'Save how you did a job that worked as a playbook for the next time.',
+            description: 'Save how you did a job that worked as a skill for the next time.',
             parameters: {
               name: { type: 'string', required: true },
               description: { type: 'string', required: true },
@@ -662,19 +662,19 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'skill_list',
-            description: 'List your playbooks and changes to them that wait for the owner.',
+            description: 'List your skills and changes to them that wait for the owner.',
             parameters: {},
             execute: () => ({ skills: this.listSkills(), pendingDiffs: this.listPendingSkillDiffs() }),
           })),
           tools.register(defineTool({
             name: 'skill_read',
-            description: 'Read one of your playbooks: how a kind of job was done well before.',
+            description: 'Read one of your skills: how a kind of job was done well before.',
             parameters: { name: { type: 'string', required: true } },
             execute: args => this.skills.readSkill(String(args.name ?? '')) ?? { found: false },
           })),
           tools.register(defineTool({
             name: 'skill_decide_diff',
-            description: 'Accept or refuse a waiting change to a playbook, as the owner said.',
+            description: 'Accept or refuse a waiting change to a skill, as the owner said.',
             parameters: {
               diffId: { type: 'string', required: true },
               decision: { type: 'string', required: true, enum: ['approve', 'reject'] },
@@ -690,7 +690,7 @@ export class NyxAgentService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'tool_search',
-            description: 'Find more tools by saying in a few words what you want to do. You see only the everyday tools. There are others for: long jobs in the background (missions), helpers with their own role (teammates), the owner\'s other computers, smart home, Git, screen sharing, plugins and own tools, playbooks (skills), drafts and purchases, models and their cost, and security. You can use the tools it finds from your next step on.',
+            description: 'Find more tools by saying in a few words what you want to do. You see only the everyday tools. There are others for: long jobs in the background (missions), helpers with their own role (teammates), the owner\'s other computers, smart home, Git, screen sharing, plugins and own tools, skills (how the owner wants a kind of job done), drafts and purchases, models and their cost, and security. You can use the tools it finds from your next step on.',
             parameters: {
               query: { type: 'string', required: true },
               limit: { type: 'integer' },
@@ -998,7 +998,7 @@ export class NyxAgentService extends BaseNyxService {
     return this.skills.crystallize(input)
   }
   listSkills(): SkillEntry[] { return this.skills.listSkills() }
-  /** Write or change a playbook as the owner wants it. */
+  /** Write or change a skill as the owner wants it. */
   saveSkill(slug: string | undefined, input: { readonly name: string, readonly description: string, readonly triggers: readonly string[], readonly stepsMarkdown: string }): SkillEntry { return this.skills.save(slug, input) }
   removeSkill(slug: string): boolean { return this.skills.remove(slug) }
   listPendingSkillDiffs(): PendingSkillDiff[] { return this.skills.listPendingDiffs() }
@@ -1710,9 +1710,9 @@ export class NyxAgentService extends BaseNyxService {
       assembledPrompt?.runtimeContext || '',
       teammate !== undefined ? `## Who you are in this conversation\nYou are ${teammate.name}, a helper of the owner with a job of your own. Answer as ${teammate.name}, and do this job:\n${teammate.personaPrompt}\nYour own folder in the workspace: ${teammate.workspaceSubdir}` : '',
       matchedSkills.length > 0
-        ? `## Playbooks that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
+        ? `## Skills that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
         : '',
-      otherSkills.length === 0 ? '' : `## More playbooks\nBefore a job that one of these is about, read it with skill_read.\n${otherSkills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
+      otherSkills.length === 0 ? '' : `## More skills\nBefore a job that one of these is about, read it with skill_read.\n${otherSkills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
       timeZone === undefined ? '' : `## Time\nThe owner's time zone is ${timeZone}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
       req.spoken === true ? SPOKEN_NOTE : '',
     ].filter(Boolean)
