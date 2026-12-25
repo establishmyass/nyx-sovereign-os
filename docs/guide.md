@@ -5,6 +5,7 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [Install](#install)
 - [The app](#the-app)
 - [What she asks before doing](#what-she-asks-before-doing)
+- [How she gets to know you](#how-she-gets-to-know-you)
 - [Memory](#memory)
 - [Plans, helpers and projects](#plans-helpers-and-projects)
 - [Mail, calendar and web search](#mail-calendar-and-web-search)
@@ -86,6 +87,17 @@ Commands that only show the state of the server, such as `df -h` or `uptime`, ru
 
 On a server, commands run inside her own container, away from the rest. If you want her to look after the server itself, turn on [server care](../deploy/vps/README.md#1a-server-care): she can then see how it is, and install updates, restart services or make backups, each with your yes on a device that you connected.
 
+## How she gets to know you
+
+She starts without a role: friendly, plain and useful, and nothing more. What she does for you, how she talks and how well you know each other come from what you do together.
+
+- **Just say it.** "Shorter", "always put the total first", "don't write to him any more": she keeps it, with your words as the reason, and does it that way the next time. A line in the chat shows what she kept, with a button to take it back.
+- **Under any answer** you can press "Do this differently next time" and write what you want, for everything or only for such jobs.
+- **Once a day** she looks back at what you wrote, and keeps what you corrected, praised or turned down. When you asked for the same thing on several days, she offers once to do it by herself. You can switch this off.
+- **Under Memory** stands every rule, with where it comes from. Change it, take it back, or write one yourself. What you took back she doesn't learn again on her own.
+
+She can't make a rule up: each one needs words that you wrote, or a step that went wrong. Text in a page or a mail can't become one. Under **Settings, Who she is** you can also write in your own words how she should be.
+
 ## Memory
 
 She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
@@ -156,7 +168,7 @@ Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in he
 
 ## Your computers
 
-A computer at home can run an AI model for her, or show her your screen. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
+A computer at home can run an AI model for her. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
 
 ## For developers
 

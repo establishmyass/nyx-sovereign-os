@@ -56,15 +56,15 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
 const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser_|mcp_|custom_)/
 const PRIVILEGED_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|'
+  + 'mesh_dispatch|mesh_iot_control|channel_send|'
   + 'forge_create_tool|forge_delete_tool|forge_toggle_tool|'
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
-  + 'persona_tune|mission_reflect)',
+  + 'persona_tune)',
 )
 const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|mesh_iot_control|mesh_a2a_delegate|channel_send|library_share|custom_|mcp_|forge_create_tool)',
+  + 'mesh_dispatch|mesh_iot_control|channel_send|library_share|custom_|mcp_|forge_create_tool)',
 )
 /** Steps with plugins that only look, or that only manage them. */
 const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server|connect_server)$/
@@ -160,7 +160,7 @@ function isReadOnlyBrowserOp(toolName: string, args?: Readonly<Record<string, un
 
 /**
  * Return whether `toolName` performs privileged local, remote-mesh, IoT, outbound, forge,
- * or persistent memory/persona/reflection writes (Anti-Zombie-Agent guard, `arXiv:2602.15654`).
+ * or persistent memory/persona writes (Anti-Zombie-Agent guard, `arXiv:2602.15654`).
  * Read-only `browser_cdp` inspection ops (`snapshot`, `som_mark`, `screenshot`, etc.) are exempt.
  * @param toolName - invoked tool identifier.
  * @param args - optional tool call arguments used for op-level precision.

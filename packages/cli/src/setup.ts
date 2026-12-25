@@ -15,7 +15,7 @@ import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/ch
 import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
 import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
-import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
+import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxRouterService } from '@nyx-os/router'
 import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SEARCH_SERVICES, SKILL_PICKS, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, readModelChoice, telegramMark, telegramWorks, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 
@@ -228,7 +228,6 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   kernel.provide('settings', settings)
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
-  const archetype = vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE')
   const llm = await kernel.mount(new NyxLlmService())
   const router = await kernel.mount(new NyxRouterService({ dbPath: join(state, 'router.sqlite') }))
   const memory = await kernel.mount(new NyxMemoryService({
@@ -236,7 +235,6 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
-      ...(archetype === undefined ? {} : { archetype: archetype as PersonaArchetype }),
     },
   }))
   const accounts = new AccountBook({ settings, vault, workspace: homeDir, timeZone: () => 'UTC' })

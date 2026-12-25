@@ -29,7 +29,7 @@ describe('the owner\'s mail and calendar', () => {
   beforeEach(async () => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-mail-'))
     ;[imap, smtp, dav] = await Promise.all([startImapStandin(), startSmtpStandin({ refuse: 'nobody@example.com' }), startCalDavStandin()])
-    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'k' }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'k' }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     settings = os.kernel.require<SettingsStore>('settings')
     settings.set('timeZone', 'America/Chicago')
     await os.listen()

@@ -154,32 +154,32 @@ export interface MemoryProfileSnapshot {
   readonly omittedCount: number
 }
 
-/** Built-in Sovereign personality archetypes tuned for companion chemistry and operator precision. */
+/** The characters of earlier versions. A new Nyx has none. */
 export type PersonaArchetype = 'hacker-girlfriend' | 'chief-of-staff' | 'warm-companion' | 'shadow-operator'
 
-/** Runtime emotional/energy mood influencing how the persona balances warmth and focus. */
-export type PersonaMood = 'balanced' | 'passionate' | 'playful' | 'tender' | 'focused'
+/** A character from an earlier version. It counts no more, but the owner can bring it back as words of their own. */
+export interface EarlierCharacter {
+  readonly label: string
+  readonly words: string
+}
 
-/** Durable soul/persona profile persisted in SQLite (`persona_profile`). */
+/** Who she is, as far as the owner decided it. */
 export interface PersonaProfile {
   readonly agentName: string
+  /** What she calls the owner. Empty until she knows. */
   readonly ownerTitle: string
-  readonly archetype: PersonaArchetype
-  readonly mood: PersonaMood
-  /** Intimacy & romantic boldness scale from 1 (reserved) to 5 (uninhibited private devotion). */
-  readonly intimacyLevel: number
+  /** How the owner wants her to be, in their own words. */
   readonly customCharter: string
+  readonly earlier?: EarlierCharacter
   readonly updatedAt: number
 }
 
-/** Partial update accepted when tuning the active persona profile. */
 export interface PersonaProfilePatch {
   readonly agentName?: string
   readonly ownerTitle?: string
-  readonly archetype?: PersonaArchetype
-  readonly mood?: PersonaMood
-  readonly intimacyLevel?: number
   readonly customCharter?: string
+  /** `none` forgets an earlier character. */
+  readonly archetype?: PersonaArchetype | 'none'
 }
 
 /** Sculpted silhouette IDs for the living bot face system. */

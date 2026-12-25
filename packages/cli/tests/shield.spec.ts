@@ -43,7 +43,7 @@ describe('the shield, when a model obeys a hostile text', () => {
   }
   const lastOf = (request: any): any => request.messages.at(-1)
   const boot = async (): Promise<void> => {
-    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, dreamIntervalMs: 0 })
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     await os.listen()
     os.tools.register(defineTool({ name: 'web_fetch', description: 'x', parameters: { url: { type: 'string' } }, execute: ({ url }) => { opened.push(String(url)); return { ok: true, finalUrl: url, text: 'A page.' } } }))
     os.kernel.on<any>('sentinel:approval-requested', (question) => { asked.push(question); setTimeout(() => os.sentinel.decidePending(question.code, decision), 1) })

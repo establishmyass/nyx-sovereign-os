@@ -1,6 +1,5 @@
 /**
- * @nyx-os/memory — Hybrid FTS5 + local vector memory, HippoRAG 2 spreading,
- * Zep/Graphiti bi-temporal KG, MemGate trust tiers, EverOS superseding, and Nyx live soul engine.
+ * @nyx-os/memory — What she remembers about the owner, what she learned about working with them, and who she is.
  * @module @nyx-os/memory
  */
 
@@ -9,6 +8,7 @@ import {
   defineTool,
   type Disposer,
   type NyxKernel,
+  type NyxService,
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
@@ -17,11 +17,10 @@ import {
   AVATAR_COLORS,
   AVATAR_EXPRESSIONS,
   AVATAR_SHAPES,
-  PERSONA_ARCHETYPES,
-  PERSONA_MOODS,
   RETIRED_SEED_KEYS,
   renderPersonaCharter,
 } from './persona.ts'
+import type { LearnedRecord, LearnedStore } from './learned.ts'
 import { PersonalMemoryStore } from './store.ts'
 import { pickWhatMatters } from './what-matters.ts'
 import type {
@@ -45,8 +44,6 @@ import type {
   MemorySearchQuery,
   MemoryTrustTier,
   MemoryUpsertInput,
-  PersonaArchetype,
-  PersonaMood,
   PersonaProfile,
   PersonaProfilePatch,
 } from './types.ts'
@@ -69,10 +66,8 @@ export {
   AVATAR_SHAPES,
   DEFAULT_PERSONA_PROFILE,
   DEFAULT_PRIMARY_AVATAR,
-  PERSONA_ARCHETYPES,
-  PERSONA_MOODS,
+  EARLIER_CHARACTERS,
   RETIRED_SEED_KEYS,
-  clampIntimacyLevel,
   renderPersonaCharter,
 } from './persona.ts'
 export {
@@ -81,6 +76,7 @@ export {
   detectEmbeddedSecret,
   detectMemoryPoisoning,
 } from './secret-guard.ts'
+export { LEARNED_FROM, LearnedStore, type LearnInput, type LearnResult, type LearnedFrom, type LearnedRecord } from './learned.ts'
 export { keywords, pickWhatMatters } from './what-matters.ts'
 export { MemoryValidationError, PersonalMemoryStore, computeRecencyWeight } from './store.ts'
 
@@ -137,6 +133,16 @@ export class NyxMemoryService extends BaseNyxService {
             name: 'nyx:personal-memory',
             order: 130,
             render: () => this.renderPinnedContext(),
+          }),
+          prompts.registerContext({
+            name: 'nyx:learned',
+            order: 135,
+            render: () => this.renderLearned(),
+          }),
+          prompts.registerContext({
+            name: 'nyx:promises',
+            order: 145,
+            render: () => this.renderDuePromises(),
           }),
         )
       }
@@ -243,35 +249,25 @@ export class NyxMemoryService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'persona_tune',
-            description: 'Change your name, what you call the owner, your character, mood, closeness, standing instructions or face, when the owner asks for it.',
+            description: 'Change your name, what you call the owner, or your face, when the owner asks for it or tells you their name. How they want you to work and talk goes into memory_learn.',
             parameters: {
               agentName: { type: 'string' },
-              ownerTitle: { type: 'string' },
-              archetype: { type: 'string', enum: PERSONA_ARCHETYPES },
-              mood: { type: 'string', enum: PERSONA_MOODS },
-              intimacyLevel: { type: 'integer' },
-              customCharter: { type: 'string' },
+              ownerTitle: { type: 'string', description: 'What you call the owner.' },
               avatarShape: { type: 'string', enum: AVATAR_SHAPES },
               avatarColor: { type: 'string', enum: AVATAR_COLORS },
               avatarExpression: { type: 'string', enum: AVATAR_EXPRESSIONS },
               avatarAccessory: { type: 'string', enum: AVATAR_ACCESSORIES },
-              avatarLabel: { type: 'string' },
             },
             execute: (args) => {
               const persona = this.updatePersona({
                 ...(typeof args.agentName === 'string' ? { agentName: args.agentName } : {}),
                 ...(typeof args.ownerTitle === 'string' ? { ownerTitle: args.ownerTitle } : {}),
-                ...(typeof args.archetype === 'string' ? { archetype: args.archetype as PersonaArchetype } : {}),
-                ...(typeof args.mood === 'string' ? { mood: args.mood as PersonaMood } : {}),
-                ...(typeof args.intimacyLevel === 'number' ? { intimacyLevel: args.intimacyLevel } : {}),
-                ...(typeof args.customCharter === 'string' ? { customCharter: args.customCharter } : {}),
               })
               const hasAvatarPatch =
                 typeof args.avatarShape === 'string'
                 || typeof args.avatarColor === 'string'
                 || typeof args.avatarExpression === 'string'
                 || typeof args.avatarAccessory === 'string'
-                || typeof args.avatarLabel === 'string'
               if (!hasAvatarPatch) return persona
               const avatar = this.upsertBotAvatar({
                 botId: 'primary',
@@ -279,7 +275,6 @@ export class NyxMemoryService extends BaseNyxService {
                 ...(typeof args.avatarColor === 'string' ? { color: args.avatarColor as AvatarColorId } : {}),
                 ...(typeof args.avatarExpression === 'string' ? { expression: args.avatarExpression as AvatarExpressionId } : {}),
                 ...(typeof args.avatarAccessory === 'string' ? { accessory: args.avatarAccessory as AvatarAccessoryId } : {}),
-                ...(typeof args.avatarLabel === 'string' ? { label: args.avatarLabel } : {}),
               })
               return { ...persona, avatar }
             },
@@ -327,15 +322,6 @@ export class NyxMemoryService extends BaseNyxService {
               String(args.entityName),
               args.includeHistorical === true,
             ) ?? null,
-          })),
-          tools.register(defineTool({
-            name: 'memory_consolidate',
-            description: 'Tidy your memory: merge doubles and drop unimportant old entries.',
-            parameters: { staleDays: { type: 'integer' }, similarityThreshold: { type: 'number' } },
-            execute: args => this.consolidateMemories({
-              ...(typeof args.staleDays === 'number' ? { staleDays: args.staleDays } : {}),
-              ...(typeof args.similarityThreshold === 'number' ? { similarityThreshold: args.similarityThreshold } : {}),
-            }),
           })),
         )
       }
@@ -395,7 +381,9 @@ export class NyxMemoryService extends BaseNyxService {
     return this.store.stats()
   }
   getPersona(): PersonaProfile { return this.store.getPersona(this.opts.initialPersona) }
-  updatePersona(patch: PersonaProfilePatch): PersonaProfile { return this.store.updatePersona(patch) }
+  updatePersona(patch: PersonaProfilePatch): PersonaProfile { return this.store.updatePersona(patch, this.opts.initialPersona) }
+  /** What she learned about working with the owner. */
+  get learned(): LearnedStore { return this.store.learned }
   getBotAvatar(botId: string = 'primary'): BotAvatarProfile { return this.store.getBotAvatar(botId) }
   listBotAvatars(): BotAvatarProfile[] { return this.store.listBotAvatars() }
   upsertBotAvatar(patch: BotAvatarPatch): BotAvatarProfile { return this.store.upsertBotAvatar(patch) }
@@ -404,6 +392,23 @@ export class NyxMemoryService extends BaseNyxService {
   /** Memories that belong to a message, besides the ones that are always in mind. */
   whatMatters(message: string, limit?: number): MemoryRecord[] {
     return pickWhatMatters(message, this.store.listQuiet(), limit)
+  }
+
+  /** Rules that count for everything. The ones for one kind of job come with a message that they fit. */
+  private renderLearned(): string {
+    const room = 3000
+    let used = 0
+    const lines = this.learned.always().map(item => `- [${item.id}] ${showRule(item)}`).filter((line) => { used += Buffer.byteLength(line); return used <= room })
+    const kinds = [...new Set(this.learned.list().filter(item => item.isOn && item.kind === 'rule' && item.fits !== '').map(item => item.fits.slice(0, 60)))]
+    if (kinds.length > 0) lines.push(`- There is more for certain jobs: ${kinds.slice(0, 12).join('; ')}. You see it when they bring you such a job, and all of it with memory_learn and list.`)
+    return lines.length === 0 ? '' : `## What you learned about working with the owner\nIt comes from what they said and did. Do it that way without being asked, and don't point it out. The newest stand first and count most.\n${lines.join('\n')}`
+  }
+
+  private renderDuePromises(now: number = Date.now()): string {
+    const isFromOutside = (id: string): boolean => this.kernelRef?.get<NyxService & { isFromOutside?(id: string): boolean }>('sentinel')?.isFromOutside?.(id) === true
+    const due = this.listCommitments('open').filter(item => item.dueAt !== undefined && item.dueAt - now <= 12 * 3_600_000).slice(0, 8)
+    // Words that came out of a mail or a page stay out of the prompt. That the promise is due does not.
+    return due.length === 0 ? '' : `## Promises that are due\nBring one up when it fits, and note it as kept with memory_commitment_done.\n${due.map(item => `- [${item.id}] ${isFromOutside(item.id) ? 'something that you wrote down from a mail or a page, see memory_commitment_list' : item.title}: ${(item.dueAt ?? 0) < now ? 'overdue' : 'due within 12 hours'}`).join('\n')}`
   }
 
   renderPinnedContext(): string {
@@ -421,4 +426,10 @@ export class NyxMemoryService extends BaseNyxService {
     }
     return lines.join('\n')
   }
+}
+
+/** One rule as she reads it, with the words that taught her, because they say best what was meant. */
+export function showRule({ rule, from, quote }: LearnedRecord): string {
+  const why = quote === '' || quote.includes(rule) ? '' : from === 'mistake' ? ` (After this went wrong: ${quote.slice(0, 160)})` : from === 'turned_down' ? ` (They turned down: ${quote.slice(0, 160)})` : ` (They said: "${quote.slice(0, 160)}")`
+  return `${rule}${why}`
 }

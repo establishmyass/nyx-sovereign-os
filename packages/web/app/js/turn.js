@@ -4,6 +4,7 @@ import { h, icon, iconButton, toast } from './dom.js'
 import { locale } from './i18n.js'
 import { copy, markdown } from './markdown.js'
 import { draftSlot } from './drafts.js'
+import { learnedLine } from './learned.js'
 import { libraryCard } from './library.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
@@ -35,6 +36,7 @@ const STEPS = {
   web_search: ['Search the web', 'globe', 'query'],
   web_fetch: ['Read a page', 'globe', 'url'],
   browser_cdp: ['Use the browser', 'globe', 'url'],
+  memory_learn: ['Learn how you want it', 'memory', 'rule'],
   memory_remember: ['Remember something', 'spark', 'content'],
   memory_supersede: ['Correct a memory', 'spark', 'content'],
   memory_recall: ['Look in her memory', 'spark', 'query'],
@@ -256,26 +258,36 @@ export function createTurn(options = {}) {
 const dayOf = at => new Date(at).toDateString()
 
 /**
- * Build the thread from saved messages. With `onEdit` and `onAgain` the last message and its answer can be changed.
+ * Build the thread from saved messages. With `onEdit` and `onAgain` the last message and its answer can be changed, and
+ * with `onCorrect` the owner says what an answer should have been like. `learned` is what she learned in this chat.
  * @param {any[]} messages
- * @param {{ onEdit?: (message: any, words: string) => void, onAgain?: (message: any, words: string) => void }} [options]
+ * @param {{ onEdit?: (message: any, words: string) => void, onAgain?: (message: any, words: string) => void, onCorrect?: (messageId: number) => void, learned?: any[] }} [options]
  * @returns {HTMLElement[]}
  */
-export function renderMessages(messages, { onEdit, onAgain } = {}) {
+export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned = [] } = {}) {
   const out = []
   const last = messages.findLast(message => message.role === 'user')
   let day = messages[0]?.createdAt ? '' : dayOf(Date.now())
   // A conversation of one day needs no dates.
   if (messages.every(message => dayOf(message.createdAt ?? Date.now()) === dayOf(Date.now()))) day = dayOf(Date.now())
   let turn = createTurn()
-  const close = () => {
+  /** The message of hers that the turn ends with. */
+  let answerId = 0
+  // Older ones belong to messages that aren't loaded.
+  const lessons = learned.filter(item => item.at >= (messages[0]?.createdAt ?? 0)).sort((a, b) => a.at - b.at)
+  const close = (until = Infinity) => {
     turn.finish()
-    if (!turn.isEmpty && turn.text !== 'NOTHING_TO_TELL') out.push(turn.el)
+    if (!turn.isEmpty && turn.text !== 'NOTHING_TO_TELL') {
+      const id = answerId
+      if (onCorrect !== undefined && turn.text !== '') turn.el.querySelector(':scope > .tools')?.append(iconButton('differently', 'Do this differently next time', () => onCorrect(id)))
+      out.push(turn.el)
+    }
+    while (lessons.length > 0 && lessons[0].at < until) out.push(learnedLine(lessons.shift()))
     turn = createTurn()
   }
   for (const message of messages) {
     if (message.role === 'user') {
-      close()
+      close(message.createdAt)
       if (message.createdAt && dayOf(message.createdAt) !== day) {
         day = dayOf(message.createdAt)
         out.push(h('p.day', {}, dayName(message.createdAt)))
@@ -292,6 +304,7 @@ export function renderMessages(messages, { onEdit, onAgain } = {}) {
           h('ul.in-mind', {}, message.context.split('\n').map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
       }
     } else if (message.role === 'assistant') {
+      answerId = message.id
       if (message.thinking) turn.addThought(message.thinking)
       if (message.content) turn.addText(message.content)
       for (const call of message.toolCalls ?? []) turn.startStep(call)

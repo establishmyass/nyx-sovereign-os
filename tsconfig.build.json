@@ -12,8 +12,6 @@
     { "path": "./packages/missions" },
     { "path": "./packages/forge" },
     { "path": "./packages/channels" },
-    { "path": "./packages/skydive" },
-    { "path": "./packages/cortex" },
     { "path": "./packages/agent" },
     { "path": "./packages/web" },
     { "path": "./packages/cli" }
