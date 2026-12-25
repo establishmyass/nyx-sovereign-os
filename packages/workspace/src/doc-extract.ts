@@ -1,7 +1,7 @@
 /**
  * Zero-dependency structured document text extractor for `.pdf`, `.docx`, `.xlsx`,
  * `.pptx`, and UTF-8 text/markdown/csv/json files using pure `node:zlib` & `Buffer`.
- * @module @nyx-os/agent/doc-extract
+ * @module @nyx-os/workspace/doc-extract
  */
 
 import { inflateRawSync, inflateSync } from 'node:zlib'

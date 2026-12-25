@@ -6,6 +6,7 @@ import { NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
 import { NyxRouterService } from '@nyx-os/router'
 import { NyxSentinelService } from '@nyx-os/sentinel'
+import { LocalWorkspace } from '@nyx-os/workspace'
 import {
   NyxAgentService,
   assertSafeExternalUrl,
@@ -91,7 +92,7 @@ describe('@nyx-os/agent', () => {
   })
 
   it('never takes an option of ssh for the name of a computer', async () => {
-    const ssh = createCoreWeapons({ workspaceRoot: tmpdir() } as never).tools.find(tool => tool.name === 'ssh_exec')
+    const ssh = createCoreWeapons({ workspace: new LocalWorkspace({ root: tmpdir() }) } as never).find(tool => tool.name === 'ssh_exec')
     for (const args of [{ host: '-oProxyCommand=touch /tmp/x' }, { host: 'a b' }, { host: 'example.com', user: '-oProxyCommand=x' }, { host: 'x@y' }, { host: '' }]) {
       await expect((async () => ssh?.execute({ command: 'uptime', ...args }, {} as never))(), JSON.stringify(args)).rejects.toThrow('no name of a computer')
     }
@@ -320,8 +321,6 @@ describe('@nyx-os/agent', () => {
     const {
       assertReadOnlySql,
       createCoreWeapons,
-      createDataQueryTool,
-      createGitOpsTool,
       extractCompanionSignals,
       extractReadableHtml,
     } = await import('../src/index.ts')
@@ -338,7 +337,7 @@ describe('@nyx-os/agent', () => {
 
       // web_fetch SSRF-safe 302 redirect (public->public succeeds, public->127.0.0.1 blocked)
       const coreOk = createCoreWeapons({
-        workspaceRoot: tempWs,
+        workspace: new LocalWorkspace({ root: tempWs, confinementMode: 'workspace' }),
         getSessionStore: () => { throw new Error('unused') },
         ownerTimeZone: () => 'UTC', startPlan: () => false, hasMail: () => false,
         resolveVaultSecret: () => undefined,
@@ -359,7 +358,7 @@ describe('@nyx-os/agent', () => {
           return new Response('ok', { status: 200 })
         },
       })
-      const webFetch = coreOk.tools.find(t => t.name === 'web_fetch')
+      const webFetch = coreOk.find(t => t.name === 'web_fetch')
       expect(webFetch).toBeDefined()
       const okRes = await webFetch?.execute({ url: 'https://8.8.8.8/start' }, { sessionId: 'w1', actor: 'owner', kernel: testKernel }) as { ok: boolean; redirects: number; title: string; body: string }
       expect(okRes.ok).toBe(true)
@@ -368,15 +367,14 @@ describe('@nyx-os/agent', () => {
       expect(okRes.body).toContain('Reached safely')
       await expect(webFetch?.execute({ url: 'https://8.8.8.8/evil' }, { sessionId: 'w2', actor: 'owner', kernel: testKernel }))
         .rejects.toThrow(/SSRF/)
-      coreOk.dispose()
 
       // data_query CSV/JSON SQL analytics + read-only guard
       expect(() => assertReadOnlySql('DELETE FROM dataset')).toThrow(/Read-only/)
       expect(() => assertReadOnlySql('SELECT 1; DROP TABLE dataset')).toThrow(/multi-statement/)
       const csvFile = join(tempWs, 'sales.csv')
       writeFileSync(csvFile, 'region,revenue\nUS,100\nUS,50\nEU,80\n', 'utf8')
-      const dq = createDataQueryTool({ workspaceRoot: tempWs, confinementMode: 'workspace' })
-      const agg = await dq.execute({
+      const dq = coreOk.find(t => t.name === 'data_query')
+      const agg = await dq?.execute({
         filePath: 'sales.csv',
         sql: 'SELECT region, SUM(revenue) AS total FROM dataset GROUP BY region ORDER BY total DESC',
       }, { sessionId: 'd1', actor: 'owner', kernel: testKernel }) as { ok: boolean; rows: { region: string; total: number }[] }
@@ -388,11 +386,11 @@ describe('@nyx-os/agent', () => {
       execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tempWs })
       execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tempWs })
       writeFileSync(join(tempWs, 'leak.env'), 'OPENAI_API_KEY=sk-1234567890abcdefghijklmnop\n', 'utf8')
-      const gitOps = createGitOpsTool({ workspaceRoot: tempWs, confinementMode: 'workspace' })
-      const statusRes = await gitOps.execute({ op: 'status' }, { sessionId: 'g1', actor: 'owner', kernel: testKernel }) as { ok: boolean; output: string }
+      const gitOps = coreOk.find(t => t.name === 'git_ops')
+      const statusRes = await gitOps?.execute({ op: 'status' }, { sessionId: 'g1', actor: 'owner', kernel: testKernel }) as { ok: boolean; output: string }
       expect(statusRes.ok).toBe(true)
       expect(statusRes.output).toContain('leak.env')
-      const blockedCommit = await gitOps.execute({
+      const blockedCommit = await gitOps?.execute({
         op: 'commit',
         files: ['leak.env'],
         message: 'add env',

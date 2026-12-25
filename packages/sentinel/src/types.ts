@@ -23,6 +23,8 @@ export interface SentinelMatcher {
   pathOutsideWorkspace?: string | undefined
   /** Name of a command argument. Matches when the command only shows the state of the computer. */
   looksOnly?: string | undefined
+  /** Name of a command argument. Matches when the command hands something to other people. */
+  sendsOut?: string | undefined
   /** Matches tools that declare `runsCommands`. */
   runsCommands?: true | undefined
 }
@@ -33,6 +35,8 @@ export interface SentinelRule extends SentinelMatcher {
   action: SentinelAction
   /** Human-readable explanation recorded in the audit ledger and approval card. */
   reason: string
+  /** Of each group the first rule that matches counts. When groups differ, the strictest one does. */
+  group?: string | undefined
 }
 
 /** Rules that the owner sets together, such as "Run commands on the server". */
@@ -45,6 +49,8 @@ export interface PolicyGroup {
   readonly reason: string
   /** Its steps reach other people. Without a choice of its own it follows the owner's one choice for all such steps. */
   readonly isOutside?: true
+  /** For a workspace that is apart from Nyx's memory and keys. The group is hers there, so it is allowed unless the owner says otherwise. */
+  readonly whenSeparate?: { readonly label: string } | 'hidden'
   /** No choice for the settings page. */
   readonly isHidden?: true
 }
@@ -57,6 +63,8 @@ export interface PolicyChoice {
   readonly isOutside: boolean
   /** The owner chose something for this group itself. */
   readonly isOwn: boolean
+  /** Nothing to choose for the owner. */
+  readonly isHidden: boolean
 }
 
 /** Target IM chat receiving Sentinel approval cards when no session-bound chat resolves. */

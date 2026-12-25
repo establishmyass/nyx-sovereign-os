@@ -4,11 +4,10 @@
  * @module @nyx-os/forge/executor
  */
 
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { NyxError, guardedFetch, isBlockedPrivateIp, isHostersOwn, isLocalHost } from '@nyx-os/kernel'
 import { detectEmbeddedSecret } from '@nyx-os/memory'
 import { matchCatastrophicBlock, redactSecrets } from '@nyx-os/sentinel'
+import type { Workspace } from '@nyx-os/workspace'
 import type {
   ForgedExecutionResult,
   ForgedToolInput,
@@ -16,8 +15,6 @@ import type {
   HttpJsonToolSpec,
   ShellTemplateToolSpec,
 } from './types.ts'
-
-const execFileAsync = promisify(execFile)
 
 /** Required naming grammar for dynamically forged tools to prevent shadowing built-ins. */
 export const FORGED_TOOL_NAME_PATTERN = /^custom_[a-z][a-z0-9_]{2,48}$/
@@ -54,6 +51,8 @@ export interface ExecuteForgedOptions {
   readonly timeoutMs: number
   readonly maxResponseBytes: number
   readonly resolveSecret: SecretResolver
+  /** Where commands run. */
+  readonly workspace: Workspace
   readonly signal?: AbortSignal | undefined
 }
 
@@ -334,27 +333,9 @@ async function executeShellTemplate(
     throw new ForgeExecutionError(`Rendered forged shell command blocked by Sentinel guard: ${blocked}`)
   }
 
-  try {
-    const { stdout, stderr } = await execFileAsync('bash', ['-c', finalCommand], {
-      ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
-      env: Object.fromEntries(['PATH', 'HOME', 'LANG', 'TZ', 'TMPDIR'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])),
-      timeout: options.timeoutMs,
-      maxBuffer: Math.max(options.maxResponseBytes * 2, 65536),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    })
-    const combined = stderr.length > 0 ? `${stdout}\n${stderr}`.trim() : stdout.trim()
-    const bounded = truncateUtf8Bytes(redactSecrets(combined), options.maxResponseBytes)
-    return { ok: true, status: 0, output: bounded.text, truncated: bounded.truncated }
-  } catch (error) {
-    const execErr = error as { code?: unknown; stdout?: unknown; stderr?: unknown; message?: unknown }
-    const status = typeof execErr.code === 'number' ? execErr.code : 1
-    const stdout = typeof execErr.stdout === 'string' ? execErr.stdout : ''
-    const stderr = typeof execErr.stderr === 'string' ? execErr.stderr : ''
-    const fallback = typeof execErr.message === 'string' ? execErr.message : String(error)
-    const text = [stdout, stderr].filter(part => part.length > 0).join('\n').trim() || fallback
-    const bounded = truncateUtf8Bytes(redactSecrets(text), options.maxResponseBytes)
-    return { ok: false, status, output: bounded.text, truncated: bounded.truncated }
-  }
+  const { ok, exitCode, stdout, stderr } = await options.workspace.run('bash_exec', { command: finalCommand, timeoutMs: options.timeoutMs, ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }) }, options.signal) as Partial<Record<string, unknown>>
+  const bounded = truncateUtf8Bytes(redactSecrets([stdout, stderr].map(part => String(part ?? '').trim()).filter(Boolean).join('\n')), options.maxResponseBytes)
+  return { ok: ok === true, status: Number(exitCode ?? 1), output: bounded.text, truncated: bounded.truncated }
 }
 
 /**

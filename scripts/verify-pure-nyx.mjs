@@ -20,6 +20,15 @@ const BANNED_AUTHOR_EMAIL_SUFFIXES = [
   ['@dsh', '.dev'].join(''),
 ]
 
+/** Where the app may start a program. Everything that she runs belongs into packages/workspace, apart from her memory and keys. */
+const STARTS_PROGRAMS = new Set([
+  // ssh to a computer of the owner.
+  'packages/agent/src/weapons/core-weapons.ts',
+  'packages/mesh/src/dispatch.ts',
+  // Plugins that the owner added.
+  'packages/forge/src/mcp.ts',
+])
+
 const violations = []
 
 function scanPath(target) {
@@ -37,6 +46,7 @@ function scanPath(target) {
   if (buf.includes(0)) return
   const text = buf.toString('utf8')
   const rel = relative(ROOT, target)
+  if (/^packages\/(?!workspace\/)[^/]+\/src\/.*\.ts$/.test(rel) && /child_process/.test(text) && !STARTS_PROGRAMS.has(rel)) violations.push(`${rel} starts programs, and only packages/workspace may`)
   const lines = text.split('\n')
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? ''

@@ -24,6 +24,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxMissionsService } from '@nyx-os/missions'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService, type SubscriptionPlanId } from '@nyx-os/router'
+import { openWorkspace, type Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
 
@@ -36,6 +37,8 @@ export const NYX_OS_VERSION = '4.1.0'
 export interface NyxOsBootOptions {
   readonly homeDir?: string
   readonly workspaceRoot?: string
+  /** Instead of the folder, or the container that the environment names. */
+  readonly workspace?: Workspace
   readonly host?: string
   readonly port?: number
   readonly authToken?: string
@@ -65,6 +68,7 @@ export interface NyxOsInstance {
   readonly llm: NyxLlmService
   readonly memory: NyxMemoryService
   readonly sentinel: NyxSentinelService
+  readonly workspace: Workspace
   readonly pulse: NyxPulseService
   readonly mesh: NyxMeshService
   readonly router: NyxRouterService
@@ -125,7 +129,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   // Her workspace is where she may change files without asking, so it should never hold her own program.
   const workspaceRoot = resolvePath(options.workspaceRoot ?? env.NYX_WORKSPACE ?? process.cwd())
-  mkdirSync(workspaceRoot, { recursive: true })
+  // On a server with Docker it is a container of its own. Then nothing of hers ever runs in here, also when that one is away.
+  const door = env.NYX_WORKSPACE_DOOR?.trim()
+  if (!door) mkdirSync(workspaceRoot, { recursive: true })
+  const workspace = options.workspace ?? openWorkspace({ root: workspaceRoot, ...(door ? { door: resolvePath(door) } : {}) })
 
   tidyRestores(homeDir)
   const kernel = new NyxKernel()
@@ -180,8 +187,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     auditDbPath: join(dbDir, 'sentinel-audit.sqlite'),
     approvalsDbPath: join(dbDir, 'approvals.sqlite'),
     blockOnAsk: options.sentinelBlockOnAsk ?? true,
-    policy: () => readPolicy(settings),
-    workspaceRoot,
+    policy: () => readPolicy(settings, workspace.isSeparate()),
+    workspace,
   }))
   const webhookUrl = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_URL')
   const webhookSecret = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_SECRET')
@@ -212,7 +219,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(dbDir, 'forge.sqlite'),
-    workspaceRoot,
+    workspace,
   }))
   const emailFrom = vault.resolve('EMAIL_FROM_ADDRESS')
   const emailTo = vault.resolve('EMAIL_DEFAULT_TO')
@@ -231,7 +238,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const cdpUrl = vault.resolve('NYX_CDP_URL') ?? vault.resolve('SOVEREIGN_BROWSER_CDP_URL')
   const agent = await kernel.mount(new NyxAgentService({
     dbPath: join(dbDir, 'agent.sqlite'),
-    workspaceRoot,
+    workspace,
     skillsDir: join(homeDir, 'skills'),
     artifactsDir: join(homeDir, 'artifacts'),
     ...(cdpUrl === undefined ? {} : { cdpUrl }),
@@ -468,7 +475,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   })
 
   const backups = new BackupKeeper({
-    homeDir, workspace: workspaceRoot, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
+    homeDir, workspace: workspace.address, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
     intervalMs: options.backupIntervalMs ?? (options.schedulerIntervalMs === 0 ? 0 : 600_000),
     tell: (problem) => { void pulse.notify({ title: 'No backup last night', body: problem, urgency: 'high', source: 'backup' }).catch(() => undefined) },
   })
@@ -486,6 +493,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     llm,
     memory,
     sentinel,
+    workspace,
     pulse,
     mesh,
     router,
@@ -517,6 +525,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       await backups.stop()
       await http.close()
       await kernel.shutdown()
+      await workspace.close()
       release?.()
     },
   }

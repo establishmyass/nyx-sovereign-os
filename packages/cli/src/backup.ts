@@ -14,13 +14,10 @@ import { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip, gunzipSync } from 'node:zlib'
 import { openVault, vaultKeyFrom } from '@nyx-os/kernel'
+import { openWorkspace, type WorkspaceAddress } from '@nyx-os/workspace'
 
 const FORMAT = 'nyx-backup-v2'
 const TAG_BYTES = 16
-/** Files in her workspace beyond these are left out: they can be made or fetched again. */
-const MAX_WORK_FILE = 50_000_000
-const MAX_WORK = 1_000_000_000
-const NOT_KEPT = new Set(['node_modules', '.venv', '__pycache__', '.cache'])
 /** These belong together, so a restore never leaves an old one beside new ones. */
 const TOGETHER = ['vault.enc.json', 'state', 'skills', 'artifacts']
 /** Keys from before a restore. Backups and sealed values from back then still open with them. */
@@ -33,6 +30,8 @@ export interface BackupResult {
   readonly bytes: number
   /** Files in the workspace that were too large or couldn't be read. */
   readonly leftOut: number
+  /** Her workspace didn't answer, so none of its files are in here. */
+  readonly isWithoutFiles: boolean
 }
 
 const linesOf = (path: string): string[] => existsSync(path) ? readFileSync(path, 'utf8').split('\n').map(line => line.trim()).filter(Boolean) : []
@@ -122,33 +121,30 @@ function isDatabase(path: string): boolean {
 const isGone = (error: unknown): boolean => (error as { code?: unknown } | undefined)?.code === 'ENOENT'
 
 /** Write everything into one file. It gets its name only when it is whole, and was read back to prove it. */
-export async function exportSovereignBackup(options: { readonly homeDir: string, readonly outPath: string, readonly passphrase?: string | undefined, readonly workspace?: string | undefined }): Promise<BackupResult> {
+export async function exportSovereignBackup(options: { readonly homeDir: string, readonly outPath: string, readonly passphrase?: string | undefined, readonly workspace?: WorkspaceAddress | undefined }): Promise<BackupResult> {
   const homeDir = resolve(options.homeDir)
   const outPath = resolve(options.outPath)
   const hasPassphrase = options.passphrase !== undefined && options.passphrase.trim() !== ''
   const [secret = ''] = secretsOf(homeDir, options.passphrase)
-  const workspace = resolve(options.workspace ?? join(homeDir, 'workspace'))
+  const place = options.workspace ?? { root: join(homeDir, 'workspace') }
   let leftOut = 0
+  let isWithoutFiles = false
 
-  function* filesIn(folder: string, isWork: boolean): Generator<string> {
+  function* filesIn(folder: string): Generator<string> {
     let names: string[] = []
     try {
       names = readdirSync(folder)
     } catch (error) {
       if (isGone(error)) return
-      if (!isWork) throw error
-      leftOut += 1
+      throw error
     }
     for (const name of names) {
-      if (isWork && NOT_KEPT.has(name)) continue
       const path = join(folder, name)
       const about = lstatSync(path, { throwIfNoEntry: false })
       // What a database keeps beside its file goes into the copy of it.
       const main = name.replace(/-(?:wal|shm|journal)$/, '')
       const isPart = main !== name && names.includes(main) && isDatabase(join(folder, main))
-      // A name that isn't written in Unicode can't be opened by it.
-      if (about === undefined && isWork && name.includes('\uFFFD')) leftOut += 1
-      if (about?.isDirectory() === true) yield* filesIn(path, isWork)
+      if (about?.isDirectory() === true) yield* filesIn(path)
       // A link could lead anywhere, so it isn't followed.
       else if (about?.isFile() === true && !isPart) yield path
     }
@@ -182,6 +178,27 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     yield headOf(path, 0o600, statSync(copy).size)
     yield* createReadStream(copy) as AsyncIterable<Buffer>
   }
+  // In a container of their own, or in a folder that belongs to her home.
+  async function* herFiles(): AsyncGenerator<Buffer> {
+    if (place.door === undefined && !resolve(place.root).startsWith(homeDir + sep)) return
+    const folder = place.door === undefined ? resolve(place.root) : join(homeDir, 'workspace')
+    const files = openWorkspace(place, { watches: false }).keep()
+    let next: Awaited<ReturnType<typeof files.next>>
+    try {
+      next = await files.next()
+    } catch (error) {
+      // Her memory without these files is worth more than nothing.
+      if (place.door === undefined) throw error
+      isWithoutFiles = true
+      return
+    }
+    for (; next.done !== true; next = await files.next()) {
+      const { path, mode, size, content } = next.value
+      yield headOf(join(folder, path), mode, size)
+      yield* content
+    }
+    leftOut += next.value
+  }
   async function* pieces(): AsyncGenerator<Buffer> {
     // With a passphrase it opens on another server too, so the key of the vault goes along.
     if (hasPassphrase) {
@@ -192,7 +209,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     }
     const own = function* (): Generator<string> {
       yield* ['vault.enc.json', 'settings.json', '.env'].map(name => join(homeDir, name)).filter(path => existsSync(path))
-      for (const name of ['state', 'skills', 'artifacts']) yield* filesIn(join(homeDir, name), false)
+      for (const name of ['state', 'skills', 'artifacts']) yield* filesIn(join(homeDir, name))
     }
     for (const path of own()) {
       if (path.endsWith('.sqlite')) {
@@ -209,31 +226,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
       }
       yield* whole(path, bytes, 0o600)
     }
-    let workBytes = 0
-    if (workspace.startsWith(homeDir + sep)) {
-      for (const path of filesIn(workspace, true)) {
-        let bytes: Buffer
-        let mode: number
-        let hasNewer = false
-        try {
-          const about = statSync(path)
-          if (about.size > MAX_WORK_FILE || workBytes + about.size > MAX_WORK) { leftOut += 1; continue }
-          ;({ mode } = about)
-          bytes = readFileSync(path)
-          // Its newest rows may still stand beside it.
-          if (bytes.subarray(0, 15).toString('latin1') === 'SQLite format 3' && (statSync(`${path}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0) {
-            copyDatabase(path)
-            hasNewer = true
-          }
-        } catch (error) {
-          if (!isGone(error)) leftOut += 1
-          continue
-        }
-        workBytes += bytes.length
-        if (hasNewer) yield* copied(path)
-        else yield* whole(path, bytes, mode)
-      }
-    }
+    yield* herFiles()
     yield Buffer.alloc(4)
   }
   try {
@@ -247,7 +240,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     const proven = await unpackBackup(unfinished, [secret], undefined).catch(() => undefined)
     if (proven?.paths.length !== fileCount) throw new Error('The backup was written, but it could not be read back.')
     renameSync(unfinished, outPath)
-    return { outPath, fileCount, bytes: statSync(outPath).size, leftOut }
+    return { outPath, fileCount, bytes: statSync(outPath).size, leftOut, isWithoutFiles }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }

@@ -1,31 +1,14 @@
 /**
- * 11 sovereign core weapons for `@nyx-os/agent`:
- * `bash_exec`, `process_manage`, `fs_read`, `fs_write`, `fs_edit`, `fs_list`,
- * `fs_search`, `web_fetch` (SSRF-hardened), `web_search`, `ssh_exec`, `schedule_manage`.
+ * Her tools for files and programs in the workspace, for other computers over SSH, for the web and for plans.
  * @module @nyx-os/agent/weapons/core-weapons
  */
 
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import {
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
-import { extractDocumentText, isBinaryDocument } from '../doc-extract.ts'
+import { buildSanitizedChildEnv, type Workspace } from '@nyx-os/workspace'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
 import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
-import {
-  assertSafeFilePath,
-  buildSanitizedChildEnv,
-  wrapSandboxedCommand,
-  type PathConfinementMode,
-  type SandboxMode,
-} from './sandbox.ts'
 import { createWebTools } from './web.ts'
 
 const execFileAsync = promisify(execFile)
@@ -35,191 +18,42 @@ const MAIL_MINUTES = 5
 const SSH_HOST = /^(?:[a-z\d](?:[a-z\d._-]*[a-z\d])?|\[?[\da-f:]+(?:%\w+)?\]?)$/i
 const SSH_USER = /^[a-z_][\w.-]*\$?$/i
 
-interface ManagedProcess {
-  readonly id: string
-  readonly command: string
-  readonly child: ChildProcess
-  readonly startedAt: number
-  stdout: string
-  stderr: string
-  exitCode: number | null
-}
-
-function appendBounded(current: string, chunk: Buffer, limit: number = 32_768): string {
-  const combined = current + chunk.toString('utf8')
-  return combined.length <= limit ? combined : combined.slice(combined.length - limit)
-}
-
-/** A changed part with the rest of the words that it stands in. So she sees what it says now, and the shield sees a whole address. */
-export function around(text: string, at: number, length: number): string {
-  let [start, end] = [at, at + length]
-  while (start > 0 && at - start < 8000 && !/[\s"'<>]/.test(text[start - 1] ?? ' ')) start -= 1
-  while (end < text.length && end - at - length < 8000 && !/[\s"'<>]/.test(text[end] ?? ' ')) end += 1
-  const part = text.slice(start, end)
-  return part.length > 20_000 ? `${part.slice(0, 9000)} … ${part.slice(-9000)}` : part
-}
-
-function searchDirectory(rootDir: string, query: string, maxHits: number): { file: string; line: number; text: string }[] {
-  const hits: { file: string; line: number; text: string }[] = []
-  const needle = query.toLowerCase()
-  const stack: string[] = [rootDir]
-  while (stack.length > 0 && hits.length < maxHits) {
-    const dir = stack.pop()
-    if (dir === undefined) break
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    for (const entry of entries) {
-      if (hits.length >= maxHits) break
-      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist') continue
-      const full = join(dir, entry.name)
-      if (entry.isDirectory()) {
-        stack.push(full)
-      } else if (entry.isFile()) {
-        try {
-          const st = statSync(full)
-          if (st.size > 512_000) continue
-          const lines = readFileSync(full, 'utf8').split(/\r?\n/)
-          for (let i = 0; i < lines.length && hits.length < maxHits; i += 1) {
-            const lineText = lines[i] ?? ''
-            if (lineText.toLowerCase().includes(needle)) {
-              hits.push({ file: full, line: i + 1, text: lineText.slice(0, 240) })
-            }
-          }
-        } catch {
-          // Skip binary or unreadable files.
-        }
-      }
-    }
-  }
-  return hits
-}
-
 export interface CoreWeaponsContext {
-  readonly workspaceRoot: string
+  readonly workspace: Workspace
   readonly getSessionStore: () => AgentSessionStore
   readonly ownerTimeZone: () => string
   /** Do a plan now. */
   readonly startPlan: (id: string) => boolean
   readonly hasMail: () => boolean
   readonly resolveVaultSecret: (name: string) => string | undefined
-  readonly sandboxMode?: SandboxMode
-  readonly confinementMode?: PathConfinementMode
   readonly fetchFn?: typeof fetch
 }
 
-export function createCoreWeapons(ctx: CoreWeaponsContext): {
-  readonly tools: NyxTool[]
-  readonly dispose: () => void
-} {
-  const processes = new Map<string, ManagedProcess>()
-  let procSeq = 0
-  const sandboxMode: SandboxMode = ctx.sandboxMode ?? 'none'
-  const confinementMode: PathConfinementMode = ctx.confinementMode ?? 'open'
-
-  const resolvePath = (raw: string): string => {
-    const p = raw.trim()
-    const target = p.startsWith('/') ? resolve(p) : resolve(ctx.workspaceRoot, p)
-    return assertSafeFilePath(target, ctx.workspaceRoot, confinementMode)
-  }
-
+export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
   const tools: NyxTool[] = [
     defineTool({
       name: 'bash_exec',
       runsCommands: true,
-      description: 'Run a bash command on the server and get its output. Starts in the workspace folder. For a program that keeps running, use process_manage.',
+      description: 'Run a bash command in your workspace and get its output. For a program that keeps running, use process_manage.',
       parameters: {
         command: { type: 'string', required: true },
         cwd: { type: 'string' },
-        timeoutMs: { type: 'integer' },
+        timeoutMs: { type: 'integer', description: 'Default 60000, at most 600000.' },
       },
-      execute: async (args, callCtx) => {
-        const command = String(args.command ?? '')
-        const cwd = typeof args.cwd === 'string' && args.cwd.trim().length > 0
-          ? resolvePath(args.cwd)
-          : ctx.workspaceRoot
-        const timeoutMs = Math.max(1000, Math.min(300_000, Number(args.timeoutMs ?? 60_000)))
-        const wrapped = wrapSandboxedCommand(sandboxMode, command, cwd)
-        try {
-          const { stdout, stderr } = await execFileAsync(wrapped.file, wrapped.args, {
-            cwd,
-            env: buildSanitizedChildEnv(process.env),
-            timeout: timeoutMs,
-            maxBuffer: 1_048_576,
-            signal: callCtx.signal,
-          })
-          return { ok: true, exitCode: 0, stdout: stdout.slice(0, 32_768), stderr: stderr.slice(0, 16_384) }
-        } catch (error) {
-          const err = error as { code?: number | string; stdout?: string; stderr?: string; message?: string }
-          return {
-            ok: false,
-            exitCode: typeof err.code === 'number' ? err.code : 1,
-            stdout: String(err.stdout ?? '').slice(0, 32_768),
-            stderr: String(err.stderr ?? err.message ?? error).slice(0, 16_384),
-          }
-        }
-      },
+      execute: (args, { signal }) => ctx.workspace.run('bash_exec', args, signal),
     }),
-
     defineTool({
       name: 'process_manage',
       runsCommands: true,
-      description: 'Start a program in the background on the server, list the running ones, read their output, or stop one.',
+      description: 'Start a program in the background in your workspace, list the running ones, read their output, or stop one.',
       parameters: {
         op: { type: 'string', required: true, enum: ['start', 'list', 'logs', 'kill'] },
         id: { type: 'string' },
         command: { type: 'string' },
         cwd: { type: 'string' },
       },
-      execute: (args) => {
-        const op = String(args.op ?? 'list')
-        if (op === 'start') {
-          const command = String(args.command ?? '').trim()
-          if (command.length === 0) throw new Error('process_manage start requires command.')
-          const cwd = typeof args.cwd === 'string' && args.cwd.trim().length > 0
-            ? resolvePath(args.cwd)
-            : ctx.workspaceRoot
-          const id = `proc_${++procSeq}`
-          const child = spawn('bash', ['-lc', command], {
-            cwd,
-            env: buildSanitizedChildEnv(process.env),
-            stdio: ['ignore', 'pipe', 'pipe'],
-          })
-          const rec: ManagedProcess = { id, command, child, startedAt: Date.now(), stdout: '', stderr: '', exitCode: null }
-          child.stdout?.on('data', (chunk: Buffer) => { rec.stdout = appendBounded(rec.stdout, chunk) })
-          child.stderr?.on('data', (chunk: Buffer) => { rec.stderr = appendBounded(rec.stderr, chunk) })
-          child.on('exit', (code) => { rec.exitCode = code })
-          processes.set(id, rec)
-          return { ok: true, id, pid: child.pid ?? null, command }
-        }
-        if (op === 'list') {
-          return {
-            processes: [...processes.values()].map(p => ({
-              id: p.id,
-              pid: p.child.pid ?? null,
-              command: p.command,
-              startedAt: p.startedAt,
-              exitCode: p.exitCode,
-            })),
-          }
-        }
-        const id = String(args.id ?? '')
-        const proc = processes.get(id)
-        if (proc === undefined) return { ok: false, error: `Process "${id}" not found.` }
-        if (op === 'logs') {
-          return { ok: true, id, exitCode: proc.exitCode, stdout: proc.stdout, stderr: proc.stderr }
-        }
-        if (op === 'kill') {
-          proc.child.kill('SIGTERM')
-          return { ok: true, id, killed: true }
-        }
-        return { ok: false, error: `Unknown op "${op}".` }
-      },
+      execute: (args, { signal }) => ctx.workspace.run('process_manage', args, signal),
     }),
-
     defineTool({
       name: 'fs_read',
       description: 'Read a file. Text comes as it is. PDF, Word, Excel and PowerPoint files come as their text. Use startLine and endLine for a part of a long file.',
@@ -228,27 +62,8 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
         startLine: { type: 'integer' },
         endLine: { type: 'integer' },
       },
-      execute: (args) => {
-        const target = resolvePath(String(args.path ?? ''))
-        const rawBuf = readFileSync(target)
-        const docInfo = isBinaryDocument(target, rawBuf.subarray(0, 8))
-          ? extractDocumentText(rawBuf, target)
-          : { kind: 'text' as const, text: rawBuf.toString('utf8'), sections: 1 }
-        const lines = docInfo.text.split(/\r?\n/)
-        const start = typeof args.startLine === 'number' ? Math.max(1, Math.floor(args.startLine)) : 1
-        const end = typeof args.endLine === 'number' ? Math.min(lines.length, Math.floor(args.endLine)) : Math.min(lines.length, start + 399)
-        const slice = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join('\n')
-        return {
-          path: target,
-          documentKind: docInfo.kind,
-          totalLines: lines.length,
-          startLine: start,
-          endLine: end,
-          content: slice.slice(0, 65_536),
-        }
-      },
+      execute: (args, { signal }) => ctx.workspace.run('fs_read', args, signal),
     }),
-
     defineTool({
       name: 'fs_write',
       description: 'Write a whole file, and create its folder if needed. It replaces what was there. For a small change, use fs_edit.',
@@ -256,15 +71,8 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
         path: { type: 'string', required: true },
         content: { type: 'string', required: true },
       },
-      execute: (args) => {
-        const target = resolvePath(String(args.path ?? ''))
-        const content = String(args.content ?? '')
-        mkdirSync(dirname(target), { recursive: true })
-        writeFileSync(target, content, 'utf8')
-        return { ok: true, path: target, bytes: Buffer.byteLength(content, 'utf8') }
-      },
+      execute: (args, { signal }) => ctx.workspace.run('fs_write', args, signal),
     }),
-
     defineTool({
       name: 'fs_edit',
       description: 'Change a part of a text file: oldText must stand in the file exactly once, character for character, and is replaced by newText.',
@@ -274,45 +82,14 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
         newText: { type: 'string', required: true },
         allowMultiple: { type: 'boolean' },
       },
-      execute: (args) => {
-        const target = resolvePath(String(args.path ?? ''))
-        const oldText = String(args.oldText ?? '')
-        const newText = String(args.newText ?? '')
-        if (oldText.length === 0) throw new Error('fs_edit requires non-empty oldText.')
-        const raw = readFileSync(target, 'utf8')
-        const firstIdx = raw.indexOf(oldText)
-        if (firstIdx < 0) throw new Error(`oldText not found in ${target}.`)
-        const secondIdx = raw.indexOf(oldText, firstIdx + oldText.length)
-        if (secondIdx >= 0 && args.allowMultiple !== true) {
-          throw new Error(`oldText matched multiple locations in ${target}; set allowMultiple=true or widen context.`)
-        }
-        const updated = args.allowMultiple === true
-          ? raw.replaceAll(oldText, newText)
-          : raw.slice(0, firstIdx) + newText + raw.slice(firstIdx + oldText.length)
-        writeFileSync(target, updated, 'utf8')
-        const now: string[] = []
-        for (let from = 0, at = raw.indexOf(oldText); at >= 0 && now.length < 2000; at = args.allowMultiple === true ? raw.indexOf(oldText, at + oldText.length) : -1, from += 1) now.push(around(updated, at + from * (newText.length - oldText.length), newText.length))
-        return { ok: true, path: target, replaced: args.allowMultiple === true ? raw.split(oldText).length - 1 : 1, now: [...new Set(now)] }
-      },
+      execute: (args, { signal }) => ctx.workspace.run('fs_edit', args, signal),
     }),
-
     defineTool({
       name: 'fs_list',
       description: 'List a folder with types and sizes.',
       parameters: { path: { type: 'string' } },
-      execute: (args) => {
-        const target = resolvePath(typeof args.path === 'string' && args.path.trim().length > 0 ? args.path : '.')
-        const entries = readdirSync(target, { withFileTypes: true }).map((entry) => {
-          let size = 0
-          if (entry.isFile()) {
-            try { size = statSync(join(target, entry.name)).size } catch { size = 0 }
-          }
-          return { name: entry.name, type: entry.isDirectory() ? 'dir' : (entry.isFile() ? 'file' : 'other'), size }
-        })
-        return { path: target, entries: entries.slice(0, 500) }
-      },
+      execute: (args, { signal }) => ctx.workspace.run('fs_list', args, signal),
     }),
-
     defineTool({
       name: 'fs_search',
       description: 'Find text in all files under a folder.',
@@ -321,11 +98,33 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
         path: { type: 'string' },
         maxHits: { type: 'integer' },
       },
-      execute: (args) => {
-        const target = resolvePath(typeof args.path === 'string' && args.path.trim().length > 0 ? args.path : '.')
-        const maxHits = Math.max(1, Math.min(200, Number(args.maxHits ?? 50)))
-        return { path: target, hits: searchDirectory(target, String(args.query ?? ''), maxHits) }
+      execute: (args, { signal }) => ctx.workspace.run('fs_search', args, signal),
+    }),
+    defineTool({
+      name: 'git_ops',
+      description: 'Look at a Git repository or commit in it: status, diff, log, branch, commit. A commit with a key or password in it is refused.',
+      parameters: {
+        op: { type: 'string', required: true, enum: ['status', 'diff', 'log', 'branch', 'commit'] },
+        cwd: { type: 'string' },
+        staged: { type: 'boolean' },
+        limit: { type: 'integer' },
+        branch: { type: 'string' },
+        files: { type: 'array', items: { type: 'string' } },
+        message: { type: 'string' },
       },
+      execute: (args, { signal }) => ctx.workspace.run('git_ops', args, signal),
+    }),
+    defineTool({
+      name: 'data_query',
+      description: 'Ask a question in SQL about a SQLite, CSV or JSON file, or rows that you pass. It only reads.',
+      parameters: {
+        sql: { type: 'string', required: true },
+        filePath: { type: 'string' },
+        jsonRows: { type: 'string' },
+        tableName: { type: 'string' },
+        limit: { type: 'integer' },
+      },
+      execute: (args, { signal }) => ctx.workspace.run('data_query', args, signal),
     }),
 
     ...createWebTools({ secret: ctx.resolveVaultSecret, ...(ctx.fetchFn === undefined ? {} : { fetchFn: ctx.fetchFn }) }),
@@ -446,15 +245,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): {
     }),
   ]
 
-  return {
-    tools,
-    dispose: () => {
-      for (const proc of processes.values()) {
-        if (proc.exitCode === null) proc.child.kill('SIGTERM')
-      }
-      processes.clear()
-    },
-  }
+  return tools
 }
 
 export function vaultSecretHelper(vault: CredentialsVault | undefined, name: string): string | undefined {

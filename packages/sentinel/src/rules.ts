@@ -8,6 +8,7 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { NyxError } from '@nyx-os/kernel'
 import { isLookOnlyCommand } from './look-only.ts'
+import { sendsOut } from './way-out.ts'
 import type { SentinelAction, SentinelRule } from './types.ts'
 
 interface PatternCheck {
@@ -51,6 +52,8 @@ export interface CompiledSentinelRule {
   readonly pathOutsideWorkspace?: string
   readonly looksOnly?: string
   readonly runsCommands?: true
+  readonly sendsOut?: string
+  readonly group?: string
   readonly action: SentinelAction
   readonly reason: string
 }
@@ -94,6 +97,8 @@ export function compileSentinelRules(rules: readonly SentinelRule[]): CompiledSe
       ...(rule.argPresent === undefined ? {} : { argPresent: rule.argPresent }),
       ...(rule.pathOutsideWorkspace === undefined ? {} : { pathOutsideWorkspace: rule.pathOutsideWorkspace }),
       ...(rule.looksOnly === undefined ? {} : { looksOnly: rule.looksOnly }),
+      ...(rule.sendsOut === undefined ? {} : { sendsOut: rule.sendsOut }),
+      ...(rule.group === undefined ? {} : { group: rule.group }),
       ...(rule.runsCommands === undefined ? {} : { runsCommands: rule.runsCommands }),
       action: rule.action,
       reason: rule.reason,
@@ -201,8 +206,11 @@ export function matchCatastrophicBlock(toolName: string, argsText: string): stri
   return undefined
 }
 
+const STRICTNESS: Readonly<Record<SentinelAction, number>> = { allow: 0, ask: 1, deny: 2 }
+
 /**
- * Evaluate ordered declarative rules and return the first matching action.
+ * Find out what the rules say about a step. Within a group the first rule that matches counts, and of several groups
+ * the strictest one.
  * @param rules - compiled policy rules.
  * @param toolName - invoked tool name.
  * @param argsText - serialized tool arguments.
@@ -216,7 +224,10 @@ export function evaluatePolicyRules(
   facts: PolicyCallFacts = {},
 ): { action: SentinelAction; reason: string } | undefined {
   const args = facts.args ?? {}
+  const done = new Set<string | undefined>()
+  let found: { action: SentinelAction; reason: string } | undefined
   for (const rule of rules) {
+    if (done.has(rule.group)) continue
     if (!rule.toolRegex.test(toolName)) continue
     if (rule.argRegex !== undefined && !rule.argRegex.test(argsText)) continue
     if (rule.runsCommands === true && facts.runsCommands !== true) continue
@@ -225,11 +236,13 @@ export function evaluatePolicyRules(
     if (rule.argPresent !== undefined
       && !rule.argPresent.every(key => args[key] !== undefined && args[key] !== null && String(args[key]).trim() !== '')) continue
     if (rule.looksOnly !== undefined && !isLookOnlyCommand(args[rule.looksOnly])) continue
+    if (rule.sendsOut !== undefined && !sendsOut(String(args[rule.sendsOut] ?? ''))) continue
     if (rule.pathOutsideWorkspace !== undefined
       && !isPathOutsideWorkspace(args[rule.pathOutsideWorkspace], facts.workspaceRoot)) continue
-    return { action: rule.action, reason: rule.reason }
+    done.add(rule.group)
+    if (found === undefined || STRICTNESS[rule.action] > STRICTNESS[found.action]) found = { action: rule.action, reason: rule.reason }
   }
-  return undefined
+  return found
 }
 
 /** Rolling-window call-rate circuit breaker preventing runaway tool loops. */

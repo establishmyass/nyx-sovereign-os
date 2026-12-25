@@ -6,7 +6,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { decodeEntities, defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, plainText, type NyxTool } from '@nyx-os/kernel'
-import { extractDocumentText, isBinaryDocument } from '../doc-extract.ts'
+import { extractDocumentText, isBinaryDocument } from '@nyx-os/workspace'
 
 /** Names no version and no owner. A page only needs to know that it isn't a person. */
 const USER_AGENT = 'Mozilla/5.0 (compatible; NyxAssistant)'

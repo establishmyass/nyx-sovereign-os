@@ -4,6 +4,7 @@
   "include": ["src"],
   "references": [
     { "path": "../kernel" },
+    { "path": "../workspace" },
     { "path": "../llm" },
     { "path": "../memory" },
     { "path": "../pulse" },
