@@ -2,7 +2,7 @@
 
 import { accountsGroup } from './accounts.js'
 import { act, call, load } from './api.js'
-import { ask, chooseFrom, h, say, toast, when } from './dom.js'
+import { ask, chooseFrom, go, h, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { editKey } from './models.js'
 import { group, nothing, page, row } from './parts.js'
@@ -11,7 +11,7 @@ import { group, nothing, page, row } from './parts.js'
 const APPS = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu' }
 /** @type {Record<string, string[]>} */
 const STEPS = {
-  telegram: ['In Telegram, write to @BotFather, send /newbot and choose a name.', 'Copy the token that it gives you to here.', 'Write to @userinfobot. It answers with your own ID.'],
+  telegram: ['In Telegram, open @BotFather and send /newbot. Any name works.', 'Copy the token that it gives you to here.', 'To allow somebody by their ID, let them write to @userinfobot. It answers with it.'],
   discord: ['At discord.com/developers, make an application, and in it a bot.', 'Under Bot, turn on "Message Content Intent" and copy the token to here.', 'In Discord, turn on the developer mode, then hold or right-click your name and copy your user ID.'],
 }
 /** @type {Record<string, string>} */
@@ -47,7 +47,7 @@ export function connectionsScreen() {
   }
 
   /** @param {any} app */
-  const openApp = app => !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
+  const openApp = app => app.channel === 'telegram' && (!app.connected || app.allowedCount === 0) ? go('/setup?step=telegram') : !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
     ['edit', 'Change the token or the accounts', () => connectApp(app)],
     ['trash', 'Disconnect', async () => {
       if (await ask({ title: `Disconnect ${APPS[app.channel]}?`, about: 'She forgets the token and no longer answers there. Your chats stay.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/chat-app', { channel: app.channel, remove: true }) })) await refresh()

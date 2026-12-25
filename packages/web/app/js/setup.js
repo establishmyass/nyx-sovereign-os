@@ -9,19 +9,14 @@ import { startChat } from './home.js'
 import { t } from './i18n.js'
 import { bar, group, page, row, selectRow, switchRow } from './parts.js'
 import { IDEAS } from './plans.js'
-import { CHARACTERS } from './settings.js'
+import { telegramForm } from './telegram.js'
 
 /** @typedef {{ id: string, state: 'works' | 'weak' | 'broken' | 'untried' | 'missing', words: string, at?: number, said?: string }} Step */
 /** @typedef {{ data: any, step: Step, show: (step?: Step) => void, reload: () => Promise<void>, isClosed: () => boolean, onClose: (work: () => void) => void }} Tools */
 
-/** What each character sounds like, because a name says little. @type {Record<string, string>} */
-const SAMPLES = {
-  'warm-companion': 'Good morning. It\'s a calm day, with lunch at noon. One mail would like an answer.',
-  'chief-of-staff': 'Two things need you today. The offer for Weber comes first, it is due at five.',
-  'hacker-girlfriend': 'Morning, trouble. Two things need you, and I already wrote one of them.',
-  'shadow-operator': 'Two open. Offer for Weber, due at five.',
-}
 const MARKS = { works: 'good', weak: 'busy', broken: 'bad', untried: '', missing: '' }
+/** The steps with something to call. */
+const TRIABLE = ['model', 'search', 'accounts', 'telegram', 'phone']
 const STATE_WORDS = { works: 'Works', weak: 'Not reliable', broken: 'Doesn\'t work', untried: 'Not tried yet', missing: 'Not set up' }
 
 const link = (/** @type {string} */ href, /** @type {string} */ words) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, words)
@@ -74,16 +69,11 @@ const money = usd => usd < 0.095 ? `$${Math.max(0.01, usd).toFixed(2)}` : usd < 
 /** @type {{ id: string, title: string, short: string, about: string, build: (tools: Tools) => unknown[], next?: () => Promise<unknown> }[]} */
 const STEPS = [
   {
-    id: 'you', title: 'First, about you', short: 'You and her', about: 'What should she call you, and how should she talk? You can change both at any time.',
+    id: 'you', title: 'First, about you', short: 'You', about: 'What should she call you? You can change it at any time.',
     build({ data: { you } }) {
       const name = h('input', { type: 'text', maxlength: 40, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'What she calls you', value: you.isChosen ? you.ownerTitle : '' })
-      let character = you.isChosen ? you.archetype : ''
-      this.next = () => call('/api/setup/you', { ownerTitle: name.value, archetype: character })
-      return [
-        h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she calls you')), name),
-        h('section.group', {}, h('div.label', {}, h('h2', {}, 'How she talks')),
-          choices('How she talks', CHARACTERS.map(([id, title]) => ({ id, title, about: t(SAMPLES[id] ?? '') })), character, (id) => { character = id })),
-      ]
+      this.next = () => call('/api/setup/you', { ownerTitle: name.value })
+      return [name]
     },
   },
   {
@@ -139,6 +129,14 @@ const STEPS = [
         group(accounts.length === 0 ? 'Where is your mail?' : 'Another account', accountWays(async () => { await reload(); await tryStep('accounts', { patient: false }) }),
           { note: 'She signs in once to see whether it works. The password for apps is stored encrypted on your server.' }),
       ]
+    },
+  },
+  {
+    id: 'telegram', title: 'Write to her on Telegram', short: 'Telegram', about: 'She answers there like anyone else you write to, and asks you there too when something needs your yes. She answers only you.',
+    build({ data: { telegram }, step, show, reload, isClosed }) {
+      const form = () => telegramForm({ hasToken: telegram.hasToken, isClosed, done: (made) => { show(made); void reload() } })
+      const slot = h('div')
+      return step.state !== 'works' ? [form()] : [group('', [row({ title: 'Another bot or account', value: 'Change', onclick: () => { slot.replaceChildren(form()) } })]), slot]
     },
   },
   {
@@ -283,7 +281,7 @@ function oneStep(id) {
   void reload().then(async () => {
     const step = data.steps.find((/** @type {Step} */ item) => item.id === id)
     // What is set but untried gets its first real call now, so that the owner doesn't have to ask for it.
-    if (step.state === 'untried' && ['model', 'search', 'accounts', 'phone'].includes(id)) await tryStep(id)
+    if (step.state === 'untried' && TRIABLE.includes(id)) await tryStep(id)
   }).catch(say)
   return { el, close() { closed = true; for (const close of closers) close() } }
 }
@@ -304,11 +302,11 @@ function overview() {
     if (closed || data === undefined) return
     const steps = /** @type {Step[]} */ (data.steps)
     const open = steps.find(step => !data.passed.includes(step.id) && step.state !== 'works' && step.state !== 'weak')
-    const isTriable = (/** @type {Step} */ step) => ['model', 'search', 'accounts', 'phone'].includes(step.id) && step.state !== 'missing'
+    const isTriable = (/** @type {Step} */ step) => TRIABLE.includes(step.id) && step.state !== 'missing'
     view.heading.textContent = t(data.isFinished ? 'What works' : 'Set her up')
-    const apps = (nyx?.connections ?? []).filter((/** @type {any} */ app) => app.connected)
+    const apps = (nyx?.connections ?? []).filter((/** @type {any} */ app) => app.connected && app.channel !== 'telegram')
     body.replaceChildren(
-      data.isFinished ? '' : h('p.lead', {}, 'Six short steps, about ten minutes. Leave out what you don\'t need now. It stays here for later.'),
+      data.isFinished ? '' : h('p.lead', {}, 'Seven short steps, about ten minutes. Leave out what you don\'t need now. It stays here for later.'),
       h('section.group', {}, h('div.card', {}, STEPS.map((plan) => {
         const step = /** @type {Step} */ (steps.find(item => item.id === plan.id))
         const isTrying = trying === step.id
@@ -321,7 +319,7 @@ function overview() {
       h('div.buttons', {}, data.isFinished ? '' : h('button.primary', { type: 'button', onclick: () => go(`/setup?step=${(open ?? STEPS[0])?.id}`) }, open?.id === 'you' ? 'Start' : 'Go on'),
         steps.some(isTriable) ? h('button', { type: 'button', disabled: trying !== '', onclick: () => tryAll() }, 'Try everything now') : ''),
       group('More that she can do', [
-        row({ title: 'Chat apps', sub: 'Talk with her on Telegram, Discord and others', value: apps.length === 0 ? '' : STATE_WORDS.works, href: '/connections' }),
+        row({ title: 'Other chat apps', sub: 'Discord, Slack, WhatsApp and Feishu', value: apps.length === 0 ? '' : STATE_WORDS.works, href: '/connections' }),
         row({ title: 'Voice', sub: nyx === undefined || nyx.voice.canListen ? 'Calls, dictation and reading aloud' : 'Your browser turns speech into text. An OpenAI or Gemini key does it better.', href: '/settings?page=voice' }),
         row({ title: 'Her browser', sub: 'For pages that need a click or a sign-in', href: '/settings?page=browser' }),
         row({ title: 'What she may do alone', sub: 'When she asks you first', href: '/settings?page=permissions' }),
@@ -331,7 +329,7 @@ function overview() {
   }
   async function tryAll() {
     for (const { id, state } of data.steps) {
-      if (closed || state === 'missing' || !['model', 'search', 'accounts', 'phone'].includes(id)) continue
+      if (closed || state === 'missing' || !TRIABLE.includes(id)) continue
       trying = id
       show()
       try {

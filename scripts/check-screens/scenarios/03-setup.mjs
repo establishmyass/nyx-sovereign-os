@@ -1,10 +1,11 @@
 import { createServer } from 'node:http'
+import { STANDIN_TOKEN } from '../../../packages/channels/tests/support/telegram-standin.ts'
 
 export const title = 'She is set up one step at a time, each step is tried for real, and the first screen says when something stops working'
 
 const READY = /friendly sentence that you are ready/
 
-export default async function ({ page, api, answer, until }) {
+export default async function ({ page, api, answer, until, telegram }) {
   const search = createServer((_request, response) => { response.end(JSON.stringify({ results: [{ title: 'The weather for tomorrow', url: 'https://example.com/' }] })) })
   await new Promise(resolve => search.listen(0, '127.0.0.1', resolve))
   const before = (await api('/api/nyx')).persona
@@ -16,13 +17,12 @@ export default async function ({ page, api, answer, until }) {
     await page.sees('Finish setting her up')
     await page.shot('03-home')
     await page.press('Finish setting her up')
-    await page.sees('Six short steps')
+    await page.sees('Seven short steps')
     await page.shot('03-overview')
 
     await page.press('Start')
     await page.sees('First, about you')
     await page.fill('What she calls you', 'Sam')
-    await page.press('Chief of staff', '[role=radiogroup]')
     await page.shot('03-you')
     await page.press('Continue')
 
@@ -54,6 +54,19 @@ export default async function ({ page, api, answer, until }) {
     await page.shot('03-accounts')
     await page.press('Go on without it')
 
+    await page.sees('Write to her on Telegram')
+    await page.fill('Token', '123456:AAE-a-token-of-somebody-else')
+    await page.press('Go on')
+    await page.sees('Telegram doesn\'t know this token')
+    await page.fill('Token', STANDIN_TOKEN)
+    await page.press('Go on')
+    await page.sees('Waiting for you to press Start')
+    await page.shot('03-telegram')
+    telegram.write(4242, `/start ${new URL(await page.run('document.querySelector(".setup .scan a").href')).searchParams.get('start')}`)
+    await page.sees('Write to her at @luna_test_bot')
+    if (telegram.sent.at(-1)?.chatId !== '4242') throw new Error('She said nothing in Telegram.')
+    await page.press('Continue')
+
     await page.sees('She needs an address of her own')
     await page.sees('203.0.113.7')
     await page.shot('03-phone')
@@ -67,7 +80,7 @@ export default async function ({ page, api, answer, until }) {
     await page.sees('Here for you')
     await lost('Finish setting her up')
     const { persona } = await api('/api/nyx')
-    if (persona.ownerTitle !== 'Sam' || persona.archetype !== 'chief-of-staff') throw new Error(`She didn't take the answers: ${JSON.stringify(persona)}`)
+    if (persona.ownerTitle !== 'Sam') throw new Error(`She didn't take the answers: ${JSON.stringify(persona)}`)
 
     for (const size of ['phone', 'desktop']) {
       await page.size(size)
@@ -77,7 +90,7 @@ export default async function ({ page, api, answer, until }) {
       await page.sees('Tried ')
       await page.shot('04-what-works')
     }
-    for (const step of ['you', 'model', 'search', 'accounts', 'phone', 'first']) {
+    for (const step of ['you', 'model', 'search', 'accounts', 'telegram', 'phone', 'first']) {
       await page.open(`/setup?step=${step}`)
       await page.sees(step === 'first' ? 'Finish' : /Continue|Go on without it/)
       await page.shot(`04-${step}`)
@@ -96,7 +109,8 @@ export default async function ({ page, api, answer, until }) {
     answer(READY, { content: 'Hi! I am here and ready when you are.' })
     await api('/api/setup/check', { id: 'model' })
     await api('/api/nyx/key', { name: 'SEARXNG_URL', value: '' })
-    await api('/api/action', { action: 'persona.update', payload: { ownerTitle: before.ownerTitle, archetype: before.archetype } })
+    await api('/api/action', { action: 'persona.update', payload: { ownerTitle: before.ownerTitle } })
+    await api('/api/nyx/chat-app', { channel: 'telegram', remove: true })
     for (const plan of (await api('/api/plans')).plans) await api('/api/plans/delete', { id: plan.id })
   }
 }

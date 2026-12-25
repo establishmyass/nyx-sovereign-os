@@ -106,7 +106,7 @@ async function main(): Promise<void> {
       '',
       'Usage:',
       '  nyx up [--host 127.0.0.1] [--port 3080]       Start Cockpit PWA, APIs, A2A RPC & channels',
-      '  nyx setup                                     Answer a few questions: her name, model key, daily limit, address',
+      '  nyx setup                                     Pick what she can use: AI model, web search, Telegram, mail, address',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
       '  nyx pair <vps-url> <6-digit-code>             Pair this PC with a Nyx OS VPS (saves 0600 cache)',
@@ -182,7 +182,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'setup') {
     try {
-      await runSetup({ homeDir: resolveHome(argv), onlyAddress: argv.includes('--only-address') })
+      await runSetup({ homeDir: resolveHome(argv) })
       if (!argv.includes('--no-hint')) console.log('Start her again, if she is running, and she uses them.')
     } catch (error) {
       if (!(error instanceof SetupStopped)) throw error
