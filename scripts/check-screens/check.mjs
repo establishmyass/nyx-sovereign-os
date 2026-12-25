@@ -64,7 +64,7 @@ function start(program, args, env = {}) {
 }
 const server = start(process.execPath, [join(import.meta.dirname, '../../packages/cli/dist/bin.js'), 'up', '--port', String(PORT)], {
   NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TELEGRAM_API_URL: telegram.url, TZ: 'America/Chicago',
-  NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'), NYX_DOMAIN_IN_APP: 'true', NYX_SERVER_ADDRESS: '203.0.113.7',
+  NYX_BROWSER_DOOR: join(folder, 'browser'), NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'), NYX_DOMAIN_IN_APP: 'true', NYX_SERVER_ADDRESS: '203.0.113.7',
 })
 const chrome = start(chromeProgram, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--remote-debugging-port=9334', `--user-data-dir=${join(folder, 'chrome')}`, 'about:blank'], { TZ: 'America/Chicago' })
 
