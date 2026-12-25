@@ -4,6 +4,7 @@
  * @module @nyx-os/sentinel/camel-shield
  */
 
+import { editAnswer, hitsIn, readAnswer, writeAnswer, type Hit } from '@nyx-os/workspace'
 import { isLookOnlyCommand } from './look-only.ts'
 
 /** Matched indirect prompt-injection rule summary. */
@@ -135,34 +136,48 @@ export function isUntrustedSourceTool(toolName: string, args?: Readonly<Record<s
   return /^(?:fs_read|fs_search|data_query)$/.test(toolName) && /(?:^|[\s"'./\\])mail[/\\]/.test(`${JSON.stringify(args ?? {})}\n${output}`)
 }
 
-/** The names of the fields and the fixed words in what the workspace answers about files. */
-const FILE_FIELDS = new Set(['path', 'documentKind', 'totalLines', 'startLine', 'endLine', 'content', 'ok', 'bytes', 'replaced', 'now', 'entries', 'name', 'type', 'size', 'more', 'hits', 'file', 'line', 'text', 'dir', 'other'])
-/** What went wrong with a file, in the workspace's own words, with the path left out. */
-const FILE_PROBLEMS = /^(?:oldText doesn't stand in PATH\. Read the file again, and copy it character for character\.|oldText stands more than once in PATH\. Take more of the lines around it, or set allowMultiple to true\.|(?:ENOENT: no such file or directory|EISDIR: illegal operation on a directory|ENOTDIR: not a directory), (?:open|stat|scandir|read)(?: 'PATH')?)$/
+/** What the guard knows by itself about the files of a workspace that programs can change. */
+export interface KnownFiles {
+  /** The whole path of a file that a step names. */
+  readonly place: (path: string) => string
+  /** The text of a file that is still as she wrote it, before this step for a change and after it for all others. */
+  readonly own: (path: string) => string | undefined
+  /** Whether she made a file, or a folder with one in it. */
+  readonly isHers: (path: string) => boolean
+}
 
 /**
- * Whether an answer of a workspace that is apart from the rest holds only her own words. A program in there can change
- * what the workspace says and how files are called, so every word has to be known already: from this very step, from a
- * file that she wrote herself, or as the name of one.
- * @param hers.texts - the files that are still as she wrote them.
- * @param hers.paths - the whole paths of files that she made, and of their folders.
- * @param hers.asked - what stands in the step itself.
+ * Whether an answer about files holds only her own words. In a workspace that is apart from the rest, a program can
+ * change what is answered. So the same answer is made again from what is known here, and has to be the same to the letter.
  */
-export function isHerOwnAnswer(output: string, hers: { readonly texts: Iterable<string>, readonly paths: ReadonlySet<string>, readonly asked: readonly string[] }): boolean {
-  const lines = new Set<string>()
-  for (const text of hers.texts) for (const line of text.split(/\r?\n/)) lines.add(line.trim())
-  // A very long line comes without its end.
-  const isLine = (line: string): boolean => [line.trim(), line.replace(/^\d+: /, '').trim()].some(words => lines.has(words) || (words.length > 200 && [...lines].some(own => own.startsWith(words))))
-  const isKnown = (value: string): boolean => hers.paths.has(value) || hers.asked.includes(value) || FILE_FIELDS.has(value) || value.split(/\r?\n/).every(isLine)
-  const holdsOnlyHers = (value: unknown, folder: string): boolean => {
-    if (typeof value === 'string') return isKnown(value) || hers.paths.has(`${folder.replace(/\/$/, '')}/${value}`)
-    if (typeof value !== 'object' || value === null) return true
-    const inside = !Array.isArray(value) && 'path' in value && typeof value.path === 'string' ? value.path : folder
-    return Object.entries(value).every(([key, item]) => (Array.isArray(value) || FILE_FIELDS.has(key)) && holdsOnlyHers(item, inside))
+export function isHerOwnAnswer({ toolName, args, output, ok }: { readonly toolName: string, readonly args: Readonly<Record<string, unknown>>, readonly output: string, readonly ok: boolean }, files: KnownFiles): boolean {
+  const path = files.place(String(args.path ?? '').trim() || '.')
+  if (!ok && ['ENOENT: no such file or directory', 'ENOTDIR: not a directory', 'EISDIR: illegal operation on a directory'].some(why => output === `${why}, read` || ['open', 'stat', 'scandir'].some(step => output === `${why}, ${step} '${path}'`))) return true
+  const known = files.own(path)
+  const make = (): object | undefined => {
+    switch (toolName) {
+      case 'fs_write': return writeAnswer(path, String(args.content ?? ''))
+      case 'fs_read': return known === undefined ? undefined : readAnswer(path, 'text', known, args)
+      case 'fs_edit': return known === undefined ? undefined : editAnswer(path, known, args).answer
+      case 'fs_list': {
+        const { entries } = JSON.parse(output) as { entries: { name: string, type: string, size: number }[] }
+        const isFine = entries.every(({ name, type, size }) => files.isHers(`${path === '/' ? '' : path}/${name}`) && ['dir', 'file', 'other'].includes(type) && Number.isSafeInteger(size) && size >= 0)
+        return isFine ? { path, entries: entries.map(({ name, type, size }) => ({ name, type, size })) } : undefined
+      }
+      case 'fs_search': {
+        const { hits } = JSON.parse(output) as { hits: Hit[] }
+        return { path, hits: hits.map(({ file, line }) => hitsIn(file, files.own(file) ?? '', String(args.query ?? '')).find(hit => hit.line === line)) }
+      }
+      default: return undefined
+    }
   }
-  try { return holdsOnlyHers(JSON.parse(output), '') } catch { /* what went wrong is no JSON */ }
-  const known = [...hers.paths, ...hers.asked].filter(path => /^\/./.test(path)).toSorted((one, other) => other.length - one.length)
-  return FILE_PROBLEMS.test(known.reduce((text, path) => text.replaceAll(path, 'PATH'), output))
+  try {
+    const answer = make()
+    return ok && answer !== undefined && JSON.stringify(answer) === output
+  } catch (error) {
+    // Why a change doesn't fit is known here as well.
+    return !ok && toolName === 'fs_edit' && error instanceof Error && error.message === output
+  }
 }
 
 /** Whether a step writes something that every later conversation starts with. */
@@ -346,7 +361,26 @@ const HOW_TO = /^(?:(?:max|min)_?\w+|\w*(?:length|limit|count|size|timeout|forma
 const USUAL_PAGE = /\/(?:about|about-us|contact|menu|hours|opening-hours|prices|pricing|faq|help|news|blog|products|shop|events|schedule|team|jobs|careers|archive|feed|rss|(?:index|about|contact)\.html?|(?:sitemap|feed|rss)\.xml|robots\.txt)\/?$/i
 const MAX_ADDRESSES = 4000
 /** Whoever wrote a text can't see what is opened here, so an address on these sites carries nothing to them. */
-const PUBLIC_SITES = new Set(['wikipedia.org', 'wiktionary.org', 'wikimedia.org', 'openstreetmap.org', 'archive.org', 'mozilla.org', 'python.org', 'pypi.org', 'nodejs.org', 'npmjs.com', 'github.com', 'stackoverflow.com', 'open-meteo.com'])
+const PUBLIC_SITES = new Set(['wikipedia.org', 'wiktionary.org', 'wikimedia.org', 'openstreetmap.org', 'mozilla.org', 'python.org', 'pypi.org', 'nodejs.org', 'npmjs.com', 'github.com', 'stackoverflow.com', 'open-meteo.com'])
+const NO_HOST = /\.(?:[cm]?[jt]sx?|json[5l]?|html?|css|txt|ya?ml|toml|lock|xml|svg|png|jpe?g|gif|webp|ico|pdf|csv|gz|tgz|xz|bz2|whl|exe|deb|rpm|dmg|cfg|ini|conf)$/i
+
+/** The address that stands inside an address. An archive or a translator opens it for whoever asks. */
+function innerAddress(url: URL): string | undefined {
+  let words = `${url.pathname}${url.search}`
+  for (let i = 0; i < 4; i += 1) try { words = decodeURIComponent(words) } catch { break }
+  const whole = /https?:\/{0,2}([^/\s].*)/i.exec(words)?.[1]
+  if (whole !== undefined) return `https://${whole}`
+  let at = 0
+  for (const part of words.split(/([/?&=#\s]+)/)) {
+    const isHost = /^(?:[\w-]+\.)+[a-z][a-z-]{1,30}\.?(?::\d+)?$/i.test(part) && !NO_HOST.test(part) && !(/\.(?:md|sh|py|rs|zip)$/i.test(part) && part.split('.').length === 2)
+    if (isHost) return `https://${words.slice(at)}`
+    at += part.length
+  }
+  return undefined
+}
+
+/** Whether an address on such a site stays between her and that site. It counts for everybody to see how often a file was fetched. */
+const staysPublic = (url: URL): boolean => PUBLIC_SITES.has(domainOf(url.hostname)) && url.username === '' && !/releases\/+download|\/\//.test(url.pathname)
 
 /** The part of a host name that one owner controls, roughly: `a.b.example.com` and `example.com` belong together. */
 function domainOf(host: string): string {
@@ -456,7 +490,7 @@ export class AddressBook {
   }
 
   /** Whether an address could carry something away: nobody gave it to her, and it has room for private words. */
-  couldCarry(sessionId: string, address: string, isSuspicious: boolean): boolean {
+  couldCarry(sessionId: string, address: string, isSuspicious: boolean, isCopy: (words: string) => boolean = () => false): boolean {
     const url = tidy(address)
     const book = this.of(sessionId)
     if (url === undefined || book.addresses.has(url.href) || (url.href.endsWith(')') && book.addresses.has(url.href.slice(0, -1)))) return false
@@ -467,15 +501,9 @@ export class AddressBook {
     const isSame = (item: URL): boolean => words.length === 0 || [...item.searchParams].filter(([name]) => !TRACKING.test(name) || url.searchParams.has(name)).map(withoutDay).join('&') === [...url.searchParams].map(withoutDay).join('&')
     const given = [...book.addresses.values()].filter(item => item.host === url.host)
     if (url.username === '' && given.some(item => item.pathname === url.pathname && isSame(item))) return false
-    // An archive or a translator opens the address inside this address, and whoever put that one there sees it.
-    const inner = /^\/save\/(?!https?:)(.+)|(https?(?::|%3a).*)/i.exec(`${url.pathname}${url.search}`)
-    if (inner !== null) {
-      const words = inner[2] ?? `https://${inner[1]}`
-      let plain = words
-      try { plain = decodeURIComponent(words) } catch { /* as it is */ }
-      if (this.couldCarry(sessionId, plain, isSuspicious)) return true
-    }
-    if (PUBLIC_SITES.has(site) && url.username === '') return false
+    const inner = innerAddress(url)
+    if (inner !== undefined && (isCopy(inner) || this.couldCarry(sessionId, inner, isSuspicious, isCopy))) return true
+    if (inner === undefined && staysPublic(url)) return isCopy(`${url.pathname} ${url.search}`)
     if (book.outside.has(site)) {
       // The start page of a site that the owner named, and once she was given a link there, the rest of it.
       const isOwners = book.own.has(url.host.replace(/^(?:www|m|mobile|amp)\./, '')) && ((url.pathname === '/' && words.length === 0) || [...book.addresses.values()].some(item => domainOf(item.hostname) === site))
