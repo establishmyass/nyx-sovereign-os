@@ -40,7 +40,7 @@ export function domainOf(host: string): string {
 }
 
 /** What a search finds is there for everybody, also when the owner helped her past a check there. */
-const isLookup = (host: string): boolean => /^(?:(?:www\.)?google\.(?:com?\.)?[a-z]{2,3}|(?:www\.)?bing\.com|(?:html\.|www\.)?duckduckgo\.com|search\.brave\.com|search\.yahoo\.com|www\.baidu\.com|(?:www\.)?ecosia\.org|(?:www\.)?startpage\.com|consent\.google\.[a-z.]+)$/.test(host.toLowerCase())
+const isLookup = (host: string, path: string): boolean => /^\/(?:$|\?|(?:search|webhp|s|images|imgres|sorry|url|html|web|videos|news|ml|m)(?:[/?]|$))/.test(path) && /^(?:(?:www\.)?google\.(?:com?\.)?[a-z]{2,3}|(?:www\.)?bing\.com|(?:html\.|www\.)?duckduckgo\.com|search\.brave\.com|search\.yahoo\.com|www\.baidu\.com|(?:www\.)?ecosia\.org|(?:www\.)?startpage\.com|consent\.google\.[a-z.]+)$/.test(host.toLowerCase())
 
 /** The host of what an owner types: an address, or only the name of the site. */
 export function siteOf(address: string): string {
@@ -108,21 +108,24 @@ export class LoginBook {
   isFor(login: SavedLogin, host: string): boolean { return login.site === bare(host) || login.alsoAt?.includes(bare(host)) === true }
 
   /** The owner used this site in her browser with their own hands, so they may be signed in there. */
-  noteUse(host: string): void {
-    if (isLookup(host)) return
+  noteUse(host: string, path = '/'): void {
+    if (isLookup(host, path)) return
     const site = domainOf(host)
     const known = this.used()
     if (site !== '' && !known.includes(site)) this.settings().set(USED, [...known, site].slice(-500))
   }
   /** They used it, or saved a login for it: whoever signs in at accounts.example.com is signed in at mail.example.com too. */
-  isUsedByOwner(host: string): boolean {
+  isUsedByOwner(host: string, path = '/'): boolean {
     const site = domainOf(host)
-    return !isLookup(host) && site !== '' && (this.used().includes(site) || this.list().some(login => login.isHers !== true && [login.site, ...login.alsoAt ?? []].some(at => domainOf(at) === site)))
+    return !isLookup(host, path) && site !== '' && (this.used().includes(site) || this.list().some(login => login.isHers !== true && [login.site, ...login.alsoAt ?? []].some(at => domainOf(at) === site)))
   }
   private used(): string[] {
     const saved = this.settings().get(USED)
     return Array.isArray(saved) ? saved as string[] : []
   }
+
+  /** Whether this is one of the saved passwords, wherever it turned up. */
+  isPassword(words: string): boolean { return words !== '' && this.list().some(login => this.vault().resolve(passwordName(login.id)) === words) }
 
   secrets(id: string): LoginSecrets {
     const code = this.vault().resolve(codeName(id))

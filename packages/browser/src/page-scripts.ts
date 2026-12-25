@@ -46,6 +46,8 @@ export interface PageText {
   readonly view: { readonly width: number, readonly height: number, readonly top: number, readonly full: number }
   /** A password that was filled in for her can be read on the page now. */
   readonly showsSecret: boolean
+  /** What the whole page says that it all costs, also when that isn't on the screen. */
+  readonly sum: string
   /** The first look at this page since it was loaded. */
   readonly isNew: boolean
   /** The next free number. */
@@ -149,17 +151,26 @@ const isCard = el => el.localName === 'input' && (/\bcc-(?:number|csc|exp)/.test
 const formOf = el => el.form ?? el.closest('form') ?? undefined
 const isWay = el => (el.localName === 'a' || el.localName === 'area') && /^https?:/.test(el.href) && el.href.split('#')[0] !== location.href.split('#')[0] && !['onclick', 'data-method', 'data-turbo-method', 'data-remote'].some(name => el.hasAttribute(name))
 const COOKIE_WORDS = /\b(?:accept|agree|allow|reject|decline|deny|refuse|confirm|save|ok(?:ay)?|got it|necessary|needed|essential|choices|preferences|settings)\b|akzeptieren|ablehnen|aceptar|rechazar|accepter|refuser|accetta|rifiuta|同意|接受|拒绝|đồng ý|chấp nhận|từ chối/i
+// Anybody can write "cookies" on a page that others write on too. Only the page itself gives its box this name.
 const isCookie = (el, name) => {
   if (!COOKIE_WORDS.test(name)) return false
-  for (let at = el.parentElement, i = 0; at && i < 12; at = at.parentElement, i += 1) {
-    const isWhole = at === document.body || at === document.documentElement
-    if (isWhole && !location.hostname.startsWith('consent.')) return false
-    const isApart = isWhole || at.localName === 'dialog' || /^(?:dialog|alertdialog|banner|region)$/.test(at.getAttribute('role') ?? '') || /^(?:fixed|sticky)$/.test(getComputedStyle(at).position) || /cookie|consent|gdpr|cmp/i.test(at.id + ' ' + at.getAttribute('class'))
-    if (!isApart) continue
-    const words = at.innerText ?? ''
-    return words.length < 6000 && /cookie|曲奇/i.test(words) && !/[$€£¥]\s?\d/.test(words) && ![...at.querySelectorAll('input,textarea')].some(isFilled)
+  if (location.hostname.startsWith('consent.') && /cookie/i.test(document.body.innerText)) return true
+  for (let at = el.parentElement, i = 0; at && at !== document.body && i < 15; at = at.parentElement, i += 1) {
+    if (/cookie|gdpr|onetrust|didomi|usercentrics|\bcmp\b|\bcky/i.test([at.localName, at.id, at.getAttribute('class'), at.getAttribute('aria-label')].join(' '))) return !hasPrice(at.innerText ?? '') && ![...at.querySelectorAll('input,textarea')].some(isFilled)
   }
   return false
+}
+const hasPrice = text => /[$€£¥₫]\s?\d|\d\s?(?:[€£₫元]|(?:USD|EUR|VND)\b)/.test(text)
+/** The line with the sum on the whole page, as in "Total: $77.00". The amount often stands in a line of its own. */
+const sumOf = () => {
+  const lines = (document.body?.innerText ?? '').slice(0, 300_000).split('\n').map(line => tidy(line, 200)).filter(Boolean)
+  let found = ''
+  lines.forEach((line, i) => {
+    if (line.length > 150 || !/\b(?:total|amount due|to pay|you(?:'ll)? pay|due (?:now|today)|gesamt\w*|summe|importe|montant)\b|合计|合計|总计|總計|应付|tổng|thành tiền/i.test(line) || /\b(?:sav(?:ed|ings?)|discount|reviews?)\b/i.test(line)) return
+    const all = hasPrice(line) ? line : line + ' ' + (lines[i + 1] ?? '')
+    if (hasPrice(all)) found = tidy(all, 100)
+  })
+  return found
 }
 const isChoice = el => ['aria-pressed', 'aria-checked', 'aria-selected'].some(name => el.hasAttribute(name)) || el.closest('[role=radiogroup],[role=listbox],[role=tablist]') !== null
 const SENDERS = 'button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]'
@@ -286,7 +297,7 @@ ${HELP}
   text = text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim()
   const safe = without(text)
   if (safe !== text) showsSecret = true
-  return { title: without(document.title), url: location.href, text: safe, marks: safe === text ? marks : marks.map(mark => ({ ...mark, name: without(mark.name) })), showsSecret, isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
+  return { title: without(document.title), url: location.href, text: safe, marks: safe === text ? marks : marks.map(mark => ({ ...mark, name: without(mark.name) })), showsSecret, sum: without(sumOf()), isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
 })`
 
 /** Only where the keyboard is, for a page inside the page that isn't on the screen. */

@@ -13,7 +13,7 @@ describe('her browser', () => {
   const folder = mkdtempSync(join(tmpdir(), 'nyx-her-browser-'))
   let standin: BrowserStandin | undefined
   let browser: HerBrowser | undefined
-  const connect = (address: BrowserAddress): HerBrowser => browser = new HerBrowser({ address, workspace: () => { throw new Error('No files here.') }, logins: { noteUse: () => undefined } as unknown as LoginBook })
+  const connect = (address: BrowserAddress): HerBrowser => browser = new HerBrowser({ address, workspace: () => { throw new Error('No files here.') }, logins: { noteUse: () => undefined, isPassword: (words: string) => words === 'quiet moon' } as unknown as LoginBook })
 
   afterEach(async () => {
     browser?.close()
@@ -95,6 +95,15 @@ describe('her browser', () => {
     await expect(her.look('one', false)).rejects.toThrow('no page open here')
     expect((await her.open('one', SHOP)).text).toContain('Opened shop.example.')
   }, 15_000)
+
+  it('shows no password that a page put into its address', async () => {
+    standin = await startBrowserStandin(join(folder, 'door'))
+    const her = connect({ door: join(folder, 'door') })
+    const said = (await her.open('one', 'https://shop.example/login?user=sam&password=loud+sun&x=quiet+moon&next=%2Fhome#token=abc')).text
+    expect(said).toContain('https://shop.example/login?user=sam&password=•••&x=•••&next=%2Fhome#token=•••')
+    expect((await her.tab('one', 'list')).text).not.toMatch(/loud|quiet|abc/)
+    expect(her.addressFor('one')).toContain('loud+sun')
+  })
 
   it('opens web pages only', async () => {
     standin = await startBrowserStandin(join(folder, 'door'))

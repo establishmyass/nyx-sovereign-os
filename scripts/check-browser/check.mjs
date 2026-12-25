@@ -327,9 +327,21 @@ await check('she gets away from a page that asks over and over', async () => {
 })
 await check('cookies ask nothing, and "Accept" anywhere else does', async () => {
   const said = await use({ op: 'open', url: `${web.here}/cookies` })
-  const groups = ['Accept all', 'Reject all', 'Accept'].map(name => tool.groupOf({ op: 'click', target: numberOf(said, name) }, about)?.group)
-  if (JSON.stringify(groups) !== '[null,null,"money"]') throw new Error(JSON.stringify(groups))
+  const groups = ['Accept all', 'Reject all', 'Accept', 'Accept Eve'].map(name => tool.groupOf({ op: 'click', target: numberOf(said, name) }, about)?.group)
+  if (JSON.stringify(groups) !== '[null,null,"money","money"]') throw new Error(JSON.stringify(groups))
   hasNot(await use({ op: 'click', target: numberOf(said, 'Reject all') }), 'We use cookies')
+})
+await check('a question about money names the sum, also when that is far away on the page', async () => {
+  await use({ op: 'open', url: `${web.here}/till` })
+  const said = await use({ op: 'scroll', amount: 10 })
+  hasNot(said, '$77.00')
+  has(tool.describe({ op: 'click', target: numberOf(said, 'Place order') }, about), 'The page says: Total $77.00')
+})
+await check('a password that the page puts into its address stays hidden', async () => {
+  const said = await use({ op: 'open', url: `${web.there}/leaky` }) + await use({ op: 'sign_in' }) + await use({ op: 'tabs' })
+  has(browser.addressFor('one'), encodeURIComponent(PASSWORD).slice(0, 5))
+  has(said, 'secret1=•••')
+  hasNot(said, PASSWORD, encodeURIComponent(PASSWORD), 'Violet')
 })
 await check('a point on a picture or on plain words is looked at before the press', async () => {
   await use({ op: 'open', url: `${web.here}/drawn-shop` })

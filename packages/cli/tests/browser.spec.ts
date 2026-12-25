@@ -241,20 +241,20 @@ describe('her browser and the owner', () => {
 
     it('shows the sum in the question, and presses nothing when it changed', async () => {
       const marks = [{ name: 'Place order' }]
-      pages[SHOP] = { text: 'Teapot $20.00\nTotal: $25.00 with delivery', marks }
+      pages[SHOP] = { text: 'Teapot $20.00', sum: 'Total: $25.00 with delivery', marks }
       await use({ op: 'look' })
       answer = 'approve'
-      meanwhile = () => { pages[SHOP] = { text: 'Teapot $20.00\nTotal: $95.00 with delivery', marks } }
+      meanwhile = () => { pages[SHOP] = { text: 'Teapot $20.00', sum: 'Total: $95.00 with delivery', marks } }
       expect(await use({ op: 'click', target: 1 })).toMatchObject({ ok: false, output: expect.stringContaining('it says "Total: $95.00 with delivery" now') })
       expect(asked[0]?.detail).toBe('Press button "Place order" on shop.example\nThe page says: Total: $25.00 with delivery')
       // Only the amount counts, and not the words beside it.
-      meanwhile = () => { pages[SHOP] = { text: 'Total: $95.00 for 9 more minutes', marks } }
+      meanwhile = () => { pages[SHOP] = { text: '', sum: 'Total: $95.00 for 9 more minutes', marks } }
       expect(await use({ op: 'click', target: 1 })).toMatchObject({ ok: true })
       expect(asked[0]?.detail).toContain('Total: $95.00')
-      // The next page has no sum of its own.
-      pages['https://shop.example/next'] = { text: 'Tips $5.00', marks: [{ name: 'Pay' }] }
-      await use({ op: 'open', url: 'https://shop.example/next' })
+      // The sum is gone at the same address, so the question names none.
+      pages[SHOP] = { text: 'Tips $5.00', marks: [{ name: 'Pay' }] }
       meanwhile = undefined
+      await use({ op: 'look' })
       await use({ op: 'click', target: 1 })
       expect(asked[0]?.detail).toBe('Press button "Pay" on shop.example')
     }, 20_000)
@@ -265,7 +265,7 @@ describe('her browser and the owner', () => {
         pages[SHOP] = { text, under, marks: [] }
         await use({ op: 'open', url: SHOP })
         const before = presses()
-        expect(await use({ op: 'click', target: '700,500' })).toMatchObject({ ok: false, output: expect.stringContaining(needed) })
+        for (const args of [{ op: 'click', target: '700,500' }, { op: 'drag', target: '700,500', to: '700,500' }, { op: 'type', target: '700,500', text: 'x' }]) expect(await use(args), args.op).toMatchObject({ ok: false, output: expect.stringContaining(needed) })
         expect(presses()).toBe(before)
         expect(await use({ op: 'click', target: '700,500', effect: 'pays' })).toMatchObject({ ok: true })
         expect(asked).toHaveLength(1)
@@ -275,6 +275,27 @@ describe('her browser and the owner', () => {
       expect(await use({ op: 'click', target: '700,500' })).toMatchObject({ ok: true })
       expect(asked).toEqual([])
     }, 20_000)
+
+    it('asks before private words become the name of a new account, and names a login of hers for what it is', async () => {
+      os.kernel.require<SettingsStore>('settings').set('outsideSteps', 'go')
+      os.sentinel.notePrivateWords('s', 'Grandpa Joe is allergic to penicillin and lives at 12 Harbour Street.')
+      os.sentinel.notePrivateAccess('s')
+      pages[SHOP] = { text: '', fields: { hasUser: true, passwords: 1 }, marks: [] }
+      await use({ op: 'look' })
+      expect(await use({ op: 'new_login', login: 'Grandpa Joe is allergic to penicillin' })).toMatchObject({ blocked: true })
+      expect(asked[0]?.reason).toContain('words from your own data to shop.example')
+      expect(await use({ op: 'new_login', login: 'nyx' })).toMatchObject({ ok: true })
+      expect(asked).toEqual([])
+      // Nobody but her chose this site.
+      expect(await use({ op: 'sign_in' })).toMatchObject({ blocked: true })
+      expect(asked[0]).toMatchObject({ detail: 'Sign in at shop.example as nyx, with the login that she made there', reason: expect.stringContaining('You didn\'t name shop.example') })
+    }, 20_000)
+
+    it('asks each time about a press that only she can explain', async () => {
+      os.kernel.require<SettingsStore>('settings').set('outsideSteps', 'go')
+      os.sentinel.noteOwnerWords('s', 'Ask at shop.example, please.')
+      expect(await use({ op: 'click', target: '700,500', effect: 'sends' })).toMatchObject({ blocked: true })
+    })
 
     it('gives her a picture beside the text, and not in it', async () => {
       const seen = await use({ op: 'look', picture: true })
