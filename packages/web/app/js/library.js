@@ -27,6 +27,15 @@ export function libraryCard(id, title, kind) {
   return h('a.made', { href: `/library?open=${encodeURIComponent(id)}`, data: { nav: '1' } }, icon(image), h('span', {}, h('b', {}, title || name), h('small', {}, `${name} in your library`)), icon('arrow'))
 }
 
+const addressOf = (/** @type {string} */ path) => `/api/library/file?path=${encodeURIComponent(path)}`
+
+/** A file that she gives to the owner, for the chat. @param {string} path @param {string} name @param {number} size */
+export function fileCard(path, name, size) {
+  const picture = /\.(?:png|jpe?g|gif|webp)$/i.test(name) ? h('img', { src: addressOf(path), alt: '', loading: 'lazy', onerror: (/** @type {any} */ event) => event.target.remove() }) : icon('file')
+  return h('div.made.file', {}, h('a.main', { href: addressOf(path), target: '_blank', rel: 'noopener' }, picture, h('span', {}, h('b', { dir: 'auto' }, name), h('small', {}, showSize(size)))),
+    h('a.icon', { href: `${addressOf(path)}&save`, download: name, 'aria-label': `Save ${name}`, title: 'Save' }, icon('save')))
+}
+
 /** @type {[string, string, any[]][]} */
 const IDEAS = [
   ['Habits', 'What you want to do every day', [{ name: 'Day', type: 'date' }, { name: 'Habit', type: 'text' }, { name: 'Done', type: 'check' }]],
@@ -113,7 +122,7 @@ function shelf() {
 
 /** @param {{ path: string, size: number, changedAt: number }} file */
 function fileRow(file) {
-  const at = `/api/library/file?path=${encodeURIComponent(file.path)}`
+  const at = addressOf(file.path)
   const name = file.path.slice(file.path.lastIndexOf('/') + 1)
   return h('div.row.with-end', {}, h('a.main', { href: at, target: '_blank', rel: 'noopener' }, h('b.short', { dir: 'auto' }, name), h('small', {}, [name === file.path ? '' : file.path.slice(0, -name.length - 1), showSize(file.size), shortWhen(file.changedAt)].filter(Boolean).join(' · '))),
     h('a.icon', { href: `${at}&save`, download: name, 'aria-label': `Save ${name}`, title: 'Save' }, icon('save')))

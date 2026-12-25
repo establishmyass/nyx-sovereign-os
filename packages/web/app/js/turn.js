@@ -5,7 +5,7 @@ import { locale } from './i18n.js'
 import { copy, markdown } from './markdown.js'
 import { draftSlot } from './drafts.js'
 import { learnedLine } from './learned.js'
-import { libraryCard } from './library.js'
+import { fileCard, libraryCard } from './library.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
 
@@ -65,6 +65,7 @@ const STEPS = {
   calendar_remove: ['Prepare to remove an event', 'calendar'],
   draft_stage: ['Prepare a draft', 'edit', 'title'],
   artifact_publish: ['Make a page', 'page', 'title'],
+  file_show: ['Give you a file', 'file', 'path'],
   tracker_make: ['Start a tracker', 'list', 'title'],
   tracker_change: ['Change a tracker', 'list'],
   library_look: ['Look in the library', 'library'],
@@ -164,6 +165,8 @@ export function createTurn(options = {}) {
   const pages = new Map()
   /** Pages and trackers that she made or changed. @type {Map<string, [string, string]>} */
   const made = new Map()
+  /** Files that she gave, by their path. @type {Map<string, [string, number]>} */
+  const files = new Map()
   /** Things that she prepared and that wait for the owner's yes. */
   const drafts = new Map()
   /** @type {Map<string, any>} */
@@ -242,6 +245,10 @@ export function createTurn(options = {}) {
         const title = /"title":\s*("(?:[^"\\]|\\.)*")/.exec(output)?.[1]
         if (item !== undefined) made.set(item, [title === undefined ? String(step.args.title ?? made.get(item)?.[0] ?? '') : JSON.parse(title), item.startsWith('trk_') ? 'tracker' : String(step.args.kind ?? made.get(item)?.[1] ?? '')])
       }
+      if (ok && step.name === 'file_show') {
+        const { file, name, size } = JSON.parse(/\{.*\}/s.exec(output)?.[0] ?? '{}')
+        if (typeof file === 'string') files.set(file, [String(name), Number(size)])
+      }
       if (ok && step.name === 'web_fetch') {
         const url = /"finalUrl":\s*"(https?:[^"\\]+)"/.exec(output)?.[1]
         const title = /"title":\s*"((?:[^"\\]|\\.)*)"/.exec(output)?.[1]
@@ -276,6 +283,7 @@ export function createTurn(options = {}) {
       thoughts = undefined
       foldSteps(el)
       for (const [id, [title, kind]] of made) el.append(libraryCard(id, title, kind))
+      for (const [path, [name, size]] of files) el.append(fileCard(path, name, size))
       for (const [id] of [...drafts].sort((a, b) => a[1] - b[1])) el.append(draftSlot(id))
       if (turn.text === '') return
       if (pages.size > 0) {
