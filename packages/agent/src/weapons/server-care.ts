@@ -86,7 +86,7 @@ export function createServerCareTools({ socketPath, sentinel, ownerTimeZone, pol
       description: 'Change something on the server (VPS) that you run on, when the owner wants it: `install_updates`, `restart_service`, `restart_container`, `clean_disk`, `update_nyx` (your own newest version), `backup`, `restart_server`, `cancel_restart`. Nothing else is possible there: no commands, and nothing about SSH, the firewall, users or keys. The owner sees exactly what will happen and says yes on their own device, so don\'t ask in words first.',
       parameters: {
         action: { type: 'string', required: true, enum: CHANGES },
-        name: { type: 'string', description: 'For restart_service: the service, such as nginx. For restart_container: nyx (yourself), browser or web.' },
+        name: { type: 'string', description: 'For restart_service: the service, such as nginx. For restart_container: nyx (yourself), workspace, browser or web.' },
         at: { type: 'string', description: 'For restart_server: `now`, or date and time on the owner\'s clock, such as 2026-12-25T04:00, within 7 days.' },
       },
       execute: async (args, ctx) => {

@@ -63,7 +63,7 @@ GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 an
 | --- | --- |
 | Install updates | What `apt` offers from the sources that the server already uses. The list is part of the question, and nothing is removed. |
 | Restart a service | One that runs now, such as `nginx`. |
-| Restart her own containers | Herself, her browser or her web server. |
+| Restart her own containers | Herself, her workspace, her browser or her web server. |
 | Clean up the disk | Downloaded packages, system logs older than 30 days, Docker images without a name, and old build files. No data, volumes or backups. |
 | Update herself | `nyx update`, for exactly the version in the question, with a backup first. |
 | Make a backup | `nyx backup`. |
@@ -104,6 +104,13 @@ GitHub starts this setup for every pull request and uses it: sign-in, a page in 
 **Update:** `git pull`, then `./install.sh --mode docker` again. Make a backup first with `./sovereignctl backup`.
 
 **Her browser** locks every website in, and needs user namespaces on the server for that. Most servers have them. Where they are missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
+
+**Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
+
+- **What keeps it apart:** it holds no memory, key or sign-in, and has a network of its own. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
+- **What she installs** stays through updates and restarts: Debian packages with `apt-get install`, and programs for Python and Node.
+- **What it may use:** a third of the server's memory, at least 700 MB. Set `NYX_WORKSPACE_MEMORY=2g` in `.env` for another amount. When a program needs more, or fills the disk, it is stopped, and Nyx goes on.
+- **Your own server at home:** from her workspace she can't open other computers in your network. Connect them as devices in the app instead.
 
 **A program on the server itself**, such as a local model, is `http://host.docker.internal:<port>` for her. The firewall lets her containers reach the ports that `.env` names like this. For another one, run `ufw allow from 172.16.0.0/12 to any port <port> proto tcp`.
 
@@ -197,8 +204,9 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ## 8. Operations
 
 ```sh
-./sovereignctl backup                  # archive sovereign_data volume (0600)
-./sovereignctl restore <file.tar.gz>   # restore sovereign_data volume
+./sovereignctl backup                  # her memory, settings and files in one archive (0600)
+./sovereignctl restore <file.tar.gz>   # put them back
+./sovereignctl logs workspace          # what happened in her workspace
 ./sovereignctl logs sovereign          # tail live logs
 ./sovereignctl setup-link              # link to set your password and authenticator app
 ./sovereignctl auth status             # devices and recovery codes

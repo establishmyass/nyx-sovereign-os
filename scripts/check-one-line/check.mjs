@@ -194,9 +194,12 @@ try {
   // ── The firewall ──
   if (kind === 'older') {
     check((await openPorts()).startsWith('22 80 443 9000'), 'the version from before leaves the web ports and other programs open')
+    run('docker exec sovereign-agent sh -c "mkdir -p /data/sovereign/workspace/trip && echo Lisbon > /data/sovereign/workspace/trip/plan.md"')
     run(`git -C /srv/nyx.git update-ref refs/heads/main ${process.env.COMMIT}`)
     const updated = await talk('nyx update', [['Go on? [Y/n]', ''], ['Go on with the firewall? [Y/n]', ''], ['[close/keep]', 'close']], 1200)
     check(updated.includes('SSH, port 22') && updated.includes('The firewall is on.'), 'an update turns the firewall on, and says so first')
+    check(run('docker exec -u 10003 sovereign-workspace sh -c "cat /data/sovereign/workspace/trip/plan.md; test -O /workspace/trip/plan.md && echo hers"').trim() === 'Lisbon\nhers'
+      && run('docker exec sovereign-agent sh -c "test -e /data/sovereign/workspace || echo gone"').trim() === 'gone', 'and her files move into her workspace')
     // Each link for the first sign-in takes the place of the one before.
     link = linkIn(updated)
   }
@@ -242,6 +245,9 @@ try {
   console.log('ok  she answers in Telegram')
   await say('Hi')
   check(await remembers(), 'she answers')
+  await until('The walls around her workspace', () => run('docker logs sovereign-workspace 2>&1').includes('Apart from the rest of the server.'), 90)
+    .catch((error) => { throw new Error(`${error.message}\n${run('docker logs sovereign-workspace 2>&1')}`) })
+  console.log('ok  her workspace is apart from the rest of the server')
   await until('Her browser', () => run('docker inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy', 90)
   console.log('ok  her browser runs')
 

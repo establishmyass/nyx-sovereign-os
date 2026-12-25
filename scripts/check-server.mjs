@@ -121,13 +121,43 @@ try {
     { content: 'It says welcome back.' })
   check(browser.some(message => message.role === 'tool' && message.content.includes('Welcome back')), 'she reads a page in the browser container', browser.filter(message => message.role === 'tool').map(message => message.content.slice(0, 400)))
 
-  const working = say('Where do you run?',
-    { toolCalls: [{ name: 'bash_exec', arguments: { command: 'id -u; pwd; touch hello.txt && echo wrote; touch /app/changed || echo refused' } }] },
-    { content: 'In my own folder.' })
-  const question = await until('Her question', async () => (await call('/api/approvals')).data.pending[0], 20)
-  await call('/api/approvals/decide', { code: question.code, decision: 'approve' })
-  const command = (await working).findLast(message => message.role === 'tool').content
-  check(command.includes('10001') && command.includes('wrote') && command.includes('refused'), 'she runs a command after a yes, as a user without rights, and can\'t change her own program', command)
+  // ── Her workspace ──
+  const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+  /** She runs something in her workspace, and nobody is asked. */
+  const runs = async (command, answer = 'Done.', timeoutMs = 120_000) => {
+    const messages = await say('Go on.', { toolCalls: [{ name: 'bash_exec', arguments: { command, timeoutMs } }] }, { content: answer })
+    return messages.findLast(message => message.role === 'tool').content
+  }
+  await until('Her workspace', () => docker('logs', 'sovereign-workspace').includes('Apart from the rest of the server.'), 90).catch((error) => { throw new Error(`${error.message}\n${docker('logs', 'sovereign-workspace')}`) })
+  // The answer to a question that nobody gives would stop her for minutes, and then this check too.
+  const command = await runs('id -u; pwd; touch hello.txt && echo wrote; rm -rf nothing; touch /usr/changed || echo refused', 'In my own folder.', 10_000)
+  check(command.includes('10003') && command.includes('/workspace') && command.includes('wrote') && command.includes('refused'), 'she runs commands in her workspace without a question, as a user without rights', command)
+  check((await call('/api/approvals')).data.pending.length === 0, 'and nobody was asked')
+
+  const places = [...new Set([
+    ...docker('ps', '-q').trim().split('\n').flatMap(id => Object.values(JSON.parse(docker('inspect', id))[0].NetworkSettings.Networks)).flatMap(network => [network.IPAddress, network.Gateway, network.GlobalIPv6Address]),
+    ...JSON.parse(execFileSync('ip', ['-j', 'addr'], { encoding: 'utf8' })).flatMap(card => card.addr_info.filter(address => address.scope === 'global').map(address => address.local)),
+    '169.254.169.254', '168.63.129.16', '10.0.0.1', '100.100.100.200', '192.168.1.1',
+  ])].filter(Boolean).filter(address => address !== JSON.parse(docker('inspect', 'sovereign-workspace'))[0].NetworkSettings.Networks.sovereign_workspace.IPAddress)
+  const doors = places.flatMap(address => [22, 53, 80, 443, 2375, 3080, 4010, 5900, 9222].map(port => `${address}:${port}`))
+  check(places.length > 10, `there are ${places.length} places around her to try`, places)
+  check(docker('exec', 'sovereign-agent', 'curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', 'http://host.docker.internal:4010/') !== '000', 'the app itself reaches this server, so a wall would be seen')
+  docker('cp', '-q', join(import.meta.dirname, 'break-out.py'), 'sovereign-workspace:/workspace/break-out.py')
+  const tried = await runs(`python3 -I break-out.py '${JSON.stringify([doors, ['standin-key', PASSWORD, 'In my own folder.', 'check123']])}'`)
+  check(tried.includes('tried everything') && !tried.includes('OPEN'), 'a program there reaches neither her memory nor a key, the server or another container', tried)
+  // The same words do stand in the app, so the search is one that finds them.
+  check(docker('exec', 'sovereign-agent', 'sh', '-c', 'grep -rlaF "In my own folder." /data/sovereign | head -1').trim() !== '', 'and her memory is in the app\'s container')
+
+  const installed = await runs('apt-get install -y cowsay && /usr/games/cowsay moo && python3 -m pip install --quiet cowsay && python3 -c "import cowsay; print(cowsay.__name__)" && npm install -g --silent cowsay && command -v cowsay', 'Done.', 300_000)
+  check(installed.includes('< moo >') && installed.includes('/var/lib/nyx-workspace/home/.local/bin/cowsay'), 'she installs programs for herself, from Debian, for Python and for Node', installed)
+  const online = await runs('curl -sS -o /dev/null -w "%{http_code}" https://github.com')
+  check(online.includes('200'), 'and gets out to the internet', online)
+  await runs('(setsid sh -c "while :; do sleep 100 & done" >/dev/null 2>&1 &); sleep 8').catch(() => undefined)
+  await until('The end of a program that starts itself again and again', async () => (await runs('echo alive', 'Done.', 5000)).includes('alive'), 60)
+  console.log('ok  a program that starts itself without end is stopped, and she works on')
+  const full = await runs('python3 -c "x = bytearray(20_000_000_000); print(len(x))"; echo after')
+  check(!full.includes('20000000000') && (await call('/api/nyx')).status === 200, 'a program that wants all of the memory ends, and she stays', full)
+  check((await runs('echo alive')).includes('alive'), 'and the workspace too')
 
   // ── A PC at home ──
   check((await call('/nyx/mesh/pair', { code: '000000', nodeId: 'stranger' })).status === 401, 'a wrong pairing code opens nothing')
@@ -155,7 +185,7 @@ try {
   const compose = (...args) => execFileSync('docker', ['compose', '-f', join(VPS, 'docker-compose.yml'), ...args], { stdio: ['ignore', 'ignore', 'inherit'] })
   const isBack = () => until('Her return', async () => (await call('/api/nyx')).status === 200)
   const remembers = async () => (await call('/api/conversation?sessionId=check')).data.messages.some(message => message.content === 'In my own folder.')
-  compose('kill', 'browser-vault', 'sovereign')
+  compose('kill', 'browser-vault', 'sovereign', 'workspace')
   compose('up', '-d', '--force-recreate')
   await isBack()
   check(await remembers(), 'after a crash and an update the device is still signed in and the chat is there')
@@ -165,18 +195,22 @@ try {
     return after.findLast(message => message.role === 'tool').content.includes('"ok": true') || after.findLast(message => message.role === 'tool').content.includes('"ok":true')
   }, 60).catch((error) => { throw new Error(`${error.message}\n${after.findLast(message => message.role === 'tool')?.content}`) })
   console.log('ok  the browser is back too')
+  await until('Her installed programs', async () => (await runs('/usr/games/cowsay moo; command -v cowsay; ls')).includes('< moo >'), 90)
+  const kept = await runs('command -v cowsay; ls')
+  check(kept.includes('/.local/bin/cowsay') && kept.includes('hello.txt'), 'what she installed and wrote is back after an update', kept)
 
   sovereignctl('backup')
   await until('Her return after the backup', async () => (await call('/api/nyx')).status === 200)
   await fetch(`${HOME}/api/sessions?id=check`, { method: 'DELETE', headers: { cookie, origin: HOME } })
   check(!await remembers(), 'a deleted chat is gone')
-  execFileSync('docker', ['compose', '-f', join(VPS, 'docker-compose.yml'), 'exec', '-T', 'sovereign', 'rm', '/data/sovereign/workspace/hello.txt'])
+  docker('exec', 'sovereign-workspace', 'rm', '/workspace/hello.txt')
+  docker('exec', '-u', '10003', 'sovereign-workspace', 'sh', '-c', 'echo newer > /workspace/newer.txt')
   sovereignctl('restore', join(VPS, 'backups', readdirSync(join(VPS, 'backups')).findLast(name => name.endsWith('.tar.gz'))))
   sovereignctl('up')
   await isBack()
   check(await remembers(), 'a backup brings the chat back')
-  execFileSync('docker', ['compose', '-f', join(VPS, 'docker-compose.yml'), 'exec', '-T', 'sovereign', 'test', '-f', '/data/sovereign/workspace/hello.txt'])
-  console.log('ok  and the files')
+  docker('exec', '-u', '10003', 'sovereign-workspace', 'sh', '-c', 'test -O /workspace/hello.txt && test ! -e /workspace/newer.txt && test -f /workspace/.before-*/newer.txt')
+  check(docker('exec', 'sovereign-agent', 'sh', '-c', 'test -e /data/sovereign/workspace || echo gone').trim() === 'gone', 'and the files, in her workspace, where the newer ones stay in a hidden folder')
 
   // A copy that the owner saves in the app, on a server where everything else is gone.
   const { data: made } = await call('/api/backup/copy', { passphrase: 'seven quiet moons', password: PASSWORD, code: await freshCode(draft.secret) })
@@ -198,6 +232,8 @@ try {
   check((await call('/api/nyx')).status === 401, 'after a copy is brought back, every device signs in again')
   cookie = sessionOf(await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(draft.secret) }))
   check(await remembers(), 'a copy from the app brings the chat back')
+  docker('exec', '-u', '10003', 'sovereign-workspace', 'test', '-O', '/workspace/hello.txt')
+  console.log('ok  and the files')
   console.log(sovereignctl('doctor'))
   check(model.refusals.length === 0, 'every request to the model was right', model.refusals)
   console.log('\nThe server setup works.')

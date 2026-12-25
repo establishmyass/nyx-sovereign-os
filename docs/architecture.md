@@ -1,6 +1,6 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 16 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 17 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
 Data lives in SQLite files in her home folder, through `node:sqlite`. She has 106 tools. She sees about 30 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
 
@@ -14,6 +14,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 10
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
 | `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also her character and the faces. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, playbooks and pages. Reads PDF, Word, Excel and PowerPoint files, the web, a browser over its debugging port, Git and SQLite. |
+| `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
 | `forge` | Mail (IMAP and SMTP) and calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
@@ -44,6 +45,17 @@ A tool call passes through `sentinel` before it runs. The rules put it into one 
 Changes on the server itself go one step further. `deploy/vps/server-care/helper.py` runs there as root, with a fixed list of steps and one socket that only her container has. It writes the question itself, and checks a signature over it that only a device of the owner can make. `sentinel` just carries both.
 
 Text from mail, web pages, files and other services is marked as information. A plan that starts from an outside call runs without the owner's memory, files and accounts.
+
+## Her workspace
+
+On a server her programs run in a container of their own (`deploy/vps/workspace`, `packages/workspace`). What must never leave isn't in there: no memory, no key, no sign-in, no Docker. So she needs no question for what happens inside.
+
+- **The door:** the two containers share a folder with two sockets. The app calls through them and is never called. It takes every answer for text from a stranger, limits its size and time, and follows no link in it.
+- **The keeper** (`door/keeper.ts`) is the only program there with rights. It starts the worker as user 10003, installs Debian packages by name, and stops her programs when they use up the disk or start without end.
+- **The network:** `close-network` closes the way to every private address before anything of hers starts, and then the right to change that is given away for good. `try-network` tries as her user whether it holds. Only then does the app stop asking.
+- **What still asks:** `sentinel` reads each command for what hands something to others (`way-out.ts`). A program can hide that from it. So a file in the workspace, such as an attachment that she saved, is only as safe as the programs that she runs there.
+
+`scripts/break-out.py` tries to get out of it in every pull request.
 
 ## Checks
 

@@ -635,7 +635,7 @@ def plan_container(args):
     name = args.get('name')
     if name not in HERS:
         raise Refused(f'She may restart only her own containers: {", ".join(HERS)}.')
-    about = {'nyx': 'She is away for up to a minute, and goes on with this chat afterwards.', 'browser': 'Pages that are open in her browser are closed.',
+    about = {'nyx': 'She is away for up to a minute, and goes on with this chat afterwards.', 'workspace': 'Programs that she started there end. Her files stay.', 'browser': 'Pages that are open in her browser are closed.',
              'web': 'You can\'t reach her for a few seconds.'}
     return f'Restart {HERS[name]}', [about[name]], {'container': HERS[name]}
 
