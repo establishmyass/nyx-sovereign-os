@@ -724,6 +724,7 @@ export class NyxAgentService extends BaseNyxService {
             secret: () => this.resolveShareSecret(),
             address: () => this.addressForOthers(),
             showTime: at => ownerTime(at, this.ownerTimeZone()),
+            workspace: () => this.workspace,
             changed: (id) => { this.noteLibraryChange(id) },
           }).map(tool => tools.register(tool)),
           tools.register(defineTool({

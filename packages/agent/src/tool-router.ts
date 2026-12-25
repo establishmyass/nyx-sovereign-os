@@ -39,6 +39,7 @@ const EVERYDAY_TOOLS = new Set<string>([
   'calendar_look',
   'calendar_draft',
   'artifact_publish',
+  'file_show',
   'tracker_make',
   'tracker_change',
   'library_look',

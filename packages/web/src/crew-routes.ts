@@ -11,7 +11,7 @@ import { SKILL_PICKS } from './ready-made.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const WEB = ['web_search', 'web_fetch']
-const FILES = [...WEB, 'fs_read', 'fs_list', 'fs_search', 'fs_write', 'fs_edit', 'artifact_publish', 'tracker_make', 'tracker_change', 'library_look', 'memory_recall']
+const FILES = [...WEB, 'fs_read', 'fs_list', 'fs_search', 'fs_write', 'fs_edit', 'attached_file', 'file_show', 'artifact_publish', 'tracker_make', 'tracker_change', 'library_look', 'memory_recall']
 /** What a helper may use at most. Her rules for each step hold for a helper too. */
 const REACH: Readonly<Record<string, readonly string[]>> = { all: [], files: FILES, web: WEB }
 const ROLES: readonly ModelRoleId[] = ['companion', 'coordinator', 'researcher', 'architect', 'coder']
