@@ -16,11 +16,9 @@ const NAMES: Readonly<Record<string, string>> = {
     ...preset.apiKeyEnvs.map(name => [name, preset.name]),
     ...(preset.baseUrlEnv === undefined ? [] : [[preset.baseUrlEnv, `${preset.name}: address`]]),
   ])),
-  ANTHROPIC_OAUTH_TOKEN: 'Claude Max / Pro (Anthropic)',
-  OPENAI_OAUTH_TOKEN: 'ChatGPT Pro / Plus (OpenAI)',
-  GOOGLE_OAUTH_ACCESS_TOKEN: 'Gemini Ultra (Google)',
-  XAI_OAUTH_TOKEN: 'X Premium / SuperGrok (xAI)',
-  COPILOT_GITHUB_TOKEN: 'GitHub Copilot',
+  // From when she could use a personal plan. Nothing reads these any more, and the owner can remove them.
+  ...Object.fromEntries(['ANTHROPIC_OAUTH_TOKEN', 'OPENAI_OAUTH_TOKEN', 'XAI_OAUTH_TOKEN', 'COPILOT_GITHUB_TOKEN', 'GITHUB_COPILOT_TOKEN', 'GITHUB_COPILOT_OAUTH_TOKEN', 'NYX_OAUTH_META_GITHUB_COPILOT'].map(name => [name, 'An old plan sign-in, not used any more'])),
+  GOOGLE_OAUTH_ACCESS_TOKEN: 'Google: access token',
   SEARXNG_URL: 'Your own SearXNG server',
   BRAVE_API_KEY: 'Brave Search',
   TAVILY_API_KEY: 'Tavily',
@@ -48,7 +46,6 @@ const HERS: readonly (readonly [RegExp, string])[] = [
   [/^NYX_PC_KEY_/, 'A computer that you connected'],
   [/^(?:VAPID_|WEB_PUSH_)/, 'Alerts on your devices'],
   [/^NYX_SHARE_SECRET$/, 'Links to things that you shared'],
-  [/^(?:NYX_OAUTH_META_|GITHUB_COPILOT_)/, 'A sign-in with a subscription'],
   [/^(?:NYX_AUTH_TOKEN|SOVEREIGN_AUTH_TOKEN|SOVEREIGN_MESH_SECRET|NYX_MASTER_KEY)$/, 'How your devices reach her'],
 ]
 const ON_SERVER = 'This key stands in the settings file on your server, so it can only be removed there.'

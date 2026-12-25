@@ -156,12 +156,10 @@ export async function* streamAnthropic(
     'anthropic-version': '2023-06-01',
     ...endpoint.extraHeaders,
   }
-  if (endpoint.oauthToken !== undefined && endpoint.oauthToken.length > 0) {
-    headers.authorization = `Bearer ${endpoint.oauthToken}`
-  } else if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
+  if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
     headers['x-api-key'] = endpoint.apiKey
   } else {
-    throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing ANTHROPIC_OAUTH_TOKEN or ANTHROPIC_API_KEY')
+    throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing ANTHROPIC_API_KEY')
   }
 
   const payload = buildAnthropicPayload(endpoint, req)

@@ -1,5 +1,5 @@
 /**
- * @nyx-os/router — 5-Crown subscription orchestrator, Declarative Model Role Matrix,
+ * @nyx-os/router — which AI model does which kind of work, what it costs, and what steps in when one fails,
  * PC-GPU bridge routing, `'llm:stream'` spend firewall, and 429 cooldown failover.
  * @module @nyx-os/router
  */
@@ -26,10 +26,8 @@ import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import { ModelUsageLedger, dayKey, type RoleRouteMap } from './ledger.ts'
 import {
-  SUBSCRIPTION_CROWN_CATALOG,
   estimateUsageCostUsd,
   isPcGpuRoute,
-  isSubscriptionCovered,
   resolveModelPricing,
 } from './pricing.ts'
 import {
@@ -43,8 +41,6 @@ import {
   type RouteCooldownEntry,
   type RoutingPriority,
   type RoutingProfileRecord,
-  type SubscriptionCrownStatus,
-  type SubscriptionPlanId,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -52,12 +48,9 @@ export { MODEL_ROLE_IDS, DEFAULT_ROLE_ROUTES } from './types.ts'
 export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, dayKey } from './ledger.ts'
 export {
   DEFAULT_PRICING_RULES,
-  SUBSCRIPTION_CROWN_CATALOG,
   estimateUsageCostUsd,
   isPcGpuRoute,
-  isSubscriptionCovered,
   resolveModelPricing,
-  type SubscriptionCrownSpec,
 } from './pricing.ts'
 
 const ROUTING_PRIORITIES = [
@@ -78,7 +71,6 @@ export interface NyxRouterOptions {
   readonly customPricing?: readonly ModelPricingRule[]
   readonly tiers?: ModelTierRoutes
   readonly localRoute?: string
-  readonly subscriptions?: readonly SubscriptionPlanId[]
   readonly cooldownDefaultMs?: number
   readonly registerTools?: boolean
 }
@@ -92,7 +84,6 @@ export class NyxRouterService extends BaseNyxService {
     readonly customPricing: readonly ModelPricingRule[]
     readonly tiers: ModelTierRoutes
     readonly localRoute: string
-    subscriptions: readonly SubscriptionPlanId[]
     readonly cooldownDefaultMs: number
     readonly registerTools: boolean
   }
@@ -115,14 +106,9 @@ export class NyxRouterService extends BaseNyxService {
         deep: 'deepseek/deepseek-v4-pro',
       },
       localRoute: options.localRoute ?? 'pc-gpu/local-model',
-      subscriptions: options.subscriptions ?? ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
       cooldownDefaultMs: options.cooldownDefaultMs ?? DEFAULT_COOLDOWN_MS,
       registerTools: options.registerTools ?? true,
     }
-  }
-
-  setSubscriptions(subscriptions: readonly SubscriptionPlanId[]): void {
-    this.opts.subscriptions = [...subscriptions]
   }
 
   private get ledger(): ModelUsageLedger {
@@ -268,14 +254,14 @@ export class NyxRouterService extends BaseNyxService {
   ): AsyncIterable<LlmStreamEvent> {
     const day = this.today()
     const { provider, model } = splitRoute(req.route)
-    const coveredBySub = isSubscriptionCovered(provider, model, this.opts.subscriptions)
-    const isLocalPcGpu = isPcGpuRoute(provider, model)
-    const zeroCashMarginal = coveredBySub || isLocalPcGpu
+    const price = resolveModelPricing(provider, model, this.opts.customPricing)
+    // The owner's own computer, and plans with a key where one more question costs nothing.
+    const isFree = isPcGpuRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
 
     const summaryBefore = this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
     const overBudget = this.opts.dailyBudgetUsd > 0 && summaryBefore.totalCostUsd >= this.opts.dailyBudgetUsd
     const isBackground = req.purpose === 'auxiliary'
-    const shouldBlock = !zeroCashMarginal && overBudget && (this.opts.hardStopOverBudget || isBackground)
+    const shouldBlock = !isFree && overBudget && (this.opts.hardStopOverBudget || isBackground)
     if (shouldBlock) {
       throw new NyxError(
         `Today's limit for the AI model is used up ($${summaryBefore.totalCostUsd.toFixed(2)} of $${this.opts.dailyBudgetUsd.toFixed(2)}). `
@@ -285,7 +271,6 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     const ledger = this.ledger
-    const customPricing = this.opts.customPricing
     const dailyBudgetUsd = this.opts.dailyBudgetUsd
     const warnPercent = this.opts.warnPercent
     const warnedDays = this.warnedDays
@@ -326,10 +311,7 @@ export class NyxRouterService extends BaseNyxService {
           inputTokens = Math.ceil(JSON.stringify([req.systemPrompt, req.tools, req.messages.map(({ attachments: _files, ...message }) => message)]).length / 4)
           outputTokens = Math.ceil(received / 4)
         }
-        const rule = resolveModelPricing(provider, model, customPricing)
-        const retailUsd = estimateUsageCostUsd(rule, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
-        const costUsd = zeroCashMarginal ? 0 : retailUsd
-        const savedUsd = coveredBySub ? retailUsd : 0
+        const costUsd = isFree ? 0 : estimateUsageCostUsd(price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
         ledger.recordUsage({
           day,
           provider,
@@ -338,10 +320,9 @@ export class NyxRouterService extends BaseNyxService {
           outputTokens,
           cacheReadTokens,
           costUsd,
-          savedUsd,
         })
         kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
-        if (!zeroCashMarginal && dailyBudgetUsd > 0 && !warnedDays.has(day)) {
+        if (!isFree && dailyBudgetUsd > 0 && !warnedDays.has(day)) {
           const updated = ledger.dailySummary(dailyBudgetUsd, day)
           const threshold = (dailyBudgetUsd * warnPercent) / 100
           if (updated.totalCostUsd >= threshold) {
@@ -494,17 +475,10 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   private pickHealthyBackupRoute(excludeRoute: string, configured: ReadonlySet<string>): string {
-    const healthySubs = this.fleetStatus().subscriptions
-      .filter(sub => sub.healthy && sub.primaryRoute !== excludeRoute && this.isRouteUsable(sub.primaryRoute, configured))
-      .sort((a, b) => b.quotaMultiplier - a.quotaMultiplier)
-    const bestSub = healthySubs[0]
-    if (bestSub !== undefined) return bestSub.primaryRoute
-
     if (configured.size > 0) {
       const configuredCandidates = [
         this.opts.tiers.fast,
         this.opts.tiers.deep,
-        'magpie/group/smart',
         'openai/gpt-6.2-sol',
         'anthropic/claude-sonnet-5-5',
         'google/gemini-4-neon',
@@ -524,7 +498,8 @@ export class NyxRouterService extends BaseNyxService {
       if (sameConfigured !== undefined) return sameConfigured
     }
 
-    return !this.isRouteCooling(this.opts.tiers.deep) ? this.opts.tiers.deep : this.opts.tiers.fast
+    const { deep, fast } = this.opts.tiers
+    return [deep, fast].find(route => route !== excludeRoute && !this.isRouteCooling(route)) ?? fast
   }
 
   private resolveLivePcGpu(): { route: string; online: boolean } {
@@ -590,27 +565,10 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   fleetStatus(now: number = Date.now()): {
-    subscriptions: SubscriptionCrownStatus[]
     pcGpuNodes: { nodeId: string; llmEndpoint: string; models: readonly string[] }[]
     cooldowns: RouteCooldownEntry[]
     elasticFallback: string
   } {
-    const activeSubs = new Set<SubscriptionPlanId>(this.opts.subscriptions)
-    const subscriptions: SubscriptionCrownStatus[] = SUBSCRIPTION_CROWN_CATALOG
-      .filter(spec => activeSubs.has(spec.plan))
-      .map((spec) => {
-        const cd = this.getCooldownFor(spec.provider, now)
-        return {
-          plan: spec.plan,
-          label: spec.label,
-          provider: spec.provider,
-          primaryRoute: spec.primaryRoute,
-          fastRoute: spec.fastRoute,
-          quotaMultiplier: spec.quotaMultiplier,
-          ...(cd === undefined ? {} : { cooldownUntil: cd.until, cooldownReason: cd.reason }),
-          healthy: cd === undefined,
-        }
-      })
     const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
     const meshNodes = mesh !== undefined
       ? mesh.listOnlinePcGpuNodes(600_000, now).map(node => ({
@@ -628,7 +586,6 @@ export class NyxRouterService extends BaseNyxService {
       })
     }
     return {
-      subscriptions,
       pcGpuNodes: meshNodes,
       cooldowns: this.listActiveCooldowns(now),
       elasticFallback: this.opts.tiers.deep,

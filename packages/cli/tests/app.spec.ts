@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SettingsStore } from '@nyx-os/kernel'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
@@ -378,22 +379,17 @@ describe('the app', () => {
     late.close()
   })
 
-  it('toggles OAuth plan sign-in at runtime and persists the choice across restarts', async () => {
-    await boot([], { ANTHROPIC_OAUTH_TOKEN: 'oauth-token-123' })
-    expect(os.llm.allowPlanSignIn).toBe(false)
-    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(false)
-    expect((await post('/api/nyx/key', { name: 'ANTHROPIC_OAUTH_TOKEN', value: 'new-token' })).ok).toBe(false)
-
-    expect(await post('/api/nyx/plan-sign-in', { enabled: true })).toMatchObject({ ok: true, enabled: true })
-    expect(os.llm.allowPlanSignIn).toBe(true)
-    expect(os.router.fleetStatus().subscriptions.length).toBeGreaterThan(0)
-    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(true)
-    expect(await post('/api/nyx/key', { name: 'ANTHROPIC_OAUTH_TOKEN', value: 'updated-token' })).toMatchObject({ ok: true, configured: true })
-
+  it('takes no token of a personal plan, also when an earlier version had that switched on', async () => {
+    await boot([], { ANTHROPIC_OAUTH_TOKEN: 'oauth-token-123', NYX_ALLOW_PLAN_SIGN_IN: 'true' })
+    os.kernel.require<SettingsStore>('settings').set('allowPlanSignIn', true)
     await os.shutdown()
-    await boot()
-    expect(os.llm.allowPlanSignIn).toBe(true)
-    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(true)
+    await boot([], { ANTHROPIC_OAUTH_TOKEN: 'oauth-token-123', NYX_ALLOW_PLAN_SIGN_IN: 'true' })
+    expect(os.llm.isProviderConfigured('anthropic')).toBe(false)
+    expect((await get('/api/nyx')).models.planSignIn).toBeUndefined()
+    expect((await post('/api/nyx/key', { name: 'ANTHROPIC_OAUTH_TOKEN', value: 'new-token' })).error).toBe('That key can\'t be set here.')
+    os.vault.setSecret('OPENAI_OAUTH_TOKEN', 'from-before')
+    expect((await get('/api/keys')).keys).toContainEqual(expect.objectContaining({ name: 'OPENAI_OAUTH_TOKEN', label: 'An old plan sign-in, not used any more' }))
+    expect((await post('/api/keys/remove', { name: 'OPENAI_OAUTH_TOKEN' })).ok).toBe(true)
   })
 
   it('adapts /api/nyx/model choices across configured providers', async () => {

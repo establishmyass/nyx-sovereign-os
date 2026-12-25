@@ -64,9 +64,9 @@ describe('voice', () => {
 describe('i18n', () => {
   it('keeps English verbatim in en mode and translates labels and dynamic patterns in zh mode', () => {
     expect(t('Chat', 'en')).toBe('Chat')
-    expect(t('Plan sign-in (OAuth)', 'en')).toBe('Plan sign-in (OAuth)')
+    expect(t('Test the connection', 'en')).toBe('Test the connection')
     expect(t('Chat', 'zh')).toBe('对话')
-    expect(t('Plan sign-in (OAuth)', 'zh')).toBe('订阅计划 OAuth 登录')
+    expect(t('Test the connection', 'zh')).toBe('测试连接')
     expect(t('Message Nyx', 'zh')).toBe('给 Nyx 发消息')
     expect(t('Asking Anthropic…', 'zh')).toBe('正在测试 Anthropic…')
     expect(t('3 waiting for you', 'zh')).toBe('3 项等待处理')

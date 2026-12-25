@@ -32,14 +32,11 @@ export const PROVIDER_TIERS: readonly ProviderTierPair[] = [
   { provider: 'google', label: 'Google Gemini', fast: 'google/gemini-3.8-flash', best: 'google/gemini-4-neon', key: 'GEMINI_API_KEY', about: 'Sees pictures, and the same key understands voice messages.' },
   { provider: 'xai', label: 'xAI', fast: 'xai/grok-4.3', best: 'xai/grok-4.7', key: 'XAI_API_KEY', about: 'Grok, from the company behind X.', pay: 'Add some credit under Billing.' },
   { provider: 'openrouter', label: 'OpenRouter', fast: 'openrouter/deepseek/deepseek-v4.1-flash-1017', best: 'openrouter/anthropic/claude-opus-5.5', key: 'OPENROUTER_API_KEY', about: 'One key for the models of many companies.', pay: 'Add some credits there first.' },
-  { provider: 'github-copilot', label: 'GitHub Copilot', fast: 'github-copilot/claude-sonnet-5.5', best: 'github-copilot/claude-opus-5.5' },
-  { provider: 'magpie', label: 'Magpie', fast: 'magpie/group/smart', best: 'magpie/group/opus-anywhere' },
 ]
 
 export function normalizeTierProvider(provider: string): string {
   const lower = provider.trim().toLowerCase()
   if (lower === 'gemini' || lower === 'google-ai-ultra') return 'google'
-  if (lower === 'copilot') return 'github-copilot'
   if (lower === 'deepseek-official') return 'deepseek'
   return lower
 }

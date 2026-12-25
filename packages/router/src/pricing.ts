@@ -3,122 +3,12 @@
  * @module @nyx-os/router/pricing
  */
 
-import type {
-  ModelPricingRule,
-  SubscriptionPlanId,
-} from './types.ts'
-
-/** Static specification of one flat-rate subscription crown in the 5-Crown fleet. */
-export interface SubscriptionCrownSpec {
-  readonly plan: SubscriptionPlanId
-  readonly label: string
-  readonly provider: string
-  readonly matchProviders: readonly string[]
-  readonly primaryRoute: string
-  readonly fastRoute: string
-  readonly quotaMultiplier: number
-}
-
-/** Verified December-2026 subscription crowns and flat-rate coding plans mapped to `@nyx-os/llm` native routes. */
-export const SUBSCRIPTION_CROWN_CATALOG: readonly SubscriptionCrownSpec[] = [
-  {
-    plan: 'claude-max',
-    label: 'Claude Max',
-    provider: 'anthropic',
-    matchProviders: ['anthropic'],
-    primaryRoute: 'anthropic/claude-opus-5-5',
-    fastRoute: 'anthropic/claude-sonnet-5-5',
-    quotaMultiplier: 1,
-  },
-  {
-    plan: 'chatgpt-pro',
-    label: 'ChatGPT Pro ($100)',
-    provider: 'openai-codex',
-    matchProviders: ['openai-codex', 'openai'],
-    primaryRoute: 'openai-codex/gpt-6.2-astra',
-    fastRoute: 'openai-codex/gpt-6.2-sol',
-    quotaMultiplier: 1,
-  },
-  {
-    plan: 'gemini-ultra',
-    label: 'Gemini Ultra (5x)',
-    provider: 'google',
-    matchProviders: ['google', 'google-ai-ultra'],
-    primaryRoute: 'google/gemini-4-neon',
-    fastRoute: 'google/gemini-3.8-flash',
-    quotaMultiplier: 5,
-  },
-  {
-    plan: 'x-premium',
-    label: 'X Premium',
-    provider: 'xai',
-    matchProviders: ['xai'],
-    primaryRoute: 'xai/grok-4.7',
-    fastRoute: 'xai/grok-4.6',
-    quotaMultiplier: 1,
-  },
-  {
-    plan: 'magpie-pool',
-    label: 'Magpie Subscription Pool',
-    provider: 'magpie',
-    matchProviders: ['magpie', 'magpie-pool', 'magpie-gateway'],
-    primaryRoute: 'magpie/group/smart',
-    fastRoute: 'magpie/deepseek/deepseek-flash',
-    quotaMultiplier: 4,
-  },
-  {
-    plan: 'github-copilot',
-    label: 'GitHub Copilot',
-    provider: 'github-copilot',
-    matchProviders: ['github-copilot', 'copilot'],
-    primaryRoute: 'github-copilot/claude-opus-5.5',
-    fastRoute: 'github-copilot/claude-haiku-5.5',
-    quotaMultiplier: 2,
-  },
-  {
-    plan: 'kimi-code',
-    label: 'Kimi Code Plan',
-    provider: 'kimi-code',
-    matchProviders: ['kimi-code', 'kimi-code-cn'],
-    primaryRoute: 'kimi-code/kimi-k3.1-pro',
-    fastRoute: 'kimi-code/kimi-k2.7-code',
-    quotaMultiplier: 2,
-  },
-  {
-    plan: 'glm-coding-plan',
-    label: 'GLM Coding Plan',
-    provider: 'glm-coding',
-    matchProviders: ['glm-coding', 'zai-coding'],
-    primaryRoute: 'glm-coding/glm-5.4',
-    fastRoute: 'glm-coding/glm-5.3-flash',
-    quotaMultiplier: 2,
-  },
-  {
-    plan: 'volcengine-coding-plan',
-    label: 'Volcengine Ark Plan',
-    provider: 'volcengine-coding',
-    matchProviders: ['volcengine-coding', 'volcengine', 'ark'],
-    primaryRoute: 'volcengine-coding/ark-code-latest',
-    fastRoute: 'volcengine-coding/deepseek-v4.1-flash-1214',
-    quotaMultiplier: 2,
-  },
-  {
-    plan: 'qwen-token-plan',
-    label: 'Qwen Token Plan',
-    provider: 'qwen-token-plan',
-    matchProviders: ['qwen-token-plan', 'bailian-token-plan'],
-    primaryRoute: 'qwen-token-plan/qwen4-max',
-    fastRoute: 'qwen-token-plan/qwen3.8-flash',
-    quotaMultiplier: 2,
-  },
-]
+import type { ModelPricingRule } from './types.ts'
 
 const PC_GPU_PATTERN = /(?:^|[/:])(?:pc-gpu|ollama|vllm|sglang|lmstudio|local)(?:$|[/:])/i
 /** Default per-1M-token USD estimates synced from Dec-23-2026 `models.dev` via `yetone/magpie`. */
 export const DEFAULT_PRICING_RULES: readonly ModelPricingRule[] = [
   // Flat-rate gateways, coding plans, free tiers & local GPU routes ($0 marginal cash)
-  { pattern: 'magpie/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'github-copilot/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'kimi-code/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'glm-coding/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'zai-coding/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
@@ -257,27 +147,4 @@ export function estimateUsageCostUsd(
  */
 export function isPcGpuRoute(provider: string, model: string): boolean {
   return PC_GPU_PATTERN.test(`${provider}/${model}`)
-}
-
-/**
- * Return whether `provider` is covered by one of the active flat-rate subscription plans.
- * @param provider - route provider id.
- * @param _model - model identifier (kept for forward-compatible per-model rules).
- * @param activePlans - configured flat-rate subscriptions.
- * @returns `true` when marginal cash cost is $0 under an active subscription.
- */
-export function isSubscriptionCovered(
-  provider: string,
-  _model: string,
-  activePlans: readonly SubscriptionPlanId[],
-): boolean {
-  if (activePlans.length === 0) return false
-  const lower = provider.trim().toLowerCase()
-  const activeSet = new Set(activePlans)
-  for (const spec of SUBSCRIPTION_CROWN_CATALOG) {
-    if (activeSet.has(spec.plan) && spec.matchProviders.includes(lower)) {
-      return true
-    }
-  }
-  return false
 }
