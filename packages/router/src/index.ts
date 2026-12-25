@@ -648,9 +648,6 @@ export class NyxRouterService extends BaseNyxService {
     })
   }
 
-  deleteRoutingProfile(id: string): boolean {
-    return this.ledger.deleteRoutingProfile(id)
-  }
 
   listCustomProviders(): CustomProviderRecord[] {
     return this.ledger.listCustomProviders()
