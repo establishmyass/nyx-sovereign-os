@@ -74,13 +74,14 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
   }, 60_000)
 
   it('goes on as goals with what the other version called projects, and shows it there what came out', async () => {
+    // The other version would begin with it at once, and this is about one that it has only planned.
+    nyx.env = { NYX_GOALS_EVERY_MS: '100', NYX_MISSION_AUTOPILOT_MS: '0' }
     await startAs(OLD)
     inOrder(use('mission_create', { title: 'Garden', objective: 'Plant the roses', steps: [{ title: 'Buy roses', verification: 'They are here' }, { title: 'Dig' }] }), { content: 'Made.' })
     await nyx.talk('Start the garden')
     const [project] = (await nyx.get('/api/activity')).missions as Json[]
     if (project === undefined) throw new Error(`The old version made no project: ${nyx.said}`)
 
-    nyx.env = { NYX_GOALS_EVERY_MS: '100', NYX_MISSION_AUTOPILOT_MS: '0' }
     nyx.answer = request => allWords(request).includes('[Goal check]') ? { content: 'MET: they stand in the garden' } : request.messages.some(message => message.role === 'tool') ? { content: 'Ok.' } : use('goal_update', { state: 'done', text: 'The roses are planted.' })
     await startAs(BIN)
     await until('it is done', async () => ((await nyx.get('/api/activity')).goals as Json[]).length === 0)
