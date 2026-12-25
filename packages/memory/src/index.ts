@@ -154,7 +154,7 @@ export class NyxMemoryService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'memory_remember',
-            description: 'Remember something for all later conversations: who the owner is, what they like, people, plans, decisions. Write one fact as a full sentence that makes sense alone. Set pinned only for what matters in nearly every conversation, such as the owner\'s name. Never store passwords or keys.',
+            description: 'Remember something for all later conversations: who the owner is, what they like, people, plans, decisions. Write one fact as a full sentence that makes sense alone, in the words that the owner used. Set pinned only for what matters in nearly every conversation, such as the owner\'s name. Never store passwords or keys.',
             parameters: {
               key: { type: 'string', description: 'A short name, such as owner.birthday. The same key again replaces what stood there.' },
               category: { type: 'string', required: true, enum: CATEGORIES },
