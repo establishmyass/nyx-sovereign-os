@@ -8,10 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AccountBook } from '../../packages/forge/dist/index.js'
 import { LocalWorkspace } from '../../packages/workspace/dist/index.js'
-import { Imap } from '../../packages/forge/dist/accounts/imap.js'
+import { Imap } from '../../packages/adapters/dist/mail/imap.js'
+import { MAIL_WAYS } from '../../packages/adapters/dist/index.js'
 import { buildMail, parseMail } from '../../packages/forge/dist/accounts/mime.js'
 import { startSmtpStandin } from '../../packages/forge/tests/support/smtp-standin.ts'
-import { CredentialsVault, SettingsStore } from '../../packages/kernel/dist/index.js'
+import { CredentialsVault, SettingsStore, Slot } from '../../packages/kernel/dist/index.js'
 
 const USER = 'owner@nyx.test'
 const HERS = 'nyx@nyx.test'
@@ -29,7 +30,7 @@ const put = async (mail, user = USER) => {
 }
 
 try {
-  const book = new AccountBook({ settings: new SettingsStore(), vault: new CredentialsVault({ homeDir: folder }), workspace: new LocalWorkspace({ root: folder }), timeZone: () => 'America/Chicago', persona: () => ({ agentName: 'Nyx', ownerTitle: 'Quyen' }) })
+  const book = new AccountBook({ ways: new Slot({ id: 'mail-ways', secret: () => undefined }, MAIL_WAYS), settings: new SettingsStore(), vault: new CredentialsVault({ homeDir: folder }), workspace: new LocalWorkspace({ root: folder }), timeZone: () => 'America/Chicago', persona: () => ({ agentName: 'Nyx', ownerTitle: 'Quyen' }) })
   const account = { provider: 'other', address: USER, name: 'Quyen Tran', imapHost: '127.0.0.1:1143', smtpHost: `127.0.0.1:${smtp.port}`, caldav: 'http://127.0.0.1:5232/' }
   const refusal = await book.add({ ...account, password: 'wrong' }).catch(error => error.message)
   check(/refused the sign-in/.test(refusal), 'A wrong password is refused', refusal)

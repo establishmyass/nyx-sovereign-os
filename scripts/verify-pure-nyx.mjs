@@ -56,6 +56,8 @@ function scanPath(target) {
   const isNamed = notice.split('\n').some(line => line.trim().split(/\s+/)[0] === rel)
   if (text.includes(ADAPTED) && !isNamed) violations.push(`${rel} holds parts of another project, and NOTICE doesn't name it`)
   if (!text.includes(ADAPTED) && isNamed) violations.push(`${rel} is named in NOTICE, and doesn't say itself where its parts are from`)
+  // The checks use what is built, and no compiler looks at them. So a file that moved would only be noticed on GitHub.
+  if (/^scripts\/.*\.mjs$/.test(rel)) for (const [, built] of text.matchAll(/(packages\/[\w-]+\/dist\/[\w./-]+)\.js\b/g)) if (!existsSync(join(ROOT, `${built.replace('/dist/', '/src/')}.ts`))) violations.push(`${rel} uses ${built}.js, which isn't there any more`)
   const lines = text.split('\n')
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? ''
