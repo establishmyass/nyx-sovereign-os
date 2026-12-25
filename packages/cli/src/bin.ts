@@ -4,7 +4,7 @@
  * @module @nyx-os/cli/bin
  */
 
-import { NyxAuthService } from '@nyx-os/auth'
+import { NyxAuthService, qrText } from '@nyx-os/auth'
 import { CredentialsVault, NyxKernel, SettingsStore, publicAddress } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -182,13 +182,22 @@ async function main(): Promise<void> {
 
   if (cmd === 'setup') {
     try {
-      await runSetup({ homeDir: resolveHome(argv) })
+      await runSetup({ homeDir: resolveHome(argv), onlyAddress: argv.includes('--only-address') })
       if (!argv.includes('--no-hint')) console.log('Start her again, if she is running, and she uses them.')
     } catch (error) {
       if (!(error instanceof SetupStopped)) throw error
       console.error(`\n${error.message}`)
       process.exitCode = 130
     }
+    return
+  }
+
+  // For the setup on a server: the link as a picture, so that a phone can go on from there.
+  if (cmd === 'qr') {
+    process.stdin.setEncoding('utf8')
+    let words = ''
+    for await (const part of process.stdin) words += String(part)
+    if (words.trim() !== '') console.log(qrText(words.trim()))
     return
   }
 

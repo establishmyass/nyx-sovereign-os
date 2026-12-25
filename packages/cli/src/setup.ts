@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 import { Writable } from 'node:stream'
 import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
+import { NyxLlmService } from '@nyx-os/llm'
 import { NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
 
 /** The same four as in the settings of the app. */
@@ -111,34 +112,19 @@ class Questions {
   }
 }
 
-/** Ask DeepSeek for its list of models, which is free. */
-async function tryDeepSeek(baseUrl: string, key: string): Promise<'works' | 'refused' | 'unknown'> {
-  try {
-    const answer = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
-      headers: { authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(15_000),
-    })
-    await answer.body?.cancel()
-    if (answer.ok) return 'works'
-    return answer.status === 401 || answer.status === 403 ? 'refused' : 'unknown'
-  } catch {
-    return 'unknown'
-  }
-}
-
-async function askKey(questions: Questions, vault: CredentialsVault): Promise<string | undefined> {
+async function askKey(questions: Questions, vault: CredentialsVault, llm: NyxLlmService): Promise<string | undefined> {
   const isSaved = vault.has('DEEPSEEK_API_KEY')
   questions.say([
     '',
     'AI model',
-    'She thinks with DeepSeek, using your own key from platform.deepseek.com.',
-    'You can also add a key later, or one from another provider, in the app.',
+    'It does the thinking. This is for a key from DeepSeek, the cheapest one: platform.deepseek.com/api_keys',
+    'Put a few dollars on the account there first. For another provider press Enter, and add its key in the app.',
     'Paste the key and press Enter. It stays invisible, and is kept encrypted on this server.',
   ].join('\n'))
   for (;;) {
     const key = await questions.askSecret(isSaved ? 'DeepSeek key (Enter keeps the saved one)' : 'DeepSeek key (Enter to add it later)')
     if (key === '') {
-      questions.say(isSaved ? 'The saved key stays.' : 'No key for now. She can\'t answer until you add one in the app: Nyx, then AI model.')
+      questions.say(isSaved ? 'The saved key stays.' : 'No key for now. She can\'t answer until you add one in the app, under Settings, What works.')
       return undefined
     }
     if (/\s/.test(key) || key.length < 8) {
@@ -146,13 +132,13 @@ async function askKey(questions: Questions, vault: CredentialsVault): Promise<st
       continue
     }
     questions.say(`Got ${key.length} characters. Asking DeepSeek…`)
-    const result = await tryDeepSeek(vault.resolve('DEEPSEEK_BASE_URL') ?? 'https://api.deepseek.com/v1', key)
-    if (result === 'works') {
-      questions.say('DeepSeek answers, and the key works.')
+    const trial = await llm.tryRoute('deepseek/deepseek-flash', { apiKey: key })
+    if (trial.works) {
+      questions.say(`DeepSeek answers, and the key works. It says: ${trial.text}`)
       return key
     }
-    if (result === 'unknown') {
-      questions.say('DeepSeek can\'t be reached right now, so the key isn\'t tested. You can test it in the app.')
+    if (trial.problem.kind !== 'refused-key') {
+      questions.say(`${trial.problem.words} The key is kept, and you can try it again in the app.`)
       return key
     }
     questions.say('DeepSeek refuses this key. Try again, or press Enter to go on without it.')
@@ -169,25 +155,45 @@ async function askLimit(questions: Questions, current: number): Promise<number> 
   }
 }
 
-async function askDomain(questions: Questions, current: string | undefined): Promise<string> {
+/** Where a name leads, or nothing while nobody knows it. */
+const readAddresses = (domain: string): Promise<string[]> => lookup(domain, { all: true }).then(found => found.map(item => item.address), () => [])
+
+async function askDomain(questions: Questions, current: string | undefined, serverAddress: string, findAddresses: (domain: string) => Promise<string[]> = readAddresses): Promise<string> {
   questions.say([
     '',
-    'Address',
-    'With a domain of your own you reach her from everywhere, and can install the app on Android.',
-    'It needs an A record with this server\'s IP address. Without one you reach her from your computer, through SSH.',
+    'Her address',
+    'Your phone reaches her at a domain of your own, for example nyx.example.com.',
+    'You can also do this later, in the app. Until then you reach her from your computer.',
+    '',
+    '  1. If you have no domain yet, any domain shop sells one for about $10 a year.',
+    '  2. Where you got it, open its DNS settings and add an A record.',
+    `     Name: nyx     Value: ${serverAddress || 'the IP address of this server, which your provider shows you'}`,
+    '  3. Type the whole name here.',
+    '',
   ].join('\n'))
   for (;;) {
-    const answer = await questions.ask(current === undefined ? 'Your domain (Enter for none yet)' : 'Your domain ("none" removes it)', current)
+    const answer = await questions.ask(current === undefined ? 'Your domain (Enter to do it later)' : 'Your domain ("none" removes it)', current)
     if (answer === '' || answer.toLowerCase() === 'none') return ''
     const domain = parseDomain(answer)
     if (domain === undefined) {
       questions.say('Please type only the name, for example nyx.example.com.')
       continue
     }
-    if (domain !== current && !await lookup(domain).then(() => true, () => false)) {
-      questions.say(`Nobody knows ${domain} yet. That is fine: she can be reached there once its A record has this server's IP address.`)
+    if (domain === current) return domain
+    for (;;) {
+      const found = await findAddresses(domain)
+      if (found.length > 0 && (serverAddress === '' || found.includes(serverAddress))) {
+        questions.say(serverAddress === '' ? `${domain} leads to ${found[0]}. That should be this server.` : `${domain} leads to this server.`)
+        return domain
+      }
+      questions.say(found.length === 0
+        ? `Nobody knows ${domain} yet. A new record can take some minutes.`
+        : `${domain} leads to ${found[0]}, but this server has ${serverAddress}. Check the value of the A record.`)
+      if (!await questions.askYes('Look again?')) {
+        questions.say('She keeps the name, and can be reached there as soon as it leads here.')
+        return domain
+      }
     }
-    return domain
   }
 }
 
@@ -196,6 +202,10 @@ export interface SetupOptions {
   readonly input?: NodeJS.ReadableStream
   readonly output?: NodeJS.WritableStream
   readonly env?: NodeJS.ProcessEnv
+  /** Only the question that belongs to the server. The app asks the others, one step at a time. */
+  readonly onlyAddress?: boolean
+  /** Where a domain leads, by the internet's own books unless a test says otherwise. */
+  readonly findAddresses?: (domain: string) => Promise<string[]>
 }
 
 /**
@@ -210,6 +220,19 @@ export async function runSetup(options: SetupOptions): Promise<{ readonly domain
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
   kernel.provide('vault', vault)
+  const serverAddress = vault.resolve('NYX_SERVER_ADDRESS') ?? ''
+  if (options.onlyAddress === true) {
+    const questions = new Questions(options.input ?? process.stdin, options.output ?? process.stdout)
+    try {
+      const domain = await askDomain(questions, chosenDomain(settings), serverAddress, options.findAddresses)
+      settings.set(DOMAIN_SETTING, domain)
+      return { domain }
+    } finally {
+      questions.close()
+      await kernel.shutdown()
+    }
+  }
+  const llm = await kernel.mount(new NyxLlmService())
   const memory = await kernel.mount(new NyxMemoryService({
     path: join(homeDir, 'state', 'memory.sqlite'),
     initialPersona: {
@@ -245,9 +268,9 @@ export async function runSetup(options: SetupOptions): Promise<{ readonly domain
       if (character === undefined) questions.say(`Please type a number from 1 to ${CHARACTERS.length}.`)
     }
 
-    const key = await askKey(questions, vault)
+    const key = await askKey(questions, vault, llm)
     const limit = await askLimit(questions, Number(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10'))
-    const domain = await askDomain(questions, chosenDomain(settings))
+    const domain = await askDomain(questions, chosenDomain(settings), serverAddress, options.findAddresses)
 
     questions.say([
       '',

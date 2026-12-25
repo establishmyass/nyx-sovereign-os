@@ -1,7 +1,8 @@
 /** Settings: one short list, and one level below it. */
 
-import { OfflineError, act, call, load } from './api.js'
+import { act, call, callPatiently, load } from './api.js'
 import { desktopRows } from './desktop.js'
+import { alertRows, installRow } from './device.js'
 import { ask, buzz, h, say, toast } from './dom.js'
 import { face, herName, setLook } from './face.js'
 import { getLangMode, isZh, locale, setLangMode, t } from './i18n.js'
@@ -13,11 +14,10 @@ import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
 
-
 const HOME = 'https://github.com/establishmyass/nyx-sovereign-os'
 
 /** @type {[string, string, string][]} */
-const CHARACTERS = [
+export const CHARACTERS = [
   ['warm-companion', 'Warm companion', 'Close, caring and easy to talk with'],
   ['chief-of-staff', 'Chief of staff', 'Organized, direct and one step ahead'],
   ['hacker-girlfriend', 'Clever partner', 'Playful, technical and on your side'],
@@ -34,16 +34,6 @@ const SIZES = [['small', 'Small'], ['', 'Normal'], ['large', 'Large'], ['huge', 
 /** @type {[string, string][]} */
 const LANGUAGES = [['auto', 'Same as device'], ['en', 'English'], ['zh', '中文']]
 
-/** The browser offers the installation once, maybe before this screen is open. @type {any} */
-let offer
-addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); offer = event; dispatchEvent(new Event('nyx:install')) })
-addEventListener('appinstalled', () => { offer = undefined; dispatchEvent(new Event('nyx:install')) })
-const isDesktopApp = navigator.userAgent.includes('NyxDesktop')
-/** The Android app has settings of its own, for what belongs to the phone. */
-const phoneApp = window.nyxAndroid
-const isInstalled = () => matchMedia('(display-mode: standalone)').matches || isDesktopApp || phoneApp !== undefined
-const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !isDesktopApp
-
 const showHour = (/** @type {number} */ hour) => new Date(2000, 0, 1, hour).toLocaleTimeString(locale(), { hour: 'numeric' })
 
 /** Keep a choice of this device. @param {string} name @param {string} value */
@@ -53,34 +43,6 @@ function dress(what, value) {
   keep(`nyx.${what}`, value)
   if (value === '') delete document.documentElement.dataset[what]
   else document.documentElement.dataset[what] = value
-}
-
-/** Alerts on this device. */
-async function pushState() {
-  if (!canPush()) return { isOn: false, why: isDesktopApp ? 'The desktop app shows them while it runs.' : 'This browser has none. On an iPhone, add Nyx to the Home Screen first.' }
-  const registration = await navigator.serviceWorker.getRegistration()
-  const current = await registration?.pushManager.getSubscription()
-  if (Notification.permission === 'denied') return { isOn: false, why: 'Blocked in the browser\'s site settings. Allow notifications there first.' }
-  return { isOn: Boolean(current), current }
-}
-
-/** @param {boolean} on */
-async function setPush(on) {
-  const { current, why } = await pushState()
-  if (why !== undefined) throw new Error(why)
-  if (!on) {
-    if (current) {
-      await fetch(`/api/push/subscribe?endpoint=${encodeURIComponent(current.endpoint)}`, { method: 'DELETE' })
-      await current.unsubscribe()
-    }
-    return
-  }
-  if (await Notification.requestPermission() !== 'granted') throw new Error('Your browser didn\'t allow alerts.')
-  const { publicKey } = await call('/api/push/vapid-public-key')
-  const ready = await navigator.serviceWorker.ready
-  const subscription = await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })
-  await call('/api/push/subscribe', subscription.toJSON())
-  toast('She asks you here when something needs your yes.')
 }
 
 export function settingsScreen() {
@@ -94,24 +56,8 @@ function index() {
   const body = h('div.stack')
   const view = page({ title: 'Settings', back: '/' }, body)
   view.el.classList.add('settings')
-  const install = h('div')
-  const alerts = h('div')
-  const showInstall = () => {
-    install.replaceChildren(isInstalled() ? '' : row({ title: 'Install the app', sub: offer === undefined ? 'Open your browser\'s menu and choose "Install app" or "Add to Home screen".' : 'It gets its own icon and window, and opens without a connection.', ...offer === undefined ? {} : { onclick: () => offer?.prompt() } }))
-  }
-  const showAlerts = async () => {
-    if (phoneApp !== undefined) {
-      alerts.replaceChildren(row({ title: 'This app', sub: 'Alerts on this phone, and which server it uses', onclick: () => phoneApp.postMessage('{"do":"settings"}') }))
-      return
-    }
-    const { isOn, why } = await pushState()
-    if (closed) return
-    alerts.replaceChildren(why === undefined
-      ? switchRow({ title: 'Alerts on this device', on: isOn, change: async (on) => { try { await setPush(on) } finally { await showAlerts() } } })
-      : row({ title: 'Alerts on this device', sub: why }), isOn ? row({ title: 'Send a test alert', onclick: () => call('/api/push/test', {}).then(({ sent }) => toast(sent === 0 ? 'The alert could not be sent.' : 'An alert is on its way.'), say) }) : '')
-  }
-  showInstall()
-  void showAlerts()
+  const install = installRow()
+  const alerts = alertRows(() => closed)
 
   /** @param {any} data */
   function show(data) {
@@ -123,12 +69,12 @@ function index() {
     body.replaceChildren(
       h('div.card', {}, h('a.row.person', { href: '/settings?page=her', data: { nav: '1' } }, face(56), h('span.main', {}, h('b', { dir: 'auto' }, persona.agentName), h('small', {}, CHARACTERS.find(([id]) => id === persona.archetype)?.[1] ?? '')), h('span.value', {}, 'Edit'))),
       group('General', [
-        alerts,
+        alerts.el,
         selectRow({ title: 'Appearance', options: THEMES, value: localStorage.getItem('nyx.theme') ?? '', quiet: true, change: value => dress('theme', value) }),
         selectRow({ title: 'Language', options: LANGUAGES, value: getLangMode(), quiet: true, change: value => setLangMode(/** @type {any} */ (value)) }),
         selectRow({ title: 'Text size', options: SIZES, value: localStorage.getItem('nyx.size') ?? '', quiet: true, change: value => dress('size', value) }),
         'vibrate' in navigator && matchMedia('(pointer: coarse)').matches ? switchRow({ title: 'Haptics', on: localStorage.getItem('nyx.haptics') !== 'off', change: on => keep('nyx.haptics', on ? '' : 'off') }) : '',
-        install,
+        install.el,
         ...desktopRows(),
       ]),
       group(persona.agentName, [
@@ -139,6 +85,7 @@ function index() {
         row({ title: 'Import memories', href: '/memory?import=1' }),
       ]),
       group('Apps', [
+        row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/setup' }),
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
         row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: '/settings?page=browser' }),
       ]),
@@ -164,8 +111,7 @@ function index() {
   const version = h('small')
   void call('/api/health').then((health) => { version.textContent = health.version }).catch(() => undefined)
   void load('/api/nyx', (data) => { if (!closed) show(data) }).catch(say)
-  addEventListener('nyx:install', showInstall)
-  return { el: view.el, close() { closed = true; removeEventListener('nyx:install', showInstall) } }
+  return { el: view.el, close() { closed = true; install.close() } }
 }
 
 /** @param {{ title: string, about?: string, build: (tools: { isClosed: () => boolean, refresh: () => Promise<void> }) => any[] | ((data: any) => any[]) }} options */
@@ -316,12 +262,7 @@ function addressPage(isClosed) {
       button.disabled = true
       result.textContent = t('Trying it. The first time takes up to half a minute…')
       try {
-        // Right after the domain changed, the server opens her ports, and then the connection breaks off for a moment.
-        const again = (/** @type {unknown} */ error) => {
-          if (!(error instanceof OfflineError)) throw error
-          return new Promise((done) => { setTimeout(done, 4000) }).then(() => call('/api/address/test', {}))
-        }
-        const answer = await call('/api/address/test', {}).catch(again).catch(again)
+        const answer = await callPatiently('/api/address/test', {})
         result.textContent = t(answer.works ? 'It works. Open it on your phone and sign in there.' : answer.reason)
       } catch (error) {
         result.textContent = t(error instanceof Error ? error.message : String(error))
