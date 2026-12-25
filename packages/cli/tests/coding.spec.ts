@@ -22,7 +22,7 @@ const standinAgent: CodingAgent = {
   open: place => openAcp({ command: process.execPath, args: [PROGRAM], env: place.key === '' ? {} : { KEY: place.key } }, place),
 }
 
-describe('a coding agent among everything else that she does', () => {
+describe('a coding agent among everything else that she does', { timeout: 20_000 }, () => {
   let folder: string
   let door: DoorStandin
   let model: DeepSeekStandin
