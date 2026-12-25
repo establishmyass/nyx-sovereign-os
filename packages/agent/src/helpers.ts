@@ -25,6 +25,8 @@ export interface Handoff {
   readonly hop?: number
   /** The conversation that this work is for. The helper may use no more than it, and knows what it has read. */
   readonly forSession?: string
+  /** The run that waits for the answer. */
+  readonly forRunId?: string
   readonly allowedTools?: ReadonlySet<string>
   readonly signal?: AbortSignal
 }
@@ -99,6 +101,7 @@ export class Helpers {
       ].filter(Boolean).join('\n\n'),
       actor: `teammate:${target.id}`,
       maxSteps: 8,
+      ...(input.forRunId === undefined ? {} : { forRunId: input.forRunId }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
     return { ok: true, teammateId: target.id, hop, reply: text, routeUsed }

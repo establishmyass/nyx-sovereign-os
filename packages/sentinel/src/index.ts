@@ -162,6 +162,7 @@ export class NyxSentinelService extends BaseNyxService {
     next: (r: ToolPreExecuteRequest) => Promise<ToolPreExecuteDecision>,
     asName: string = req.toolName,
   ): Promise<ToolPreExecuteDecision> {
+    reason = req.hide(reason)
     this.recordAudit({
       sessionId: req.ctx.sessionId,
       toolName: req.toolName,
@@ -173,7 +174,7 @@ export class NyxSentinelService extends BaseNyxService {
       return { allow: false, reason, args: req.args }
     }
     const { runId = '', callId = '' } = req.ctx
-    const argsHash = createHash('sha256').update(JSON.stringify(req.args)).digest('hex')
+    const argsHash = createHash('sha256').update(JSON.stringify(req.shown)).digest('hex')
     // After a restart the same call comes back here, and its question is already on file.
     const earlier = this.approvals.forCall(runId, callId)
     if (earlier !== undefined && earlier.argsHash !== argsHash) {
@@ -184,7 +185,7 @@ export class NyxSentinelService extends BaseNyxService {
         sessionId: req.ctx.sessionId,
         toolName: asName,
         reason,
-        detail: describeStep(kernelTool(this.kernelRef, req.toolName), req.args, req.ctx.sessionId),
+        detail: withHiddenNote(describeStep(kernelTool(this.kernelRef, req.toolName), req.shown, req.ctx.sessionId)),
         runId,
         callId,
         argsHash,
@@ -304,7 +305,7 @@ export class NyxSentinelService extends BaseNyxService {
       kernel.on<NyxToolCallContext>('tools:missing', (ctx) => { this.dropQuestion(ctx) }),
       kernel.intercept<ToolPreExecuteRequest, ToolPreExecuteDecision>('tools:pre-execute', async (req, next) => {
         const argsText = redactSecrets(serializeArgs(req.args))
-        // Check the arguments whole and unmasked. `argsText` is cut and redacted for the records.
+        // Check the arguments whole and unmasked, with the keys that were hidden from her. The records see `shown`.
         const catastrophic = matchCatastrophicBlock(req.toolName, collectArgumentText(req.args))
         if (catastrophic !== undefined) {
           this.recordAudit({
@@ -313,7 +314,7 @@ export class NyxSentinelService extends BaseNyxService {
             decision: 'deny',
             actor: req.ctx.actor,
             reason: catastrophic,
-            argsPreview: argsText.slice(0, 200),
+            argsPreview: redactSecrets(serializeArgs(req.shown)).slice(0, 200),
           })
           return { allow: false, reason: `Sentinel blocked catastrophic action: ${catastrophic}`, args: req.args }
         }
@@ -1089,6 +1090,9 @@ const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 
 const kernelTool = (kernel: NyxKernel | undefined, name: string): NyxTool<Record<string, unknown>, unknown> | undefined => kernel?.get<ToolRegistry>('tools')?.get(name)
+
+/** The owner can't see a hidden key either, so they hear what the sign means. */
+const withHiddenNote = (detail: string): string => /\{\{hidden:[0-9a-f]{10}\}\}/.test(detail) ? `${detail}\n\n{{hidden:…}} stands for a key that she found and can't read herself. The step gets the real one.` : detail
 
 function describeStep(tool: NyxTool<Record<string, unknown>, unknown> | undefined, args: Record<string, unknown>, sessionId: string): string {
   const words = tool?.describe?.(args, { sessionId })

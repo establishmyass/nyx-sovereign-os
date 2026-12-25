@@ -21,7 +21,7 @@ export function ownPart(content: string): string {
 export const filePart = (content: string): string => content.slice(ownPart(content).length)
 
 /** The message as the model gets it: documents as text, and as a file too where the provider reads them itself. */
-export function readFiles(message: string, attachments: readonly LlmAttachment[], route: string): { content: string, attachments: LlmAttachment[] } {
+export function readFiles(message: string, attachments: readonly LlmAttachment[], route: string, hideKeys: (text: string) => string): { content: string, attachments: LlmAttachment[] } {
   const provider = route.includes('/') ? route.slice(0, route.indexOf('/')).toLowerCase() : 'deepseek'
   const readsDocuments = provider === 'anthropic' || provider === 'google'
   let content = message
@@ -33,7 +33,7 @@ export function readFiles(message: string, attachments: readonly LlmAttachment[]
     }
     try {
       const { text, kind } = extractDocumentText(Buffer.from(file.dataBase64 ?? '', 'base64'), file.filename ?? file.mimeType)
-      if ((file.dataBase64 ?? '') !== '' && text.trim() !== '') content += `${DOCUMENT_START}${file.filename ?? 'document'} (${kind})]\n${text.slice(0, MAX_DOCUMENT_CHARS)}`
+      if ((file.dataBase64 ?? '') !== '' && text.trim() !== '') content += `${DOCUMENT_START}${file.filename ?? 'document'} (${kind})]\n${hideKeys(text.slice(0, MAX_DOCUMENT_CHARS))}`
     } catch {
       // A broken file is no reason to leave the message without an answer.
     }

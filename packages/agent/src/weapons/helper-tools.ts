@@ -88,6 +88,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelpe
         ...(typeof args.context === 'string' ? { context: args.context } : {}),
         hop: typeof args.hop === 'number' ? args.hop : 1,
         forSession: callCtx.sessionId,
+        ...(callCtx.runId === undefined ? {} : { forRunId: callCtx.runId }),
         ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
         ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
       }),

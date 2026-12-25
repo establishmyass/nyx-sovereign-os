@@ -64,6 +64,7 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     lostAnswers: 0,
     text: '',
     thinking: '',
+    saidNothing: false,
     routeUsed: route.route,
     hasRemembered: false,
     hasLearned: false,
@@ -84,7 +85,7 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
   const { parts } = ctx
   const { memory, sentinel } = parts
   const isPrivate = session.audience === 'private'
-  const files = readFiles(req.message, req.attachments ?? [], route)
+  const files = readFiles(req.message, req.attachments ?? [], route, text => parts.hideKeys(session.id, text))
   let { content } = files
 
   const replaced = req.replaces === undefined ? undefined : parts.store.takeBackFrom(session.id, req.replaces)

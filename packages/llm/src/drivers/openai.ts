@@ -242,7 +242,7 @@ export async function* streamOpenAiCompatible(
         if (typeof tc.function?.name === 'string') current.name += tc.function.name
         if (typeof tc.function?.arguments === 'string') current.args += tc.function.arguments
         toolBufs.set(idx, current)
-        if (typeof tc.function?.arguments === 'string' && tc.function.arguments !== '') yield { type: 'tool-input-delta', id: current.id, name: current.name, delta: tc.function.arguments }
+        if (current.name !== '') yield { type: 'tool-input-delta', id: current.id, name: current.name, delta: tc.function?.arguments ?? '' }
       }
     }
     const usage = chunk.usage as {

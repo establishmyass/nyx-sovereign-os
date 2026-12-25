@@ -62,6 +62,8 @@ export interface Turn {
   lostAnswers: number
   text: string
   thinking: string
+  /** `text` isn't from her, because she said nothing. */
+  saidNothing: boolean
   routeUsed: string
   /** She wrote something down herself, so nothing is guessed from the message afterwards. */
   hasRemembered: boolean
@@ -85,4 +87,5 @@ export const resultOf = (turn: Turn): AgentChatResult => ({
   thinking: turn.thinking,
   routeUsed: turn.routeUsed,
   steps: turn.steps,
+  ...(turn.saidNothing ? { saidNothing: true } : {}),
 })

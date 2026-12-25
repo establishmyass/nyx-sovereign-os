@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NyxKernel, SystemPromptRegistry, ToolRegistry, defineTool } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmStreamEvent, type LlmStreamRequest } from '@nyx-os/llm'
 import { NyxRouterService } from '@nyx-os/router'
@@ -7,6 +7,8 @@ import { NyxAgentService, type NyxAgentOptions } from '../src/index.ts'
 
 const done = (stopReason = 'end_turn'): LlmStreamEvent => ({ type: 'done', stopReason, routeUsed: 'anthropic/test' })
 const say = (text: string): LlmStreamEvent[] => [{ type: 'text-delta', delta: text }, done()]
+const circle = (): LlmStreamEvent => ({ type: 'thinking-delta', delta: 'Let me think about that once more from the start. ' })
+const runaway = (id = 'r'): LlmStreamEvent[] => Array.from({ length: 4000 }, () => ({ type: 'tool-input-delta', id, name: 'look', delta: 'time ' }))
 let ids = 0
 const call = (name: string, args: Record<string, unknown> = {}): LlmStreamEvent[] => [{ type: 'tool-call', call: { id: `c${ids += 1}`, name, arguments: args } }, done('tool_use')]
 
@@ -57,7 +59,7 @@ describe('one turn', () => {
 
   it('takes nothing from an answer that was stopped, and asks again with the same request', async () => {
     const { agent, requests } = await boot((_request, index) => index === 0
-      ? [...Array.from({ length: 200 }, (): LlmStreamEvent => ({ type: 'thinking-delta', delta: 'Let me think about that once more from the start. ' })), ...say('Never read.')]
+      ? [...Array.from({ length: 500 }, circle), ...say('Never read.')]
       : say('Four.'))
     const result = await agent.chat({ message: 'Two and two?' })
     expect(result).toMatchObject({ text: 'Four.', steps: 1, thinking: '' })
@@ -81,5 +83,98 @@ describe('one turn', () => {
     router.setRoleRoute('coordinator', { primaryRoute: 'anthropic/one', fallbackRoute: 'anthropic/two' })
     expect((await agent.chat({ message: 'Go' })).text).toBe('From the other one.')
     expect(requests.map(request => request.route)).toEqual(['anthropic/one', 'anthropic/two'])
+  })
+
+  it('runs the calls that were complete when a later one ran away, and tells her about the one that was not', async () => {
+    const seen: unknown[] = []
+    const { agent, requests, tools } = await boot((_request, index) => index > 0
+      ? say('Done.')
+      : [
+          { type: 'tool-input-delta', id: 'a', name: 'look', delta: '{"at"' }, { type: 'tool-input-delta', id: 'a', name: 'look', delta: ':"here"}' },
+          { type: 'tool-input-delta', id: 'b', name: 'look', delta: '{"at":"th' },
+          ...runaway(), { type: 'tool-call', call: { id: 'never', name: 'look', arguments: { at: 'never' } } }, done('tool_use'),
+        ])
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: (args) => { seen.push(args); return 'seen' } }))
+    await agent.chat({ message: 'Look' })
+    expect(seen).toEqual([{ at: 'here' }])
+    const results = requests[1]!.messages.filter(message => message.role === 'tool').map(message => message.content)
+    expect(results).toHaveLength(3)
+    expect(results.filter(result => /not a complete JSON object/.test(result))).toHaveLength(1)
+    expect(results.filter(result => /"time ", repeated without end/.test(result))).toHaveLength(1)
+  })
+
+  it('stops after the third call in a row that ran away, and keeps the words that the owner has read', async () => {
+    const { agent, requests, tools } = await boot((_request, index) => [{ type: 'text-delta', delta: `I look, ${index + 1}.` }, ...runaway(), done()])
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => 'seen' }))
+    await expect(agent.chat({ message: 'Look' })).rejects.toThrow(/3 times in a row/)
+    expect(requests).toHaveLength(3)
+    const [session] = agent.listSessions()
+    expect(agent.listMessages(session!.id).filter(message => message.role === 'assistant').map(message => message.content)).toEqual(['I look, 1.', 'I look, 2.', 'I look, 3.'])
+  })
+
+  it('says where it stands when even the last answer is empty', async () => {
+    const { agent, tools } = await boot((request, index) => /used all your steps/.test(request.systemPrompt ?? '') ? [done()] : call('look', { at: index }))
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: ({ at }: { at: number }) => at }))
+    const { text, saidNothing } = await agent.chat({ message: 'Look', maxSteps: 2 })
+    expect(text).toMatch(/Say "go on"/)
+    // Whoever works with the text can tell that it isn't from her.
+    expect(saidNothing).toBe(true)
+  })
+
+  it('keeps neither a thought that went in circles nor the end of a text without end', async () => {
+    const { agent, requests } = await boot((_request, index) => index > 0
+      ? say('Yes.')
+      : [{ type: 'thinking-delta', delta: 'One thought. ' }, ...Array.from({ length: 6000 }, (): LlmStreamEvent => ({ type: 'text-delta', delta: 'ha ' })), done()])
+    const { sessionId, text } = await agent.chat({ message: 'Laugh' })
+    expect(text).toMatch(/^(ha ){3}…\n\n\*I began to repeat myself/)
+    await agent.chat({ sessionId, message: 'And?' })
+    expect(JSON.stringify(requests[1]?.messages).length).toBeLessThan(600)
+  })
+
+  it('counts work that ran out of time as failed and says why', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const { agent, tools } = await boot(() => call('sleep'), { maxWorkMs: 1000 })
+      tools.register(defineTool({ name: 'sleep', description: '', parameters: {}, execute: async (_args, { signal }) => { await new Promise((_end, stop) => { signal?.addEventListener('abort', () => { stop(new Error('Aborted')) }) }) } }))
+      const ends: unknown[] = []
+      const work = agent.chat({ message: 'Work', onEvent: (event) => { if (event.type === 'failed') ends.push(event) } })
+      const said = expect(work).rejects.toThrow(/took longer than one answer may take/)
+      await vi.advanceTimersByTimeAsync(11 * 60_000)
+      await said
+      expect(ends).toMatchObject([{ status: 'failed', error: expect.stringMatching(/took longer/) }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stands still for everybody in the line while the owner thinks about a helper\'s question, and gives a helper no more time than is left', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const prompts: string[] = []
+      const { agent, sentinel, tools } = await boot((request) => {
+        const words = JSON.stringify(request.messages)
+        const isLast = /as long as one answer may take/.test(request.systemPrompt ?? '')
+        prompts.push(`${words.includes('For the helper') ? 'helper' : 'she'}${isLast ? ' last' : ''}`)
+        if (isLast) return say('This is how far I got.')
+        if (words.includes('For the helper')) return call(words.includes('May I') || words.includes('approve') ? 'work' : 'ask')
+        return words.includes('"tool"') ? say('All done.') : call('hand')
+      }, { maxWorkMs: 60_000 })
+      tools.register(defineTool({ name: 'work', description: '', parameters: {}, execute: async () => { await new Promise(end => setTimeout(end, 25_000)); return `${performance.now()}` } }))
+      tools.register(defineTool({ name: 'ask', description: '', parameters: {}, execute: async (_args, { sessionId, runId, signal }) => sentinel.askOwner({ sessionId, toolName: 'ask', reason: 'May I?', detail: '', waitMs: 3_600_000, ...(runId === undefined ? {} : { runId }) }, signal) }))
+      tools.register(defineTool({ name: 'hand', description: '', parameters: {}, execute: async (_args, { runId }) => {
+        await new Promise(end => setTimeout(end, 30_000))
+        return (await agent.chat({ message: 'For the helper', sessionId: 'tm:helper', actor: 'teammate:x', ...(runId === undefined ? {} : { forRunId: runId }) })).text
+      } }))
+      const answer = agent.chat({ message: 'Work' })
+      await vi.advanceTimersByTimeAsync(20 * 60_000)
+      const [question] = sentinel.pendingApprovals()
+      sentinel.decidePending(question?.code ?? '', 'approve')
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect((await answer).text).toBe('This is how far I got.')
+      // Half of her minute was over, so the helper worked twice and then came to its end. The owner's twenty minutes don't count.
+      expect(prompts).toEqual(['she', 'helper', 'helper', 'helper', 'helper last', 'she last'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

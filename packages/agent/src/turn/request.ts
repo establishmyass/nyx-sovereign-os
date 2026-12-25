@@ -15,20 +15,16 @@ import { repairToolTranscript, type StoredMessageRecord } from '../session-store
 import { selectToolsForTurn } from '../tool-router.ts'
 import type { Turn } from './turn.ts'
 
-const DEFAULT_WORK_MS = 2 * 3_600_000
-
 const SAY_WHERE_IT_STANDS = 'Don\'t call a tool now. Say what you did, what you found and what is left to do.'
 const NO_STEPS_LEFT = `You have used all your steps for this turn. ${SAY_WHERE_IT_STANDS}`
 const NO_TIME_LEFT = `You have worked on this for as long as one answer may take. ${SAY_WHERE_IT_STANDS}`
 const goesNowhere = (tool: string): string => `You called ${tool} again and again, and nothing changed. ${SAY_WHERE_IT_STANDS} Say also what is in the way.`
 
-export const workLimit = ({ options }: AgentParts): number => options.maxWorkMs ?? DEFAULT_WORK_MS
-
 export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmStreamRequest> {
   turn.signal.throwIfAborted()
   if (turn.helper !== undefined) assertWithinBudget(parts.teammates.get(turn.helper.id))
   turn.steps += 1
-  turn.lastStepNote = whyLast(parts, turn)
+  turn.lastStepNote = whyLast(turn)
   const { route, fallbackRoute } = turn.route
   const { notes, rows } = await readConversation(parts, turn)
   const tools = toolsFor(parts, turn)
@@ -49,9 +45,9 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   }
 }
 
-function whyLast(parts: AgentParts, { repeated, run, steps, maxSteps }: Turn): string | undefined {
+function whyLast({ repeated, run, steps, maxSteps }: Turn): string | undefined {
   if (repeated.stuckOn !== undefined) return goesNowhere(repeated.stuckOn)
-  if (run.clock.workedMs >= workLimit(parts)) return NO_TIME_LEFT
+  if (run.clock.workedMs >= run.workLimitMs) return NO_TIME_LEFT
   return steps >= maxSteps && maxSteps > 1 ? NO_STEPS_LEFT : undefined
 }
 

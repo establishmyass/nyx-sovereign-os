@@ -33,7 +33,7 @@ const REDACT_PATTERNS: readonly RegExp[] = [
   /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\b\d{8,12}:[A-Za-z0-9_-]{30,}\b/g,
-  /((?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?)[^\s"',}]+/gi,
+  /((?<!\{\{)(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?)(?!\{\{)[^\s"',}]+/gi,
 ]
 
 /** Raised when a declarative Sentinel rule contains an invalid regular expression. */

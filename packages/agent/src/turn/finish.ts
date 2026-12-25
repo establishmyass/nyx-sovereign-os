@@ -6,6 +6,7 @@
 
 import { LlmAnswerError, type LlmAttachment, type LlmToolCall } from '@nyx-os/llm'
 import { filesOf } from './files.ts'
+import { withoutRepeats } from './guards.ts'
 import { resultOf, type Answer, type Turn, type TurnContext } from './turn.ts'
 import type { AgentChatResult } from '../types.ts'
 
@@ -25,7 +26,7 @@ const RUNAWAYS_MAX = 3
 export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): Promise<boolean> {
   const { run, session } = turn
   const { parts } = ctx
-  if (isLost(turn, answer)) return false
+  if (isLost(ctx, turn, answer)) return false
 
   let { text } = answer
   const add = (words: string): void => {
@@ -34,19 +35,23 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
   }
   const isLast = turn.lastStepNote !== undefined
   const calls = isLast ? [] : answer.calls
+  turn.saidNothing = isLast && text.trim() === ''
+  if (answer.wasStuck === 'text') text = withoutRepeats(text)
   if (answer.wasStuck === 'text' || (answer.wasStuck === 'thinking' && calls.length === 0)) add(REPEATED_NOTE)
   // Nobody should take half an answer for a whole one.
   else if (answer.calls.length === 0 && CUT_SHORT.test(answer.stopReason)) add(CUT_SHORT_NOTE)
-  else if (isLast && text.trim() === '') add(NOTHING_SAID)
+  else if (turn.saidNothing) add(NOTHING_SAID)
 
   turn.text = text
-  turn.thinking += answer.thinking
+  // A thought that went round in circles is worth nothing, and reading it again could start the next one.
+  const thinking = answer.wasStuck === 'thinking' ? '' : answer.thinking
+  turn.thinking += thinking
   // Another chat can find her answer later, and an address in it isn't one that somebody gave her.
   parts.sentinel?.noteHerWords(session.id, text)
   const saved = ctx.keep(run, {
     role: 'assistant',
     content: text,
-    ...(answer.thinking === '' ? {} : { thinking: answer.thinking }),
+    ...(thinking === '' ? {} : { thinking }),
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
     routeUsed: turn.routeUsed,
   })
@@ -57,18 +62,21 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
 }
 
 /** An answer with nothing in it, or one in which the model was stuck. The model gets the same question again, a few times at most. */
-function isLost(turn: Turn, { text, calls, stopReason, wasStuck }: Answer): boolean {
+function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuck }: Answer): boolean {
   const isEmpty = calls.length === 0 && text.trim() === ''
   if (isEmpty && wasStuck === undefined && DECLINED.test(stopReason)) throw new LlmAnswerError('declined', 'The AI model declined to answer this. Say it in other words, or choose another model in Settings, under AI model.')
-  if (!isEmpty && wasStuck !== 'call') {
+  // On the last step there is no other try. Then she says where the work stands without the model.
+  if (turn.lastStepNote !== undefined || (!isEmpty && wasStuck !== 'call')) {
     turn.lostAnswers = 0
     return false
   }
   turn.lostAnswers += 1
   if (wasStuck === 'call') {
     // The call itself says to her why it was stopped, so the step counts and is written down.
-    if (turn.lostAnswers >= RUNAWAYS_MAX) throw new LlmAnswerError('stuck', `The AI model repeated the same piece of text without end, ${RUNAWAYS_MAX} times in a row, so I stopped. Try again, or choose another model in Settings, under AI model.`)
-    return false
+    if (turn.lostAnswers < RUNAWAYS_MAX) return false
+    // The owner has read these words, so they stay.
+    if (text.trim() !== '') ctx.keep(turn.run, { role: 'assistant', content: text, routeUsed: turn.routeUsed })
+    throw new LlmAnswerError('stuck', `The AI model repeated the same piece of text without end, ${RUNAWAYS_MAX} times in a row, so I stopped. Try again, or choose another model in Settings, under AI model.`)
   }
   if (turn.lostAnswers >= LOST_ANSWERS_MAX) {
     throw wasStuck === 'thinking'

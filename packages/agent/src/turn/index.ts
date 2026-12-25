@@ -4,11 +4,11 @@
  */
 
 import type { LiveRun } from '../live-runs.ts'
-import type { AgentChatRequest, AgentChatResult } from '../types.ts'
+import { TookTooLongError, type AgentChatRequest, type AgentChatResult } from '../types.ts'
 import { followUp } from './after.ts'
 import { endOpenSteps, finishStep } from './finish.ts'
 import { prepare } from './prepare.ts'
-import { buildRequest, workLimit } from './request.ts'
+import { buildRequest } from './request.ts'
 import { streamAnswer } from './stream.ts'
 import { resultOf, type Resumed, type TurnContext } from './turn.ts'
 
@@ -19,7 +19,7 @@ const LAST_WORDS_MS = 10 * 60_000
 
 export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, resumed?: Resumed): Promise<AgentChatResult> {
   const turn = prepare(ctx, run, req, resumed)
-  const callOff = run.clock.after(workLimit(ctx.parts) + LAST_WORDS_MS, () => { run.controller.abort(new Error('This took longer than one answer may take, so it was stopped. What was done until then stays done.')) })
+  const callOff = run.clock.after(run.workLimitMs + LAST_WORDS_MS, () => { run.controller.abort(new TookTooLongError()) })
   try {
     if (resumed?.messageSaved === true) {
       const done = await endOpenSteps(ctx, turn)

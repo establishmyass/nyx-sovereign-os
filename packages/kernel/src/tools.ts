@@ -75,7 +75,12 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
 
 export interface ToolPreExecuteRequest {
   readonly toolName: string
+  /** What the tool really gets. Rules judge these. */
   readonly args: Record<string, unknown>
+  /** The same with a sign in the place of every hidden key. The owner, the records and the logs see only these. */
+  readonly shown: Record<string, unknown>
+  /** Takes the hidden keys out of words that were made from `args`. */
+  readonly hide: (text: string) => string
   readonly ctx: NyxToolCallContext
 }
 
@@ -198,6 +203,12 @@ export class ToolRegistry {
     return next
   }
 
+  /** Hide the keys in a text that comes into a conversation without a tool, such as a mail that starts a plan. */
+  hideKeys(sessionId: string, text: string): string {
+    // First the keys that are saved, which she never gets back. Then everything else that looks like one.
+    return this.hidden.hide(sessionId, this.kernel.get<CredentialsVault>('vault')?.redact(text) ?? text)
+  }
+
   private async run(name: string, rawArgs: Record<string, unknown>, ctx: Omit<NyxToolCallContext, 'kernel'>): Promise<ToolOutcome> {
     const tool = this.tools.get(name)
     if (ctx.allowedTools !== undefined && !ctx.allowedTools.has(name)) {
@@ -213,30 +224,35 @@ export class ToolRegistry {
       this.kernel.emit('tools:missing', callCtx)
       return { ok: false, output: missing }
     }
+    let args = rawArgs
+    try {
+      if (tool.usesHidden === true) args = this.hidden.giveBack(ctx.sessionId, rawArgs)
+    } catch (error) {
+      this.kernel.emit('tools:missing', callCtx)
+      return { ok: false, output: error instanceof Error ? error.message : String(error) }
+    }
+    const hide = (text: string): string => this.hidden.hideUsed(ctx.sessionId, text)
     const preDecision = await this.kernel.runWaterfall<ToolPreExecuteRequest, ToolPreExecuteDecision>(
       'tools:pre-execute',
-      { toolName: name, args: rawArgs, ctx: callCtx },
+      { toolName: name, args, shown: rawArgs, hide, ctx: callCtx },
       async req => ({ allow: true, args: req.args }),
     )
     if (!preDecision.allow) {
       const reason = preDecision.reason ?? `Blocked by policy for tool "${name}".`
-      return { ok: false, blocked: true, output: reason }
+      return { ok: false, blocked: true, output: hide(reason) }
     }
     const started = Date.now()
-    const vault = this.kernel.get<CredentialsVault>('vault')
     let rawResult: unknown
     let ok = true
     let textOutput = ''
     try {
-      rawResult = await tool.execute(tool.usesHidden === true ? this.hidden.giveBack(ctx.sessionId, preDecision.args) : preDecision.args, callCtx)
+      rawResult = await tool.execute(preDecision.args, callCtx)
       textOutput = textOf(rawResult)
     } catch (error) {
       ok = false
       textOutput = error instanceof Error ? error.message : String(error)
     }
-    // First the keys that are saved, which she never gets back. Then everything else that looks like one.
-    if (vault !== undefined) textOutput = vault.redact(textOutput)
-    textOutput = this.hidden.hide(ctx.sessionId, textOutput)
+    textOutput = this.hideKeys(ctx.sessionId, textOutput)
     const durationMs = Date.now() - started
     const postEvent = await this.kernel.runWaterfall<ToolPostExecuteEvent, ToolPostExecuteEvent>(
       'tools:post-execute',

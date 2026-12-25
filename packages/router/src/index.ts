@@ -75,6 +75,16 @@ export interface NyxRouterOptions {
   readonly registerTools?: boolean
 }
 
+/** Roughly how many tokens a question has. The provider has read everything before the newest step already, and that costs less. */
+function roughInput(req: LlmStreamRequest): { readonly newTokens: number, readonly knownTokens: number } {
+  const lastAnswer = req.messages.findLastIndex(message => message.role === 'assistant')
+  const tokens = (part: unknown): number => Math.ceil(JSON.stringify(part).length / 4)
+  const messages = req.messages.map(({ attachments: _files, ...message }) => message)
+  const start = tokens([req.systemPrompt, req.tools, messages.slice(0, Math.max(0, lastAnswer))])
+  const end = tokens(messages.slice(Math.max(0, lastAnswer)))
+  return lastAnswer < 0 ? { newTokens: start + end, knownTokens: 0 } : { newTokens: end, knownTokens: start }
+}
+
 export class NyxRouterService extends BaseNyxService {
   private readonly opts: {
     readonly dbPath: string
@@ -308,7 +318,7 @@ export class NyxRouterService extends BaseNyxService {
       } finally {
         // An answer that is stopped in the middle never says what it cost. It still costs, so count it roughly.
         if (!hasUsage && received > 0) {
-          inputTokens = Math.ceil(JSON.stringify([req.systemPrompt, req.tools, req.messages.map(({ attachments: _files, ...message }) => message)]).length / 4)
+          ({ newTokens: inputTokens, knownTokens: cacheReadTokens } = roughInput(req))
           outputTokens = Math.ceil(received / 4)
         }
         const costUsd = isFree ? 0 : estimateUsageCostUsd(price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)

@@ -70,14 +70,14 @@ describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined)('a key in a file', ()
   it('never reaches the model or the chat, and still works in a command', async () => {
     writeFileSync(join(nyx.work, 'app.env'), `NAME=shop\nGITHUB_TOKEN=${key}\nDB_PASSWORD=hunter22\n`)
     nyx.answer = (request, index) => {
-      const sign = /\{\{secret:[0-9a-f]{10}\}\}/.exec(lastWords(request))?.[0]
+      const sign = /\{\{hidden:[0-9a-f]{10}\}\}/.exec(lastWords(request))?.[0]
       if (index === 0) return use('fs_read', { path: 'app.env' })
       if (index === 1) return command(`grep -c "${sign}" app.env > count.txt; echo "${sign}"`)
       return { content: 'It stands in there once.' }
     }
     const { runId } = await nyx.send('Is the token in app.env?')
     const question = await nyx.waitsFor(runId)
-    expect(question.detail).toContain('{{secret:')
+    expect(question.detail).toContain('{{hidden:')
     await nyx.decide(question.code, 'approve')
     expect((await nyx.over(runId)).status).toBe('done')
     expect(nyx.file('count.txt')).toBe('1\n')

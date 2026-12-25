@@ -13,20 +13,26 @@ import { RunHub, type RunRecord, type RunStatus, type RunStreamEvent, type Store
 import type { AgentSessionStore, StoredMessageRecord } from './session-store.ts'
 import { WorkClock } from './turn/clock.ts'
 import type { Resumed, TurnContext } from './turn/turn.ts'
-import { isOwnerActor, storable, type AgentChatEvent, type AgentChatRequest, type AgentChatResult, type FinishedAnswer, type OpenRun, type StoredRequest } from './types.ts'
+import { TookTooLongError, isOwnerActor, storable, type AgentChatEvent, type AgentChatRequest, type AgentChatResult, type FinishedAnswer, type OpenRun, type StoredRequest } from './types.ts'
 
 export interface LiveRun {
   readonly id: string
   readonly parentId: string
+  /** The run that waits for this one, also when the owner sees both as separate. */
+  readonly waitedForBy: string
   readonly sessionId: string
   readonly durable: boolean
   readonly controller: AbortController
-  /** What the owner was asked and hasn't answered, with what to call when they do. */
-  readonly questions: Map<string, () => void>
+  /** What the owner was asked and hasn't answered. */
+  readonly questions: Set<string>
+  /** The questions on which this run waits, its helpers' included, with what to call when they are answered. */
+  readonly waits: Map<string, () => void>
   /** The owner's message, shown while the run still waits for its turn. */
   readonly message: string
   /** Counts from the moment in which its turn comes. */
   clock: WorkClock
+  /** So long may it work. A helper never gets more than is left of the work that it is for. */
+  workLimitMs: number
   /** Everything up to this message is in the conversation. What follows comes from the run's stream. */
   baseMessageId: number | undefined
   status: RunStatus
@@ -36,6 +42,7 @@ export interface LiveRun {
 
 const MAX_RESUMES = 3
 const RESUME_WITHIN_MS = 25 * 3_600_000
+const DEFAULT_WORK_MS = 2 * 3_600_000
 
 export type RunTurn = (ctx: TurnContext, run: LiveRun, req: AgentChatRequest, resumed?: Resumed) => Promise<AgentChatResult>
 
@@ -144,12 +151,20 @@ export class LiveRuns implements TurnContext {
     return root
   }
 
+  /** This run, and all that wait for it. */
+  private lineOf(run: LiveRun): LiveRun[] {
+    const line = [run]
+    for (let next = this.runs.get(run.waitedForBy); next !== undefined && !line.includes(next); next = this.runs.get(next.waitedForBy)) line.push(next)
+    return line
+  }
+
   noteQuestion(question: PendingImApproval): void {
     const run = this.runs.get(question.runId ?? '')
       ?? [...this.runs.values()].find(item => item.sessionId === question.sessionId && item.status === 'running')
     if (run === undefined) return
+    for (const target of this.lineOf(run)) if (!target.waits.has(question.code)) target.waits.set(question.code, target.clock.wait())
     for (const target of new Set([run, this.rootOf(run)])) {
-      if (!target.questions.has(question.code)) target.questions.set(question.code, target.clock.wait())
+      target.questions.add(question.code)
       this.setStatus(target, 'waiting')
       this.hub.publish(target.id, { type: 'approval', approval: question })
     }
@@ -157,10 +172,9 @@ export class LiveRuns implements TurnContext {
 
   noteAnswer(answer: { readonly code: string, readonly status: string }): void {
     for (const run of this.runs.values()) {
-      const goOn = run.questions.get(answer.code)
-      if (goOn === undefined) continue
-      run.questions.delete(answer.code)
-      goOn()
+      run.waits.get(answer.code)?.()
+      run.waits.delete(answer.code)
+      if (!run.questions.delete(answer.code)) continue
       this.hub.publish(run.id, { type: 'approval-resolved', code: answer.code, status: answer.status })
       if (run.questions.size === 0 && run.status === 'waiting') this.setStatus(run, 'running')
     }
@@ -189,7 +203,7 @@ export class LiveRuns implements TurnContext {
       for (const run of this.of(session.id)) if (run.status === 'waiting') run.controller.abort(new Error('The owner wrote something new instead.'))
     }
     const full = { ...req, sessionId: session.id, actor, audience }
-    const run = newRun({ id: `run_${randomUUID()}`, parentId: req.parentRunId ?? '', sessionId: session.id, durable: req.durable === true, message: req.message })
+    const run = newRun({ id: `run_${randomUUID()}`, parentId: req.parentRunId ?? '', waitedForBy: req.forRunId ?? req.parentRunId ?? '', sessionId: session.id, durable: req.durable === true, message: req.message })
     runs.add({
       id: run.id,
       ...(req.clientKey === undefined ? {} : { clientKey: req.clientKey }),
@@ -222,11 +236,13 @@ export class LiveRuns implements TurnContext {
       }
       this.publish(run, req, { type: 'done', sessionId: run.sessionId, text: done.text, routeUsed: done.routeUsed, steps: done.steps })
       return done
-    }, (error: unknown) => {
+    }, (reason: unknown) => {
+      // Whatever broke off when the time was over, that is why.
+      const error: unknown = run.controller.signal.reason instanceof TookTooLongError ? run.controller.signal.reason : reason
       const problem = explainLlmProblem(error)
       const message = problem?.words ?? (error instanceof Error ? error.message : String(error))
       const { isStopping } = this.parts
-      const status: RunStatus = !run.controller.signal.aborted ? 'failed' : isStopping ? 'interrupted' : 'stopped'
+      const status: RunStatus = !run.controller.signal.aborted || error instanceof TookTooLongError ? 'failed' : isStopping ? 'interrupted' : 'stopped'
       // A lasting run keeps its open status while Nyx shuts down, and goes on at the next start.
       if (!(isStopping && run.durable)) this.setStatus(run, status, message)
       this.publish(run, req, { type: 'failed', status, error: message })
@@ -251,6 +267,9 @@ export class LiveRuns implements TurnContext {
       signal.throwIfAborted()
     }
     run.clock = new WorkClock()
+    const waiting = this.runs.get(run.waitedForBy)
+    const own = this.parts.options.maxWorkMs ?? DEFAULT_WORK_MS
+    run.workLimitMs = waiting === undefined ? own : Math.max(0, Math.min(own, waiting.workLimitMs - waiting.clock.workedMs))
     this.setStatus(run, 'running')
     return this.runTurn(this, run, req, resumed)
   }
@@ -282,7 +301,7 @@ export class LiveRuns implements TurnContext {
     const { kernel, runs, store } = this.parts
     runs.noteResume(stored.id)
     const { allowedTools, ...request } = JSON.parse(stored.requestJson) as StoredRequest
-    const run = newRun({ id: stored.id, parentId: stored.parentId, sessionId: stored.sessionId, durable: true, message: request.message })
+    const run = newRun({ id: stored.id, parentId: stored.parentId, waitedForBy: '', sessionId: stored.sessionId, durable: true, message: request.message })
     run.baseMessageId = stored.messageSaved ? store.listMessages(stored.sessionId, 1)[0]?.id : undefined
     void this.enqueue(run, {
       ...request,
@@ -294,11 +313,13 @@ export class LiveRuns implements TurnContext {
   }
 }
 
-const newRun = (about: Pick<LiveRun, 'id' | 'parentId' | 'sessionId' | 'durable' | 'message'>): LiveRun => ({
+const newRun = (about: Pick<LiveRun, 'id' | 'parentId' | 'waitedForBy' | 'sessionId' | 'durable' | 'message'>): LiveRun => ({
   ...about,
   controller: new AbortController(),
-  questions: new Map(),
+  questions: new Set(),
+  waits: new Map(),
   clock: new WorkClock(),
+  workLimitMs: 0,
   baseMessageId: undefined,
   status: 'queued',
 })
