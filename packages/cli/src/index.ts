@@ -235,13 +235,13 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(emailFrom === undefined ? {} : { emailFromAddress: emailFrom }),
     ...(emailTo === undefined ? {} : { emailDefaultTo: emailTo }),
   }))
-  const cdpUrl = vault.resolve('NYX_CDP_URL') ?? vault.resolve('SOVEREIGN_BROWSER_CDP_URL')
+  const browserDoor = env.NYX_BROWSER_DOOR ?? ''
   const agent = await kernel.mount(new NyxAgentService({
     dbPath: join(dbDir, 'agent.sqlite'),
     workspace,
     skillsDir: join(homeDir, 'skills'),
     artifactsDir: join(homeDir, 'artifacts'),
-    ...(cdpUrl === undefined ? {} : { cdpUrl }),
+    ...(browserDoor === '' ? {} : { browser: { door: browserDoor } }),
     schedulerIntervalMs: options.schedulerIntervalMs ?? 30_000,
   }))
   const web = await kernel.mount(new NyxWebService({}))

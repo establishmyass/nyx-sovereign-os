@@ -154,10 +154,8 @@ export class HerBrowser {
       quietly(Promise.all([this.send('Page.enable', {}, child), this.send('DOM.enable', {}, child), this.send('Page.setInterceptFileChooserDialog', { enabled: true }, child), this.watchFrames(child)]))
     } else if (method === 'Target.detachedFromTarget') {
       tab?.frames.delete(String(params.sessionId))
-    } else if (method === 'Page.frameStartedLoading' && tab?.targetId === params.frameId) {
-      tab.isLoading = true
-    } else if (method === 'Page.frameStoppedLoading' && tab?.targetId === params.frameId) {
-      tab.isLoading = false
+    } else if ((method === 'Page.frameStartedLoading' || method === 'Page.frameStoppedLoading') && tab !== undefined && tab.targetId === params.frameId) {
+      tab.isLoading = method === 'Page.frameStartedLoading'
     } else if (method === 'Page.javascriptDialogOpening' && tab !== undefined) {
       const dialog = { type: String(params.type), message: cut(String(params.message ?? ''), 1000) }
       // An alert only wants to be read, and leaving a page is what she asked for.

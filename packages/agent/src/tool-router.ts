@@ -12,7 +12,7 @@ const EVERYDAY_TOOLS = new Set<string>([
   'tool_search',
   'web_search',
   'web_fetch',
-  'browser_cdp',
+  'browser',
   'bash_exec',
   'process_manage',
   'fs_read',

@@ -53,9 +53,9 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
 ]
 
-const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser_|mcp_|custom_)/
+const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser$|mcp_|custom_)/
 const PRIVILEGED_SINK_PATTERN = new RegExp(
-  '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
+  '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser$|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|mesh_iot_control|channel_send|'
   + 'forge_create_tool|forge_delete_tool|forge_toggle_tool|'
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
@@ -63,7 +63,7 @@ const PRIVILEGED_SINK_PATTERN = new RegExp(
 )
 const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
-  '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser_cdp|pwsh|pwsh_persistent|terminal_|'
+  '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|mesh_iot_control|channel_send|library_share|custom_|mcp_|forge_create_tool)',
 )
 /** Steps with plugins that only look, or that only manage them. */
@@ -157,26 +157,17 @@ export function writesLastingWords(toolName: string, args: Readonly<Record<strin
   return !toolName.startsWith('memory_') || args.pinned === true
 }
 
-const BROWSER_READ_ONLY_OPS = new Set([
-  'status',
-  'tabs',
-  'snapshot',
-  'som_mark',
-  'screenshot',
-  'scroll',
-  'wait_for',
-])
+/** Steps in her browser that only look. They tell nobody anything that a page doesn't see anyway. */
+const BROWSER_LOOKS = new Set(['look', 'read', 'scroll', 'hover', 'tabs', 'back', 'forward', 'reload', 'wait', 'hand_over', 'sign_in'])
 
 function isReadOnlyBrowserOp(toolName: string, args?: Readonly<Record<string, unknown>>): boolean {
-  if (toolName !== 'browser_cdp' || args === undefined) return false
-  const op = typeof args.op === 'string' ? args.op.trim().toLowerCase() : ''
-  return BROWSER_READ_ONLY_OPS.has(op)
+  return toolName === 'browser' && typeof args?.op === 'string' && BROWSER_LOOKS.has(args.op)
 }
 
 /**
  * Return whether `toolName` performs privileged local, remote-mesh, IoT, outbound, forge,
  * or persistent memory/persona writes (Anti-Zombie-Agent guard, `arXiv:2602.15654`).
- * Read-only `browser_cdp` inspection ops (`snapshot`, `som_mark`, `screenshot`, etc.) are exempt.
+ * Steps in her browser that only look are exempt.
  * @param toolName - invoked tool identifier.
  * @param args - optional tool call arguments used for op-level precision.
  * @returns `true` if execution should be gated under active CaMeL taint.
@@ -199,7 +190,7 @@ export function isPrivateDataSourceTool(toolName: string): boolean {
 /**
  * Return whether `toolName` can exfiltrate session context to shell, remote devices, peers, or channels
  * (leg 3 of the Lethal Trifecta compositional risk, `arXiv:2611.13960`).
- * Read-only `browser_cdp` inspection ops (`snapshot`, `som_mark`, `screenshot`, etc.) are exempt.
+ * Steps in her browser that only look are exempt.
  * @param toolName - invoked tool identifier.
  * @param args - optional tool call arguments used for op-level precision.
  * @returns `true` when tool acts as an external egress sink.

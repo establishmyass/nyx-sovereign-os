@@ -35,6 +35,7 @@ const STEPS = {
   git_ops: ['Work with Git', 'terminal', 'op'],
   web_search: ['Search the web', 'globe', 'query'],
   web_fetch: ['Read a page', 'globe', 'url'],
+  browser: ['Use the browser', 'globe', 'url'],
   browser_cdp: ['Use the browser', 'globe', 'url'],
   memory_learn: ['Learn how you want it', 'memory', 'rule'],
   memory_remember: ['Remember something', 'spark', 'content'],

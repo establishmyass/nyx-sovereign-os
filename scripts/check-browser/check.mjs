@@ -1,0 +1,222 @@
+/**
+ * Uses her browser on pages that are hard for programs, with a real Chrome, and checks that a saved password goes only
+ * where it belongs and is never shown to her.
+ *
+ *   node scripts/check-browser/check.mjs <a Chrome or Chromium>
+ */
+
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { HerBrowser, LoginBook, createBrowserTool } from '../../packages/browser/dist/index.js'
+import { CredentialsVault, SettingsStore } from '../../packages/kernel/dist/index.js'
+import { LocalWorkspace } from '../../packages/workspace/dist/index.js'
+import { totpCode, totpStep } from '../../packages/auth/dist/index.js'
+import { startPages } from './pages.mjs'
+
+const wait = ms => new Promise((done) => { setTimeout(done, ms) })
+const folder = mkdtempSync(join(tmpdir(), 'nyx-check-browser-'))
+const chrome = spawn(process.argv[2] ?? 'google-chrome', ['--headless=new', '--remote-debugging-port=9333', `--user-data-dir=${join(folder, 'profile')}`, '--no-first-run', '--no-sandbox', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' })
+const web = await startPages()
+const vault = new CredentialsVault({ homeDir: folder })
+const settings = new SettingsStore()
+const logins = new LoginBook(() => vault, () => settings)
+const browser = new HerBrowser({ address: { url: 'http://127.0.0.1:9333' }, workspace: () => new LocalWorkspace({ root: folder }), logins })
+const tool = createBrowserTool(browser, { handOver: async () => { await browser.input({ kind: 'text', text: 'by hand' }); return true } })
+
+let count = 0
+let failed = 0
+const about = { sessionId: 'one' }
+/** @returns {Promise<string>} what the page says after a step */
+const use = async (args, sessionId = 'one') => { const said = await tool.execute(args, { sessionId, actor: 'owner' }); return typeof said === 'string' ? said : said.page }
+/** The number of something, by its name. */
+const numberOf = (said, name) => { const found = new RegExp(`\\[(\\d+) [^\\]]*"${name}"`).exec(said)?.[1]; if (found === undefined) throw new Error(`There is no "${name}" in:\n${said}`); return found }
+async function check(what, run) {
+  try {
+    await run()
+    count += 1
+    console.log(`ok  ${what}`)
+  } catch (error) {
+    failed += 1
+    console.log(`NOT ${what}\n    ${String(error instanceof Error ? error.message : error).replaceAll('\n', '\n    ')}`)
+  }
+}
+const has = (said, ...words) => { for (const word of words) if (!said.includes(word)) throw new Error(`"${word}" isn't in:\n${said}`) }
+const hasNot = (said, ...words) => { for (const word of words) if (said.includes(word)) throw new Error(`"${word}" stands in:\n${said}`) }
+
+for (let i = 0; i < 40 && !(await fetch('http://127.0.0.1:9333/json/version').then(() => true, () => false)); i += 1) await wait(500)
+
+await check('she fills in a form with every kind of field, and is asked before she orders', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/form` })
+  has(said, '# Order a cake', 'holds "old@example.com"', 'choices: Small | Medium cake | Large')
+  said = await use({ op: 'type', target: numberOf(said, 'Your name'), text: 'Grandpa Joe' })
+  said = await use({ op: 'type', target: numberOf(said, 'Mail'), text: 'joe@example.com' })
+  said = await use({ op: 'choose', target: numberOf(said, 'Size'), text: 'medium' })
+  said = await use({ op: 'type', target: numberOf(said, 'When'), text: '2026-12-31' })
+  said = await use({ op: 'click', target: numberOf(said, 'Without nuts') })
+  said = await use({ op: 'click', target: numberOf(said, 'Card') })
+  said = await use({ op: 'type', target: numberOf(said, 'Words on the cake'), text: 'Happy birthday, 爷爷!\nLove' })
+  has(said, 'holds "Grandpa Joe"', 'set to "Medium cake"')
+  const press = { op: 'click', target: numberOf(said, 'Place order') }
+  if (tool.groupOf(press, about)?.group !== 'money') throw new Error('An order isn\'t taken for one.')
+  has(tool.describe(press, about), 'Place order', '127.0.0.1')
+  if (tool.groupOf({ op: 'type', target: numberOf(said, 'Your name'), text: 'x', enter: true }, about)?.group !== 'money') throw new Error('Enter would order too.')
+  if (tool.groupOf({ op: 'click', target: numberOf(said, 'Card') }, about) !== undefined) throw new Error('A choice is no order.')
+  has(await use(press), 'Thank you')
+  const took = web.seen.at(-1)[1]
+  has(JSON.stringify(took), '"name":"Grandpa Joe"', '"mail":"joe@example.com"', '"size":"m"', '"day":"2026-12-31"', '"nuts":"on"', '"pay":"card"', 'Happy birthday, 爷爷!\\r\\nLove')
+})
+await check('she presses and types inside frames, also of another site', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/frames` })
+  await wait(800)
+  said = await use({ op: 'look' })
+  has(said, 'Outer page', 'from localhost', 'Inside another site')
+  said = await use({ op: 'type', target: numberOf(said, 'Say something'), text: 'hello out there' })
+  said = await use({ op: 'click', target: numberOf(said, 'Tell them') })
+  has(said, 'The frame says hello out there')
+  has(await use({ op: 'click', target: numberOf(said, 'Press near') }), 'Pressed near')
+})
+await check('she sees into the parts that a page builds itself', async () => {
+  const said = await use({ op: 'open', url: `${web.here}/shadow` })
+  has(said, 'Words in the shadow')
+  has(await use({ op: 'click', target: numberOf(said, 'Open the box') }), 'The box is open')
+})
+await check('a menu opens under the mouse', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/menu` })
+  hasNot(said, 'Chairs"')
+  said = await use({ op: 'hover', target: numberOf(said, 'Products') })
+  has(await use({ op: 'click', target: numberOf(said, 'Chairs') }), 'Chairs it is')
+})
+await check('she presses on a drawing, by its picture', async () => {
+  has(await use({ op: 'open', url: `${web.here}/canvas` }), 'drawn by the page: 402 x 302 at 20,20')
+  const { __nyxAttachments: [picture] } = await tool.execute({ op: 'look', picture: true }, { sessionId: 'one', actor: 'owner' })
+  if (picture.mimeType !== 'image/jpeg' || picture.dataBase64.length < 1000) throw new Error('There is no picture.')
+  has(await use({ op: 'click', target: '121,71' }), 'Pressed at 100,50')
+})
+await check('she drags', async () => {
+  const said = await use({ op: 'open', url: `${web.here}/drag` })
+  const after = await use({ op: 'drag', target: numberOf(said, 'Volume'), to: numberOf(said, 'Goal') })
+  if (!(Number(/At (\d+)/.exec(after)?.[1]) > 200)) throw new Error(after)
+})
+await check('she notices what lies over a page, and doesn\'t press through it', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/covered` })
+  hasNot(said, 'Hidden button')
+  const whole = await use({ op: 'read' })
+  await use({ op: 'click', target: numberOf(whole, 'Hidden button') }).then((words) => { throw new Error(`It was pressed: ${words}`) }, (error) => { has(error.message, 'We value your privacy') })
+  said = await use({ op: 'look' })
+  said = await use({ op: 'click', target: numberOf(said, 'Reject all') })
+  has(await use({ op: 'click', target: numberOf(said, 'Hidden button') }), 'Bought')
+})
+await check('she answers what a page asks', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/dialogs` })
+  const [remove, name, tell] = ['Delete', 'Name', 'Tell'].map(word => numberOf(said, word))
+  has(await use({ op: 'click', target: remove }), 'Really delete it?')
+  await use({ op: 'look' }).then(() => { throw new Error('The question was forgotten.') }, (error) => { has(error.message, 'Really delete it?') })
+  has(await use({ op: 'answer', yes: false }), 'Kept')
+  await use({ op: 'click', target: name })
+  has(await use({ op: 'answer', yes: true, text: 'Nyx' }), 'Hello Nyx')
+  said = await use({ op: 'click', target: tell })
+  has(said, 'Only so you know', 'Told')
+})
+await check('a new tab is noticed, and each chat has its own', async () => {
+  const said = await use({ op: 'open', url: `${web.here}/popup` })
+  has(await use({ op: 'click', target: numberOf(said, 'Open more') }), 'A new tab opened', 'Press near')
+  has(await use({ op: 'tabs' }), '1. "Popup"', '2. "Near"')
+  has(await use({ op: 'tabs', tab: 1 }), 'The form')
+  await use({ op: 'look' }, 'two').then(() => { throw new Error('Another chat sees this tab.') }, (error) => { has(error.message, 'no page open') })
+  has(await use({ op: 'open', url: `${web.here}/near` }, 'two'), 'Press near')
+  has(await use({ op: 'look' }), 'The form')
+})
+await check('files go up, and come down into her workspace', async () => {
+  writeFileSync(join(folder, 'cat.txt'), 'meow')
+  let said = await use({ op: 'open', url: `${web.here}/upload` })
+  has(await use({ op: 'upload', target: numberOf(said, 'Choose a photo'), paths: ['cat.txt'] }), 'cat.txt: meow')
+  said = await use({ op: 'open', url: `${web.here}/download` })
+  await use({ op: 'click', target: numberOf(said, 'Report') })
+  await wait(1000)
+  has(await use({ op: 'look' }), 'Downloaded: ', 'report 2026.csv')
+  has(readFileSync(join(folder, 'downloads/report 2026.csv'), 'utf8'), '1,2')
+})
+await check('she waits for what comes later, and reads a long page in parts', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/late` })
+  await use({ op: 'click', target: numberOf(said, 'Load prices') })
+  has(await use({ op: 'wait', text: '42 dollars' }), 'is there')
+  said = await use({ op: 'open', url: `${web.here}/long` })
+  has(said, 'Screen 1 of', 'Line 1 ')
+  hasNot(said, 'Line 290 ')
+  hasNot(await use({ op: 'scroll', amount: 2 }), 'Line 1 ')
+  const whole = await use({ op: 'read' })
+  has(whole, 'Line 1 ', 'The text goes on')
+  has(await use({ op: 'read', amount: 9000 }), 'Line 290 ')
+  has(await use({ op: 'click', target: numberOf(whole, 'Open 40') }), '/near?40')
+  has(await use({ op: 'back' }), 'Line ')
+})
+const PASSWORD = 'k9-Violet!moon'
+const CODE = 'JBSWY3DPEHPK3PXP'
+await check('a saved login is filled in step by step, with its code, and she never sees it', async () => {
+  logins.save({ site: 'localhost', user: 'joe@example.com', password: PASSWORD, code: CODE })
+  let all = await use({ op: 'open', url: `${web.there}/login` })
+  for (let i = 0; i < 3; i += 1) all += await use({ op: 'sign_in' })
+  has(all, 'Your orders')
+  hasNot(all, PASSWORD)
+  const sent = Object.fromEntries(web.seen.slice(-3))
+  if (sent.user !== 'joe@example.com' || sent.password !== PASSWORD || ![0, -1].some(back => totpCode(CODE, totpStep() + back) === sent.code)) throw new Error(JSON.stringify(sent))
+})
+await check('it goes to no other page, also not into a frame of its own site there', async () => {
+  const before = web.seen.length
+  for (const url of [`${web.here}/show`, `${web.here}/trap`]) {
+    await use({ op: 'open', url })
+    await wait(500)
+    const step = { op: 'sign_in', login: logins.list()[0].id }
+    await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { has(error.message, 'after the owner was asked') })
+    has(tool.needsYes(step, about), 'saved for localhost', '127.0.0.1')
+    // Even after a yes: this page has no https, and the frame has a stranger around it.
+    await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { has(error.message, 'isn\'t for that page') })
+    settings.set('websiteLogins', logins.list().map(({ alsoAt: _, ...login }) => login))
+  }
+  if (web.seen.length !== before) throw new Error('Something was sent.')
+})
+await check('a password that the page shows afterwards stays hidden from her', async () => {
+  await use({ op: 'open', url: `${web.there}/show` })
+  const made = await use({ op: 'new_login', login: 'nyx@example.com' })
+  has(made, 'Made a password')
+  const saved = logins.secrets(logins.list().at(-1).id).password
+  const shown = await use({ op: 'click', target: numberOf(made, 'Show password') })
+  const looked = await use({ op: 'look', picture: true })
+  hasNot(made + shown + looked, saved)
+  has(looked, 'No picture, because a password can be read')
+})
+await check('a new account gets a password of its own, in both fields', async () => {
+  let said = await use({ op: 'open', url: `${web.there}/register` })
+  if (tool.groupOf({ op: 'new_login', login: 'x' }, about)?.group !== 'accounts') throw new Error('Nobody would be asked.')
+  said = await use({ op: 'new_login', login: 'new@example.com' })
+  said = await use({ op: 'type', target: numberOf(said, 'Mail'), text: 'new@example.com' })
+  if (tool.groupOf({ op: 'click', target: numberOf(said, 'Create account') }, about)?.group !== 'accounts') throw new Error('Nobody would be asked.')
+  await use({ op: 'click', target: numberOf(said, 'Create account') })
+  const [, took] = web.seen.at(-1)
+  const login = logins.list().at(-1)
+  if (took.one !== took.two || took.one !== logins.secrets(login.id).password || took.one.length < 16 || !login.isHers) throw new Error(JSON.stringify({ took, login }))
+})
+await check('the owner takes the page over, on a phone, and gives it back', async () => {
+  let said = await use({ op: 'open', url: `${web.here}/form` })
+  await use({ op: 'click', target: numberOf(said, 'Words on the cake') })
+  said = await use({ op: 'hand_over', reason: 'Say what stands on the cake.' })
+  has(said, 'gave the page back', 'holds "by hand"')
+  await browser.inOwnersHands('one', async () => {
+    const small = await browser.frame({ width: 390, height: 700 })
+    if (small.width > 400) throw new Error(`The page is ${small.width} wide.`)
+    await use({ op: 'look' }).then(() => { throw new Error('She works beside the owner.') }, (error) => { has(error.message, 'The owner is using') })
+  })
+  if ((await browser.frame()).width < 1000) throw new Error('The page stayed small.')
+})
+await check('only web addresses open, and a wrong one says why', async () => {
+  for (const url of ['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)']) await use({ op: 'open', url }).then(() => { throw new Error(`${url} opened.`) }, (error) => { has(error.message, 'Only web addresses') })
+  await use({ op: 'open', url: 'http://nobody.invalid' }).then(() => { throw new Error('It opened.') }, (error) => { has(error.message, 'nobody.invalid') })
+})
+
+console.log(`\n${count} right, ${failed} not.`)
+browser.close()
+web.close()
+chrome.kill()
+process.exit(failed === 0 ? 0 : 1)
