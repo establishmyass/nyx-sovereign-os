@@ -174,7 +174,7 @@ nyx_main() {
   if [ "$is_new" = true ]; then
     nyx_say "Nyx, your own assistant, on your own server. You do three things:"
     nyx_say "  1. Say yes here. Then wait a few minutes while it builds her."
-    nyx_say "  2. Pick what she can use: an AI model, web search, Telegram, your mail and calendar, an address for your phone."
+    nyx_say "  2. Pick what she can use: an AI model, web search, Telegram, mail and calendar, skills, plugins, an address for your phone."
     nyx_say "     It says where you get each of them and tries it for real. Enter leaves out what you don't need now."
     nyx_say "  3. Open the link that comes at the end, and choose a password."
     nyx_say ""

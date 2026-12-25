@@ -49,7 +49,8 @@ import {
   type WorkspaceFile,
 } from '@nyx-os/workspace'
 import { LibraryStore, LostCellsError, cutWords, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
-import { isTimeZone, ownerTime } from './owner-time.ts'
+import { isTimeZone, ownerTime, zoneName } from './owner-time.ts'
+import { ATTACHED_FILE, RECEIVED_LINE, ReceivedFiles, createReceivedFilesTool, showReceived } from './received-files.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
 import {
   AudienceMismatchError,
@@ -95,7 +96,8 @@ import { NO_SERVER_CARE, createServerCareTools } from './weapons/server-care.ts'
 import { assertSafeExternalUrl } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
-export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
+export { ReceivedFiles } from './received-files.ts'
+export { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from './owner-time.ts'
 export { AREAS, areaOf } from './abilities.ts'
 export { trySearch, type SearchTrial } from './weapons/web.ts'
 export { SERVER_CARE_OFF, askServerCare, createServerCareTools } from './weapons/server-care.ts'
@@ -249,6 +251,8 @@ export interface NyxAgentOptions {
   readonly artifactsDir?: string
   /** Where her browser is. Without it, the debugging port of a browser on this computer. */
   readonly browser?: BrowserAddress
+  /** Where files stay that the owner attaches. Without it she reads their text, and can't get at the file. */
+  readonly receivedDir?: string
   readonly maxSteps?: number
   readonly schedulerIntervalMs?: number
   readonly registerTools?: boolean
@@ -409,6 +413,7 @@ export class NyxAgentService extends BaseNyxService {
   private teammateStoreInstance: TeammateStore | undefined
   private skillStoreInstance: SkillStore | undefined
   private libraryInstance: LibraryStore | undefined
+  private received: ReceivedFiles | undefined
   private workspaceInstance: Workspace | undefined
   private browserInstance: HerBrowser | undefined
   /** When each plan with an address was called last, so that nobody can keep her busy. */
@@ -503,6 +508,7 @@ export class NyxAgentService extends BaseNyxService {
     this.teammateStoreInstance = new TeammateStore(dbPath)
     this.skillStoreInstance = new SkillStore({ skillsDir, dbPath })
     this.libraryInstance = new LibraryStore({ artifactsDir, dbPath })
+    this.received = this.opts.receivedDir === undefined ? undefined : new ReceivedFiles(this.opts.receivedDir)
 
     // Both hardly ever change, so they stand at the front, where the provider can keep them.
     const place = kernel.get<SystemPromptRegistry>('prompts')?.registerSection({
@@ -543,6 +549,8 @@ export class NyxAgentService extends BaseNyxService {
           isInTheirWords: (sessionId, sentence) => kernel.get<NyxSentinelService>('sentinel')?.isOwnersOwn(sessionId, sentence) ?? false,
         })))
       }
+      const { received } = this
+      if (tools !== undefined && received !== undefined) this.disposers.push(tools.register(createReceivedFilesTool(() => received, async (folder, name, content) => this.workspace.save(folder, name, content))))
       if (tools !== undefined) {
         const core = createCoreWeapons({
           workspace: this.workspace,
@@ -723,6 +731,7 @@ export class NyxAgentService extends BaseNyxService {
             secret: () => this.resolveShareSecret(),
             address: () => this.addressForOthers(),
             showTime: at => ownerTime(at, this.ownerTimeZone()),
+            workspace: () => this.workspace,
             changed: (id) => { this.noteLibraryChange(id) },
           }).map(tool => tools.register(tool)),
           tools.register(defineTool({
@@ -919,6 +928,7 @@ export class NyxAgentService extends BaseNyxService {
     for (const run of this.liveRuns.values()) if (run.sessionId === sessionId) run.isForgotten = true
     this.abortSession(sessionId)
     this.runs.forgetSession(sessionId)
+    this.received?.forget(sessionId)
     return this.store.deleteSession(sessionId)
   }
   listScheduledTasks(): ScheduledTaskRecord[] { return this.store.listScheduledTasks() }
@@ -1198,6 +1208,22 @@ export class NyxAgentService extends BaseNyxService {
   ownerTimeZone(): string {
     const known = this.kernelRef?.get<SettingsStore>('settings')?.get('timeZone')
     return isTimeZone(known) ? known : this.kernelRef?.get<NyxPulseService>('pulse')?.quietHours.timeZone ?? 'UTC'
+  }
+
+  /** Keep the files of a message as they are, and say in a line each how she gets at them. */
+  private keepFiles(sessionId: string, attachments: readonly LlmAttachment[]): string[] {
+    const { received } = this
+    if (received === undefined) return []
+    return attachments.filter(file => file.kind !== 'audio' && (file.dataBase64 ?? '') !== '').flatMap((file, index) => {
+      const { filename, label } = file as { readonly filename?: string, readonly label?: string }
+      const name = filename ?? label ?? `${file.kind === 'image' ? 'picture' : 'file'}-${index + 1}.${/^image\/(\w+)/.exec(file.mimeType)?.[1]?.replace('jpeg', 'jpg') ?? 'bin'}`
+      try {
+        return [showReceived(received.keep(sessionId, name, Buffer.from(file.dataBase64 ?? '', 'base64')))]
+      } catch {
+        // A full disk is no reason to leave the message without an answer.
+        return []
+      }
+    })
   }
 
   /** With a time zone, each of the owner's messages starts with the time it was sent. The start of a conversation stays the same that way, which the models read again for a tenth of the price. */
@@ -1592,8 +1618,12 @@ export class NyxAgentService extends BaseNyxService {
       if (learned.length > 0) memory?.learned.noteUse(learned.map(item => item.id))
       const offer = isOwnerTurn && teammate === undefined ? memory?.learned.openOffers()[0] : undefined
       if (offer !== undefined) memory?.learned.noteUse([offer.id])
+      const kept = audience === 'private' ? this.keepFiles(session.id, req.attachments ?? []) : []
+      // A changed message keeps the files of the one before it.
+      if (kept.length === 0) kept.push(...(before?.[0]?.context ?? '').split('\n').filter(line => line.startsWith(RECEIVED_LINE)))
       const context = [
         ...alreadyDone,
+        ...kept,
         ...learned.map(item => `- How they want it [${item.id}]: ${showRule(item)}`),
         ...(offer === undefined ? [] : [`- After your answer to this message, ask them one thing: ${offer.rule} They brought it up on several days (${offer.quote}). Only ask it, and do nothing for it now.`]),
         ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`),
@@ -1624,7 +1654,10 @@ export class NyxAgentService extends BaseNyxService {
       ? undefined
       : new Set([...(toolLimits[0] ?? [])].filter(name => toolLimits.every(limit => limit.has(name))))
     // Read again before each step, because she may have made a tool or added a plugin.
-    const usableTools = (): NyxToolSchema[] => (tools?.toJsonSchemas() ?? []).filter(schema => allowedTools === undefined || allowedTools.has(schema.name))
+    const usableTools = (): NyxToolSchema[] => (tools?.toJsonSchemas() ?? [])
+      .filter(schema => allowedTools === undefined || allowedTools.has(schema.name))
+      // Most chats have no file, so there it would only cost attention.
+      .filter(schema => schema.name !== ATTACHED_FILE || (this.received?.list(session.id).length ?? 0) > 0)
     const isPrivate = audience === 'private'
     const timeZone = isPrivate ? this.ownerTimeZone() : undefined
     const matchedSkills = isPrivate ? this.skills.matchSkillsForMessage(req.message, 2) : []
@@ -1639,7 +1672,7 @@ export class NyxAgentService extends BaseNyxService {
         ? `## Skills that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
         : '',
       otherSkills.length === 0 ? '' : `## More skills\nBefore a job that one of these is about, read it with skill_read.\n${otherSkills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
-      timeZone === undefined ? '' : `## Time\nThe owner's time zone is ${timeZone}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
+      timeZone === undefined ? '' : `## Time\nThe owner's time zone is ${zoneName(timeZone)}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
       req.spoken === true ? SPOKEN_NOTE : '',
     ].filter(Boolean)
     const systemPrompt = audience === 'private'

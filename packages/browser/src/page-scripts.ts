@@ -26,6 +26,8 @@ export interface Mark {
   readonly isSearch?: boolean
   /** A field for a whole message, or one that says that it wants one. */
   readonly isMessage?: boolean
+  /** No words say what it is. */
+  readonly isPicture?: boolean
   /** It only leads to another page. */
   readonly isWay?: boolean
 }
@@ -64,15 +66,16 @@ const wordsOf = (label, field) => {
   if (!label.contains(field) || field.localName !== 'select') return label.innerText
   return [...label.childNodes].map(part => part.contains(field) ? (part === field ? '' : wordsOf(part, field)) : part.textContent).join(' ')
 }
-const nameOf = (el) => {
+const spokenName = (el) => {
   const root = el.getRootNode()
   const by = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => root.getElementById?.(id)?.textContent ?? '').join(' ')
   const labels = el.labels === undefined || el.labels === null ? '' : [...el.labels].map(label => wordsOf(label, el)).join(' ')
   const isField = /^(?:input|textarea|select)$/.test(el.localName)
   const own = isField ? (/^(?:button|submit|reset)$/.test(el.type) ? el.value || (el.type === 'submit' ? 'Submit' : '') : el.type === 'image' ? el.alt : '') : el.innerText
   const inside = isField ? '' : [...el.querySelectorAll('[aria-label],img[alt],svg title,[title]')].map(part => part.getAttribute('aria-label') || part.getAttribute('alt') || part.getAttribute('title') || part.textContent).find(Boolean)
-  return tidy(by, 100) || tidy(el.getAttribute('aria-label'), 100) || tidy(labels, 100) || tidy(own, 100) || tidy(el.getAttribute('placeholder'), 100) || tidy(el.getAttribute('title'), 100) || tidy(inside, 100) || tidy(el.getAttribute('name') || el.id, 40)
+  return tidy(by, 100) || tidy(el.getAttribute('aria-label'), 100) || tidy(labels, 100) || tidy(own, 100) || tidy(el.getAttribute('placeholder'), 100) || tidy(el.getAttribute('title'), 100) || tidy(inside, 100)
 }
+const nameOf = el => spokenName(el) || tidy(el.getAttribute('name') || el.id, 40)
 const rootAt = (el, x, y) => { const root = el.getRootNode(); return (root.elementFromPoint ? root : document).elementFromPoint(x, y) }
 /** Whether something else lies over this place. */
 const isFree = (el, x, y) => {
@@ -141,7 +144,7 @@ const markOf = (el) => {
     number: numberOf(el), what: kindOf(el), name, x: box.left, y: box.top, width: box.width, height: box.height,
     ...(sender === undefined ? {} : { sends: nameOf(sender) }), ...(isPost ? { posts: true } : {}), ...(form !== undefined && [...form.elements].some(isPost ? isFilled : isPersonal) ? { isFilled: true } : {}), ...(form !== undefined && el.matches(SENDERS) ? { isSender: true } : {}),
     ...(isLookup(el) ? { isSearch: true } : {}), ...(isMessage(el) ? { isMessage: true } : {}),
-    ...(isWay(el) ? { isWay: true } : {}),
+    ...(isWay(el) ? { isWay: true } : {}), ...(spokenName(el) === '' ? { isPicture: true } : {}),
   }
 }
 const keyboard = () => {

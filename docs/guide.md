@@ -78,6 +78,8 @@ In a chat you can change your last message, have her answer again, rename the ch
 
 On a server she has a workspace of her own: a container where she runs programs, installs them, and writes and deletes files without asking. Nothing else is in there. Your memory, keys, sign-ins and home network can't be reached from it, only the internet. The files in it can, so a program that she installs could read an attachment that she saved there.
 
+A file that you attach in a chat, such as a photo or a table, stays with your memory first, for a month at most. She puts it into her workspace only when she wants to work on it with a program.
+
 She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
 
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
@@ -172,7 +174,7 @@ A plugin that is a program runs on her server, in her workspace. It sees only th
 
 Ask for a report, a dashboard, slides or a diagram, and it stands in the Library, where you can have it changed, bring the version before back, save it or share it.
 
-A tracker is a list that you both keep: habits, spending, workouts, things to do. You tick and add rows in the app, she adds what you mention in a chat, and it draws totals, goals and a chart. A page can show a tracker and is then always up to date. Files in her workspace stand there too.
+A tracker is a list that you both keep: habits, spending, workouts, things to do. You tick and add rows in the app, she adds what you mention in a chat, and it draws totals, goals and a chart. A page can show a tracker and is then always up to date. Files in her workspace stand there too, and in a chat she gives you one as a card, to open or save.
 
 Only you can open the Library. A link for others is made when you press Share, or when you say yes to her question. It works for up to 30 days, and you can end it at any time.
 

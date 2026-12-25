@@ -71,11 +71,13 @@ describe('nyx setup', () => {
   const readSettings = (): any => JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'))
 
   it('offers every part, tries each for real, and saves it where the app reads it', async () => {
+    // A clock on the wall in Chicago now, such as 9:40 and PM.
+    const [clock = '', half = ''] = new Date().toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' }).split(/\s/)
     const screen = await answer(
       'Sam',
       '1', 'refused-key', 'standin-key', '7,5',
       '3', 'my search', site,
-      'no-token', STANDIN_TOKEN,
+      'no-token', STANDIN_TOKEN, 'late', clock, `${clock} ${half}`,
       '6', `${site}/calendar.ics`, '',
       '9', '1 2, 1',
       '',
@@ -91,6 +93,10 @@ describe('nyx setup', () => {
     expect(screen).toContain('That is not a token from @BotFather')
     expect(screen).toContain('It works, Sam. She wrote to you there')
     expect(telegram.sent).toEqual([{ chatId: '4242', text: expect.stringContaining('I answer only you') }])
+    expect(screen).toContain('hours and minutes')
+    expect(screen).toContain('add AM or PM')
+    expect(screen).toMatch(new RegExp(`So it is \\w{3}, \\w{3} \\d+, \\d{4}, \\d+:\\d\\d [AP]M for you`))
+    expect(readSettings().timeZone).toMatch(/^Etc\/GMT\+[56]$/)
     expect(screen).toContain('next in your calendar: Stand-up')
     expect(screen).toContain('type only the name')
     expect(screen).toContain('Value: 203.0.113.7')

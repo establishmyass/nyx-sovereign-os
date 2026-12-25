@@ -199,6 +199,10 @@ case "$cmd" in
     wait_for_her
     ;;
   build)
+    # It says nothing by itself, and an owner who waits wants to know that it goes on.
+    (minutes=0; while sleep 60 >/dev/null 2>&1; do minutes=$((minutes + 1)); echo "    Still building, for $minutes min so far…"; done) &
+    patience=$!
+    trap 'kill "$patience" 2>/dev/null || true' EXIT
     compose build --quiet "$@"
     ;;
   status)

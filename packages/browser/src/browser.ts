@@ -555,7 +555,7 @@ export class HerBrowser {
    * and a page can put other words on the same button, or something else under the same point.
    */
   private async isStill(tab: Tab, step: Step, asked: StepEffect = this.effectOfStep(tab.owner, step), at?: { readonly x: number, readonly y: number }): Promise<void> {
-    if (asked.tab !== '' && asked.tab !== this.current.get(tab.owner)) throw new PageError('Another page came up in the meantime. Look again.')
+    this.mustBe(tab, asked)
     if (typeof step.target === 'number') {
       const { mark, objectId } = await this.elementOf(tab, step.target)
       const corner = at === undefined ? undefined : await this.cornerOf(tab, mark.frame.session, mark.frame.frameId)
@@ -570,6 +570,10 @@ export class HerBrowser {
     this.compare(asked, this.effectOfStep(tab.owner, step))
   }
 
+  private mustBe(tab: Tab, asked: StepEffect): void {
+    if (asked.tab !== '' && (asked.tab !== tab.targetId || asked.tab !== this.current.get(tab.owner))) throw new PageError('Another page came up in the meantime. Look again.')
+  }
+
   private compare(asked: StepEffect, now: StepEffect): void {
     if (asked.tab !== now.tab) throw new PageError('Another page came up in the meantime. Look again.')
     if (asked.host !== now.host) throw new PageError(`The page changed: this would go to ${now.host || 'another page'} now. Look again.`)
@@ -582,6 +586,7 @@ export class HerBrowser {
       const tab = this.tabFor(owner)
       const step: Step = { op: 'click', target }
       const before = asked ?? this.effectOfStep(owner, step)
+      this.mustBe(tab, before)
       const at = await this.pointOf(tab, target)
       // A button of a page can copy something too.
       this.copiedBy = owner
@@ -603,6 +608,7 @@ export class HerBrowser {
     return this.step(owner, async () => {
       const tab = this.tabFor(owner)
       const before = asked ?? this.effectOfStep(owner, { op: 'drag', target: from, to })
+      this.mustBe(tab, before)
       const start = await this.pointOf(tab, from)
       await this.glide(tab, start)
       await this.isStill(tab, { op: 'drag', target: from, to }, before, start)
@@ -620,6 +626,7 @@ export class HerBrowser {
       const tab = this.tabFor(owner)
       const step: Step = { op: 'type', text, target: how.into, isEnter: how.withEnter === true }
       const before = asked ?? this.effectOfStep(owner, step)
+      this.mustBe(tab, before)
       if (how.into === undefined) await this.isStill(tab, step, before)
       let [name, isRich] = ['what has the cursor', false]
       if (how.into !== undefined) {
@@ -654,6 +661,7 @@ export class HerBrowser {
     return this.step(owner, async () => {
       const tab = this.tabFor(owner)
       const before = asked ?? this.effectOfStep(owner, { op: 'key', text: combination, target })
+      this.mustBe(tab, before)
       if (target !== undefined) {
         const { mark, objectId } = await this.elementOf(tab, target)
         await this.send('DOM.focus', { objectId }, mark.frame.session).catch(() => { throw new PageError(`"${mark.name}" takes no keys. Press it first.`) })
@@ -1076,7 +1084,7 @@ function effectOfMark(tab: Tab | undefined, mark: FoundMark | undefined): Judgem
   // A tick sends nothing yet. Only one that agrees to something counts by itself, or one that is a button in disguise.
   if (/^(?:checkbox|radio|option)$/.test(mark.what)) return { effect: said.effect === 'accounts' || (said.effect === 'money' && /\bnow\b|place|jetzt|ngay|立即/i.test(mark.name)) ? said.effect : undefined, name }
   // A picture alone says nothing, and beside a message that was begun it is the one that sends it.
-  if (mark.name === '' && tab?.hasDraft === true) return { effect: 'messages', name }
+  if ((mark.name === '' || mark.isPicture === true) && tab?.hasDraft === true) return { effect: 'messages', name }
   // Whatever stands on it: this button hands over what was filled in.
   const byForm = mark.isSender === true ? effectOfForm(tab, mark, mark.name, false) : isOnTheWay(mark.name) && !isLookingUp(mark.name) && tab?.takesCard === true ? 'money' : undefined
   return { ...said, effect: stricter(said.effect, byForm), name }
