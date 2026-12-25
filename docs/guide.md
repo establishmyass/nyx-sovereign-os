@@ -46,6 +46,9 @@ The first start prints a setup link. Open it to choose a password and add your a
 | Web search | A key from Tavily or Brave, or your own SearXNG server | One real search |
 | Telegram | A token from @BotFather, and one press on Start in Telegram | That she hears you and you hear her |
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
+| Skills | Nothing. Pick from the ready ones | |
+| Plugins | An account at the service, and for some a token | That the plugin answers |
+| Before she writes to others | Your choice: ask me first, or go ahead | |
 | Your phone | A domain that leads to your server | The way that your phone takes |
 
 **Settings, What works** shows the same list at any time: what works, when it was tried, and what she can't do without the rest. When something stops working, such as a key without money, the first screen of the app says so.
@@ -144,7 +147,7 @@ Both stand under **Connections**. Nothing there is on before you pick it.
 - **Plugins** give her tools of services that you use. With Notion, Todoist and Linear you only sign in there, in your browser, and choose what she may see. GitHub and Zapier give you a token to paste. For any other one, paste what its guide shows: an address, a command, or the block with `mcpServers`. She counts a plugin as added only when it answers. You can look at its tools, switch it off, or remove it, and then its keys are gone too.
 - **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
 
-A plugin that is a program runs on her server. It sees only the keys that you give it, not hers. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
+A plugin that is a program runs on her server, in her workspace. It sees only the keys that you give it, not hers, and neither your home network nor her memory. If one needs your home network, such as one for the lights, turn that on in the app on its page: it can then also reach her memory and keys. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
 
 ## Library
 
