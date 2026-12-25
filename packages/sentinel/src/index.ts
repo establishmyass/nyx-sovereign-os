@@ -7,7 +7,7 @@
 
 import { readFileSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import {
   BaseNyxService,
   defineTool,
@@ -553,10 +553,14 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   /** What a workspace that is apart from the rest answers is outside text: programs in there ran without a question. */
-  private isFromPrograms({ toolName, output, ok }: ToolPostExecuteEvent, texts: ReadonlyMap<string, string>): boolean {
+  private isFromPrograms({ toolName, args, output }: ToolPostExecuteEvent, texts: ReadonlyMap<string, string>): boolean {
     if (!this.isWorkspaceSeparate() || !/^(?:bash_exec|process_manage|git_ops|fs_\w+|data_query)$/.test(toolName)) return false
     if (!toolName.startsWith('fs_')) return true
-    return !isHerOwnAnswer(ok ? output : JSON.stringify(output), [...texts].flatMap(([path, text]) => this.isClean(path, text) ? [text] : []))
+    const root = this.opts.workspace?.root ?? ''
+    const paths = new Set([root])
+    for (let path of this.taintTracker.keysWith('clean:')) for (; path.length > 1 && !paths.has(path); path = dirname(path)) paths.add(path)
+    const asked = Object.values(args).filter(value => typeof value === 'string').flatMap(value => [value, value.trim(), resolve(root, value.trim())])
+    return !isHerOwnAnswer(output, { texts: [...texts].flatMap(([path, text]) => this.isClean(path, text) ? [text] : []), paths, asked })
   }
 
   private currentRules(): readonly CompiledSentinelRule[] {
