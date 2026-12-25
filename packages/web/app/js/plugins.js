@@ -121,14 +121,15 @@ const adding = (work, refresh) => async () => {
   await refresh()
 }
 
-/** All of them, and what is ready to be added. */
-export function pluginsPart() {
+/** All of them, and what is ready to be added. @param {(count: number) => void} [onCount] how many she has, each time that is known */
+export function pluginsPart(onCount) {
   let closed = false
   const el = h('div.stack')
   async function refresh() {
     try {
       await load('/api/plugins', (/** @type {{ plugins: Plugin[], picks: Pick[] }} */ { plugins, picks }) => {
         if (closed) return
+        onCount?.(plugins.length)
         const open = picks.filter(pick => !pick.isAdded)
         el.replaceChildren(
           group('Hers', plugins.length === 0 ? nothing('None yet. With a plugin she can work in a service that you use.') : plugins.map(plugin => row({

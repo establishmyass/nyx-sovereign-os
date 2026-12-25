@@ -14,7 +14,7 @@ import { skillsPart } from './skills.js'
 import { telegramForm } from './telegram.js'
 
 /** @typedef {{ id: string, state: 'works' | 'weak' | 'broken' | 'untried' | 'missing', words: string, at?: number, said?: string }} Step */
-/** @typedef {{ data: any, step: Step, show: (step?: Step) => void, reload: () => Promise<void>, isClosed: () => boolean, onClose: (work: () => void) => void }} Tools */
+/** @typedef {{ data: any, step: Step, show: (step?: Step) => void, mark: (step: Step) => void, reload: () => Promise<void>, isClosed: () => boolean, onClose: (work: () => void) => void }} Tools */
 
 const MARKS = { works: 'good', weak: 'busy', broken: 'bad', untried: '', missing: '' }
 /** The steps with something to call. */
@@ -143,8 +143,9 @@ const STEPS = [
   },
   {
     id: 'more', title: 'Give her more to work with', short: 'Plugins and skills', about: 'Plugins are tools of services that you use. Skills say how a kind of job is done. Take what fits, now or any time later.',
-    build({ onClose }) {
-      const parts = [pluginsPart(), skillsPart()]
+    build({ step, onClose, mark }) {
+      const have = [0, 0]
+      const parts = [pluginsPart, skillsPart].map((part, index) => part((count) => { have[index] = count; mark({ ...step, state: have.some(Boolean) ? 'works' : 'missing' }) }))
       return parts.map((part) => { onClose(part.close); return part.el })
     },
   },
@@ -289,7 +290,7 @@ function oneStep(id) {
     if (first || result.childElementCount === 0) show(step)
     else button(step)
     for (const close of closers.splice(0)) close()
-    content.replaceChildren(.../** @type {any[]} */ (plan.build({ data, step, show, reload, isClosed: () => closed, onClose: work => closers.push(work) })))
+    content.replaceChildren(.../** @type {any[]} */ (plan.build({ data, step, show, mark: button, reload, isClosed: () => closed, onClose: work => closers.push(work) })))
   }
   tryStep = async (which) => {
     result.replaceChildren(h('p.trying', { role: 'status' }, 'Trying it…'))
