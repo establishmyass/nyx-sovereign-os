@@ -124,23 +124,23 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         const problem = llm().problemOf(splitRoute(route).provider)
         // What went wrong in a chat since the last test counts more than the test.
         if (problem !== undefined && LASTING_PROBLEMS.has(problem.kind) && problem.at > (last?.at ?? 0)) return { id, state: 'broken', words: problem.words, at: problem.at }
-        return known(route, `${labelOf(route)} is set, but nobody has tried it yet.`)
+        return known(route, `${labelOf(route)} is set, but not tried yet.`)
       }
-      case 'search': return known(searchKeys().join(), 'Nobody has tried it yet. Without it she knows nothing new.')
+      case 'search': return known(searchKeys().join(), 'Not tried yet. Without it she knows nothing new.')
       case 'accounts': {
         const all = accounts()?.list() ?? []
         if (all.length === 0) return { id, state: 'missing', words: 'Without them she can\'t see your day, your appointments or who waits for an answer.' }
         const problem = all.find(item => item.problem !== '')
-        return problem === undefined ? known(all.map(item => item.id).join(), 'Connected, but nobody has tried it since.') : { id, state: 'broken', words: `${problem.address || problem.label}: ${problem.problem}` }
+        return problem === undefined ? known(all.map(item => item.id).join(), 'Connected, but not tried since.') : { id, state: 'broken', words: `${problem.address || problem.label}: ${problem.problem}` }
       }
       case 'telegram': {
         if (!vault().has('TELEGRAM_BOT_TOKEN')) return { id, state: 'missing', words: 'You write to her there like to anyone else, also without her app.' }
         if (telegramUsers().length === 0) return { id, state: 'missing', words: 'The bot is there, but she doesn\'t know yet which account is yours.' }
-        return known(telegramMark(vault()), 'Connected, but nobody has tried it since.')
+        return known(telegramMark(vault()), 'Connected, but not tried since.')
       }
       case 'phone': {
         const domain = chosenDomain(settings())
-        if (domain !== undefined) return known(domain, `Her address is ${domain}, but nobody has tried it yet.`)
+        if (domain !== undefined) return known(domain, `Her address is ${domain}, but not tried yet.`)
         const url = address()
         return url.startsWith('https:') ? { id, state: 'works', words: `Your phone reaches her at ${url.replace(/^https:\/\//, '')}.` } : { id, state: 'missing', words: 'Without an address of her own you reach her only from this computer.' }
       }
@@ -220,7 +220,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
 
       if (pair !== undefined) {
         const trial = await llm().tryRoute(pair.fast, { apiKey: value })
-        if (!trial.works && (trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed')) throw new RequestError(trial.problem.words)
+        if (!trial.works && (trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed')) throw new RequestError(trial.problem.kind === 'refused-key' ? `${pair.label} refused the key. It may be mistyped, switched off, or from another provider.` : trial.problem.words)
         vault().setSecret(name, value)
         const choice = readModelChoice(router())
         chooseModels(router(), pair, CHOICE_IDS.includes(choice as ModelChoiceId) ? choice as ModelChoiceId : 'mixed')
