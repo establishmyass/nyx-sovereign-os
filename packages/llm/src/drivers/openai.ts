@@ -4,8 +4,6 @@
  * @module @nyx-os/llm/drivers/openai
  */
 
-import { fetchWithRetry } from '../retry.ts'
-import { iterateSseData } from '../sse.ts'
 import {
   LlmHttpError,
   type LlmAttachment,
@@ -14,6 +12,7 @@ import {
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
+import { answerLimit, cutOff, openStream, readArguments } from './request.ts'
 
 function attachmentToOpenAiPart(att: LlmAttachment): Record<string, unknown> {
   if (att.kind === 'image') {
@@ -144,12 +143,15 @@ export async function* streamOpenAiCompatible(
   // DeepSeek takes `max` as it is. The others stop at `high`.
   const topEffort = endpoint.provider === 'deepseek' ? 'max' : 'high'
 
+  const limit = answerLimit(endpoint, req)
+
   const payload: Record<string, unknown> = {
     model: endpoint.model,
     stream: true,
     stream_options: { include_usage: true },
     messages: formatOpenAiMessages(req.messages, req.systemPrompt, { returnReasoning: mustReturnReasoning(endpoint) }),
-    ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
+    // OpenAI's own models refuse the name that everybody else took over from it.
+    ...(limit === undefined ? {} : { [endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']: limit }),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
     ...(req.reasoningEffort !== undefined && supportsReasoningEffort
       ? { reasoning_effort: req.reasoningEffort === 'max' ? topEffort : req.reasoningEffort }
@@ -166,25 +168,12 @@ export async function* streamOpenAiCompatible(
     } : {}),
   }
 
-  const res = await fetchWithRetry(
-    url,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      ...(req.signal === undefined ? {} : { signal: req.signal }),
-    },
-    { maxRetries: req.maxRetries, signal: req.signal, fetchFn: endpoint.fetchFn },
-  )
-  if (!res.ok || res.body === null) {
-    const errText = await res.text().catch(() => '')
-    throw new LlmHttpError(endpoint.provider, endpoint.model, res.status, errText)
-  }
+  const answer = await openStream(endpoint, req, url, headers, payload)
 
   // Zhipu / Z.ai can return HTTP 200 JSON error envelopes (e.g. code 1000..1005 auth failures).
-  const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+  const contentType = (answer.response.headers.get('content-type') ?? '').toLowerCase()
   if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
-    const text = await res.text().catch(() => '')
+    const text = await answer.text()
     let parsed: { success?: boolean; code?: number | string; error?: unknown } | undefined
     try {
       parsed = JSON.parse(text) as { success?: boolean; code?: number | string; error?: unknown }
@@ -212,7 +201,7 @@ export async function* streamOpenAiCompatible(
   let sawEnd = false
   const toolBufs = new Map<number, { id: string; name: string; args: string }>()
 
-  for await (const raw of iterateSseData(res.body, req.signal)) {
+  for await (const raw of answer.lines()) {
     if (raw === '[DONE]') {
       sawEnd = true
       break
@@ -222,6 +211,11 @@ export async function* streamOpenAiCompatible(
       chunk = JSON.parse(raw) as Record<string, unknown>
     } catch {
       continue
+    }
+    // Relays such as OpenRouter answer with 200 first, and say here that the model behind them failed.
+    if (typeof chunk.error === 'object' && chunk.error !== null) {
+      const { code } = chunk.error as { code?: unknown }
+      throw new LlmHttpError(endpoint.provider, endpoint.model, typeof code === 'number' && code >= 400 && code < 600 ? code : 502, JSON.stringify(chunk.error))
     }
     const choices = Array.isArray(chunk.choices) ? chunk.choices : []
     const choice = choices[0] as {
@@ -263,30 +257,11 @@ export async function* streamOpenAiCompatible(
     }
   }
 
-  if (!sawEnd && stopReason === undefined) {
-    throw new LlmHttpError(endpoint.provider, endpoint.model, 502, 'The connection closed before the answer was finished.')
-  }
+  if (!sawEnd && stopReason === undefined) throw cutOff(endpoint)
 
   for (const [, slot] of [...toolBufs.entries()].sort((a, b) => a[0] - b[0])) {
     if (slot.name.length === 0) continue
-    let args: Record<string, unknown> | undefined
-    try {
-      const parsed = slot.args.length > 0 ? JSON.parse(slot.args) as unknown : {}
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        args = parsed as Record<string, unknown>
-      }
-    } catch {
-      args = undefined
-    }
-    yield {
-      type: 'tool-call',
-      call: {
-        id: slot.id,
-        name: slot.name,
-        arguments: args ?? {},
-        ...(args === undefined ? { argumentsError: 'The arguments were not a complete JSON object.' } : {}),
-      },
-    }
+    yield { type: 'tool-call', call: { id: slot.id, name: slot.name, ...readArguments(slot.args) } }
   }
 
   yield { type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens } }

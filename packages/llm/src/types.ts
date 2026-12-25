@@ -58,6 +58,8 @@ export interface LlmStreamRequest {
   readonly sessionId?: string
   readonly enablePromptCaching?: boolean
   readonly maxRetries?: number
+  /** How long a provider may say nothing. Without it, long enough for a model that thinks. */
+  readonly patienceMs?: number
   readonly signal?: AbortSignal
 }
 

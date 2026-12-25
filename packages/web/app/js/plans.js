@@ -17,7 +17,7 @@ const showHour = (/** @type {number} */ hour) => new Date(2000, 0, 1, hour).toLo
 const sameDays = (/** @type {number[]} */ a, /** @type {number[]} */ b) => a.length === b.length && a.every(day => b.includes(day))
 
 /** @type {[string, string, string, string, any][]} an icon, a name, what it is, what she does, when */
-const IDEAS = [
+export const IDEAS = [
   ['moon', 'Morning brief', 'Your day, before it starts', 'Write my morning brief. Look at today\'s events in my calendar and where they overlap, new mail that needs an answer from me, promises and plans that are due today, and the weather where I am if you know the place. Start with what matters most. Leave out what doesn\'t need me, and don\'t mention what isn\'t connected. Short lines, no greeting.', { kind: 'days', time: '07:30', days: EVERY_DAY }],
   ['activity', 'Check-ins', 'Only when something needs you', 'Check whether I should know something right now: mail that can\'t wait, an event in the next few hours that I have to prepare for, something that is due, or a project that is stuck. Tell me only what is new since your last check-in and changes what I do next, in at most three short lines.', { kind: 'hours', from: 9, to: 18, every: 3, days: WEEKDAYS }],
   ['mail', 'When mail comes', 'She reads it first', 'Read this mail. If it needs something from me, tell me in one or two lines what and until when, and prepare an answer when one is due.', { kind: 'mail', from: '', subject: '' }],

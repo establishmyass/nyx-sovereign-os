@@ -39,7 +39,7 @@ import {
 } from './totp.ts'
 
 export { MIN_PASSWORD_LENGTH, hashPassword, verifyPassword } from './password.ts'
-export { encodeQr, qrSvg } from './qr.ts'
+export { encodeQr, qrSvg, qrText } from './qr.ts'
 export { totpCode, totpStep } from './totp.ts'
 export type { DeviceRecord } from './store.ts'
 

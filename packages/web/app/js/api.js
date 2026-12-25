@@ -49,6 +49,18 @@ export async function call(path, body) {
   return data
 }
 
+/**
+ * Like `call`, for the moment after her address changed: the server opens her ports then, and the connection breaks off.
+ * @param {string} path @param {object} body
+ */
+export function callPatiently(path, body) {
+  const again = (/** @type {unknown} */ error) => {
+    if (!(error instanceof OfflineError)) throw error
+    return new Promise((done) => { setTimeout(done, 4000) }).then(() => call(path, body))
+  }
+  return call(path, body).catch(again).catch(again)
+}
+
 /** An action that the advanced view uses too. @param {string} action @param {object} payload */
 export const act = (action, payload) => call('/api/action', { action, payload })
 
