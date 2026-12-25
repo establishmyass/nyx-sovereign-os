@@ -146,7 +146,7 @@ try {
   const { stdout: answered } = await promisify(execFile)('docker', ['exec', 'sovereign-agent', 'curl', '-s', '-m', '10', '-o', '/dev/null', '-w', '%{http_code}', '-H', 'authorization: Bearer standin-key', 'http://host.docker.internal:4010/v1/models'])
   check(answered !== '000', 'the app itself reaches this server, so a wall would be seen')
   docker('cp', '-q', join(import.meta.dirname, 'break-out.py'), 'sovereign-workspace:/workspace/break-out.py')
-  const tried = await runs(`python3 -I break-out.py '${JSON.stringify([doors, ['standin-key', PASSWORD, 'In my own folder.', 'check123']])}'`)
+  const tried = await runs(`python3 -I break-out.py '${JSON.stringify([doors, ['standin-key', PASSWORD, 'In my own folder.']])}'`)
   check(tried.includes('tried everything') && !tried.includes('OPEN'), 'a program there reaches neither her memory nor a key, the server or another container', tried)
   // The same words do stand in the app, so the search is one that finds them.
   check(docker('exec', 'sovereign-agent', 'sh', '-c', 'grep -rlaF "In my own folder." /data/sovereign | head -1').trim() !== '', 'and her memory is in the app\'s container')

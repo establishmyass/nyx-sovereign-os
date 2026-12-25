@@ -5,9 +5,11 @@ set -eu
 as_user() { setpriv --reuid 10002 --regid 10002 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"; }
 
 chown 10002:10002 /data/browser-profile
-# The socket in this folder belongs to the group of the app.
-chown 10002:10001 /run/nyx-browser
+# The socket in this folder belongs to the group of the app. Only the owner of a folder may set its rights, so root takes
+# it back for that.
+chown 0:0 /run/nyx-browser
 chmod 2750 /run/nyx-browser
+chown 10002:10001 /run/nyx-browser
 
 problem="$(/usr/local/lib/nyx/close-network || echo 'the network rules could not be set')"
 if [ -z "$problem" ]; then

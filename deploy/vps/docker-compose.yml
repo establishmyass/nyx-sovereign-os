@@ -128,7 +128,8 @@ services:
       # Docker's own list forbids what Chromium needs to lock its pages in. This one allows that, and nothing else that matters.
       - seccomp:./browser/seccomp.json
     healthcheck:
-      test: ["CMD", "node", "-e", "require('http').get({socketPath:'/run/nyx-browser/browser.sock',path:'/status'},r=>r.on('data',d=>process.exit(JSON.parse(d).isRunning?0:1))).on('error',()=>process.exit(1))"]
+      # As her user, because only that one and the app may open the folder with the socket.
+      test: ["CMD", "setpriv", "--reuid", "10002", "--regid", "10002", "--clear-groups", "node", "-e", "require('http').get({socketPath:'/run/nyx-browser/browser.sock',path:'/status'},r=>r.on('data',d=>process.exit(JSON.parse(d).isRunning?0:1))).on('error',()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3

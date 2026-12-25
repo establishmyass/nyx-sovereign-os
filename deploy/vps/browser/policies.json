@@ -1,5 +1,7 @@
 {
   "URLBlocklist": ["file://*", "chrome://*", "devtools://*", "view-source:*", "chrome-extension://*", "ftp://*"],
+  "DnsOverHttpsMode": "off",
+  "BuiltInDnsClientEnabled": false,
   "PasswordManagerEnabled": false,
   "AutofillCreditCardEnabled": false,
   "AutofillAddressEnabled": false,
@@ -13,5 +15,6 @@
   "WebRtcIPHandling": "default_public_interface_only",
   "ExternalProtocolDialogShowAlwaysOpenCheckbox": false,
   "PromptForDownloadLocation": false,
+  "AlwaysOpenPdfExternally": true,
   "MetricsReportingEnabled": false
 }

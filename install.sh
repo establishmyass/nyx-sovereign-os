@@ -131,8 +131,6 @@ nyx_make_env() {
   nyx_set "$new_file" SOVEREIGN_DOMAIN http://localhost:8443
   nyx_set "$new_file" NYX_PUBLIC_URL http://localhost:3080
   nyx_set "$new_file" COMPOSE_PROFILES "$NYX_PROFILES"
-  # Only a signed-in device gets to the screen of her browser, so it needs no password of its own.
-  nyx_set "$new_file" VNC_PASSWORD ''
   mv "$new_file" "$env_file"
 }
 

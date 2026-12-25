@@ -14,6 +14,8 @@ import type { Duplex, Readable, Writable } from 'node:stream'
 
 const SOCKET = join(process.env.NYX_BROWSER_DOOR ?? '/run/nyx-browser', 'browser.sock')
 const PROFILE = '/data/browser-profile'
+/** Where a new profile begins when Chromium can't read the one from before, which stays. */
+const NEW_PROFILE = join(PROFILE, 'new-profile')
 const FILES = '/data/files'
 const [IN, OUT] = [join(FILES, 'in'), join(FILES, 'out')]
 const SIZE = /^\d{3,4}x\d{3,4}$/.test(process.env.BROWSER_SIZE ?? '') ? process.env.BROWSER_SIZE ?? '' : '1280x900'
@@ -23,6 +25,12 @@ const note = (words: string): void => { console.log(`${new Date().toISOString()}
 let chromium: ChildProcess | undefined
 let line: Duplex | undefined
 let startedAt = 0
+let profile = existsSync(NEW_PROFILE) ? NEW_PROFILE : PROFILE
+/** How often in a row Chromium ended right after its start. */
+let quickEnds = 0
+/** Whether it still has to show that a new profile helps. */
+let isTryingNew = false
+let isEnding = false
 
 /** Give the zero-ended messages of one side to the other, whole ones only, so that a line that breaks off leaves no half message. */
 function pass(to: () => { write(data: Buffer): unknown } | undefined): (chunk: Buffer) => void {
@@ -45,23 +53,44 @@ function startScreen(): void {
 
 function startChromium(): void {
   // After a crash or an update these say that the profile is still in use by a container that is gone.
-  for (const name of readdirSync(PROFILE)) if (name.startsWith('Singleton')) rmSync(join(PROFILE, name), { force: true })
+  for (const name of readdirSync(profile)) if (name.startsWith('Singleton')) rmSync(join(profile, name), { force: true })
   startedAt = Date.now()
   const child = spawn('chromium', [
     ...(process.env.NYX_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
-    `--user-data-dir=${PROFILE}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-dev-shm-usage', '--disable-gpu',
+    `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-dev-shm-usage', '--disable-gpu',
     '--hide-crash-restore-bubble', '--disable-session-crashed-bubble', '--password-store=basic', '--disable-features=Translate,MediaRouter',
     `--window-size=${SIZE.replace('x', ',')}`, '--window-position=0,0', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...process.env, DISPLAY: ':99' } })
   chromium = child
   ;(child.stdio[4] as Readable).on('data', pass(() => line))
   ;(child.stdio[3] as Writable).on('error', () => undefined)
-  child.once('exit', (code) => {
+  child.once('exit', (code, signal) => {
+    if (isEnding) process.exit(0)
     note(`Chromium ended (${code ?? 'by a signal'}). It starts again.`)
     chromium = undefined
     line?.destroy()
-    setTimeout(startChromium, Date.now() - startedAt < 10_000 ? 5000 : 500)
+    const wasQuick = Date.now() - startedAt < 10_000
+    // The server ends it like this when the memory is used up, and then the profile is fine.
+    if (signal !== 'SIGKILL') changeProfile(wasQuick)
+    setTimeout(startChromium, wasQuick ? 5000 : 500)
   })
+}
+
+/** Three quick ends in a row: try a new profile. If that doesn't help either, the one from before was not to blame. */
+function changeProfile(wasQuick: boolean): void {
+  quickEnds = wasQuick ? quickEnds + 1 : 0
+  if (!wasQuick) isTryingNew = false
+  if (quickEnds === 3 && profile === PROFILE) {
+    note('Chromium can\'t work with the profile that is there. It stays, and a new one begins beside it, without the sign-ins.')
+    mkdirSync(NEW_PROFILE)
+    profile = NEW_PROFILE
+    isTryingNew = true
+  } else if (quickEnds === 6 && isTryingNew) {
+    note('A new profile doesn\'t help, so she keeps the one from before.')
+    rmSync(NEW_PROFILE, { recursive: true, force: true })
+    profile = PROFILE
+    isTryingNew = false
+  }
 }
 
 async function answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -123,4 +152,9 @@ if (problem !== '') {
   })
   server.listen(SOCKET, () => { chmodSync(SOCKET, 0o660) })
 }
-for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { chromium?.kill('SIGTERM'); setTimeout(() => { process.exit(0) }, 1500) })
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => {
+  isEnding = true
+  // Chromium writes the last sign-ins down when it closes. Docker waits ten seconds for that.
+  if (chromium?.kill('SIGTERM') !== true) process.exit(0)
+  setTimeout(() => { process.exit(0) }, 8000)
+})
