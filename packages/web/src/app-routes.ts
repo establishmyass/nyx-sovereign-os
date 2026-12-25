@@ -4,7 +4,7 @@
  */
 
 import { lookup } from 'node:dns/promises'
-import type { NyxAgentService, RunRecord } from '@nyx-os/agent'
+import { isBareZone, isTimeZone, type NyxAgentService, type RunRecord } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
@@ -202,6 +202,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         outsideSteps: settings().get('outsideSteps') === 'go' ? 'go' : 'ask',
         policy: readPolicy(settings(), kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true).filter(group => !group.isHidden),
         quietHours: pulse().quietHours,
+        needsTimeZone: !isTimeZone(settings().get('timeZone')) || isBareZone(settings().get('timeZone') as string),
         models: {
           choice: readModelChoice(router()),
           activeProvider: active.provider,

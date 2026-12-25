@@ -233,7 +233,7 @@ try {
   const here = `http://${server.replace(/\.\d+$/, '.1')}`
   run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=${here}:4010/v1|' /opt/nyx/deploy/vps/.env && echo TELEGRAM_API_URL=${here}:4011 >> /opt/nyx/deploy/vps/.env && nyx start`)
   const model1 = [['Number (Enter to skip):', '1'], ['DeepSeek key (Enter to go back):', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day [', '4']]
-  const telegram1 = [['Token (Enter to skip):', STANDIN_TOKEN], ['Waiting for you to press Start…', (screen) => { telegram.write(4242, `/start ${/luna_test_bot\?start=([\w-]+)/.exec(screen)?.[1]}`) }]]
+  const telegram1 = [['Token (Enter to skip):', STANDIN_TOKEN], ['Waiting for you to press Start…', (screen) => { telegram.write(4242, `/start ${/luna_test_bot\?start=([\w-]+)/.exec(screen)?.[1]}`) }], ['What time is it for you now', '9:40'], ['add AM or PM', '9:40 PM']]
   const second = await talk('nyx setup', kind === 'older'
     ? [['What should she call you?', ''], ...model1, ['Number (Enter to skip):', ''], ...telegram1, ['Number (Enter to skip):', ''], ['"all" (Enter to skip):', '2'], ['Number (Enter to skip):', ''], ['leaves it as it is):', ''], ['Your domain (Enter to skip):', ''], ['when you are done:', '']]
     : [['when you are done:', '1'], ...model1, ['when you are done:', '3'], ...telegram1, ['when you are done:', '']], 240)

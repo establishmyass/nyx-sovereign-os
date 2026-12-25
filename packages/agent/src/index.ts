@@ -45,7 +45,7 @@ import {
   type WorkspaceFile,
 } from '@nyx-os/workspace'
 import { LibraryStore, LostCellsError, cutWords, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
-import { isTimeZone, ownerTime } from './owner-time.ts'
+import { isTimeZone, ownerTime, zoneName } from './owner-time.ts'
 import { RunHub, RunStore, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
 import {
   AudienceMismatchError,
@@ -98,7 +98,7 @@ import { createServerCareTools } from './weapons/server-care.ts'
 import { assertSafeExternalUrl } from './weapons/web.ts'
 
 export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
-export { isTimeZone, ownerTime, readOwnerTime } from './owner-time.ts'
+export { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from './owner-time.ts'
 export { trySearch, type SearchTrial } from './weapons/web.ts'
 export { SERVER_CARE_OFF, askServerCare, createServerCareTools } from './weapons/server-care.ts'
 export {
@@ -1632,7 +1632,7 @@ export class NyxAgentService extends BaseNyxService {
         ? `## Skills that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${matchedSkills.map(s => `### ${s.name}\n${s.stepsMarkdown}`).join('\n\n')}`
         : '',
       otherSkills.length === 0 ? '' : `## More skills\nBefore a job that one of these is about, read it with skill_read.\n${otherSkills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
-      timeZone === undefined ? '' : `## Time\nThe owner's time zone is ${timeZone}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
+      timeZone === undefined ? '' : `## Time\nThe owner's time zone is ${zoneName(timeZone)}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.`,
       req.spoken === true ? SPOKEN_NOTE : '',
     ].filter(Boolean)
     const systemPrompt = audience === 'private'
