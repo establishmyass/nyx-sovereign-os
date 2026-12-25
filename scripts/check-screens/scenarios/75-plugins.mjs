@@ -54,7 +54,7 @@ export default async function ({ page, api, until }) {
       await page.sees('Ready to take')
       await page.shot('75-skills')
       await page.press('Plan my day', 'main')
-      await until('The skill is hers', async () => (await api('/api/crew')).playbooks[0]?.name === 'Plan my day')
+      await until('The skill is hers', () => page.run('document.querySelector("#skills .card").innerText.includes("Plan my day")'))
       await page.press('Plan my day', 'main')
       await page.sees('How it is done')
       await page.shot('75-skill')

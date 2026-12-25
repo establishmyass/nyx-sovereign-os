@@ -124,7 +124,7 @@ const STEPS = [
     },
   },
   {
-    id: 'accounts', title: 'Connect your mail and calendar', short: 'Mail and calendar', about: 'Then she can tell you what needs you today, find things, and prepare answers. Nothing goes out before you have seen it and said yes.',
+    id: 'accounts', title: 'Connect your mail and calendar', short: 'Mail and calendar', about: 'Then she can tell you what needs you today, find things, and prepare answers. She sends nothing without your yes, unless you allow it.',
     build({ data: { accounts }, reload }) {
       return [
         accounts.length === 0 ? '' : group('Connected', accounts.map((/** @type {any} */ account) => row({ title: account.address || account.label, lead: account.hasMail ? 'mail' : 'calendar', sub: account.hasMail ? account.hasCalendar ? 'Mail and calendar' : 'Mail' : 'Calendar' }))),
