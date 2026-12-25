@@ -80,6 +80,8 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.sees('Here for you')
     await lost('Finish setting her up')
     const { persona } = await api('/api/nyx')
+    // The browser notes each key and token that was refused on purpose.
+    if (page.problems.every(problem => /\(Bad Request\) .*\/api\/setup\/(?:key|telegram)$/.test(problem))) page.problems.length = 0
     if (persona.ownerTitle !== 'Sam') throw new Error(`She didn't take the answers: ${JSON.stringify(persona)}`)
 
     for (const size of ['phone', 'desktop']) {
@@ -96,9 +98,6 @@ export default async function ({ page, api, answer, until, telegram, model }) {
       await page.shot(`04-${step}`)
     }
 
-    // The key that DeepSeek refused was a part of this.
-    model.refusals.length = 0
-
     // The money on the account runs out.
     answer(READY, { status: 402, errorMessage: 'Insufficient Balance' })
     await api('/api/setup/check', { id: 'model' })
@@ -109,6 +108,8 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.shot('04-home-broken')
   } finally {
     search.close()
+    // The refused key and the empty account were a part of this.
+    model.refusals.length = 0
     answer(READY, { content: 'Hi! I am here and ready when you are.' })
     await api('/api/setup/check', { id: 'model' })
     await api('/api/nyx/key', { name: 'SEARXNG_URL', value: '' })
