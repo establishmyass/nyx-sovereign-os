@@ -42,12 +42,19 @@ let shortcutWorks = false
 const alerts = new Set()
 
 const isServerPage = (/** @type {string} */ url) => isOnServer(url, settings.get().server)
-const isConnectPage = (/** @type {string} */ url) => url.split('?')[0] === pathToFileURL(CONNECT_PAGE).href
+const isConnectPage = (/** @type {string} */ url) => url.split(/[?#]/)[0] === pathToFileURL(CONNECT_PAGE).href
 
 function openNyx(path = '/') {
   const { server } = settings.get()
   if (server === '') return showConnectPage()
-  return win?.loadURL(new URL(path, server).href).catch(() => undefined)
+  let target
+  try {
+    target = new URL(path, server)
+  } catch {
+    return showConnectPage()
+  }
+  if (!isOnServer(target.href, server)) return win?.loadURL(server).catch(() => undefined)
+  return win?.loadURL(target.href).catch(() => undefined)
 }
 
 /** @param {string} [problem] */
@@ -121,13 +128,21 @@ function createWindow() {
 
 /** Only the owner's server shows in the window. Every other link opens in the browser. */
 function guard(/** @type {Electron.WebContents} */ contents) {
-  const outside = (/** @type {string} */ url) => { if (mayOpenOutside(url)) void shell.openExternal(url) }
+  const outside = (/** @type {string} */ url) => {
+    if (!mayOpenOutside(url)) return
+    try { void shell.openExternal(new URL(url).href) } catch { /* ignore malformed URL */ }
+  }
   contents.on('will-navigate', (event) => {
     if (isServerPage(event.url)) return
     event.preventDefault()
     outside(event.url)
   })
-  contents.on('will-redirect', (event) => { if (event.isMainFrame && !isServerPage(event.url)) event.preventDefault() })
+  contents.on('will-frame-navigate', (event) => {
+    if (!isServerPage(event.url)) event.preventDefault()
+  })
+  contents.on('will-redirect', (event) => {
+    if (!isServerPage(event.url)) event.preventDefault()
+  })
   contents.on('will-attach-webview', event => event.preventDefault())
   contents.setWindowOpenHandler(({ url }) => {
     outside(url)
@@ -144,9 +159,12 @@ function setUpSession() {
     each.setSpellCheckerEnabled(false)
     each.setSpellCheckerLanguages([])
   }
-  const may = (/** @type {string} */ permission, /** @type {string} */ url, /** @type {{ mediaTypes?: string[], mediaType?: string }} */ details) => {
-    if (!isServerPage(url)) return false
-    if (permission === 'media') return !(details.mediaTypes ?? [details.mediaType]).includes('video')
+  const may = (/** @type {string} */ permission, /** @type {string} */ url, /** @type {{ isMainFrame?: boolean, mediaTypes?: string[], mediaType?: string }} */ details) => {
+    if (details?.isMainFrame === false || !isServerPage(url)) return false
+    if (permission === 'media') {
+      const types = details?.mediaTypes ?? (details?.mediaType ? [details.mediaType] : [])
+      return types.length > 0 && types.every(type => type === 'audio')
+    }
     return ['clipboard-sanitized-write', 'screen-wake-lock', 'persistent-storage'].includes(permission)
   }
   nyx.setPermissionRequestHandler((contents, permission, answer, details) => {
@@ -195,18 +213,22 @@ function registerCalls() {
   handle('nyx:change', isServerPage, (patch) => {
     const { shortcut, openAtLogin } = patch ?? {}
     const before = settings.get()
+    const wantsAutostart = typeof openAtLogin === 'boolean' && openAtLogin !== before.openAtLogin
+    if (wantsAutostart) {
+      if (process.platform === 'linux') setAutostart(openAtLogin, command)
+      else app.setLoginItemSettings({ openAtLogin, path: process.execPath, args: [...command.slice(1), '--hidden'] })
+    }
     const after = settings.set({ shortcut, openAtLogin })
     if (after.shortcut !== before.shortcut) registerShortcut()
-    if (after.openAtLogin !== before.openAtLogin) {
-      if (process.platform === 'linux') setAutostart(after.openAtLogin, command)
-      else app.setLoginItemSettings({ openAtLogin: after.openAtLogin, path: process.execPath, args: [...command.slice(1), '--hidden'] })
-    }
     return state()
   })
-  handle('nyx:notify', isServerPage, ({ title, body, url }) => {
+  handle('nyx:notify', isServerPage, (payload) => {
     if (win?.isFocused() || !Notification.isSupported()) return
-    const alert = new Notification({ title: String(title).slice(0, 120), body: String(body).slice(0, 500), icon: ICON })
-    const path = typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') ? url : '/'
+    const { title = '', body = '', url } = typeof payload === 'object' && payload !== null ? payload : {}
+    const safeTitle = String(title).replace(/\p{Cc}/gu, ' ').slice(0, 120)
+    const safeBody = String(body).replace(/\p{Cc}/gu, ' ').slice(0, 500)
+    const alert = new Notification({ title: safeTitle, body: safeBody, icon: ICON })
+    const path = typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && !url.includes('\\') && !/\p{Cc}/u.test(url) ? url : '/'
     alerts.add(alert)
     alert.on('click', () => { alerts.delete(alert); show(path) })
     alert.on('close', () => { alerts.delete(alert) })

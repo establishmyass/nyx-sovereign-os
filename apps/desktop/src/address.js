@@ -30,7 +30,8 @@ export function readServerAddress(typed) {
 /** @param {string} url @param {string} server Is this a page of the owner's server? */
 export function isOnServer(url, server) {
   try {
-    return server !== '' && new URL(url).origin === server
+    const parsed = new URL(url)
+    return server !== '' && (parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin === server
   } catch {
     return false
   }
@@ -38,6 +39,7 @@ export function isOnServer(url, server) {
 
 /** @param {string} url May this open in the owner's browser or mail program? Anything else could start a program. */
 export function mayOpenOutside(url) {
+  if (typeof url !== 'string' || /\p{Cc}/u.test(url)) return false
   try {
     return ['https:', 'http:', 'mailto:'].includes(new URL(url).protocol)
   } catch {

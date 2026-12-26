@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main, 'feat/new-core']
@@ -47,7 +50,11 @@ jobs:
       - run: pnpm run build
       - name: Build the other version beside it
         run: |
-          git worktree add ../other "$(git rev-parse "$OTHER")"
+          base="$OTHER"
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base="origin/main"
+          fi
+          git worktree add ../other "$(git rev-parse "$base")"
           cd ../other && pnpm install --frozen-lockfile && pnpm run build
       - run: NYX_OLD_BIN="$PWD/../other/packages/cli/dist/bin.js" pnpm exec vitest run packages/cli/tests/outside
       - run: NYX_OUTSIDE_BIN="$PWD/../other/packages/cli/dist/bin.js" pnpm exec vitest run packages/cli/tests/outside
@@ -214,7 +221,10 @@ jobs:
       - run: scripts/check-one-line/server.sh ${{ matrix.system }} ${{ matrix.user }} /tmp/check-key ${{ matrix.kind }}
       - name: Set her up on it
         run: |
-          line="curl -fsSL --retry 5 --retry-all-errors $SOURCE | NYX_REPO=$REPO NYX_BRANCH=$BRANCH bash"
+          printf -v q_source '%q' "$SOURCE"
+          printf -v q_repo '%q' "$REPO"
+          printf -v q_branch '%q' "$BRANCH"
+          line="curl -fsSL --retry 5 --retry-all-errors ${q_source} | NYX_REPO=${q_repo} NYX_BRANCH=${q_branch} bash"
           if [ "$KIND" = older ]; then
             # Her code comes from a copy on the server, which gets the new commits only when the check says so.
             git clone -q --bare . /tmp/nyx.git
@@ -253,11 +263,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.name == 'linux'
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm --dir apps/desktop install --frozen-lockfile
       - run: pnpm exec tsc -p apps/desktop
       - run: pnpm --dir apps/desktop test
+      - name: Run Tauri 2 Rust host unit tests (Linux)
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev > /dev/null
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       - run: pnpm --dir apps/desktop package
       - name: Install it and use it (Linux)
         if: matrix.name == 'linux'

@@ -23,7 +23,7 @@ test('refuses addresses that would give the sign-in away', () => {
 test('knows its own server from others', () => {
   const server = 'https://nyx.example.com'
   assert.ok(isOnServer('https://nyx.example.com/nyx', server))
-  for (const url of ['https://nyx.example.com.evil.test/', 'http://nyx.example.com/', 'https://nyx.example.com:444/', 'https://nyx.example.com@evil.test/', 'about:blank', '']) {
+  for (const url of ['https://nyx.example.com.evil.test/', 'http://nyx.example.com/', 'https://nyx.example.com:444/', 'https://nyx.example.com@evil.test/', 'blob:https://nyx.example.com/1234', 'about:blank', '']) {
     assert.ok(!isOnServer(url, server), url)
   }
   assert.ok(!isOnServer('https://nyx.example.com/', ''))
@@ -31,7 +31,7 @@ test('knows its own server from others', () => {
 
 test('opens only web and mail links outside', () => {
   assert.ok(mayOpenOutside('https://example.com') && mayOpenOutside('mailto:me@example.com'))
-  for (const url of ['file:///etc/passwd', 'smb://host/share', 'javascript:alert(1)', 'ssh://host', 'x']) assert.ok(!mayOpenOutside(url), url)
+  for (const url of ['file:///etc/passwd', 'smb://host/share', 'javascript:alert(1)', 'ssh://host', 'https://example.com/\r\nbad', 'x']) assert.ok(!mayOpenOutside(url), url)
 })
 
 test('takes only shortcuts that leave typing alone', () => {
@@ -47,9 +47,11 @@ test('keeps good settings and forgets broken ones', () => {
     openSettings(file).set({ server: 'https://nyx.example.com', shortcut: '', window: { width: 900, height: 700, x: 5, y: 6 } })
     // Windows keeps other people out of the folder instead.
     if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
-    openSettings(file).set({ server: 'http://evil.test', shortcut: 'N', openAtLogin: 'yes', other: 1 })
+    openSettings(file).set({ server: 'http://evil.test', shortcut: 'N', openAtLogin: 'yes', window: { width: 999999, height: 100.5 }, other: 1 })
     const after = openSettings(file).get()
     assert.deepEqual(after, { server: 'https://nyx.example.com', shortcut: '', openAtLogin: false, window: { width: 900, height: 700, x: 5, y: 6 } })
+    after.window.width = 1
+    assert.equal(openSettings(file).get().window.width, 900)
     assert.ok(!readFileSync(file, 'utf8').includes('other'))
     writeFileSync(file, '{')
     assert.deepEqual(openSettings(file).get(), DEFAULTS)
@@ -58,6 +60,8 @@ test('keeps good settings and forgets broken ones', () => {
   }
 })
 
-test('quotes the start command', () => {
+test('quotes the start command and rejects desktop-entry newline injection', () => {
   assert.equal(quote('/opt/My Nyx/100%'), '"/opt/My Nyx/100%%"')
+  assert.throws(() => quote('/opt/nyx\nExec=evil'), Error)
+  assert.throws(() => quote('/opt/nyx\0bad'), Error)
 })
