@@ -243,11 +243,17 @@ export class CredentialsVault {
     })
   }
 
-  /** Scrub any resolvable secret values (`>= 8` chars) from text before logging or returning to a model. */
+  /** Scrub any resolvable secret values (`>= 8` chars) and vault master keys from text before logging or returning to a model. */
   redact(text: string): string {
     if (text.length < 8) return text
     let sanitized = text
     const candidates = new Set<string>()
+    for (const keyBuf of [this.masterKey, ...this.otherKeys]) {
+      const hex = keyBuf.toString('hex')
+      if (hex.length >= 8) candidates.add(hex)
+      const b64 = keyBuf.toString('base64')
+      if (b64.length >= 8) candidates.add(b64)
+    }
     for (const v of this.secrets.values()) {
       if (v.length >= 8) candidates.add(v)
     }
@@ -259,7 +265,7 @@ export class CredentialsVault {
         candidates.add(v)
       }
     }
-    for (const secret of candidates) {
+    for (const secret of [...candidates].sort((a, b) => b.length - a.length)) {
       if (sanitized.includes(secret)) {
         sanitized = sanitized.replaceAll(secret, '[REDACTED]')
       }

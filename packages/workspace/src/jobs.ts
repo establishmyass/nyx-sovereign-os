@@ -11,7 +11,7 @@ import { Output, endGroup, runCommand } from './commands.ts'
 import { queryData } from './data-query.ts'
 import { extractDocumentText, isBinaryDocument } from './doc-extract.ts'
 import { doGit } from './git-ops.ts'
-import { assertSafeFilePath, buildSanitizedChildEnv, buildLoginShellArgs, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './sandbox.ts'
+import { assertSafeFilePath, buildSanitizedChildEnv, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './sandbox.ts'
 import type { JobName } from './types.ts'
 
 const MOST_TO_READ = 50_000_000
@@ -35,21 +35,43 @@ interface Program {
   exitCode: number | null
 }
 
-function searchFolder(root: string, query: string, most: number): Hit[] {
+function searchFolder(
+  root: string,
+  query: string,
+  most: number,
+  checkPath: (candidate: string) => string,
+): Hit[] {
   const hits: Hit[] = []
   const folders = [root]
+  const visitedDirs = new Set<string>()
   for (let folder = folders.pop(); folder !== undefined && hits.length < most; folder = folders.pop()) {
+    let safeFolder: string
+    try {
+      safeFolder = checkPath(folder)
+    } catch {
+      continue
+    }
+    if (visitedDirs.has(safeFolder)) continue
+    visitedDirs.add(safeFolder)
     let entries
-    try { entries = readdirSync(folder, { withFileTypes: true }) } catch { continue }
+    try { entries = readdirSync(safeFolder, { withFileTypes: true }) } catch { continue }
     for (const entry of entries) {
       if (hits.length >= most) break
       if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist') continue
-      const path = join(folder, entry.name)
-      if (entry.isDirectory()) { folders.push(path); continue }
-      if (!entry.isFile()) continue
+      const candidate = join(safeFolder, entry.name)
+      let safePath: string
       try {
-        if (statSync(path).size > 512_000) continue
-        hits.push(...hitsIn(path, readFileSync(path, 'utf8'), query).slice(0, most - hits.length))
+        safePath = checkPath(candidate)
+      } catch {
+        continue
+      }
+      if (entry.isDirectory()) { folders.push(safePath); continue }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue
+      try {
+        const st = statSync(safePath)
+        if (st.isDirectory()) { folders.push(safePath); continue }
+        if (!st.isFile() || st.size > 512_000) continue
+        hits.push(...hitsIn(safePath, readFileSync(safePath, 'utf8'), query).slice(0, most - hits.length))
       } catch { /* It can't be read, or it went away. */ }
     }
   }
@@ -82,7 +104,12 @@ export class WorkspaceJobs {
       case 'fs_list': return this.list(args)
       case 'fs_search': {
         const path = this.place(args.path)
-        return { path, hits: searchFolder(path, String(args.query ?? ''), Math.max(1, Math.min(200, Number(args.maxHits ?? 50)))) }
+        const confinement = this.options.confinementMode ?? 'open'
+        const most = Math.max(1, Math.min(200, Number(args.maxHits ?? 50) || 50))
+        return {
+          path,
+          hits: searchFolder(path, String(args.query ?? ''), most, candidate => assertSafeFilePath(candidate, this.options.root, confinement)),
+        }
       }
       case 'git_ops': return doGit(this.place(args.cwd), args, this.env, signal)
       case 'data_query': return queryData(args, path => this.place(path))
@@ -92,7 +119,7 @@ export class WorkspaceJobs {
 
   private command(args: Args, signal?: AbortSignal): Promise<unknown> {
     const cwd = this.place(args.cwd)
-    const { file, args: list } = wrapSandboxedCommand(this.options.sandboxMode ?? 'none', String(args.command ?? ''), cwd)
+    const { file, args: list } = wrapSandboxedCommand(this.options.sandboxMode ?? 'none', String(args.command ?? ''), this.options.root, { workingDir: cwd })
     return runCommand(file, list, { cwd, env: this.env, timeoutMs: Math.max(1000, Math.min(600_000, Number(args.timeoutMs ?? 60_000) || 60_000)), ...(signal === undefined ? {} : { signal }) })
   }
 
@@ -103,7 +130,8 @@ export class WorkspaceJobs {
       if (command === '') throw new Error('Say which command to start.')
       const cwd = this.place(args.cwd)
       const id = `proc_${++this.count}`
-      const child = spawn('bash', buildLoginShellArgs(cwd, command), { cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+      const { file, args: list } = wrapSandboxedCommand(this.options.sandboxMode ?? 'none', command, this.options.root, { workingDir: cwd })
+      const child = spawn(file, list, { cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
       const program: Program = { command, child, startedAt: Date.now(), stdout: new Output(), stderr: new Output(), exitCode: null }
       child.stdout.on('data', (chunk: Buffer) => { program.stdout.add(chunk) })
       child.stderr.on('data', (chunk: Buffer) => { program.stderr.add(chunk) })

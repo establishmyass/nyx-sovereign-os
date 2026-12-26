@@ -180,7 +180,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     label: 'Control your other computers, and locks and alarms at home',
     defaultAction: 'ask',
     rules: [
-      { toolPattern: '^(?:ssh_exec|mesh_dispatch|mesh_register_node)$' },
+      { toolPattern: '^(?:ssh_exec|mesh_dispatch|mesh_register_node|mesh_remove_node)$' },
       { toolPattern: '^mesh_iot_control$', argEquals: { mode: ['list_states', 'get_state'] }, exempt: true },
       { toolPattern: '^mesh_iot_control$', argEquals: { domain: LOW_RISK_HOME_DOMAINS }, exempt: true },
       { toolPattern: '^mesh_iot_control$' },
@@ -253,7 +253,7 @@ export function buildPolicyRules(
   groups: readonly PolicyGroup[] = DEFAULT_POLICY_GROUPS,
 ): SentinelRule[] {
   // "Never" also covers the harmless steps that otherwise need no question.
-  return groups.flatMap(group => group.rules.filter(rule => rule.exempt !== true || overrides[group.id] !== 'deny').map(({ exempt, ...matcher }) => ({
+  return groups.flatMap(group => group.rules.filter(rule => rule.exempt !== true || (overrides[group.id] ?? group.defaultAction) !== 'deny').map(({ exempt, ...matcher }) => ({
     ...matcher,
     action: exempt === true ? 'allow' as const : (overrides[group.id] ?? group.defaultAction),
     reason: group.reason,
