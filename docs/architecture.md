@@ -27,9 +27,9 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
 | `goals` | What she works on by herself until it is there, with a limit for each. |
-| `mesh` | The owner's other computers: pairing, commands over SSH, and models that run there. |
+| `mesh` | The owner's other computers: pairing, and commands over SSH. |
 | `web` | The app, its API and alerts by Web Push. |
-| `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |
+| `cli` | The command `nyx`: start, ask, back up, restore and check. |
 
 `apps/desktop` is the desktop app, a window around the same pages. It is the only part that uses Electron, and has a folder of its own for it.
 
@@ -62,7 +62,6 @@ For some things the best service changes every few months. Each of them has a sl
 | `search` | Finds pages for a question | SearXNG, Brave, Tavily, Exa, Firecrawl, and DuckDuckGo when nothing else is there |
 | `reader` | Reads a page that a plain request can't, because a program in it writes the text or the site turns servers away | Firecrawl, Tavily |
 | `mail-ways` | Opens mailboxes and hands mails over | IMAP with SMTP |
-| `model-hosts` | Runs an AI model on a computer of the owner | The paired computers |
 | `coding-agents` | Works on a task in a project, over the Agent Client Protocol | Claude Code, Codex, Gemini CLI |
 | `voice` | Turns speech into text, and text into speech | Programs that speak Wyoming, servers with OpenAI's speech addresses, OpenAI, Gemini |
 | `payments` | Makes an offer, pays it once, and says what became of it | None yet |

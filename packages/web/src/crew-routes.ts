@@ -4,9 +4,8 @@
  */
 
 import { parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
-import { writeJson, type AbilityRegistry, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
+import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
-import { MODELS_SLOT, type ModelHosts } from '@nyx-os/slots'
 import { SKILL_PICKS } from './ready-made.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
@@ -62,7 +61,6 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
           picks: SKILL_PICKS.map(({ id, name, about }) => ({ id, name, about, isAdded: agent().listSkills().some(skill => skill.name === name) })),
           changes: agent().listPendingSkillDiffs().map(showChange),
           helpers: agent().listTeammates().map(showHelper),
-          hasOwnModel: kernel.get<AbilityRegistry>('abilities')?.slot<ModelHosts>(MODELS_SLOT)?.ready.some(maker => maker.hosts().length > 0) === true,
         })
       },
     }),

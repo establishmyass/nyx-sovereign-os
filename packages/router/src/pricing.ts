@@ -5,17 +5,16 @@
 
 import type { ModelPricingRule } from './types.ts'
 
-const PC_GPU_PATTERN = /(?:^|[/:])(?:pc-gpu|ollama|vllm|sglang|lmstudio|local)(?:$|[/:])/i
+const OWN_SERVER_PATTERN = /(?:^|[/:])(?:ollama|vllm|sglang|lmstudio|local)(?:$|[/:])/i
 /** Default per-1M-token USD estimates synced from Dec-23-2026 `models.dev` via `yetone/magpie`. */
 export const DEFAULT_PRICING_RULES: readonly ModelPricingRule[] = [
-  // Flat-rate gateways, coding plans, free tiers & local GPU routes ($0 marginal cash)
+  // Flat-rate gateways, coding plans, free tiers & servers of the owner's own ($0 marginal cash)
   { pattern: 'kimi-code/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'glm-coding/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'zai-coding/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'volcengine-coding/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'qwen-token-plan', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'tencent-token-plan', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'pc-gpu', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'ollama', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'lmstudio', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
   { pattern: 'vllm', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
@@ -140,11 +139,11 @@ export function estimateUsageCostUsd(
 }
 
 /**
- * Return whether `(provider, model)` points at a local PC GPU / zero-cost self-hosted server.
+ * Return whether `(provider, model)` points at a server of the owner's own, which costs nothing.
  * @param provider - route provider id.
  * @param model - model identifier.
- * @returns `true` for zero-marginal-cost PC GPU routes.
+ * @returns `true` for routes without a price.
  */
-export function isPcGpuRoute(provider: string, model: string): boolean {
-  return PC_GPU_PATTERN.test(`${provider}/${model}`)
+export function isOwnServerRoute(provider: string, model: string): boolean {
+  return OWN_SERVER_PATTERN.test(`${provider}/${model}`)
 }

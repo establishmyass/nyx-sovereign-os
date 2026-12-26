@@ -56,14 +56,3 @@ export interface MeshDispatchResult {
   readonly output: string
   readonly truncated: boolean
 }
-
-/** Live local-PC GPU LLM bridge discovered from verified mesh heartbeats. */
-export interface PcGpuNodeEndpoint {
-  readonly nodeId: string
-  readonly nodeName: string
-  readonly platform: MeshPlatform
-  readonly llmEndpoint: string
-  readonly models: readonly string[]
-  readonly vramFreeMb?: number
-  readonly lastSeenAt: number
-}

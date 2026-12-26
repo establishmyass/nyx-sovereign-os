@@ -84,6 +84,7 @@ export class NyxAgentService extends BaseNyxService {
     const plans = new Plans(parts, live, chat)
     const idle = new IdleWork(parts, live)
     this.running = { parts, live, helpers, plans, idle }
+    if (parts.teammates.movedFromHome.length > 0) parts.settings?.set('helpersFromHome', parts.teammates.movedFromHome)
 
     this.disposers.push(
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => { live.noteQuestion(question) }),

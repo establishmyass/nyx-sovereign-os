@@ -173,7 +173,7 @@ describe('what she knows about her own tools', () => {
   it('starts without what most people never need, tells her that it exists, and switches it on by itself when it is connected', async () => {
     await boot()
     const isOn = (): string[] => os.abilities.list().filter(({ id }) => os.abilities.isOn(id)).map(({ id }) => id)
-    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'own-tools', 'computers', 'own-models'])
+    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'own-tools', 'computers'])
     expect(isOn()).not.toContain('computers')
     const names = all().map(tool => tool.name)
     expect(names.filter(name => /^(?:forge_|ssh_|mesh_|custom_)/.test(name))).toEqual([])

@@ -10,7 +10,7 @@ export type ProviderCategory =
   | 'frontier-vendor'
   | 'coding-plan'
   | 'cloud-relay'
-  | 'local-gpu'
+  | 'own-address'
 
 export interface CatalogModelSpec {
   readonly id: string
@@ -45,7 +45,6 @@ export interface ProviderPresetSpec {
   readonly anthropicBaseUrl?: string
   readonly baseUrlEnv?: string
   readonly apiKeyEnvs: readonly string[]
-  readonly defaultApiKey?: string
   readonly keyOptional?: boolean
   readonly flatRatePlan?: boolean
   readonly supportsLiveModels: boolean
@@ -119,7 +118,7 @@ const m = (
   ...(opts.cacheWritePerMillion === undefined ? {} : { cacheWritePerMillion: opts.cacheWritePerMillion }),
 })
 
-/** 27 providers, as they were on Dec 23, 2026. Prices and sizes come from `yetone/magpie` and `models.dev`. */
+/** 26 providers, as they were on Dec 23, 2026. Prices and sizes come from `yetone/magpie` and `models.dev`. */
 export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
   {
     id: 'anthropic',
@@ -713,32 +712,10 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     ],
   },
   {
-    id: 'pc-gpu',
-    name: 'Tunneled Home PC GPU',
-    shortName: 'PC GPU',
-    category: 'local-gpu',
-    protocol: 'openai',
-    baseUrl: 'http://127.0.0.1:21434/v1',
-    baseUrlEnv: 'SOVEREIGN_PC_LLM_URL',
-    apiKeyEnvs: ['SOVEREIGN_PC_LLM_API_KEY'],
-    defaultApiKey: 'local-pc',
-    keyOptional: true,
-    flatRatePlan: true,
-    supportsLiveModels: true,
-    docsUrl: 'https://github.com/establishmyass/nyx-sovereign-os',
-    note: 'Zero-egress home GPU routed via sovereign-pc-bridge',
-    models: [
-      m('local-model', 'PC GPU Auto Model', { contextWindow: 131_072, maxOutputTokens: 32_768 }),
-      m('gemma-4-31b-it', 'Gemma 4 31B IT (Local)', { contextWindow: 131_072, maxOutputTokens: 32_768, vision: true }),
-      m('qwen3.8-flash', 'Qwen3.8 Flash (Local)', { contextWindow: 131_072, maxOutputTokens: 32_768 }),
-      m('deepseek-v4-flash', 'DeepSeek V4 Flash (Local)', { contextWindow: 131_072, maxOutputTokens: 32_768 }),
-    ],
-  },
-  {
     id: 'ollama',
     name: 'Ollama',
     shortName: 'Ollama',
-    category: 'local-gpu',
+    category: 'own-address',
     protocol: 'openai',
     baseUrl: 'http://127.0.0.1:11434/v1',
     baseUrlEnv: 'OLLAMA_BASE_URL',
@@ -757,7 +734,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     id: 'lmstudio',
     name: 'LM Studio',
     shortName: 'LM Studio',
-    category: 'local-gpu',
+    category: 'own-address',
     protocol: 'openai',
     baseUrl: 'http://127.0.0.1:1234/v1',
     baseUrlEnv: 'LMSTUDIO_BASE_URL',
