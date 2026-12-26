@@ -40,6 +40,8 @@ export interface Turn {
   readonly session: SessionRecord
   /** The lasting helper that answers in this conversation. */
   readonly helper: TeammateRecord | undefined
+  /** Whose memory counts here. Somebody who works for a helper knows what that helper knows, and not more. */
+  readonly reader: string | undefined
   readonly role: ModelRoleId
   readonly actor: string
   readonly route: Route

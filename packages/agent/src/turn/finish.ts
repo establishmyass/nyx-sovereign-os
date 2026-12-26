@@ -125,7 +125,7 @@ async function runTool(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: 
       runId: run.id,
       callId,
       durable: run.durable,
-      ...(turn.helper === undefined ? {} : { helper: turn.helper.id }),
+      ...(turn.reader === undefined ? {} : { helper: turn.reader }),
       ...(turn.allowedTools === undefined ? {} : { allowedTools: turn.allowedTools }),
     })
   // This step ends after the restart, so leave it open.

@@ -34,7 +34,7 @@ import { settleNames } from './names.ts'
 import { firstWords, isYes, readList, readPage, type Page } from './page.ts'
 import { PromiseStore } from './promises.ts'
 import { RelationStore, ThingStore } from './relations.ts'
-import { canSee, folderOfScope, readFolder, seenBy, toScope, type MemoryScope } from './scopes.ts'
+import { canSee, folderOfScope, membersOf, readFolder, seenBy, toScope, type MemoryScope } from './scopes.ts'
 import { detectEmbeddedSecret, detectMemoryPoisoning, MemoryPoisoningError, MemorySecretError } from './secret-guard.ts'
 import { keywords } from './what-matters.ts'
 import type {
@@ -337,8 +337,8 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
   /** From now on this service reads every memory, and every search. Undefined turns it off, and nothing of its work stays. */
   useMeaning(service: MeaningService | undefined): void {
     this.meaning = service
-    if ((this.files.note('meaning') ?? '') === (service?.name ?? '')) return
-    this.db.exec('UPDATE memories SET dense_embedding = NULL')
+    if (service !== undefined && this.files.note('meaning') === service.name) return
+    this.db.exec('UPDATE memories SET dense_embedding = NULL WHERE dense_embedding IS NOT NULL')
     this.files.setNote('meaning', service?.name ?? '')
   }
 
@@ -487,7 +487,10 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     const known = input.id === undefined ? undefined : this.row(input.id)
     if (input.id !== undefined && known === undefined) throw new MemoryValidationError('That memory is gone already.')
     const scope = input.scope === undefined ? scopeOf(known) : toScope(input.scope)
-    const key = input.key?.trim() || (known === undefined ? undefined : keyOf(known) || undefined)
+    const wanted = input.key?.trim() || (known === undefined ? undefined : keyOf(known) || undefined)
+    // A name that another one has where this one goes stays with that one.
+    const isTaken = known !== undefined && wanted !== undefined && (this.rowWithKey(wanted, scope)?.id ?? known.id) !== known.id
+    const key = isTaken ? undefined : wanted
     const tags = [...new Set((input.tags ?? []).map(tag => tag.trim()).filter(tag => tag.length > 0))]
     assertCleanSecret('content', content)
     assertCleanSecret('key', key)
@@ -635,6 +638,8 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     const record = this.files.at(() => {
       // What takes its place is known to the same ones, unless somebody says otherwise.
       const input = { ...replacement, scope: replacement.scope ?? target.scope }
+      // Otherwise the others would lose what they know, and never hear why.
+      if (input.scope !== 'shared' && (target.scope === 'shared' || membersOf(target.scope).some(member => !membersOf(input.scope).includes(member)))) throw new MemoryValidationError('Others know the old one too. Save the new one without replacing it, or for all who know the old one.')
       // She saved the new words a moment ago, and says only now what they replace.
       const same = this.sameWords(input.content, input.scope, target.id)
       const fresh = same ?? newId(this.prefix)

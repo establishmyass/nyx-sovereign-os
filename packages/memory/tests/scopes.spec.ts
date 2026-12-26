@@ -53,6 +53,8 @@ describe('who of the family knows what', () => {
     expect((await use('editor', 'memory_recall', { address: 'nyx://' })).folders).toEqual(['nyx://identity (1)', 'nyx://teams/editor+primary/episodic (1)'])
     expect(await use(undefined, 'memory_forget', { idOrKey: own.id })).toEqual({ deleted: false })
     expect(await use('editor', 'memory_supersede', { oldIdOrKey: 'spring', category: 'knowledge', content: 'There is no spring' })).toContain('no memory "spring"')
+    // One bot doesn't take from the others what they know, by putting something of its own in the place.
+    expect(await use('scout', 'memory_remember', { content: 'The owner lives in Rome', replaces: memory.recall({ query: 'lives' })[0]!.record.id, onlyFor: 'me' })).toContain('Others know the old one too')
     // The same name for something of their own is no way in either.
     await use('editor', 'memory_remember', { content: 'Spring is a good time to print', category: 'knowledge', key: 'spring', onlyFor: 'me' })
     expect(memory.read(own.id)?.content).toContain('old mill')
