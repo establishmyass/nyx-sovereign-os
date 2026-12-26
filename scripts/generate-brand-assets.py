@@ -64,6 +64,7 @@ def render_tray_mono(out_path: Path, size: int, color: tuple[int, int, int, int]
 
 
 def main() -> None:
+    shutil.copyfile(SVG_PATH, ROOT / "packages/web/app/icons/icon.svg")
     render_svg_to_png(SVG_PATH, ROOT / "packages/web/app/icons/icon-512.png", 512)
     render_svg_to_png(SVG_PATH, ROOT / "packages/web/app/icons/icon-192.png", 192)
     render_svg_to_png(SVG_PATH, ROOT / "packages/web/app/icons/badge-96.png", 96)
@@ -77,7 +78,7 @@ def main() -> None:
 
     base = Image.open(ROOT / "apps/desktop/assets/icon.png").convert("RGBA")
     base.save(ROOT / "apps/desktop/assets/icon.ico", format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    print("Regenerated all Nyx PNG/ICO brand assets.")
+    print("Regenerated all Nyx PNG/ICO/SVG brand assets.")
 
 
 if __name__ == "__main__":
