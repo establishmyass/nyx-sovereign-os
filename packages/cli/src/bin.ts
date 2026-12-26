@@ -97,7 +97,7 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
 
 /** Her memory as files: where it is, and making the index anew from what stands in them. It works while she runs, too. */
 async function runMemoryCommand(argv: readonly string[]): Promise<void> {
-  const sub = argv[1] ?? 'status'
+  const sub = argv[1]?.startsWith('--') === false ? argv[1] : 'status'
   if (sub !== 'status' && sub !== 'rebuild') {
     console.error('Usage: nyx memory status | rebuild')
     process.exitCode = 1

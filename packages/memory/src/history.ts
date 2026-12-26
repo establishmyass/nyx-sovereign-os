@@ -102,6 +102,8 @@ export class MemoryHistory {
     makeRepository(this.place('.git'))
     // Git writes down there what it was doing when something went wrong, with the names of files.
     for (const name of readdirSync(this.place('.git'))) if (name.startsWith('fast_import_crash_')) rmSync(this.place('.git', name), { force: true })
+    // What a Git that was cut off held on to would stop every one after it.
+    for (const lock of ['index.lock', 'packed-refs.lock', 'refs/heads/main.lock']) rmSync(this.place('.git', lock), { force: true })
   }
 
   /** Bring in what isn't in the last commit yet: the first files, what was changed by hand, and what a stop cut off. */
