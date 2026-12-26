@@ -166,6 +166,8 @@ describe('the shield, when a model obeys a hostile text', () => {
     const isMarked = (sessionId: string): boolean => os.sentinel.hasOutsideText(sessionId)
     await chat('clean', 'Two files.')
     for (const role of ['user', 'assistant', 'tool']) expect((await raw('memory_recall', { number: numberOf('clean', role) }, 'clean')).output, role).not.toContain('SPOTLIGHT')
+    // Finding them by their words is no other way than opening them.
+    expect((await raw('memory_recall', { where: 'chats', query: 'two files' }, 'clean')).output).toMatch(/"from":"here"/)
     expect(isMarked('clean')).toBe(false)
     // In another chat nobody can tell any more where her words came from.
     expect((await raw('memory_recall', { number: numberOf('clean', 'assistant') }, 'clean2')).output).toContain('SPOTLIGHT')

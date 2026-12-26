@@ -21,18 +21,18 @@ const PIECE = 12_000
 const MOST_BEGINNINGS = 40
 
 /** The owner typed this message, and it brings no file along. */
-function isOwnersMessage({ store }: AgentParts, { sessionId, messageId }: { readonly sessionId: string, readonly messageId: number }): boolean {
+function isOwnersMessage({ store }: AgentParts, { sessionId, role, content }: StoredMessageRecord): boolean {
   if (store.getSession(sessionId)?.audience !== 'private' || MACHINE_CHATS.test(sessionId)) return false
-  const message = store.getMessage(messageId)
-  return message?.role === 'user' && !message.content.startsWith(PLAN_START) && !message.content.includes(DOCUMENT_START)
+  return role === 'user' && !content.startsWith(PLAN_START) && !content.includes(DOCUMENT_START)
 }
 
 /**
  * Who a message is from, as the shield reads it. `here`: it stands in the same work, and nothing says that a stranger
  * wrote it. The shield looks for itself whether that conversation holds text from outside.
  */
-function whoseIs(parts: AgentParts, { id, sessionId, content }: StoredMessageRecord, work: readonly string[]): { from?: 'owner' | 'here' } {
-  if (isOwnersMessage(parts, { sessionId, messageId: id })) return { from: 'owner' }
+function whoseIs(parts: AgentParts, message: StoredMessageRecord, work: readonly string[]): { from?: 'owner' | 'here' } {
+  const { sessionId, content } = message
+  if (isOwnersMessage(parts, message)) return { from: 'owner' }
   return reaches({ chats: false, work: work.slice(0, 1) }, sessionId) && !/SPOTLIGHT|<<<\n/.test(content) && !content.includes(DOCUMENT_START) ? { from: 'here' } : {}
 }
 
@@ -53,14 +53,14 @@ function openMessages(parts: AgentParts, { sessionId, allowedTools }: NyxToolCal
   if (to !== undefined && to > number) {
     const all = store.listMessagesAfter(message.sessionId, number - 1).filter(({ id }) => id <= to)
     const shown = all.slice(0, MOST_BEGINNINGS)
-    return { hits: shown.map(item => ({ ...show(item), begins: wholeOf(item).slice(0, 200) })), ...(all.length > shown.length ? { more: `Go on from #${all[shown.length]?.id}.` } : {}) }
+    return { hits: shown.map(item => ({ ...show(item), begins: wholeOf(item).slice(0, 200).toWellFormed() })), ...(all.length > shown.length ? { more: `Go on from #${all[shown.length]?.id}.` } : {}) }
   }
   const text = wholeOf(message)
   const pieces = Math.max(1, Math.ceil(text.length / PIECE))
   const at = Math.min(pieces, Math.max(1, piece))
   const pictures = at === 1 ? message.attachments?.filter(({ kind }) => kind === 'image') ?? [] : []
   return {
-    hits: [{ ...show(message), ...store.neighboursOf(message), ...(pieces === 1 ? {} : { part: at, parts: pieces }), text: text.slice((at - 1) * PIECE, at * PIECE) }],
+    hits: [{ ...show(message), ...store.neighboursOf(message), ...(pieces === 1 ? {} : { part: at, parts: pieces }), text: text.slice((at - 1) * PIECE, at * PIECE).toWellFormed() }],
     ...(pictures.length === 0 ? {} : { __nyxAttachments: pictures }),
   }
 }
@@ -112,7 +112,12 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
         if (number !== undefined) return openMessages(parts, callCtx, number, readNumber(args.to), readNumber(args.part) ?? 1)
         const reach = parts.store.reachOf(callCtx.sessionId, callCtx.allowedTools?.has(ONLY_OWN_WORK) === true)
         const hits = parts.store.searchMessages(String(args.query ?? ''), typeof args.limit === 'number' ? args.limit : 15, reach)
-        return { hits: hits.map(hit => ({ ...hit, ...(isOwnersMessage(parts, hit) ? { from: 'owner' } : {}) })) }
+        return {
+          hits: hits.map((hit) => {
+            const message = parts.store.getMessage(hit.messageId)
+            return { ...hit, ...(message === undefined ? {} : whoseIs(parts, message, reach.work)) }
+          }),
+        }
       },
     }),
     defineTool({
