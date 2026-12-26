@@ -14,6 +14,7 @@ import type { AgentParts } from '../parts.ts'
 import { createReceivedFilesTool } from '../received-files.ts'
 import type { TeammateRecord, UpsertTeammateInput } from '../teammates.ts'
 import { PLAN_START } from '../turn/marks.ts'
+import { createContextTool } from './context-tool.ts'
 import { createCoreWeapons } from './core-weapons.ts'
 import { createFindTools } from './find-tools.ts'
 import { createHelperTools } from './helper-tools.ts'
@@ -63,6 +64,7 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
     ...createHelperTools(parts, ctx.helpers, ctx.saveHelper),
     ...createSkillTools(parts.skills),
     ...createFindTools(parts, registry, absent),
+    createContextTool(parts),
     ...createLibraryTools({
       library,
       secret: ctx.shareSecret,

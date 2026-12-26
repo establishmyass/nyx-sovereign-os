@@ -1,0 +1,119 @@
+/**
+ * Where her notes on conversations are kept. A note stands in the place of the messages from one number to another. The
+ * messages themselves stay as they are.
+ * @module @nyx-os/agent/context-notes
+ */
+
+import type { DatabaseSync } from 'node:sqlite'
+
+/** A part of a conversation, by the numbers of its first and its last message. */
+export type Part = readonly [from: number, upTo: number]
+
+export interface ContextNote {
+  readonly from: number
+  readonly upTo: number
+  /** One, or several when older notes were folded together into this one. */
+  readonly parts: readonly Part[]
+  readonly text: string
+}
+
+interface NoteRow { readonly from_id: number, readonly up_to: number, readonly parts_json: string, readonly text: string }
+
+/** Every message but the ones that a note stands for. */
+export const NOT_IN_A_NOTE = 'NOT EXISTS (SELECT 1 FROM context_notes n WHERE n.session_id = messages.session_id AND messages.id BETWEEN n.from_id AND n.up_to)'
+
+export class ContextNotes {
+  private readonly db: DatabaseSync
+
+  constructor(db: DatabaseSync) {
+    this.db = db
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS context_notes (
+        session_id TEXT NOT NULL,
+        from_id INTEGER NOT NULL,
+        up_to INTEGER NOT NULL,
+        parts_json TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, from_id)
+      );
+      CREATE TABLE IF NOT EXISTS context_short (
+        session_id TEXT PRIMARY KEY,
+        up_to INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS context_told (
+        session_id TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        percent INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        PRIMARY KEY (session_id, message_id)
+      );
+    `)
+    this.takeOver()
+  }
+
+  /** Before, a conversation had one note on everything up to a message. It goes on as the first of several, and stays where it was for an older version. */
+  private takeOver(): void {
+    this.db.exec(`
+      INSERT INTO context_notes (session_id, from_id, up_to, parts_json, text, created_at)
+      SELECT old.session_id, MIN(messages.id), old.up_to, json_array(json_array(MIN(messages.id), old.up_to)), old.notes, old.updated_at
+      FROM conversation_notes old JOIN messages ON messages.session_id = old.session_id AND messages.id <= old.up_to
+      WHERE NOT EXISTS (SELECT 1 FROM context_notes n WHERE n.session_id = old.session_id)
+      GROUP BY old.session_id
+    `)
+  }
+
+  /** In the order in which they stand in the conversation. */
+  list(sessionId: string): ContextNote[] {
+    return (this.db.prepare('SELECT from_id, up_to, parts_json, text FROM context_notes WHERE session_id = ? ORDER BY from_id').all(sessionId) as unknown as NoteRow[])
+      .map(row => ({ from: row.from_id, upTo: row.up_to, parts: JSON.parse(row.parts_json) as Part[], text: row.text }))
+  }
+
+  /** Write a note down. It takes the place of the ones that lie within it. */
+  put(sessionId: string, { from, upTo, parts, text }: ContextNote): void {
+    this.db.exec('SAVEPOINT put_note')
+    try {
+      this.db.prepare('DELETE FROM context_notes WHERE session_id = ? AND from_id >= ? AND up_to <= ?').run(sessionId, from, upTo)
+      this.db.prepare('DELETE FROM context_told WHERE session_id = ?').run(sessionId)
+      this.db.prepare('INSERT INTO context_notes (session_id, from_id, up_to, parts_json, text, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(sessionId, from, upTo, JSON.stringify(parts), text, Date.now())
+    } catch (error) {
+      this.db.exec('ROLLBACK TO put_note')
+      throw error
+    } finally {
+      this.db.exec('RELEASE put_note')
+    }
+  }
+
+  /** The messages from this one on go away, and with them the notes on them. False when a note reaches into them from before. */
+  takeBackFrom(sessionId: string, messageId: number): boolean {
+    if (this.db.prepare('SELECT 1 FROM context_notes WHERE session_id = ? AND from_id < ? AND up_to >= ?').get(sessionId, messageId, messageId) !== undefined) return false
+    this.db.prepare('DELETE FROM context_notes WHERE session_id = ? AND from_id >= ?').run(sessionId, messageId)
+    this.db.prepare('DELETE FROM context_told WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
+    return true
+  }
+
+  forget(sessionId: string): void {
+    for (const table of ['context_notes', 'context_short', 'context_told', 'conversation_notes']) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId)
+  }
+
+  /** Up to this message, long results and arguments are read in short. It is remembered, so that they look the same with every step. */
+  shortUpTo(sessionId: string): number {
+    return (this.db.prepare('SELECT up_to FROM context_short WHERE session_id = ?').get(sessionId) as { up_to: number } | undefined)?.up_to ?? 0
+  }
+
+  setShortUpTo(sessionId: string, upTo: number): void {
+    if (upTo <= this.shortUpTo(sessionId)) return
+    this.db.prepare('DELETE FROM context_told WHERE session_id = ?').run(sessionId)
+    this.db.prepare('INSERT INTO context_short (session_id, up_to) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET up_to = excluded.up_to').run(sessionId, upTo)
+  }
+
+  /** What was said to her at the end of a message about how full it is. It stays there until there is room again, so that what follows doesn't change. */
+  told(sessionId: string): { readonly percent: number, readonly at: ReadonlyMap<number, string> } {
+    const rows = this.db.prepare('SELECT message_id AS id, percent, text FROM context_told WHERE session_id = ?').all(sessionId) as { id: number, percent: number, text: string }[]
+    return { percent: Math.max(0, ...rows.map(({ percent }) => percent)), at: new Map(rows.map(({ id, text }) => [id, text])) }
+  }
+
+  tell(sessionId: string, messageId: number, percent: number, text: string): void {
+    this.db.prepare('INSERT OR REPLACE INTO context_told (session_id, message_id, percent, text) VALUES (?, ?, ?, ?)').run(sessionId, messageId, percent, text)
+  }
+}

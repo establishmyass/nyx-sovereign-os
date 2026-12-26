@@ -1081,6 +1081,7 @@ const ZH = {
   'Note a promise': '记下承诺',
   'Keep a promise': '完成承诺',
   'Look in earlier chats': '查看以前的对话',
+  'Put a finished part aside, with a note': '把聊完的部分收起来，并留下笔记',
   'Plan something': '安排计划',
   'Look for the right tool': '寻找合适的工具',
   'Give a task to a helper': '把任务交给助手',

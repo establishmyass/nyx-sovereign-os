@@ -45,6 +45,7 @@ const STEPS = {
   memory_commitment_add: ['Note a promise', 'check', 'title'],
   memory_commitment_done: ['Keep a promise', 'check'],
   session_recall: ['Look in earlier chats', 'chat', 'query'],
+  context_fold: ['Put a finished part aside, with a note', 'list'],
   schedule_manage: ['Plan something', 'activity', 'prompt'],
   tool_search: ['Look for the right tool', 'spark', 'query'],
   attached_file: ['Get your file into her workspace', 'file'],
@@ -389,8 +390,8 @@ export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned =
       }
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File')),
       message === last && onEdit !== undefined ? h('div.tools', {}, iconButton('edit', 'Change this message', () => onEdit(message, wordsOf(message.content)))) : undefined))
-      // How she gets at a file is nothing that she remembered.
-      const inMind = (message.context ?? '').split('\n').filter((/** @type {string} */ line) => line !== '' && !line.startsWith('- They attached "'))
+      // How she gets at a file is nothing that she remembered, and neither are the steps of a skill.
+      const inMind = (message.context ?? '').split('## Skills that may fit this message')[0].split('\n').filter((/** @type {string} */ line) => line !== '' && !line.startsWith('- They attached "'))
       if (inMind.length > 0) {
         out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What she remembered')),
           h('ul.in-mind', {}, inMind.map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
