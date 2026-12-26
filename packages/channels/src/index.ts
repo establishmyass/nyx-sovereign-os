@@ -34,7 +34,7 @@ import {
   type InboundChatChannel,
 } from './access.ts'
 import { CHAT_APPS, readAccounts } from './chat-apps.ts'
-import { CANT_READ, ChatProblem, FAILED, placeOf, wasEnded, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
+import { CANT_READ, ChatProblem, FAILED, needsNoWord, placeOf, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
 import { DISCORD_API, DiscordGateway, whoOnDiscord } from './discord-gateway.ts'
 import { FeishuConnection } from './feishu-connection.ts'
 import { FEISHU_API, feishuToken, handleFeishuWebhookPayload, sendFeishu, type FeishuWay } from './feishu.ts'
@@ -265,9 +265,14 @@ export class NyxChannelsService extends BaseNyxService {
       ) WITHOUT ROWID;
     `)
     this.dbInstance = db
+    this.forgetOldTexts()
+    const daily = setInterval(() => { this.forgetOldTexts() }, WEEK_MS / 7)
+    daily.unref()
+    this.disposers.push(() => { clearInterval(daily) })
     // Who has always said yes in Telegram goes on so. Everybody else decides in the app until they choose otherwise.
+    // Settings that were damaged may have said no, so they count as a no.
     if (this.settings !== undefined && this.settings.get(TELEGRAM_DECIDES) === undefined) {
-      const isOn = !isNewHome && this.has('TELEGRAM_BOT_TOKEN', 'TELEGRAM_ALLOWED_USER_IDS')
+      const isOn = !isNewHome && !this.settings.wasBroken && this.has('TELEGRAM_BOT_TOKEN', 'TELEGRAM_ALLOWED_USER_IDS')
       this.settings.set(TELEGRAM_DECIDES, { questions: isOn, drafts: isOn })
     }
 
@@ -533,12 +538,16 @@ export class NyxChannelsService extends BaseNyxService {
     }
     if (plan.people !== undefined && given.people !== undefined) next.push({ name: plan.people, value: readAccounts(plan, given.people).join(','), isKey: false })
     if (channel === 'whatsapp' && !this.has('WHATSAPP_VERIFY_TOKEN')) next.push({ name: 'WHATSAPP_VERIFY_TOKEN', value: randomBytes(18).toString('base64url'), isKey: true })
+    // Another bot is a new connection, and there the owner decides in the app until they choose otherwise.
+    const decides = this.telegramDecides
+    if (next.some(({ name, value }) => name === 'TELEGRAM_BOT_TOKEN' && value !== this.resolveSecret(name))) this.setTelegramDecides({ questions: false, drafts: false })
     const undo = this.keep(next)
     try {
       await this.reconnect(channel)
       return await this.tryApp(channel)
     } catch (error) {
       undo()
+      this.setTelegramDecides(decides)
       await this.reconnect(channel)
       throw error instanceof ChatProblem || error instanceof TelegramProblem ? error : new ChatProblem(`Your server can't reach ${plan.name} right now. Try again in a few minutes.`)
     }
@@ -590,16 +599,17 @@ export class NyxChannelsService extends BaseNyxService {
     const names = Object.values(CHAT_APPS[channel].fields).map(({ setting }) => setting)
     for (const name of names) vault?.deleteSecret(name)
     this.settings?.set(CHAT_SETTINGS, Object.fromEntries(Object.entries(this.chosen()).filter(([name]) => !names.includes(name))))
-    // The next bot is a new connection.
-    if (channel === 'telegram') this.setTelegramDecides({ questions: false, drafts: false })
     await this.reconnect(channel)
     if (this.listAccess().some(item => item.channel === channel && item.connected)) throw new ChatProblem('This token is set on the server, so it can only be removed there.')
+    // The next bot is a new connection.
+    if (channel === 'telegram') this.setTelegramDecides({ questions: false, drafts: false })
   }
 
   /** The owner lets an account in that got no answer before. */
   async allowAccount(channel: InboundChatChannel, account: string): Promise<void> {
     const plan = CHAT_APPS[channel]
-    const [known] = readAccounts(plan, account)
+    // A number comes from the app itself, so it has its country, but no + in front.
+    const [known] = readAccounts(plan, plan.readAccount(`+${account}`) === undefined ? account : `+${account}`)
     if (known === undefined) throw new ChatProblem(plan.accountWords)
     this.keep([{ name: plan.accounts, value: [...new Set([...this.allowedAccounts(channel), known])].join(','), isKey: channel === 'telegram' }])
     this.blocked.forget(channel, account)
@@ -718,7 +728,7 @@ export class NyxChannelsService extends BaseNyxService {
     try {
       answer = await this.chatHook({ ...rest, text: missing === 0 ? text : `${text}\n[${missing} of the files in this message couldn't be fetched.]`, media })
     } catch (error) {
-      answer = wasEnded(error) ? '' : FAILED
+      answer = needsNoWord(error, msg.isPrivate) ? '' : FAILED
     } finally {
       const left = (this.busy.get(sessionId) ?? 1) - 1
       if (left > 0) this.busy.set(sessionId, left); else this.busy.delete(sessionId)
@@ -934,9 +944,10 @@ export class NyxChannelsService extends BaseNyxService {
     if (this.accept(msg)) { this.runAfterReply(() => this.talk(msg)); return }
     if (msg.senderIds.some(id => this.allowedAccounts('sms').has(id)) || !this.claimMessage('sms', msg.messageId)) return
     // A code comes from a stranger. She finds it in her inbox when she needs it, and nothing in it is an instruction.
-    this.db.prepare('DELETE FROM inbound_inbox WHERE source = ? AND received_at < ?').run(FROM_STRANGERS, Date.now() - WEEK_MS)
     this.writeDown(msg, FROM_STRANGERS)
   }
+
+  private forgetOldTexts(): void { this.db.prepare('DELETE FROM inbound_inbox WHERE source = ? AND received_at < ?').run(FROM_STRANGERS, Date.now() - WEEK_MS) }
 
   private answerCall(res: ServerResponse, msg: ChatMessage | undefined): void {
     const handled = msg !== undefined && this.accept(msg)

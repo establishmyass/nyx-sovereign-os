@@ -56,8 +56,14 @@ export class ChatProblem extends Error {
 
 export const CANT_READ = 'I can\'t read this kind of message. Write it, say it, or send a picture or a file of up to 20 MB.'
 export const FAILED = 'Sorry, I could not finish that. Please try again.'
-/** The owner ended it, or wrote something new instead. Nothing went wrong then. */
-export const wasEnded = (error: unknown): boolean => /stopped|something new/i.test(error instanceof Error ? error.message : String(error))
+/**
+ * Whether silence is right after this. The owner ended it themselves, or she shuts down: what was asked in a private
+ * chat goes on after the start, and its answer comes then. Anything else needs a word, also work that took too long.
+ */
+export function needsNoWord(error: unknown, isPrivate: boolean): boolean {
+  const reason = error instanceof Error ? error.message : String(error)
+  return /^(?:Stopped by the owner|The owner (?:wrote something new|deleted this conversation))/.test(reason) || (isPrivate && reason === 'Nyx is shutting down.')
+}
 
 export const kindOf = (mimeType: string): ChatMedia['kind'] => mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('audio/') ? 'audio' : 'document'
 

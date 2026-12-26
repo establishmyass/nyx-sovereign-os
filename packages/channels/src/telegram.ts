@@ -5,7 +5,7 @@
  */
 
 import type { ApprovalDecisionAction, PendingImApproval } from '@nyx-os/sentinel'
-import { CANT_READ, wasEnded, type ChatMedia } from './chat.ts'
+import { CANT_READ, needsNoWord, type ChatMedia } from './chat.ts'
 import { Backoff } from './live-connection.ts'
 import { splitMessage } from './pieces.ts'
 import type { TelegramPairing } from './telegram-pairing.ts'
@@ -509,8 +509,7 @@ export class TelegramBotBridge {
         })
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        // The owner stopped it, or wrote something new instead.
-        if (wasEnded(error)) return
+        if (needsNoWord(error, isPrivate)) return
         await this.sendMessage(chatId, isPrivate ? `I couldn't finish this. ${reason.slice(0, 300)}` : 'I couldn\'t finish this. Please try again later.')
         return
       }
@@ -553,6 +552,7 @@ export class TelegramBotBridge {
 
   /** Wait before the next try, unless she is ended meanwhile. */
   private rest(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve()
     return new Promise((resolve) => {
       const timer = setTimeout(done, this.backoff.next())
       function done(): void { clearTimeout(timer); signal.removeEventListener('abort', done); resolve() }
