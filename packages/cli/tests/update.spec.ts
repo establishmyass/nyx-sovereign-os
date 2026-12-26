@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -101,5 +101,53 @@ describe('an update on the server', () => {
     expect(said).toContain('changed by hand')
     expect(git(server, 'rev-parse', 'HEAD')).toBe(before)
     expect(['app.js', 'Caddyfile', 'new.js'].map(name => existsSync(join(server, name)) && readFileSync(join(server, name), 'utf8'))).toEqual(files)
+  })
+
+  it('goes back to the previous version and restores the backup when the new version fails to start', () => {
+    const before = git(server, 'rev-parse', 'HEAD')
+    commit(source, 'app.js', 'broken\n')
+    expect(update().ok && isNewest()).toBe(true)
+
+    const logFile = join(root, 'ctl.log')
+    const backupFile = join(root, 'backup.tar.gz')
+    writeFileSync(backupFile, 'saved-data')
+    const fakeCtl = join(root, 'fake-ctl')
+    writeFileSync(fakeCtl, `#!/usr/bin/env bash\necho "$*" >> "${logFile}"\n`)
+    chmodSync(fakeCtl, 0o755)
+
+    const script = INSTALL.replace(/\nnyx_main\n$/, `\nset -euo pipefail\nnyx_rollback "${fakeCtl}" "${before}" "${backupFile}" yes\n`)
+    const { status, stdout, stderr } = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NYX_DIR: server } })
+    expect(status).not.toBe(0)
+    expect(stdout + stderr).toContain('went back to her previous version')
+    expect(git(server, 'rev-parse', 'HEAD')).toBe(before)
+    expect(readFileSync(join(server, 'app.js'), 'utf8')).toBe('one\n')
+    expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual([
+      `restore ${backupFile}`,
+      'build',
+      'start',
+    ])
+  })
+
+  it('goes back without restoring data when the build fails before starting', () => {
+    const before = git(server, 'rev-parse', 'HEAD')
+    commit(source, 'app.js', 'broken-build\n')
+    expect(update().ok && isNewest()).toBe(true)
+
+    const logFile = join(root, 'ctl-build.log')
+    const backupFile = join(root, 'backup.tar.gz')
+    writeFileSync(backupFile, 'saved-data')
+    const fakeCtl = join(root, 'fake-ctl-build')
+    writeFileSync(fakeCtl, `#!/usr/bin/env bash\necho "$*" >> "${logFile}"\n`)
+    chmodSync(fakeCtl, 0o755)
+
+    const script = INSTALL.replace(/\nnyx_main\n$/, `\nset -euo pipefail\nnyx_rollback "${fakeCtl}" "${before}" "${backupFile}" no\n`)
+    const { status, stdout, stderr } = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NYX_DIR: server } })
+    expect(status).not.toBe(0)
+    expect(stdout + stderr).toContain('went back to her previous version')
+    expect(git(server, 'rev-parse', 'HEAD')).toBe(before)
+    expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual([
+      'build',
+      'start',
+    ])
   })
 })

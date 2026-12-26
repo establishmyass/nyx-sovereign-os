@@ -14,6 +14,8 @@ Nyx is built as three cleanly separated layers:
 4. **Never absorb**: weak approvals, open interfaces, sign-ins that pose as another product, anything with an unclear or stricter license, and Alma's name and artwork.
 5. **Data outlives code**: Every change of the core keeps memory, chats, settings and backups, and can be undone.
 
+The same rules hold for every other open source project. From closed products Nyx takes only ideas that their makers publish, never code.
+
 ## 3. Model-First & Unhobbling Principle
 The frontier model itself is the primary source of intelligence. Tools and plugins exist to empower it, never to handcuff it.
 - **No rigid workflows**: Do not hard-code multi-step state machines or forced reasoning pipelines.
