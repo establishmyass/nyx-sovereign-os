@@ -77,7 +77,7 @@ describe('@nyx-os/cli', () => {
     expect(hb.status).toBe(200)
 
     const endpoint = await os.llm.resolveEndpoint('pc-gpu/qwen4-32b')
-    expect(endpoint.baseUrl).toMatch(/^https?:\/\//)
+    expect(endpoint.baseUrl).toBe('http://127.0.0.1:21434/v1')
     expect(endpoint.model).toBe('qwen4-32b')
   })
 

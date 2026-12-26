@@ -66,7 +66,7 @@ describe('what she learned, and who she is', () => {
   it('ignores legacy persona presets from earlier versions while preserving names and custom wishes', () => {
     store.close()
     const db = new DatabaseSync(join(folder, 'memory.sqlite'))
-    db.prepare("INSERT INTO persona_profile VALUES ('default', 'Luna', '', 'hacker-girlfriend', 'passionate', 5, 'Answer in English.', 1)").run()
+    db.prepare("INSERT INTO persona_profile VALUES ('default', 'Luna', 'darling', 'hacker-girlfriend', 'passionate', 5, 'Answer in English.', 1)").run()
     db.close()
     store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192)
     const persona = store.getPersona()
