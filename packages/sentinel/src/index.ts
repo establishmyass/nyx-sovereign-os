@@ -418,15 +418,11 @@ export class NyxSentinelService extends BaseNyxService {
         const activeTaint = this.taintTracker.inspectSession(sessionId)
         // Thirty minutes count for the same kind of step on the same site, and not for all that this tool can do.
         // Every payment is about something else, so no yes to one covers the next.
-        const highRiskToolChange = req.toolName === 'forge_create_tool'
-          || req.toolName === 'mcp_connect_server'
-          || (req.toolName === 'forge_toggle_tool' && req.args.enabled === true)
         const isOnce = ownGroup === undefined
-          ? (this.touches(req.toolName, 'money', 'lasting') || highRiskToolChange)
+          ? (this.touches(req.toolName, 'money', 'lasting') || req.toolName === 'mcp_connect_server')
           : ownGroup.isOnce === true
-        const scopedTarget = req.toolName === 'forge_toggle_tool' ? String(req.args.name ?? req.args.toolName ?? req.args.id ?? '').trim() : ''
         const baseKind = ownGroup === undefined
-          ? (isOnce || scopedTarget === '' ? req.toolName : `${req.toolName}:${scopedTarget}`)
+          ? req.toolName
           : `${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()
         const kind = `${baseKind}${isOnce ? ONCE : ''}`
         const once = `${req.toolName}${ONCE}`
@@ -476,7 +472,7 @@ export class NyxSentinelService extends BaseNyxService {
             }, once)
           }
           // A chat app opens the links in a message by itself, to show what is behind them.
-          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : tool?.opens !== undefined ? tool.opens(req.args) : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
+          const opens = req.toolName.startsWith('mcp_') ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : tool?.opens !== undefined ? tool.opens(req.args) : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
           if (opens.some(address => this.couldCarry(sessionId, address, activeTaint.suspicious))) {
             return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', (approved) => {
               // The owner saw this very address, so a plan that opens it again tomorrow needn't ask again.
@@ -1168,7 +1164,7 @@ const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file
 /** Stands behind the name of a step when the question is about this one step alone. */
 const ONCE = ':once'
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|skill_history|teammate_manage|persona_tune|memory_remember|memory_supersede|memory_history|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over)|computer:hand_over)$/.test(toolName)
+const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|skill_history|teammate_manage|persona_tune|memory_remember|memory_supersede|memory_history|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over)|computer:hand_over)$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 

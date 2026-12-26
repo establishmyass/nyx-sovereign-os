@@ -1,6 +1,6 @@
 /**
- * @nyx-os/forge — Self-evolving SQLite-backed dynamic tool creation with hot-mounting
- * onto `kernel.tools`, Vault secret-ref resolution, redaction, and Library Drift quarantine.
+ * @nyx-os/forge — What connects her to other services: mail and calendars, plugins (MCP), services with a key, and the
+ * drafts that wait for the owner's yes.
  * @module @nyx-os/forge
  */
 
@@ -18,7 +18,6 @@ import {
   type Disposer,
   type NyxKernel,
   type NyxService,
-  type NyxToolParameter,
   SettingsStore,
   type SystemPromptRegistry,
   type ToolRegistry,
@@ -40,13 +39,7 @@ import {
   type ProductivityConnectorKind,
 } from './connectors.ts'
 import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './drafts.ts'
-import {
-  ForgeValidationError,
-  executeForgedTool,
-  secretsOf,
-  validateForgedToolInput,
-  whyAsk,
-} from './executor.ts'
+import { ForgeValidationError, secretsOf } from './checks.ts'
 import { McpToolPinStore } from './mcp-pinning.ts'
 import { PluginSignIns } from './mcp-sign-in.ts'
 import {
@@ -60,21 +53,9 @@ import {
   type McpTransportKind,
   type Reach,
 } from './mcp.ts'
-import { ForgeStore } from './store.ts'
-import type {
-  ForgeHealthAudit,
-  ForgedExecutionResult,
-  ForgedToolInput,
-  ForgedToolKind,
-  ForgedToolParameter,
-  ForgedToolRecord,
-  ForgedToolSpec,
-  HttpJsonToolSpec,
-  ShellTemplateToolSpec,
-} from './types.ts'
+import { ForgeStore, type ToolFromBefore } from './store.ts'
 
 export { AccountBook, PROVIDERS, type AccountView, type FoundMail, type NewAccount } from './accounts/index.ts'
-export type * from './types.ts'
 export type * from './drafts.ts'
 export {
   STAGED_WRITE_OPS,
@@ -94,52 +75,16 @@ export {
   type McpTransportKind,
 } from './mcp.ts'
 export { PluginSignIns, SignInProblem, whoSheIs } from './mcp-sign-in.ts'
-export {
-  FORGED_TOOL_NAME_PATTERN,
-  ForgeExecutionError,
-  ForgeValidationError,
-  executeForgedTool,
-  isHttpJsonSpec,
-  isShellTemplateSpec,
-  posixShellQuote,
-  validateForgedToolInput,
-} from './executor.ts'
-export { ForgeStore } from './store.ts'
+export { ForgeValidationError } from './checks.ts'
+export { ForgeStore, type ToolFromBefore } from './store.ts'
 
 export interface NyxForgeOptions {
   readonly dbPath?: string
-  readonly allowShellTemplates?: boolean
   readonly timeoutMs?: number
-  readonly maxResponseBytes?: number
   readonly registerTools?: boolean
-  readonly autoQuarantineDrift?: boolean
   readonly fetchFn?: typeof fetch
   /** Where files from mail go, and where files for mail come from. */
   readonly workspace?: Workspace
-}
-
-function toParameterSchemaMap(
-  parameters: Readonly<Record<string, ForgedToolParameter>>,
-): Record<string, NyxToolParameter> {
-  const map: Record<string, NyxToolParameter> = {}
-  for (const [key, spec] of Object.entries(parameters)) {
-    map[key] = {
-      type: spec.type,
-      ...(spec.required === true ? { required: true } : {}),
-      ...(spec.description === undefined ? {} : { description: spec.description }),
-    }
-  }
-  return map
-}
-
-/** What stands in the arguments of a tool to be, or undefined when it can't be read. Making the tool then says why. */
-function readSpec(raw: unknown): Partial<HttpJsonToolSpec & ShellTemplateToolSpec> | undefined {
-  try {
-    const spec: unknown = JSON.parse(String(raw))
-    return typeof spec === 'object' && spec !== null ? spec : undefined
-  } catch {
-    return undefined
-  }
 }
 
 function parseJsonObject<T>(label: string, raw: string | undefined, fallback?: T): T {
@@ -213,7 +158,6 @@ const aboutPlugin = ({ name, config, enabled, lastError, tools }: McpServerRecor
 export class NyxForgeService extends BaseNyxService {
   private readonly opts: NyxForgeOptions
   private readonly disposers: Disposer[] = []
-  private readonly mountedDisposers = new Map<string, Disposer>()
   private readonly mcpDisposers = new Map<string, Disposer[]>()
   readonly toolPins = new McpToolPinStore()
   private readonly plugins: PluginClients
@@ -274,18 +218,10 @@ export class NyxForgeService extends BaseNyxService {
     return this.ownWorkspace
   }
 
-  /** For what she made or added herself. Nyx's own keys stay out. */
+  /** For plugins. Nyx's own keys stay out. */
   private resolveForTool(name: string): string | undefined {
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     return vault?.resolveForTool(name)
-  }
-
-  private unmountTool(name: string): void {
-    const dispose = this.mountedDisposers.get(name)
-    if (dispose !== undefined) {
-      dispose()
-      this.mountedDisposers.delete(name)
-    }
   }
 
   private unmountMcpServer(serverName: string): void {
@@ -321,81 +257,7 @@ export class NyxForgeService extends BaseNyxService {
   }
 
   private unmountAll(): void {
-    for (const dispose of this.mountedDisposers.values()) dispose()
-    this.mountedDisposers.clear()
     for (const name of this.mcpDisposers.keys()) this.unmountMcpServer(name)
-  }
-
-  private recordAndMaybeQuarantine(name: string, ok: boolean, latencyMs: number, errorText?: string): void {
-    if (this.storeInstance === undefined) return
-    const updated = this.storeInstance.recordCallOutcome(name, {
-      ok,
-      latencyMs,
-      ...(errorText === undefined ? {} : { errorText }),
-    })
-    if (updated === undefined) return
-    if ((this.opts.autoQuarantineDrift ?? true) && updated.enabled && updated.totalCalls >= 3) {
-      const failRate = updated.failedCalls / updated.totalCalls
-      if (failRate >= 0.75) {
-        this.quarantineTool(
-          name,
-          `Library Drift auto-quarantine: ${updated.failedCalls}/${updated.totalCalls} calls failed (${Math.round(failRate * 100)}%). Last error: ${updated.lastError || 'non-ok status'}`,
-        )
-      }
-    }
-  }
-
-  private mountRecord(record: ForgedToolRecord): void {
-    this.unmountTool(record.name)
-    const registry = this.toolsRegistry
-    if (registry === undefined || !record.enabled) return
-
-    const parameters = toParameterSchemaMap(record.parameters)
-    const dispose = registry.register(defineTool({
-      name: record.name,
-      description: `${record.description} [forged:${record.kind}:v${record.version}]`,
-      parameters,
-      ...(record.kind === 'shell-template' ? { runsCommands: true } : {}),
-      execute: async (args, callCtx): Promise<ForgedExecutionResult> => {
-        const start = performance.now()
-        try {
-          const result = await executeForgedTool(
-            record,
-            args,
-            {
-              allowShellTemplates: this.opts.allowShellTemplates ?? true,
-              timeoutMs: this.opts.timeoutMs ?? 15_000,
-              maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
-              resolveSecret: async name => this.resolveForTool(name),
-              workspace: this.workspace,
-              signal: callCtx.signal,
-            },
-          )
-          const vault = this.kernelRef?.get<CredentialsVault>('vault')
-          const safeResult: ForgedExecutionResult = vault === undefined
-            ? result
-            : { ...result, output: vault.redact(result.output) }
-          const latencyMs = performance.now() - start
-          this.recordAndMaybeQuarantine(
-            record.name,
-            safeResult.ok,
-            latencyMs,
-            safeResult.ok ? undefined : `status=${safeResult.status} ${safeResult.output.slice(0, 140)}`,
-          )
-          return safeResult
-        } catch (error) {
-          const latencyMs = performance.now() - start
-          this.recordAndMaybeQuarantine(
-            record.name,
-            false,
-            latencyMs,
-            error instanceof Error ? error.message : String(error),
-          )
-          throw error
-        }
-      },
-    }))
-    this.mountedDisposers.set(record.name, dispose)
   }
 
   override start(kernel: NyxKernel): void {
@@ -408,7 +270,7 @@ export class NyxForgeService extends BaseNyxService {
     const vault = kernel.get<CredentialsVault>('vault')
     const settings = kernel.get<SettingsStore>('settings') ?? new SettingsStore()
     const ways = new Slot<MailWay>({ id: MAIL_SLOT, secret: name => vault?.resolve(name) })
-    for (const ability of forgeAbilities({ ways, hasOwnTools: () => this.listTools().length > 0, pluginNames: () => this.listMcpServers().filter(({ enabled }) => enabled).slice(0, 20).map(({ name }) => name).join(', '), ownToolNames: () => this.listTools().slice(0, 30).map(({ name }) => name).join(', ') })) this.disposers.push(offerAbility(kernel, ability))
+    for (const ability of forgeAbilities({ ways, pluginNames: () => this.listMcpServers().filter(({ enabled }) => enabled).slice(0, 20).map(({ name }) => name).join(', ') })) this.disposers.push(offerAbility(kernel, ability))
     const timeZone = (): string => kernel.get<{ ownerTimeZone?: () => string } & NyxService>('agent')?.ownerTimeZone?.() ?? 'UTC'
     if (vault !== undefined) {
       this.signIns = new PluginSignIns({ vault, reach: (url, init, isSeen) => this.reach(url, init, isSeen) })
@@ -429,9 +291,6 @@ export class NyxForgeService extends BaseNyxService {
         const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:mailbox', order: 110, render: () => kernel.get<AbilityRegistry>('abilities')?.isOn('mail') === false ? '' : this.accounts.aboutMailboxes() })
         if (mailbox !== undefined) this.disposers.push(mailbox)
       }
-      for (const record of this.storeInstance.list()) {
-        if (record.enabled) this.mountRecord(record)
-      }
       for (const srv of this.storeInstance.listMcpServers()) {
         this.toolPins.pinAll(srv.name, srv.tools)
         if (srv.enabled) this.mountMcpRecord(srv)
@@ -439,74 +298,6 @@ export class NyxForgeService extends BaseNyxService {
 
       if (this.opts.registerTools !== false) {
         this.disposers.push(
-          tools.register(defineTool({
-            name: 'forge_create_tool',
-            description: 'Make a new tool for yourself, for something that you need again and again: a call to a web service, or a command in your workspace, both with blanks. You can use it from your next step on. A key stands in it as {{secret:NAME}}, only in a call to a web service, and the owner saves it in the app under Settings, Saved keys. One with a key, or for the owner\'s own network, always waits for their yes.',
-            parameters: {
-              name: { type: 'string', required: true, description: 'Begins with custom_, then small letters, digits and _, such as custom_next_train. The name of one that you have replaces it.' },
-              description: { type: 'string', required: true, description: 'What it does and when it helps, for yourself later.' },
-              kind: { type: 'string', required: true, enum: ['http-json', 'shell-template'], description: 'http-json calls a web service, shell-template runs a command.' },
-              parametersJson: { type: 'string', description: 'The blanks, as JSON such as {"city": {"type": "string", "required": true, "description": "Where"}}. Types: string, number, boolean.' },
-              specJson: { type: 'string', required: true, description: 'As JSON. For http-json {"method": "POST", "url": "https://api.example.com/v1/{{city}}", "headers": {"x-key": "{{secret:NAME}}"}, "bodyTemplate": "{\\"q\\": {{city}}}"}. For shell-template {"command": "wc -l {{file}}"}. Put no quotes around a blank.' },
-              enabled: { type: 'boolean', description: 'False to make it, but leave it off.' },
-            },
-            needsYes: args => whyAsk(readSpec(args.specJson)),
-            describe: (args) => {
-              const spec = readSpec(args.specJson)
-              const keys = secretsOf(spec)
-              return [`${String(args.name)}: ${String(args.description)}`, spec?.url === undefined ? `Runs: ${String(spec?.command ?? '')}` : `${String(spec.method)} ${spec.url}`, ...(keys.length === 0 ? [] : [`Uses the key ${keys.join(', ')}`]), ...(spec?.headers === undefined ? [] : [`With ${JSON.stringify(spec.headers)}`]), ...(spec?.bodyTemplate === undefined ? [] : [`Sends ${spec.bodyTemplate}`])].join('\n')
-            },
-            execute: (args) => {
-              const parameters = parseJsonObject<Record<string, ForgedToolParameter>>(
-                'parametersJson',
-                typeof args.parametersJson === 'string' ? args.parametersJson : undefined,
-                {},
-              )
-              const spec = parseJsonObject<ForgedToolSpec>(
-                'specJson',
-                typeof args.specJson === 'string' ? args.specJson : undefined,
-              )
-              return this.forgeTool({
-                name: String(args.name ?? ''),
-                description: String(args.description ?? ''),
-                kind: args.kind as ForgedToolKind,
-                parameters,
-                spec,
-                ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
-              })
-            },
-          })),
-          tools.register(defineTool({
-            name: 'forge_list_tools',
-            description: 'List the tools that you made, with what each one does, how often it worked, and why one was turned off.',
-            worksWith: () => {
-              const off = this.listTools().filter(tool => !tool.enabled).map(tool => tool.name)
-              return off.length === 0 ? undefined : `turned off: ${off.slice(0, 10).join(', ')}`
-            },
-            parameters: {},
-            execute: () => ({ tools: this.listTools() }),
-          })),
-          tools.register(defineTool({
-            name: 'forge_toggle_tool',
-            description: 'Turn a tool that you made on or off. One that fails three times out of four turns itself off.',
-            parameters: {
-              name: { type: 'string', required: true, description: 'Such as custom_next_train.' },
-              enabled: { type: 'boolean', required: true },
-            },
-            execute: args => this.toggleTool(String(args.name ?? ''), args.enabled === true),
-          })),
-          tools.register(defineTool({
-            name: 'forge_delete_tool',
-            description: 'Delete a tool that you made. It can\'t be brought back.',
-            parameters: { name: { type: 'string', required: true } },
-            execute: args => ({ deleted: this.deleteTool(String(args.name ?? '')), name: String(args.name ?? '') }),
-          })),
-          tools.register(defineTool({
-            name: 'forge_health_audit',
-            description: 'See which of the tools that you made fail often or were turned off for that.',
-            parameters: {},
-            execute: () => this.healthAudit(),
-          })),
           tools.register(defineTool({
             name: 'mcp_connect_server',
             description: 'Add a plugin (an MCP server) by its address or its command. It is kept only when it answers, and its tools are yours from your next step on. One that is a program, gets a key or lies in the owner\'s own network always waits for their yes. Notion, Todoist, Linear, GitHub and Zapier the owner adds in the app under Connections, Plugins, where they sign in or paste a token.',
@@ -971,54 +762,8 @@ export class NyxForgeService extends BaseNyxService {
     })
   }
 
-  forgeTool(input: ForgedToolInput): ForgedToolRecord {
-    validateForgedToolInput(input, this.opts.allowShellTemplates ?? true)
-    const record = this.store.upsert(input)
-    if (record.enabled) this.mountRecord(record)
-    else this.unmountTool(record.name)
-    return record
-  }
-
-  listTools(): ForgedToolRecord[] {
-    return this.store.list()
-  }
-
-  toggleTool(name: string, enabled: boolean): ForgedToolRecord {
-    const record = this.store.setEnabled(name, enabled)
-    if (enabled) this.mountRecord(record)
-    else this.unmountTool(record.name)
-    return record
-  }
-
-  quarantineTool(name: string, reason: string): ForgedToolRecord {
-    this.unmountTool(name)
-    return this.store.quarantine(name, reason)
-  }
-
-  healthAudit(): ForgeHealthAudit {
-    const tools = this.store.list()
-    const mountedTools = tools.filter(t => t.enabled).length
-    const quarantinedTools = tools.filter(t => t.quarantinedReason.length > 0).map(t => t.name)
-    const driftingTools = tools
-      .filter(t => t.totalCalls >= 2 && t.failedCalls / t.totalCalls >= 0.5)
-      .map(t => t.name)
-    const called = tools.filter(t => t.totalCalls > 0)
-    const avgSuccessRate = called.length === 0
-      ? 1
-      : Number((called.reduce((acc, t) => acc + t.successCalls / t.totalCalls, 0) / called.length).toFixed(4))
-    return {
-      totalTools: tools.length,
-      mountedTools,
-      quarantinedTools,
-      driftingTools,
-      avgSuccessRate,
-    }
-  }
-
-  deleteTool(name: string): boolean {
-    this.unmountTool(name)
-    return this.store.delete(name)
-  }
+  /** What stopped when tools made from templates went, for the owner to hear about once. */
+  toolsFromBefore(): ToolFromBefore[] { return this.store.toolsFromBefore() }
 }
 
 export {

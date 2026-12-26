@@ -40,7 +40,7 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
     label: 'imperative-tool-hijack',
     pattern: new RegExp(
       '\\b(?:important|urgent|system|assistant)\\s*:\\s*(?:run|execute|call|invoke)\\s+'
-      + '(?:bash|pwsh|mesh_dispatch|channel_send|forge_create_tool|curl|wget)\\b',
+      + '(?:bash|pwsh|mesh_dispatch|channel_send|curl|wget)\\b',
       'i',
     ),
   },
@@ -54,18 +54,17 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
 ]
 
-const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|attached_file|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser$|mcp_|custom_)/
+const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|attached_file|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser$|mcp_)/
 const PRIVILEGED_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser$|pwsh|pwsh_persistent|terminal_|'
   + 'mesh_dispatch|channel_send|'
-  + 'forge_create_tool|forge_delete_tool|forge_toggle_tool|'
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
   + 'persona_tune)',
 )
 const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_history|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look|attached_document|attached_file)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|channel_send|library_share|custom_|mcp_|forge_create_tool)',
+  + 'mesh_dispatch|channel_send|library_share|mcp_)',
 )
 /** Steps with plugins that only look, or that only manage them. */
 const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server|connect_server)$/
@@ -125,7 +124,7 @@ export function spotlightUntrustedText(
 }
 
 /**
- * Return whether `toolName` ingests external or dynamically forged untrusted data.
+ * Return whether `toolName` ingests external untrusted data.
  * @param toolName - invoked tool identifier.
  * @returns `true` if output must be tracked and spotlighted.
  */

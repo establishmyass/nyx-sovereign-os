@@ -6,7 +6,7 @@ import type { SettingsStore } from '@nyx-os/kernel'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
-describe('a home from before the smart home and the model on the owner\'s computer went', () => {
+describe('a home from before the smart home, tools from templates and the model on the owner\'s computer went', () => {
   let folder: string
   let os: NyxOsInstance
 
@@ -15,6 +15,7 @@ describe('a home from before the smart home and the model on the owner\'s comput
     await os.listen()
   }
   const headers = { authorization: 'Bearer app-token-0123456789' }
+  const post = async (path: string, body: object = {}): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })).json()
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
   /** Write into a database as the version before did. */
   const before = (name: string, sql: string): void => { const db = new DatabaseSync(join(folder, 'state', `${name}.sqlite`)); db.exec(sql); db.close() }
@@ -47,5 +48,35 @@ describe('a home from before the smart home and the model on the owner\'s comput
     expect((await get('/api/nyx')).policy.find((item: { id: string }) => item.id === 'devices').choice).toBe('allow')
     expect(os.kernel.require<SettingsStore>('settings').get('policy')).toMatchObject({ 'own-requests': 'deny' })
     expect(os.vault.resolve('HOME_ASSISTANT_TOKEN')).toBe('a-token-123')
+  })
+
+  it('tells the owner once which tools and helpers changed, and keeps the tools for a way back', async () => {
+    os.agent.upsertTeammate({ id: 'ada', name: 'Ada', role: 'companion', personaPrompt: 'You add.' })
+    expect((await get('/api/setup/notice')).notice?.kind).not.toBe('stopped-tools')
+    await os.shutdown()
+    before('agent', "UPDATE teammates SET role = 'private-local'")
+    before('forge', `
+      CREATE TABLE forged_tools (name TEXT PRIMARY KEY, description TEXT NOT NULL, kind TEXT NOT NULL, parameters_json TEXT NOT NULL, spec_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO forged_tools VALUES
+        ('custom_disk_space', 'How full the disk is', 'shell-template', '{}', '{"command":"df -h"}', 1, 1, 1),
+        ('custom_morning_train', 'When the next train leaves', 'http-json', '{}', '{"method":"GET","url":"https://trains.example/next"}', 1, 1, 1),
+        ('custom_old', 'Was off already', 'shell-template', '{}', '{"command":"date"}', 0, 1, 1);`)
+    await boot()
+
+    expect(os.tools.listAll().filter(({ name }) => /^(?:custom|forge)_/.test(name))).toEqual([])
+    const { notice } = await get('/api/setup/notice')
+    expect(notice).toMatchObject({ kind: 'stopped-tools', words: 'Disk space, Morning train' })
+    expect(notice.tools).toEqual([{ name: 'Disk space', about: 'How full the disk is', does: 'df -h' }, { name: 'Morning train', about: 'When the next train leaves', does: 'GET https://trains.example/next' }])
+    await post('/api/setup/hide', { kind: 'stopped-tools' })
+    expect((await get('/api/setup/notice')).notice).toMatchObject({ kind: 'moved-helpers', words: 'Ada' })
+    await post('/api/setup/hide', { kind: 'moved-helpers' })
+    const last = (await get('/api/setup/notice')).notice
+    await os.shutdown()
+    await boot()
+    expect((await get('/api/setup/notice')).notice).toEqual(last)
+    expect(last?.kind).toBe('open')
+    const db = new DatabaseSync(join(folder, 'state', 'forge.sqlite'))
+    expect(db.prepare('SELECT count(*) AS n FROM forged_tools WHERE enabled = 1').get()).toEqual({ n: 2 })
+    db.close()
   })
 })

@@ -64,7 +64,7 @@ function withLastStepNote({ lastStepNote, lostAnswers }: Turn, messages: readonl
 function toolsFor({ tools, received, foundTools, abilities, options }: AgentParts, turn: Turn): NyxToolSchema[] {
   const { session, allowedTools, toolsThere } = turn
   const all = tools?.list() ?? []
-  // What her last step brought, a tool of her own or a plugin, she wants to use now.
+  // What her last step brought, such as a plugin, she wants to use now.
   if (toolsThere !== undefined) foundTools.add(session.id, all.map(({ name }) => name).filter(name => !toolsThere.has(name)).slice(0, 16))
   turn.toolsThere = new Set(all.map(({ name }) => name))
   // Most chats have no file, so there it would only cost attention.

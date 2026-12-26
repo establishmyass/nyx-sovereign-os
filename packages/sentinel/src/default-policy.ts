@@ -55,7 +55,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'turbo',
     label: 'Turbo',
-    summary: 'Run commands, edit files, manage tools, and send routine messages autonomously; still ask before spending money or controlling other computers.',
+    summary: 'Run commands, edit files, add plugins, and send routine messages autonomously; still ask before spending money or controlling other computers.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -104,7 +104,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
       // A project's own hooks run with a commit, and with a change of branch.
       { toolPattern: '^git_ops$', argEquals: { op: ['commit'] } },
       { toolPattern: '^git_ops$', argEquals: { op: ['branch'] }, argPresent: ['branch'] },
-      // Any other tool that starts a shell, such as a `custom_*` shell template.
+      // Any other tool that starts a shell.
       { toolPattern: '', runsCommands: true },
     ],
     reason: 'She wants to run a command on the server.',
@@ -120,13 +120,12 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
   {
     id: 'tools',
-    label: 'Add tools and plugins',
+    label: 'Add plugins',
     defaultAction: 'ask',
     rules: [
-      { toolPattern: '^(?:forge_create_tool|mcp_connect_server)$' },
-      { toolPattern: '^forge_toggle_tool$', argEquals: { enabled: [true] } },
+      { toolPattern: '^mcp_connect_server$' },
     ],
-    reason: 'She wants to add a tool or plugin that can act on its own.',
+    reason: 'She wants to add a plugin that can act on its own.',
   },
   {
     id: 'messages',

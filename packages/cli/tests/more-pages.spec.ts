@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
-describe('the pages for more providers, saved keys, the log and her own tools', () => {
+describe('the pages for more providers, saved keys and the log', () => {
   let folder: string
   let standin: DeepSeekStandin
   let os: NyxOsInstance
@@ -146,19 +146,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     const after = await get('/api/log')
     expect(after.outside).toEqual([])
     expect(after.chain.ok).toBe(true)
-  })
-
-  it('shows the tools that she made, and turns them off', async () => {
-    os.forge.forgeTool({ name: 'custom_morning_train', description: 'When the next train leaves', kind: 'http-json', parameters: {}, spec: { method: 'GET', url: 'https://trains.example/next', headers: { authorization: 'Bearer {{secret:TRAIN_KEY}}' } } })
-    os.forge.forgeTool({ name: 'custom_disk_space', description: 'How full the disk is', kind: 'shell-template', parameters: {}, spec: { command: 'df -h' } })
-    const { tools } = await get('/api/own-tools')
-    expect(tools).toContainEqual({ name: 'custom_morning_train', about: 'When the next train leaves', runsCommand: false, does: 'GET https://trains.example/next', isOn: true, used: 0, failed: 0, problem: '' })
-    expect(tools).toContainEqual(expect.objectContaining({ name: 'custom_disk_space', runsCommand: true, does: 'df -h' }))
-    expect(os.tools.get('custom_disk_space')).toBeDefined()
-    expect((await post('/api/own-tools/switch', { name: 'custom_disk_space', on: false })).isOn).toBe(false)
-    expect(os.tools.get('custom_disk_space')).toBeUndefined()
-    expect((await post('/api/own-tools/delete', { name: 'custom_disk_space' })).removed).toBe(true)
-    expect((await post('/api/own-tools/delete', { name: 'custom_disk_space' })).error).toBe('This tool is gone.')
   })
 
   it('pairs a computer and keeps her look without the old address', async () => {
