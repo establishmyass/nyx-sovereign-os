@@ -26,5 +26,5 @@ export const ownAbilities = ({ search, reader }: WebSlots): readonly Ability[] =
   { id: 'helpers', order: 90, name: 'Helpers', about: 'Gives parts of a job to helpers that work beside her.', tools: /^(?:subagent_|teammate_)/, words: /\b(?:helpers?|teammates?|in parallel|delegate)\b|助手|帮手|分头/ },
   { id: 'skills', order: 100, name: 'Skills', about: 'Remembers how a kind of job is done well, and does it the same way again.', tools: /^skill_/, words: /\bskills?\b|技能/ },
   { id: 'server', order: 160, name: 'The server', about: 'Looks after the server that she runs on.', tools: /^(?:server_|pulse_status$)/, words: /\b(?:server|disk|cpu|memory usage|updates?|reboot|restart|firewall|ports?)\b|服务器|磁盘|内存|重启|更新|防火墙/ },
-  { id: 'safety', order: 190, name: 'Safety and saved keys', about: 'Finds her own tools, and knows which keys are saved and what waits for you.', tools: /^(?:tool_search$|vault_|sentinel_)/, isFixed: true, words: /\b(?:api keys?|saved keys?|approvals?|safety log)\b|密钥|审批/ },
+  { id: 'safety', order: 190, name: 'Safety and saved keys', about: 'Finds her own tools, and knows which keys are saved and what waits for you.', tools: /^(?:tool_search$|context_fold$|vault_|sentinel_)/, isFixed: true, words: /\b(?:api keys?|saved keys?|approvals?|safety log)\b|密钥|审批/ },
 ]

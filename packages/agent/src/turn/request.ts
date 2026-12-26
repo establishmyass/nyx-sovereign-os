@@ -5,14 +5,15 @@
  */
 
 import { toolToJsonSchema, type NyxTool, type NyxToolSchema } from '@nyx-os/kernel'
-import type { LlmMessage, LlmStreamRequest } from '@nyx-os/llm'
-import { NOTES_PROMPT, chooseCut, historyLimit, isTooLong, presentNotes, renderForNotes, roughNotes, squeezeTurn, trimOldTurns, type ConversationNotes } from '../context.ts'
+import { countText, type LlmMessage, type LlmStreamRequest } from '@nyx-os/llm'
+import type { ContextRow } from '../context.ts'
 import { assertWithinBudget } from '../helpers.ts'
 import { ownerTime } from '../owner-time.ts'
 import type { AgentParts, Route } from '../parts.ts'
 import { ATTACHED_FILE } from '../received-files.ts'
 import { repairToolTranscript, type StoredMessageRecord } from '../session-store.ts'
 import { selectTools } from '../tool-router.ts'
+import { readConversation } from './conversation.ts'
 import type { Turn } from './turn.ts'
 
 const SAY_WHERE_IT_STANDS = 'No tool runs any more in this turn. Answer the owner in words now: what you did, what you found and what is left to do.'
@@ -27,18 +28,15 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   turn.steps += 1
   turn.lastStepNote = whyLast(turn)
   const { route, fallbackRoute } = turn.route
-  const { notes, rows } = await readConversation(parts, turn)
   const tools = toolsFor(parts, turn)
   turn.shownTools = new Set(tools.map(({ name }) => name))
+  const rows = await readConversation(parts, turn, countText(`${turn.systemPrompt}${JSON.stringify(tools)}`, parts.llm.profile(route)))
   return {
     // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
     route: hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route,
     ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
     ...(turn.req.reasoningEffort === undefined ? {} : { reasoningEffort: turn.req.reasoningEffort }),
-    messages: withLastStepNote(turn, repairToolTranscript([
-      ...(notes === undefined ? [] : [{ role: 'user' as const, content: presentNotes(notes.text) }]),
-      ...toLlmMessages(rows, turn.timeZone),
-    ])),
+    messages: withLastStepNote(turn, repairToolTranscript(toLlmMessages(rows, turn, parts.store.notes.told(turn.session.id).at))),
     systemPrompt: turn.systemPrompt,
     ...(tools.length > 0 ? { tools } : {}),
     purpose: turn.role === 'heartbeat-daemon' ? 'auxiliary' : 'interactive',
@@ -85,53 +83,27 @@ function findSeeingRoute({ llm, router }: AgentParts, { route, fallbackRoute }: 
 }
 
 /**
- * The conversation as the model gets it. When it has become too long, she takes notes on the oldest part first.
- * They go through the same model as the conversation, so a private one never reaches another provider.
+ * Where she can open messages, each of the owner's and each result starts with its number, and with a time zone the
+ * owner's with the time too. A message stays the same that way, however long the conversation gets.
  */
-async function readConversation({ llm, store }: AgentParts, { session, route: { route }, timeZone, signal }: Turn): Promise<{ notes: ConversationNotes | undefined, rows: StoredMessageRecord[] }> {
-  const limit = historyLimit(llm.contextWindow(route))
-  const notes = store.readNotes(session.id)
-  const all = store.listMessagesAfter(session.id, notes?.upTo ?? 0)
-  const rows = trimOldTurns(all)
-  if (!isTooLong(rows, limit)) return { notes, rows }
-  const cut = chooseCut(rows, limit)
-  if (cut === undefined) return { notes, rows: squeezeTurn(rows, limit) }
-  const old = all.slice(0, cut)
-  const rest = squeezeTurn(rows.slice(cut), limit)
-  const upTo = old.at(-1)?.id ?? 0
-  try {
-    const { text } = await llm.complete({
-      route,
-      systemPrompt: NOTES_PROMPT,
-      messages: [{ role: 'user', content: renderForNotes(notes, old, at => ownerTime(at, timeZone ?? 'UTC')) }],
-      maxTokens: 6000,
-      purpose: 'auxiliary',
-      sessionId: session.id,
-      signal,
-    })
-    if (text.trim() === '') throw new Error('The notes are empty.')
-    const next = { upTo, text: text.trim() }
-    store.saveNotes(session.id, next)
-    return { notes: next, rows: rest }
-  } catch (error) {
-    if (signal.aborted) throw error
-    // Better rough notes than none. They aren't kept, so the next step tries again.
-    return { notes: { upTo, text: roughNotes(notes, old) }, rows: rest }
-  }
-}
-
-/** With a time zone, each of the owner's messages starts with the time it was sent. The start of a conversation stays the same that way, which the models read again for a tenth of the price. */
-function toLlmMessages(rows: readonly StoredMessageRecord[], timeZone: string | undefined): LlmMessage[] {
+function toLlmMessages(rows: readonly ContextRow[], { timeZone, opener }: Turn, told: ReadonlyMap<number, string>): LlmMessage[] {
   return rows.map(row => ({
     role: row.role,
     content: [
-      timeZone !== undefined && row.role === 'user' ? `[${ownerTime(row.createdAt, timeZone)}]\n${row.content}` : row.content,
+      `${headOf(row, timeZone, opener !== undefined)}${row.content}`,
       row.context === undefined ? '' : `[What you know already, in case it helps. The owner didn't write this.]\n${row.context}`,
-    ].filter(Boolean).join('\n\n') || row.content,
+      told.get(row.id) ?? '',
+    ].filter(Boolean).join('\n\n'),
     ...(row.attachments !== undefined && row.attachments.length > 0 ? { attachments: row.attachments } : {}),
     ...(row.toolCalls.length > 0 ? { toolCalls: row.toolCalls } : {}),
     ...(row.toolCallId === undefined ? {} : { toolCallId: row.toolCallId }),
     ...(row.toolName === undefined ? {} : { toolName: row.toolName }),
     ...(row.thinking.length > 0 ? { thinking: row.thinking } : {}),
   }))
+}
+
+function headOf({ id, role, note, createdAt }: ContextRow, timeZone: string | undefined, isNumbered: boolean): string {
+  if (note !== undefined || role === 'assistant') return ''
+  const head = [isNumbered ? `#${id}` : '', timeZone !== undefined && role === 'user' ? ownerTime(createdAt, timeZone) : ''].filter(Boolean).join(', ')
+  return head === '' ? '' : `[${head}]\n`
 }
