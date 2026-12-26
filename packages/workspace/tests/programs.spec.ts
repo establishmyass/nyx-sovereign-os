@@ -94,7 +94,7 @@ describe.each(['folder', 'door'])('the program of a plugin in a %s', (kind) => {
     const leaves = await start('const c = require("child_process").spawn("sleep", ["60"], { stdio: "inherit" }); console.log(c.pid); setTimeout(() => process.exit(0), 200)')
     const last = everything(leaves)
     expect(await leaves.ended).toEqual({ code: 0 })
-    expect(isAlive(Number(last.out))).toBe(false)
+    await expect.poll(() => isAlive(Number(last.out)), { timeout: 5000 }).toBe(false)
   }, 20_000)
 
   it('runs once for each plugin, and the next start ends the one before', async () => {
