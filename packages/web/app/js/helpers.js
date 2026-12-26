@@ -24,7 +24,7 @@ export function helpersScreen() {
 function all() {
   let closed = false
   const list = h('div.helpers')
-  const view = page({ title: 'Helpers', about: 'Each has a job and a chat of its own. She can give them work too.', back: '/', right: h('a.icon.round', { href: '/helpers?new=1', data: { nav: '1' }, 'aria-label': 'New helper', title: 'New helper' }, icon('plus')) }, list)
+  const view = page({ title: 'Helpers', about: 'Each has a job and a chat of its own. She can give them work too. In a chat with her, begin with @ and a name, and that helper answers there.', back: '/', right: h('a.icon.round', { href: '/helpers?new=1', data: { nav: '1' }, 'aria-label': 'New helper', title: 'New helper' }, icon('plus')) }, list)
   const refresh = async () => {
     try {
       await load('/api/crew', ({ helpers }) => {

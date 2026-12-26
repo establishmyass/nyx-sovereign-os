@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/prepare
  */
 
-import { isOwnerActor, type NyxTool } from '@nyx-os/kernel'
+import { isOwnerActor, type NyxTool, type PromptReader } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { showRule } from '@nyx-os/memory'
 import { renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
@@ -25,6 +25,8 @@ import type { Resumed, Turn, TurnContext } from './turn.ts'
 
 /** Steps that leave nothing behind. She needn't hear about them again when the owner changes a message. */
 const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|tool_search|skill_read|data_query|fs_(?:read|list|search))/
+/** To find her tools, to say how a goal stands and to end a step of her own reaches nothing else, so a limited helper has these too. */
+const NEEDED_ANYWAY = ['tool_search', 'goal_update', 'step_change']
 const DEFAULT_STEPS = 30
 const MOST_STEPS = 60
 
@@ -60,6 +62,7 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     actor,
     route,
     isOwners,
+    asked: isOwners ? [req] : [],
     timeZone: isPrivate ? parts.ownerTimeZone() : undefined,
     allowedTools,
     systemPrompt,
@@ -87,10 +90,14 @@ interface Asked {
   readonly helper: TeammateRecord | undefined
   readonly isOwners: boolean
   readonly route: string
+  /** What else she should know about this message. */
+  readonly about?: readonly string[]
+  /** The run that takes this message up, when it isn't its own. */
+  readonly partOf?: string
 }
 
 /** Write the message into the conversation, together with what she already knows that may help. */
-function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, route }: Asked): void {
+export function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, route, about = [], partOf }: Asked): { readonly content: string } {
   const { parts } = ctx
   const { memory, sentinel } = parts
   const isPrivate = session.audience === 'private'
@@ -126,6 +133,7 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
   if (kept.length === 0) kept.push(...(before?.context ?? '').split('\n').filter(line => line.startsWith(RECEIVED_LINE)))
 
   const context = [
+    ...about,
     ...alreadyDone,
     ...isOwners && isPrivate ? newsOfDrafts(parts, session.id) : [],
     ...kept,
@@ -140,7 +148,8 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
     ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
   })
   run.baseMessageId = saved.id
-  parts.runs.markMessageSaved(run.id, JSON.stringify(storable(req, { withFiles: false })))
+  parts.runs.markMessageSaved(run.id, JSON.stringify({ ...storable(req, { withFiles: false }), ...(partOf === undefined ? {} : { partOf }) }))
+  return saved
 }
 
 /** The same limit filters the list that the model sees and guards every call it makes. */
@@ -148,14 +157,14 @@ function toolLimit(req: AgentChatRequest, session: SessionRecord, helper: Teamma
   const limits = [
     toolsForAudience(session.audience),
     req.allowedTools,
-    helper !== undefined && helper.allowedTools.length > 0 ? new Set([...helper.allowedTools.map(tool => tool === 'browser_cdp' ? 'browser' : tool), 'tool_search']) : undefined,
+    helper !== undefined && helper.allowedTools.length > 0 ? new Set([...helper.allowedTools.map(tool => tool === 'browser_cdp' ? 'browser' : tool), ...NEEDED_ANYWAY]) : undefined,
   ].filter((limit): limit is ReadonlySet<string> => limit !== undefined)
   const [first] = limits
   return first === undefined ? undefined : new Set([...first].filter(name => limits.every(limit => limit.has(name))))
 }
 
 /** Have at hand what this message will most likely need, and every tool that a text in front of her names. */
-function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: string, message: string, systemPrompt: string): void {
+export function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: string, message: string, systemPrompt: string): void {
   if (tools === undefined) return
   const all = tools.list()
   foundTools.add(sessionId, [...toolsNamedIn(`${systemPrompt}\n${message}`, all), ...toolsForMessage(message, abilities, all as NyxTool<never, unknown>[])])
@@ -165,7 +174,8 @@ function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: str
 function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, limit: ReadonlySet<string> | undefined): string {
   const fitting = parts.skills.matchSkillsForMessage(req.message, 2)
   const others = parts.skills.listSkills().filter(skill => !fitting.some(({ slug }) => slug === skill.slug)).slice(0, 40)
-  const assembled = parts.prompts?.assemble()
+  const reader: PromptReader | undefined = helper === undefined ? undefined : { id: helper.id, name: helper.name, job: helper.personaPrompt }
+  const assembled = parts.prompts?.assemble(reader)
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
   return [
     assembled?.systemPrompt || 'You are Nyx OS.',

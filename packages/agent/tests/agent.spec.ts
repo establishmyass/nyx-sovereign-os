@@ -161,14 +161,9 @@ describe('@nyx-os/agent', () => {
         fromTeammateId: researcher.id,
         toTeammateId: writer.id,
         task: 'Write summary',
-        hop: 1,
       })
       expect(handoffOk.ok).toBe(true)
-      await expect(agent.handoffToTeammate({
-        toTeammateId: writer.id,
-        task: 'Loop',
-        hop: 5,
-      })).rejects.toThrow(/hop ceiling/)
+      await expect(agent.handoffToTeammate({ fromTeammateId: researcher.id, toTeammateId: researcher.id, task: 'Loop' })).rejects.toThrow(/Scout may not hand work on to Scout/)
 
       // SKILL.md crystallization + non-owner diff guard
       const saved = agent.crystallizeSkill({

@@ -150,7 +150,7 @@ export class Plans {
       // It stays due, so it runs after the start.
       if (parts.isStopping) return
       const reason = error instanceof Error ? error.message : String(error)
-      const isOwnersChoice = /^(?:Stopped by the owner|The owner wrote something new)/.test(reason)
+      const isOwnersChoice = reason.startsWith('Stopped by the owner')
       const count = (failed?.count ?? 0) + 1
       // Doing all of it once more would only take as long again.
       const tookTooLong = error instanceof TookTooLongError
@@ -169,7 +169,9 @@ export class Plans {
     this.failed.delete(plan.id)
     isDone('ok')
     if (text !== '' && text !== NOTHING_TO_TELL) {
-      await pulse?.notify({ title: name.slice(0, 80), body: text.slice(0, 600), urgency: hasOwnTime ? 'high' : 'normal', source: 'scheduler', ...(event === undefined ? { tags: [`chat:${chat}`] } : {}) })
+      // Its own chat was busy, so it worked beside it. What came out belongs there all the same.
+      const isHome = event === undefined && chat !== plan.sessionId && this.live.tell(plan.sessionId, text, { fromWork: plan.id, marks: chat, ...(plan.helperId === undefined ? {} : { helperId: plan.helperId }) })
+      await pulse?.notify({ title: name.slice(0, 80), body: text.slice(0, 600), urgency: hasOwnTime ? 'high' : 'normal', source: 'scheduler', ...(event === undefined ? { tags: [`chat:${isHome ? plan.sessionId : chat}`] } : {}) })
     }
   }
 
@@ -194,6 +196,8 @@ export class Plans {
     const { text, saidNothing } = await this.chat({
       sessionId: chat,
       role: 'heartbeat-daemon',
+      ...(plan.helperId === undefined ? {} : { teammateId: plan.helperId }),
+      ...(plan.allowedTools === undefined ? {} : { allowedTools: new Set(plan.allowedTools) }),
       ...(event === undefined ? {} : { audience: 'event' as const }),
       message: `${PLAN_START}] You planned ${plan.title === '' ? 'this' : `"${plan.title}"`} with the owner ${why}: ${plan.prompt}\nDo it now.${quoted} Then write only what the owner should read. If there is nothing worth telling, write ${NOTHING_TO_TELL} and nothing else.`,
       actor: 'scheduler',

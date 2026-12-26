@@ -6,10 +6,18 @@
 
 import type { Disposer } from './kernel.ts'
 
+/** A lasting helper that reads the prompt instead of Nyx. */
+export interface PromptReader {
+  readonly id: string
+  readonly name: string
+  readonly job: string
+}
+
 export interface PromptSectionSpec {
   readonly name: string
   readonly order: number
-  readonly render: () => string
+  /** Without a reader it is for Nyx herself. */
+  readonly render: (reader?: PromptReader) => string
 }
 
 export interface RenderedPromptPart {
@@ -48,15 +56,15 @@ export class SystemPromptRegistry {
     }
   }
 
-  assemble(): AssembledPrompt {
+  assemble(reader?: PromptReader): AssembledPrompt {
     const sections = [...this.sectionMap.values()]
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
-      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render().trim() }))
+      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render(reader).trim() }))
       .filter(part => part.text.length > 0)
 
     const contexts = [...this.contextMap.values()]
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
-      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render().trim() }))
+      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render(reader).trim() }))
       .filter(part => part.text.length > 0)
 
     return {
