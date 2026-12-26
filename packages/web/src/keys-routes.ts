@@ -27,8 +27,11 @@ const herOwn = (name: string): string | undefined => HERS.find(([pattern]) => pa
 export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const vault = (): CredentialsVault => kernel.require<CredentialsVault>('vault')
 
-  /** Every key that some ability of hers can use, with its label. */
+  /** Every key that some ability of hers can use, with its label, and what belongs to the owner's own speech server. */
   const names = (): ReadonlyMap<string, string> => new Map([
+    ['SOVEREIGN_PC_STT_URL', 'Your own speech server: listens'],
+    ['SOVEREIGN_TTS_URL', 'Your own speech server: speaks'],
+    ['SOVEREIGN_PC_LLM_API_KEY', 'Your own speech server: key'],
     ...OLD_SIGN_INS.map((name): [string, string] => [name, 'An old plan sign-in, not used any more']),
     ...kernel.get<AbilityRegistry>('abilities')?.keys().map(({ name, label }): [string, string] => [name, label]) ?? [],
   ])

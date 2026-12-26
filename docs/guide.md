@@ -17,7 +17,6 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [Voice](#voice)
 - [Sign-in and backups](#sign-in-and-backups)
 - [Her way out](#her-way-out)
-- [Your computers](#your-computers)
 - [For developers](#for-developers)
 
 ## Install
@@ -50,7 +49,7 @@ The first start prints a setup link. Open it to choose a password and add your a
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
 | Skills | Nothing. Pick from the ready ones | |
 | Plugins | An account at the service, and for some a token | That the plugin answers |
-| More that she can do | Nothing. Your other computers, tools of her own, a model on your own computer and coding agents are off until you want them | |
+| More that she can do | Nothing. Your other computers, tools of her own and coding agents are off until you want them | |
 | Before she writes to others | Your choice: ask me first, or go ahead | |
 | Your phone | A domain that leads to your server | The way that your phone takes |
 
@@ -84,7 +83,7 @@ A file that you attach in a chat, such as a photo or a table, stays with your me
 
 She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
 
-Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Four start off, because most people never need them: your other computers, tools that she makes herself, an AI model on your own computer, and coding agents. They switch themselves on when you connect something for them.
+Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Three start off, because most people never need them: your other computers, tools that she makes herself, and coding agents. They switch themselves on when you connect something for them.
 
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
 
@@ -126,7 +125,7 @@ She knows when each message was sent, in the time zone of the device you used la
 ## Plans, goals and helpers
 
 - **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service. What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
-- **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work. On its page you also choose how well it thinks: as usual, harder for more money, or with a model on your own computer.
+- **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work. On its page you also choose how well it thinks: as usual, or harder for more money.
 - **Goals:** tell her what you want to have in the end, such as "get the popup on the 21st ready", and she works on it in the background until it is there. How she goes about it is up to her. You hear from her when it is done or when she needs you. Under **Activity** you see her notes, what happened and what it cost, answer her, add something, put it aside or give it up. Before a goal counts as done, a second look that only reads checks it. Each goal stops at $3 or 40 turns and asks you first, and you can set another sum. She also asks when three turns in a row brought nothing new.
 
 ## Mail, calendar and web search
@@ -193,7 +192,7 @@ Only the accounts that you list can talk to her, on every chat app. An empty lis
 
 ## AI models
 
-Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work.
+Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work. With **Add an address of your own** she can use a model at home, for example with Ollama or LM Studio, as long as your server reaches that computer.
 
 A model that can't see pictures gives way to one that can.
 
@@ -224,10 +223,6 @@ Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in he
 ## Her way out
 
 On a server, everything that she opens goes out with the server's address. With a proxy of your own, such as a static residential one, you can choose another address for the AI services, for her browser or for single sites. When that proxy is down, those sites stay closed until it is back, and nothing goes out another way. Turn it on with `nyx egress on`, on the server. After that you change it in the app under **Settings, Her way out**. [How it works](../deploy/vps/README.md#1b-her-way-out)
-
-## Your computers
-
-A computer at home can run an AI model for her. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
 
 ## For developers
 

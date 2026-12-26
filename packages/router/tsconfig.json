@@ -5,7 +5,6 @@
   "references": [
     { "path": "../kernel" },
     { "path": "../llm" },
-    { "path": "../mesh" },
     { "path": "../pulse" }
   ]
 }

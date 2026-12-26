@@ -30,7 +30,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxPaymentsService } from '@nyx-os/payments'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService } from '@nyx-os/router'
-import { CODING_SLOT, MAIL_SLOT, MODELS_SLOT, READER_SLOT, SEARCH_SLOT, type ModelHost, type ModelHosts, type Recording } from '@nyx-os/slots'
+import { CODING_SLOT, MAIL_SLOT, READER_SLOT, SEARCH_SLOT, type Recording } from '@nyx-os/slots'
 import { NyxVoiceService } from '@nyx-os/voice'
 import { openWorkspace, type Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
@@ -263,23 +263,15 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
   if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
 
-  // Local PC GPU hosting has been retired; use cloud or user-configured OpenAI-compatible endpoints.
-  const modelHost = (): ModelHost | undefined => abilities.isOn('own-models') ? abilities.slot<ModelHosts>(MODELS_SLOT)?.ready.flatMap(maker => maker.hosts())[0] : undefined
-  const modelHostKey = (): string => vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc'
-
-  // Searching her memory by meaning takes a small model too: the one at home, or OpenAI's. Without either she searches by words.
+  // Searching her memory by meaning takes a small model too: OpenAI's. Without it she searches by words.
   memory.setDenseEmbedder(async (text) => {
-    const host = modelHost()
-    const openaiKey = vault.resolve('OPENAI_API_KEY')
-    if (host === undefined && openaiKey === undefined) return undefined
-    const way = host === undefined
-      ? { baseUrl: vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1', model: 'text-embedding-3-small', key: openaiKey }
-      : { baseUrl: host.baseUrl, model: vault.resolve('SOVEREIGN_PC_EMBED_MODEL') ?? 'nomic-embed-text', key: modelHostKey() }
+    const key = vault.resolve('OPENAI_API_KEY')
+    if (!key) return undefined
     try {
-      const res = await fetch(`${way.baseUrl.replace(/\/+$/, '')}/embeddings`, {
+      const res = await fetch(`${(vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1').replace(/\/+$/, '')}/embeddings`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...(way.key ? { authorization: `Bearer ${way.key}` } : {}) },
-        body: JSON.stringify({ model: way.model, input: text.slice(0, 4000) }),
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model: 'text-embedding-3-small', input: text.slice(0, 4000) }),
         signal: AbortSignal.timeout(4000),
       })
       if (!res.ok) return undefined
@@ -323,10 +315,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       }
       if (command === 'fleet') {
         const f = router.fleetStatus()
-        const gpu = f.pcGpuNodes.length > 0
-          ? f.pcGpuNodes.map(n => `${n.nodeId} (${n.models.join(', ')})`).join('; ')
-          : 'asleep'
-        return `AI model: ${router.resolveRolePlan('coordinator').primaryRoute}\n${f.cooldowns.length === 0 ? 'Nothing is resting.' : `Resting after too many requests: ${f.cooldowns.map(item => item.providerOrRoute).join(', ')}`}\nPC GPU: ${gpu}`
+        return `AI model: ${router.resolveRolePlan('coordinator').primaryRoute}\n${f.cooldowns.length === 0 ? 'Nothing is resting.' : `Resting after too many requests: ${f.cooldowns.map(item => item.providerOrRoute).join(', ')}`}`
       }
       return 'Commands: /status, /fleet, /new, /stop, /approve <code>, /trust <code>, /deny <code>'
     },
