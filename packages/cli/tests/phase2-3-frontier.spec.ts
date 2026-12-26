@@ -19,7 +19,7 @@ import {
 describe('Phase 2 & 3 Frontier Architecture (Q4 2026)', () => {
   it('supports keyless Keenable search and markdown page fetch', async () => {
     const results = await keenable.search(
-      { query: 'nyx sovereign os', limit: 3 },
+      { query: 'nyx sovereign os', limit: 3, recent: undefined },
       {
         key: '',
         reach: async () => new Response(JSON.stringify({
