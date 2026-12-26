@@ -1761,6 +1761,7 @@ const ZH_PATTERNS = [
   [/^Your account at (.+) has no money left\. .+$/, name => `你在 ${name} 的账户余额不足。请充值后再试。`],
   [/^(.+) is getting too many requests from you right now\. .+$/, name => `${name} 收到的请求过多。请等一分钟再试。`],
   [/^(.+) doesn't offer the model (.+) to you\. .+$/, (name, model) => `${name} 不向你提供模型 ${model}。请在“设置”的“AI 模型”中选择其他模型。`],
+  [/^The address of (.+) sent her on to (.+)\. She didn't go there, .+$/, (name, address) => `${name} 的地址把她转到了 ${address}。她没有过去，因为你的密钥会一起发送。如果你信任那个地址，请把它保存为新地址。`],
   [/^(.+) doesn't allow this for your account\. It says: (.+)$/, (name, why) => `${name} 不允许你的账户这样做。它说：${why}`],
   [/^(.+) has a problem of its own right now\. .+$/, name => `${name} 目前自身出现故障。请过几分钟再试。`],
   [/^(.+) didn't answer in time\. .+$/, name => `${name} 没有及时回应。请再试一次；如果一直这样，请在“设置”的“AI 模型”中选择其他模型。`],
