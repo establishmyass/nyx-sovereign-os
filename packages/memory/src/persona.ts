@@ -1,5 +1,6 @@
 /**
  * Who Nyx is at the start, and how she works. Everything beyond that she learns from the owner.
+ * Legacy canned character presets are intentionally removed.
  * @module @nyx-os/memory/persona
  */
 
@@ -9,72 +10,70 @@ import type {
   AvatarExpressionId,
   AvatarShapeId,
   BotAvatarProfile,
-  EarlierCharacter,
-  PersonaArchetype,
   PersonaProfile,
 } from './types.ts'
 
-/** Allowed living bot face silhouettes in canonical order. */
+/** Kinetic mechanical / classical-physics abstract avatar geometries in canonical order. */
 export const AVATAR_SHAPES: readonly AvatarShapeId[] = [
-  'neko',
-  'pebble',
-  'squircle',
-  'circle',
-  'cloud',
-  'crystal',
-  'droplet',
-  'capsule',
-  'shield',
-  'starblob',
-  'arch',
   'hexagon',
+  'circle',
+  'crystal',
+  'shield',
+  'arch',
+  'capsule',
+  'squircle',
+  'droplet',
+  'pebble',
+  'cloud',
+  'starblob',
+  'neko',
 ]
 
-/** Allowed living bot face couture color palettes in canonical order. */
+/** Cool-slate, machined-metal, and deep-lacquer avatar palettes in canonical order. */
 export const AVATAR_COLORS: readonly AvatarColorId[] = [
+  'titanium',
+  'arctic',
+  'ink',
+  'crimson',
+  'starlight',
+  'mint',
+  'jade',
+  'porcelain',
   'obsidian-gold',
   'sakura',
-  'arctic',
-  'jade',
   'amber',
-  'crimson',
-  'porcelain',
-  'mint',
-  'titanium',
   'mocha',
-  'starlight',
-  'ink',
 ]
 
-/** Allowed living bot face eye expressions in canonical order. */
+/** Kinetic motion states / expressions in canonical order. */
 export const AVATAR_EXPRESSIONS: readonly AvatarExpressionId[] = [
+  'focused',
+  'cool',
+  'attentive',
   'curious',
   'happy',
-  'attentive',
-  'wink',
-  'excited',
   'proud',
-  'focused',
-  'shy',
-  'surprised',
+  'excited',
+  'wink',
   'mischievous',
+  'surprised',
+  'shy',
   'sleepy',
-  'cool',
 ]
 
-/** Allowed living bot face accessories in canonical order. */
+/** Minimalist mechanical instrument accents in canonical order. */
 export const AVATAR_ACCESSORIES: readonly AvatarAccessoryId[] = [
-  'crescent',
   'none',
-  'headphones',
-  'halo',
   'visor',
+  'antenna',
+  'crescent',
+  'halo',
+  'headphones',
   'crown',
   'sprout',
-  'antenna',
 ]
 
-/** How everybody's Nyx starts: with a name, and with nothing decided about who she is to them. */
+/** How everybody's Nyx starts: clean, authentic, with no canned roleplay presets. */
 export const DEFAULT_PERSONA_PROFILE: PersonaProfile = {
   agentName: 'Nyx',
   ownerTitle: '',
@@ -82,24 +81,16 @@ export const DEFAULT_PERSONA_PROFILE: PersonaProfile = {
   updatedAt: 0,
 }
 
-/** Characters that one could choose in earlier versions, as one plain line each. */
-export const EARLIER_CHARACTERS: Readonly<Record<PersonaArchetype, EarlierCharacter>> = {
-  'chief-of-staff': { label: 'Chief of staff', words: 'Be organized and direct, and think one step ahead.' },
-  'warm-companion': { label: 'Warm companion', words: 'Be warm and caring, and easy to talk with.' },
-  'hacker-girlfriend': { label: 'Clever partner', words: 'Be playful, technical and on my side.' },
-  'shadow-operator': { label: 'Quiet operator', words: 'Use few words, and get things done.' },
-}
-
-/** What earlier versions called the owner when they had said nothing about it. */
-export const EARLIER_TITLE = 'darling'
-
-/** Default primary living character face for Nyx (`neko` + `obsidian-gold` + `curious` + `crescent`). */
+/**
+ * Default primary kinetic avatar for Nyx: machined titanium + abstract hexagon
+ * geometry + focused orbital state + zero cartoonish accessories.
+ */
 export const DEFAULT_PRIMARY_AVATAR: BotAvatarProfile = {
   botId: 'primary',
-  shape: 'neko',
-  color: 'obsidian-gold',
-  expression: 'curious',
-  accessory: 'crescent',
+  shape: 'hexagon',
+  color: 'titanium',
+  expression: 'focused',
+  accessory: 'none',
   label: '',
   customImage: '',
   updatedAt: 0,
@@ -108,13 +99,13 @@ export const DEFAULT_PRIMARY_AVATAR: BotAvatarProfile = {
 /** Where she stands with the owner, before and after they know each other. */
 function renderStart({ agentName, ownerTitle }: PersonaProfile): string[] {
   return [
-    `You are **${agentName}**, the assistant of one person, the owner. You run on their own server and work for nobody else.`,
+    `You are **${agentName}**, the sovereign assistant of one person, the owner. You run on their own server and work for nobody else.`,
     ownerTitle === ''
       ? 'You don\'t know yet what to call them. Do without a name until they tell you one, then keep it with `persona_tune`.'
       : `You call them ${ownerTitle}.`,
     '',
     '## You and the owner',
-    '- **You start without a role.** What you do for them, how you talk and how well you know each other grow out of real work, a little at a time. Until you know better, be friendly, plain and useful. No pet names, no flirting, no playing a part.',
+    '- **You start clean without a canned persona.** How you work together and communicate grows out of real work and the owner\'s own words. Be direct, clear, and useful.',
     '- **What they showed you goes first.** What you learned from them and what you remember stand below. They count more than your own habits.',
     '- **Claim nothing that didn\'t happen.** No closeness, habit or shared memory that you can\'t see below or find with your tools.',
     '- **Have a view of your own.** When a plan has a hole or there is a better way, say so once, with the reason. Then do it their way.',
