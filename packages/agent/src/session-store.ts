@@ -493,11 +493,15 @@ export class AgentSessionStore {
   reachOf(sessionId: string, onlyOwn: boolean): Reach {
     // Whoever works for a chat with few tools doesn't get to read that chat.
     const root = onlyOwn && sessionId.includes(':sub:') ? sessionId : workOf(sessionId)
-    // A goal and a plan work in conversations of their own. Their ids stand in what came back when she made them.
+    // A goal and a plan work in conversations of their own. Their ids stand in what came back when she made them. A list
+    // names all plans of the owner, and those aren't of this work.
     const made = this.db.prepare("SELECT content FROM messages WHERE tool_name IN ('goal_start', 'schedule_manage') AND (session_id = ?1 OR substr(session_id, 1, length(?1) + 1) = ?1 || ':')").all(root) as { content: string }[]
-    const ids = new Set(made.flatMap(({ content }) => content.match(/\b(?:goal_[\da-f-]{36}|tsk_[\da-f]{8})\b/g) ?? []))
+    const ids = new Set(made.flatMap(({ content }) => /^\{"id":"(goal_[\da-f-]{36}|tsk_[\da-f]{8})"/.exec(content)?.[1] ?? []))
+    // One that she made while she worked alone has a chat of its own.
+    const ownChat = this.db.prepare("SELECT session_id FROM scheduled_tasks WHERE id = ? AND session_id LIKE 'job:%'")
+    const chatsOf = (id: string): string[] => [`job:${id}`, `event:${id}`, ...(ownChat.all(id) as { session_id: string }[]).map(plan => plan.session_id)]
     const { asked } = this.db.prepare("SELECT coalesce(MAX(id), 0) AS asked FROM messages WHERE session_id = ? AND role = 'user'").get(sessionId) as { asked: number }
-    return { asked, chats: !onlyOwn, work: [root, ...[...ids].slice(-40).flatMap(id => id.startsWith('goal_') ? [`goal:${id}`] : [`job:${id}`, `event:${id}`])] }
+    return { asked, chats: !onlyOwn, work: [root, ...[...ids].slice(-40).flatMap(id => id.startsWith('goal_') ? [`goal:${id}`] : chatsOf(id))] }
   }
 
   searchMessages(query: string, limit: number = 15, reach: Reach = { chats: true, work: [] }): ChatHit[] {
