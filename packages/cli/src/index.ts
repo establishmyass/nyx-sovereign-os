@@ -129,7 +129,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   // On a server with Docker it is a container of its own. Then nothing of hers ever runs in here, also when that one is away.
   const door = env.NYX_WORKSPACE_DOOR?.trim()
   if (!door) mkdirSync(workspaceRoot, { recursive: true })
-  const workspace = options.workspace ?? openWorkspace({ root: workspaceRoot, ...(door ? { door: resolvePath(door) } : {}) })
+  const workspace = options.workspace ?? openWorkspace({ root: workspaceRoot, ...(door ? { door: resolvePath(door) } : {}) }, { memory: memoryPlaces(homeDir).folder })
 
   tidyRestores(homeDir)
   const kernel = new NyxKernel()
