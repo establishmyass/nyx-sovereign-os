@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CredentialsVault, NyxKernel, SettingsStore } from '@nyx-os/kernel'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NyxChannelsService, TelegramBotBridge } from '../src/index.ts'
+import { bootChannels } from './support/service.ts'
 
 const QUESTION = { code: 'AB12CD', sessionId: 's', toolName: 'bash_exec', reason: 'She wants to run a command.', expiresAt: 1, detail: 'rm -r build' }
 const DRAFT = { id: 'drf_1', kind: 'mail:send', title: 'To Ada', target: 'ada@example.com', payloadJson: '{"text":"a private letter"}' }
@@ -72,5 +73,22 @@ describe('the owner\'s yes in Telegram', () => {
     const again = await start()
     expect(again.service.telegramDecides).toEqual({ questions: true, drafts: false })
     await again.kernel.shutdown()
+    // Nobody knows any more what the owner chose, so the careful way counts.
+    writeFileSync(join(folder, 'settings.json'), '{ broken')
+    const damaged = await start()
+    expect(damaged.service.telegramDecides).toEqual({ questions: false, drafts: false })
+    await damaged.kernel.shutdown()
+  })
+
+  it('is off for another bot, and stays as it was when the new token doesn\'t work', async () => {
+    const [first, second] = [`1:${'a'.repeat(30)}`, `2:${'b'.repeat(30)}`]
+    const fetchFn = (async (url: string | URL | Request) => String(url).includes('/bot2:') ? Response.json({ ok: true, result: { id: 2, is_bot: true, username: 'luna_bot', url: '' } }) : Response.json({ ok: false, error_code: 401, description: 'Unauthorized' }, { status: 401 })) as typeof fetch
+    const her = await bootChannels({ fetchFn, env: { TELEGRAM_BOT_TOKEN: first, TELEGRAM_ALLOWED_USER_IDS: '777' } })
+    her.channels.setTelegramDecides({ questions: true, drafts: true })
+    await expect(her.channels.connectApp('telegram', { token: `3:${'c'.repeat(30)}`, accounts: '777' })).rejects.toThrow()
+    expect(her.channels.telegramDecides).toEqual({ questions: true, drafts: true })
+    await her.channels.connectApp('telegram', { token: second, accounts: '777' })
+    expect(her.channels.telegramDecides).toEqual({ questions: false, drafts: false })
+    await her.close()
   })
 })

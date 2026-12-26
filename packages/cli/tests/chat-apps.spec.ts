@@ -66,6 +66,21 @@ describe('the chat apps in the whole program', () => {
     expect(os.vault.has('DISCORD_BOT_TOKEN')).toBe(false)
   })
 
+  it('waits for the owner to come back from X, and says how it ended', async () => {
+    await boot()
+    expect(await post('/api/nyx/x/way-back', {})).toMatchObject({ address: 'https://luna.example/x-signed-in' })
+    expect(await post('/api/nyx/x', { clientId: 'two words' })).toMatchObject({ ok: false })
+    const { url, state } = await post('/api/nyx/x', { clientId: 'client-1', clientSecret: 'secret-1' })
+    expect(new URL(url).searchParams.get('redirect_uri')).toBe('https://luna.example/x-signed-in')
+    const waiting = post('/api/nyx/x/wait', { state })
+    // The browser that comes back may not be signed in to her. A word that nobody was given changes nothing.
+    expect((await fetch(`${os.http.baseUrl}/x-signed-in?state=made-up&code=1`)).status).toBe(400)
+    expect((await fetch(`${os.http.baseUrl}/x-signed-in?state=${state}&error=access_denied`)).status).toBe(400)
+    expect(await waiting).toMatchObject({ ok: false, error: 'You said no there, so nothing is connected.' })
+    expect((await nyx()).x).toBe('')
+    expect((await fetch(`${os.http.baseUrl}/api/nyx/x`, { method: 'POST', body: '{}' })).status).toBe(401)
+  })
+
   it('says on Discord that a step waits, and answers there after the yes in the app', async () => {
     await boot({ DISCORD_BOT_TOKEN: DISCORD_TOKEN, DISCORD_ALLOWED_USER_IDS: '111' })
     await until(() => discord.signIns.length === 1)
@@ -89,6 +104,8 @@ describe('the chat apps in the whole program', () => {
     discord.write('111', 'please make a file')
     await until(() => os.sentinel.pendingApprovals().length === 1)
     await os.shutdown()
+    // It goes on after the start, so nothing failed.
+    expect(discord.said.filter(({ text }) => text.startsWith('Sorry'))).toEqual([])
     replies = [{ content: 'It is done now.' }]
     await boot(env)
     await until(() => os.sentinel.pendingApprovals().length === 1)

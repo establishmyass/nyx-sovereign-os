@@ -338,7 +338,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
           : 'asleep'
         return `AI model: ${router.resolveRolePlan('coordinator').primaryRoute}\n${f.cooldowns.length === 0 ? 'Nothing is resting.' : `Resting after too many requests: ${f.cooldowns.map(item => item.providerOrRoute).join(', ')}`}\nPC GPU: ${gpu}`
       }
-      return 'Commands: /status, /fleet, /new, /stop, /approve <code>, /trust <code>, /deny <code>'
+      return `Commands: /status, /fleet, /new, /stop${channels.telegramDecides.questions ? ', /approve <code>, /trust <code>, /deny <code>' : ''}`
     },
     onMessage: async ({ chatId, userId, isPrivate, text, media, onProgressDelta }) => {
       const { message, attachments } = await takeMedia(text, media)

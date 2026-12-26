@@ -35,7 +35,11 @@ export interface ChatAppPlan {
 }
 
 const numbers = (typed: string): string | undefined => /^\d{3,25}$/.test(typed) ? typed : undefined
-const phone = (typed: string): string | undefined => /^[+\d][\d ()./-]*$/.test(typed) && digitsOf(typed).length >= 7 && digitsOf(typed).length <= 15 ? digitsOf(typed) : undefined
+/** Only with + or 00 in front. A number without its country is somebody else's in another one, and she would write to them. */
+function phone(typed: string): string | undefined {
+  const digits = digitsOf(typed.replace(/^00/, '').replace('(0)', ''))
+  return /^(?:\+|00)[\d ()./-]+$/.test(typed) && /^[1-9]\d{6,14}$/.test(digits) ? digits : undefined
+}
 const like = (pattern: RegExp) => (typed: string): string | undefined => pattern.test(typed) ? typed : undefined
 const must = (pattern: RegExp, words: string) => (typed: string): string => { if (!pattern.test(typed)) throw new ChatProblem(words); return typed }
 const ID_WORDS = 'An ID has only digits. Put commas between more than one.'
