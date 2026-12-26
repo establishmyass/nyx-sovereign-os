@@ -78,7 +78,37 @@ export {
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
 export type { ApprovalRecord, ApprovalStatus } from './approval-store.ts'
-export { DEFAULT_POLICY_GROUPS, buildPolicyRules, readOwnChoices, readPolicy } from './default-policy.ts'
+export {
+  AUTONOMY_PRESETS,
+  DEFAULT_POLICY_GROUPS,
+  buildPolicyRules,
+  readOwnChoices,
+  readPolicy,
+  resolveAutonomyPreset,
+  type AutonomyPreset,
+  type AutonomyPresetId,
+} from './default-policy.ts'
+export {
+  propagateProvenance,
+  quarantineUntrustedContent,
+  stampProvenance,
+  verifyProvenance,
+  type ProvenanceEnvelope,
+  type ProvenanceTrustLevel,
+  type QuarantineFieldSpec,
+  type QuarantineModelInvoker,
+  type QuarantineSchema,
+} from './quarantine.ts'
+export {
+  attenuateCapabilityToken,
+  isCapabilityTokenSignatureValid,
+  mintCapabilityToken,
+  verifyCapabilityToken,
+  type CapabilityCheckRequest,
+  type CapabilityCheckResult,
+  type CapabilityScope,
+  type CapabilityToken,
+} from './agentcap.ts'
 export { sendsOut } from './way-out.ts'
 export {
   RateCircuitBreaker,
