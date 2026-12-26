@@ -71,7 +71,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
   const searchSlot = (): Slot<SearchMaker> => kernel.require<AbilityRegistry>('abilities').slot<SearchMaker>(SEARCH_SLOT) ?? new Slot({ id: SEARCH_SLOT, secret: () => undefined })
   const searchKeys = (): string[] => searchChoices(searchSlot().makers).map(item => item.name).filter(name => vault().has(name))
   const address = (): string => publicAddress(settings(), vault().resolve('NYX_PUBLIC_URL')) ?? ''
-  const keepSearch = (trial: SearchTrial): StepView => keep('search', judgeSearch(trial, searchKeys().length > 0), searchKeys().join())
+  const keepSearch = (trial: SearchTrial): StepView => keep('search', judgeSearch(trial, searchSlot().ready.length > 1), searchKeys().join())
   const telegramUsers = (): string[] => parseTelegramAllowlist(vault().resolve('TELEGRAM_ALLOWED_USER_IDS'))
 
   // ── Real calls ───────────────────────────────────────────────────────────
@@ -130,7 +130,16 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         if (problem !== undefined && LASTING_PROBLEMS.has(problem.kind) && problem.at > (last?.at ?? 0)) return { id, state: 'broken', words: problem.words, at: problem.at }
         return known(route, `${labelOf(route)} is set, but not tried yet.`)
       }
-      case 'search': return known(searchKeys().join(), 'Not tried yet. Without it she knows nothing new.')
+      case 'search': {
+        const slot = searchSlot()
+        const { failing } = slot
+        // The same here: she searches on with the next one, and the owner should know that theirs doesn't answer.
+        if (failing !== undefined && failing.trouble.at > (last?.at ?? 0)) {
+          const next = slot.ready.find(maker => maker !== failing.maker)
+          return { id, state: 'broken', words: `${failing.trouble.words}${next === undefined ? '' : ` She asks ${next.name} in its place.`}`, at: failing.trouble.at }
+        }
+        return known(searchKeys().join(), 'Not tried yet.')
+      }
       case 'accounts': {
         const all = ownersAccounts(accounts())
         if (all.length === 0) return { id, state: 'missing', words: 'Without them she can\'t see your day, your appointments or who waits for an answer.' }
@@ -212,8 +221,8 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     /** One line for the first screen: what the owner should look at, if anything. */
     get('/api/setup/notice', async () => {
       const saved = record.read()
-      const steps = await Promise.all((['model', 'accounts', 'telegram'] as const).map(view))
-      const broken = steps.find(step => step.state === 'broken' || step.id === 'model' && step.state === 'missing')
+      const steps = await Promise.all((['model', 'search', 'accounts', 'telegram'] as const).map(view))
+      const broken = steps.find(step => step.state === 'broken' && (step.id !== 'search' || searchSlot().failing !== undefined) || step.id === 'model' && step.state === 'missing')
       if (broken !== undefined) return { notice: { step: broken.id, kind: broken.state, words: broken.words } }
       const change = untold()
       if (change !== undefined) return { notice: change }

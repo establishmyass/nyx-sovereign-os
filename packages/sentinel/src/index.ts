@@ -272,10 +272,15 @@ export class NyxSentinelService extends BaseNyxService {
 
   /** Ask the owner and wait until they answer, the time is up or the signal stops it. */
   async askOwner(
-    input: { sessionId: string, toolName: string, reason: string, detail?: string, runId?: string, waitMs?: number },
+    input: { sessionId: string, toolName: string, reason: string, detail?: string, runId?: string, callId?: string, durable?: boolean, waitMs?: number },
     signal?: AbortSignal,
   ): Promise<ApprovalStatus> {
-    const { approval, promise } = this.createPendingApproval(input)
+    // A question from inside a step goes on after a restart, when the run does. The step may have had one of its own before.
+    const callId = input.callId === undefined || input.callId === '' ? '' : `${input.callId}${FROM_INSIDE}`
+    const earlier = this.approvals.forCall(input.runId ?? '', callId)
+    const { approval, promise } = earlier === undefined
+      ? this.createPendingApproval({ ...input, callId, ...(input.waitMs === undefined ? {} : { expiresInMs: input.waitMs }) })
+      : this.waitAgain(earlier)
     return this.waitForDecision(approval, promise, signal)
   }
 
@@ -308,8 +313,10 @@ export class NyxSentinelService extends BaseNyxService {
     // It got its yes, and then couldn't begin.
     const begun = this.startedSteps.get(`${runId}:${callId}`)
     if (begun !== undefined && this.startedSteps.delete(`${runId}:${callId}`)) this.approvals.move(begun, 'started', 'cancelled')
-    const asked = callId === '' ? undefined : this.approvals.forCall(runId, callId)
-    if (asked !== undefined && this.approvals.move(asked.code, 'pending', 'cancelled')) this.settle(asked, 'cancelled')
+    if (callId === '') return
+    for (const asked of [this.approvals.forCall(runId, callId), this.approvals.forCall(runId, `${callId}${FROM_INSIDE}`)]) {
+      if (asked !== undefined && this.approvals.move(asked.code, 'pending', 'cancelled')) this.settle(asked, 'cancelled')
+    }
   }
 
   /** Tell the waiting call and every screen how a question ended. */
@@ -1004,7 +1011,7 @@ export class NyxSentinelService extends BaseNyxService {
 
   /** The question that belongs to one tool call, if there was one. */
   approvalForCall(runId: string, callId: string): ApprovalRecord | undefined {
-    return this.approvals.forCall(runId, callId)
+    return this.approvals.forCall(runId, callId) ?? this.approvals.forCall(runId, `${callId}${FROM_INSIDE}`)
   }
 
   /** Keep lasting questions open while the program stops. Call it before the runs are cut. */
@@ -1042,6 +1049,8 @@ export class NyxSentinelService extends BaseNyxService {
     durable?: boolean
     /** How long to wait in this process, when the question isn't durable. */
     waitMs?: number
+    /** How long it stays open in any case, also through a restart. */
+    expiresInMs?: number
   }): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
     const now = Date.now()
     const durable = input.durable === true
@@ -1055,7 +1064,7 @@ export class NyxSentinelService extends BaseNyxService {
       detail: input.detail ?? '',
       durable,
       createdAt: now,
-      expiresAt: now + (durable ? this.opts.durableApprovalTimeoutMs ?? 86_400_000 : this.opts.approvalTimeoutMs ?? input.waitMs ?? 300_000),
+      expiresAt: now + (durable && input.expiresInMs !== undefined ? input.expiresInMs : durable ? this.opts.durableApprovalTimeoutMs ?? 86_400_000 : this.opts.approvalTimeoutMs ?? input.waitMs ?? 300_000),
     }))
     const promise = this.wait(approval.code)
     this.kernelRef?.emit('sentinel:approval-requested', approval)
@@ -1097,6 +1106,8 @@ export class NyxSentinelService extends BaseNyxService {
   }
 }
 
+/** Behind the id of a call: the question that its tool asked while it ran. */
+const FROM_INSIDE = ':inside'
 const UNCLEAR_AFTER_RESTART = 'Nyx restarted while this step was running. It may or may not have finished, and it was not started again. Check the result before you try it once more.'
 
 function explainRefusal(status: ApprovalStatus, reason: string): string {

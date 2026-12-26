@@ -18,7 +18,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelpe
   return [
     defineTool({
       name: 'subagent_delegate',
-      description: 'Give a clear part of a job to a helper that works on its own and reports back. Several that you call at once work side by side. Say everything it needs, because it doesn\'t see this conversation.',
+      description: 'Give a clear part of a job to a helper that works on its own and reports back. Several that you call at once work side by side. Say everything it needs, because it doesn\'t see this conversation. For the same question about several things, such as six phones, give each thing to a helper of its own, ask all of them for the same facts, and compare the reports.',
       parameters: {
         task: { type: 'string', required: true, description: 'What it does, what it needs to know for that, and what it brings back.' },
         thinks: { type: 'string', enum: THINKS, description: HOW_WELL },
@@ -36,7 +36,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelpe
           ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
           ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
         })
-        return { ok: true, routeUsed: result.routeUsed, steps: result.steps, reply: result.text }
+        return { ok: true, routeUsed: result.routeUsed, steps: result.steps, ...parts.sources.takeOver(callCtx.sessionId, result.text) }
       },
     }),
     defineTool({
@@ -82,7 +82,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelpe
         context: { type: 'string', description: 'What it has to know for that.' },
         hop: { type: 'integer', description: 'When the task was handed to you: one more than there.' },
       },
-      execute: async (args, callCtx) => helpers.handOver({
+      execute: async (args, callCtx) => { const result = await helpers.handOver({
         ...(typeof args.fromTeammateId === 'string' && args.fromTeammateId.length > 0 ? { fromTeammateId: args.fromTeammateId } : {}),
         toTeammateId: String(args.toTeammateId ?? ''),
         task: String(args.task ?? ''),
@@ -92,7 +92,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, saveHelpe
         ...(callCtx.runId === undefined ? {} : { forRunId: callCtx.runId }),
         ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
         ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
-      }),
+      }); return { ...result, ...parts.sources.takeOver(callCtx.sessionId, result.reply) } },
     }),
   ]
 }

@@ -21,6 +21,7 @@ import { ReceivedFiles } from './received-files.ts'
 import { RunStore, type RunRecord, type RunStreamEvent } from './runs.ts'
 import { AgentSessionStore, type ScheduledTaskRecord, type SessionRecord, type StoredMessageRecord } from './session-store.ts'
 import { SkillStore, type PendingSkillDiff, type SkillEntry } from './skills.ts'
+import { SourceBook } from './sources.ts'
 import { describeSurroundings } from './surroundings.ts'
 import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 import { runTurn } from './turn/index.ts'
@@ -76,6 +77,7 @@ export class NyxAgentService extends BaseNyxService {
       teammates: new TeammateStore(dbPath),
       skills: new SkillStore({ skillsDir: this.opts.skillsDir ?? join(root, '.nyx-skills'), dbPath }),
       library: new LibraryStore({ artifactsDir: this.opts.artifactsDir ?? join(root, '.nyx-artifacts'), dbPath }),
+      sources: new SourceBook(dbPath),
       received: this.opts.receivedDir === undefined ? undefined : new ReceivedFiles(this.opts.receivedDir),
     })
     const chat = async (req: AgentChatRequest): Promise<AgentChatResult> => this.chat(req)
@@ -131,7 +133,7 @@ export class NyxAgentService extends BaseNyxService {
       while (this.disposers.length > 0) this.disposers.pop()?.()
       // One that came from outside is closed by whoever made it.
       if (this.opts.workspace === undefined) void parts.workspace.close()
-      for (const store of [parts.library, parts.skills, parts.teammates, parts.runs, parts.store]) store.close()
+      for (const store of [parts.sources, parts.library, parts.skills, parts.teammates, parts.runs, parts.store]) store.close()
       this.running = undefined
     }
     super.stop()
@@ -148,6 +150,7 @@ export class NyxAgentService extends BaseNyxService {
       address: this.opts.browser ?? { url: secret('NYX_CDP_URL') ?? secret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222' },
       workspace: (): Workspace => this.parts.workspace,
       logins: new LoginBook(() => kernel().require<CredentialsVault>('vault'), () => kernel().require<SettingsStore>('settings')),
+      settings: () => kernel().require<SettingsStore>('settings'),
     })
     return this.browserInstance
   }
@@ -188,6 +191,7 @@ export class NyxAgentService extends BaseNyxService {
   deleteSession(sessionId: string): boolean {
     this.on.live.forgetSession(sessionId)
     this.parts.received?.forget(sessionId)
+    this.parts.sources.forget(sessionId)
     return this.parts.store.deleteSession(sessionId)
   }
 
