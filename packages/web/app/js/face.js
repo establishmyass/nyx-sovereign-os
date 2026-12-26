@@ -2,7 +2,7 @@
 
 import { h } from './dom.js'
 import { DEFAULT_LOOK, drawFace } from './face-drawing.js'
-import { Hands, LONG_PRESS, expressionFor, feel, feelingAt, idleBeat } from './face-mood.js'
+import { Hands, LONG_PRESS, expressionFor, feel, feelingAt, idleBeat, whoseEnd } from './face-mood.js'
 import { t } from './i18n.js'
 
 /** @typedef {'idle' | 'thinking' | 'working' | 'speaking' | 'attention'} State */
@@ -93,10 +93,11 @@ export function setMood(el, state, helper) {
 }
 
 /** A run is over. Whoever worked on it shows for a moment how it went. @param {{ status: string, sessionId: string, parentId?: string }} run */
-export function showEnd({ status, sessionId, parentId = '' }) {
-  if (parentId !== '' || (status !== 'done' && status !== 'failed')) return
+export function showEnd(run) {
+  const { status } = run
+  const helper = whoseEnd(run)
+  if (helper === undefined || (status !== 'done' && status !== 'failed')) return
   cheer(status === 'done' ? 0.5 : -0.8)
-  const helper = /^app-with-(.+)--[^-]+$/.exec(sessionId)?.[1] ?? ''
   for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.face[data-mood]'))) {
     if (el.dataset.helper !== helper || el.dataset.state === 'attention') continue
     el.dataset.end = status

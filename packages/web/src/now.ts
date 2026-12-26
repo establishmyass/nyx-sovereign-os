@@ -29,6 +29,8 @@ const PARTS_OF_A_LIST = /^\s*[-*] \[([ xX])\]/gm
 const goalOf = (sessionId: string): string | undefined => /^goal:([^:]+)/.exec(sessionId)?.[1]
 /** One that stays stands in the id of the conversation. One for a single task has only a number there. */
 const helperOf = (sessionId: string): string => /^app-with-(.+)--[^-]+$/.exec(sessionId)?.[1] ?? /(?::sub|^tm):([^:]+):[^:]+$/.exec(sessionId)?.[1] ?? ''
+/** The first line of a helper's task says who gave it, and what it should know may stand in between. A long one leaves no room for the task. */
+const taskOf = (title: string): string => title.replace(/^\[Handoff [^\]]*\]\s*(?:Context:\n[\s\S]*?(?:\n\nTask:\n|$)|Task:\n)/, '')
 const stateOf = (runs: readonly RunRecord[]): WorkState => runs.some(run => run.status === 'waiting') ? 'asks' : runs.some(run => run.status === 'running') ? 'works' : 'soon'
 
 export function currentWork(agent: NyxAgentService, goals: NyxGoalsService | undefined, open: readonly RunRecord[]): CurrentWork[] {
@@ -43,6 +45,8 @@ export function currentWork(agent: NyxAgentService, goals: NyxGoalsService | und
     }
   })
   const names = new Map(open.length === 0 ? [] : agent.listSessions(200).map(({ id, title }) => [id, title]))
+  /** The question of a helper for one task also makes the run wait that started it. It counts once, where it comes from. */
+  const isAskedBelow = (run: RunRecord): boolean => open.some(other => other.status === 'waiting' && other.sessionId.startsWith(`${run.sessionId}:sub:`))
   const fromRuns = open.filter(run => goalOf(run.sessionId) === undefined).map((run): CurrentWork => {
     const [chat = run.sessionId] = run.sessionId.split(':sub:')
     const isPart = chat !== run.sessionId || run.sessionId.startsWith('tm:')
@@ -50,9 +54,8 @@ export function currentWork(agent: NyxAgentService, goals: NyxGoalsService | und
     const helper = helperOf(run.sessionId)
     const kind = isPart || helper !== '' ? 'helper' : isPlan ? 'plan' : 'chat'
     return {
-      kind, id: run.id, state: stateOf([run]), steps: run.toolCalls, done: 0, of: 0, chat, helper,
-      // The task of a helper stands below a line about who gave it.
-      title: isPart ? run.title.replace(/^\[Handoff [\s\S]*?Task:\n/, '') : kind === 'plan' ? run.title : names.get(run.sessionId) ?? run.title,
+      kind, id: run.id, state: isAskedBelow(run) ? 'works' : stateOf([run]), steps: run.toolCalls, done: 0, of: 0, chat, helper,
+      title: isPart ? taskOf(run.title) : kind === 'plan' ? run.title : names.get(run.sessionId) ?? run.title,
     }
   })
   const order: readonly WorkState[] = ['asks', 'works', 'soon']

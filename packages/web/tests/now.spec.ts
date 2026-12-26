@@ -1,5 +1,6 @@
 import type { NyxAgentService, NyxGoalsService, RunRecord } from '@nyx-os/agent'
 import { describe, expect, it } from 'vitest'
+import { t } from '../app/js/i18n.js'
 import { currentWork } from '../src/now.ts'
 
 const run = (id: string, sessionId: string, title: string, status: RunRecord['status'] = 'running', toolCalls = 0): RunRecord =>
@@ -7,6 +8,8 @@ const run = (id: string, sessionId: string, title: string, status: RunRecord['st
 const agent = { listSessions: () => [{ id: 'app-1', title: 'The garden' }] } as unknown as NyxAgentService
 const goal = (id: string, status: string, notes = ''): object => ({ id, title: `Goal ${id}`, status, notes })
 const goals = (...all: object[]): NyxGoalsService => ({ list: () => all, isWorkingOn: (id: string) => id === 'open' }) as unknown as NyxGoalsService
+
+it('calls work without words a task, in both languages', () => { expect(t('A task', 'zh')).not.toBe('A task') })
 
 describe('what she works on right now', () => {
   it('is nothing when nothing runs, also with goals that wait, rest or are over', () => {
@@ -22,6 +25,17 @@ describe('what she works on right now', () => {
   it('counts the runs of a goal and of its helpers as the goal, with their open question', () => {
     const work = currentWork(agent, goals(goal('open', 'active')), [run('r1', 'goal:open:1', '[Goal] "x", turn 1', 'running', 2), run('r2', 'goal:open:1:sub:abcd', 'Look it up', 'waiting', 3)])
     expect(work).toMatchObject([{ kind: 'goal', state: 'asks', steps: 5 }])
+  })
+
+  it('counts the question of a helper once, where it comes from', () => {
+    const work = currentWork(agent, undefined, [run('chat', 'app-1', 'Hi', 'waiting'), run('one-task', 'app-1:sub:12345678', 'Compare the prices', 'waiting')])
+    expect(work.map(({ id, state }) => [id, state])).toEqual([['one-task', 'asks'], ['chat', 'works']])
+  })
+
+  it('names a helper\'s work by its task, and never by the lines around it', () => {
+    const titles = ['[Handoff hop 1 from scout]\n\nContext:\nWe are in Hue.\n\nTask:\nFind a shop', `[Handoff hop 1]\n\nContext:\n${'long '.repeat(40)}`.slice(0, 200)]
+      .map(title => currentWork(agent, undefined, [run('r', 'app-1:sub:coach:12345678', title)])[0]?.title)
+    expect(titles).toEqual(['Find a shop', ''])
   })
 
   it('knows a helper, a plan and a chat, and where each of them is shown', () => {

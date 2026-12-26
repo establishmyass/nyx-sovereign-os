@@ -30,7 +30,7 @@ export function runTitle(title) {
   if (step?.groups?.n !== undefined) return `${step.groups.name}, ${t(`step ${step.groups.n}`)}`
   if (step?.groups !== undefined) return step.groups.name
   if (title.startsWith('[Goal check]')) return t('Looks a goal over')
-  return (planOf(title) ?? title) || 'A task'
+  return (planOf(title) ?? title) || t('A task')
 }
 
 /** Say something about a goal that she goes on with. @param {any} goal @returns {Promise<boolean>} */
