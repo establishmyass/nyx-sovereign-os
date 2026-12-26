@@ -68,6 +68,8 @@ export interface AgentChatRequest {
   readonly role?: ModelRoleId
   /** The kind of work, where the message doesn't show it. */
   readonly work?: WorkKind
+  /** What the work is about, where the message has more in it than that. */
+  readonly about?: string
   readonly teammateId?: string
   readonly routeOverride?: string
   readonly reasoningEffort?: ReasoningEffort

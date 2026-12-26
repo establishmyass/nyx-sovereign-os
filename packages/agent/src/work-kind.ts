@@ -24,7 +24,7 @@ export function chooseModel(parts: AgentParts, run: LiveRun, req: AgentChatReque
     role,
     runId: run.id,
     sessionId: run.sessionId,
-    words: req.message,
+    words: req.about ?? req.message,
     isAgain: req.replaces !== undefined,
     ...(chosen === undefined ? {} : { route: chosen }),
     ...(req.reasoningEffort === undefined ? {} : { effort: req.reasoningEffort }),
