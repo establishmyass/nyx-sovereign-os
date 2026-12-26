@@ -28,6 +28,7 @@ namespace Nyx
         [DllImport("user32.dll")] static extern int GetMessage(out Message message, IntPtr window, uint from, uint to);
         [DllImport("user32.dll")] static extern bool GetCursorPos(out Place at);
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput info);
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr how);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
 
         static readonly object gate = new object();
@@ -80,6 +81,8 @@ namespace Nyx
 
         static void Listen()
         {
+            // Otherwise the two places that make a way are counted in points of different sizes.
+            try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
             IntPtr module = GetModuleHandle(null);
             lock (gate)
             {
