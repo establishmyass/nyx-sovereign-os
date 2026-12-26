@@ -165,7 +165,7 @@ const KEYS: Readonly<Record<ProductivityConnectorKind, readonly (readonly string
   notion: [['NOTION_API_KEY']],
   linear: [['LINEAR_API_KEY']],
   github: [['GITHUB_TOKEN'], ['GH_TOKEN']],
-  x: [['X_BEARER_TOKEN'], ['XAI_OAUTH_TOKEN']],
+  x: [['X_BEARER_TOKEN']],
 }
 export const NO_SERVICE = 'None of these services is connected here. The owner adds Notion, Linear and GitHub in the app under Connections, Plugins, and mail and calendars under Connections. Google Drive works through the plugin of Zapier there. X needs a bearer token of the owner\'s own app at X, saved under Settings, Saved keys, with the name X_BEARER_TOKEN.'
 
@@ -417,7 +417,7 @@ export async function runProductivityConnector(
   }
 
   if (connector === 'x') {
-    const token = ctx.resolveSecret('X_BEARER_TOKEN') ?? ctx.resolveSecret('XAI_OAUTH_TOKEN')
+    const token = ctx.resolveSecret('X_BEARER_TOKEN')
     const headers = bearerHeaders(connector, token)
     if (op === 'search_recent') {
       const q = encodeURIComponent(String(params.query ?? 'ai'))

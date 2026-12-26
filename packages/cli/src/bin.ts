@@ -5,7 +5,7 @@
  */
 
 import { NyxAuthService, qrText } from '@nyx-os/auth'
-import { CredentialsVault, NyxKernel, SettingsStore, publicAddress } from '@nyx-os/kernel'
+import { CredentialsVault, NyxKernel, SettingsStore, publicAddress, readWayOut, withReasons } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -20,6 +20,7 @@ import {
 } from './index.ts'
 import { SetupStopped, runSetup } from './setup.ts'
 import { answerApprovalsInTerminal } from './terminal-approvals.ts'
+import { watchWayOut } from './way-out-watch.ts'
 
 function readFlag(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag)
@@ -101,6 +102,8 @@ function workspaceFromEnv(): WorkspaceAddress | undefined {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   const cmd = argv[0] ?? 'up'
+  const router = readWayOut()
+  if (router !== undefined) globalThis.fetch = withReasons(globalThis.fetch, router)
 
   if (cmd === 'version' || cmd === '--version' || cmd === '-v') {
     console.log(`Nyx OS v${NYX_OS_VERSION}`)
@@ -125,6 +128,8 @@ async function main(): Promise<void> {
       '  nyx backup [--out <file.nyxbak>] [--passphrase <pw>]',
       '  nyx restore <file.nyxbak> [--passphrase <pw>]',
       '  nyx version                                   Print Nyx OS version',
+      '',
+      'With --home <folder> a command works with the Nyx whose memory and keys are in that folder, and not with ~/.nyx-os.',
     ].join('\n'))
     return
   }
@@ -267,6 +272,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'doctor') {
     const os = await createNyxOs({
+      homeDir: resolveHome(argv),
       enableTelegramPolling: false,
       enableDiscordGateway: false,
       enableFeishuWs: false,
@@ -276,10 +282,10 @@ async function main(): Promise<void> {
     try {
       const checks: [string, boolean, string][] = [
         ['Node.js >= 24', Number(process.versions.node.split('.')[0]) >= 24, `v${process.versions.node}`],
-        ['Anthropic (Claude Max)', Boolean(os.vault.resolve('ANTHROPIC_OAUTH_TOKEN') || os.vault.resolve('ANTHROPIC_API_KEY')), 'ANTHROPIC_*'],
-        ['OpenAI (ChatGPT Pro)', Boolean(os.vault.resolve('OPENAI_OAUTH_TOKEN') || os.vault.resolve('OPENAI_API_KEY')), 'OPENAI_*'],
-        ['Gemini Ultra (5x)', Boolean(os.vault.resolve('GOOGLE_OAUTH_ACCESS_TOKEN') || os.vault.resolve('GEMINI_API_KEY')), 'GEMINI_API_KEY'],
-        ['xAI (X Premium)', Boolean(os.vault.resolve('XAI_OAUTH_TOKEN') || os.vault.resolve('XAI_API_KEY')), 'XAI_*'],
+        ['Anthropic', Boolean(os.vault.resolve('ANTHROPIC_API_KEY')), 'ANTHROPIC_API_KEY'],
+        ['OpenAI', Boolean(os.vault.resolve('OPENAI_API_KEY')), 'OPENAI_API_KEY'],
+        ['Google Gemini', Boolean(os.vault.resolve('GEMINI_API_KEY')), 'GEMINI_API_KEY'],
+        ['xAI', Boolean(os.vault.resolve('XAI_API_KEY')), 'XAI_API_KEY'],
         ['DeepSeek API', Boolean(os.vault.resolve('DEEPSEEK_API_KEY')), 'DEEPSEEK_API_KEY'],
         ['Telegram Bridge', Boolean(os.vault.resolve('TELEGRAM_BOT_TOKEN') && os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')), 'TELEGRAM_*'],
         ['WhatsApp Cloud', Boolean(os.vault.resolve('WHATSAPP_VERIFY_TOKEN') && os.vault.resolve('WHATSAPP_ACCESS_TOKEN')), 'WHATSAPP_*'],
@@ -309,7 +315,7 @@ async function main(): Promise<void> {
     const promptParts: string[] = []
     for (let i = 1; i < argv.length; i += 1) {
       const tok = argv[i] ?? ''
-      if (tok === '--role' || tok === '--route') { i += 1; continue }
+      if (tok === '--role' || tok === '--route' || tok === '--home') { i += 1; continue }
       if (tok === '--yes') continue
       promptParts.push(tok)
     }
@@ -321,6 +327,7 @@ async function main(): Promise<void> {
     const approveAll = argv.includes('--yes')
     const canAnswer = approveAll || (process.stdin.isTTY === true && process.stderr.isTTY === true)
     const os = await createNyxOs({
+      homeDir: resolveHome(argv),
       enableTelegramPolling: false,
       enableDiscordGateway: false,
       enableFeishuWs: false,
@@ -350,11 +357,12 @@ async function main(): Promise<void> {
     const host = readFlag(argv, '--host')
     const portStr = readFlag(argv, '--port')
     const port = portStr !== undefined ? Number(portStr) : undefined
-    const autopilotMs = Number(process.env.NYX_MISSION_AUTOPILOT_MS ?? '60000')
+    const goalsEveryMs = Number(process.env.NYX_GOALS_EVERY_MS ?? '30000')
     const os = await createNyxOs({
+      homeDir: resolveHome(argv),
       ...(host === undefined ? {} : { host }),
       ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
-      ...(Number.isFinite(autopilotMs) && autopilotMs >= 0 ? { missionAutopilotIntervalMs: autopilotMs } : {}),
+      ...(Number.isFinite(goalsEveryMs) && goalsEveryMs >= 0 ? { goalsEveryMs } : {}),
     })
     await os.listen()
     const displayHost = (host ?? process.env.NYX_HOST ?? '127.0.0.1') === '0.0.0.0'
@@ -368,6 +376,7 @@ async function main(): Promise<void> {
       : `Set up your sign-in here: ${url}/setup#token=${os.http.authToken}`)
     console.log(`Healthcheck: http://${displayHost}:${actualPort}/api/health`)
     for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`Note: ${line}`)
+    if (router !== undefined) watchWayOut(router, (title, body, urgency) => { void os.pulse.notify({ title, body, urgency, source: 'way-out' }).catch(() => undefined) }, Number(process.env.NYX_EGRESS_LOOK_MS ?? 30_000))
 
     const stop = async (): Promise<void> => {
       await os.shutdown()

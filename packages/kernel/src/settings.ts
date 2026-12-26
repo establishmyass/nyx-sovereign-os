@@ -9,6 +9,8 @@ import { dirname } from 'node:path'
 export class SettingsStore {
   private readonly path: string | undefined
   private values: Record<string, unknown> = {}
+  /** The file was damaged, so every choice in it is back at what it was on the first day. */
+  readonly wasBroken: boolean = false
 
   /** Without a path the settings last as long as the program. */
   constructor(path?: string) {
@@ -20,6 +22,7 @@ export class SettingsStore {
     } catch {
       // Keep the broken file for the owner to look at, and start with the defaults, which are the careful ones.
       renameSync(path, `${path}.broken`)
+      this.wasBroken = true
     }
   }
 

@@ -75,10 +75,11 @@ export interface ScheduledTaskRecord {
   readonly createdAt: number
 }
 
+/** Not one of those where she works by herself (MACHINE_CHATS). */
+const IN_A_CHAT = ['tm:*', 'grp:*', 'mission:*', 'goal:*', 'event:*', 'job:*', '*:sub:*'].map(start => `session_id NOT GLOB '${start}'`).join(' AND ')
 const OWNERS_MESSAGES = `FROM messages JOIN sessions ON sessions.id = messages.session_id
   WHERE messages.role = 'user' AND audience = 'private' AND content NOT LIKE '[Scheduled Task%'
-    AND session_id NOT GLOB 'tm:*' AND session_id NOT GLOB 'grp:*' AND session_id NOT GLOB 'mission:*' AND session_id NOT GLOB 'event:*'
-    AND session_id NOT GLOB 'job:*' AND session_id NOT GLOB 'app-with-*' AND session_id NOT GLOB '*:sub:*'`
+    AND session_id NOT GLOB 'app-with-*' AND ${IN_A_CHAT}`
 
 /** Later than any clock that this program will see. */
 export const NEVER = 8_640_000_000_000_000
@@ -498,7 +499,7 @@ export class AgentSessionStore {
     const rows = this.db.prepare(`
       SELECT session_id, message_id, snippet(messages_fts, 0, '[', ']', '...', 18) AS snip
       FROM messages_fts
-      WHERE messages_fts MATCH ?
+      WHERE messages_fts MATCH ? AND ${IN_A_CHAT}
       LIMIT ?
     `).all(ftsQuery, Math.max(1, Math.min(50, limit))) as SqlRow[]
     return rows.map(row => ({

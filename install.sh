@@ -111,6 +111,19 @@ nyx_get_code() {
   fi
 }
 
+# nyx_rollback <control> <prev_commit> <backup_file> <restore_data>: go back to the previous version when an update fails.
+nyx_rollback() {
+  local control="$1" prev_commit="$2" backup_file="$3" restore_data="$4"
+  nyx_step "The new version didn't start, so going back to the previous one"
+  git -C "$NYX_DIR" reset -q --hard "$prev_commit" || nyx_stop "Could not go back to the previous code in $NYX_DIR."
+  if [ "$restore_data" = yes ] && [ -n "$backup_file" ] && [ -f "$backup_file" ]; then
+    "$control" restore "$backup_file" || nyx_stop "Could not restore the backup from $backup_file."
+  fi
+  "$control" build || nyx_stop "Could not rebuild the previous version."
+  NYX_YES="${NYX_YES:-}" "$control" start || nyx_stop "The previous version did not start either. Look at 'nyx logs'."
+  nyx_stop "The update failed, so Nyx went back to her previous version. Look at 'nyx logs' for why."
+}
+
 nyx_set() {
   # nyx_set <file> <name> <value>: change one line of .env, or add it.
   if grep -q "^$2=" "$1"; then
@@ -161,7 +174,7 @@ nyx_main() {
   if [ "$(id -u)" -ne 0 ]; then
     command -v sudo >/dev/null 2>&1 || nyx_stop "This needs the rights of root. Sign in as root, and run it again."
     exec sudo NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
-      bash -c "$(declare -f nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
+      bash -c "$(declare -f nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
   fi
 
   local memory_mb disk_mb is_new=true
@@ -210,15 +223,26 @@ nyx_main() {
 
   # ── Her ──
   local control="$NYX_DIR/deploy/vps/sovereignctl"
+  local prev_commit='' backup_file='' backup_out=''
+  if [ "$is_new" = false ] && [ -d "$NYX_DIR/.git" ]; then
+    prev_commit="$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)"
+  fi
   if [ "$is_new" = false ] && docker ps --format '{{.Names}}' | grep -qx sovereign-agent; then
     nyx_step "Making a backup first"
-    "$control" backup
+    backup_out="$("$control" backup)"
+    printf '%s\n' "$backup_out"
+    backup_file="$(printf '%s\n' "$backup_out" | sed -n 's/^Backup created: //p' | tail -n 1)"
   fi
   nyx_get_code
   nyx_make_env
   nyx_make_command
   nyx_step "Building her. This is the longest step, about 2 to 10 minutes"
-  "$control" build
+  if ! "$control" build; then
+    if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
+      nyx_rollback "$control" "$prev_commit" "$backup_file" no
+    fi
+    nyx_stop "The build failed."
+  fi
 
   if ! "$control" is-configured; then
     if nyx_has_terminal; then
@@ -231,7 +255,12 @@ nyx_main() {
 
   nyx_step "Starting her"
   if [ "$is_new" = true ] || [ "${NYX_YES:-}" = 1 ]; then export NYX_FIREWALL_AGREED=1; fi
-  NYX_YES="${NYX_YES:-}" "$control" start
+  if ! NYX_YES="${NYX_YES:-}" "$control" start; then
+    if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
+      nyx_rollback "$control" "$prev_commit" "$backup_file" yes
+    fi
+    nyx_stop "She did not start. Look at 'nyx logs' for why."
+  fi
   "$control" link
   nyx_say ""
   nyx_say "Later on this server: 'nyx link' for a new link, 'nyx firewall' for what is open, 'nyx update', and 'nyx help' for the rest."

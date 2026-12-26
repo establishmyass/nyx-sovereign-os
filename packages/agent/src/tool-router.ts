@@ -1,107 +1,138 @@
 /**
- * Role-aware dynamic tool selector & keyword `tool_search` ranker
- * preventing prompt bloat as native + MCP tool catalogs grow.
+ * Which tools she sees. A few that nearly every job needs are always there. The others stand behind one line for each
+ * ability, and come when she asks for them, when the message is about them, or when a text in front of her names them.
+ * What she got once stays for the conversation. A short list costs less, and leads to better choices.
  * @module @nyx-os/agent/tool-router
  */
 
-import type { NyxToolSchema } from '@nyx-os/kernel'
-import type { ModelRoleId } from '@nyx-os/router'
-import { areaOf, isFromPlugin } from './abilities.ts'
+import type { AbilityRegistry, NyxTool, NyxToolSchema } from '@nyx-os/kernel'
+import { isFromPlugin } from './abilities.ts'
 
-/** What nearly every conversation may need. A short list costs less and leads to better choices. */
-const EVERYDAY_TOOLS = new Set<string>([
+/** In this order, so that a provider can keep the start of every request. */
+export const ALWAYS_THERE: readonly string[] = [
   'tool_search',
   'web_search',
   'web_fetch',
-  'browser',
   'bash_exec',
-  'process_manage',
   'fs_read',
   'fs_write',
   'fs_edit',
-  'fs_list',
-  'fs_search',
-  'data_query',
-  'attached_file',
-  'memory_learn',
-  'memory_remember',
-  'memory_recall',
-  'memory_supersede',
-  'memory_forget',
-  'session_recall',
-  'schedule_manage',
-  'memory_commitment_add',
-  'memory_commitment_done',
-  'channel_send',
-  'mail_search',
-  'mail_read',
-  'mail_draft',
-  'mail_organize',
-  'calendar_look',
-  'calendar_draft',
-  'artifact_publish',
   'file_show',
-  'tracker_make',
-  'tracker_change',
-  'library_look',
-  'persona_tune',
-  'subagent_delegate',
-  'mission_create',
-  'mission_step_update',
-  'mission_answer',
-  'skill_read',
-  'server_look',
-  'server_change',
-])
+  'memory_recall',
+  'memory_remember',
+  'memory_learn',
+  'schedule_manage',
+]
+/** A helper or a plan with so few tools of its own sees all of them. */
+const FEW = 16
+/** More than this at once, and the ones that came first go again. */
+const MOST_FOUND = 40
+/** An ability with more tools than this, such as many plugins, brings only what fits. */
+const MOST_OF_ONE = 12
+/** So many conversations are kept in mind. An older one gets back what it used. */
+const MOST_CONVERSATIONS = 300
 
-/** More tools for the roles that work on one kind of thing. */
-const ROLE_PREFIXES: Partial<Record<ModelRoleId, readonly string[]>> = {
-  architect: ['mission_', 'git_', 'skill_', 'mesh_'],
-  coder: ['git_', 'forge_', 'mcp_', 'ssh_', 'skill_'],
-  researcher: ['email_', 'memory_'],
-  'heartbeat-daemon': ['pulse_', 'mission_', 'email_', 'mesh_', 'router_status', 'memory_commitment_'],
-  'private-local': ['git_', 'skill_'],
+/** The tools that she got in each conversation, beside the ones that are always there. */
+export class FoundTools {
+  private readonly all = new Map<string, Set<string>>()
+  /** @param usedBefore the names of the tools that a conversation used, for one from before a restart */
+  constructor(private readonly usedBefore: (sessionId: string) => readonly string[]) {}
+
+  in(sessionId: string): ReadonlySet<string> {
+    const known = this.all.get(sessionId)
+    if (known !== undefined) return known
+    const oldest = this.all.size >= MOST_CONVERSATIONS ? this.all.keys().next().value : undefined
+    if (oldest !== undefined) this.all.delete(oldest)
+    const found = new Set<string>()
+    this.all.set(sessionId, found)
+    this.add(sessionId, this.usedBefore(sessionId))
+    return found
+  }
+
+  add(sessionId: string, names: Iterable<string>): void {
+    const found = this.in(sessionId) as Set<string>
+    for (const name of names) if (!ALWAYS_THERE.includes(name)) found.add(name)
+    for (const name of found) { if (found.size <= MOST_FOUND) break; found.delete(name) }
+  }
 }
 
-/** Tools that the owner added: plugins, and tools that she made with them. */
-const isAdded = (name: string): boolean => name.startsWith('custom_') || isFromPlugin(name)
-/** With more plugins than this, she finds their tools with `tool_search`. */
-const MAX_ADDED_TOOLS = 40
+type Known = Pick<NyxTool, 'name' | 'behind'>
 
-export function selectToolsForTurn(
-  allSchemas: readonly NyxToolSchema[],
-  options: {
-    readonly role: ModelRoleId
-    readonly mode: 'all' | 'role-smart'
-    readonly sessionUnlocked: ReadonlySet<string>
-    readonly allowedTools?: readonly string[]
-  },
-): NyxToolSchema[] {
-  let pool = [...allSchemas]
-  if (options.allowedTools !== undefined && options.allowedTools.length > 0) {
-    const allow = new Set([...options.allowedTools, 'tool_search'])
-    pool = pool.filter(s => allow.has(s.name))
-  }
-  const smartActive = options.mode === 'role-smart' || (options.allowedTools === undefined && pool.length > 96)
-  if (!smartActive) return pool.slice(0, 128)
+/** Without the steps that stand behind a tool which she has too. */
+export function inFront<T extends Known>(tools: readonly T[]): T[] {
+  const names = new Set(tools.map(({ name }) => name))
+  return tools.filter(({ behind }) => behind === undefined || !names.has(behind))
+}
 
-  const prefixes = ROLE_PREFIXES[options.role] ?? []
-  const showAdded = pool.filter(schema => isAdded(schema.name)).length <= MAX_ADDED_TOOLS
-  return pool.filter((schema) => {
-    if (EVERYDAY_TOOLS.has(schema.name) || (showAdded && isAdded(schema.name))) return true
-    if (options.sessionUnlocked.has(schema.name)) return true
-    return prefixes.some(prefix => schema.name.startsWith(prefix))
-  }).slice(0, 128)
+/**
+ * What she sees for the next step. `isLimited`: only some tools are allowed here. `hasPlace`: whether a tool belongs to
+ * an ability. She would never hear of one that doesn't, so it is there.
+ */
+export function selectTools<T extends Known>(usable: readonly T[], found: ReadonlySet<string>, isLimited: boolean, hasPlace: (name: string) => boolean): T[] {
+  const tools = inFront(usable)
+  if (isLimited && tools.length <= FEW) return tools
+  const byName = new Map(tools.map(tool => [tool.name, tool]))
+  const homeless = tools.map(({ name }) => name).filter(name => !hasPlace(name) && !ALWAYS_THERE.includes(name) && !found.has(name))
+  return [...ALWAYS_THERE, ...homeless, ...found].flatMap(name => byName.get(name) ?? [])
+}
+
+/** Tools whose names stand in a text that she reads, such as a skill or a rule of the owner. */
+export function toolsNamedIn(text: string, tools: readonly Known[]): string[] {
+  const words = new Set(text.match(/\b[a-z][a-z\d]*(?:_[a-z\d]+)+\b/gi) ?? [])
+  return tools.filter(({ name }) => words.has(name)).map(({ name, behind }) => behind ?? name)
+}
+
+/** Tools of the abilities that a message is about. */
+export function toolsForMessage(message: string, abilities: AbilityRegistry, tools: readonly NyxTool<never, unknown>[]): string[] {
+  const words = ` ${message.slice(0, 4000).toLowerCase()} `
+  const there = inFront(tools)
+  return abilities.list().filter(({ id }) => abilities.isOn(id)).flatMap(({ tools: names, words: about }) => {
+    const its = there.filter(({ name }) => names?.test(name) === true)
+    if (its.length <= MOST_OF_ONE && about?.test(words) === true) return its.map(({ name }) => name)
+    // With many plugins, only the ones that the message names.
+    return its.filter(({ name }) => { const [, plugin = ''] = isFromPlugin(name) ? /^mcp_([a-z\d]{3,})_/.exec(name) ?? [] : []; return plugin !== '' && words.includes(plugin) }).slice(0, MOST_OF_ONE).map(({ name }) => name)
+  })
+}
+
+/** One line for each ability that has more tools than she sees now. */
+export function listAbilities(abilities: AbilityRegistry, tools: readonly Known[]): string {
+  const more = inFront(tools).filter(({ name }) => !ALWAYS_THERE.includes(name))
+  const lines = abilities.list().filter(({ id, tools: names }) => abilities.isOn(id) && more.some(({ name }) => names?.test(name) === true)).map(({ id, about, now }) => {
+    const what = now?.() ?? ''
+    return `- ${id}: ${about}${what === '' ? '' : ` Now: ${what}.`}`
+  })
+  const off = abilities.list().filter(({ id }) => !abilities.isOn(id)).map(({ name }) => name)
+  return [
+    '## What else you can do',
+    'You see only the tools that nearly every job needs. `tool_search` with one of these names brings the tools behind it, and you have them from your next step on. Get them before you say that you can\'t do something. The lines are written for the owner, so "you" in them is the owner.',
+    ...lines,
+    ...(off.length === 0 ? [] : [`The owner has these switched off: ${off.join(', ')}. If one would help, say so.`]),
+  ].join('\n')
+}
+
+/** Whether a call can run although she has never seen how its tool works. Otherwise what she has to know. */
+export function howItWorks({ name, description, inputSchema }: NyxToolSchema, args: Readonly<Record<string, unknown>>): string | undefined {
+  const { properties = {}, required = [] } = inputSchema as { readonly properties?: Readonly<Record<string, unknown>>, readonly required?: readonly string[] }
+  if (required.every(key => args[key] !== undefined) && Object.keys(args).every(key => Object.hasOwn(properties, key))) return undefined
+  return `This didn't run, because you had not seen yet how "${name}" works. You have it now, so call it again. ${description}\nIts arguments: ${JSON.stringify(inputSchema)}`
+}
+
+/** An ability that is meant with a word such as "mail" or "Mail and calendar". */
+export const abilityNamed = (abilities: AbilityRegistry, word: string): string | undefined => {
+  const wanted = word.trim().toLowerCase()
+  return abilities.list().find(({ id, name }) => id === wanted || name.toLowerCase() === wanted)?.id
 }
 
 export function searchToolSchemas(
   allSchemas: readonly NyxToolSchema[],
   query: string,
   limit: number = 10,
+  /** More words about a tool, such as the name of its ability. */
+  aboutTool: (name: string) => string = () => '',
 ): NyxToolSchema[] {
   const words = [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}]+/u))].filter(word => word.length > 1 && !FILLER.has(word))
   const scores = new Map<string, number>()
-  const texts = allSchemas.map(({ name, description, inputSchema }) => ({ name, inName: spaced(name), about: spaced(`${description} ${areaOf(name) ?? ''}`), details: spaced(JSON.stringify(inputSchema)) }))
+  const texts = allSchemas.map(({ name, description, inputSchema }) => ({ name, inName: spaced(name), about: spaced(`${description} ${aboutTool(name)}`), details: spaced(JSON.stringify(inputSchema)) }))
   for (const word of words) {
     // "lights" finds "light", and "commit" finds "commits". "off" doesn't find "handoff".
     const stem = ` ${word.length > 4 ? word.replace(/(?:ing|es|s)$/, '') : word}`

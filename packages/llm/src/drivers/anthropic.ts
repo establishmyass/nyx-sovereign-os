@@ -156,12 +156,10 @@ export async function* streamAnthropic(
     'anthropic-version': '2023-06-01',
     ...endpoint.extraHeaders,
   }
-  if (endpoint.oauthToken !== undefined && endpoint.oauthToken.length > 0) {
-    headers.authorization = `Bearer ${endpoint.oauthToken}`
-  } else if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
+  if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
     headers['x-api-key'] = endpoint.apiKey
   } else {
-    throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing ANTHROPIC_OAUTH_TOKEN or ANTHROPIC_API_KEY')
+    throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing ANTHROPIC_API_KEY')
   }
 
   const payload = buildAnthropicPayload(endpoint, req)
@@ -212,7 +210,10 @@ export async function* streamAnthropic(
         yield { type: 'thinking-delta', delta: delta.thinking }
       } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
         const slot = activeTools.get(idx)
-        if (slot !== undefined) slot.jsonBuf += delta.partial_json
+        if (slot !== undefined) {
+          slot.jsonBuf += delta.partial_json
+          yield { type: 'tool-input-delta', id: slot.id, name: slot.name, delta: delta.partial_json }
+        }
       }
     } else if (type === 'content_block_stop') {
       const idx = typeof event.index === 'number' ? event.index : 0

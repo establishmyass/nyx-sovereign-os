@@ -7,7 +7,6 @@
 import type { ProviderProtocol } from './types.ts'
 
 export type ProviderCategory =
-  | 'subscription-gateway'
   | 'frontier-vendor'
   | 'coding-plan'
   | 'cloud-relay'
@@ -46,7 +45,6 @@ export interface ProviderPresetSpec {
   readonly anthropicBaseUrl?: string
   readonly baseUrlEnv?: string
   readonly apiKeyEnvs: readonly string[]
-  readonly oauthTokenEnvs?: readonly string[]
   readonly defaultApiKey?: string
   readonly keyOptional?: boolean
   readonly flatRatePlan?: boolean
@@ -87,7 +85,6 @@ export interface ProviderStatusView {
   readonly baseUrl: string
   readonly baseUrlEnv?: string
   readonly apiKeyEnvs: readonly string[]
-  readonly oauthTokenEnvs?: readonly string[]
   readonly configured: boolean
   readonly flatRatePlan: boolean
   readonly keyOptional: boolean
@@ -122,69 +119,8 @@ const m = (
   ...(opts.cacheWritePerMillion === undefined ? {} : { cacheWritePerMillion: opts.cacheWritePerMillion }),
 })
 
-/** 29 verified Dec-23-2026 provider presets aligned with `yetone/magpie` & `models.dev`. */
+/** 27 providers, as they were on Dec 23, 2026. Prices and sizes come from `yetone/magpie` and `models.dev`. */
 export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
-  {
-    id: 'magpie',
-    aliases: ['magpie-pool', 'magpie-gateway'],
-    name: 'Magpie Subscription Pool',
-    shortName: 'Magpie',
-    category: 'subscription-gateway',
-    protocol: 'openai',
-    baseUrl: 'http://127.0.0.1:3425/v1',
-    anthropicBaseUrl: 'http://127.0.0.1:3425',
-    baseUrlEnv: 'MAGPIE_BASE_URL',
-    apiKeyEnvs: ['MAGPIE_API_KEY', 'MAGPIE_GATEWAY_KEY'],
-    defaultApiKey: 'magpie',
-    keyOptional: true,
-    flatRatePlan: true,
-    supportsLiveModels: true,
-    docsUrl: 'https://github.com/yetone/magpie',
-    note: 'Pool Claude Max, ChatGPT Pro, Copilot, GLM & Kimi Code into one local gateway',
-    models: [
-      m('group/smart', 'Magpie Smart Auto Pool', { vision: true }),
-      m('group/opus-anywhere', 'Opus Anywhere (Pooled)', { vision: true }),
-      m('claude/claude-fable-5-2', 'Claude Fable 5.2 (via Magpie)', { vision: true }),
-      m('claude/claude-opus-5-5', 'Claude Opus 5.5 (via Magpie)', { vision: true }),
-      m('claude/claude-sonnet-5-5', 'Claude Sonnet 5.5 (via Magpie)', { vision: true }),
-      m('codex/gpt-6.2-astra', 'GPT-6.2 Astra (via Magpie)', { contextWindow: 1_050_000, vision: true }),
-      m('codex/gpt-6.2-sol', 'GPT-6.2 Sol (via Magpie)', { contextWindow: 1_050_000, vision: true }),
-      m('google/gemini-4-neon', 'Gemini 4 Neon (via Magpie)', { contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true }),
-      m('deepseek/deepseek-flash', 'DeepSeek V4.1 Flash (via Magpie)', { contextWindow: 1_048_576, maxOutputTokens: 393_216 }),
-      m('deepseek/deepseek-v4-pro', 'DeepSeek V4 Pro (via Magpie)', { contextWindow: 1_048_576, maxOutputTokens: 393_216 }),
-      m('moonshot/kimi-k3.1-pro', 'Kimi K3.1 Pro (via Magpie)', { contextWindow: 1_048_576, maxOutputTokens: 1_048_576, vision: true }),
-      m('zhipu/glm-5.4', 'GLM-5.4 (via Magpie)', { contextWindow: 1_000_000, maxOutputTokens: 131_072, vision: true }),
-    ],
-  },
-  {
-    id: 'github-copilot',
-    aliases: ['copilot'],
-    name: 'GitHub Copilot',
-    shortName: 'Copilot',
-    category: 'subscription-gateway',
-    protocol: 'openai',
-    baseUrl: 'https://api.githubcopilot.com',
-    baseUrlEnv: 'COPILOT_BASE_URL',
-    apiKeyEnvs: ['COPILOT_GITHUB_TOKEN'],
-    // What the sign-in in the app brings back.
-    oauthTokenEnvs: ['GITHUB_COPILOT_TOKEN'],
-    flatRatePlan: true,
-    supportsLiveModels: true,
-    docsUrl: 'https://docs.github.com/copilot',
-    keysUrl: 'https://github.com/settings/tokens',
-    note: 'Flat-rate Copilot models across Claude, GPT-6, Gemini 4, and Grok 4.7',
-    models: [
-      m('claude-opus-5.5', 'Claude Opus 5.5', { vision: true }),
-      m('claude-sonnet-5.5', 'Claude Sonnet 5.5', { vision: true }),
-      m('claude-fable-5.2', 'Claude Fable 5.2', { vision: true }),
-      m('claude-haiku-5.5', 'Claude Haiku 5.5', { vision: true }),
-      m('gpt-6.2-astra', 'GPT-6.2 Astra', { contextWindow: 1_050_000, vision: true }),
-      m('gpt-6.2-sol', 'GPT-6.2 Sol', { contextWindow: 1_050_000, vision: true }),
-      m('gemini-4-neon', 'Gemini 4 Neon', { contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true }),
-      m('gemini-4-carbon', 'Gemini 4 Carbon', { contextWindow: 1_048_576, maxOutputTokens: 32_768, vision: true }),
-      m('grok-4.7', 'Grok 4.7', { contextWindow: 500_000, maxOutputTokens: 500_000, vision: true }),
-    ],
-  },
   {
     id: 'anthropic',
     name: 'Anthropic',
@@ -194,7 +130,6 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     baseUrl: 'https://api.anthropic.com',
     baseUrlEnv: 'ANTHROPIC_BASE_URL',
     apiKeyEnvs: ['ANTHROPIC_API_KEY'],
-    oauthTokenEnvs: ['ANTHROPIC_OAUTH_TOKEN'],
     supportsLiveModels: true,
     docsUrl: 'https://docs.anthropic.com',
     keysUrl: 'https://console.anthropic.com/settings/keys',
@@ -224,7 +159,6 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     baseUrl: 'https://api.openai.com/v1',
     baseUrlEnv: 'OPENAI_BASE_URL',
     apiKeyEnvs: ['OPENAI_API_KEY'],
-    oauthTokenEnvs: ['OPENAI_OAUTH_TOKEN'],
     supportsLiveModels: true,
     docsUrl: 'https://platform.openai.com/docs',
     keysUrl: 'https://platform.openai.com/api-keys',
@@ -263,7 +197,6 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     baseUrl: 'https://generativelanguage.googleapis.com',
     baseUrlEnv: 'GEMINI_BASE_URL',
     apiKeyEnvs: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
-    oauthTokenEnvs: ['GOOGLE_OAUTH_ACCESS_TOKEN'],
     supportsLiveModels: true,
     docsUrl: 'https://ai.google.dev/gemini-api/docs',
     keysUrl: 'https://aistudio.google.com/apikey',
@@ -335,7 +268,6 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     baseUrl: 'https://api.x.ai/v1',
     baseUrlEnv: 'XAI_BASE_URL',
     apiKeyEnvs: ['XAI_API_KEY'],
-    oauthTokenEnvs: ['XAI_OAUTH_TOKEN'],
     supportsLiveModels: true,
     docsUrl: 'https://docs.x.ai',
     keysUrl: 'https://console.x.ai',

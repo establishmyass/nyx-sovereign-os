@@ -4,11 +4,13 @@
  */
 
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
-import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
 import { buildSanitizedChildEnv, type Workspace } from '@nyx-os/workspace'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
 import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
+import type { WebSlots } from '../own-abilities.ts'
 import { createWebTools } from './web.ts'
 
 const execFileAsync = promisify(execFile)
@@ -18,6 +20,9 @@ const MAIL_MINUTES = 5
 const SSH_HOST = /^(?:[a-z\d](?:[a-z\d._-]*[a-z\d])?|\[?[\da-f:]+(?:%\w+)?\]?)$/i
 const SSH_USER = /^[a-z_][\w.-]*\$?$/i
 
+/** A plan that she made while she worked alone has a chat of its own, because that work ends one day and the plan doesn't. */
+const chatForPlan = (sessionId: string): string => MACHINE_CHATS.test(sessionId) ? `job:${randomUUID().slice(0, 8)}` : sessionId
+
 export interface CoreWeaponsContext {
   readonly workspace: Workspace
   readonly getSessionStore: () => AgentSessionStore
@@ -25,7 +30,7 @@ export interface CoreWeaponsContext {
   /** Do a plan now. */
   readonly startPlan: (id: string) => boolean
   readonly hasMail: () => boolean
-  readonly resolveVaultSecret: (name: string) => string | undefined
+  readonly web: WebSlots
   readonly fetchFn?: typeof fetch
 }
 
@@ -33,6 +38,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
   const tools: NyxTool[] = [
     defineTool({
       name: 'bash_exec',
+      usesHidden: true,
       runsCommands: true,
       description: 'Run a bash command in your workspace and get its output. Where the workspace is a container of your own, `apt-get install NAME`, pip and npm add what is missing. What a command started ends with it, so a program that keeps running starts with process_manage.',
       parameters: {
@@ -44,6 +50,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'process_manage',
+      usesHidden: true,
       runsCommands: true,
       description: 'Start a program that keeps running in your workspace, such as a server or a long download. Also lists them, reads their output, or stops one. They end when the workspace starts again.',
       parameters: {
@@ -56,16 +63,24 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'fs_read',
-      description: 'Read a file. PDF, Word, Excel and PowerPoint files come as their text. Of a long one you get the first 400 lines, and `totalLines` says how many there are.',
+      description: 'Read a file, list a folder, or find a text in all files of a folder. PDF, Word, Excel and PowerPoint files come as their text. Of a long one you get the first 400 lines, and `totalLines` says how many there are.',
       parameters: {
-        path: { type: 'string', required: true },
+        path: { type: 'string', description: 'The file or folder. Without it, your workspace.' },
         startLine: { type: 'integer' },
         endLine: { type: 'integer', description: 'Default: 400 lines from startLine.' },
+        list: { type: 'boolean', description: 'True for a folder: what is in it, with sizes, up to 500 entries.' },
+        find: { type: 'string', description: 'Plain text, no pattern. You get the lines that hold it from all files under the folder, without files over 500 KB, PDF and Office files.' },
+      },
+      stepOf: ({ path, list, find }) => {
+        const place = typeof path === 'string' && path.trim() !== '' ? { path } : {}
+        if (typeof find === 'string' && find !== '') return { name: 'fs_search', args: { ...place, query: find } }
+        return list === true || !('path' in place) ? { name: 'fs_list', args: place } : undefined
       },
       execute: (args, { signal }) => ctx.workspace.run('fs_read', args, signal),
     }),
     defineTool({
       name: 'fs_write',
+      usesHidden: true,
       description: 'Write a whole text file, and make its folder if needed. It replaces what was there. For a small change, use fs_edit. A page for the owner to look at is made with artifact_publish.',
       parameters: {
         path: { type: 'string', required: true },
@@ -75,6 +90,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'fs_edit',
+      usesHidden: true,
       description: 'Change a part of a text file: oldText must stand in the file exactly once, character for character, and is replaced by newText.',
       parameters: {
         path: { type: 'string', required: true },
@@ -86,12 +102,14 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'fs_list',
+      behind: 'fs_read',
       description: 'List a folder with types and sizes, up to 500 entries.',
       parameters: { path: { type: 'string', description: 'Default: your workspace.' } },
       execute: (args, { signal }) => ctx.workspace.run('fs_list', args, signal),
     }),
     defineTool({
       name: 'fs_search',
+      behind: 'fs_read',
       description: 'Find the lines with a text in all files under a folder. It leaves out files over 500 KB, and PDF and Office files.',
       parameters: {
         query: { type: 'string', required: true, description: 'Plain text, no pattern.' },
@@ -127,7 +145,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
       execute: (args, { signal }) => ctx.workspace.run('data_query', args, signal),
     }),
 
-    ...createWebTools({ secret: ctx.resolveVaultSecret, ...(ctx.fetchFn === undefined ? {} : { fetchFn: ctx.fetchFn }) }),
+    ...createWebTools({ ...ctx.web, ...(ctx.fetchFn === undefined ? {} : { fetchFn: ctx.fetchFn }) }),
 
     defineTool({
       name: 'ssh_exec',
@@ -160,7 +178,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
 
     defineTool({
       name: 'schedule_manage',
-      description: 'Plan something for later: a reminder or a job that you do at that time. When it is due, you get the prompt as a message and your answer reaches the owner. Use `once` with `at` for one time, `cron` for days and times that repeat, `interval` for every so many minutes, `mail` for whenever new mail comes into a connected mailbox. Also lists, changes, pauses, resumes, starts and deletes plans. For a job that begins now there is mission_create.',
+      description: 'Plan something for later: a reminder or a job that you do at that time. When it is due, you get the prompt as a message and your answer reaches the owner. Use `once` with `at` for one time, `cron` for days and times that repeat, `interval` for every so many minutes, `mail` for whenever new mail comes into a connected mailbox. Also lists, changes, pauses, resumes, starts and deletes plans. For bigger work that begins now there is goal_start.',
       parameters: {
         op: { type: 'string', required: true, enum: ['create', 'list', 'update', 'pause', 'resume', 'run', 'delete'] },
         id: { type: 'string', description: 'The plan, for everything but create and list.' },
@@ -222,7 +240,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
           if (kind === 'mail' && !ctx.hasMail()) throw new Error('No mail account is connected. The owner connects one in the app under Connections.')
           if (kind === 'cron' && cronExpr === '') throw new Error('Say in `cronExpr` when.')
           const plan = {
-            sessionId: callCtx.sessionId,
+            sessionId: chatForPlan(callCtx.sessionId),
             title: words(args.title) || (old?.title ?? ''),
             prompt,
             scheduleKind: kind,

@@ -1,0 +1,195 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { NyxKernel, SystemPromptRegistry, ToolRegistry, defineTool } from '@nyx-os/kernel'
+import { NyxLlmService, type LlmStreamEvent, type LlmStreamRequest } from '@nyx-os/llm'
+import { NyxRouterService } from '@nyx-os/router'
+import { NyxSentinelService } from '@nyx-os/sentinel'
+import { NyxAgentService, type NyxAgentOptions } from '../src/index.ts'
+
+const done = (stopReason = 'end_turn'): LlmStreamEvent => ({ type: 'done', stopReason, routeUsed: 'anthropic/test' })
+const say = (text: string): LlmStreamEvent[] => [{ type: 'text-delta', delta: text }, done()]
+const circle = (): LlmStreamEvent => ({ type: 'thinking-delta', delta: 'Let me think about that once more from the start. ' })
+const runaway = (id = 'r'): LlmStreamEvent[] => Array.from({ length: 4000 }, () => ({ type: 'tool-input-delta', id, name: 'look', delta: 'time ' }))
+/** What the program tells her about her last step, below all that she read before. */
+const lastWords = ({ messages }: LlmStreamRequest): string => messages.at(-1)?.content ?? ''
+let ids = 0
+const call = (name: string, args: Record<string, unknown> = {}): LlmStreamEvent[] => [{ type: 'tool-call', call: { id: `c${ids += 1}`, name, arguments: args } }, done('tool_use')]
+
+describe('one turn', () => {
+  let kernel: NyxKernel | undefined
+  afterEach(async () => { await kernel?.shutdown(); kernel = undefined })
+
+  async function boot(answer: (request: LlmStreamRequest, index: number) => readonly LlmStreamEvent[] | Promise<readonly LlmStreamEvent[]>, options: NyxAgentOptions = {}) {
+    kernel = new NyxKernel()
+    const tools = new ToolRegistry(kernel)
+    kernel.provide('prompts', new SystemPromptRegistry())
+    kernel.provide('tools', tools)
+    const llm = await kernel.mount(new NyxLlmService())
+    const sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:' }))
+    await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
+    const agent = await kernel.mount(new NyxAgentService({ dbPath: ':memory:', schedulerIntervalMs: 0, registerTools: false, ...options }))
+    const requests: LlmStreamRequest[] = []
+    llm.setDriver('anthropic', async function* (_endpoint, request) { yield* await answer(request, requests.push(request) - 1) })
+    return { agent, requests, sentinel, tools }
+  }
+
+  it('gives her a last step to say where it stands, and never ends without a word', async () => {
+    let looks = 0
+    const { agent, requests, tools } = await boot(() => call('look', { at: looks }))
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => { looks += 1; return looks } }))
+    const { steps, text } = await agent.chat({ message: 'Look around', maxSteps: 3 })
+    expect({ steps, looks }).toEqual({ steps: 3, looks: 2 })
+    // Another call in place of an answer gets one more try, and only one.
+    expect(requests.map(request => /used all your steps/.test(lastWords(request)))).toEqual([false, false, true, true])
+    expect(requests.map(request => /held no words/.test(lastWords(request)))).toEqual([false, false, false, true])
+    // What comes before stays the same, so the provider doesn't read it all for the full price again.
+    expect(new Set(requests.map(request => request.systemPrompt)).size).toBe(1)
+    expect(text).toMatch(/Say "go on"/)
+    // The conversation ends with an answer, so the next message fits after it.
+    expect(agent.listMessages(agent.listSessions()[0]!.id).at(-1)).toMatchObject({ role: 'assistant', toolCalls: [] })
+  })
+
+  it('comes to an end when the time for one answer is over, but not while the owner thinks', async () => {
+    const { agent, requests, sentinel, tools } = await boot((request, index) => /as long as one answer may take/.test(lastWords(request)) ? say('This is how far I got.') : call(index === 0 ? 'ask' : 'work'), { maxWorkMs: 150 })
+    tools.register(defineTool({ name: 'ask', description: '', parameters: {}, execute: async (_args, { sessionId, runId, signal }) => sentinel.askOwner({ sessionId, toolName: 'ask', reason: 'May I?', detail: '', waitMs: 5000, ...(runId === undefined ? {} : { runId }) }, signal) }))
+    let worked = 0
+    tools.register(defineTool({ name: 'work', description: '', parameters: {}, execute: async () => { worked += 1; await new Promise(end => setTimeout(end, 60)); return worked } }))
+    const answer = agent.chat({ message: 'Work' })
+    await new Promise(end => setTimeout(end, 400))
+    const [question] = sentinel.pendingApprovals()
+    sentinel.decidePending(question?.code ?? '', 'approve')
+    expect((await answer).text).toBe('This is how far I got.')
+    // The owner took longer than the whole time, and she still got to work.
+    expect(worked).toBeGreaterThanOrEqual(2)
+    expect(requests.length).toBeLessThan(8)
+  })
+
+  it('takes nothing from an answer that was stopped, and asks again with the same request', async () => {
+    const { agent, requests } = await boot((_request, index) => index === 0
+      ? [...Array.from({ length: 500 }, circle), ...say('Never read.')]
+      : say('Four.'))
+    const result = await agent.chat({ message: 'Two and two?' })
+    expect(result).toMatchObject({ text: 'Four.', steps: 1, thinking: '' })
+    expect(requests[1]?.messages).toEqual(requests[0]?.messages)
+  })
+
+  it('asks a second model when the first breaks off in the middle of a call', async () => {
+    const { agent, requests } = await boot((_request, index) => {
+      if (index > 0) return say('From the other one.')
+      return [{ type: 'tool-input-delta', id: 'c', name: 'look', delta: '{"a":' }, { type: 'tool-input-delta', id: 'c', name: 'look', delta: 'BREAK' }]
+    })
+    const llm = kernel!.require<NyxLlmService>('llm')
+    llm.setDriver('anthropic', async function* (_endpoint, request) {
+      if (requests.push(request) === 1) {
+        yield { type: 'tool-input-delta', id: 'c', name: 'look', delta: '{"a":' }
+        throw new Error('The line is dead.')
+      }
+      yield* say('From the other one.')
+    })
+    const router = kernel!.require<NyxRouterService>('router')
+    router.setRoleRoute('coordinator', { primaryRoute: 'anthropic/one', fallbackRoute: 'anthropic/two' })
+    expect((await agent.chat({ message: 'Go' })).text).toBe('From the other one.')
+    expect(requests.map(request => request.route)).toEqual(['anthropic/one', 'anthropic/two'])
+  })
+
+  it('runs the calls that were complete when a later one ran away, and tells her about the one that was not', async () => {
+    const seen: unknown[] = []
+    const { agent, requests, tools } = await boot((_request, index) => index > 0
+      ? say('Done.')
+      : [
+          { type: 'tool-input-delta', id: 'a', name: 'look', delta: '{"at"' }, { type: 'tool-input-delta', id: 'a', name: 'look', delta: ':"here"}' },
+          { type: 'tool-input-delta', id: 'b', name: 'look', delta: '{"at":"th' },
+          ...runaway(), { type: 'tool-call', call: { id: 'never', name: 'look', arguments: { at: 'never' } } }, done('tool_use'),
+        ])
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: (args) => { seen.push(args); return 'seen' } }))
+    await agent.chat({ message: 'Look' })
+    expect(seen).toEqual([{ at: 'here' }])
+    const results = requests[1]!.messages.filter(message => message.role === 'tool').map(message => message.content)
+    expect(results).toHaveLength(3)
+    expect(results.filter(result => /not a complete JSON object/.test(result))).toHaveLength(1)
+    expect(results.filter(result => /"time ", repeated without end/.test(result))).toHaveLength(1)
+  })
+
+  it('stops after the third call in a row that ran away, and keeps the words that the owner has read', async () => {
+    const { agent, requests, tools } = await boot((_request, index) => [{ type: 'text-delta', delta: `I look, ${index + 1}.` }, ...runaway(), done()])
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => 'seen' }))
+    await expect(agent.chat({ message: 'Look' })).rejects.toThrow(/3 times in a row/)
+    expect(requests).toHaveLength(3)
+    const [session] = agent.listSessions()
+    expect(agent.listMessages(session!.id).filter(message => message.role === 'assistant').map(message => message.content)).toEqual(['I look, 1.', 'I look, 2.', 'I look, 3.'])
+  })
+
+  it('says where it stands when even the last answer is empty', async () => {
+    const { agent, tools } = await boot((request, index) => /used all your steps/.test(lastWords(request)) ? [done()] : call('look', { at: index }))
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: ({ at }: { at: number }) => at }))
+    const { text, saidNothing } = await agent.chat({ message: 'Look', maxSteps: 2 })
+    expect(text).toMatch(/Say "go on"/)
+    // Whoever works with the text can tell that it isn't from her.
+    expect(saidNothing).toBe(true)
+  })
+
+  it('answers with words when she is asked a second time at the end, and nobody reads of the first', async () => {
+    const { agent, tools } = await boot(request => /held no words/.test(lastWords(request)) ? say('I looked twice, and it is saved.') : call('look'))
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => 'seen' }))
+    const { text, steps, sessionId } = await agent.chat({ message: 'Look', maxSteps: 2 })
+    expect({ text, steps }).toEqual({ text: 'I looked twice, and it is saved.', steps: 2 })
+    expect(agent.listMessages(sessionId).map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant'])
+    expect(JSON.stringify(agent.listMessages(sessionId))).not.toMatch(/used all your steps|held no words/)
+  })
+
+  it('keeps neither a thought that went in circles nor the end of a text without end', async () => {
+    const { agent, requests } = await boot((_request, index) => index > 0
+      ? say('Yes.')
+      : [{ type: 'thinking-delta', delta: 'One thought. ' }, ...Array.from({ length: 6000 }, (): LlmStreamEvent => ({ type: 'text-delta', delta: 'ha ' })), done()])
+    const { sessionId, text } = await agent.chat({ message: 'Laugh' })
+    expect(text).toMatch(/^(ha ){3}…\n\n\*I began to repeat myself/)
+    await agent.chat({ sessionId, message: 'And?' })
+    expect(JSON.stringify(requests[1]?.messages).length).toBeLessThan(600)
+  })
+
+  it('counts work that ran out of time as failed and says why', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const { agent, tools } = await boot(() => call('sleep'), { maxWorkMs: 1000 })
+      tools.register(defineTool({ name: 'sleep', description: '', parameters: {}, execute: async (_args, { signal }) => { await new Promise((_end, stop) => { signal?.addEventListener('abort', () => { stop(new Error('Aborted')) }) }) } }))
+      const ends: unknown[] = []
+      const work = agent.chat({ message: 'Work', onEvent: (event) => { if (event.type === 'failed') ends.push(event) } })
+      const said = expect(work).rejects.toThrow(/took longer than one answer may take/)
+      await vi.advanceTimersByTimeAsync(11 * 60_000)
+      await said
+      expect(ends).toMatchObject([{ status: 'failed', error: expect.stringMatching(/took longer/) }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stands still for everybody in the line while the owner thinks about a helper\'s question, and gives a helper no more time than is left', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const prompts: string[] = []
+      const { agent, sentinel, tools } = await boot((request) => {
+        const words = JSON.stringify(request.messages)
+        const isLast = /as long as one answer may take/.test(lastWords(request))
+        prompts.push(`${words.includes('For the helper') ? 'helper' : 'she'}${isLast ? ' last' : ''}`)
+        if (isLast) return say('This is how far I got.')
+        if (words.includes('For the helper')) return call(words.includes('May I') || words.includes('approve') ? 'work' : 'ask')
+        return words.includes('"tool"') ? say('All done.') : call('hand')
+      }, { maxWorkMs: 60_000 })
+      tools.register(defineTool({ name: 'work', description: '', parameters: {}, execute: async () => { await new Promise(end => setTimeout(end, 25_000)); return `${performance.now()}` } }))
+      tools.register(defineTool({ name: 'ask', description: '', parameters: {}, execute: async (_args, { sessionId, runId, signal }) => sentinel.askOwner({ sessionId, toolName: 'ask', reason: 'May I?', detail: '', waitMs: 3_600_000, ...(runId === undefined ? {} : { runId }) }, signal) }))
+      tools.register(defineTool({ name: 'hand', description: '', parameters: {}, execute: async (_args, { runId }) => {
+        await new Promise(end => setTimeout(end, 30_000))
+        return (await agent.chat({ message: 'For the helper', sessionId: 'tm:helper', actor: 'teammate:x', ...(runId === undefined ? {} : { forRunId: runId }) })).text
+      } }))
+      const answer = agent.chat({ message: 'Work' })
+      await vi.advanceTimersByTimeAsync(20 * 60_000)
+      const [question] = sentinel.pendingApprovals()
+      sentinel.decidePending(question?.code ?? '', 'approve')
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect((await answer).text).toBe('This is how far I got.')
+      // Half of her minute was over, so the helper worked twice and then came to its end. The owner's twenty minutes don't count.
+      expect(prompts).toEqual(['she', 'helper', 'helper', 'helper', 'helper last', 'she last'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

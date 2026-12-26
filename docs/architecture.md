@@ -1,26 +1,32 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 16 packages. When it runs it uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 22 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85 tools. She sees about 40 everyday ones and looks up the others when she needs them, which costs less than half as much per message.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77 tools, of which 12 are off until the owner wants them. Twelve are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
 
 ## The packages
 
 | Package | What it does |
 | --- | --- |
-| `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, the web server with live events, limits on wrong sign-ins, and backups. |
+| `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, her abilities and their switches, the slots, the web server with live events, limits on wrong sign-ins, the versions of what changes, and backups. |
+| `slots` | The contracts: what a service for web search, a reader of pages, a way to mail, a host of models, a coding agent, a way to pay, a voice or a driver for a computer has to do. |
+| `adapters` | What fills the slots, one small file for each service. Only `cli` knows that it exists. |
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
-| `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, moves to another model before the first word, and turns speech into text and back. |
+| `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
-| `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. |
+| `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
 | `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
 | `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
+| `coding` | Gives work in a project to a coding agent such as Claude Code, on a copy, and brings the result back as a branch. |
+| `payments` | The ledger for payments, and the rules that every way to pay has to keep. |
+| `computer` | The guard between her and a driver for a whole computer. |
+| `voice` | Turns speech into text and back, with a provider or a program of the owner. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
-| `forge` | Mail (IMAP and SMTP) and calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
+| `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
-| `missions` | Projects with several steps, and proof for each step. |
+| `goals` | What she works on by herself until it is there, with a limit for each. |
 | `mesh` | The owner's other computers: pairing, models that run there, and Home Assistant. |
 | `web` | The app, its API and alerts by Web Push. |
 | `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |
@@ -39,7 +45,100 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 85
 
 ## How she knows what she can do
 
-Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by area, with what is connected and what is missing (`packages/agent/src/abilities.ts`). A new tool belongs to one of these areas.
+Every package that brings an ability, such as mail, the browser or plans, says so in one place: its name, what it is for, which tools belong to it, and whether it starts off (`offerAbility` in `packages/kernel/src/abilities.ts`). The app shows the same list with switches under Settings, What she can do. An ability that is off is gone for her, tools and all. She only knows that it exists, so she can say when it would help. What the owner connects something for, or used before it started off, is on.
+
+Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by ability, with what is connected, what is missing and what is off (`packages/agent/src/abilities.ts`).
+
+**Which tools she sees** (`tool-router.ts`): twelve that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
+
+**One tool in front of several steps:** `memory_recall`, `memory_remember`, `memory_forget` and `fs_read` each stand for several steps that were tools of their own. `stepOf` says which step a call means, and from there on everything goes by the name of that step: the shield, the log, the rules of the owner and the short list of a helper. So the four are only a shorter way to say the same, and the names from before still work.
+
+## Slots: where a better one next month fits in
+
+For some things the best service changes every few months. Each of them has a slot: a small contract in `packages/slots`, and any number of makers that keep to it in `packages/adapters`.
+
+| Slot | What a maker does | Makers now |
+| --- | --- | --- |
+| `search` | Finds pages for a question | SearXNG, Brave, Tavily, Exa, Firecrawl, and DuckDuckGo when nothing else is there |
+| `reader` | Reads a page that a plain request can't, because a program in it writes the text or the site turns servers away | Firecrawl, Tavily |
+| `mail-ways` | Opens mailboxes and hands mails over | IMAP with SMTP |
+| `model-hosts` | Runs an AI model on a computer of the owner | The paired computers |
+| `coding-agents` | Works on a task in a project, over the Agent Client Protocol | Claude Code, Codex, Gemini CLI |
+| `voice` | Turns speech into text, and text into speech | Programs that speak Wyoming, servers with OpenAI's speech addresses, OpenAI, Gemini |
+| `payments` | Makes an offer, pays it once, and says what became of it | None yet |
+| `computer` | Shows the screen of a computer as text and pictures, and does one step on it | None yet |
+
+The slot asks the makers one after the other, in the owner's order, and only those that have what they need. When one fails, the next one is asked, and she hears why the first brought nothing.
+
+**To add one,** write a file that exports a maker and put it into the list in `packages/adapters/src/index.ts`. Its key then shows up in the setup, in the app and in `vault_status` by itself. What keeps the owner safe stays outside of the slots. A maker gets its own key and one way out, which has a time limit and never takes the key to another computer. It doesn't decide whether a step needs a yes. A page goes to a reader only when anybody may know its address, so no private link from a mail does. And a way to mail has to say for sure that a mail didn't go out, or she takes it for sent.
+
+A tool of a new ability says what it `touches`: text of strangers, private data, other people, money, devices, or what lasts. The shield goes by that and by the rules for its name, and the strictest one counts. For money she asks every time, also with "Always".
+
+The last two slots are empty for now. Everything around them is there and tested with stand-ins, and as long as no maker is connected, she has no such tool and the app shows nothing of it.
+
+- **Payments** (`packages/payments`): first an offer, which costs nothing, then the payment. The owner's yes counts for one offer, with the site, the sum in all and the purpose, and the question is written from the ledger and not from her words. Each payment is tried once. When the answer gets lost, it counts as spent until the maker says otherwise, and she looks again by herself. There is a limit for one payment and one for 24 hours, and without limits nothing can be paid. The ledger only grows, and no card number gets into it. When more money left than was agreed, everything stops until the owner looks.
+- **Computer** (`packages/computer`): the owner says yes to one computer, to the apps and to the time, each time. A step names the screen that she saw last, so nothing happens on one that she hasn't read. It goes only to an app that was allowed, and of any other app she sees only the name. She never writes into a field for a password, also not by keys. What sends, signs in or costs money asks again, and so does whatever could be anything: a point in a picture, "OK", or Enter. The owner can take mouse and keyboard at any moment. What was under way then counts for nothing, and she sees nothing until they say that they are done.
+
+## Coding agents
+
+An agent such as Claude Code is the program of its maker. It runs in her workspace like the program of a plugin does, as a user of its own, so it can't get to her files there, her memory or any key but its own (`packages/coding`). She speaks with it over the Agent Client Protocol, with a small client of her own (`packages/adapters/src/coding/acp.ts`).
+
+- **A copy goes in, a branch comes out** (`parcel.ts`). The project travels as a Git bundle with one commit, which holds the files as they are now and nothing of the history. What Git ignores stays behind, and so do `.env` files and files that hold keys by their name. A project whose own Git settings start programs isn't handed over at all. The result comes back as a bundle too, and becomes the branch `agent/…`. Nothing in the project changes until she or the owner merges it. What a merge would replace without a word, such as an ignored `.env`, isn't in the branch, and a branch that somebody went on with is left alone.
+- **What it wants to do goes past the shield.** Inside its copy it works freely. For a command that reaches others, the owner's rules hold as for hers. When nobody can tell what a step does, the owner is asked, whatever they allowed in general. It is judged by everything that the agent said about it, and what is too long to judge gets a no.
+- **The owner's yes** is needed once for each agent and project, because its company gets to read the project. It counts for the folder itself, and not for one that a link leads to.
+- **Limits:** half an hour for a job unless she says otherwise, three hours at most, and $5 for a job that is paid by use. An agent that floods her with questions or never reads an answer is ended.
+- **Plans** such as Claude Max stay inside the company's own program. The sign-in happens there, and Nyx neither sees nor keeps it.
+
+## How one answer comes about
+
+Every message goes through the same five phases, each in a file of its own under `packages/agent/src/turn`. They hand one `Turn` from one to the next, and nothing else remembers what is going on.
+
+1. **Prepare** finds the chat, the model, what she knows about the subject and the files that came with the message, and writes the message down.
+2. **Request** puts together what the model gets to read, shortens an old conversation, and decides whether this is the last step.
+3. **Stream** reads the answer while it comes in and passes it on to every screen that is open.
+4. **Finish** writes the answer down, runs the steps in it at the same time, and says whether there is another round.
+5. **After** learns from the conversation once the answer is out, so nobody waits for that.
+
+`live-runs.ts` stands around them: one turn at a time in each chat, a list of who reads along, and a run that goes on after a restart where it stopped.
+
+- **A model that is stuck** (`guards.ts`): a call whose arguments repeat one piece without end, a thought that goes round in circles, and the same call with the same result again and again. The answer is stopped where that is seen, the model hears why, and after a few times the owner does.
+- **The time limit** (`clock.ts`) counts only her own work, two hours for one answer. While she waits for a yes, her own or a helper's, the clock stands still.
+- **Keys in what she reads** (`packages/kernel/src/hidden-secrets.ts`): a token in a file or in what a program prints is replaced by a sign before a model, the database or a log sees it. She can write the sign into a command or a file of her workspace. The shield judges the step with the real key, and the owner sees the sign.
+
+A few files here come from Alma. `NOTICE` names each one, and `pnpm run verify:pure` checks that the list is right.
+
+## How she works on a goal
+
+A goal is what the owner wants to have in the end, in their words. There is no list of steps that she has to follow: she works in turns, and each turn is a new conversation that begins with the goal, her own notes and what happened since. So a long job never fills a conversation, and a restart costs at most one turn.
+
+The model does the work, and `packages/goals/src/work.ts` decides in code how it goes on:
+
+- **She ends a turn with `goal_update`:** more to do, waiting until a time, stuck, or done. Without that she is asked once.
+- **Done** counts only after a second look by a new conversation. It can only read, and sees what the last steps really answered. Its very last line says met, not yet or impossible, so a page that it quotes can't say it. After three times not yet, the owner decides.
+- **Limits:** each goal has a sum of money and a number of turns, with all that its helpers used. They are checked before a turn and between its steps. When one is reached, the owner is asked, and "go on" gives as much again. While the limit for the day is used up, no turn begins.
+- **Going in circles:** the results of the steps are compared with all earlier ones of this goal. Three turns in a row without anything new, and the owner is asked, whatever she says about them.
+- **Broken off:** after an error the next try comes after one minute and then after five. The third one goes to the owner. When a restart cuts a turn off, the next turn hears which steps it did, and which one may or may not have worked. What the shield knew about their text goes along, also after a power cut.
+- **The owner's word goes first:** what they write while she works begins the next turn, even when this one ends with "done" or "waiting".
+- **A question for a yes** waits up to a day. Meanwhile another goal goes on, three at most.
+
+Everything that happens to a goal is a line in `goal_events`, and the database refuses to change or delete one. Only a message of the owner can start a goal, answer for them or give it more money, so no page that she reads in the background or in a plan can. What the shield knows about outside text goes with the goal from turn to turn.
+
+Helpers have no roles. What a helper is stands in its job, in words. The only thing to choose from a list is how well it thinks (`packages/agent/src/thinking.ts`), and the owner decides which model that means.
+
+Projects from an earlier version are taken over as goals, with their steps as notes. Their old file stays as it is, apart from a note that one ended, so going back to that version loses nothing.
+
+## How a change is taken back
+
+Every change of a memory, a rule or a skill writes a line into the table `versions` (`packages/kernel/src/versions.ts`), in the same step as the change itself: what it says now, who did it, and in which chat. The database refuses to change such a line or to delete it. Only its text can be emptied.
+
+- **Bringing one back** is a new change with the old words, so nothing gets lost by going back either.
+- **Changed elsewhere,** by hand in a `SKILL.md` or by another version of Nyx: at the start, and before every change, what stands there is compared with the last version and noted as `found`. The first start after an update notes everything in this way.
+- **Deleted things** are out of her reach at once: no search in her memory, no prompt and no tool shows them. A memory takes the older ones with it whose place it had taken. The owner can bring them back for 30 days. Then the text is emptied in every version and wiped from the file of the database. The owner can do that at once too, also for a single version. The chat in which something was said keeps its words, and so does a backup from before.
+- **The other files of a skill's folder** wait in the database meanwhile, not in a folder that her file tools could read.
+- **She herself** sees and takes back only what she did since the owner's last change (`memory_history`, `skill_history`). In a chat with text from outside she asks first, with the words in the question.
+- **At night** only memories with the very same words are put together, and of those only one that nobody but her ever wrote goes. Nothing is thrown away because it seems old or similar.
+
+A skill is a folder with a `SKILL.md`. She sees the name and the description of each one, and reads the steps when a job needs them. A change that she wants to one that is there waits for the owner. After the daily look back, a second question to the model may turn a longer job that went well into the offer of one new skill. It is a question of its own because her steps can hold words from a page or a mail, and those must not stand beside the question that makes rules. The offer waits like a change does, with every word of it on the screen. It comes at most once a week, and after a no she keeps still for a month.
 
 ## How a step gets its yes
 
@@ -61,6 +160,18 @@ On a server her programs run in a container of their own (`deploy/vps/workspace`
 
 `scripts/break-out.py` tries to get out of it in every pull request.
 
+## Her way out
+
+`sidecars/egress` is a router in Go, about 2,100 lines and without any package. It is off until the owner runs `nyx egress on`. Then `docker-compose.egress.yml` moves the containers of the app, the workspace and the browser into networks that lead nowhere but to it.
+
+- **Doors:** the router has an address of its own in the network of each container, so it knows who asks without believing anybody. The app has two: one for what the owner set up, which may be a model at home, and a strict one for every address that a model, a page or a mail named.
+- **Rules** (`rules.go`): the first that fits counts, and what none names stays closed. A name for a proxy goes to that proxy as a name, so nobody here asks where it is. Settings that can't be read close everything.
+- **No second way:** `open` in `router.go` is the only place that decides, for lines, plain pages and the looks in between. When a proxy is down, the program gets an error with the reason, and the owner an alert. New rules close the open lines that would go elsewhere now.
+- **The name inside** (`door.go`): the router reads the start of each line. A program that asks for one site and means another, or for a bare number, goes the way of the site that it means, or not at all.
+- **What a door holds back:** a door has 256 lines at once and short headers, so one container can't take the router's memory. A line that nobody reads any more ends after five minutes. A program doesn't reach a proxy itself, by whatever name or number.
+- **The app's side** (`packages/kernel/src/way-out.ts`): `fetch` and WebSockets take the owner's door through the variables that Node reads. `guardedFetch` and mail ask for their lines themselves.
+- **The check** (`scripts/check-way-out.mjs`) runs on GitHub with the real containers. It pulls the plug of the proxy, then of the router, and tries from each container to get past.
+
 ## Her browser
 
 For pages that need more than reading she has a real Chromium. On a server it runs in a container of its own (`deploy/vps/browser`, `packages/browser`), as a user without rights, and Chromium's own walls stand around every page.
@@ -78,5 +189,7 @@ For pages that need more than reading she has a real Chromium. On a server it ru
 `scripts/check-browser` uses it on pages that are hard for programs, with a real Chrome, and `scripts/check-server.mjs` tries the container.
 
 ## Checks
+
+`packages/cli/tests/outside` starts the finished program and uses it only from outside: the web page's API, the chat apps, a stand-in for the AI model, and a restart in the middle. These tests know nothing of how she is built, so they hold any two versions against each other: `NYX_OUTSIDE_BIN` names another build to test, and `NYX_OLD_BIN` an older one for the tests of an update and the way back.
 
 `.github/workflows/ci.yml` runs types, lint, tests, the mail tests against a real mail server, the one-line install on four systems, and the desktop app on Linux and Windows. `screens.yml` uses the app in a real browser with a stand-in for the AI model, on a phone and a computer, and keeps the pictures.

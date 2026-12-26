@@ -11,7 +11,7 @@ let retry = 1000
 let again
 export let isOnline = navigator.onLine
 
-const EVENTS = ['sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'agent:run', 'agent:answer', 'agent:library', 'agent:learned', 'pulse:notify']
+const EVENTS = ['sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'agent:run', 'agent:answer', 'agent:library', 'agent:learned', 'goals:changed', 'coding:changed', 'pulse:notify']
 
 /** @param {string} name an event, or `online` for changes of the connection @param {(data: any) => void} listener */
 export function on(name, listener) {

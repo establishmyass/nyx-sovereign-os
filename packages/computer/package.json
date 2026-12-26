@@ -1,0 +1,21 @@
+{
+  "name": "@nyx-os/computer",
+  "version": "4.1.0",
+  "description": "A hand on a whole computer: the guard between her and a driver, with the owner's yes to the machine, the apps and the time.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@nyx-os/browser": "workspace:*",
+    "@nyx-os/kernel": "workspace:*",
+    "@nyx-os/sentinel": "workspace:*",
+    "@nyx-os/slots": "workspace:*"
+  }
+}

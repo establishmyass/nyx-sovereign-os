@@ -7,7 +7,7 @@ const REPO = new URL('../../', import.meta.url).href
 export async function makeMail(user) {
   const made = await fetch(`http://127.0.0.1:5232/${user}/home/`, { method: 'MKCALENDAR', headers: { authorization: `Basic ${Buffer.from(`${user}:app-pass`).toString('base64')}` } })
   if (made.status !== 201) throw new Error(`The calendar server says ${made.status}.`)
-  const { Imap } = await import(`${REPO}packages/forge/dist/accounts/imap.js`)
+  const { Imap } = await import(`${REPO}packages/adapters/dist/mail/imap.js`)
   const { buildMail } = await import(`${REPO}packages/forge/dist/accounts/mime.js`)
   const imap = await Imap.open({ host: '127.0.0.1', port: 1143, security: 'starttls' }, { user, password: 'app-pass' })
   const put = async ([name, address, subject, text]) => imap.append('INBOX', buildMail({ from: { name, address }, to: [{ name: 'Alex Tran', address: user }], subject, text }).raw)

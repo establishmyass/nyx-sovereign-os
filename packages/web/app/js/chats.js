@@ -33,7 +33,7 @@ export async function loadHome() {
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let timer
 const soon = () => { clearTimeout(timer); timer = setTimeout(loadHome, 200) }
-for (const name of ['agent:run', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'online']) live.on(name, soon)
+for (const name of ['agent:run', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'forge:draft-staged', 'forge:draft-decided', 'goals:changed', 'online']) live.on(name, soon)
 addEventListener('nyx:chats', soon)
 
 /** The app where a chat takes place, when it isn't this one. @param {string} id */

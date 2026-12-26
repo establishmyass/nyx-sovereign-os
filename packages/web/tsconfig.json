@@ -3,6 +3,7 @@
   "compilerOptions": { "rootDir": "src", "outDir": "dist" },
   "include": ["src"],
   "references": [
+    { "path": "../slots" },
     { "path": "../browser" },
     { "path": "../agent" },
     { "path": "../auth" },
@@ -12,7 +13,9 @@
     { "path": "../llm" },
     { "path": "../memory" },
     { "path": "../mesh" },
-    { "path": "../missions" },
+    { "path": "../goals" },
+    { "path": "../coding" },
+    { "path": "../voice" },
     { "path": "../pulse" },
     { "path": "../router" },
     { "path": "../sentinel" }

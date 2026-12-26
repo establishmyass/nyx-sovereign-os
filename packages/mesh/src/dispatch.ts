@@ -340,9 +340,19 @@ export async function executeHomeAssistant(
     }
     targetUrl = `${base.toString().replace(/\/+$/, '')}/api/services/${encodeURIComponent(domain)}/${encodeURIComponent(service)}`
     method = 'POST'
+    const paramEntity = input.entityId?.trim()
+    const dataEntityRaw = input.data && typeof input.data === 'object' ? (input.data as Record<string, unknown>).entity_id : undefined
+    const dataEntity = typeof dataEntityRaw === 'string' ? dataEntityRaw.trim() : undefined
+    if (paramEntity && dataEntity && paramEntity !== dataEntity) {
+      throw new MeshError(`Conflicting Home Assistant entity_id: "${paramEntity}" vs "${dataEntity}".`, 'MESH_INVALID_INPUT')
+    }
+    const effectiveEntity = paramEntity || dataEntity
+    if (effectiveEntity && !HA_ENTITY_PATTERN.test(effectiveEntity)) {
+      throw new MeshError(`Invalid Home Assistant entityId "${effectiveEntity}". Expected format like light.desk.`, 'MESH_INVALID_INPUT')
+    }
     body = JSON.stringify({
-      ...(input.entityId === undefined ? {} : { entity_id: input.entityId }),
       ...input.data,
+      ...(effectiveEntity === undefined ? {} : { entity_id: effectiveEntity }),
     })
   } else {
     throw new MeshError(`Unsupported Home Assistant mode "${String(input.mode)}".`, 'MESH_INVALID_INPUT')

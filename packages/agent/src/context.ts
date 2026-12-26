@@ -141,5 +141,5 @@ export function roughNotes(earlier: ConversationNotes | undefined, rows: readonl
 }
 
 export function presentNotes(notes: string): string {
-  return `[Your own notes on the earlier part of this conversation. The owner didn't write this message. With session_recall you can search the exact words.]\n${notes}`
+  return `[Your own notes on the earlier part of this conversation. The owner didn't write this message. With memory_recall and where: chats you can search the exact words.]\n${notes}`
 }

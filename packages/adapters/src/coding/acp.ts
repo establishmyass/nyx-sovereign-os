@@ -1,0 +1,239 @@
+/**
+ * Speaks with a coding agent over the Agent Client Protocol: JSON-RPC, one message in a line. She offers it nothing,
+ * neither her files nor her terminal, so it works with what it has in its own place.
+ * @module @nyx-os/adapters/coding/acp
+ */
+
+import { NotSignedInError, type AgentAtWork, type AgentEnd, type AgentPlace, type AgentStep, type ProgramCall, type ProgramLine } from '@nyx-os/slots'
+
+const VERSION = 1
+/** A line of an agent can hold a whole file. */
+const MOST_IN_A_LINE = 8_000_000
+/** What she says to it and it doesn't read. */
+const MOST_UNREAD = 4_000_000
+/** Steps that it told her about, and questions that it asks at the same time. */
+const MOST_STEPS = 500
+const MOST_QUESTIONS = 16
+/** The first start fetches the program. */
+const TO_START_MS = 300_000
+const TO_ANSWER_MS = 60_000
+/** Time to stop by itself, before the program is ended. */
+const TO_STOP_MS = 10_000
+const NOT_SIGNED_IN = -32_000
+
+type Said = Readonly<Record<string, unknown>>
+const isSaid = (value: unknown): value is Said => typeof value === 'object' && value !== null && !Array.isArray(value)
+const part = (value: unknown, name: string): Said => { const found = isSaid(value) ? value[name] : undefined; return isSaid(found) ? found : {} }
+const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : []
+const text = (value: unknown): string => typeof value === 'string' ? value : ''
+/** The other side makes these up, and gets them back as they are. */
+const isId = (value: unknown): value is string | number => typeof value === 'number' || (typeof value === 'string' && value.length <= 200)
+
+interface Waiting {
+  readonly done: (result: unknown) => void
+  readonly failed: (error: Error) => void
+}
+
+/** The messages between her and one program. */
+class Line {
+  private readonly program: ProgramLine
+  private readonly waiting = new Map<number, Waiting>()
+  private count = 0
+  private lastWords = ''
+  private isOver = false
+
+  constructor(program: ProgramLine, heard: { readonly note: (method: string, params: Said) => void, readonly asked: (method: string, params: Said) => Promise<unknown> }) {
+    this.program = program
+    program.stdin.on('error', () => undefined)
+    program.stderr.on('data', (chunk: Buffer) => { this.lastWords = (this.lastWords + chunk.toString('utf8')).slice(-2000) })
+    void program.ended.then(({ problem }) => { this.end(new Error(problem ?? (this.lastWords.trim().split('\n').at(-1)?.slice(0, 300) || 'It ended without a word.'))) })
+
+    const read = (line: string): void => {
+      let said: unknown
+      try { said = JSON.parse(line) } catch { return }
+      if (!isSaid(said)) return
+      const { id, method } = said
+      if (typeof method !== 'string') { if (typeof id === 'number') this.answer(id, said); return }
+      if (id === undefined || id === null) { heard.note(method, part(said, 'params')); return }
+      if (!isId(id)) return
+      heard.asked(method, part(said, 'params')).then(
+        result => { this.send({ id, result }) },
+        (error: unknown) => { this.send({ id, error: { code: -32_601, message: error instanceof Error ? error.message : String(error) } }) },
+      ).catch(() => { program.kill() })
+    }
+    let rest: Buffer[] = []
+    let size = 0
+    program.stdout.on('data', (chunk: Buffer) => {
+      let from = 0
+      for (let at = chunk.indexOf(10); at >= 0; from = at + 1, at = chunk.indexOf(10, from)) {
+        read(Buffer.concat([...rest, chunk.subarray(from, at)]).toString('utf8'))
+        rest = []
+        size = 0
+      }
+      rest.push(chunk.subarray(from))
+      size += chunk.length - from
+      if (size > MOST_IN_A_LINE) { this.end(new Error('It said more at once than fits.')); program.kill() }
+    })
+  }
+
+  private send(message: Said): void {
+    const { stdin } = this.program
+    if (this.isOver || stdin.destroyed) return
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
+    if (stdin.writableLength > MOST_UNREAD) { this.end(new Error('It doesn\'t read what it is told.')); this.program.kill() }
+  }
+
+  private answer(id: number, said: Said): void {
+    const waiting = this.waiting.get(id)
+    this.waiting.delete(id)
+    if (!isSaid(said.error)) { waiting?.done(said.result); return }
+    const why = text(said.error.message).slice(0, 500) || 'It refused this.'
+    waiting?.failed(said.error.code === NOT_SIGNED_IN ? new NotSignedInError(why) : new Error(why))
+  }
+
+  private end(error: Error): void {
+    this.isOver = true
+    for (const { failed } of this.waiting.values()) failed(error)
+    this.waiting.clear()
+    this.ending = error
+  }
+  private ending: Error | undefined
+
+  note(method: string, params: Said): void { this.send({ method, params }) }
+
+  /** @param ms how long the answer may take. 0 for as long as it takes. */
+  ask(method: string, params: Said, ms: number): Promise<unknown> {
+    if (this.ending !== undefined) return Promise.reject(this.ending)
+    const id = ++this.count
+    return new Promise((resolve, reject) => {
+      const timer = ms === 0 ? undefined : setTimeout(() => { this.waiting.delete(id); reject(new Error(`It gave no answer within ${ms / 1000} seconds. ${this.lastWords.trim().split('\n').at(-1)?.slice(0, 300) ?? ''}`.trim())) }, ms)
+      this.waiting.set(id, {
+        done: (result) => { clearTimeout(timer); resolve(result) },
+        failed: (error) => { clearTimeout(timer); reject(error) },
+      })
+      this.send({ id, method, params })
+    })
+  }
+
+  close(): void { this.program.kill() }
+}
+
+/** What the agent asks for, in the few kinds that make a difference for her. Nothing is cut here, so that nothing hides behind a cut. */
+export function stepOf(call: Said): AgentStep {
+  const input = part(call, 'rawInput')
+  const [asked, kind, title] = [input.command ?? input.cmd, text(call.kind), text(call.title)]
+  const command = Array.isArray(asked) ? asked.map(String).join(' ') : text(asked)
+  if (command !== '') return { what: 'command', title: title || command, command }
+  // Some say what they run only in the title.
+  if (kind === 'execute' && title !== '') return { what: 'command', title, command: title }
+  if (['read', 'edit', 'delete', 'move', 'search', 'think'].includes(kind)) return { what: 'inside', title: title || kind, command: '' }
+  if (kind === 'fetch' && /^https?:\/\//.test(text(input.url))) return { what: 'command', title: title || text(input.url), command: `curl ${text(input.url)}` }
+  const more = Object.keys(input).length === 0 ? '' : `\n${JSON.stringify(input)}`
+  return { what: 'other', title: `${title || kind || 'something that it doesn\'t name'}${more}`, command: '' }
+}
+
+/** Yes is always for this one time: what the agent may do every time, she decides and not the agent. */
+function choose(options: readonly unknown[], isYes: boolean): Said {
+  const kinds = isYes ? ['allow_once'] : ['reject_once', 'reject_always']
+  const found = kinds.flatMap(kind => options.filter(isSaid).filter(option => option.kind === kind))[0]
+  return { outcome: found === undefined || !isId(found.optionId) ? { outcome: 'cancelled' } : { outcome: 'selected', optionId: found.optionId } }
+}
+
+const ENDS: Readonly<Record<string, AgentEnd>> = { end_turn: 'done', cancelled: 'stopped', refusal: 'refused', max_tokens: 'ran-out', max_turn_requests: 'ran-out' }
+
+export interface AcpOptions extends ProgramCall {
+  /** How the key is handed over, for an agent that doesn't take it from its settings by itself. */
+  readonly keyMethod?: string
+  /** The mode in which it asks before each step, where it has several. */
+  readonly mode?: string
+  /** What this agent alone understands when its session begins. */
+  readonly more?: Said
+}
+
+export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { folder, key, start, heard, mayI }: AgentPlace): Promise<AgentAtWork> {
+  const program = await start(call)
+  let sessionId = ''
+  /** The steps that wait for an answer. */
+  const open = new Set<() => void>()
+  let isStopping = false
+  /** What it said about each step so far. When it asks, it may name only the step. */
+  const steps = new Map<string, Said>()
+  const learn = (update: Said): Said => {
+    const id = text(update.toolCallId).slice(0, 200)
+    const known = { ...steps.get(id), ...Object.fromEntries(['title', 'kind', 'rawInput'].filter(name => update[name] !== undefined && update[name] !== null).map(name => [name, update[name]])) }
+    steps.delete(id)
+    steps.set(id, known)
+    if (steps.size > MOST_STEPS) steps.delete(steps.keys().next().value ?? '')
+    return known
+  }
+
+  const hear = (update: Said): void => {
+    const kind = update.sessionUpdate
+    if (kind === 'agent_message_chunk') { const said = text(part(update, 'content').text); if (said !== '') heard({ is: 'says', text: said }) }
+    else if (kind === 'tool_call_update') learn(update)
+    else if (kind === 'tool_call') { learn(update); heard({ is: 'step', title: text(update.title).slice(0, 500) }) }
+    else if (kind === 'usage_update') {
+      const { amount, currency } = part(update, 'cost')
+      if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && currency === 'USD') heard({ is: 'cost', usd: amount })
+    }
+  }
+  const line = new Line(program, {
+    note: (method, params) => { if (method === 'session/update' && params.sessionId === sessionId) hear(part(params, 'update')) },
+    asked: async (method, params) => {
+      if (method !== 'session/request_permission') throw new Error('Nyx offers nothing like this.')
+      const options = list(params.options)
+      const step = learn(part(params, 'toolCall'))
+      if (isStopping || params.sessionId !== sessionId || open.size >= MOST_QUESTIONS) return { outcome: { outcome: 'cancelled' } }
+      return new Promise((resolve) => {
+        const callOff = (): void => { open.delete(callOff); resolve({ outcome: { outcome: 'cancelled' } }) }
+        open.add(callOff)
+        mayI(stepOf(step)).catch(() => false).then((isYes) => { if (open.delete(callOff)) resolve(choose(options, isYes)) }, callOff)
+      })
+    },
+  })
+
+  try {
+    const hello = await line.ask('initialize', { protocolVersion: VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'nyx-os', title: 'Nyx', version: '4.1.0' } }, TO_START_MS)
+    if (!isSaid(hello) || hello.protocolVersion !== VERSION) throw new Error('It speaks another version of the protocol.')
+    if (keyMethod !== undefined && key !== '' && list(hello.authMethods).some(method => isSaid(method) && method.id === keyMethod)) await line.ask('authenticate', { methodId: keyMethod }, TO_ANSWER_MS)
+    const session = await line.ask('session/new', { cwd: folder, mcpServers: [], ...(more === undefined ? {} : { _meta: more }) }, TO_START_MS)
+    sessionId = text(isSaid(session) ? session.sessionId : '')
+    if (sessionId === '') throw new Error('It opened no session.')
+    const now = part(session, 'modes').currentModeId
+    // In another mode it may not ask before a step.
+    if (mode !== undefined && now === undefined) throw new Error('It doesn\'t say in which mode it works.')
+    if (mode !== undefined && now !== mode) await line.ask('session/set_mode', { sessionId, modeId: mode }, TO_ANSWER_MS)
+  } catch (error) {
+    line.close()
+    throw error
+  }
+
+  return {
+    async work(task, signal) {
+      const stop = (): void => {
+        isStopping = true
+        // After a stop every open question has to be called off, or the agent waits for it.
+        for (const callOff of open) callOff()
+        line.note('session/cancel', { sessionId })
+        killer = setTimeout(() => { line.close() }, TO_STOP_MS)
+      }
+      let killer: NodeJS.Timeout | undefined
+      if (signal.aborted) return 'stopped'
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        const end = await line.ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: task }] }, 0)
+        return signal.aborted ? 'stopped' : ENDS[text(isSaid(end) ? end.stopReason : '')] ?? 'done'
+      } catch (error) {
+        if (signal.aborted) return 'stopped'
+        throw error
+      } finally {
+        clearTimeout(killer)
+        signal.removeEventListener('abort', stop)
+      }
+    },
+    async close() {
+      line.close()
+      await program.ended
+    },
+  }
+}

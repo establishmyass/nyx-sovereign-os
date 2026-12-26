@@ -11,6 +11,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
   BaseNyxService,
+  offerAbility,
   defineTool,
   readBoundedBody,
   verifyHmacOrBearer,
@@ -56,6 +57,16 @@ import {
   verifyWhatsAppSignature,
   type WhatsAppInboundMessage,
 } from './whatsapp.ts'
+export {
+  WhatsAppCloudAdapter,
+  XApiAdapter,
+  SmsTwilioAdapter,
+  QqOneBotAdapter,
+  MacOsIMessageCompanionAdapter,
+  GenericWebhookAdapter,
+  WeChatVisualAdapter,
+  createDefaultChannelBus,
+} from './business-adapters.ts'
 import type {
   ChannelSendInput,
   ChannelSendResult,
@@ -254,6 +265,21 @@ export class NyxChannelsService extends BaseNyxService {
 
   override start(kernel: NyxKernel): void {
     super.start(kernel)
+    this.disposers.push(offerAbility(kernel, {
+      id: 'messages', order: 50, name: 'Messages and alerts', about: 'Writes to you, and to others through your chat apps. Keeps drafts until you say yes.', tools: /^(?:channel_|pulse_notify$|draft_)/, isFixed: true, words: /\b(?:telegram|discord|slack|whatsapp|feishu|messages?|drafts?|notify|alerts?|(?:tell|write|text|send|let) (?!me\b|you\b)\w+)\b|消息|草稿|通知|告诉|发给|微信|飞书/,
+      keys: [
+        { name: 'TELEGRAM_BOT_TOKEN', label: 'Telegram: token of her bot' },
+        { name: 'TELEGRAM_ALLOWED_USER_IDS', label: 'Telegram: accounts that she answers' },
+        { name: 'DISCORD_BOT_TOKEN', label: 'Discord: token of her bot' },
+        { name: 'DISCORD_ALLOWED_USER_IDS', label: 'Discord: accounts that she answers' },
+        { name: 'DISCORD_WEBHOOK_URL', label: 'Discord: address for messages' },
+        { name: 'SLACK_BOT_TOKEN', label: 'Slack: token of her bot' },
+        { name: 'SLACK_SIGNING_SECRET', label: 'Slack: signing secret' },
+        { name: 'WHATSAPP_ACCESS_TOKEN', label: 'WhatsApp: access token' },
+        { name: 'WHATSAPP_VERIFY_TOKEN', label: 'WhatsApp: verify token' },
+        { name: 'GITHUB_WEBHOOK_SECRET', label: 'GitHub: secret for its calls' },
+      ],
+    }))
     const dbPath = this.opts.dbPath ?? ':memory:'
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(dbPath), { recursive: true })
@@ -1098,3 +1124,13 @@ export class NyxChannelsService extends BaseNyxService {
     return rows.map(readInboxRow)
   }
 }
+
+export {
+  PluggableChannelBus,
+  type ChannelBusAdapter,
+  type ChannelInboundMessage,
+  type ChannelLayer,
+  type ChannelOutboundRequest,
+  type ChannelPlatform,
+  type ChannelSendResult,
+} from './channel-bus.ts'

@@ -1,0 +1,21 @@
+{
+  "name": "@nyx-os/payments",
+  "version": "4.1.0",
+  "description": "The desk through which money leaves: an offer, the owner's yes to exactly that, and one attempt.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@nyx-os/kernel": "workspace:*",
+    "@nyx-os/pulse": "workspace:*",
+    "@nyx-os/sentinel": "workspace:*",
+    "@nyx-os/slots": "workspace:*"
+  }
+}

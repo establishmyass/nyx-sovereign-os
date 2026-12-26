@@ -83,7 +83,17 @@ export function setLangMode(mode) {
  * @param {AppLang} [lang]
  * @returns {string}
  */
+/** @type {Record<string, string>} */
+const EXTRA_ZH = {
+  Geometry: '几何构型',
+  'Motion, accents and pictures': '动效、配件和图片',
+  Motion: '动效',
+  Accent: '配件',
+  Keenable: 'Keenable',
+  'Keyless public default; optional free key unlocks 100,000 searches/month.': '默认免密钥公开可用；可选免费密钥解锁每月 100,000 次搜索。',
+}
+
 export function t(input, lang) {
   const active = lang ?? currentLang()
-  return active !== 'zh' || typeof input !== 'string' || input === '' ? input : translate(input)
+  return active !== 'zh' || typeof input !== 'string' || input === '' ? input : (EXTRA_ZH[input] ?? translate(input))
 }

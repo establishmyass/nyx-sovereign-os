@@ -12,7 +12,7 @@ describe('@nyx-os/memory', () => {
     }
   })
 
-  it('starts without memories, mounts 12 tools, recalls, supersedes, guards poisoning, and tunes persona', async () => {
+  it('starts without memories, mounts 13 tools, recalls, supersedes, guards poisoning, and tunes persona', async () => {
     kernel = new NyxKernel()
     const prompts = new SystemPromptRegistry()
     const tools = new ToolRegistry(kernel)
@@ -20,7 +20,7 @@ describe('@nyx-os/memory', () => {
     kernel.provide('tools', tools)
 
     const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
-    expect(tools.list().length).toBe(12)
+    expect(tools.list().length).toBe(13)
     expect(memory.stats().totalMemories).toBe(0)
 
     const charter = prompts.assemble()
@@ -97,11 +97,11 @@ describe('@nyx-os/memory', () => {
     kernel.provide('tools', tools)
     const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
 
-    expect(tools.list().length).toBe(12)
+    expect(tools.list().length).toBe(13)
     const initial = memory.listBotAvatars()
     expect(initial.length).toBe(1)
     expect(initial[0]?.botId).toBe('primary')
-    expect(initial[0]?.shape).toBe('neko')
+    expect(initial[0]?.shape).toBe('hexagon')
 
     const saved = memory.upsertBotAvatar({
       botId: 'researcher-1',

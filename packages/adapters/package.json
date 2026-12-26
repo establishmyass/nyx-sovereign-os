@@ -1,0 +1,19 @@
+{
+  "name": "@nyx-os/adapters",
+  "version": "4.1.0",
+  "description": "What fills the slots: one small file for each service, that can be taken out or replaced without a change anywhere else.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@nyx-os/kernel": "workspace:*",
+    "@nyx-os/slots": "workspace:*"
+  }
+}

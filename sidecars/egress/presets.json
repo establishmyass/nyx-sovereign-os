@@ -1,0 +1,26 @@
+{
+  "ai": [
+    "anthropic.com", "claude.ai", "claude.com",
+    "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+    "generativelanguage.googleapis.com", "aiplatform.googleapis.com", "aistudio.google.com", "gemini.google.com",
+    "x.ai", "grok.com",
+    "deepseek.com",
+    "moonshot.ai", "moonshot.cn", "kimi.ai", "kimi.com",
+    "z.ai", "bigmodel.cn",
+    "minimax.io", "minimaxi.com",
+    "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
+    "volces.com",
+    "tencentmaas.com",
+    "stepfun.ai", "stepfun.com",
+    "meta.ai",
+    "mistral.ai",
+    "openrouter.ai",
+    "ai-gateway.vercel.sh",
+    "siliconflow.cn", "siliconflow.com",
+    "fireworks.ai",
+    "together.ai", "together.xyz",
+    "groq.com",
+    "integrate.api.nvidia.com", "build.nvidia.com",
+    "ollama.com"
+  ]
+}

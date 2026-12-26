@@ -1,11 +1,12 @@
 /**
- * @nyx-os/router — 5-Crown subscription orchestrator, Declarative Model Role Matrix,
+ * @nyx-os/router — which AI model does which kind of work, what it costs, and what steps in when one fails,
  * PC-GPU bridge routing, `'llm:stream'` spend firewall, and 429 cooldown failover.
  * @module @nyx-os/router
  */
 
 import {
   BaseNyxService,
+  offerAbility,
   NyxError,
   defineTool,
   type Disposer,
@@ -26,10 +27,8 @@ import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import { ModelUsageLedger, dayKey, type RoleRouteMap } from './ledger.ts'
 import {
-  SUBSCRIPTION_CROWN_CATALOG,
   estimateUsageCostUsd,
   isPcGpuRoute,
-  isSubscriptionCovered,
   resolveModelPricing,
 } from './pricing.ts'
 import {
@@ -43,8 +42,6 @@ import {
   type RouteCooldownEntry,
   type RoutingPriority,
   type RoutingProfileRecord,
-  type SubscriptionCrownStatus,
-  type SubscriptionPlanId,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -52,12 +49,9 @@ export { MODEL_ROLE_IDS, DEFAULT_ROLE_ROUTES } from './types.ts'
 export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, dayKey } from './ledger.ts'
 export {
   DEFAULT_PRICING_RULES,
-  SUBSCRIPTION_CROWN_CATALOG,
   estimateUsageCostUsd,
   isPcGpuRoute,
-  isSubscriptionCovered,
   resolveModelPricing,
-  type SubscriptionCrownSpec,
 } from './pricing.ts'
 
 const ROUTING_PRIORITIES = [
@@ -78,9 +72,18 @@ export interface NyxRouterOptions {
   readonly customPricing?: readonly ModelPricingRule[]
   readonly tiers?: ModelTierRoutes
   readonly localRoute?: string
-  readonly subscriptions?: readonly SubscriptionPlanId[]
   readonly cooldownDefaultMs?: number
   readonly registerTools?: boolean
+}
+
+/** Roughly how many tokens a question has. The provider has read everything before the newest step already, and that costs less. */
+function roughInput(req: LlmStreamRequest): { readonly newTokens: number, readonly knownTokens: number } {
+  const lastAnswer = req.messages.findLastIndex(message => message.role === 'assistant')
+  const tokens = (part: unknown): number => Math.ceil(JSON.stringify(part).length / 4)
+  const messages = req.messages.map(({ attachments: _files, ...message }) => message)
+  const start = tokens([req.systemPrompt, req.tools, messages.slice(0, Math.max(0, lastAnswer))])
+  const end = tokens(messages.slice(Math.max(0, lastAnswer)))
+  return lastAnswer < 0 ? { newTokens: start + end, knownTokens: 0 } : { newTokens: end, knownTokens: start }
 }
 
 export class NyxRouterService extends BaseNyxService {
@@ -92,7 +95,6 @@ export class NyxRouterService extends BaseNyxService {
     readonly customPricing: readonly ModelPricingRule[]
     readonly tiers: ModelTierRoutes
     readonly localRoute: string
-    subscriptions: readonly SubscriptionPlanId[]
     readonly cooldownDefaultMs: number
     readonly registerTools: boolean
   }
@@ -115,14 +117,9 @@ export class NyxRouterService extends BaseNyxService {
         deep: 'deepseek/deepseek-v4-pro',
       },
       localRoute: options.localRoute ?? 'pc-gpu/local-model',
-      subscriptions: options.subscriptions ?? ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium'],
       cooldownDefaultMs: options.cooldownDefaultMs ?? DEFAULT_COOLDOWN_MS,
       registerTools: options.registerTools ?? true,
     }
-  }
-
-  setSubscriptions(subscriptions: readonly SubscriptionPlanId[]): void {
-    this.opts.subscriptions = [...subscriptions]
   }
 
   private get ledger(): ModelUsageLedger {
@@ -143,6 +140,13 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     this.disposers.push(
+      offerAbility(kernel, {
+        id: 'models', order: 170, name: 'AI models', about: 'Knows which model does which work, and what it costs.', tools: /^router_/, isFixed: true, words: /\b(?:models?|costs?|spent|spend|budget|limit|tokens?|provider)\b|模型|费用|花了|预算|额度/,
+        keys: PROVIDER_PRESETS.flatMap(preset => [
+          ...preset.apiKeyEnvs.map(name => ({ name, label: preset.name })),
+          ...(preset.baseUrlEnv === undefined ? [] : [{ name: preset.baseUrlEnv, label: `${preset.name}: address` }]),
+        ]),
+      }),
       kernel.intercept<LlmStreamRequest, AsyncIterable<LlmStreamEvent>>('llm:stream', async (req, next) => {
         return this.interceptStream(req, next)
       }),
@@ -262,20 +266,60 @@ export class NyxRouterService extends BaseNyxService {
     super.stop()
   }
 
+  /** The owner's own computer, and plans with a key where one more question costs nothing. */
+  private isFree(provider: string, model: string): boolean {
+    const price = resolveModelPricing(provider, model, this.opts.customPricing)
+    return isPcGpuRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
+  }
+
+  /** Whether the limit for today stands in the way of this kind of work. */
+  isUsedUpFor(role: ModelRoleId): boolean {
+    if (!this.isUsedUp()) return false
+    const { provider, model } = splitRoute(this.resolveRolePlan(role).primaryRoute)
+    return !this.isFree(provider, model)
+  }
+
+  /** Count what something else cost that the owner pays for by use, such as a coding agent. False when no more may be spent today. */
+  noteCost({ provider, model, sessionId, costUsd }: { readonly provider: string, readonly model: string, readonly sessionId: string, readonly costUsd: number }): boolean {
+    const day = this.today()
+    this.ledger.recordUsage({ day, provider, model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd })
+    this.kernelRef?.emit('router:usage', { sessionId, costUsd })
+    this.warnOnce(day)
+    return !this.isUsedUp()
+  }
+  /** Whether nothing more may be spent today. */
+  isUsedUp(): boolean {
+    const { dailyBudgetUsd, totalCostUsd } = this.dailySummary()
+    return this.opts.hardStopOverBudget && dailyBudgetUsd > 0 && totalCostUsd >= dailyBudgetUsd
+  }
+
+  /** Tell the owner once a day that most of what may be spent is gone. */
+  private warnOnce(day: string): void {
+    const { dailyBudgetUsd, warnPercent } = this.opts
+    if (dailyBudgetUsd <= 0 || this.warnedDays.has(day)) return
+    const { totalCostUsd } = this.ledger.dailySummary(dailyBudgetUsd, day)
+    if (totalCostUsd < (dailyBudgetUsd * warnPercent) / 100) return
+    this.warnedDays.add(day)
+    void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({
+      title: 'Daily AI spend warning',
+      body: `Cash spend reached $${totalCostUsd.toFixed(4)} of $${dailyBudgetUsd.toFixed(2)} (${Math.round((totalCostUsd / dailyBudgetUsd) * 100)}%).`,
+      urgency: 'high', source: 'router', tags: ['budget', 'cost'],
+    })
+  }
+
   private interceptStream(
     req: LlmStreamRequest,
     next: (override?: LlmStreamRequest) => Promise<AsyncIterable<LlmStreamEvent>>,
   ): AsyncIterable<LlmStreamEvent> {
     const day = this.today()
     const { provider, model } = splitRoute(req.route)
-    const coveredBySub = isSubscriptionCovered(provider, model, this.opts.subscriptions)
-    const isLocalPcGpu = isPcGpuRoute(provider, model)
-    const zeroCashMarginal = coveredBySub || isLocalPcGpu
+    const price = resolveModelPricing(provider, model, this.opts.customPricing)
+    const isFree = this.isFree(provider, model)
 
     const summaryBefore = this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
     const overBudget = this.opts.dailyBudgetUsd > 0 && summaryBefore.totalCostUsd >= this.opts.dailyBudgetUsd
     const isBackground = req.purpose === 'auxiliary'
-    const shouldBlock = !zeroCashMarginal && overBudget && (this.opts.hardStopOverBudget || isBackground)
+    const shouldBlock = !isFree && overBudget && (this.opts.hardStopOverBudget || isBackground)
     if (shouldBlock) {
       throw new NyxError(
         `Today's limit for the AI model is used up ($${summaryBefore.totalCostUsd.toFixed(2)} of $${this.opts.dailyBudgetUsd.toFixed(2)}). `
@@ -285,10 +329,7 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     const ledger = this.ledger
-    const customPricing = this.opts.customPricing
-    const dailyBudgetUsd = this.opts.dailyBudgetUsd
-    const warnPercent = this.opts.warnPercent
-    const warnedDays = this.warnedDays
+    const warnOnce = (): void => { this.warnOnce(day) }
     const cooldownMs = this.opts.cooldownDefaultMs
     const kernelRef = this.kernelRef
     const markCooldown = (reason: string): void => {
@@ -300,10 +341,14 @@ export class NyxRouterService extends BaseNyxService {
       let outputTokens = 0
       let cacheReadTokens = 0
       let cacheWriteTokens = 0
+      let hasUsage = false
+      let received = 0
       try {
         const inner = await next(req)
         for await (const event of inner) {
+          if ('delta' in event) received += event.delta.length
           if (event.type === 'usage') {
+            hasUsage = true
             inputTokens += event.usage.inputTokens
             outputTokens += event.usage.outputTokens
             cacheReadTokens += event.usage.cacheReadTokens
@@ -317,39 +362,15 @@ export class NyxRouterService extends BaseNyxService {
         }
         throw error
       } finally {
-        const rule = resolveModelPricing(provider, model, customPricing)
-        const retailUsd = estimateUsageCostUsd(rule, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
-        const costUsd = zeroCashMarginal ? 0 : retailUsd
-        const savedUsd = coveredBySub ? retailUsd : 0
-        ledger.recordUsage({
-          day,
-          provider,
-          model,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          costUsd,
-          savedUsd,
-        })
-        kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
-        if (!zeroCashMarginal && dailyBudgetUsd > 0 && !warnedDays.has(day)) {
-          const updated = ledger.dailySummary(dailyBudgetUsd, day)
-          const threshold = (dailyBudgetUsd * warnPercent) / 100
-          if (updated.totalCostUsd >= threshold) {
-            warnedDays.add(day)
-            const pulse = kernelRef?.get<NyxPulseService>('pulse')
-            if (pulse !== undefined) {
-              void pulse.notify({
-                title: 'Daily AI spend warning',
-                body: `Cash spend reached $${updated.totalCostUsd.toFixed(4)} of $${dailyBudgetUsd.toFixed(2)} `
-                  + `(${Math.round((updated.totalCostUsd / dailyBudgetUsd) * 100)}%).`,
-                urgency: 'high',
-                source: 'router',
-                tags: ['budget', 'cost'],
-              })
-            }
-          }
+        // An answer that is stopped in the middle never says what it cost. It still costs, so count it roughly.
+        if (!hasUsage && received > 0) {
+          ({ newTokens: inputTokens, knownTokens: cacheReadTokens } = roughInput(req))
+          outputTokens = Math.ceil(received / 4)
         }
+        const costUsd = isFree ? 0 : estimateUsageCostUsd(price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+        ledger.recordUsage({ day, provider, model, inputTokens, outputTokens, cacheReadTokens, costUsd })
+        kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
+        if (!isFree) warnOnce()
       }
     }
 
@@ -485,17 +506,10 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   private pickHealthyBackupRoute(excludeRoute: string, configured: ReadonlySet<string>): string {
-    const healthySubs = this.fleetStatus().subscriptions
-      .filter(sub => sub.healthy && sub.primaryRoute !== excludeRoute && this.isRouteUsable(sub.primaryRoute, configured))
-      .sort((a, b) => b.quotaMultiplier - a.quotaMultiplier)
-    const bestSub = healthySubs[0]
-    if (bestSub !== undefined) return bestSub.primaryRoute
-
     if (configured.size > 0) {
       const configuredCandidates = [
         this.opts.tiers.fast,
         this.opts.tiers.deep,
-        'magpie/group/smart',
         'openai/gpt-6.2-sol',
         'anthropic/claude-sonnet-5-5',
         'google/gemini-4-neon',
@@ -515,7 +529,8 @@ export class NyxRouterService extends BaseNyxService {
       if (sameConfigured !== undefined) return sameConfigured
     }
 
-    return !this.isRouteCooling(this.opts.tiers.deep) ? this.opts.tiers.deep : this.opts.tiers.fast
+    const { deep, fast } = this.opts.tiers
+    return [deep, fast].find(route => route !== excludeRoute && !this.isRouteCooling(route)) ?? fast
   }
 
   private resolveLivePcGpu(): { route: string; online: boolean } {
@@ -581,27 +596,10 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   fleetStatus(now: number = Date.now()): {
-    subscriptions: SubscriptionCrownStatus[]
     pcGpuNodes: { nodeId: string; llmEndpoint: string; models: readonly string[] }[]
     cooldowns: RouteCooldownEntry[]
     elasticFallback: string
   } {
-    const activeSubs = new Set<SubscriptionPlanId>(this.opts.subscriptions)
-    const subscriptions: SubscriptionCrownStatus[] = SUBSCRIPTION_CROWN_CATALOG
-      .filter(spec => activeSubs.has(spec.plan))
-      .map((spec) => {
-        const cd = this.getCooldownFor(spec.provider, now)
-        return {
-          plan: spec.plan,
-          label: spec.label,
-          provider: spec.provider,
-          primaryRoute: spec.primaryRoute,
-          fastRoute: spec.fastRoute,
-          quotaMultiplier: spec.quotaMultiplier,
-          ...(cd === undefined ? {} : { cooldownUntil: cd.until, cooldownReason: cd.reason }),
-          healthy: cd === undefined,
-        }
-      })
     const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
     const meshNodes = mesh !== undefined
       ? mesh.listOnlinePcGpuNodes(600_000, now).map(node => ({
@@ -619,7 +617,6 @@ export class NyxRouterService extends BaseNyxService {
       })
     }
     return {
-      subscriptions,
       pcGpuNodes: meshNodes,
       cooldowns: this.listActiveCooldowns(now),
       elasticFallback: this.opts.tiers.deep,
@@ -668,3 +665,11 @@ export class NyxRouterService extends BaseNyxService {
     return removed
   }
 }
+
+export {
+  AdaptivePhaseRouter,
+  type AgentExecutionPhase,
+  type ModelArm,
+  type PhaseRouteDecision,
+  type ReasoningEffortTier,
+} from './adaptive-router.ts'

@@ -203,7 +203,11 @@ export class DoorWorkspace implements Workspace {
     return onLine(await this.line(), wanted)
   }
 
-  async forgetProgram(name: string): Promise<void> { (await this.ask({ socket: 'keeper', method: 'POST', path: '/forget', query: { name } })).resume() }
+  async forgetProgram(name: string): Promise<void> {
+    const answer = await this.ask({ socket: 'keeper', method: 'POST', path: '/forget', query: { name } })
+    answer.resume()
+    if (answer.statusCode !== 200) throw new Error('Her workspace couldn\'t remove what this program kept. Try it again in a minute.')
+  }
 
   private async line(): Promise<Socket> {
     const answer = await this.ask({ socket: 'keeper', method: 'POST', path: '/program', timeoutMs: 15_000, isLine: true })

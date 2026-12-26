@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
+import { MAIL_WAYS } from '@nyx-os/adapters'
+import { CredentialsVault, SettingsStore, Slot } from '@nyx-os/kernel'
 import { LocalWorkspace } from '@nyx-os/workspace'
+import { NotSentError, type MailSession, type MailWay } from '@nyx-os/slots'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AccountBook, PROVIDERS } from '../src/index.ts'
 import { startImapStandin, type ImapStandin } from './support/imap-standin.ts'
@@ -21,7 +23,7 @@ describe('looking for mail', () => {
   beforeEach(async () => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-accounts-'))
     ;[imap, hers, smtp] = await Promise.all([startImapStandin(), startImapStandin(), startSmtpStandin()])
-    book = new AccountBook({ settings: new SettingsStore(), vault: new CredentialsVault({ homeDir: folder }), workspace: new LocalWorkspace({ root: folder }), timeZone: () => 'UTC', lookEveryMs: 20 })
+    book = new AccountBook({ ways: new Slot({ id: 'mail-ways', secret: () => undefined }, MAIL_WAYS), settings: new SettingsStore(), vault: new CredentialsVault({ homeDir: folder }), workspace: new LocalWorkspace({ root: folder }), timeZone: () => 'UTC', lookEveryMs: 20 })
     const account = { provider: 'other', password: 'app-pass', smtpHost: `127.0.0.1:${smtp.port}` }
     await book.add({ ...account, address: 'owner@example.com', imapHost: `127.0.0.1:${imap.port}` })
     await book.add({ ...account, address: 'nyx@example.org', imapHost: `127.0.0.1:${hers.port}`, isHers: true })
@@ -69,5 +71,48 @@ describe('looking for mail', () => {
 
   it('knows the servers of the providers that the app recommends for her', () => {
     expect(PROVIDERS.filter(item => item.isForHer).map(item => [item.id, item.imap?.host, item.smtp?.host])).toEqual([['agentmail', 'imap.agentmail.to', 'smtp.agentmail.to'], ['purelymail', 'imap.purelymail.com', 'smtp.purelymail.com']])
+  })
+})
+
+describe('a mailbox that a provider opens in its own way', () => {
+  it('works like every other one, with the same rules around it', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'nyx-accounts-'))
+    const sent: string[] = []
+    const mails = new Map([[7, Buffer.from('From: Ana <ana@example.com>\r\nSubject: Lunch\r\n\r\nAt one?')]])
+    const session: MailSession = {
+      uidNext: 8, uidValidity: 1, folders: async () => [{ name: 'All', use: 'all' }], select: async () => undefined, search: async () => [...mails.keys()],
+      fetch: async uids => uids.flatMap((uid) => { const content = mails.get(uid); return content === undefined ? [] : [{ uid, flags: [], receivedAt: 0, size: content.length, content }] }),
+      mark: async () => undefined, move: async () => undefined, append: async () => undefined, close: async () => undefined,
+    }
+    let failure: Error | undefined
+    let hasKey = true
+    const own: MailWay = {
+      needs: { name: 'OWN_WAY_KEY', label: 'The key of this way' },
+      id: 'own-way', name: 'A provider with a way of its own', serves: place => place.provider === 'agentmail',
+      open: async (_place, who) => { if (who.password !== 'its-key') throw new Error('It refused the key.'); return session },
+      tryToSend: async () => undefined, send: async (_place, _who, mail) => { if (failure !== undefined) throw failure; sent.push(`${mail.to.join()}: ${Buffer.from(mail.raw.toString().split('\r\n\r\n')[1] ?? '', 'base64').toString()}`) },
+    }
+    try {
+      // It stands before IMAP in the slot, so it gets the mailboxes that it knows, and IMAP the others.
+      const [settings, vault, workspace] = [new SettingsStore(), new CredentialsVault({ homeDir: folder }), new LocalWorkspace({ root: folder })]
+      const bookWith = (makers: MailWay[]): AccountBook => new AccountBook({ ways: new Slot({ id: 'mail-ways', secret: () => hasKey ? 'a-key' : undefined }, makers), settings, vault, workspace, timeZone: () => 'UTC' })
+      const book = bookWith([own, ...MAIL_WAYS])
+      await expect(book.add({ provider: 'agentmail', address: 'nyx@agentmail.to', password: 'wrong', isHers: true })).rejects.toThrow('It refused the key.')
+      await book.add({ provider: 'agentmail', address: 'nyx@agentmail.to', password: 'its-key', isHers: true })
+      expect((await book.search({ account: 'own' })).mails).toMatchObject([{ subject: 'Lunch', starts: 'At one?' }])
+      await expect(book.send({ to: 'ana@example.com', subject: 'Re: Lunch', text: 'Yes' })).rejects.toThrow('none of the owner')
+      await book.send({ from: 'nyx@agentmail.to', to: 'ana@example.com', subject: 'Re: Lunch', text: 'Yes' })
+      // What a way can't tell for sure counts as sent, so that nobody gets a mail twice. A way without its key says which one.
+      failure = new Error('fetch failed')
+      await expect(book.send({ from: 'nyx@agentmail.to', to: 'ana@example.com', text: 'x' })).rejects.toThrow('may or may not have gone out')
+      failure = new NotSentError('It refused the address.')
+      await expect(book.send({ from: 'nyx@agentmail.to', to: 'ana@example.com', text: 'x' })).rejects.toThrow('It refused the address.')
+      hasKey = false
+      await expect(bookWith([own]).send({ from: 'nyx@agentmail.to', to: 'ana@example.com', text: 'x' })).rejects.toThrow('needs a key first: The key of this way')
+      // Somebody who doesn't know her learns what she is, whichever way the mail goes.
+      expect(sent).toEqual([expect.stringMatching(/^ana@example\.com: Yes[\s\S]*an AI assistant/)])
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
   })
 })

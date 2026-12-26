@@ -2,8 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type AddressInfo, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { areaOf } from '@nyx-os/agent'
-import { toolToJsonSchema, type NyxTool, type SettingsStore } from '@nyx-os/kernel'
+import { defineTool, toolToJsonSchema, type NyxTool, type SettingsStore } from '@nyx-os/kernel'
 import { DEFAULT_POLICY_GROUPS, isExternalEgressSinkTool, isPrivateDataSourceTool, isPrivilegedSinkTool, isUntrustedSourceTool } from '@nyx-os/sentinel'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startDeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
@@ -12,13 +11,12 @@ import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 /** They make a draft or ask from inside, so no rule names them. */
 const ASKS_BY_ITSELF = ['calendar_draft', 'calendar_remove', 'draft_stage', 'mail_draft']
 const ONLY_LOOKS = [
-  'channel_list', 'data_query', 'draft_list', 'forge_health_audit', 'forge_list_tools', 'fs_list', 'fs_search', 'memory_commitment_list', 'mesh_list_nodes', 'mission_list',
+  'channel_list', 'data_query', 'draft_list', 'forge_health_audit', 'forge_list_tools', 'fs_list', 'fs_search', 'goal_list', 'memory_commitment_list', 'mesh_list_nodes',
   'pulse_status', 'router_fleet_status', 'router_status', 'sentinel_status', 'skill_list', 'skill_read', 'tool_search', 'vault_status',
 ]
-/** What they change is hers or the owner's own, and stays here. What a helper, a plan or a mission does then has the rules of each step. */
+/** What they change is hers or the owner's own, and stays here. What a helper, a plan or a goal does then has the rules of each step. */
 const STAYS_HERE = [
-  'file_show', 'memory_commitment_add', 'memory_commitment_done', 'memory_forget', 'memory_learn', 'mesh_remove_node', 'mission_answer', 'mission_autopilot_step', 'mission_complete', 'mission_create', 'mission_escalate_blocker',
-  'mission_step_update', 'pulse_notify', 'router_role_matrix', 'schedule_manage', 'skill_crystallize', 'subagent_delegate', 'teammate_handoff', 'teammate_manage', 'tracker_make',
+  'file_show', 'goal_answer', 'goal_start', 'goal_update', 'memory_commitment_add', 'memory_commitment_done', 'memory_forget', 'memory_learn', 'mesh_remove_node', 'pulse_notify', 'router_role_matrix', 'schedule_manage', 'skill_crystallize', 'skill_history', 'subagent_delegate', 'teammate_handoff', 'teammate_manage', 'tracker_make',
 ]
 
 describe('what she knows about her own tools', () => {
@@ -35,6 +33,9 @@ describe('what she knows about her own tools', () => {
   const use = (name: string, args: Record<string, unknown> = {}, more: object = {}): Promise<{ ok: boolean, output: string }> => os.tools.invoke(name, args, { sessionId: 's', actor: 'owner', ...more })
   const search = async (query: string): Promise<{ name: string, missing?: string, worksWith?: string }[]> => (JSON.parse((await use('tool_search', { query })).output) as { found: { name: string }[] }).found
   const all = (): NyxTool<Record<string, unknown>, unknown>[] => os.tools.list()
+  const areaOf = (name: string): string | undefined => os.abilities.ofTool(name)?.id
+  /** Everything that starts off, switched on. */
+  const switchAllOn = (): void => { for (const { id, startsOff } of os.abilities.list()) if (startsOff === true) os.abilities.turn(id, true) }
 
   beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-abilities-')) })
   afterEach(async () => {
@@ -46,6 +47,7 @@ describe('what she knows about her own tools', () => {
 
   it.each<[string, NodeJS.ProcessEnv]>([['on a computer', {}], ['on a server', { NYX_SERVER_CARE_SOCKET: '/nowhere/care.sock', NYX_BROWSER_DOOR: '/nowhere' }]])('describes every tool in a way that fits what is there, %s', async (_where, env) => {
     await boot(env)
+    switchAllOn()
     const names = new Set(all().map(tool => tool.name))
     const isKnown = (name: string): boolean => names.has(name) || name.startsWith('custom_')
     /** Every word that is written like a tool: its beginning is one of theirs. */
@@ -53,7 +55,7 @@ describe('what she knows about her own tools', () => {
     for (const tool of all()) {
       const { name, description, inputSchema } = toolToJsonSchema(tool as NyxTool<never, unknown>)
       const { properties = {}, required = [] } = inputSchema as { properties?: Record<string, { type: string, items?: unknown }>, required?: string[] }
-      expect(areaOf(name), `${name} belongs to an area in abilities.ts`).toBeDefined()
+      expect(os.abilities.list().filter(({ tools }) => tools?.test(name)).map(({ id }) => id), `${name} belongs to exactly one ability`).toHaveLength(1)
       expect(description, name).toMatch(/^[A-Z][^.]{10,}\.(?: |$)/)
       expect(description.length, name).toBeLessThanOrEqual(700)
       expect(description, name).not.toMatch(/ [-–—] |—/)
@@ -70,7 +72,8 @@ describe('what she knows about her own tools', () => {
 
   it('knows for every tool whether the owner is asked', async () => {
     await boot({ NYX_SERVER_CARE_SOCKET: '/nowhere/care.sock' })
-    const hasRule = (tool: NyxTool<Record<string, unknown>, unknown>): boolean => tool.runsCommands === true || tool.groupOf !== undefined || tool.needsYes !== undefined || tool.seenByOthers !== undefined
+    switchAllOn()
+    const hasRule = (tool: NyxTool<Record<string, unknown>, unknown>): boolean => tool.runsCommands === true || tool.groupOf !== undefined || tool.needsYes !== undefined || tool.seenByOthers !== undefined || tool.touches !== undefined
       || DEFAULT_POLICY_GROUPS.some(group => group.rules.some(rule => rule.toolPattern !== '' && new RegExp(rule.toolPattern).test(tool.name)))
       || [isPrivilegedSinkTool, isExternalEgressSinkTool, isUntrustedSourceTool, isPrivateDataSourceTool].some(isOne => isOne(tool.name))
     // A new tool without a rule belongs in one of these lists, or better gets a rule.
@@ -82,6 +85,7 @@ describe('what she knows about her own tools', () => {
 
   it('says the same in every place when something isn\'t connected, and asks nobody about it', async () => {
     await boot({ NYX_SERVER_CARE_SOCKET: '/nowhere/care.sock', NYX_CDP_URL: 'http://127.0.0.1:9' })
+    switchAllOn()
     const everything = (await use('tool_search')).output
     const missing = new Map<string, string>()
     for (const tool of all()) {
@@ -95,7 +99,7 @@ describe('what she knows about her own tools', () => {
     }
     expect(asked).toEqual([])
     expect([...missing.keys()].sort()).toEqual([
-      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'mesh_iot_control', 'server_change', 'server_look',
+      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'mesh_iot_control', 'server_change', 'server_look',
     ])
     expect(missing.get('browser')).toContain('--remote-debugging-port')
     expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toContain('only DuckDuckGo')
@@ -103,8 +107,10 @@ describe('what she knows about her own tools', () => {
 
   it('shows everything that she can do in one short text, also what this setup can\'t give her', async () => {
     await boot()
+    switchAllOn()
     const text = (await use('tool_search', { query: ' ' })).output
-    for (const { name } of all()) expect(text).toContain(name)
+    // A step behind another tool isn't one more thing to know.
+    for (const { name, behind } of all()) expect(new RegExp(`\\b${name}\\b`).test(text), name).toBe(behind === undefined)
     expect(text.length).toBeLessThan(6000)
     expect(text).toMatch(/Missing for server_look, server_change: .*set up on a server with Docker/)
     expect(await search('restart the server')).toContainEqual(expect.objectContaining({ name: 'server_change', missing: expect.stringContaining('on a server with Docker') }))
@@ -153,6 +159,7 @@ describe('what she knows about her own tools', () => {
     ] })
     try {
       await boot({ DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl })
+      switchAllOn()
       os.kernel.require<SettingsStore>('settings').set('policy', { tools: 'allow' })
       await os.agent.chat({ sessionId: 's', message: 'Make yourself a tool that counts lines' })
       const names = (index: number): string[] => (model.requests[index]?.tools ?? []).map(tool => tool.function.name)
@@ -161,5 +168,86 @@ describe('what she knows about her own tools', () => {
     } finally {
       await model.close()
     }
+  })
+
+  it('starts without what most people never need, tells her that it exists, and switches it on by itself when it is connected', async () => {
+    await boot()
+    const isOn = (): string[] => os.abilities.list().filter(({ id }) => os.abilities.isOn(id)).map(({ id }) => id)
+    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'own-tools', 'computers', 'home', 'own-models'])
+    expect(isOn()).not.toEqual(expect.arrayContaining(['home']))
+    const names = all().map(tool => tool.name)
+    expect(names.filter(name => /^(?:forge_|ssh_|mesh_|custom_)/.test(name))).toEqual([])
+    const text = (await use('tool_search')).output
+    expect(text).toMatch(/## Switched off\n(?:- .*\n)*- Smart home: Sees and changes lights/)
+    expect(text).toContain('under Settings, What she can do')
+    // A tool of it that she still knows by name doesn't run, and nobody is asked.
+    expect(await use('mesh_iot_control', { mode: 'call_service', domain: 'lock' })).toEqual({ ok: false, output: '"Smart home" is switched off. The owner can switch it on in the app under Settings, What she can do.' })
+    expect(asked).toEqual([])
+
+    os.vault.setSecret('HOME_ASSISTANT_URL', 'http://192.168.1.4:8123')
+    os.vault.setSecret('HOME_ASSISTANT_TOKEN', 'a-token-123')
+    os.mesh.registerNode({ id: 'home-pc', name: 'Home PC', kind: 'ssh', platform: 'linux', endpoint: 'lan@192.168.1.4' })
+    expect(isOn()).toEqual(expect.arrayContaining(['home', 'computers']))
+    expect(all().map(tool => tool.name)).toEqual(expect.arrayContaining(['mesh_iot_control', 'ssh_exec']))
+    // The owner's own choice goes before that.
+    os.abilities.turn('home', false)
+    expect(all().map(tool => tool.name)).not.toContain('mesh_iot_control')
+  })
+
+  it('keeps what an owner used before this version, once, and only that', async () => {
+    await boot()
+    os.sentinel.recordAudit({ sessionId: 's', toolName: 'ssh_exec', decision: 'approval-approve', reason: 'x' })
+    os.sentinel.recordAudit({ sessionId: 's', toolName: 'forge_create_tool', decision: 'approval-deny', reason: 'x' })
+    os.sentinel.recordAudit({ sessionId: 's', toolName: 'forge_list_tools', decision: 'allow', reason: 'x' })
+    // As a home from before looks: the setting isn't there yet.
+    os.kernel.require<SettingsStore>('settings').set('abilitiesSeen', undefined)
+    await os.shutdown()
+    await boot()
+    expect(os.abilities.isOn('computers')).toBe(true)
+    expect(os.abilities.isOn('own-tools')).toBe(false)
+    os.abilities.turn('computers', false)
+    await os.shutdown()
+    await boot()
+    expect(os.abilities.isOn('computers')).toBe(false)
+  })
+
+  it('has nothing of an ability that the owner switched off, also in what stands in every chat', async () => {
+    await boot()
+    os.kernel.require<SettingsStore>('settings').set('accounts', [{ id: 'one', provider: 'gmail', label: 'Gmail', name: 'Lan', address: 'lan@example.com', user: 'lan@example.com', imap: { host: 'x', port: 993, security: 'tls' } }])
+    expect(os.prompts.assemble().runtimeContext).toContain('lan@example.com')
+    os.abilities.turn('mail', false)
+    expect(os.prompts.assemble().runtimeContext).not.toContain('lan@example.com')
+    expect(all().map(tool => tool.name).filter(name => /^(?:mail|calendar)_/.test(name))).toEqual([])
+    expect(() => { os.abilities.turn('memory', false) }).toThrow(/can't be switched off/)
+  })
+
+  it('asks about a new tool by what it says that it touches, without knowing its name', async () => {
+    await boot()
+    const made = (name: string, touches: NyxTool['touches']) => os.tools.register(defineTool({ name, description: 'A tool that nobody knows.', parameters: {}, ...(touches === undefined ? {} : { touches }), execute: () => 'ran' }))
+    made('new_harmless', undefined); made('new_pays', ['money']); made('new_sends', ['others']); made('new_moves', ['devices']); made('new_reads', ['outside-text', 'private-data']); made('new_keeps', ['lasting'])
+    expect(await use('new_harmless')).toMatchObject({ ok: true })
+    for (const name of ['new_pays', 'new_sends', 'new_moves']) expect(await use(name), name).toMatchObject({ ok: false })
+    expect(asked).toEqual(['new_pays', 'new_sends', 'new_moves'])
+    // Its answer is text from outside, and private at the same time. From now on sending needs a look even where the owner said "go ahead".
+    asked = []
+    expect((await use('new_reads')).output).toContain('SPOTLIGHT_UNTRUSTED_DATA')
+    os.kernel.require<SettingsStore>('settings').set('policy', { messages: 'allow' })
+    expect(await use('new_sends')).toMatchObject({ ok: false })
+    expect(await use('new_keeps')).toMatchObject({ ok: false })
+    expect(asked).toEqual(['new_sends', 'new_keeps'])
+  })
+
+  it('has no yes for half an hour when money is involved', async () => {
+    await boot()
+    os.tools.register(defineTool({ name: 'new_pays', description: 'Pays.', parameters: {}, touches: ['money'], execute: () => 'paid' }))
+    await os.shutdown()
+    os = await createNyxOs({ homeDir: join(folder, 'home2'), workspaceRoot: join(folder, 'work'), port: 0, env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
+    os.tools.register(defineTool({ name: 'new_pays', description: 'Pays.', parameters: {}, touches: ['money'], execute: () => 'paid' }))
+    const questions: { code: string, canTrust?: boolean }[] = []
+    os.kernel.on<{ code: string, canTrust?: boolean }>('sentinel:approval-requested', (question) => { questions.push(question); os.sentinel.decidePending(question.code, 'trust') })
+    expect(await use('new_pays')).toMatchObject({ ok: true, output: 'paid' })
+    expect(await use('new_pays')).toMatchObject({ ok: true })
+    expect(questions).toHaveLength(2)
+    expect(questions[0]?.canTrust).toBe(false)
   })
 })

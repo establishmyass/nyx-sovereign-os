@@ -7,7 +7,92 @@
 import type { PolicyChoice, PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
 
 /** Home Assistant domains where a wrong call is harmless and easy to undo. A scene isn't one, because it can open a lock. */
-const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player', 'input_boolean', 'input_number', 'input_select']
+const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player']
+
+/** Four-tier autonomy preset identifiers aligned with `nyx setup` and Settings UI. */
+export type AutonomyPresetId = 'ask-first' | 'approve-for-me' | 'turbo' | 'full-access'
+
+export interface AutonomyPreset {
+  readonly id: AutonomyPresetId
+  readonly label: string
+  readonly summary: string
+  /** High-risk warning surfaced before enabling unrestricted autonomy. */
+  readonly warning?: string
+  /** Explicit Sentinel action overrides per policy group id. */
+  readonly policy: Readonly<Record<string, SentinelAction>>
+}
+
+export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
+  {
+    id: 'ask-first',
+    label: 'Ask me first',
+    summary: 'Confirm before running commands, changing files, sending messages, or touching money/devices.',
+    policy: {
+      commands: 'ask',
+      files: 'ask',
+      tools: 'ask',
+      messages: 'ask',
+      accounts: 'ask',
+      money: 'ask',
+      mailbox: 'ask',
+      sharing: 'ask',
+      devices: 'ask',
+    },
+  },
+  {
+    id: 'approve-for-me',
+    label: 'Approve for me',
+    summary: 'Auto-approve safe local commands, workspace edits, and mailbox sorting; ask before external sends, logins, or money.',
+    policy: {
+      commands: 'allow',
+      files: 'ask',
+      tools: 'ask',
+      messages: 'ask',
+      accounts: 'ask',
+      money: 'ask',
+      mailbox: 'allow',
+      sharing: 'ask',
+      devices: 'ask',
+    },
+  },
+  {
+    id: 'turbo',
+    label: 'Turbo',
+    summary: 'Run commands, edit files, manage tools, and send routine messages autonomously; still ask before spending money or controlling other computers.',
+    policy: {
+      commands: 'allow',
+      files: 'allow',
+      tools: 'allow',
+      messages: 'allow',
+      accounts: 'ask',
+      money: 'ask',
+      mailbox: 'allow',
+      sharing: 'allow',
+      devices: 'ask',
+    },
+  },
+  {
+    id: 'full-access',
+    label: 'Full access',
+    summary: 'Maximum autonomy across commands, files, messages, accounts, and linked computers (catastrophic guardrails & self-approval lock still hold).',
+    warning: 'Full access allows autonomous external messaging, logins, and computer control. Only enable on trusted setups.',
+    policy: {
+      commands: 'allow',
+      files: 'allow',
+      tools: 'allow',
+      messages: 'allow',
+      accounts: 'allow',
+      money: 'ask',
+      mailbox: 'allow',
+      sharing: 'allow',
+      devices: 'allow',
+    },
+  },
+]
+
+export function resolveAutonomyPreset(id: string): AutonomyPreset | undefined {
+  return AUTONOMY_PRESETS.find(preset => preset.id === id)
+}
 
 export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   {
@@ -134,19 +219,22 @@ export function readOwnChoices(saved: unknown): Record<string, SentinelAction> {
 }
 
 /**
- * What counts for each group now. `outsideSteps` is the owner's one choice for every step that reaches other people:
- * `go` lets her go ahead, and anything else means that she asks.
+ * What counts for each group now. Supports either the 4-tier `autonomyPreset`
+ * or legacy `outsideSteps` (`go`), overlaid with explicit per-group choices.
  */
 export function readPolicy(settings: { get(name: string): unknown }, isSeparate: boolean = false): PolicyChoice[] {
   const own = readOwnChoices(settings.get('policy'))
+  const presetId = typeof settings.get('autonomyPreset') === 'string' ? String(settings.get('autonomyPreset')) : ''
+  const preset = resolveAutonomyPreset(presetId)
   const mayGo = settings.get('outsideSteps') === 'go'
   return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside, isHidden, whenSeparate }) => {
     const hers = isSeparate ? whenSeparate : undefined
     const isOpen = hers !== undefined || (isOutside === true && mayGo)
+    const presetChoice = isHidden === true ? undefined : preset?.policy[id]
     return {
       id,
       label: typeof hers === 'object' ? hers.label : label,
-      choice: hers === 'hidden' ? 'allow' : own[id] ?? (isOpen ? 'allow' : defaultAction),
+      choice: hers === 'hidden' ? 'allow' : own[id] ?? presetChoice ?? (isOpen ? 'allow' : defaultAction),
       isOutside: isOutside === true,
       isOwn: own[id] !== undefined,
       isHidden: isHidden === true || hers === 'hidden',

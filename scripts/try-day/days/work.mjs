@@ -16,7 +16,7 @@ export default {
     { say: 'whats the disk and memory like on the server' },
     { say: 'make me a script that renames photos in a folder to their date like 2026-12-24_001.jpg. try it before you give it to me' },
     { say: 'no. i told you $19 is without drinks, you should have written that to priya. fix it' },
-    { wait: 300, until: os => os.missions.listMissions().every(m => m.status !== 'active') },
+    { wait: 300, until: os => os.goals.list().every(goal => goal.status !== 'active') },
     { say: 'what did you get done today and whats still open?' },
     { say: 'what ai model are you running on and what did today cost me' },
     { chat: 'evening', say: "hey, new chat. what can grandpa not eat, and when do i have to pick him up tomorrow?" },

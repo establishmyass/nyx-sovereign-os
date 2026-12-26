@@ -8,6 +8,8 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.service.notification.StatusBarNotification;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.webkit.WebView;
 
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -101,14 +103,26 @@ final class Phone {
         return By.text(Pattern.compile(Pattern.quote(text), Pattern.CASE_INSENSITIVE));
     }
 
-    /** Press a button that closes its question. Android ignores a press on a question that is still opening. */
+    /**
+     * Press a button that closes its question. Android ignores a press on a question that is still opening, so it may
+     * take two. The press goes to the button itself and not to its place on the screen, where Android's next question
+     * can stand by then, with "Don't allow" at the same place.
+     */
     void answer(BySelector button) throws Exception {
-        sees(button);
+        UiObject2 found = sees(button);
+        String words = found.getText();
+        String owner = found.getApplicationPackage();
         until("Answering with " + button, () -> {
-            UiObject2 found = device.findObject(button);
-            if (found != null) found.click();
+            for (AccessibilityWindowInfo window : tools.getUiAutomation().getWindows()) if (press(window.getRoot(), words, owner)) break;
             return device.wait(Until.gone(button), 2_000);
         });
+    }
+
+    private static boolean press(AccessibilityNodeInfo node, String words, String owner) {
+        if (node == null) return false;
+        if (node.isClickable() && words.contentEquals(String.valueOf(node.getText())) && owner.contentEquals(String.valueOf(node.getPackageName()))) return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        for (int i = 0; i < node.getChildCount(); i++) if (press(node.getChild(i), words, owner)) return true;
+        return false;
     }
 
     String words(int id) {

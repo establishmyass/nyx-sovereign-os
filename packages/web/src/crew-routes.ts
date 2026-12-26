@@ -3,10 +3,10 @@
  * @module @nyx-os/web/crew-routes
  */
 
-import { parseSkillMd, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
-import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
+import { parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
+import { writeJson, type AbilityRegistry, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
-import type { ModelRoleId } from '@nyx-os/router'
+import { MODELS_SLOT, type ModelHosts } from '@nyx-os/slots'
 import { SKILL_PICKS } from './ready-made.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
@@ -14,7 +14,6 @@ const WEB = ['web_search', 'web_fetch']
 const FILES = [...WEB, 'fs_read', 'fs_list', 'fs_search', 'fs_write', 'fs_edit', 'attached_file', 'file_show', 'artifact_publish', 'tracker_make', 'tracker_change', 'library_look', 'memory_recall']
 /** What a helper may use at most. Her rules for each step hold for a helper too. */
 const REACH: Readonly<Record<string, readonly string[]>> = { all: [], files: FILES, web: WEB }
-const ROLES: readonly ModelRoleId[] = ['companion', 'coordinator', 'researcher', 'architect', 'coder']
 
 /** A helper's face. One that nobody chose comes from its id, so that it stays the same and helpers look different. */
 export function lookOf(memory: NyxMemoryService, id: string): BotAvatarProfile {
@@ -50,8 +49,8 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     },
   })
   const reachOf = (allowed: readonly string[]): string => Object.entries(REACH).find(([, tools]) => tools.length === allowed.length && tools.every(tool => allowed.includes(tool)))?.[0] ?? 'own'
-  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, role, job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools), look: lookOf(memory(), id) })
-  const showChange = ({ id, name, previousMarkdown, proposedMarkdown }: PendingSkillDiff): object => ({ id, name, before: previousMarkdown, after: proposedMarkdown })
+  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, thinks: thinksOf(role), job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools), look: lookOf(memory(), id) })
+  const showChange = ({ id, slug, name, description, previousMarkdown, proposedMarkdown, reason }: PendingSkillDiff): object => ({ id, name, before: previousMarkdown, after: proposedMarkdown, reason, description, steps: parseSkillMd(slug, proposedMarkdown, '').stepsMarkdown })
 
   return [
     http.register({
@@ -59,27 +58,27 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       handler: (_req, res) => {
         writeJson(res, 200, {
           ok: true,
-          playbooks: agent().listSkills().map(({ slug, name, description, triggers, stepsMarkdown }) => ({ id: slug, name, description, words: triggers, steps: stepsMarkdown })),
+          playbooks: agent().listSkills().map(({ slug, name, description, stepsMarkdown }) => ({ id: slug, name, description, steps: stepsMarkdown })),
           picks: SKILL_PICKS.map(({ id, name, about }) => ({ id, name, about, isAdded: agent().listSkills().some(skill => skill.name === name) })),
           changes: agent().listPendingSkillDiffs().map(showChange),
           helpers: agent().listTeammates().map(showHelper),
+          hasOwnModel: kernel.get<AbilityRegistry>('abilities')?.slot<ModelHosts>(MODELS_SLOT)?.ready.some(maker => maker.hosts().length > 0) === true,
         })
       },
     }),
     post('/api/crew/playbook', (body) => {
-      const words = Array.isArray(body.words) ? body.words.map(text).filter(Boolean).slice(0, 20) : []
-      const { slug } = agent().saveSkill(text(body.id) || undefined, { name: text(body.name).slice(0, 80), description: text(body.description).slice(0, 1000), triggers: words, stepsMarkdown: text(body.steps).slice(0, 60_000) })
+      const { slug } = agent().saveSkill(text(body.id) || undefined, { name: text(body.name).slice(0, 80), description: text(body.description).slice(0, 1000), stepsMarkdown: text(body.steps).slice(0, 60_000) })
       return { id: slug }
     }),
     // A file as other assistants write it, too. It only fills the form: the owner reads it and saves.
     post('/api/crew/playbook/read', (body) => {
-      const { name, description, triggers, stepsMarkdown } = parseSkillMd('', text(body.file).slice(0, 60_000), '')
-      return { name, description, words: triggers, steps: stepsMarkdown }
+      const { name, description, stepsMarkdown } = parseSkillMd('', text(body.file).slice(0, 60_000), '')
+      return { name, description, steps: stepsMarkdown }
     }),
     post('/api/crew/skill/take', (body) => {
       const pick = SKILL_PICKS.find(item => item.id === body.id)
       if (pick === undefined) throw new RequestError('There is no such skill.')
-      const { slug } = agent().saveSkill(undefined, { name: pick.name, description: pick.about, triggers: pick.words, stepsMarkdown: pick.steps })
+      const { slug } = agent().saveSkill(undefined, { name: pick.name, description: `${pick.about}. ${pick.when}`, stepsMarkdown: pick.steps })
       return { id: slug }
     }),
     post('/api/crew/playbook/forget', body => ({ removed: agent().removeSkill(text(body.id)) })),
@@ -99,9 +98,11 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       const budget = Number(body.budget)
       if (!Number.isFinite(budget) || budget < 0) throw new RequestError('Write the limit as a number, or 0 for none.')
       const reach = REACH[text(body.reach)]
+      const thinks = readThinks(body.thinks)
       const saved = agent().upsertTeammate({
         ...(old === undefined ? {} : { id }), name, personaPrompt: job, dailyBudgetUsd: budget,
-        role: ROLES.find(role => role === body.role) ?? old?.role ?? 'companion',
+        // One from before keeps its model until the owner chooses here.
+        role: thinks === undefined || (old !== undefined && thinksOf(old.role) === thinks) ? old?.role ?? workFor('usual') : workFor(thinks),
         ...(reach === undefined ? {} : { allowedTools: reach }),
       })
       if (typeof body.look === 'object' && body.look !== null) memory().upsertBotAvatar(readLook(saved.id, body.look))

@@ -6,7 +6,7 @@
 
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
-import { NyxError } from '@nyx-os/kernel'
+import { NyxError, hideSecrets } from '@nyx-os/kernel'
 import { isLookOnlyCommand } from './look-only.ts'
 import { sendsOut } from './way-out.ts'
 import type { SentinelAction, SentinelRule } from './types.ts'
@@ -17,7 +17,7 @@ interface PatternCheck {
 }
 
 const CATASTROPHIC_ARG_PATTERNS: readonly PatternCheck[] = [
-  { label: 'recursive deletion of root or critical system path', regex: /\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*)\s+(\/(\*|\s|["';|&]|$)|\/(?:etc|usr|bin|sbin|lib|var|boot|root|home)(\/|\s|["';|&]|$))/ },
+  { label: 'recursive deletion of root or critical system path', regex: /\brm\s+-(?=[a-zA-Z]*r)(?=[a-zA-Z]*f)[a-zA-Z]+\s+(\/(\*|\s|["';|&]|$)|\/(?:etc|usr|bin|sbin|lib|var|boot|root|home)(\/|\s|["';|&]|$))/ },
   { label: 'filesystem formatting command (mkfs)', regex: /\bmkfs(?:\.[a-z0-9]+)?\b/ },
   { label: 'raw disk overwrite via dd', regex: /\bdd\b[^\n]*\bof=\/dev\// },
   { label: 'access to /etc/shadow password database', regex: /\/etc\/shadow\b/ },
@@ -33,7 +33,7 @@ const REDACT_PATTERNS: readonly RegExp[] = [
   /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\b\d{8,12}:[A-Za-z0-9_-]{30,}\b/g,
-  /((?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?)[^\s"',}]+/gi,
+  /((?<!\{\{)(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?)(?!\{\{)[^\s"',}]+/gi,
 ]
 
 /** Raised when a declarative Sentinel rule contains an invalid regular expression. */
@@ -137,7 +137,8 @@ export function redactSecrets(text: string): string {
       return '[REDACTED]'
     })
   }
-  return out
+  // The kernel knows more shapes of keys. What it leaves alone, such as links, stays readable here too.
+  return hideSecrets(out)
 }
 
 /** Every string inside the arguments, whole and unescaped, so that nothing hides behind length or JSON quoting. */

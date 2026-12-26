@@ -6,30 +6,39 @@
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
-import { NyxAgentService, type ChatAudience } from '@nyx-os/agent'
+import { FamilyWorkerOrchestrator, NyxAgentService, type ChatAudience } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
-import { NyxChannelsService, type ChannelAccessStatus } from '@nyx-os/channels'
+import { NyxChannelsService, createDefaultChannelBus, type ChannelAccessStatus, type PluggableChannelBus } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
+import { NyxGoalsService } from '@nyx-os/goals'
+import { CODING_AGENTS, COMPUTER_DRIVERS, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
+import { NyxCodingService } from '@nyx-os/coding'
+import { LocalCompanionController, NyxComputerService } from '@nyx-os/computer'
 import {
+  AbilityRegistry,
   CredentialsVault,
   NyxHttpServer,
   NyxKernel,
   SettingsStore,
   SystemPromptRegistry,
   ToolRegistry,
+  type SlotMaker,
 } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
-import { EARLIER_CHARACTERS, NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
+import { GitMarkdownMemoryTree, NyxMemoryService } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
-import { NyxMissionsService } from '@nyx-os/missions'
+import { NyxPaymentsService } from '@nyx-os/payments'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
-import { NyxRouterService, type SubscriptionPlanId } from '@nyx-os/router'
+import { NyxRouterService } from '@nyx-os/router'
+import { CODING_SLOT, MAIL_SLOT, MODELS_SLOT, READER_SLOT, SEARCH_SLOT, type ModelHost, type ModelHosts, type Recording } from '@nyx-os/slots'
+import { NyxVoiceService } from '@nyx-os/voice'
 import { openWorkspace, type Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
 
 import { holdHome, tidyRestores } from './backup.ts'
 import { BackupKeeper } from './backup-keeper.ts'
+import { createGoalWorker } from './goal-work.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
 export const NYX_OS_VERSION = '4.1.0'
@@ -51,7 +60,8 @@ export interface NyxOsBootOptions {
   readonly schedulerIntervalMs?: number
   /** How often she looks whether a backup is due. Default: as often as for plans, and never without a server. */
   readonly backupIntervalMs?: number
-  readonly missionAutopilotIntervalMs?: number
+  /** How often she looks whether a goal can go on. Default: never. */
+  readonly goalsEveryMs?: number
   /** Work factor of the password hash. Only tests lower it. */
   readonly scryptCost?: number
 }
@@ -65,6 +75,7 @@ export interface NyxOsInstance {
   readonly vault: CredentialsVault
   readonly prompts: SystemPromptRegistry
   readonly tools: ToolRegistry
+  readonly abilities: AbilityRegistry
   readonly llm: NyxLlmService
   readonly memory: NyxMemoryService
   readonly sentinel: NyxSentinelService
@@ -72,36 +83,21 @@ export interface NyxOsInstance {
   readonly pulse: NyxPulseService
   readonly mesh: NyxMeshService
   readonly router: NyxRouterService
-  readonly missions: NyxMissionsService
+  readonly goals: NyxGoalsService
+  readonly coding: NyxCodingService
+  readonly payments: NyxPaymentsService
+  readonly computer: NyxComputerService
+  readonly voice: NyxVoiceService
   readonly forge: NyxForgeService
   readonly channels: NyxChannelsService
   readonly agent: NyxAgentService
   readonly web: NyxWebService
+  readonly workers: FamilyWorkerOrchestrator
+  readonly memoryTree: GitMarkdownMemoryTree
+  readonly channelBus: PluggableChannelBus
+  readonly companion: LocalCompanionController
   listen(): Promise<void>
   shutdown(): Promise<void>
-}
-
-const VALID_SUBS = new Set<SubscriptionPlanId>([
-  'claude-max',
-  'chatgpt-pro',
-  'gemini-ultra',
-  'x-premium',
-  'magpie-pool',
-  'github-copilot',
-  'kimi-code',
-  'glm-coding-plan',
-  'volcengine-coding-plan',
-  'qwen-token-plan',
-])
-
-function parseSubscriptions(raw: string | undefined): SubscriptionPlanId[] {
-  if (raw === undefined || raw.trim().length === 0) {
-    return ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium']
-  }
-  return raw
-    .split(',')
-    .map(s => s.trim().toLowerCase() as SubscriptionPlanId)
-    .filter(s => VALID_SUBS.has(s))
 }
 
 /**
@@ -152,6 +148,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   kernel.provide('settings', settings)
   kernel.provide('prompts', prompts)
   kernel.provide('tools', tools)
+  const abilities = new AbilityRegistry(settings, kernel)
+  kernel.provide('abilities', abilities)
   kernel.provide('http', http)
 
   const auth = await kernel.mount(new NyxAuthService({
@@ -159,28 +157,18 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
   }))
 
-  // What the owner chose in the app or the setup goes before the environment.
-  const dailyBudgetUsd = Number(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10')
-  // API keys only, unless the owner turns plan sign-in on. Without it no plan is assumed to pay for a call,
-  // so every call counts against the daily budget.
-  const savedPlanSignIn = settings.get('allowPlanSignIn')
-  const allowPlanSignIn = typeof savedPlanSignIn === 'boolean'
-    ? savedPlanSignIn
-    : /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_ALLOW_PLAN_SIGN_IN')?.trim() ?? '')
-  const subscriptions = allowPlanSignIn ? parseSubscriptions(vault.resolve('SOVEREIGN_SUBSCRIPTIONS')) : []
+  // Daily budget cap is strictly opt-in (0 / unset means unlimited).
+  const rawBudget = settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD')
+  const dailyBudgetUsd = rawBudget !== undefined && rawBudget !== '' ? Number(rawBudget) : Number.POSITIVE_INFINITY
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
-  // Every earlier settings file came with the first character in it, so only another one was chosen.
-  const character = vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE') ?? ''
-  const isChosen = character !== 'hacker-girlfriend' && Object.hasOwn(EARLIER_CHARACTERS, character)
 
-  const llm = await kernel.mount(new NyxLlmService({ allowPlanSignIn }))
+  const llm = await kernel.mount(new NyxLlmService())
   const memory = await kernel.mount(new NyxMemoryService({
     path: join(dbDir, 'memory.sqlite'),
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
-      ...(isChosen ? { archetype: character as PersonaArchetype } : {}),
     },
   }))
   const sentinel = await kernel.mount(new NyxSentinelService({
@@ -210,11 +198,11 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const router = await kernel.mount(new NyxRouterService({
     dbPath: join(dbDir, 'router.sqlite'),
     dailyBudgetUsd: Number.isFinite(dailyBudgetUsd) ? dailyBudgetUsd : 10,
-    subscriptions,
   }))
-  const missions = await kernel.mount(new NyxMissionsService({
-    dbPath: join(dbDir, 'missions.sqlite'),
-    autopilotIntervalMs: options.missionAutopilotIntervalMs ?? Number(env.NYX_MISSION_AUTOPILOT_MS ?? '0'),
+  const goals = await kernel.mount(new NyxGoalsService({
+    dbPath: join(dbDir, 'goals.sqlite'),
+    oldProjectsPath: join(dbDir, 'missions.sqlite'),
+    everyMs: options.goalsEveryMs ?? 0,
   }))
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(dbDir, 'forge.sqlite'),
@@ -245,40 +233,53 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     receivedDir: join(homeDir, 'received'),
     schedulerIntervalMs: options.schedulerIntervalMs ?? 30_000,
   }))
+  const coding = await kernel.mount(new NyxCodingService({ dbPath: join(dbDir, 'coding.sqlite'), workspace }))
+  const payments = await kernel.mount(new NyxPaymentsService({ dbPath: join(dbDir, 'payments.sqlite') }))
+  const voice = await kernel.mount(new NyxVoiceService())
+  const computer = await kernel.mount(new NyxComputerService())
+  const workers = new FamilyWorkerOrchestrator()
+  const memoryTree = new GitMarkdownMemoryTree(join(homeDir, 'memory-tree'))
+  const channelBus = createDefaultChannelBus({ resolveSecret: name => vault.resolve(name) })
+  const companion = new LocalCompanionController('local-companion', process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux')
+  kernel.provide('workers', workers)
+  kernel.provide('memoryTree', memoryTree)
+  kernel.provide('channelBus', channelBus)
+  kernel.provide('companion', companion)
   const web = await kernel.mount(new NyxWebService({}))
 
-  // Wire live home PC GPU bridge discovery into the LLM gateway.
-  llm.setDynamicEndpointResolver('pc-gpu', (model) => {
-    const node = mesh.listOnlinePcGpuNodes()[0]
-    if (node === undefined) return undefined
-    return {
-      provider: 'pc-gpu',
-      model: model || node.models[0] || 'local-model',
-      baseUrl: node.llmEndpoint,
-      apiKey: vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc',
-    }
-  })
+  // What fills the slots. Everything before this line works without knowing any of them.
+  const fill = (slotId: string, makers: readonly SlotMaker[]): void => { for (const maker of makers) abilities.slot(slotId)?.fill(maker) }
+  fill(SEARCH_SLOT, SEARCH_MAKERS)
+  fill(READER_SLOT, PAGE_READERS)
+  fill(MAIL_SLOT, MAIL_WAYS)
+  fill(CODING_SLOT, CODING_AGENTS)
+  for (const way of PAYMENT_WAYS) payments.connect(way)
+  for (const driver of COMPUTER_DRIVERS) computer.connect(driver)
+  const writeDown = async ({ mimeType, bytes }: Recording, signal: AbortSignal): Promise<string> => (await llm.complete({
+    route: 'google/gemini-3.8-flash', purpose: 'auxiliary', signal,
+    messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words.', attachments: [{ kind: 'audio', mimeType, dataBase64: bytes.toString('base64') }] }],
+  })).text
+  for (const maker of [...VOICE_MAKERS, geminiVoice(writeDown)]) voice.connect(maker)
+  abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
+  if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
 
-  // Wire optional dense embeddings (PC GPU / OpenAI `/embeddings`, falling back cleanly offline).
+  // Local PC GPU hosting has been retired; use cloud or user-configured OpenAI-compatible endpoints.
+  const modelHost = (): ModelHost | undefined => abilities.isOn('own-models') ? abilities.slot<ModelHosts>(MODELS_SLOT)?.ready.flatMap(maker => maker.hosts())[0] : undefined
+  const modelHostKey = (): string => vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc'
+
+  // Searching her memory by meaning takes a small model too: the one at home, or OpenAI's. Without either she searches by words.
   memory.setDenseEmbedder(async (text) => {
-    const node = mesh.listOnlinePcGpuNodes()[0]
-    const openaiKey = vault.resolve('OPENAI_API_KEY') ?? (llm.allowPlanSignIn ? vault.resolve('OPENAI_OAUTH_TOKEN') : undefined)
-    const baseUrl = node !== undefined
-      ? node.llmEndpoint
-      : (openaiKey !== undefined ? (vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1') : undefined)
-    if (baseUrl === undefined) return undefined
-    const model = node !== undefined
-      ? (vault.resolve('SOVEREIGN_PC_EMBED_MODEL') ?? 'nomic-embed-text')
-      : 'text-embedding-3-small'
-    const auth = node !== undefined ? (vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc') : openaiKey
+    const host = modelHost()
+    const openaiKey = vault.resolve('OPENAI_API_KEY')
+    if (host === undefined && openaiKey === undefined) return undefined
+    const way = host === undefined
+      ? { baseUrl: vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1', model: 'text-embedding-3-small', key: openaiKey }
+      : { baseUrl: host.baseUrl, model: vault.resolve('SOVEREIGN_PC_EMBED_MODEL') ?? 'nomic-embed-text', key: modelHostKey() }
     try {
-      const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/embeddings`, {
+      const res = await fetch(`${way.baseUrl.replace(/\/+$/, '')}/embeddings`, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(auth ? { authorization: `Bearer ${auth}` } : {}),
-        },
-        body: JSON.stringify({ model, input: text.slice(0, 4000) }),
+        headers: { 'content-type': 'application/json', ...(way.key ? { authorization: `Bearer ${way.key}` } : {}) },
+        body: JSON.stringify({ model: way.model, input: text.slice(0, 4000) }),
         signal: AbortSignal.timeout(4000),
       })
       if (!res.ok) return undefined
@@ -292,54 +293,14 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   // What she noted after mistakes in earlier versions stands with everything else that she learned now.
   if (settings.get('lessonsMoved') !== true) {
-    for (const { id, rule, wentWrong, fits } of missions.oldLessons()) {
+    for (const { id, rule, wentWrong, fits } of goals.oldLessons()) {
       if (sentinel.isFromOutside(id)) continue
       try { memory.learned.keep({ rule, from: 'mistake', quote: wentWrong, fits }) } catch { /* It holds something that she may not keep. */ }
     }
     settings.set('lessonsMoved', true)
   }
 
-  // The steps of a project, one after the other, while the owner is away.
-  missions.setStepExecutor(async ({ mission, stepIndex, stepTitle, verification, signal }) => {
-    try {
-      const sessionId = `mission:${mission.id}:step:${stepIndex}`
-      const isLast = mission.steps.every(step => step.stepIndex === stepIndex || step.status === 'verified')
-      const words = `${mission.title}\n${mission.objective}\n${mission.steps.map(step => `${step.title}\n${step.verification ?? ''}\n${step.evidence}`).join('\n')}`
-      sentinel.startMarked(`project:${mission.id}`, sessionId, words)
-      const work = (message: string, maxSteps: number): Promise<{ readonly text: string }> => agent.chat({ sessionId, role: 'coder', message, actor: 'mission-autopilot', maxSteps, signal })
-      let { text } = await work(
-        [
-          `Execute mission step ${stepIndex + 1} of ${mission.steps.length} for "${mission.title}". The owner isn't here, so work on your own.`,
-          `Goal of the mission: ${mission.objective}`,
-          ...mission.steps.filter(step => step.stepIndex < stepIndex).map(step => `Done before: ${step.title}. ${step.evidence.slice(0, 600)}`),
-          `Your step: ${stepTitle}`,
-          verification ? `It is done when: ${verification}` : '',
-          'Do only this step, and check the result with a tool. Send no message about it: the owner is told by itself when the mission ends.',
-          isLast ? 'This is the last step. Before the last line, write one that starts with FOR THE OWNER: and says in one to three plain sentences what came out of the whole mission, where they find it, and what they still have to decide. They read it on the phone, so leave out ids and names of tools.' : '',
-          'End with one line that starts with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.',
-        ].filter(Boolean).join('\n'),
-        24,
-      )
-      // Without her own word that the step is proven, it isn't done.
-      const readVerdict = (): RegExpExecArray | null => /(?:^|\n)\W*(VERIFIED|BLOCKED)\W*:\W*([\s\S]+)$/i.exec(text)
-      // Models sometimes stop before the last line. That is no question for the owner, so she is asked once more.
-      if (readVerdict() === null) {
-        const before = text;
-        ({ text } = await work('You stopped before the last line, so nobody knows how the step ended. If something small is missing, do it now. Then end with VERIFIED: and the proof, or with BLOCKED: and what you need from the owner.', 12))
-        if (text.trim() === '') text = before
-      }
-      // What the step brought back stands in the next ones.
-      sentinel.passMarks(sessionId, `project:${mission.id}`)
-      const [, verdict, proof = ''] = readVerdict() ?? []
-      const summary = isLast ? /(?:^|\n)\W*FOR THE OWNER\W*:\W*([\s\S]+?)\s*(?=\n\W*(?:VERIFIED|BLOCKED)\W*:|$)/i.exec(text)?.[1] : undefined
-      if (verdict?.toUpperCase() === 'VERIFIED') return { status: 'verified', evidence: proof.trim().slice(0, 1200), ...(summary === undefined ? {} : { summary }) }
-      return { status: text.trim() === '' ? 'retry' : 'blocked', evidence: (proof.trim() || text.trim() || 'The step ended without a result.').slice(0, 1200) }
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      // A restart or a break in the connection is no question for the owner. Their stop is.
-      return { status: reason === 'Stopped by the owner.' ? 'blocked' : 'retry', evidence: reason }
-    }
-  })
+  goals.setWorker(createGoalWorker(agent, sentinel, router))
 
   // Wire Telegram multimodal voice/photo + streaming editMessageText + /stop + Sentinel & Draft inline buttons.
   channels.setTelegramHooks({
@@ -358,15 +319,14 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       if (command === 'status') {
         const h = pulse.health()
         const d = router.dailySummary()
-        return `Nyx OS v${NYX_OS_VERSION}\nRAM: ${h.memoryUsedPercent}% | Load/core: ${h.loadPerCore}\nSpend: $${d.totalCostUsd.toFixed(4)} / $${d.dailyBudgetUsd.toFixed(2)} (Saved $${d.subscriptionSavedUsd.toFixed(2)})\nTools: ${tools.list().length}`
+        return `Nyx OS v${NYX_OS_VERSION}\nRAM: ${h.memoryUsedPercent}% | Load/core: ${h.loadPerCore}\nSpend: $${d.totalCostUsd.toFixed(4)} / $${d.dailyBudgetUsd.toFixed(2)}\nTools: ${tools.list().length}`
       }
       if (command === 'fleet') {
         const f = router.fleetStatus()
-        const subs = f.subscriptions.map(s => `- ${s.label}: ${s.healthy ? 'ready' : 'cooldown'}`).join('\n')
         const gpu = f.pcGpuNodes.length > 0
           ? f.pcGpuNodes.map(n => `${n.nodeId} (${n.models.join(', ')})`).join('; ')
           : 'asleep'
-        return `5-Crown Fleet\n${subs}\nPC GPU: ${gpu}`
+        return `AI model: ${router.resolveRolePlan('coordinator').primaryRoute}\n${f.cooldowns.length === 0 ? 'Nothing is resting.' : `Resting after too many requests: ${f.cooldowns.map(item => item.providerOrRoute).join(', ')}`}\nPC GPU: ${gpu}`
       }
       return 'Commands: /status, /fleet, /new, /stop, /approve <code>, /trust <code>, /deny <code>'
     },
@@ -375,15 +335,11 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       let effectiveText = text
       for (const item of media) {
         if (item.kind === 'audio') {
-          const transcript = await llm.transcribeAudio({ dataBase64: item.dataBase64, mimeType: item.mimeType })
-            .then(r => r.text)
-            .catch(() => undefined)
-          if (transcript) {
-            effectiveText = `${effectiveText}\n[Voice]: ${transcript}`.trim()
-            attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64, transcript })
-          } else {
-            attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64 })
-          }
+          const { words, why, mayGoOn } = await voice.take({ bytes: Buffer.from(item.dataBase64, 'base64'), mimeType: item.mimeType })
+          if (words !== '') effectiveText = `${effectiveText}\n[Voice]: ${words}`.trim()
+          // The owner's own speech program is the only one that gets their voice. The provider of the model isn't.
+          else if (!mayGoOn) effectiveText = `${effectiveText}\n[A voice message that couldn't be turned into words. ${why}]`.trim()
+          if (mayGoOn) attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64, ...(words === '' ? {} : { transcript: words }) })
         } else if (item.kind === 'image') {
           attachments.push({ kind: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 })
         } else {
@@ -495,6 +451,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     vault,
     prompts,
     tools,
+    abilities,
     llm,
     memory,
     sentinel,
@@ -502,11 +459,19 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     pulse,
     mesh,
     router,
-    missions,
+    goals,
+    coding,
+    payments,
+    computer,
+    voice,
     forge,
     channels,
     agent,
     web,
+    workers,
+    memoryTree,
+    channelBus,
+    companion,
     listen: async () => {
       // Nobody may put a backup in place under her feet. Where a disk knows no locks, she goes on without.
       try { release = holdHome(homeDir) } catch { release = () => undefined }

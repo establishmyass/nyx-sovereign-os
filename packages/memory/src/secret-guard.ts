@@ -3,21 +3,7 @@
  * @module @nyx-os/memory/secret-guard
  */
 
-import { NyxError } from '@nyx-os/kernel'
-
-interface SecretPattern {
-  readonly label: string
-  readonly pattern: RegExp
-}
-
-const SECRET_PATTERNS: readonly SecretPattern[] = [
-  { label: 'PEM private key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
-  { label: 'API secret key (sk-*)', pattern: /\bsk-[A-Za-z0-9_-]{20,}\b/ },
-  { label: 'GitHub token', pattern: /\bgh[pousr]_[A-Za-z0-9]{30,}\b/ },
-  { label: 'Slack token', pattern: /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/ },
-  { label: 'AWS access key', pattern: /\bAKIA[0-9A-Z]{16}\b/ },
-  { label: 'Telegram bot token', pattern: /\b\d{8,12}:[A-Za-z0-9_-]{30,}\b/ },
-]
+import { NyxError, findSecret } from '@nyx-os/kernel'
 
 /** Raised when plaintext memory content appears to contain a secret or credential. */
 export class MemorySecretError extends NyxError {
@@ -25,7 +11,7 @@ export class MemorySecretError extends NyxError {
 
   constructor(matchedLabel: string) {
     super(
-      `Refused to store plaintext ${matchedLabel} in personal memory. Store credentials in ctx.credentials instead.`,
+      `This holds a ${matchedLabel}, so it was not written down. The owner saves a key in the app under Settings, Saved keys.`,
       'MEMORY_SECRET_REJECTED',
     )
     this.matchedLabel = matchedLabel
@@ -83,10 +69,7 @@ export class MemoryPoisoningError extends NyxError {
  * @returns matching credential label, or `undefined` when clean.
  */
 export function detectEmbeddedSecret(text: string): string | undefined {
-  for (const entry of SECRET_PATTERNS) {
-    if (entry.pattern.test(text)) return entry.label
-  }
-  return undefined
+  return findSecret(text)
 }
 
 /**

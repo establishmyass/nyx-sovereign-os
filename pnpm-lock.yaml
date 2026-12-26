@@ -24,6 +24,15 @@ importers:
         specifier: ^4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@22.20.1)(@vitest/coverage-v8@4.1.11)(happy-dom@20.11.6)(jsdom@29.1.1(@noble/hashes@2.4.0))(vite@8.2.2(@types/node@22.20.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)(yaml@2.9.0))
 
+  packages/adapters:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
+
   packages/agent:
     dependencies:
       '@nyx-os/browser':
@@ -47,9 +56,16 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
       '@nyx-os/workspace':
         specifier: workspace:*
         version: link:../workspace
+    devDependencies:
+      '@nyx-os/adapters':
+        specifier: workspace:*
+        version: link:../adapters
 
   packages/auth:
     dependencies:
@@ -83,6 +99,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@nyx-os/adapters':
+        specifier: workspace:*
+        version: link:../adapters
       '@nyx-os/agent':
         specifier: workspace:*
         version: link:../agent
@@ -92,9 +111,18 @@ importers:
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels
+      '@nyx-os/coding':
+        specifier: workspace:*
+        version: link:../coding
+      '@nyx-os/computer':
+        specifier: workspace:*
+        version: link:../computer
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
+      '@nyx-os/goals':
+        specifier: workspace:*
+        version: link:../goals
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -107,9 +135,9 @@ importers:
       '@nyx-os/mesh':
         specifier: workspace:*
         version: link:../mesh
-      '@nyx-os/missions':
+      '@nyx-os/payments':
         specifier: workspace:*
-        version: link:../missions
+        version: link:../payments
       '@nyx-os/pulse':
         specifier: workspace:*
         version: link:../pulse
@@ -119,12 +147,54 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@nyx-os/voice':
+        specifier: workspace:*
+        version: link:../voice
       '@nyx-os/web':
         specifier: workspace:*
         version: link:../web
       '@nyx-os/workspace':
         specifier: workspace:*
         version: link:../workspace
+
+  packages/coding:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/pulse':
+        specifier: workspace:*
+        version: link:../pulse
+      '@nyx-os/router':
+        specifier: workspace:*
+        version: link:../router
+      '@nyx-os/sentinel':
+        specifier: workspace:*
+        version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@nyx-os/workspace':
+        specifier: workspace:*
+        version: link:../workspace
+
+  packages/computer:
+    dependencies:
+      '@nyx-os/browser':
+        specifier: workspace:*
+        version: link:../browser
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/sentinel':
+        specifier: workspace:*
+        version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
 
   packages/forge:
     dependencies:
@@ -137,9 +207,25 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
       '@nyx-os/workspace':
         specifier: workspace:*
         version: link:../workspace
+    devDependencies:
+      '@nyx-os/adapters':
+        specifier: workspace:*
+        version: link:../adapters
+
+  packages/goals:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/pulse':
+        specifier: workspace:*
+        version: link:../pulse
 
   packages/kernel: {}
 
@@ -166,8 +252,11 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
 
-  packages/missions:
+  packages/payments:
     dependencies:
       '@nyx-os/kernel':
         specifier: workspace:*
@@ -175,6 +264,12 @@ importers:
       '@nyx-os/pulse':
         specifier: workspace:*
         version: link:../pulse
+      '@nyx-os/sentinel':
+        specifier: workspace:*
+        version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
 
   packages/pulse:
     dependencies:
@@ -206,6 +301,21 @@ importers:
         specifier: workspace:*
         version: link:../workspace
 
+  packages/slots:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
+  packages/voice:
+    dependencies:
+      '@nyx-os/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
+
   packages/web:
     dependencies:
       '@nyx-os/agent':
@@ -220,9 +330,15 @@ importers:
       '@nyx-os/channels':
         specifier: workspace:*
         version: link:../channels
+      '@nyx-os/coding':
+        specifier: workspace:*
+        version: link:../coding
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
+      '@nyx-os/goals':
+        specifier: workspace:*
+        version: link:../goals
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -235,9 +351,6 @@ importers:
       '@nyx-os/mesh':
         specifier: workspace:*
         version: link:../mesh
-      '@nyx-os/missions':
-        specifier: workspace:*
-        version: link:../missions
       '@nyx-os/pulse':
         specifier: workspace:*
         version: link:../pulse
@@ -247,6 +360,12 @@ importers:
       '@nyx-os/sentinel':
         specifier: workspace:*
         version: link:../sentinel
+      '@nyx-os/slots':
+        specifier: workspace:*
+        version: link:../slots
+      '@nyx-os/voice':
+        specifier: workspace:*
+        version: link:../voice
 
   packages/workspace:
     dependencies:

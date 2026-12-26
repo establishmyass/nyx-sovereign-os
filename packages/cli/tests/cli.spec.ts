@@ -36,9 +36,10 @@ describe('@nyx-os/cli', () => {
     await os.listen()
 
     const names = os.tools.list().map(tool => tool.name)
-    expect(names.length).toBe(87)
+    expect(names.length).toBe(75)
+    expect(os.tools.listAll()).toHaveLength(88)
     // Experiments from the first version, which she doesn't have any more.
-    expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|mission_reflect|mission_lessons|memory_consolidate|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
+    expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|mission_|memory_consolidate|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
     // Nothing about her stands open on the internet, and no other company's agent can give her work.
     const card = await fetch(`${os.http.baseUrl}/.well-known/agent-card.json`)
     expect(card.status).toBe(404)
@@ -76,7 +77,7 @@ describe('@nyx-os/cli', () => {
     expect(hb.status).toBe(200)
 
     const endpoint = await os.llm.resolveEndpoint('pc-gpu/qwen4-32b')
-    expect(endpoint.baseUrl).toBe('http://100.64.0.9:11434/v1')
+    expect(endpoint.baseUrl).toBe('http://127.0.0.1:21434/v1')
     expect(endpoint.model).toBe('qwen4-32b')
   })
 
@@ -150,9 +151,8 @@ describe('@nyx-os/cli', () => {
         watchdogIntervalMs: 0,
         schedulerIntervalMs: 0,
       })
-      // A plan token is ignored, and no plan is assumed to pay for the calls.
-      expect(os.llm.allowPlanSignIn).toBe(false)
-      expect(os.router.fleetStatus().subscriptions).toEqual([])
+      // The token of a personal plan is no key, so nothing goes there and every call is paid.
+      expect(os.llm.isProviderConfigured('anthropic')).toBe(false)
 
       const first = await os.agent.chat({ sessionId: 's1', message: 'When is the meeting?' })
       expect(first).toMatchObject({ text: 'At nine.', steps: 2, routeUsed: 'deepseek/deepseek-flash' })
