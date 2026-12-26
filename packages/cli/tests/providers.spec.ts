@@ -1,4 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -61,6 +63,19 @@ describe('every provider, with tools, in the whole program', () => {
     standin = await startOpenAi(body => (body.tools ?? []).length > 0 ? { status: 400, message: 'This project may not use function calling.' } : { text: 'Ready.' })
     await boot({ OPENAI_BASE_URL: `${standin.url}/v1` })
     expect(await call('/api/setup/key', { name: 'OPENAI_API_KEY', value: 'sk-test' })).toMatchObject({ step: { state: 'broken', words: expect.stringContaining('may not use function calling') } })
+  })
+
+  it('says where an address of the owner\'s own wants to send the key, and saves nothing', async () => {
+    await boot({})
+    const server = createServer((_req, res) => { res.writeHead(308, { location: 'https://elsewhere.example/v1/models' }).end() })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+    try {
+      const { error } = await call('/api/models/own', { name: 'My box', address: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key: 'the-secret-key' })
+      expect(error).toMatch(/^The address of My box sent her on to https:\/\/elsewhere\.example\. She didn't go there/)
+      expect(os.router.listCustomProviders()).toEqual([])
+    } finally {
+      server.close()
+    }
   })
 
   it('Gemini: sends each signature back with its call', async () => {
