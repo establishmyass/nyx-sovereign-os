@@ -45,6 +45,8 @@ export function registerMemoryRoutes(kernel: NyxKernel, http: NyxHttpServer): Di
   return [
     get('/api/memory/tree', () => {
       const folders = [...byFolder(shown())].map(([folder, items]) => ({ folder, kind: folder.replace(/^(?:bots|teams)\/[^/]+\//, ''), onlyFor: namesOf(kernel, items[0]?.scope ?? 'shared'), count: items.length, items: items.slice(0, FIRST_IN_A_FOLDER).map(showItem) }))
+        // What everybody knows comes first.
+        .sort((a, b) => a.onlyFor.length - b.onlyFor.length)
       return {
         folders,
         files: memory().about(),
