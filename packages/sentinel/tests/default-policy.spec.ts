@@ -18,7 +18,7 @@ describe('what Nyx asks about first', () => {
     kernel.provide('tools', tools)
     sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:', rules, workspaceRoot: workspace, blockOnAsk }))
     const any = { type: 'string' } as const
-    for (const name of ['bash_exec', 'ssh_exec', 'mesh_dispatch', 'process_manage', 'fs_write', 'fs_edit', 'fs_read', 'channel_send', 'forge_create_tool', 'mesh_iot_control', 'draft_decide', 'memory_remember']) {
+    for (const name of ['bash_exec', 'ssh_exec', 'mesh_dispatch', 'process_manage', 'fs_write', 'fs_edit', 'fs_read', 'channel_send', 'forge_create_tool', 'draft_decide', 'memory_remember']) {
       tools.register(defineTool({
         name,
         description: name,
@@ -61,7 +61,6 @@ describe('what Nyx asks about first', () => {
       ['fs_edit', { path: '.git/hooks/pre-commit' }],
       ['channel_send', { text: 'hi', to: 'boss@example.com' }],
       ['forge_create_tool', {}],
-      ['mesh_iot_control', { mode: 'call_service', domain: 'lock' }],
       ['draft_decide', { decision: 'approve' }],
     ] as const) {
       expect(await run(name, args), `${name} ${JSON.stringify(args)}`).toBe(false)
@@ -72,7 +71,6 @@ describe('what Nyx asks about first', () => {
       ['fs_write', { path: 'notes/a.txt' }],
       ['fs_write', { path: join(workspace, 'a.txt') }],
       ['channel_send', { text: 'to the owner' }],
-      ['mesh_iot_control', { mode: 'call_service', domain: 'light' }],
       ['draft_decide', { decision: 'reject' }],
       ['memory_remember', { text: 'x' }],
     ] as const) {

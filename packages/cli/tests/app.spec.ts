@@ -134,10 +134,10 @@ describe('the app', { timeout: 15_000 }, () => {
     const { abilities } = await get('/api/abilities')
     const isOn = (all: { id: string, isOn: boolean }[], id: string): boolean | undefined => all.find(item => item.id === id)?.isOn
     expect(abilities.length).toBeGreaterThan(15)
-    expect([isOn(abilities, 'mail'), isOn(abilities, 'home'), isOn(abilities, 'own-models')]).toEqual([true, false, false])
+    expect([isOn(abilities, 'mail'), isOn(abilities, 'computers')]).toEqual([true, false])
     expect(isOn((await post('/api/abilities', { id: 'mail', isOn: false })).abilities, 'mail')).toBe(false)
-    expect(isOn((await post('/api/abilities', { id: 'home', isOn: true })).abilities, 'home')).toBe(true)
-    expect(os.tools.list().map(({ name }) => name)).toEqual(expect.arrayContaining(['mesh_iot_control']))
+    expect(isOn((await post('/api/abilities', { id: 'computers', isOn: true })).abilities, 'computers')).toBe(true)
+    expect(os.tools.list().map(({ name }) => name)).toEqual(expect.arrayContaining(['ssh_exec']))
     expect(os.tools.list().map(({ name }) => name)).not.toContain('mail_search')
     // What she can't be without has no switch, and neither has what isn't there.
     for (const body of [{ id: 'memory', isOn: false }, { id: 'nothing', isOn: false }, { id: 'mail' }, { id: 'mail', isOn: 'no' }, {}]) expect((await post('/api/abilities', body)).ok, JSON.stringify(body)).toBe(false)

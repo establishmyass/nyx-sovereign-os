@@ -1,6 +1,6 @@
 /**
  * @nyx-os/mesh — Cross-platform SSH/Tailscale/webhook device mesh,
- * Home Assistant IoT, and live PC GPU bridge discovery.
+ * and live PC GPU bridge discovery.
  * @module @nyx-os/mesh
  */
 
@@ -26,15 +26,12 @@ import {
 import { MODELS_SLOT, type ModelHosts } from '@nyx-os/slots'
 import {
   MeshError,
-  NO_HOME,
   dispatchSshCommand,
   dispatchWebhookDevice,
-  executeHomeAssistant,
   verifyMeshHeartbeatAuth,
 } from './dispatch.ts'
 import { MeshStore, ONLY_TELLS } from './store.ts'
 import type {
-  IotControlInput,
   MeshNodeKind,
   MeshNodeRecord,
   MeshPlatform,
@@ -57,8 +54,6 @@ export interface NyxMeshOptions {
   readonly dbPath?: string
   readonly meshSecretRef?: string
   readonly fallbackSecretRef?: string
-  readonly homeAssistantUrlRef?: string
-  readonly homeAssistantTokenRef?: string
   readonly timeoutMs?: number
   readonly maxResponseBytes?: number
   readonly maxBodyBytes?: number
@@ -328,38 +323,15 @@ export class NyxMeshService extends BaseNyxService {
               ...(typeof args.payload === 'object' && args.payload !== null ? { payload: args.payload as Record<string, unknown> } : {}),
             }),
           })),
-          tools.register(defineTool({
-            name: 'mesh_iot_control',
-            description: 'See the smart home or change it through Home Assistant: turn lights on or off, set the heating, read sensors, lock doors. `list_states` shows what there is and how each thing is called.',
-            missing: () => this.homeKeys().includes('') ? NO_HOME : undefined,
-            parameters: {
-              mode: { type: 'string', required: true, enum: ['list_states', 'get_state', 'call_service'], description: 'call_service changes something.' },
-              domain: { type: 'string', description: 'For call_service: the kind of thing, such as light or climate.' },
-              service: { type: 'string', description: 'For call_service: what to do, such as turn_on or set_temperature.' },
-              entityId: { type: 'string', description: 'The thing, such as light.desk.' },
-              data: { type: 'object', description: 'For call_service: more about it, such as {"brightness_pct": 40}.' },
-            },
-            execute: async args => this.controlIot({
-              mode: args.mode as IotControlInput['mode'],
-              ...(typeof args.domain === 'string' ? { domain: args.domain } : {}),
-              ...(typeof args.service === 'string' ? { service: args.service } : {}),
-              ...(typeof args.entityId === 'string' ? { entityId: args.entityId } : {}),
-              ...(typeof args.data === 'object' && args.data !== null ? { data: args.data as Record<string, unknown> } : {}),
-            }),
-          })),
         )
       }
     }
   }
 
-  /** All three start off: most people have none of this, and what is connected switches itself on. */
+  /** Both start off: most people have none of this, and what is connected switches itself on. */
   private abilities(hosts: Slot<ModelHosts>): readonly Ability[] {
     return [
-      { id: 'computers', order: 130, name: 'Your other computers', about: 'Runs commands on other computers and devices of yours.', tools: /^(?:ssh_|mesh_(?!iot_))/, words: /\b(?:ssh|my (?:pc|laptop|mac|computer|desktop|phone)|other computer)\b|我的电脑|另一台/, startsOff: true, isInUse: () => this.listNodes().some(node => this.takesCommands(node)) },
-      {
-        id: 'home', order: 140, name: 'Smart home', about: 'Sees and changes lights, heating, sensors and locks through Home Assistant.', tools: /^mesh_iot_control$/, words: /\b(?:lights?|lamps?|heating|thermostat|temperature|locks?|unlock|garage|blinds|sensors?|at home)\b|灯|暖气|空调|温度|门锁|窗帘|家里/, startsOff: true, isInUse: () => !this.homeKeys().includes(''),
-        keys: [{ name: 'HOME_ASSISTANT_URL', label: 'Home Assistant: address' }, { name: 'HOME_ASSISTANT_TOKEN', label: 'Home Assistant: token' }],
-      },
+      { id: 'computers', order: 130, name: 'Your other computers', about: 'Runs commands on other computers and devices of yours.', tools: /^(?:ssh_|mesh_)/, words: /\b(?:ssh|my (?:pc|laptop|mac|computer|desktop|phone)|other computer)\b|我的电脑|另一台/, startsOff: true, isInUse: () => this.listNodes().some(node => this.takesCommands(node)) },
       {
         id: 'own-models', order: 150, name: 'AI models at home', about: 'Uses an AI model that runs on a computer of yours, so that nothing leaves your house.', startsOff: true, isInUse: () => this.listNodes().some(node => !this.takesCommands(node) || /"llmEndpoint":"[^"]/.test(node.telemetryJson)), slots: [hosts],
         keys: [{ name: 'SOVEREIGN_PC_STT_URL', label: 'Your own speech server: listens' }, { name: 'SOVEREIGN_TTS_URL', label: 'Your own speech server: speaks' }],
@@ -450,17 +422,4 @@ export class NyxMeshService extends BaseNyxService {
   }
 
   private takesCommands(node: MeshNodeRecord): boolean { return node.endpoint !== ONLY_TELLS }
-
-  /** The address and the token of Home Assistant. Empty where there is none. */
-  private homeKeys(): string[] {
-    return [this.opts.homeAssistantUrlRef ?? 'HOME_ASSISTANT_URL', this.opts.homeAssistantTokenRef ?? 'HOME_ASSISTANT_TOKEN'].map(name => this.resolveSecret(name)?.trim() ?? '')
-  }
-
-  async controlIot(input: IotControlInput): Promise<unknown> {
-    const [baseUrl, token] = this.homeKeys()
-    return executeHomeAssistant(input, baseUrl, token, {
-      timeoutMs: this.opts.timeoutMs ?? 20_000,
-      maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
-    })
-  }
 }

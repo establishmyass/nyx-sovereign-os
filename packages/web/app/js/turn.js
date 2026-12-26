@@ -23,7 +23,6 @@ const STEPS = {
   process_manage: ['Manage a program', 'terminal', 'command'],
   ssh_exec: ['Run a command on another computer', 'terminal', 'command'],
   mesh_dispatch: ['Run a command on your device', 'terminal', 'command'],
-  mesh_iot_control: ['Smart home', 'spark', 'entityId'],
   mesh_list_nodes: ['Look at your devices', 'devices'],
   fs_read: ['Read a file', 'file', 'path'],
   fs_write: ['Write a file', 'file', 'path'],

@@ -27,7 +27,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
 | `goals` | What she works on by herself until it is there, with a limit for each. |
-| `mesh` | The owner's other computers: pairing, models that run there, and Home Assistant. |
+| `mesh` | The owner's other computers: pairing, commands over SSH, and models that run there. |
 | `web` | The app, its API and alerts by Web Push. |
 | `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |
 

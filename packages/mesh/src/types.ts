@@ -1,5 +1,5 @@
 /**
- * Pure type definitions for Sovereign Mesh cross-platform device control and Home Assistant IoT.
+ * Pure type definitions for Sovereign Mesh cross-platform device control.
  * @module @nyx-os/mesh/types
  */
 
@@ -52,23 +52,6 @@ export interface MeshDispatchResult {
   readonly ok: boolean
   readonly nodeId: string
   readonly kind: MeshNodeKind
-  readonly status: number
-  readonly output: string
-  readonly truncated: boolean
-}
-
-/** Home Assistant IoT action request. */
-export interface IotControlInput {
-  readonly mode: 'list_states' | 'get_state' | 'call_service'
-  readonly domain?: string
-  readonly service?: string
-  readonly entityId?: string
-  readonly data?: Readonly<Record<string, unknown>>
-}
-
-/** Home Assistant IoT action result. */
-export interface IotControlResult {
-  readonly ok: boolean
   readonly status: number
   readonly output: string
   readonly truncated: boolean
