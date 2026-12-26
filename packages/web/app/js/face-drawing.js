@@ -1,188 +1,247 @@
 /**
- * Kinetic Mechanical & Classical-Physics Abstract Avatar Renderer.
- * Replaces legacy cartoon animal silhouettes with machined-metal threads,
- * deep-lacquer enamel gloss planes, vernier arcs, and unconventional
- * geometric points/lines/planes with damped-harmonic orbital motion.
+ * Analog-Anime Living Non-Euclidean Avatar Renderer.
+ * Soft organic silhouettes with tailored colored lineart, cel-shaded depth,
+ * expressive pupil-less comic eyes, and muted filmic palettes.
  */
 
 export const AV_SHAPES = [
-  { id: 'hexagon', label: '六角游标' },
-  { id: 'circle', label: '精密陀螺' },
-  { id: 'crystal', label: '棱镜摆' },
-  { id: 'shield', label: '相位盾' },
-  { id: 'arch', label: '抛物弧' },
-  { id: 'capsule', label: '谐振腔' },
-  { id: 'squircle', label: '方仪盘' },
-  { id: 'droplet', label: '引力滴' },
-  { id: 'pebble', label: '偏心轮' },
-  { id: 'cloud', label: '场线环' },
-  { id: 'starblob', label: '星轨仪' },
-  { id: 'neko', label: '双极振子' },
+  { id: 'circle', label: 'Orb' },
+  { id: 'droplet', label: 'Drop' },
+  { id: 'cloud', label: 'Puff' },
+  { id: 'squircle', label: 'Cube' },
+  { id: 'starblob', label: 'Star' },
+  { id: 'capsule', label: 'Clover' },
+  { id: 'neko', label: 'Cub' },
+  { id: 'pebble', label: 'Mochi' },
+  { id: 'arch', label: 'Prism' },
+  { id: 'shield', label: 'Dome' },
+  { id: 'crystal', label: 'Wave' },
+  { id: 'hexagon', label: 'Hex' },
 ]
 
 export const AV_EXPRS = [
-  { id: 'focused', label: '锁定' },
-  { id: 'cool', label: '静滞' },
-  { id: 'attentive', label: '校准' },
-  { id: 'curious', label: '探针' },
-  { id: 'happy', label: '谐振' },
-  { id: 'proud', label: '满载' },
-  { id: 'excited', label: '跃迁' },
-  { id: 'wink', label: '偏航' },
-  { id: 'mischievous', label: '扰动' },
-  { id: 'surprised', label: '脉冲' },
-  { id: 'shy', label: '阻尼' },
-  { id: 'sleepy', label: '休眠' },
+  { id: 'attentive', label: 'Attentive' },
+  { id: 'happy', label: 'Happy' },
+  { id: 'curious', label: 'Curious' },
+  { id: 'excited', label: 'Excited' },
+  { id: 'wink', label: 'Wink' },
+  { id: 'shy', label: 'Shy' },
+  { id: 'sleepy', label: 'Sleepy' },
+  { id: 'proud', label: 'Proud' },
+  { id: 'surprised', label: 'Surprised' },
+  { id: 'cool', label: 'Cool' },
+  { id: 'focused', label: 'Focused' },
+  { id: 'mischievous', label: 'Playful' },
 ]
 
-/** Deep-lacquer enamel & anodized-metal palettes (`lacquer`, `depth`, `accent`, `metal`, `hairline`, `moon` swatch). */
+/** Muted filmic analog palettes (`moon` swatch, `top`/`bot` gradient, `shade`, `ink`, `blush`, `glow`). */
 export const AV_PALETTES = {
-  titanium: { name: '拉丝钛', moon: '#94a3b8', lacquer: '#162032', depth: '#0b0e14', accent: '#22d3ee', metal: '#cbd5e1', hairline: '#475569' },
-  arctic: { name: '普鲁士蓝漆', moon: '#38bdf8', lacquer: '#0f2942', depth: '#071321', accent: '#38bdf8', metal: '#e2e8f0', hairline: '#335c81' },
-  ink: { name: '深空釉', moon: '#818cf8', lacquer: '#131726', depth: '#080a12', accent: '#a78bfa', metal: '#cbd5e1', hairline: '#3b4261' },
-  crimson: { name: '朱红亮漆', moon: '#f43f5e', lacquer: '#4c111b', depth: '#1d060a', accent: '#f43f5e', metal: '#f1f5f9', hairline: '#88293b' },
-  mint: { name: '冷翠漆', moon: '#34d399', lacquer: '#0d2e2b', depth: '#061715', accent: '#34d399', metal: '#d1fae5', hairline: '#23635c' },
-  jade: { name: '孔雀石釉', moon: '#10b981', lacquer: '#0f2b22', depth: '#061410', accent: '#10b981', metal: '#d1fae5', hairline: '#265c4b' },
-  porcelain: { name: '冷瓷白', moon: '#e2e8f0', lacquer: '#1e293b', depth: '#0f172a', accent: '#f8fafc', metal: '#e2e8f0', hairline: '#64748b' },
-  starlight: { name: '冷银光', moon: '#67e8f9', lacquer: '#182235', depth: '#0b101b', accent: '#67e8f9', metal: '#f1f5f9', hairline: '#475569' },
-  'obsidian-gold': { name: '黑金仪', moon: '#eab308', lacquer: '#191d28', depth: '#0b0e14', accent: '#f59e0b', metal: '#fde68a', hairline: '#645430' },
-  sakura: { name: '暗樱漆', moon: '#fb7185', lacquer: '#341628', depth: '#140810', accent: '#fb7185', metal: '#fce7f3', hairline: '#703054' },
-  amber: { name: '铜釉', moon: '#fb923c', lacquer: '#2e1d12', depth: '#140c07', accent: '#fb923c', metal: '#ffedd5', hairline: '#6b4428' },
-  mocha: { name: '胡桃木纹', moon: '#a16207', lacquer: '#261b16', depth: '#110b09', accent: '#38bdf8', metal: '#e2e8f0', hairline: '#5c4338' },
+  porcelain: { name: 'Chalk', moon: '#e2ddd1', top: '#ede9df', bot: '#d7d0c2', shade: '#b8af9e', ink: '#2b2624', blush: '#c96a6e', glow: '#f2994a' },
+  amber: { name: 'Nixie', moon: '#e59245', top: '#f5ad5b', bot: '#d97b34', shade: '#a64f1b', ink: '#2e1a12', blush: '#ff7b6b', glow: '#ffd08a' },
+  crimson: { name: 'Crimson', moon: '#b04950', top: '#c45b61', bot: '#943740', shade: '#662028', ink: '#261418', blush: '#f2a2a8', glow: '#f2994a' },
+  starlight: { name: 'Ash Violet', moon: '#a89fbe', top: '#beb7d1', bot: '#928aa8', shade: '#6a6282', ink: '#242030', blush: '#d47a92', glow: '#d6ceeb' },
+  arctic: { name: 'Overcast', moon: '#9cb3c2', top: '#b5c8d4', bot: '#85a0b2', shade: '#5d798c', ink: '#1e2a36', blush: '#d47b86', glow: '#e6f0f5' },
+  mint: { name: 'Slate Cyan', moon: '#76a4ac', top: '#8fbac0', bot: '#608f99', shade: '#3f6973', ink: '#1a2b30', blush: '#d67d8a', glow: '#b8e4ea' },
+  mocha: { name: 'Cocoa', moon: '#9b745d', top: '#b08a72', bot: '#85604b', shade: '#5e3f2f', ink: '#261a15', blush: '#d97777', glow: '#f2c18d' },
+  'obsidian-gold': { name: 'Putty', moon: '#c7bba3', top: '#d8ceba', bot: '#b5a88f', shade: '#8e8168', ink: '#2b261e', blush: '#cf7474', glow: '#f2a65a' },
+  sakura: { name: 'Dusk', moon: '#965d71', top: '#ad7286', bot: '#7e495d', shade: '#542b3d', ink: '#24151c', blush: '#f0a8b8', glow: '#f2994a' },
+  jade: { name: 'Phosphor', moon: '#739a88', top: '#8ab09e', bot: '#5e8574', shade: '#3d5e51', ink: '#1b2923', blush: '#d47b82', glow: '#bce3ce' },
+  titanium: { name: 'Silver', moon: '#b0b6c1', top: '#c6cbd4', bot: '#9aa1ae', shade: '#727987', ink: '#22252e', blush: '#d17a8a', glow: '#e4e8f0' },
+  ink: { name: 'Midnight', moon: '#31374a', top: '#31374a', bot: '#1e2230', shade: '#12151f', ink: '#0e1018', blush: '#d6657a', glow: '#f2994a' },
 }
 
 export const AV_ACCS = [
-  { id: 'none', label: '纯器物' },
-  { id: 'visor', label: '游标尺' },
-  { id: 'antenna', label: '极轴线' },
-  { id: 'crescent', label: '偏心弧' },
-  { id: 'halo', label: '进动环' },
-  { id: 'headphones', label: '双极锚' },
-  { id: 'crown', label: '三点阵' },
-  { id: 'sprout', label: '向量矢' },
+  { id: 'none', label: 'Pure' },
+  { id: 'crescent', label: 'Cross Pin' },
+  { id: 'halo', label: 'Glow Ring' },
+  { id: 'sprout', label: 'Tuft' },
+  { id: 'headphones', label: 'Headphones' },
+  { id: 'visor', label: 'Glasses' },
+  { id: 'antenna', label: 'Signal' },
+  { id: 'crown', label: 'Ear Cap' },
 ]
 
 export const DEFAULT_NYX_AVATAR = {
   botId: 'primary',
-  shape: 'hexagon',
-  color: 'titanium',
-  expression: 'focused',
-  accessory: 'none',
+  shape: 'circle',
+  color: 'porcelain',
+  expression: 'attentive',
+  accessory: 'crescent',
   label: '',
   customImage: '',
+}
+
+const SHAPE_PATHS = {
+  circle: 'M50 20 C72 19, 86 35, 86 55 C86 75, 72 86, 50 86 C28 86, 14 75, 14 55 C14 35, 28 20, 50 20 Z',
+  droplet: 'M48 15 C56 15, 76 37, 83 54 C88 69, 77 86, 52 86 C27 86, 15 71, 18 54 C21 37, 40 15, 48 15 Z',
+  cloud: 'M36 28 C44 17, 61 17, 68 28 C80 29, 88 40, 85 53 C83 66, 73 75, 61 75 C55 82, 43 82, 36 75 C22 76, 13 64, 16 51 C18 39, 26 29, 36 28 Z',
+  squircle: 'M25 27 C36 19, 57 18, 69 22 C79 26, 84 46, 82 60 C80 73, 64 84, 48 84 C32 84, 19 73, 17 59 C15 45, 17 34, 25 27 Z',
+  starblob: 'M50 15 C58 15, 62 29, 70 35 C79 41, 88 44, 87 53 C86 62, 74 65, 67 73 C60 80, 58 87, 50 87 C42 87, 39 78, 32 71 C24 64, 14 61, 14 52 C14 43, 25 40, 32 33 C39 26, 42 15, 50 15 Z',
+  capsule: 'M38 23 C49 15, 65 19, 69 31 C81 34, 86 49, 78 61 C79 74, 65 85, 52 80 C41 87, 25 82, 23 69 C13 62, 13 45, 24 38 C23 28, 30 23, 38 23 Z',
+  neko: 'M24 44 C19 30, 22 19, 29 19 C36 19, 41 26, 44 28 C48 27, 52 27, 56 28 C59 26, 64 19, 71 19 C78 19, 81 30, 76 44 C84 53, 86 66, 78 76 C70 85, 30 85, 22 76 C14 66, 16 53, 24 44 Z',
+  pebble: 'M30 30 C46 22, 70 23, 81 36 C90 48, 85 69, 69 78 C54 86, 30 86, 19 73 C10 61, 15 38, 30 30 Z',
+  arch: 'M48 18 C58 18, 77 41, 83 56 C88 70, 78 84, 50 84 C22 84, 12 70, 17 56 C23 41, 38 18, 48 18 Z',
+  shield: 'M36 22 C48 19, 62 21, 70 28 C79 36, 85 57, 81 71 C77 83, 62 85, 49 85 C35 85, 21 82, 18 70 C15 57, 22 25, 36 22 Z',
+  crystal: 'M50 16 C58 16, 62 25, 70 25 C78 25, 82 32, 79 40 C86 46, 88 55, 81 61 C83 70, 76 78, 67 77 C61 84, 50 87, 43 81 C34 85, 24 80, 24 71 C16 66, 14 55, 21 48 C17 39, 23 29, 32 29 C36 20, 42 16, 50 16 Z',
+  hexagon: 'M45 18 C56 16, 73 24, 80 34 C87 44, 85 62, 77 73 C69 83, 52 87, 40 84 C28 81, 18 70, 16 57 C14 44, 21 29, 32 22 C36 19, 40 18, 45 18 Z',
 }
 
 const esc = value => String(value).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`)
 let avCount = 0
 
-/** Machined metallic thread grooves (concentric broken arcs with crisp hairline strokes). */
-function machinedThreads(pal) {
-  return `<g stroke="${pal.hairline}" stroke-width="0.75" fill="none" stroke-linecap="round">`
-    + '<circle cx="50" cy="50" r="44" stroke-dasharray="18 6 4 6" opacity="0.65"/>'
-    + '<circle cx="50" cy="50" r="39" stroke-dasharray="2 5" opacity="0.45"/>'
-    + '<circle cx="50" cy="50" r="33" stroke-dasharray="32 10 8 10" opacity="0.55"/>'
+function cheekBlush(color, strong = false) {
+  const op = strong ? '0.68' : '0.32'
+  const lines = strong
+    ? '<path d="M29.5 60.5 L31.5 57.5 M33.5 60.5 L35.5 57.5 M66.5 58.5 L68.5 55.5 M70.5 58.5 L72.5 55.5" stroke="#c94f62" stroke-width="1.2" stroke-linecap="round" opacity="0.7"/>'
+    : ''
+  return `<g opacity="${op}">`
+    + `<ellipse cx="32.5" cy="59.5" rx="6" ry="3" fill="${color}"/>`
+    + `<ellipse cx="69.5" cy="57.5" rx="6" ry="3" fill="${color}"/>`
+    + lines
     + '</g>'
 }
 
-/** 12 distinct abstract geometric core planes (points, lines, and planes). */
-function coreGeometry(shape, pal) {
-  switch (shape) {
-    case 'circle':
-      return `<circle cx="50" cy="50" r="22" stroke="${pal.metal}" stroke-width="1.3" fill="none" opacity="0.88"/>`
-        + `<ellipse cx="50" cy="50" rx="28" ry="11" transform="rotate(-28 50 50)" stroke="${pal.accent}" stroke-width="1.1" fill="none" opacity="0.85"/>`
-        + `<line x1="22" y1="68" x2="78" y2="32" stroke="${pal.metal}" stroke-width="0.9" opacity="0.55"/>`
-    case 'crystal':
-      return `<polygon points="50,18 76,50 50,82 24,50" stroke="${pal.metal}" stroke-width="1.25" fill="${pal.lacquer}" fill-opacity="0.55"/>`
-        + `<line x1="50" y1="18" x2="50" y2="82" stroke="${pal.accent}" stroke-width="1.1" opacity="0.9"/>`
-        + `<line x1="24" y1="50" x2="76" y2="50" stroke="${pal.hairline}" stroke-width="0.85"/>`
-    case 'arch':
-      return `<path d="M22 70 Q50 14 78 70" stroke="${pal.metal}" stroke-width="1.4" fill="none"/>`
-        + `<path d="M30 70 Q50 30 70 70" stroke="${pal.accent}" stroke-width="1" fill="none" opacity="0.8"/>`
-        + `<line x1="18" y1="70" x2="82" y2="70" stroke="${pal.hairline}" stroke-width="0.9"/>`
-    case 'shield':
-      return `<path d="M50 18 L76 30 L70 64 L50 82 L30 64 L24 30 Z" stroke="${pal.metal}" stroke-width="1.25" fill="${pal.lacquer}" fill-opacity="0.5"/>`
-        + `<path d="M34 42 L66 42 M50 28 L50 72" stroke="${pal.accent}" stroke-width="1" opacity="0.85"/>`
-    case 'capsule':
-      return `<rect x="33" y="21" width="34" height="58" rx="17" stroke="${pal.metal}" stroke-width="1.25" fill="${pal.lacquer}" fill-opacity="0.45"/>`
-        + `<line x1="33" y1="50" x2="67" y2="50" stroke="${pal.accent}" stroke-width="1.1"/>`
-    case 'squircle':
-      return `<rect x="24" y="24" width="52" height="52" rx="12" stroke="${pal.metal}" stroke-width="1.25" fill="${pal.lacquer}" fill-opacity="0.48"/>`
-        + `<rect x="34" y="34" width="32" height="32" rx="6" stroke="${pal.accent}" stroke-width="1" fill="none" opacity="0.85"/>`
-        + `<line x1="24" y1="50" x2="76" y2="50" stroke="${pal.hairline}" stroke-width="0.8"/>`
-    case 'droplet':
-      return `<path d="M50 17 C67 39 74 52 74 62 A24 24 0 1 1 26 62 C26 52 33 39 50 17 Z" stroke="${pal.metal}" stroke-width="1.25" fill="${pal.lacquer}" fill-opacity="0.48"/>`
-        + `<circle cx="50" cy="61" r="10" stroke="${pal.accent}" stroke-width="1" fill="none" opacity="0.85"/>`
-    case 'pebble':
-      return `<ellipse cx="48" cy="52" rx="27" ry="21" transform="rotate(-14 50 50)" stroke="${pal.metal}" stroke-width="1.25" fill="${pal.lacquer}" fill-opacity="0.45"/>`
-        + `<circle cx="57" cy="46" r="9" stroke="${pal.accent}" stroke-width="1.05" fill="none" opacity="0.9"/>`
-        + `<line x1="25" y1="58" x2="75" y2="42" stroke="${pal.hairline}" stroke-width="0.85"/>`
-    case 'cloud':
-      return `<circle cx="40" cy="52" r="16" stroke="${pal.metal}" stroke-width="1.15" fill="none" opacity="0.85"/>`
-        + `<circle cx="60" cy="52" r="16" stroke="${pal.metal}" stroke-width="1.15" fill="none" opacity="0.85"/>`
-        + `<circle cx="50" cy="39" r="14" stroke="${pal.accent}" stroke-width="1.05" fill="none" opacity="0.85"/>`
-    case 'starblob':
-      return `<polygon points="50,16 58,38 82,38 62,52 70,76 50,62 30,76 38,52 18,38 42,38" stroke="${pal.metal}" stroke-width="1.15" fill="${pal.lacquer}" fill-opacity="0.42"/>`
-        + `<circle cx="50" cy="50" r="13" stroke="${pal.accent}" stroke-width="1" fill="none" opacity="0.85"/>`
-    case 'neko':
-      return `<polygon points="24,68 32,26 50,42 68,26 76,68" stroke="${pal.metal}" stroke-width="1.25" fill="${pal.lacquer}" fill-opacity="0.45"/>`
-        + `<line x1="32" y1="26" x2="68" y2="68" stroke="${pal.accent}" stroke-width="1" opacity="0.8"/>`
-        + `<line x1="68" y1="26" x2="32" y2="68" stroke="${pal.accent}" stroke-width="1" opacity="0.8"/>`
+function comicEyes(expr, pal, isDark) {
+  const sw = '2.9'
+  const tilt = 'transform="rotate(-5 52 51)"'
+  const eyeFill = isDark ? '#eae6de' : '#f8f6f0'
+  const strokeMain = isDark ? '#eae6de' : pal.ink
+  const eyeStroke = isDark ? '#0d0f17' : pal.ink
+
+  switch (expr) {
+    case 'happy':
+      return cheekBlush(pal.blush, true)
+        + `<g ${tilt} fill="none" stroke="${strokeMain}" stroke-width="3.7" stroke-linecap="round">`
+        + '<path d="M34 54 Q41.5 43.5 49 54"/>'
+        + '<path d="M55 54 Q62.5 43.5 70 54"/>'
+        + '</g>'
+    case 'curious':
+      return cheekBlush(pal.blush)
+        + `<g ${tilt}>`
+        + `<ellipse cx="41" cy="51" rx="6" ry="7.2" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<ellipse cx="62" cy="49" rx="7.4" ry="9.2" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + '</g>'
+    case 'excited':
+      return cheekBlush(pal.blush, true)
+        + `<g ${tilt}>`
+        + `<ellipse cx="41" cy="50" rx="7.1" ry="8.9" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<ellipse cx="62" cy="50" rx="7.1" ry="8.9" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<path d="M41 44.5 L42.5 48.5 L46.5 50 L42.5 51.5 L41 55.5 L39.5 51.5 L35.5 50 L39.5 48.5 Z" fill="#f2994a" stroke="${eyeStroke}" stroke-width="0.9"/>`
+        + `<path d="M62 44.5 L63.5 48.5 L67.5 50 L63.5 51.5 L62 55.5 L60.5 51.5 L56.5 50 L60.5 48.5 Z" fill="#f2994a" stroke="${eyeStroke}" stroke-width="0.9"/>`
+        + '</g>'
+    case 'wink':
+      return cheekBlush(pal.blush)
+        + `<g ${tilt}>`
+        + `<ellipse cx="41" cy="50" rx="6.6" ry="8.5" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<path d="M55 47.5 L66.5 51 L55 54.5" fill="none" stroke="${strokeMain}" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>`
+        + '</g>'
+    case 'shy':
+      return cheekBlush(pal.blush, true)
+        + '<g transform="translate(0, 3) rotate(-5 52 51)">'
+        + `<ellipse cx="42" cy="52" rx="5.8" ry="6.6" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<ellipse cx="61" cy="52" rx="5.8" ry="6.6" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<path d="M35 47 L48 49 M68 47 L55 49" stroke="${strokeMain}" stroke-width="2.4" stroke-linecap="round"/>`
+        + '</g>'
+    case 'sleepy':
+      return `<g ${tilt}>`
+        + `<path d="M34 51 A7 7 0 0 0 48 51 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + `<path d="M55 51 A7 7 0 0 0 69 51 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + `<text x="74" y="38" fill="#eae6de" stroke="${pal.ink}" stroke-width="2.2" paint-order="stroke" font-size="11" font-weight="700">z</text>`
+        + '</g>'
+    case 'proud':
+      return cheekBlush(pal.blush)
+        + `<g ${tilt}>`
+        + `<path d="M34 54 A7.5 8 0 0 1 48.5 54 Q41 50 34 54 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + `<path d="M55.5 54 A7.5 8 0 0 1 70 54 Q63 50 55.5 54 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + '</g>'
+    case 'surprised':
+      return `<g ${tilt}>`
+        + `<ellipse cx="40.5" cy="49" rx="7.4" ry="9.8" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<ellipse cx="62.5" cy="49" rx="7.4" ry="9.8" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<circle cx="40.5" cy="49" r="1.7" fill="${eyeStroke}"/>`
+        + `<circle cx="62.5" cy="49" r="1.7" fill="${eyeStroke}"/>`
+        + '</g>'
+    case 'dizzy':
+      return cheekBlush(pal.blush, true)
+        + `<g ${tilt} fill="none" stroke="${eyeStroke}" stroke-width="2.9" stroke-linecap="round">`
+        + `<circle cx="41" cy="50" r="7" fill="${eyeFill}"/>`
+        + `<circle cx="62" cy="50" r="7" fill="${eyeFill}"/>`
+        + '<path d="M41 47 A2.9 2.9 0 1 1 38.6 51.4 M62 47 A2.9 2.9 0 1 1 59.6 51.4" stroke-width="2.1"/>'
+        + '</g>'
+    case 'cool':
+      return `<g ${tilt}>`
+        + `<path d="M34 50 L48 50 A7 6 0 0 1 34 50 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + `<path d="M55 50 L69 50 A7 6 0 0 1 55 50 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + '</g>'
+    case 'focused':
+      return `<g ${tilt}>`
+        + `<path d="M34 46 L48 51 A7.2 7.2 0 0 1 34 46 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + `<path d="M69 46 L55 51 A7.2 7.2 0 0 0 69 46 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + '</g>'
+    case 'mischievous':
+      return cheekBlush(pal.blush)
+        + `<g ${tilt}>`
+        + `<path d="M34 50 Q41 44 48 52 A7 6 0 0 1 34 50 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + `<path d="M55 52 Q62 44 69 50 A7 6 0 0 1 55 52 Z" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}" stroke-linejoin="round"/>`
+        + '</g>'
+    case 'attentive':
     default:
-      // Default `hexagon`: asymmetric machined hexagonal vernier + floating plane + kinetic axis
-      return `<polygon points="50,20 75,35 75,65 50,80 25,65 25,35" stroke="${pal.metal}" stroke-width="1.2" fill="${pal.lacquer}" fill-opacity="0.45"/>`
-        + `<polygon points="50,30 67,40 50,70 33,40" fill="${pal.accent}" fill-opacity="0.16" stroke="${pal.accent}" stroke-width="0.95"/>`
-        + `<line x1="19" y1="50" x2="31" y2="50" stroke="${pal.metal}" stroke-width="1.1"/>`
-        + `<line x1="69" y1="50" x2="81" y2="50" stroke="${pal.metal}" stroke-width="1.1"/>`
+      return cheekBlush(pal.blush)
+        + `<g ${tilt}>`
+        + `<ellipse cx="41" cy="50" rx="6.6" ry="8.4" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + `<ellipse cx="62" cy="50" rx="6.6" ry="8.4" fill="${eyeFill}" stroke="${eyeStroke}" stroke-width="${sw}"/>`
+        + '</g>'
   }
 }
 
-const EXPR_ANGLES = {
-  focused: -18,
-  cool: 0,
-  attentive: 15,
-  curious: -42,
-  happy: 36,
-  proud: 54,
-  excited: -68,
-  wink: 28,
-  mischievous: -35,
-  surprised: 72,
-  shy: 112,
-  sleepy: 90,
-}
-
-/** 12 distinct orbital focal orientations; outer group holds static angle, inner group handles CSS motion. */
-function focalNodes(expression, pal, isBusy) {
-  const angle = EXPR_ANGLES[expression] ?? -18
-  const coreR = expression === 'surprised' ? 5.2 : expression === 'sleepy' ? 3.2 : expression === 'excited' ? 4.8 : 4.2
-  const ringDash = expression === 'cool' ? '12 3' : expression === 'shy' ? '3 5' : '6 4'
-  return `<g transform="rotate(${angle} 50 50)"><g${isBusy ? ' class="nyx-phase"' : ''}>`
-    + `<circle cx="50" cy="50" r="${coreR}" fill="${pal.accent}"/>`
-    + `<circle cx="50" cy="50" r="9.5" stroke="${pal.accent}" stroke-width="0.9" stroke-dasharray="${ringDash}" fill="none" opacity="0.75"/>`
-    + `<circle cx="72" cy="34" r="2.6" fill="${pal.metal}"/>`
-    + `<circle cx="29" cy="64" r="1.9" fill="${pal.accent}" opacity="0.85"/>`
-    + `<line x1="50" y1="50" x2="72" y2="34" stroke="${pal.metal}" stroke-width="0.85" opacity="0.7"/>`
-    + '</g></g>'
-}
-
-/** 8 distinct instrument accents. */
-function instrumentAccent(accessory, pal) {
-  switch (accessory) {
-    case 'visor':
-      return `<path d="M18 38 H28 M72 38 H82 M18 62 H28 M72 62 H82" stroke="${pal.accent}" stroke-width="1.1" stroke-linecap="round"/>`
-    case 'antenna':
-      return `<line x1="50" y1="6" x2="50" y2="20" stroke="${pal.accent}" stroke-width="1.2"/><circle cx="50" cy="8" r="2" fill="${pal.metal}"/>`
-    case 'halo':
-      return `<ellipse cx="50" cy="50" rx="41" ry="15" transform="rotate(24 50 50)" stroke="${pal.metal}" stroke-width="0.9" stroke-dasharray="14 6" fill="none" opacity="0.75"/>`
+function charmAccent(acc, pal) {
+  const ink = pal.ink
+  switch (acc) {
     case 'crescent':
-      return `<path d="M22 24 A38 38 0 0 1 78 24" stroke="${pal.accent}" stroke-width="1.4" fill="none" stroke-linecap="round"/>`
-    case 'headphones':
-      return `<path d="M14 42 A38 38 0 0 0 14 58 M86 42 A38 38 0 0 1 86 58" stroke="${pal.metal}" stroke-width="1.6" fill="none" stroke-linecap="round"/>`
-        + `<circle cx="14" cy="50" r="2.2" fill="${pal.accent}"/><circle cx="86" cy="50" r="2.2" fill="${pal.accent}"/>`
-    case 'crown':
-      return `<circle cx="38" cy="14" r="2" fill="${pal.accent}"/><circle cx="50" cy="11" r="2.4" fill="${pal.metal}"/><circle cx="62" cy="14" r="2" fill="${pal.accent}"/>`
+      return '<g transform="translate(21, 24) rotate(-14)">'
+        + `<path d="M3 4 L15 16 M15 4 L3 16" stroke="${ink}" stroke-width="5.2" stroke-linecap="round"/>`
+        + '<path d="M3 4 L15 16 M15 4 L3 16" stroke="#c45b61" stroke-width="2.4" stroke-linecap="round"/>'
+        + '</g>'
+    case 'halo':
+      return '<g class="nyx-float-acc">'
+        + `<ellipse cx="50" cy="10" rx="18" ry="4.4" fill="none" stroke="${ink}" stroke-width="5.2"/>`
+        + '<ellipse cx="50" cy="10" rx="18" ry="4.4" fill="none" stroke="#f2994a" stroke-width="2.6"/>'
+        + '<ellipse cx="50" cy="10" rx="18" ry="4.4" fill="none" stroke="#ffd89b" stroke-width="1" opacity="0.8"/>'
+        + '</g>'
     case 'sprout':
-      return `<path d="M50 18 L66 10 M60 10 L66 10 L64 16" stroke="${pal.accent}" stroke-width="1.25" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
+      return '<g class="nyx-ahoge-wiggle">'
+        + `<path d="M49 21 C45 10, 56 3, 64 9 C57 10, 53 15, 53 21" fill="none" stroke="${ink}" stroke-width="5.2" stroke-linecap="round"/>`
+        + `<path d="M49 21 C45 10, 56 3, 64 9 C57 10, 53 15, 53 21" fill="none" stroke="${pal.top}" stroke-width="2.4" stroke-linecap="round"/>`
+        + '</g>'
+    case 'headphones':
+      return '<g>'
+        + `<path d="M16 50 A34 34 0 0 1 84 50" fill="none" stroke="${ink}" stroke-width="5.8" stroke-linecap="round"/>`
+        + '<path d="M16 50 A34 34 0 0 1 84 50" fill="none" stroke="#5b6170" stroke-width="2.6" stroke-linecap="round"/>'
+        + `<rect x="9" y="42" width="11" height="20" rx="4.5" fill="#3b3f4c" stroke="${ink}" stroke-width="2.6"/>`
+        + `<rect x="80" y="42" width="11" height="20" rx="4.5" fill="#3b3f4c" stroke="${ink}" stroke-width="2.6"/>`
+        + '<rect x="12" y="47" width="3" height="10" rx="1.5" fill="#f2994a"/>'
+        + '<rect x="85" y="47" width="3" height="10" rx="1.5" fill="#f2994a"/>'
+        + '</g>'
+    case 'visor':
+      return '<g transform="rotate(-5 52 51)">'
+        + `<circle cx="41" cy="50" r="10.2" fill="rgba(234,230,222,0.12)" stroke="${ink}" stroke-width="2.5"/>`
+        + `<circle cx="62" cy="50" r="10.2" fill="rgba(234,230,222,0.12)" stroke="${ink}" stroke-width="2.5"/>`
+        + `<path d="M51 50 L52 50" stroke="${ink}" stroke-width="2.5"/>`
+        + '<path d="M35 45 L39 45 M56 45 L60 45" stroke="#f8f6f0" stroke-width="1.8" stroke-linecap="round" opacity="0.8"/>'
+        + '</g>'
+    case 'antenna':
+      return '<g class="nyx-float-acc">'
+        + `<path d="M77 25 Q83 18 88 21" fill="none" stroke="${ink}" stroke-width="4.4" stroke-linecap="round"/>`
+        + '<path d="M77 25 Q83 18 88 21" fill="none" stroke="#f2994a" stroke-width="2" stroke-linecap="round"/>'
+        + `<circle cx="88" cy="21" r="3.4" fill="#f2994a" stroke="${ink}" stroke-width="2"/>`
+        + '</g>'
+    case 'crown':
+      return '<g>'
+        + `<circle cx="29" cy="23" r="8.2" fill="#9a725b" stroke="${ink}" stroke-width="2.8"/>`
+        + '<circle cx="29" cy="23" r="3.8" fill="#d4b299"/>'
+        + `<circle cx="71" cy="23" r="8.2" fill="#9a725b" stroke="${ink}" stroke-width="2.8"/>`
+        + '<circle cx="71" cy="23" r="3.8" fill="#d4b299"/>'
+        + '</g>'
     default:
       return ''
   }
@@ -190,11 +249,11 @@ function instrumentAccent(accessory, pal) {
 
 function avState(state, pal) {
   if (state === 'attention') {
-    return `<circle class="nyx-attn-dot" cx="84" cy="16" r="8.5" fill="#f43f5e" stroke="${pal.depth}" stroke-width="3"/>`
+    return `<circle class="nyx-attn-dot" cx="84" cy="16" r="8.5" fill="#c45b61" stroke="${pal.ink}" stroke-width="2.6"/>`
   }
   if (state === 'done') {
-    return `<circle cx="84" cy="16" r="8.5" fill="#34d399" stroke="${pal.depth}" stroke-width="3"/>`
-      + `<path d="M80 16.2 L83 19.2 L88 13.5" stroke="${pal.depth}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
+    return `<circle cx="84" cy="16" r="8.5" fill="#739a88" stroke="${pal.ink}" stroke-width="2.6"/>`
+      + '<path d="M80 16.2 L83 19.2 L88 13.5" stroke="#f8f6f0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
   }
   return ''
 }
@@ -205,22 +264,36 @@ export function renderBotFaceSvg(spec, size = 48, state = 'idle') {
   if (String(look.customImage ?? '').startsWith('data:image/')) {
     return `<img class="nyx-face-photo" src="${esc(look.customImage)}" width="${size}" height="${size}" alt="">`
   }
-  const pal = AV_PALETTES[look.color] ?? AV_PALETTES.titanium
+  const colorKey = Object.prototype.hasOwnProperty.call(AV_PALETTES, look.color) ? look.color : 'porcelain'
+  const pal = /** @type {any} */ (AV_PALETTES)[colorKey]
+  const path = /** @type {any} */ (SHAPE_PATHS)[look.shape] ?? SHAPE_PATHS.circle
   const id = `av${avCount += 1}`
+  const clipId = `c${id}`
   const gradId = `g${id}`
-  const sheenId = `s${id}`
-  const isBusy = state === 'thinking' || state === 'working'
+  const isDark = colorKey === 'ink'
+  const behindAcc = look.accessory === 'crown' ? charmAccent(look.accessory, pal) : ''
+  const frontAcc = look.accessory !== 'crown' ? charmAccent(look.accessory, pal) : ''
+
   return `<svg class="nyx-face-svg" data-state="${esc(state)}" viewBox="0 0 100 100" width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`
     + '<defs>'
-    + `<radialGradient id="${gradId}" cx="35%" cy="28%" r="72%"><stop offset="0%" stop-color="${pal.lacquer}"/><stop offset="100%" stop-color="${pal.depth}"/></radialGradient>`
-    + `<linearGradient id="${sheenId}" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.18"/><stop offset="45%" stop-color="#ffffff" stop-opacity="0"/><stop offset="100%" stop-color="${pal.accent}" stop-opacity="0.14"/></linearGradient>`
+    + `<clipPath id="${clipId}"><path d="${path}"/></clipPath>`
+    + `<linearGradient id="${gradId}" x1="28%" y1="10%" x2="72%" y2="92%"><stop offset="0%" stop-color="${pal.top}"/><stop offset="100%" stop-color="${pal.bot}"/></linearGradient>`
     + '</defs>'
-    + `<circle cx="50" cy="50" r="47" fill="url(#${gradId})" stroke="${pal.hairline}" stroke-width="1.2"/>`
-    + `<circle cx="50" cy="50" r="45.8" fill="url(#${sheenId})"/>`
-    + machinedThreads(pal)
-    + coreGeometry(look.shape, pal)
-    + focalNodes(look.expression, pal, isBusy)
-    + instrumentAccent(look.accessory, pal)
+    + '<g class="nyx-head-grp">'
+    + behindAcc
+    + `<g clip-path="url(#${clipId})">`
+    + `<rect width="100" height="100" fill="url(#${gradId})"/>`
+    + `<path d="M2 63 Q50 96 98 55 L100 100 L0 100 Z" fill="${pal.shade}" opacity="0.46"/>`
+    + '<ellipse cx="34" cy="31" rx="11.5" ry="5" transform="rotate(-24 34 31)" fill="#faf8f2" opacity="0.34"/>'
+    + '</g>'
+    + `<path d="${path}" fill="none" stroke="${pal.ink}" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>`
+    + '<g class="nyx-eyes-gaze">'
+    + '<g class="nyx-eyes-blink">'
+    + comicEyes(look.expression, pal, isDark)
+    + '</g>'
+    + '</g>'
+    + frontAcc
+    + '</g>'
     + avState(state, pal)
     + '</svg>'
 }
