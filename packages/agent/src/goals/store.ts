@@ -1,6 +1,6 @@
 /**
  * Where the goals are kept: one row for each, and beside it everything that happened, which is only ever added.
- * @module @nyx-os/goals/store
+ * @module @nyx-os/agent/goals/store
  */
 
 import { randomUUID } from 'node:crypto'

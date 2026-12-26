@@ -1,6 +1,6 @@
 /**
  * What a goal is, and what whoever works on it tells about it.
- * @module @nyx-os/goals/types
+ * @module @nyx-os/agent/goals/types
  */
 
 /**
