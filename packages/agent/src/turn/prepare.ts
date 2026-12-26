@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/prepare
  */
 
-import { isOwnerActor, type NyxTool } from '@nyx-os/kernel'
+import { helperOfChat, isOwnerActor, type NyxTool } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { showRule } from '@nyx-os/memory'
 import { renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
@@ -56,6 +56,7 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     req,
     session,
     helper,
+    reader: readerOf(session, helper),
     role,
     actor,
     route,
@@ -109,14 +110,14 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
   }
   if (content.includes(DOCUMENT_START)) sentinel?.noteOutside(session.id, 'attached_document', filePart(content))
 
-  const inMind = isPrivate && (isOwners || req.actor === 'scheduler') ? memory?.whatMatters(req.message, helper?.id) ?? [] : []
+  const inMind = isPrivate && (isOwners || req.actor === 'scheduler') ? memory?.whatMatters(req.message, readerOf(session, helper)) ?? [] : []
   if (isOwners) sentinel?.noteOwnerWords(session.id, req.message)
   if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
   // One that she wrote down from a mail or a page is outside text in this chat too.
   for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
   sentinel?.notePrivateWords(session.id, inMind.map(item => item.content).join('\n'))
 
-  const learned = isPrivate ? memory?.learned.fitting(req.message, helper?.id) ?? [] : []
+  const learned = isPrivate ? memory?.learned.fitting(req.message, readerOf(session, helper)) ?? [] : []
   const offer = isOwners && helper === undefined ? memory?.learned.openOffers()[0] : undefined
   const used = [...learned, ...(offer === undefined ? [] : [offer])]
   if (used.length > 0) memory?.learned.noteUse(used.map(item => item.id))
@@ -143,6 +144,8 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
   parts.runs.markMessageSaved(run.id, JSON.stringify(storable(req, { withFiles: false })))
 }
 
+const readerOf = (session: SessionRecord, helper: TeammateRecord | undefined): string | undefined => helper?.id ?? helperOfChat(session.id)
+
 /** The same limit filters the list that the model sees and guards every call it makes. */
 function toolLimit(req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined): ReadonlySet<string> | undefined {
   const limits = [
@@ -165,7 +168,8 @@ function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: str
 function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, limit: ReadonlySet<string> | undefined): string {
   const fitting = parts.skills.matchSkillsForMessage(req.message, 2)
   const others = parts.skills.listSkills().filter(skill => !fitting.some(({ slug }) => slug === skill.slug)).slice(0, 40)
-  const assembled = parts.prompts?.assemble(helper === undefined ? {} : { helper: helper.id })
+  const reader = readerOf(session, helper)
+  const assembled = parts.prompts?.assemble(reader === undefined ? {} : { helper: reader })
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
   return [
     assembled?.systemPrompt || 'You are Nyx OS.',

@@ -11,11 +11,20 @@ import {
   SystemPromptRegistry,
   ToolRegistry,
   defineTool,
+  helperOfChat,
   verifyHmacOrBearer,
   writeJson,
 } from '../src/index.ts'
 
 describe('@nyx-os/kernel', () => {
+  it('knows whose chat it is, also for whoever works for a helper there', () => {
+    const chats = {
+      'app-with-scout--k3x': 'scout', 'app-with-my-scout--k3x:sub:0a1b2c3d': 'my-scout', 'app-1:sub:editor:0a1b2c3d': 'editor', 'app-with-scout--k3x:sub:editor:0a1b2c3d': 'editor',
+      'app-1:sub:editor:0a1b2c3d:sub:4e5f6a7b': 'editor', 'tm:editor:0a1b2c3d': 'editor', 'app-1': undefined, 'app-1:sub:0a1b2c3d': undefined, 'app-1:sub:0a1b2c3d:sub:4e5f6a7b': undefined, 'tg:42': undefined,
+    }
+    expect(Object.fromEntries(Object.keys(chats).map(id => [id, helperOfChat(id)]))).toEqual(chats)
+  })
+
   it('runs lifecycle, events, and async waterfall middleware in order', async () => {
     const kernel = new NyxKernel()
     const order: string[] = []
