@@ -12,7 +12,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `slots` | The contracts: what a service for web search, a reader of pages, a way to mail, a host of models, a coding agent, a way to pay, a voice or a driver for a computer has to do. |
 | `adapters` | What fills the slots, one small file for each service. Only `cli` knows that it exists. |
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
-| `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. |
+| `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI (`/responses` for OpenAI and xAI, `/chat/completions` for everybody else), with 27 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. What a provider seals in an answer, such as its reasoning or a signature, goes back to it unchanged while the turn goes on, and to nobody else (`drivers/provider-parts.ts`). A key never follows a redirect. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
 | `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |

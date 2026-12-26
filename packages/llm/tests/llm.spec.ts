@@ -204,7 +204,7 @@ describe('@nyx-os/llm', () => {
     expect(abortedCalls).toBe(0)
   })
 
-  it('sanitizes Gemini schemas, merges parallel tool turns, defers OpenAI visual frames, and adapts 400 model aliases', async () => {
+  it('sanitizes Gemini schemas, merges parallel tool turns, defers OpenAI visual frames, and corrects only the spelling of a model', async () => {
     const { sanitizeGeminiSchema } = await import('../src/index.ts')
     const { formatAnthropicMessages } = await import('../src/drivers/anthropic.ts')
     const { formatGeminiContents } = await import('../src/drivers/gemini.ts')
@@ -246,7 +246,7 @@ describe('@nyx-os/llm', () => {
 
     const gem = formatGeminiContents(parallelMsgs)
     expect(gem).toHaveLength(2)
-    expect((gem[1]?.parts as unknown[])).toHaveLength(3) // fnResp1 + image + fnResp2
+    expect((gem[1]?.parts as unknown[])).toHaveLength(2) // fnResp1 with its image + fnResp2
 
     const oai = formatOpenAiMessages(parallelMsgs)
     expect(oai).toHaveLength(4) // assistant, tool1, tool2, user(visual)
@@ -254,47 +254,26 @@ describe('@nyx-os/llm', () => {
     expect(oai[2]?.role).toBe('tool')
     expect(oai[3]?.role).toBe('user')
 
-    // Transparent live model alias adaptation (deepseek-flash 400 -> deepseek-chat 200)
+    // A provider writes the name of a model in its own way. It is still the same model.
     const seenModels: string[] = []
     const mock = await startMockServer((_url, body) => {
       const parsed = JSON.parse(body) as { model?: string }
       seenModels.push(parsed.model ?? '')
-      if (parsed.model === 'deepseek-flash') {
-        return { status: 400, body: '{"error":{"message":"Model Not Exist"}}' }
-      }
-      return {
-        status: 200,
-        body: [
-          'data: {"choices":[{"delta":{"content":"Aliased OK"}}]}',
-          'data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":2,"completion_tokens":3}}',
-          'data: [DONE]',
-          '',
-        ].join('\n\n'),
-      }
+      if (parsed.model !== 'claude-opus-5-6') return { status: 404, body: '{"error":{"type":"not_found_error","message":"model: not found"}}' }
+      return { status: 200, body: 'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}\n\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n' }
     })
     servers.push(mock.server)
 
     const llm = new NyxLlmService()
-    llm.setDynamicEndpointResolver('deepseek', model => ({
-      provider: 'deepseek',
-      model,
-      baseUrl: `${mock.baseUrl}/v1`,
-      apiKey: 'mock-ds-key',
-    }))
-    const first = await llm.complete({
-      route: 'deepseek/deepseek-flash',
-      messages: [{ role: 'user', content: 'hi' }],
-    })
-    expect(first.text).toBe('Aliased OK')
-    expect(first.routeUsed).toBe('deepseek/deepseek-chat')
-    expect(seenModels).toEqual(['deepseek-flash', 'deepseek-chat'])
-
-    const second = await llm.complete({
-      route: 'deepseek/deepseek-flash',
-      messages: [{ role: 'user', content: 'hi again' }],
-    })
-    expect(second.routeUsed).toBe('deepseek/deepseek-chat')
-    expect(seenModels).toEqual(['deepseek-flash', 'deepseek-chat', 'deepseek-chat'])
+    llm.setDynamicEndpointResolver('anthropic', model => ({ provider: 'anthropic', model, baseUrl: mock.baseUrl, apiKey: 'a-key' }))
+    for (let i = 0; i < 2; i += 1) {
+      const { text, routeUsed } = await llm.complete({ route: 'anthropic/claude-opus-5.6', messages: [{ role: 'user', content: 'hi' }] })
+      expect({ text, routeUsed }).toEqual({ text: 'Hi', routeUsed: 'anthropic/claude-opus-5-6' })
+    }
+    expect(seenModels).toEqual(['claude-opus-5.6', 'claude-opus-5-6', 'claude-opus-5-6'])
+    // Another model is never taken for it.
+    await expect(llm.complete({ route: 'anthropic/claude-fable-5-2', messages: [{ role: 'user', content: 'hi' }] })).rejects.toThrow(/404/)
+    expect(seenModels).toHaveLength(4)
   })
 
   it('knows 27 providers, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {
