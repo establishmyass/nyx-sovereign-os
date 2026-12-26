@@ -1,12 +1,13 @@
 /**
  * Ego-Linux browser fusion layer: native CDP `Accessibility.getFullAXTree` compact refs,
- * isolated Task Spaces, restart checkpointing, human handoff/takeover state machine,
- * and cross-platform Linux/macOS `keyboardPasteShortcut()`.
+ * isolated Task Spaces with persistent anti-detect fingerprint profiles, restart checkpointing,
+ * human handoff/takeover state machine, and cross-platform Linux/macOS `keyboardPasteShortcut()`.
  * @module @nyx-os/browser/ego-bridge
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createStealthProfile, type StealthOptions, type StealthProfile } from './stealth.ts'
 
 export interface CompactAXNode {
   readonly ref: string
@@ -69,12 +70,14 @@ export interface TaskSpaceCheckpoint {
   readonly activeStep: number
   readonly takeoverState: TakeoverState
   readonly takeoverReason?: string
+  /** Persistent, coherent fingerprint profile bound to this isolated Task Space. */
+  readonly stealthProfile?: StealthProfile
   readonly updatedAt: number
 }
 
 /**
- * Isolated per-task browser space manager with disk-backed restart checkpointing
- * and clean `handoff` / `takeover` transitions.
+ * Isolated per-task browser space manager with disk-backed restart checkpointing,
+ * deterministic per-space anti-detect identity binding, and clean `handoff` / `takeover` transitions.
  */
 export class EgoTaskSpaceManager {
   private readonly rootDir: string
@@ -89,7 +92,12 @@ export class EgoTaskSpaceManager {
     return join(this.rootDir, 'task-spaces', safe, 'checkpoint.json')
   }
 
-  openOrResume(taskId: string, initialUrl = 'about:blank', now = Date.now()): TaskSpaceCheckpoint {
+  openOrResume(
+    taskId: string,
+    initialUrl = 'about:blank',
+    now = Date.now(),
+    stealthOptions?: StealthOptions,
+  ): TaskSpaceCheckpoint {
     const existing = this.spaces.get(taskId)
     if (existing !== undefined) return existing
     const file = this.checkpointPath(taskId)
@@ -99,12 +107,17 @@ export class EgoTaskSpaceManager {
       return loaded
     }
     const safe = taskId.replace(/[^a-zA-Z0-9_-]/g, '_')
+    const stealthProfile = createStealthProfile({
+      seed: `task-space:${safe}`,
+      ...stealthOptions,
+    })
     const cp: TaskSpaceCheckpoint = {
       taskId,
       profileDir: join(this.rootDir, 'task-spaces', safe, 'profile'),
       currentUrl: initialUrl,
       activeStep: 0,
       takeoverState: 'agent',
+      stealthProfile,
       updatedAt: now,
     }
     this.save(cp)
