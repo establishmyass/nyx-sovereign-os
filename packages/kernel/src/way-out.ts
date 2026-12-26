@@ -106,18 +106,30 @@ export async function lookUpThrough({ socket }: WayOut, name: string, { isHerOwn
   return addresses
 }
 
-/** Node only says that a request was cancelled. The router knows why, and then the owner and she read that instead. */
+/**
+ * Node only says that a request was cancelled. The router knows why, and then the owner and she read that instead.
+ * From version 26 on, Node hands an address without https to the router as it is. Its no then comes as an answer, and
+ * would look like one of the site.
+ */
 export function withReasons(fetchFn: typeof fetch, { socket }: WayOut): typeof fetch {
   return async (...args: Parameters<typeof fetch>) => {
-    try {
-      return await fetchFn(...args)
-    } catch (error) {
-      if (!(error instanceof TypeError)) throw error
+    const reasonFor = async (): Promise<TypeError | undefined> => {
       const [target] = args
       const { hostname } = new URL(target instanceof Request ? target.url : String(target))
       const why = await askRouter<{ reason?: string, words?: string }>(socket, 'GET', `/why?host=${encodeURIComponent(hostname)}`).catch(() => ({ reason: 'router-away', words: `The way out doesn't answer, so ${hostname} was not opened. Nothing went out another way.` }))
-      if (why.words === undefined) throw error
-      throw Object.assign(new TypeError(why.words), { reason: why.reason })
+      return why.words === undefined ? undefined : Object.assign(new TypeError(why.words), { reason: why.reason })
     }
+    let answer: Response
+    try {
+      answer = await fetchFn(...args)
+    } catch (error) {
+      throw error instanceof TypeError ? await reasonFor() ?? error : error
+    }
+    if (!answer.headers.has('x-nyx-way-out')) return answer
+    // A site can write this header too. The router knows whether the no was its own.
+    const why = await reasonFor()
+    if (why === undefined) return answer
+    await answer.body?.cancel()
+    throw why
   }
 }
