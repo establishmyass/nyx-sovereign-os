@@ -11,7 +11,7 @@ import { Output, endGroup, runCommand } from './commands.ts'
 import { queryData } from './data-query.ts'
 import { extractDocumentText, isBinaryDocument } from './doc-extract.ts'
 import { doGit } from './git-ops.ts'
-import { assertSafeFilePath, buildSanitizedChildEnv, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './sandbox.ts'
+import { assertSafeFilePath, buildSanitizedChildEnv, buildLoginShellArgs, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './sandbox.ts'
 import type { JobName } from './types.ts'
 
 const MOST_TO_READ = 50_000_000
@@ -103,7 +103,7 @@ export class WorkspaceJobs {
       if (command === '') throw new Error('Say which command to start.')
       const cwd = this.place(args.cwd)
       const id = `proc_${++this.count}`
-      const child = spawn('bash', ['-lc', command], { cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+      const child = spawn('bash', buildLoginShellArgs(cwd, command), { cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
       const program: Program = { command, child, startedAt: Date.now(), stdout: new Output(), stderr: new Output(), exitCode: null }
       child.stdout.on('data', (chunk: Buffer) => { program.stdout.add(chunk) })
       child.stderr.on('data', (chunk: Buffer) => { program.stderr.add(chunk) })

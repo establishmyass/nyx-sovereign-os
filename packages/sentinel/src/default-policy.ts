@@ -7,7 +7,7 @@
 import type { PolicyChoice, PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
 
 /** Home Assistant domains where a wrong call is harmless and easy to undo. A scene isn't one, because it can open a lock. */
-const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player', 'input_boolean', 'input_number', 'input_select']
+const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player']
 
 /** Four-tier autonomy preset identifiers aligned with `nyx setup` and Settings UI. */
 export type AutonomyPresetId = 'ask-first' | 'approve-for-me' | 'turbo' | 'full-access'

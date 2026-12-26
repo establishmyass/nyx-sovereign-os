@@ -77,6 +77,15 @@ export function assertSafeFilePath(
   return realTarget
 }
 
+/**
+ * Build login-shell arguments that preserve PATH from login profiles while explicitly
+ * returning to the validated working directory afterwards (immune to profile `cd`).
+ */
+export function buildLoginShellArgs(targetDir: string, command: string, prefix = ''): string[] {
+  const body = prefix === '' ? 'cd -- "$1" || exit 1; eval "$2"' : `cd -- "$1" || exit 1; ${prefix}; eval "$2"`
+  return ['-lc', body, '--', targetDir, command]
+}
+
 export function wrapSandboxedCommand(
   mode: SandboxMode,
   command: string,
@@ -87,7 +96,7 @@ export function wrapSandboxedCommand(
   if (mode === 'ulimit') {
     return {
       file: 'bash',
-      args: ['-lc', `ulimit -v 1048576 2>/dev/null || true; ulimit -f 262144 2>/dev/null || true; ${command}`],
+      args: buildLoginShellArgs(root, command, 'ulimit -v 1048576 2>/dev/null || true; ulimit -f 262144 2>/dev/null || true'),
     }
   }
   if (mode === 'bwrap') {
@@ -106,7 +115,7 @@ export function wrapSandboxedCommand(
         '--die-with-parent',
         '--new-session',
         ...(options.unshareNet === true ? ['--unshare-net'] : []),
-        'bash', '-lc', command,
+        'bash', ...buildLoginShellArgs(root, command),
       ],
     }
   }
@@ -121,11 +130,11 @@ export function wrapSandboxedCommand(
         '-v', `${root}:/work`,
         '-w', '/work',
         process.env.NYX_SANDBOX_IMAGE ?? 'node:24-alpine',
-        'sh', '-lc', command,
+        'sh', ...buildLoginShellArgs('/work', command),
       ],
     }
   }
-  return { file: 'bash', args: ['-lc', command] }
+  return { file: 'bash', args: buildLoginShellArgs(root, command) }
 }
 
 const SECRET_ENV_PATTERN = /^(NYX_AUTH_TOKEN|NYX_SHARE_SECRET|NYX_VAULT_.*|SOVEREIGN_.*_(SECRET|KEY|TOKEN)|.*_(API_KEY|PRIVATE_KEY|ACCESS_KEY|SECRET_KEY|MASTER_KEY|PRIVATE_JWK|TOKEN|PASSWORD|PASSWD)|.*_SECRET(_.*)?)$/i
