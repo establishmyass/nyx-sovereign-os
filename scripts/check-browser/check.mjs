@@ -402,6 +402,10 @@ await check('other chats go on in windows of their own while the owner has one p
     if (pictures.length < 5 || pictures.some(url => !url.endsWith('/form'))) throw new Error(`The owner saw ${pictures.join(', ')}`)
   })
   has(await use({ op: 'look' }), '# Order a cake')
+  // Two chats may wait for the owner at once. Each question shows its own page, whichever began first.
+  await browser.inOwnersHands('one', () => browser.inOwnersHands('two', async () => {
+    for (const [chat, end] of [['two', '/copy'], ['one', '/form'], ['three', '/form']]) if (!(await browser.frame(undefined, chat)).url.endsWith(end)) throw new Error(`The question of ${chat} showed another page.`)
+  }))
 })
 await check('after a restart of Nyx each chat finds its page again, with its numbers', async () => {
   const said = await use({ op: 'open', url: `${web.here}/shadow` })

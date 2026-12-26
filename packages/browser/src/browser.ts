@@ -123,7 +123,7 @@ export class HerBrowser {
   private readonly nextNumbers = new Map<string, number>()
   /** Whose hand was last on the clipboard, which all pages share. */
   private copiedBy = ''
-  /** The conversations whose page the owner has in hand, or is asked to take. They see the first one. */
+  /** The conversations whose page the owner has in hand, or is asked to take. They see the one that they are asked about, or else the first. */
   private readonly inHands: string[] = []
   /** What was last written down about the tabs. */
   private kept: readonly KeptTab[] | undefined
@@ -1091,15 +1091,16 @@ export class HerBrowser {
     }
   }
 
-  private shownTab(): Tab | undefined {
-    const inHand = this.tabs.get(this.current.get(this.inHands[0] ?? '') ?? '')
+  /** @param chat whose question the owner has in front of them, when several wait */
+  private shownTab(chat = ''): Tab | undefined {
+    const inHand = this.tabs.get(this.current.get(this.inHands.includes(chat) ? chat : this.inHands[0] ?? '') ?? '')
     return inHand ?? [...this.tabs.values()].filter(tab => tab.owner !== '').toSorted((a, b) => b.usedAt - a.usedAt)[0] ?? [...this.tabs.values()][0]
   }
 
   /** What the page shows, for the owner's own eyes. On a phone the page takes the phone's size, so that it can be read. */
-  async frame(size?: { readonly width: number, readonly height: number }): Promise<Frame> {
+  async frame(size?: { readonly width: number, readonly height: number }, chat?: string): Promise<Frame> {
     await this.line()
-    const tab = this.shownTab() ?? await this.newTab('owner')
+    const tab = this.shownTab(chat) ?? await this.newTab('owner')
     // Nothing is drawn while the page waits for an answer.
     const { dialog } = tab
     if (dialog !== undefined) return { mimeType: 'image/jpeg', dataBase64: '', url: tab.url, title: tab.title, width: 0, height: 0, dialog, tab: tab.targetId }
