@@ -22,6 +22,7 @@ const FRESH_MS = 45_000
 const LOOK_MS = 15_000
 /** So many programs can come to the app at the same moment without waiting for a line. */
 const LINES_IN_WAIT = 4
+const MOST_LINES = 100
 /** The containers come from one image build, so this file is at the same place in hers. */
 const TAKE_FILES = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './door/take-files.ts' : './door/take-files.js', import.meta.url))
 
@@ -221,7 +222,8 @@ export class DoorWorkspace implements Workspace {
     const open = new Set<Socket>()
     const offer = async (): Promise<void> => {
       while (!isOver) {
-        const line = await this.line('/inward').catch(() => undefined)
+        // A program that only opens lines must not take every one that the app can have.
+        const line = open.size >= MOST_LINES ? undefined : await this.line('/inward').catch(() => undefined)
         if (line === undefined) { await new Promise((again) => { setTimeout(again, 2000).unref() }); continue }
         open.add(line)
         line.once('close', () => { open.delete(line) })

@@ -99,5 +99,7 @@ export function openNet({ ownHosts, inward, isBlocked = ip => isBlockedPrivateIp
   // A long answer of a site is none of this proxy's business.
   server.requestTimeout = 0
   server.timeout = 0
+  // One program must not take every line that the app can have.
+  server.maxConnections = 500
   return server
 }

@@ -94,6 +94,20 @@ describe('her programs on a computer without a container', () => {
       expect(readFileSync(join(papers, 'tax.txt'), 'utf8')).toBe('a paper of the owner')
     })
 
+    it('leave their files in a backup when they lie beside her memory, as on a server without a container', async () => {
+      work = join(folder, 'home', 'workspace')
+      await boot({ walls: true })
+      await use('fs_write', { path: 'notes.txt', content: 'worth keeping' })
+      // A program of hers could put a link there to the keys, and wait for the backup. It comes through her side, where there are none.
+      await use('bash_exec', { command: `ln -s ${join(folder, 'home', 'settings.json')} link.txt` })
+      expect(await os.backups.make()).toMatchObject({ leftOut: 0 })
+      expect(os.workspace.address).toMatchObject({ root: work, door: expect.any(String) })
+      const kept: string[] = []
+      const files = os.workspace.keep()
+      for (let next = await files.next(); next.done !== true; next = await files.next()) { kept.push(next.value.path); for await (const chunk of next.value.content) void chunk }
+      expect(kept).toEqual(['notes.txt'])
+    })
+
     it('stay apart from the program of a plugin, which can be let out by the owner alone', async () => {
       await boot({ walls: true })
       const script = join(folder, 'program.cjs')
