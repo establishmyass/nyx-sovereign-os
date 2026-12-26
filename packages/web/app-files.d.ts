@@ -7,6 +7,14 @@ interface Window {
     change(patch: { shortcut?: string, openAtLogin?: boolean }): Promise<{ shortcut: string, shortcutWorks: boolean, openAtLogin: boolean }>
     notify(alert: { title: string, body: string, url: string }): Promise<void>
     disconnect(): Promise<void>
+    /** Whether she may use this computer. An older app has none of it. */
+    computer?: {
+      state(): Promise<{ canBe: boolean, isOn: boolean, line: string, missing: string }>
+      /** With the six digits. The app asks the owner once more, in a window of its own. */
+      connect(code: string): Promise<void>
+      /** Gives back what the server calls this computer. */
+      disconnect(): Promise<string>
+    }
   }
   /** Only in the Android app. See apps/android/src/main/res/raw/bridge.js. */
   nyxAndroid?: { postMessage(message: string): void }
