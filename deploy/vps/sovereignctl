@@ -124,19 +124,9 @@ start_her() {
   wait_for_her
 }
 
-# How the owner's computer gets to this server. The connection that they came with knows the address and the port.
-tunnel_command() {
-  local address port user="${SUDO_USER:-$(id -un)}"
-  address="$(printf '%s' "${SSH_CONNECTION:-}" | awk '{ print $3 }')"
-  port="$(printf '%s' "${SSH_CONNECTION:-}" | awk '{ print $4 }')"
-  if [ -z "$address" ]; then address='<address of this server>'; fi
-  if [ -n "$port" ] && [ "$port" != 22 ]; then port="-p $port "; else port=''; fi
-  echo "ssh ${port}-L 3080:127.0.0.1:3080 $user@$address"
-}
-
-# Say how to open her: the link for the first sign-in, or her address.
+# Print the live HTTPS address and QR code once Nyx is running (domain-first, no SSH tunnel bootstrap).
 show_link() {
-  local link address soon='' is_reachable=false try
+  local link address soon='' is_reachable=false try server_ip
   if compose exec -T sovereign node "$NYX_BIN" auth status | grep -q '^Not set up'; then
     link="$(compose exec -T sovereign node "$NYX_BIN" auth setup-link | grep -oE 'https?://[^ ]+')"
     soon=' within an hour'
@@ -145,50 +135,49 @@ show_link() {
   fi
   address="${link%%/setup#*}"
   address="${address%/}"
+  server_ip="$(read_env NYX_SERVER_ADDRESS 2>/dev/null || true)"
 
-  if [[ "$address" != *://localhost* ]]; then
-    printf '\nTrying %s. The first time takes up to a minute…\n' "$address"
-    for try in 1 2 3 4 5 6; do
-      if curl -fsS -o /dev/null --max-time 20 "$address/api/health" 2>/dev/null; then
-        is_reachable=true
-        break
-      fi
-      if [ "$try" != 6 ]; then sleep 5; fi
-    done
-    if [ "$is_reachable" = false ]; then
-      echo "$address doesn't lead here yet. Its A record needs this server's IP address. If your provider has a firewall of its own, open ports 80 and 443 there."
-      echo "Until then, this way works."
+  if [[ "$address" == *://localhost* ]]; then
+    echo
+    echo "Nyx is running locally, but no domain is configured yet."
+    echo "Run '$ME setup' to bind your domain and enable automatic HTTPS, then run '$ME start'."
+    return 0
+  fi
+
+  printf '\nChecking %s (first-time HTTPS certificate can take up to a minute)…\n' "$address"
+  for try in 1 2 3 4 5 6 7 8; do
+    if curl -fsS -o /dev/null --max-time 15 "$address/api/health" 2>/dev/null; then
+      is_reachable=true
+      break
     fi
-  fi
+    if [ "$try" != 8 ]; then sleep 5; fi
+  done
 
-  echo
-  if [ -n "$soon" ]; then
-    echo "Nyx is running. Now go on in your browser and choose a password. Have an authenticator app ready on your phone."
-  else
-    echo "Nyx is running."
-  fi
   echo
   if [ "$is_reachable" = true ]; then
-    echo "Open this in your browser$soon:"
+    echo "╭──────────────────────────────────────────────────────╮"
+    echo "│  ◆ NYX IS READY                                      │"
+    echo "╰──────────────────────────────────────────────────────╯"
+    echo
+    if [ -n "$soon" ]; then
+      echo "Complete initial sign-in$soon at:"
+    else
+      echo "Open Nyx in your browser:"
+    fi
     echo "  $link"
     if [ -t 1 ]; then
       echo
-      echo "Or go on with your phone. Scan this with its camera:"
+      echo "Scan to open on your phone:"
       printf '%s' "$link" | compose exec -T sovereign node "$NYX_BIN" qr || true
     fi
     return 0
   fi
-  echo "1. On your own computer, open a terminal, run this, and leave it open:"
-  echo "     $(tunnel_command)"
-  echo "2. On the same computer, open this in the browser$soon:"
-  echo "     http://localhost:3080${link#"$address"}"
-  if [[ "$address" == *://localhost* ]]; then
-    echo
-    echo "Your phone can't use this way. It needs a domain of your own that leads to this server. She shows you how to add it,"
-    echo "in the step \"Bring her to your phone\"."
-  fi
-}
 
+  echo "Nyx is running, but $address is not reachable over HTTPS yet."
+  echo "  • Confirm your DNS A record points to: ${server_ip:-<this server IP>}"
+  echo "  • Confirm your cloud firewall allows inbound TCP ports 80 and 443"
+  echo "  • Re-check anytime with: $ME link"
+}
 cmd="${1:-help}"
 shift || true
 

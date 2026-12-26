@@ -38,7 +38,7 @@ import {
   totpUri,
 } from './totp.ts'
 
-export { MIN_PASSWORD_LENGTH, hashPassword, verifyPassword } from './password.ts'
+export { MIN_PASSWORD_LENGTH, describePasswordProblem, hashPassword, verifyPassword } from './password.ts'
 export { encodeQr, qrSvg, qrText } from './qr.ts'
 export { base32Decode, totpCode, totpStep } from './totp.ts'
 export type { DeviceRecord } from './store.ts'
@@ -257,6 +257,32 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   /** Create the owner. Returns the recovery codes, which are shown only once. */
   async finishSetup(req: IncomingMessage, input: { token: string, draftId: string, password: string, code: string }): Promise<string[]> {
     this.checkSetupKey(req, input.token)
+    const problem = describePasswordProblem(input.password)
+    if (problem !== undefined) throw new AuthError('weak_password', problem)
+    const { sealed, step } = this.acceptAuthenticator(input.draftId, input.code)
+    const passwordHash = await hashPassword(input.password, this.opts.scryptCost ?? DEFAULT_SCRYPT_COST)
+    const codes = Array.from({ length: RECOVERY_CODE_COUNT }, createRecoveryCode)
+    const created = this.store.createOwner({
+      passwordHash,
+      sealedTotpSecret: sealed,
+      totpStep: step,
+      recoveryHashes: codes.map(hashRecoveryCode),
+      now: this.now(),
+    })
+    if (!created) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
+    this.draft = undefined
+    return codes
+  }
+
+  /** Offer an authenticator QR/secret directly from the server's own terminal (`nyx setup`). */
+  beginLocalSetup(): AuthenticatorOffer {
+    if (this.isSetUp) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
+    return this.offerAuthenticator()
+  }
+
+  /** Complete owner password + TOTP setup directly from the server's own terminal (`nyx setup`). */
+  async completeLocalSetup(input: { draftId: string, password: string, code: string }): Promise<string[]> {
+    if (this.isSetUp) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
     const problem = describePasswordProblem(input.password)
     if (problem !== undefined) throw new AuthError('weak_password', problem)
     const { sealed, step } = this.acceptAuthenticator(input.draftId, input.code)

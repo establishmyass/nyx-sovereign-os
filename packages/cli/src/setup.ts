@@ -1,6 +1,8 @@
 /**
- * `nyx setup`: the parts that she can use, offered one after the other in the terminal. Each says what it is for and
- * where to get it, can be left out, and is tried with a real call. What works is saved at once, and the app shows it.
+ * `nyx setup`: Hermes-inspired interactive terminal setup wizard.
+ * Configures domain + HTTPS, owner password + TOTP QR right in the terminal,
+ * AI model, search, Sentinel autonomy tier, and optional integrations — with
+ * live verification and clean non-TTY fallback for automated tests.
  * @module @nyx-os/cli/setup
  */
 
@@ -11,6 +13,7 @@ import { createInterface, type Interface } from 'node:readline'
 import { Writable } from 'node:stream'
 import { MAIL_WAYS, SEARCH_MAKERS } from '@nyx-os/adapters'
 import { isTimeZone } from '@nyx-os/agent'
+import { NyxAuthService, describePasswordProblem, qrText } from '@nyx-os/auth'
 import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
 import { LocalWorkspace, openWorkspace } from '@nyx-os/workspace'
 import { AbilityRegistry, CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, Slot, chosenDomain, lookUpThrough, parseDomain, readWayOut } from '@nyx-os/kernel'
@@ -19,9 +22,21 @@ import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxRouterService } from '@nyx-os/router'
 import { AUTONOMY_PRESETS } from '@nyx-os/sentinel'
-import { renderBanner, renderStepHeader, useAnsiColor } from './setup-tui.ts'
 import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
 import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
+import {
+  interactiveConfirm,
+  interactiveSelect,
+  readMaskedLine,
+  renderBanner,
+  renderCard,
+  renderStepHeader,
+  renderSummaryBox,
+  style,
+  useAnsiColor,
+  withSpinner,
+  type TuiSelectOption,
+} from './setup-tui.ts'
 
 const LONGEST_NAME = 40
 
@@ -32,42 +47,71 @@ export class SetupStopped extends Error {
   }
 }
 
-/** Asks one question after the other, also when the answers come from a file. */
+/** Interactive prompt engine: rich TTY controls (arrow keys, masked dots, toggle pills) with non-TTY readline fallback. */
 class Questions {
   private readonly lines: string[] = []
-  private readonly reader: Interface
+  private readonly input: NodeJS.ReadableStream
   private readonly output: NodeJS.WritableStream
+  private reader: Interface | undefined
   readonly isTerminal: boolean
+  readonly color: boolean
   private waiting: { answer: (line: string) => void, stop: (reason: Error) => void } | undefined
   private isClosed = false
   private isHidden = false
 
   constructor(input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
+    this.input = input
     this.output = output
-    this.isTerminal = (input as NodeJS.ReadStream).isTTY === true
-    // Everything that the terminal repeats goes through here, so a secret can be kept off the screen.
+    this.isTerminal = (input as NodeJS.ReadStream).isTTY === true && (output as NodeJS.WriteStream).isTTY === true
+    this.color = useAnsiColor(output)
+    if (!this.isTerminal) {
+      this.ensureReader()
+    }
+  }
+
+  private ensureReader(): Interface {
+    if (this.reader !== undefined) return this.reader
     const screen = new Writable({
       write: (chunk, _encoding, done) => {
-        if (!this.isHidden) output.write(chunk as Buffer)
+        if (!this.isHidden) this.output.write(chunk as Buffer)
         done()
       },
     })
-    this.reader = createInterface({ input, output: screen, terminal: this.isTerminal, historySize: 0 })
-    this.reader.on('line', (line) => {
+    const rl = createInterface({ input: this.input, output: screen, terminal: this.isTerminal, historySize: 0 })
+    rl.on('line', (line) => {
       const { waiting } = this
       this.waiting = undefined
       if (waiting === undefined) this.lines.push(line)
       else waiting.answer(line)
     })
-    this.reader.on('close', () => {
+    rl.on('close', () => {
+      if (this.reader !== rl) return
       this.isClosed = true
       this.waiting?.stop(new SetupStopped())
     })
+    this.reader = rl
+    return rl
   }
 
-  /** Set the first line of a part apart, where the screen can. */
+  /** Temporarily release readline on TTY so raw-mode TUI controls own stdin cleanly. */
+  private async runRawTui<T>(work: () => Promise<T>): Promise<T> {
+    if (this.reader !== undefined) {
+      const old = this.reader
+      this.reader = undefined
+      old.close()
+    }
+    try {
+      return await work()
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Setup cancelled by user.') {
+        throw new SetupStopped()
+      }
+      throw error
+    }
+  }
+
   title(text: string): void {
-    this.say(useAnsiColor(this.output) ? `\n\u001B[1;36m${text}\u001B[0m` : `\n${text}`)
+    this.say(this.color ? `\n${style('▸', 'cyan', true)} ${style(text, 'bold', true)}` : `\n${text}`)
   }
 
   say(text: string): void {
@@ -81,21 +125,29 @@ class Questions {
       return Promise.resolve(ready)
     }
     if (this.isClosed) return Promise.reject(new SetupStopped())
+    const rl = this.ensureReader()
     return new Promise((answer, stop) => {
       this.waiting = { answer, stop }
-      this.reader.setPrompt(prompt)
-      this.reader.prompt()
+      rl.setPrompt(prompt)
+      rl.prompt()
     })
   }
 
   async ask(question: string, usual = ''): Promise<string> {
-    const answer = (await this.next(usual === '' ? `${question}: ` : `${question} [${usual}]: `)).trim()
+    const prefix = this.color ? `${style('▸', 'cyan', true)} ` : ''
+    const prompt = usual === ''
+      ? `${prefix}${question}: `
+      : `${prefix}${question} ${style(`[${usual}]`, 'muted', this.color)}: `
+    const answer = (await this.next(prompt)).trim()
     if (!this.isTerminal) this.output.write('\n')
     return answer === '' ? usual : answer
   }
 
-  /** Like `ask`, but what the owner types or pastes never appears. */
+  /** Like `ask`, but what the owner types or pastes never appears in plaintext. */
   async askSecret(question: string): Promise<string> {
+    if (this.isTerminal) {
+      return await this.runRawTui(() => readMaskedLine(this.input, this.output, question))
+    }
     this.output.write(`${question}: `)
     this.isHidden = true
     try {
@@ -107,6 +159,9 @@ class Questions {
   }
 
   async askYes(question: string, usual = true): Promise<boolean> {
+    if (this.isTerminal) {
+      return await this.runRawTui(() => interactiveConfirm(this.input, this.output, question, usual))
+    }
     for (;;) {
       const answer = (await this.ask(`${question} [${usual ? 'Y/n' : 'y/N'}]`)).toLowerCase()
       if (answer === '') return usual
@@ -116,42 +171,55 @@ class Questions {
     }
   }
 
-  /** Something that takes long. Ctrl+C ends the wait for it. */
-  unlessLeft<T>(work: () => Promise<T>): Promise<T> {
-    if (this.isClosed && this.lines.length === 0) return Promise.reject(new SetupStopped())
-    return new Promise((done, stop) => {
-      this.waiting = { answer: line => this.lines.push(line), stop }
-      work().then(done, stop).finally(() => { this.waiting = undefined })
-    })
-  }
-
-  /** Any of a few lines. */
-  async chooseSome<T>(options: readonly T[], show: (option: T) => string, question: string): Promise<readonly T[]> {
-    this.say(`\n${options.map((option, index) => `  ${index + 1}. ${show(option)}`).join('\n')}\n`)
-    for (;;) {
-      const answer = (await this.ask(question)).toLowerCase()
-      if (answer === '') return []
-      if (answer === 'all') return options
-      const chosen = answer.split(/[\s,]+/).filter(Boolean).map(word => /^\d+$/.test(word) ? options[Number(word) - 1] : undefined)
-      if (chosen.every(option => option !== undefined)) return [...new Set(chosen)]
-      this.say(`Please type numbers from 1 to ${options.length} with spaces between them, "all", or press Enter.`)
+  /** Interactive arrow-key selector on TTY, numbered selector on non-TTY. */
+  async select<T>(
+    options: readonly T[],
+    toOption: (option: T, index: number) => Omit<TuiSelectOption<string>, 'value'>,
+    question: string,
+    config: { readonly initialIndex?: number, readonly allowSkip?: boolean, readonly skipLabel?: string } = {},
+  ): Promise<T | undefined> {
+    const allowSkip = config.allowSkip ?? true
+    if (this.isTerminal) {
+      const tuiOptions: TuiSelectOption<string>[] = options.map((opt, idx) => ({
+        ...toOption(opt, idx),
+        value: String(idx),
+      }))
+      const picked = await this.runRawTui(() =>
+        interactiveSelect(this.input, this.output, question, tuiOptions, {
+          initialIndex: config.initialIndex ?? 0,
+          allowSkip,
+          ...(config.skipLabel === undefined ? {} : { skipLabel: config.skipLabel }),
+        }),
+      )
+      if (picked === undefined) return undefined
+      return options[Number(picked)]
     }
-  }
 
-  /** One of a few lines, or nothing when the owner leaves it out. */
-  async choose<T>(options: readonly T[], show: (option: T) => string, question: string): Promise<T | undefined> {
-    this.say(`\n${options.map((option, index) => `  ${index + 1}. ${show(option)}`).join('\n')}\n`)
+    // Non-TTY deterministic fallback
+    this.say(`\n${options.map((option, index) => {
+      const meta = toOption(option, index)
+      const badge = meta.badge ? ` [${meta.badge}]` : ''
+      const hint = meta.hint ? `  ${meta.hint}` : ''
+      return `  ${index + 1}. ${meta.label}${badge}${hint}`
+    }).join('\n')}\n`)
     for (;;) {
       const answer = await this.ask(question)
-      if (answer === '') return undefined
+      if (answer === '' && allowSkip) return undefined
+      if (answer === '' && !allowSkip) return options[config.initialIndex ?? 0]
       const chosen = /^\d+$/.test(answer) ? options[Number(answer) - 1] : undefined
       if (chosen !== undefined) return chosen
-      this.say(`Please type a number from 1 to ${options.length}, or press Enter.`)
+      this.say(`Please type a number from 1 to ${options.length}${allowSkip ? ', or press Enter' : ''}.`)
     }
+  }
+
+  async spin<T>(label: string, work: () => Promise<T>): Promise<T> {
+    return await withSpinner(this.output, label, work)
   }
 
   close(): void {
-    this.reader.close()
+    const old = this.reader
+    this.reader = undefined
+    old?.close()
   }
 }
 
@@ -161,35 +229,51 @@ const readAddresses = async (domain: string): Promise<string[]> => {
   return (wayOut === undefined ? lookup(domain, { all: true }).then(found => found.map(item => item.address)) : lookUpThrough(wayOut, domain, { isHerOwn: true })).catch(() => [])
 }
 
-async function askDomain(questions: Questions, current: string | undefined, serverAddress: string, findAddresses: (domain: string) => Promise<string[]> = readAddresses): Promise<string> {
-  questions.say([
-    '',
-    '  1. If you have no domain yet, any domain shop sells one for about $10 a year.',
-    '  2. Where you got it, open its DNS settings and add an A record.',
-    `     Name: nyx     Value: ${serverAddress || 'the IP address of this server, which your provider shows you'}`,
-    '  3. Type the whole name here.',
-    '',
-  ].join('\n'))
+async function askDomain(
+  questions: Questions,
+  current: string | undefined,
+  serverAddress: string,
+  findAddresses: (domain: string) => Promise<string[]> = readAddresses,
+): Promise<string> {
+  questions.say(renderCard('DNS Setup (A Record)', [
+    `Point your domain's A record to this server so HTTPS activates automatically:`,
+    `  Host / Name : nyx (or your chosen subdomain)`,
+    `  Value / IP  : ${serverAddress || 'your server public IP address'}`,
+  ], 'border', questions.color))
+
   for (;;) {
-    const answer = await questions.ask(current === undefined ? 'Your domain (Enter to skip)' : 'Your domain ("none" removes it)', current)
+    const answer = await questions.ask(
+      current === undefined ? 'Your domain (e.g. nyx.example.com, Enter to skip)' : 'Your domain ("none" removes it)',
+      current,
+    )
     if (answer === '' || answer.toLowerCase() === 'none') return ''
     const domain = parseDomain(answer)
     if (domain === undefined) {
-      questions.say('Please type only the name, for example nyx.example.com.')
+      questions.say(style('! Please type only the hostname, for example nyx.example.com.', 'crimson', questions.color))
       continue
     }
     if (domain === current) return domain
     for (;;) {
-      const found = await findAddresses(domain)
+      const found = await questions.spin(`Checking DNS for ${domain}…`, () => findAddresses(domain))
       if (found.length > 0 && (serverAddress === '' || found.includes(serverAddress))) {
-        questions.say(serverAddress === '' ? `${domain} leads to ${found[0]}. That should be this server.` : `${domain} leads to this server.`)
+        questions.say(style(
+          serverAddress === ''
+            ? `✓ ${domain} resolves to ${found[0]}.`
+            : `✓ ${domain} resolves to this server (${serverAddress}).`,
+          'mint',
+          questions.color,
+        ))
         return domain
       }
-      questions.say(found.length === 0
-        ? `Nobody knows ${domain} yet. A new record can take some minutes.`
-        : `${domain} leads to ${found[0]}, but this server has ${serverAddress}. Check the value of the A record.`)
-      if (!await questions.askYes('Look again?')) {
-        questions.say('She keeps the name, and can be reached there as soon as it leads here.')
+      questions.say(style(
+        found.length === 0
+          ? `! ${domain} has no DNS A record yet (new records can take a few minutes).`
+          : `! ${domain} leads to ${found[0]}, but this server has ${serverAddress}. Check your A record.`,
+        'amber',
+        questions.color,
+      ))
+      if (!await questions.askYes('Check DNS again?', true)) {
+        questions.say(style(`✓ Saved ${domain}. HTTPS will activate automatically once DNS points here.`, 'mint', questions.color))
         return domain
       }
     }
@@ -203,27 +287,27 @@ export interface SetupOptions {
   readonly env?: NodeJS.ProcessEnv
   /** Where a domain leads, by the internet's own books unless a test says otherwise. */
   readonly findAddresses?: (domain: string) => Promise<string[]>
+  /** Optional scrypt cost override for fast unit tests. Production uses DEFAULT_SCRYPT_COST. */
+  readonly scryptCost?: number
 }
 
 interface Part {
+  readonly id: string
   readonly title: string
-  /** What it is good for, before the owner decides. */
   readonly about: readonly string[]
-  /** What it is now, or nothing while it isn't set up. */
   readonly now: () => string
   readonly run: () => Promise<void>
 }
 
-/** The way to a password that only this one program gets. */
 const APP_PASSWORDS: Readonly<Record<string, readonly string[]>> = {
-  gmail: ['Turn on 2-Step Verification for your Google account.', 'Open https://myaccount.google.com/apppasswords and make an app password. Your normal one doesn\'t work here.'],
-  icloud: ['Open https://account.apple.com, and make an app-specific password under Sign-In and Security.'],
-  yahoo: ['In your Yahoo account, make an app password under Security.'],
-  fastmail: ['In Fastmail, make an app password for mail and calendars, under Settings, Privacy and Security.'],
-  other: ['Your provider\'s help pages say whether you need a password for apps.'],
+  gmail: ['Turn on 2-Step Verification for your Google account.', 'Open https://myaccount.google.com/apppasswords and create an app password.'],
+  icloud: ['Open https://account.apple.com and create an app-specific password under Sign-In and Security.'],
+  yahoo: ['In your Yahoo account, create an app password under Security.'],
+  fastmail: ['In Fastmail, create an app password for mail and calendars under Settings → Privacy & Security.'],
+  other: ['Check your mail provider docs for IMAP/SMTP app password settings.'],
 }
 
-/** Let the owner pick what she can use, one part after the other. Nyx herself doesn't run meanwhile. */
+/** Interactive setup wizard. Nyx runtime itself is stopped while this runs. */
 export async function runSetup(options: SetupOptions): Promise<void> {
   const { homeDir, env = process.env } = options
   const state = join(homeDir, 'state')
@@ -237,6 +321,10 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   kernel.provide('abilities', abilities)
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
+  const auth = await kernel.mount(new NyxAuthService({
+    dbPath: join(state, 'auth.sqlite'),
+    ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
+  }))
   const llm = await kernel.mount(new NyxLlmService())
   const router = await kernel.mount(new NyxRouterService({ dbPath: join(state, 'router.sqlite') }))
   const memory = await kernel.mount(new NyxMemoryService({
@@ -249,7 +337,6 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const accounts = new AccountBook({ ways: new Slot<MailWay>({ id: MAIL_SLOT, secret: name => vault.resolve(name) }, MAIL_WAYS), settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => { const known = settings.get('timeZone'); return isTimeZone(known) ? known : 'UTC' } })
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(state, 'forge.sqlite'), registerTools: false,
-    // Where she has a container for programs, those of plugins start there from the first moment on.
     ...(env.NYX_WORKSPACE_DOOR?.trim() ? { workspace: openWorkspace({ root: env.NYX_WORKSPACE ?? homeDir, door: env.NYX_WORKSPACE_DOOR.trim() }, { watches: false }) } : {}),
   }))
   await kernel.mount(new NyxMeshService({ dbPath: join(state, 'mesh.sqlite'), registerTools: false }))
@@ -257,32 +344,103 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const record = new SetupRecord(() => settings, () => wasInUse)
   const questions = new Questions(options.input ?? process.stdin, options.output ?? process.stdout)
   const say = (text: string): void => { questions.say(text) }
-  const steps = (lines: readonly string[]): void => { say(`\n${lines.map((line, index) => `  ${index + 1}. ${line}`).join('\n')}\n`) }
-  const report = (result: CheckResult): void => { say(`${result.state === 'works' ? '✓' : '!'} ${result.words}`) }
+  const steps = (lines: readonly string[]): void => {
+    say(renderCard('How to get it', lines.map((line, index) => `${index + 1}. ${line}`), 'border', questions.color))
+  }
+  const report = (result: CheckResult): void => {
+    const icon = result.state === 'works' ? style('✓', 'mint', questions.color) : style('!', 'crimson', questions.color)
+    say(`  ${icon} ${result.words}`)
+  }
   const reasonOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
-  /** A key that stays invisible. An empty one goes back. */
   const askKey = async (label: string, about = 'Enter to go back'): Promise<string> => {
     for (;;) {
       const key = await questions.askSecret(`${label} (${about})`)
       if (key === '' || (!/\s/.test(key) && key.length >= 8)) return key
-      say('That doesn\'t look right. Copy it again, without spaces.')
+      say(style('! That does not look like a valid key. Paste it again without spaces.', 'crimson', questions.color))
+    }
+  }
+
+  async function setUpAddress(): Promise<void> {
+    settings.set(DOMAIN_SETTING, await askDomain(questions, chosenDomain(settings), vault.resolve('NYX_SERVER_ADDRESS') ?? '', options.findAddresses))
+  }
+
+  async function setUpSecurity(): Promise<void> {
+    if (auth.isSetUp) {
+      say(style('  ✓ Owner password and authenticator (TOTP) are already configured.', 'mint', questions.color))
+      return
+    }
+    let password = ''
+    for (;;) {
+      const first = await questions.askSecret('Owner password (min 10 chars, Enter to skip)')
+      if (first === '') return
+      const problem = describePasswordProblem(first)
+      if (problem !== undefined) {
+        say(style(`! ${problem}`, 'crimson', questions.color))
+        continue
+      }
+      const second = await questions.askSecret('Confirm owner password')
+      if (second !== first) {
+        say(style('! Passwords do not match. Try again.', 'crimson', questions.color))
+        continue
+      }
+      password = first
+      break
+    }
+
+    const offer = auth.beginLocalSetup()
+    say('')
+    say(style('  Scan this QR code with your authenticator app (1Password, Google Authenticator, Authy, etc.):', 'fg', questions.color))
+    say('')
+    say(qrText(offer.uri))
+    say(renderCard('Manual Authenticator Key', [
+      `Secret : ${offer.secret}`,
+      `Account: owner`,
+    ], 'border', questions.color))
+
+    for (;;) {
+      const code = await questions.ask('6-digit authenticator code (Enter to cancel)')
+      if (code === '') return
+      try {
+        const recoveryCodes = await questions.spin('Verifying code and sealing owner credentials…', () =>
+          auth.completeLocalSetup({ draftId: offer.draftId, password, code }),
+        )
+        say(style('  ✓ Owner password and authenticator are active.', 'mint', questions.color))
+        const pairs: string[] = []
+        for (let i = 0; i < recoveryCodes.length; i += 2) {
+          const left = (recoveryCodes[i] ?? '').padEnd(18)
+          const right = recoveryCodes[i + 1] ?? ''
+          pairs.push(`  ${left}${right}`)
+        }
+        say(renderCard('Recovery Codes — Save Now (Shown Once)', pairs, 'amber', questions.color))
+        return
+      } catch (error) {
+        say(style(`! ${reasonOf(error)}`, 'crimson', questions.color))
+      }
     }
   }
 
   async function setUpModel(): Promise<void> {
     for (;;) {
       const ready = PROVIDER_TIERS.filter(item => item.key !== undefined)
-      const pair = await questions.choose(ready, item => `${item.label.padEnd(15)}${`about $${dayCost(item.fast).toFixed(2)}`.padEnd(13)}${item.about}`, 'Number (Enter to skip)')
+      const pair = await questions.select(
+        ready,
+        item => ({
+          label: item.label.padEnd(14),
+          badge: `~$${dayCost(item.fast).toFixed(2)}/d`,
+          hint: item.about ?? '',
+        }),
+        'Choose an AI provider',
+        { allowSkip: true, skipLabel: 'Skip AI model for now' },
+      )
       if (pair?.key === undefined) return
-      steps([`Open ${keyPage(pair.provider)} and sign in, or make an account.`, ...(pair.pay === undefined ? [] : [pair.pay]), 'Make a new key there, copy it, and paste it here. It stays invisible, and is kept encrypted.'])
+      steps([`Open ${keyPage(pair.provider)} and sign in.`, ...(pair.pay === undefined ? [] : [pair.pay]), 'Create an API key and paste it below. It is encrypted in your local vault.'])
       for (;;) {
-        const key = await askKey(`${pair.label} key`)
+        const key = await askKey(`${pair.label} API key`)
         if (key === '') break
-        say(`Got ${key.length} characters. Asking ${pair.label} for a first sentence…`)
-        const trial = await llm.tryRoute(pair.fast, { apiKey: key })
+        const trial = await questions.spin(`Testing ${pair.label} API key…`, () => llm.tryRoute(pair.fast, { apiKey: key }))
         if (!trial.works && (trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed')) {
-          say(`! ${pair.label} refuses this key. Copy it again.`)
+          say(style(`! ${pair.label} refuses this key. Copy it again.`, 'crimson', questions.color))
           continue
         }
         vault.setSecret(pair.key, key)
@@ -290,139 +448,70 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         chooseModels(router, pair, choice)
         const { primaryRoute } = router.resolveRolePlan('coordinator')
         report(record.keep('model', trial.works ? { state: 'works', words: `${pair.label} answers, and your key works.` } : { state: 'broken', words: trial.problem.words }, primaryRoute))
-        if (trial.works) say(`  She says: ${trial.text}`)
+        if (trial.works) say(style(`    She says: ${trial.text}`, 'muted', questions.color))
         await setLimit()
         return
       }
     }
   }
+
   async function setLimit(): Promise<void> {
-    say('\nShe stops for the day when this much is spent, so that a mistake never gets expensive. 0 means no limit.')
+    say(style('  Optional daily spend cap (0 = unlimited).', 'muted', questions.color))
     for (;;) {
       const answer = await questions.ask('Dollars per day (0 = unlimited)', String(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '0'))
       const usd = Number(answer.replace(/^\$/, '').replace(',', '.'))
       if (Number.isFinite(usd) && usd >= 0 && usd <= 10_000) { settings.set('dailyLimitUsd', usd); return }
-      say('Please type a number, for example 10.')
+      say(style('! Please type a number, for example 10.', 'crimson', questions.color))
     }
   }
 
   async function setUpSearch(): Promise<void> {
     for (;;) {
-      const service = await questions.choose(searchChoices(SEARCH_MAKERS), item => `${item.label.padEnd(25)}${item.about ?? ''}`, 'Number (Enter to skip)')
+      const service = await questions.select(
+        searchChoices(SEARCH_MAKERS),
+        item => ({ label: item.label.padEnd(24), hint: item.about ?? '' }),
+        'Add an optional search provider (Keenable already works keyless)',
+        { allowSkip: true, skipLabel: 'Keep Keenable default' },
+      )
       if (service === undefined) return
       const isAddress = service.page === undefined
-      steps(isAddress ? ['Its settings must allow the format "json".', 'Write its address here, the way that this server reaches it.'] : [`Open ${service.page} and make an account.`, 'Copy the key from there, and paste it here. It stays invisible, and is kept encrypted.'])
+      steps(isAddress ? ['Ensure JSON output format is enabled in SearXNG.', 'Enter the URL reachable from this server.'] : [`Open ${service.page} and create an API key.`, 'Paste the key below. It is stored encrypted.'])
       for (;;) {
         const value = isAddress ? await questions.ask('Address, like http://192.168.1.20:8888 (Enter to go back)') : await askKey(`${service.label} key`)
         if (value === '') break
-        if (isAddress && !/^https?:\/\/[^\s/]+/.test(value)) { say('An address starts with http:// or https://.'); continue }
-        say('Searching for the weather…')
-        const trial = await trySearchKey(SEARCH_MAKERS, service.name, value)
+        if (isAddress && !/^https?:\/\/[^\s/]+/.test(value)) { say(style('! An address starts with http:// or https://.', 'crimson', questions.color)); continue }
+        const trial = await questions.spin(`Testing ${service.label}…`, () => trySearchKey(SEARCH_MAKERS, service.name, value))
         if (!trial.works) {
-          say(`! ${trial.problems.join(' ') || 'It found nothing.'}`)
+          say(style(`! ${trial.problems.join(' ') || 'It found nothing.'}`, 'crimson', questions.color))
           continue
         }
         vault.setSecret(service.name, value)
         report(record.keep('search', judgeSearch(trial, true), searchChoices(SEARCH_MAKERS).map(item => item.name).filter(name => vault.has(name)).join()))
-        if (trial.found !== '') say(`  The first page that she found: ${trial.found}`)
+        if (trial.found !== '') say(style(`    The first page that she found: ${trial.found}`, 'muted', questions.color))
         return
       }
     }
   }
 
-  async function setUpAccounts(): Promise<void> {
-    for (;;) {
-      const provider = await questions.choose(
-        [...PROVIDERS.filter(item => item.signIn === undefined && item.isForHer !== true), { id: 'link', label: 'Calendar link' }],
-        item => item.id === 'link' ? 'Calendar link, such as Google\'s "Secret address in iCal format". She can read it, but not add to it.' : item.id === 'gmail' ? 'Gmail. Its calendar comes as a link, the last one here.' : item.label,
-        ownersAccounts(accounts).length === 0 ? 'Number (Enter to skip)' : 'Another one? Number (Enter to go on)',
-      )
-      if (provider === undefined) return
-      try {
-        if (provider.id === 'link') {
-          const link = await questions.askSecret('Link (Enter to go back)')
-          if (link === '') continue
-          say('Reading it…')
-          await accounts.add({ provider: 'link', link })
-        } else {
-          steps(APP_PASSWORDS[provider.id] ?? [])
-          const address = await questions.ask('Your mail address (Enter to go back)')
-          if (address === '') continue
-          const password = await questions.askSecret('Password for apps (stays invisible, and is kept encrypted)')
-          const hosts = provider.id === 'other' ? {
-            imapHost: await questions.ask('Server for mail in (IMAP)', `imap.${address.split('@')[1] ?? ''}`),
-            smtpHost: await questions.ask('Server for mail out (SMTP)', `smtp.${address.split('@')[1] ?? ''}`),
-            caldav: await questions.ask('Address of the calendar (CalDAV, Enter for none)'),
-          } : {}
-          say('Signing in…')
-          await accounts.add({ provider: provider.id, address, password, ...hosts })
-        }
-        report(record.keep('accounts', await tryAccounts(accounts), ownersAccounts(accounts).map(item => item.id).join()))
-      } catch (error) {
-        say(`! ${reasonOf(error)}`)
-      }
-    }
-  }
-
-  async function setUpPlugins(): Promise<void> {
-    for (;;) {
-      const other = { id: '', name: 'Any other', about: 'From the address or the command in its guide' }
-      const line = await questions.choose([...PLUGIN_PICKS.filter(item => item.how === 'token'), other], item => `${item.name.padEnd(15)}${item.about}`, forge.listMcpServers().length === 0 ? 'Number (Enter to skip)' : 'Another one? Number (Enter to go on)')
-      if (line === undefined) return
-      const pick = PLUGIN_PICKS.find(item => item.id === line.id)
-      let wanted: Record<string, unknown>
-      if (pick === undefined) {
-        const pasted = await questions.ask('Address or command, in one line (Enter to go back)')
-        if (pasted === '') continue
-        wanted = { pasted, token: await questions.askSecret('Token, if it needs one (Enter for none)') }
-      } else {
-        steps([`Open ${pick.page} and sign in.`, ...pick.steps ?? []])
-        const token = await askKey(`${pick.name} token`)
-        if (token === '') continue
-        wanted = { pick: pick.id, token }
-      }
-      try {
-        await addPlugin(wanted)
-      } catch (error) {
-        say(`! ${wordsForTrouble(error, pick?.name ?? 'This plugin')}`)
-      }
-    }
-  }
-  async function addPlugin(wanted: Record<string, unknown>): Promise<void> {
-    say('Trying it…')
-    const answer = await desk.add(wanted)
-    if (answer.asks !== undefined) {
-      const values: Record<string, string> = {}
-      for (const { name, example, isKey, mayBeEmpty } of answer.asks) {
-        const about = mayBeEmpty ? 'Enter leaves it empty' : 'Enter to go back'
-        const value = isKey ? await askKey(name, about) : await questions.ask(`${name}${example === '' ? '' : `, like ${example}`} (${about})`)
-        if (value === '' && !mayBeEmpty) return
-        values[name] = value
-      }
-      await addPlugin({ ...wanted, values })
-    } else if (answer.sure !== undefined) {
-      say(`\nThis runs a program from somebody else on her server:\n\n  ${answer.sure}\n`)
-      if (!await questions.askYes('Do you trust who made it?', false)) return
-      const place = answer.needsHome === true ? { isBesideHer: await questions.askYes('It needs your home network. Let it reach that? Then it can also reach her memory and keys.', false) } : {}
-      await addPlugin({ ...wanted, isSure: true, ...place })
-    } else if (answer.plugin !== undefined) {
-      const { name, tools } = answer.plugin
-      report({ state: 'works', words: `${name} is connected, with ${tools.length === 1 ? '1 tool' : `${tools.length} tools`}.` })
-    }
-  }
-
   async function setUpAsking(): Promise<void> {
-    const currentPreset = typeof settings.get('autonomyPreset') === 'string'
+    const currentPreset = typeof settings.get('autonomyPreset') === 'string' && settings.get('autonomyPreset') !== ''
       ? String(settings.get('autonomyPreset'))
       : (settings.get(OUTSIDE_SETTING) === 'go' ? 'turbo' : 'ask-first')
-    const chosen = await questions.choose(
+    const currentIdx = Math.max(0, AUTONOMY_PRESETS.findIndex(item => item.id === currentPreset))
+    const chosen = await questions.select(
       AUTONOMY_PRESETS,
-      item => `${item.label.padEnd(20)}${item.summary}${item.id === currentPreset ? ' (now)' : ''}`,
-      'Autonomy tier (Enter leaves it as it is)',
+      item => ({
+        label: item.label.padEnd(18),
+        hint: item.summary,
+        ...(item.id === currentPreset ? { badge: 'current' } : {}),
+        ...(item.warning === undefined ? {} : { warning: item.warning }),
+      }),
+      'Select Sentinel autonomy tier',
+      { initialIndex: currentIdx, allowSkip: true, skipLabel: `Keep current (${AUTONOMY_PRESETS[currentIdx]?.label ?? 'Ask First'})` },
     )
     const selected = chosen ?? AUTONOMY_PRESETS.find(item => item.id === currentPreset) ?? AUTONOMY_PRESETS[0]!
     if (selected.warning) {
-      say(`! Warning: ${selected.warning}`)
+      say(style(`! Warning: ${selected.warning}`, 'crimson', questions.color))
     }
     if (chosen !== undefined && chosen.id !== currentPreset) {
       const existing = typeof settings.get('policy') === 'object' && settings.get('policy') !== null
@@ -437,70 +526,190 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     report({ state: 'works', words: `Autonomy set to ${selected.label}.` })
   }
 
-  async function setUpAddress(): Promise<void> {
-    settings.set(DOMAIN_SETTING, await askDomain(questions, chosenDomain(settings), vault.resolve('NYX_SERVER_ADDRESS') ?? '', options.findAddresses))
+  async function setUpAccounts(): Promise<void> {
+    for (;;) {
+      const provider = await questions.select(
+        [...PROVIDERS.filter(item => item.signIn === undefined && item.isForHer !== true), { id: 'link', label: 'Calendar link' }],
+        item => ({
+          label: item.label.padEnd(16),
+          hint: item.id === 'link' ? 'Read-only secret iCal URL (e.g. Google Calendar)' : item.id === 'gmail' ? 'IMAP/SMTP via App Password' : 'Mail & calendar account',
+        }),
+        ownersAccounts(accounts).length === 0 ? 'Connect mail or calendar (optional)' : 'Connect another mail or calendar?',
+        { allowSkip: true, skipLabel: ownersAccounts(accounts).length === 0 ? 'Skip for now' : 'Done with mail & calendar' },
+      )
+      if (provider === undefined) return
+      try {
+        if (provider.id === 'link') {
+          const link = await questions.askSecret('Calendar iCal URL (Enter to go back)')
+          if (link === '') continue
+          await questions.spin('Reading calendar feed…', () => accounts.add({ provider: 'link', link }))
+        } else {
+          steps(APP_PASSWORDS[provider.id] ?? [])
+          const address = await questions.ask('Your mail address (Enter to go back)')
+          if (address === '') continue
+          const password = await questions.askSecret('App password (encrypted in vault)')
+          const hosts = provider.id === 'other' ? {
+            imapHost: await questions.ask('IMAP host', `imap.${address.split('@')[1] ?? ''}`),
+            smtpHost: await questions.ask('SMTP host', `smtp.${address.split('@')[1] ?? ''}`),
+            caldav: await questions.ask('CalDAV URL (Enter for none)'),
+          } : {}
+          await questions.spin('Signing in…', () => accounts.add({ provider: provider.id, address, password, ...hosts }))
+        }
+        report(record.keep('accounts', await tryAccounts(accounts), ownersAccounts(accounts).map(item => item.id).join()))
+      } catch (error) {
+        say(style(`! ${reasonOf(error)}`, 'crimson', questions.color))
+      }
+    }
   }
 
-  // Streamlined 6-step first-run flow (Telegram, Skills, and Extra Abilities live in Connections/Settings).
+  async function setUpPlugins(): Promise<void> {
+    for (;;) {
+      const other = { id: '', name: 'Custom MCP / Plugin', about: 'URL or stdio command' }
+      const line = await questions.select(
+        [...PLUGIN_PICKS.filter(item => item.how === 'token'), other],
+        item => ({ label: item.name.padEnd(20), hint: item.about }),
+        forge.listMcpServers().length === 0 ? 'Connect a plugin or MCP server (optional)' : 'Add another plugin?',
+        { allowSkip: true, skipLabel: forge.listMcpServers().length === 0 ? 'Skip for now' : 'Done with plugins' },
+      )
+      if (line === undefined) return
+      const pick = PLUGIN_PICKS.find(item => item.id === line.id)
+      let wanted: Record<string, unknown>
+      if (pick === undefined) {
+        const pasted = await questions.ask('Address or command, in one line (Enter to go back)')
+        if (pasted === '') continue
+        wanted = { pasted, token: await questions.askSecret('Token, if needed (Enter for none)') }
+      } else {
+        steps([`Open ${pick.page} and sign in.`, ...pick.steps ?? []])
+        const token = await askKey(`${pick.name} token`)
+        if (token === '') continue
+        wanted = { pick: pick.id, token }
+      }
+      try {
+        await addPlugin(wanted)
+      } catch (error) {
+        say(style(`! ${wordsForTrouble(error, pick?.name ?? 'This plugin')}`, 'crimson', questions.color))
+      }
+    }
+  }
+
+  async function addPlugin(wanted: Record<string, unknown>): Promise<void> {
+    const answer = await questions.spin('Connecting plugin…', () => desk.add(wanted))
+    if (answer.asks !== undefined) {
+      const values: Record<string, string> = {}
+      for (const { name, example, isKey, mayBeEmpty } of answer.asks) {
+        const about = mayBeEmpty ? 'Enter leaves it empty' : 'Enter to go back'
+        const value = isKey ? await askKey(name, about) : await questions.ask(`${name}${example === '' ? '' : `, like ${example}`} (${about})`)
+        if (value === '' && !mayBeEmpty) return
+        values[name] = value
+      }
+      await addPlugin({ ...wanted, values })
+    } else if (answer.sure !== undefined) {
+      say(renderCard('External Command Confirmation', [
+        'This runs a third-party program on your server:',
+        `  ${answer.sure}`,
+      ], 'amber', questions.color))
+      if (!await questions.askYes('Do you trust this program?', false)) return
+      const place = answer.needsHome === true ? { isBesideHer: await questions.askYes('Allow access to your home network (and local memory/keys)?', false) } : {}
+      await addPlugin({ ...wanted, isSure: true, ...place })
+    } else if (answer.plugin !== undefined) {
+      const { name, tools } = answer.plugin
+      report({ state: 'works', words: `${name} is connected, with ${tools.length === 1 ? '1 tool' : `${tools.length} tools`}.` })
+    }
+  }
+
+  // Domain-first + in-terminal auth 7-step flow.
   const parts: readonly Part[] = [
     {
-      title: 'AI model', run: setUpModel,
-      about: ['It does the thinking, so she can\'t answer without one. You use a key from your own account, and pay the provider', 'only for what she uses. Daily budget cap is optional (0 = unlimited).'],
+      id: 'domain',
+      title: 'Domain & HTTPS',
+      run: setUpAddress,
+      about: ['Bind your domain now so Nyx serves over automatic HTTPS on desktop and mobile.'],
+      now: () => chosenDomain(settings) ?? '',
+    },
+    {
+      id: 'security',
+      title: 'Owner security',
+      run: setUpSecurity,
+      about: ['Set your login password and scan the TOTP authenticator QR right here — no browser bootstrap needed.'],
+      now: () => auth.isSetUp ? 'Password + TOTP active' : '',
+    },
+    {
+      id: 'model',
+      title: 'AI model',
+      run: setUpModel,
+      about: ['Connect an LLM provider API key (encrypted locally). Daily budget cap is optional.'],
       now: () => llm.isProviderConfigured(activePair(router, llm).provider) ? activePair(router, llm).label : '',
     },
     {
-      title: 'Web search', run: setUpSearch,
-      about: ['Keenable keyless search works out of the box. Add another provider key or SearXNG URL here if you prefer.'],
+      id: 'search',
+      title: 'Web search',
+      run: setUpSearch,
+      about: ['Keenable keyless search works out of the box. Optionally add another provider or SearXNG.'],
       now: () => searchChoices(SEARCH_MAKERS).filter(item => vault.has(item.name)).map(item => item.label).join(', '),
     },
     {
-      title: 'Mail and calendar', run: setUpAccounts,
-      about: ['Then she can tell you what needs you today, find things, and prepare answers. For Outlook, Microsoft wants', 'a few steps in a browser, so connect it in the app.'],
-      now: () => ownersAccounts(accounts).map(item => item.address || item.label).join(', '),
-    },
-    {
-      title: 'Plugins', run: setUpPlugins,
-      about: ['With a plugin she works in a service that you use. For Notion, Todoist and Linear you sign in with your browser,', 'so you add them in her app, under Connections, Plugins. The others work from here.'],
-      now: () => forge.listMcpServers().map(item => item.config.label ?? item.name).join(', '),
-    },
-    {
-      title: 'Autonomy & permissions', run: setUpAsking,
-      about: ['Choose one of the 4 Sentinel autonomy tiers (Ask First, Approve For Me, Turbo, Full Access).'],
+      id: 'autonomy',
+      title: 'Autonomy & permissions',
+      run: setUpAsking,
+      about: ['Choose one of the 4 Sentinel approval tiers (Ask First, Approve For Me, Turbo, Full Access).'],
       now: () => AUTONOMY_PRESETS.find(item => item.id === settings.get('autonomyPreset'))?.label
         ?? OUTSIDE_CHOICES.find(item => item.id === settings.get(OUTSIDE_SETTING))?.label
         ?? '',
     },
     {
-      title: 'Her address', run: setUpAddress,
-      about: ['Your phone reaches her app at a domain of your own, for example nyx.example.com.', 'Without one you open the app from your computer.'],
-      now: () => chosenDomain(settings) ?? '',
+      id: 'accounts',
+      title: 'Mail and calendar',
+      run: setUpAccounts,
+      about: ['Optional: connect Gmail, iCloud, Fastmail, or a read-only iCal feed.'],
+      now: () => ownersAccounts(accounts).map(item => item.address || item.label).join(', '),
+    },
+    {
+      id: 'plugins',
+      title: 'Plugins',
+      run: setUpPlugins,
+      about: ['Optional: connect token-based plugins or custom MCP servers.'],
+      now: () => forge.listMcpServers().map(item => item.config.label ?? item.name).join(', '),
     },
   ]
+
   const setUp = async (part: Part, at?: number): Promise<void> => {
     if (at !== undefined) {
-      say(renderStepHeader(at, parts.length, part.title, useAnsiColor(options.output ?? process.stdout)))
+      say(renderStepHeader(at, parts.length, part.title, questions.color))
     } else {
       questions.title(part.title)
     }
-    say(part.about.join('\n'))
+    for (const line of part.about) say(style(`  ${line}`, 'muted', questions.color))
     await part.run()
   }
 
   try {
-    say(renderBanner('NYX SOVEREIGN OS', 'Q4 2026 Cyber-Minimalist Setup // 6-Step First-Run', useAnsiColor(options.output ?? process.stdout)))
+    say(renderBanner('NYX SOVEREIGN OS', 'Interactive Setup · Domain, Security & Runtime', questions.color))
     if (record.read().passed === undefined && parts.every(part => part.now() === '')) {
-      questions.title('What should she be able to do?')
-      say('Pick what you want now, and leave out the rest with Enter. Each part is tried for real, and what works is saved')
-      say('at once. All of it is also in her app, under Settings, What works.')
-      say('')
-      const name = await questions.ask('What should she call you? (Enter to skip)')
-      if (name !== '' && name.length <= LONGEST_NAME && !/^sk-\S{8,}|\p{Cc}/u.test(name)) { memory.updatePersona({ ownerTitle: name }); record.pass('you') }
-      else if (name !== '') say('That doesn\'t look like a name. The app asks again.')
+      const name = await questions.ask('What should Nyx call you? (Enter to skip)')
+      if (name !== '' && name.length <= LONGEST_NAME && !/^sk-\S{8,}|\p{Cc}/u.test(name)) {
+        memory.updatePersona({ ownerTitle: name })
+        record.pass('you')
+      } else if (name !== '') {
+        say(style('! That does not look like a name. You can set it later in Settings.', 'amber', questions.color))
+      }
       for (const [index, part] of parts.entries()) await setUp(part, index + 1)
     }
     for (;;) {
-      questions.title('What she can use')
-      const part = await questions.choose(parts, item => `${item.title.padEnd(29)}${item.now() || 'not set up'}`, 'Number to set up or change one, or Enter when you are done')
+      say(renderSummaryBox(parts.map(item => ({
+        label: item.title,
+        value: item.now() || 'not set up',
+        configured: item.now() !== '',
+      })), questions.color))
+      const part = await questions.select(
+        parts,
+        item => ({
+          label: item.title.padEnd(24),
+          hint: item.now() || 'not set up',
+          ...(item.now() !== '' ? { badge: 'ready' } : {}),
+        }),
+        'Change a section or finish setup',
+        { allowSkip: true, skipLabel: 'Finish & continue' },
+      )
       if (part === undefined) break
       await setUp(part)
     }
