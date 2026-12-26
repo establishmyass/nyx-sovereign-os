@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChangedBy } from '@nyx-os/kernel'
-import type { FileChange } from './files.ts'
+import type { FileChange, FileProblem } from './files.ts'
 
 /** Runs Git for one repository, apart from everybody's settings. It comes from `@nyx-os/workspace`, because only that starts programs. */
 export type GitRunner = (args: readonly string[], options?: { readonly input?: string | Buffer, readonly repository?: string }) => Promise<Buffer>
@@ -114,17 +114,35 @@ export class MemoryHistory {
     if (files.length > 0) await this.commit([{ by: 'found', at: Date.now(), files }], last.size === 0)
   }
 
-  private async hasBegun(): Promise<boolean> { return await this.git(['rev-parse', '--verify', '--quiet', BRANCH]).then(() => true, () => false) }
+  /** Whether there is a commit. Throws when there should be one and Git can't find it. */
+  private async hasBegun(): Promise<boolean> {
+    if (!existsSync(this.place('.git', BRANCH)) && !readIfThere(this.place('.git', 'packed-refs')).includes(BRANCH)) return false
+    await this.git(['rev-parse', '--verify', '--quiet', BRANCH])
+    return true
+  }
+
+  /** Whether the repository itself is at fault, and not only Git at this moment. */
+  private async isBroken(): Promise<boolean> {
+    if (!existsSync(this.place('.git', 'HEAD'))) return false
+    return await this.git(['fsck', '--connectivity-only', '--no-dangling', '--no-progress']).then(() => false, (error: unknown) => error instanceof Error && error.message.startsWith('git fsck: ') && !/not a git repository|it ended with (?:null|SIG)/.test(error.message))
+  }
 
   private async lastFiles(): Promise<Map<string, string>> {
-    if (!await this.hasBegun()) return new Map()
-    return this.filesAt(BRANCH).catch(async (error: unknown) => {
-      // It is damaged, such as by a copy that was made in the middle of a change. It is put aside, and a new one begins.
-      renameSync(this.place('.git'), this.place(`.git-damaged-${Date.now()}`))
+    try {
+      return await this.hasBegun() ? await this.filesAt(BRANCH) : new Map<string, string>()
+    } catch (error) {
+      if (!await this.isBroken()) throw error
+      // Such as by a copy that was made in the middle of a change. It is put aside, and a new one begins.
+      renameSync(this.place('.git'), this.place(`${DAMAGED}${Date.now()}`))
       makeRepository(this.place('.git'))
-      this.why = reasonOf(error)
       return new Map<string, string>()
-    })
+    }
+  }
+
+  /** Older histories that Git couldn't read any more, for the owner. */
+  damaged(): FileProblem[] {
+    if (!existsSync(this.folder) || !lstatSync(this.folder).isDirectory()) return []
+    return readdirSync(this.folder).filter(name => name.startsWith(DAMAGED)).map(path => ({ path, why: 'The history was damaged, so a new one began. The old one is in this folder.' }))
   }
 
   private async filesAt(commit: string): Promise<Map<string, string>> {
@@ -167,7 +185,8 @@ export class MemoryHistory {
 
   /** What changed, the newest first. */
   async list(skip: number, limit: number): Promise<HistoryEntry[]> {
-    return await this.read(['log', `--skip=${skip}`, `--max-count=${limit}`, BRANCH])
+    // Without the ones that have nothing left, because all of it was deleted for good.
+    return await this.read(['log', `--skip=${skip}`, `--max-count=${limit}`, BRANCH, '--', '.'])
   }
 
   /** One change, by the name of its commit. */
@@ -231,24 +250,28 @@ export class MemoryHistory {
   private async wipeNow(): Promise<void> {
     const gone = this.sources.gone()
     if (gone === undefined) return
-    for (const name of readdirSync(this.folder)) if (name.startsWith('.git-damaged-')) rmSync(this.place(name), { recursive: true, force: true })
-    if (await this.hasBegun()) {
-      const repository = this.place('.git-new')
-      rmSync(repository, { recursive: true, force: true })
-      makeRepository(repository)
-      try {
+    for (const name of readdirSync(this.folder)) if (name.startsWith(DAMAGED)) rmSync(this.place(name), { recursive: true, force: true })
+    const repository = this.place('.git-new')
+    rmSync(repository, { recursive: true, force: true })
+    makeRepository(repository)
+    let isEmpty = false
+    try {
+      if (await this.hasBegun()) {
         const all = await this.git(['fast-export', '--all', '--signed-tags=strip'])
         await this.git(['fast-import', '--quiet', '--force'], { input: withoutTexts(all, gone.has), repository })
         await this.git(['rev-parse', '--verify', '--quiet', BRANCH], { repository })
-      } catch (error) {
-        rmSync(repository, { recursive: true, force: true })
-        throw error
-      }
-      renameSync(this.place('.git'), this.place('.git-old'))
-      renameSync(repository, this.place('.git'))
-      rmSync(this.place('.git-old'), { recursive: true, force: true })
-      await this.showInFolder()
+      } else isEmpty = true
+    } catch (error) {
+      rmSync(repository, { recursive: true, force: true })
+      if (!await this.isBroken()) throw error
+      // Nobody can read this history any more, but the words may still be in it. So all of it goes, and a new one begins.
+      makeRepository(repository)
+      isEmpty = true
     }
+    if (existsSync(this.place('.git'))) renameSync(this.place('.git'), this.place('.git-old'))
+    renameSync(repository, this.place('.git'))
+    rmSync(this.place('.git-old'), { recursive: true, force: true })
+    if (!isEmpty) await this.showInFolder()
     gone.done()
   }
 
@@ -256,6 +279,7 @@ export class MemoryHistory {
   tidy(): void { this.next(async () => { await this.catchUp(); await this.git(['gc', '--auto', '--quiet']) }) }
 }
 
+const DAMAGED = '.git-damaged-'
 const GONE = 'This isn\'t in the history any more. Look again.'
 const nameOf = (commit: string): string => { if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(GONE); return commit }
 
@@ -264,11 +288,11 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message.slice(0, 300) : String(error)
 }
 
+const readIfThere = (path: string): string => existsSync(path) ? readFileSync(path, 'utf8') : ''
+
 function makeRepository(folder: string): void {
   for (const part of ['objects', 'refs/heads']) mkdirSync(join(folder, part), { recursive: true, mode: 0o700 })
-  if (!existsSync(join(folder, 'HEAD'))) writeFileSync(join(folder, 'HEAD'), `ref: ${BRANCH}\n`, { mode: 0o600 })
-  const settings = join(folder, 'config')
-  if (!existsSync(settings) || readFileSync(settings, 'utf8') !== SETTINGS) writeFileSync(settings, SETTINGS, { mode: 0o600 })
+  for (const [name, text] of [['HEAD', `ref: ${BRANCH}\n`], ['config', SETTINGS]] as const) if (readIfThere(join(folder, name)) !== text) writeFileSync(join(folder, name), text, { mode: 0o600 })
 }
 
 /** What `git fast-export` wrote, without the files whose text is gone. Each text has a number there, and commits name it. */

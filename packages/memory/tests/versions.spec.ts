@@ -192,6 +192,27 @@ describe('a memory that can be taken back', () => {
     expect((await memory.recallAsync({ query: 'zzz' }))[0]?.semanticScore).toBeGreaterThan(0.9)
   })
 
+  it('lets the service read the others when it can\'t read one, and keeps its work beside the command line', async () => {
+    for (const content of ['Likes tea', 'Too long for it', 'Rides a bike']) { memory.remember({ content, category: 'preference' }); await new Promise(done => setTimeout(done, 2)) }
+    let asked = 0
+    let isThere = true
+    meaning = { name: 'stand-in', embed: async (text) => { asked += 1; if (!isThere || text.includes('Too long')) throw new Error('no'); return new Float32Array([0, 1]) } }
+    const inTable = (): unknown[] => { const db = new DatabaseSync(join(folder, 'memory.sqlite')); const rows = db.prepare('SELECT content FROM memories WHERE dense_embedding IS NOT NULL ORDER BY content').all().map(row => row.content); db.close(); return rows }
+    memory.chooseMeaning()
+    await expect.poll(inTable).toEqual(['Likes tea', 'Rides a bike'])
+    // The command line knows nothing of the choice.
+    const beside = new NyxKernel()
+    const other = await beside.mount(new NyxMemoryService({ path: join(folder, 'memory.sqlite') }))
+    other.rebuild()
+    await beside.shutdown()
+    expect(inTable()).toEqual(['Likes tea', 'Rides a bike'])
+    // One that doesn't answer at all is asked once more, and then left in peace.
+    ;[asked, isThere] = [0, false]
+    memory.chooseMeaning()
+    await new Promise(done => setTimeout(done, 5))
+    expect(asked).toBe(2)
+  })
+
   it('takes over what was there before there were versions, and lets go of old words that nobody could see', async () => {
     const [sure, first] = [memory.remember({ content: 'Rides a bike', category: 'routine' }), memory.remember({ content: 'Rides a horse', category: 'routine' })]
     const second = memory.supersedeMemory(first.id, { content: 'Rides a donkey', category: 'routine' })

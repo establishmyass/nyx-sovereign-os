@@ -23,6 +23,8 @@ import { chosenTitle } from './names.ts'
 import { firstWords, readPage, readTime } from './page.ts'
 import { RETIRED_SEED_KEYS, renderPersonaCharter } from './persona.ts'
 import type { LearnedRecord, LearnedStore } from './learned.ts'
+import type { PromiseStore } from './promises.ts'
+import type { RelationStore, ThingStore } from './relations.ts'
 import { MAIN_BOT, canSee, type MemoryScope } from './scopes.ts'
 import { PersonalMemoryStore, idOf, type MeaningService } from './store.ts'
 import { memoryTools } from './tools.ts'
@@ -144,7 +146,8 @@ export class NyxMemoryService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.storeInstance = new PersonalMemoryStore(this.opts.path ?? ':memory:', this.opts.maxContentBytes ?? 8192, { folder: this.opts.folder, git: this.opts.git, titleSetting: this.opts.initialPersona?.ownerTitle })
-    this.chooseMeaning()
+    // The command line and the setup don't know the choice, so they leave alone what the service made.
+    if (this.opts.meaning !== undefined) this.chooseMeaning()
     for (const item of this.store.listPinned()) {
       if (item.source === 'awakening' && RETIRED_SEED_KEYS.includes(item.key ?? '')) this.store.forget(item.id, { by: 'tidying' })
     }
@@ -259,7 +262,8 @@ export class NyxMemoryService extends BaseNyxService {
   /** What stands at an address: a line for each thing in a folder, a short look at one thing, or all of it. */
   lookAt(address: string, { isFull = false, bot }: { readonly isFull?: boolean, readonly bot?: string } = {}): object {
     const items = this.items(bot)
-    const item = items.find(({ id }) => id === idOf(address)) ?? items.find(({ id }) => id === this.store.find(address, bot)?.id)
+    const wanted = items.some(({ id }) => id === idOf(address)) ? idOf(address) : this.store.find(address, bot)?.id
+    const item = items.find(({ id }) => id === wanted)
     if (item !== undefined) return this.showItem(item, isFull)
     const folder = address.trim().replace(/^nyx:\/\//, '').replace(/^\/+|\/+$/g, '')
     const inside = items.filter(one => folder === '' || one.folder === folder || one.folder.startsWith(`${folder}/`))
@@ -285,27 +289,29 @@ export class NyxMemoryService extends BaseNyxService {
     }
   }
 
-  /** The owner takes a promise or a relation off the list. A memory and a rule have ways of their own. */
+  /** Promises, relations, and people and things. A memory and a rule have ways of their own. */
+  private get others(): (PromiseStore | RelationStore | ThingStore)[] { return [this.store.promises, this.store.relations, this.store.things] }
+  /** The owner takes one of the others off the list. */
   letGo(id: string, change: Change): boolean {
-    const shelf = [this.store.promises, this.store.relations].find(({ prefix }) => id.startsWith(prefix))
+    const shelf = this.others.find(({ prefix }) => id.startsWith(prefix))
     if (shelf?.now(id) === undefined) return false
     shelf.put(id, undefined, change)
     return true
   }
-  /** Promises and relations that were deleted. */
+  /** Which of the others were deleted. */
   listOthersGone(): { readonly id: string, readonly at: number, readonly by: ChangedBy, readonly n: number, readonly line: string }[] {
-    return [this.store.promises, this.store.relations].flatMap(shelf => (shelf.gone() as Gone<never>[]).map(({ id, at, by, n, last }) => ({ id, at, by, n, line: shelf.line(last) }))).sort((a, b) => b.at - a.at)
+    return this.others.flatMap(shelf => (shelf.gone() as Gone<never>[]).map(({ id, at, by, n, last }) => ({ id, at, by, n, line: shelf.line(last) }))).sort((a, b) => b.at - a.at)
   }
   bringOtherBack(id: string, n: number, change: Change): void { this.otherShelf(id).bringBack(id, n, change) }
   forgetOtherForGood(id: string): Promise<void> { this.store.forgetOther(this.otherShelf(id), id); return this.reallyGone() }
-  private otherShelf(id: string): PersonalMemoryStore['promises'] | PersonalMemoryStore['relations'] { return id.startsWith(this.store.relations.prefix) ? this.store.relations : this.store.promises }
+  private otherShelf(id: string): PromiseStore | RelationStore | ThingStore { return this.others.find(({ prefix }) => id.startsWith(prefix)) ?? this.store.promises }
 
   // ── The files and their history ────────────────────────────────────────────
 
   /** Where the files are, what is wrong with them, and whether Git keeps their history. */
   about(): { readonly folder: string, readonly problems: readonly FileProblem[], readonly hasHistory: boolean, readonly why: string } {
     const { history, files } = this.store
-    return { folder: this.opts.folder ?? '', problems: files.problems, hasHistory: history !== undefined && history.why === '', why: history?.why ?? '' }
+    return { folder: this.opts.folder ?? '', problems: [...files.problems, ...(history?.damaged() ?? [])], hasHistory: history !== undefined && history.why === '', why: history?.why ?? '' }
   }
   /** Everything until now stands in the history. */
   async settled(): Promise<void> { await this.store.history?.settled() }
@@ -373,7 +379,9 @@ export class NyxMemoryService extends BaseNyxService {
           const now = shelf?.now(id)
           if (shelf === undefined || (old?.state === undefined ? now === undefined : now !== undefined && hashOf(now.state) === hashOf(old.state))) continue
           shelf.put(id, old?.state, change, old === undefined ? undefined : { ...old.times, created: now?.created ?? old.times.created })
-          if (round === 0) count += 1
+          // A rule that was taken back already stays as it is.
+          const after = shelf.now(id)
+          if (round === 0 && (after === undefined ? '' : hashOf(after.state)) !== (now === undefined ? '' : hashOf(now.state))) count += 1
         }
       }
       return count
@@ -399,9 +407,10 @@ export class NyxMemoryService extends BaseNyxService {
     if (it === undefined || !canSee(it.scope, bot)) return []
     const now = memory?.supersededBy === undefined ? memory?.content ?? rule?.rule : undefined
     return [
-      ...this.store.earlier(id).map(({ id: item, n, at, state }) => ({ id: item, n, at, text: state.content, from: this.store })),
-      ...this.learned.earlier(id).map(({ n, at, state }) => ({ id, n, at, text: state?.rule ?? '', from: this.learned })),
-    ].filter(({ id: item, n, text, from }) => text !== now && from.isHersToTakeBack(item, n)).map(({ id: item, n, at, text }) => ({ id: item, n, at, text }))
+      ...this.store.earlier(id).map(({ id: item, n, at, state }) => ({ id: item, n, at, text: state.content, scope: state.scope, from: this.store })),
+      ...this.learned.earlier(id).map(({ n, at, state }) => ({ id, n, at, text: state?.rule ?? '', scope: state?.scope, from: this.learned })),
+      // What it was before may have been for fewer of them.
+    ].filter(({ id: item, n, text, scope, from }) => text !== now && canSee(scope ?? 'shared', bot) && from.isHersToTakeBack(item, n)).map(({ id: item, n, at, text }) => ({ id: item, n, at, text }))
   }
 
   /** What one bot changed lately, and taking one of those changes back. */
