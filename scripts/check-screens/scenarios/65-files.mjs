@@ -4,7 +4,7 @@ import { join } from 'node:path'
 export const title = 'The owner attaches a picture, and she gives one back that can be opened and saved'
 
 export default async function ({ page, api, answer }) {
-  const picture = readFileSync(join(import.meta.dirname, '../../../docs/pictures/home.png')).toString('base64')
+  const picture = readFileSync(join(import.meta.dirname, '../../../packages/web/app/icons/icon-512.png')).toString('base64')
   answer(/Make this smaller/,
     { toolCalls: [{ name: 'attached_file', arguments: { number: 1 } }] },
     { toolCalls: [{ name: 'fs_write', arguments: { path: 'attached/what-i-did.txt', content: 'I made it smaller.' } }] },

@@ -91,7 +91,7 @@ export class EgressSecretsProxy {
       throw new Error(`EgressSecretsProxy blocked request: host "${parsed.hostname}" has no allowlisted secret binding.`)
     }
 
-    const headers: Record<string, string> = { ...(request.headers ?? {}) }
+    const headers: Record<string, string> = { ...request.headers }
     const injectedValues: string[] = []
     for (const binding of matched) {
       const secret = this.resolveSecret(binding.secretName)?.trim()

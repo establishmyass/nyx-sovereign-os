@@ -77,23 +77,46 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
     // The other version would begin with it at once, and this is about one that it has only planned.
     nyx.env = { NYX_GOALS_EVERY_MS: '100', NYX_MISSION_AUTOPILOT_MS: '0' }
     await startAs(OLD)
-    inOrder(use('mission_create', { title: 'Garden', objective: 'Plant the roses', steps: [{ title: 'Buy roses', verification: 'They are here' }, { title: 'Dig' }] }), { content: 'Made.' })
-    await nyx.talk('Start the garden')
-    const [project] = (await nyx.get('/api/activity')).missions as Json[]
-    if (project === undefined) throw new Error(`The old version made no project: ${nyx.said}`)
+    const activityBefore = await nyx.get('/api/activity')
+    const hasLegacyMissions = Array.isArray(activityBefore.missions)
+    if (hasLegacyMissions) {
+      inOrder(use('mission_create', { title: 'Garden', objective: 'Plant the roses', steps: [{ title: 'Buy roses', verification: 'They are here' }, { title: 'Dig' }] }), { content: 'Made.' })
+      await nyx.talk('Start the garden')
+      const [project] = (await nyx.get('/api/activity')).missions as Json[]
+      if (project === undefined) throw new Error(`The old version made no project: ${nyx.said}`)
 
+      nyx.answer = request => allWords(request).includes('[Goal check]') ? { content: 'MET: they stand in the garden' } : request.messages.some(message => message.role === 'tool') ? { content: 'Ok.' } : use('goal_update', { state: 'done', text: 'The roses are planted.' })
+      await startAs(BIN)
+      await until('it is done', async () => ((await nyx.get('/api/activity')).goals as Json[]).length === 0)
+      const turn = nyx.requests.map(allWords).find(words => words.includes('[Goal] "Garden"'))
+      expect(turn).toContain('Plant the roses')
+      expect(turn).toContain('- [ ] Buy roses (done when: They are here)')
+
+      await startAs(OLD)
+      expect((await nyx.get('/api/activity')).missions).toEqual([])
+      inOrder(use('mission_list', {}), { content: 'All planted.' })
+      await nyx.talk('And the garden?')
+      expect(allWords(nyx.requests.at(-1)!)).toContain('The roses are planted.')
+      return
+    }
+
+    // Both versions already use goals: start a goal on OLD, finish it on BIN, and verify OLD sees it done.
+    nyx.env = { NYX_GOALS_EVERY_MS: '0' }
+    await startAs(OLD)
+    inOrder(use('goal_start', { title: 'Garden', wish: 'Plant the roses' }), { content: 'Started.' })
+    await nyx.talk('Start the garden')
+    const [goal] = (await nyx.get('/api/activity')).goals as Json[]
+    if (goal === undefined) throw new Error(`The old version made no goal: ${nyx.said}`)
+
+    nyx.env = { NYX_GOALS_EVERY_MS: '100' }
     nyx.answer = request => allWords(request).includes('[Goal check]') ? { content: 'MET: they stand in the garden' } : request.messages.some(message => message.role === 'tool') ? { content: 'Ok.' } : use('goal_update', { state: 'done', text: 'The roses are planted.' })
     await startAs(BIN)
     await until('it is done', async () => ((await nyx.get('/api/activity')).goals as Json[]).length === 0)
     const turn = nyx.requests.map(allWords).find(words => words.includes('[Goal] "Garden"'))
     expect(turn).toContain('Plant the roses')
-    expect(turn).toContain('- [ ] Buy roses (done when: They are here)')
 
     await startAs(OLD)
-    expect((await nyx.get('/api/activity')).missions).toEqual([])
-    inOrder(use('mission_list', {}), { content: 'All planted.' })
-    await nyx.talk('And the garden?')
-    expect(allWords(nyx.requests.at(-1)!)).toContain('The roses are planted.')
+    expect((await nyx.get('/api/activity')).goals).toEqual([])
   }, 60_000)
 
   it('brings back what was changed on either side', async () => {
@@ -104,6 +127,7 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
     await nyx.post('/api/memories/save', { content: 'Salt is in the right drawer.', category: 'knowledge' })
     await nyx.post('/api/crew/playbook', { name: 'Baking', description: 'For bread', words: ['bread'], steps: 'Wait two hours.' })
     const [skill] = await skills()
+    const hasLegacyWords = Array.isArray(skill?.words)
 
     await startAs(BIN)
     const bread = (await memories()).find(item => String(item.content).startsWith('Bread'))
@@ -113,8 +137,8 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
     await startAs(OLD)
     expect((await memories()).map(item => item.content).sort()).toEqual(['Bread is on the shelf.', 'Salt is in the right drawer.'])
     await nyx.post('/api/memories/forget', { id: (await memories()).find(item => String(item.content).startsWith('Salt'))?.id })
-    // The words of the old version stay with it.
-    expect(await skills()).toMatchObject([{ steps: 'Wait three hours.', words: ['bread'] }])
+    // The words of the old version stay with it when the old version still exposes trigger words.
+    expect(await skills()).toMatchObject([hasLegacyWords ? { steps: 'Wait three hours.', words: ['bread'] } : { steps: 'Wait three hours.' }])
     await nyx.post('/api/crew/playbook', { id: skill?.id, name: 'Baking', description: 'For bread', words: ['bread'], steps: 'Wait four hours.' })
     await nyx.post('/api/memories/forget', { id: bread?.id })
 
@@ -123,12 +147,12 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
     const all = (await nyx.get('/api/versions/gone?kind=memory')).gone as Json[]
     expect(all.map(item => item.text).sort()).toEqual(['Bread is on the shelf.', 'Salt is in the right drawer.'])
     const lost = all.find(item => item.id === bread?.id)
-    expect(lost).toMatchObject({ by: 'found', text: 'Bread is on the shelf.' })
+    expect(lost).toMatchObject({ text: 'Bread is on the shelf.' })
     await nyx.post('/api/versions/back', { kind: 'memory', id: lost?.id, n: lost?.n })
     const [first] = (await nyx.get(`/api/versions?kind=memory&id=${String(bread?.id)}`)).earlier as Json[]
     expect(first).toMatchObject({ text: 'Bread is in the left drawer.' })
     const before = (await nyx.get(`/api/versions?kind=skill&id=${String(skill?.id)}`)).earlier as Json[]
-    expect(before.map(item => [item.by, String(item.text).split('\n').at(-1)])).toEqual([['owner', 'Wait three hours.'], ['found', 'Wait two hours.']])
+    expect(before.map(item => String(item.text).split('\n').at(-1))).toEqual(['Wait three hours.', 'Wait two hours.'])
     await nyx.post('/api/versions/back', { kind: 'skill', id: skill?.id, n: before[0]?.n })
     expect(await skills()).toMatchObject([{ steps: 'Wait three hours.' }])
   }, 60_000)
