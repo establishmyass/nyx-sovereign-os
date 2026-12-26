@@ -124,4 +124,28 @@ describe('frontier anti-detect & fingerprint engine', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('isolates task-space checkpoints unambiguously (sales/a vs sales_a) and reports CDP stealth failures', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nyx-ego-iso-'))
+    const mgr1 = new EgoTaskSpaceManager(dir)
+    const a = mgr1.openOrResume('sales/a', 'https://a.example')
+    mgr1.humanTakeover('sales/a')
+
+    const mgr2 = new EgoTaskSpaceManager(dir)
+    const b = mgr2.openOrResume('sales_a', 'https://b.example')
+    expect(b.taskId).toBe('sales_a')
+    expect(b.takeoverState).toBe('agent')
+    expect(b.profileDir).not.toBe(a.profileDir)
+
+    const profile = createStealthProfile({ seed: 'fail-check' })
+    const res = await applyStealthToSession(
+      async () => { throw new Error('protocol rejected') },
+      'sess-fail',
+      profile,
+    )
+    expect(res.ok).toBe(false)
+    expect(res.applied).toHaveLength(0)
+    expect(res.failed).toHaveLength(3)
+    rmSync(dir, { recursive: true, force: true })
+  })
 })

@@ -288,29 +288,52 @@ export function buildStealthChromiumArgs(config: ChromiumLaunchConfig): string[]
 
 export type CdpSender = (method: string, params: Answer, session: string) => Promise<Answer>
 
+export interface StealthApplyFailure {
+  readonly method: string
+  readonly error: string
+}
+
+export interface StealthApplyResult {
+  readonly ok: boolean
+  readonly applied: readonly string[]
+  readonly failed: readonly StealthApplyFailure[]
+}
+
 /**
  * Apply coherent protocol-level CDP overrides to a target session.
  * Never calls `Runtime.enable` and never injects JS prototype patches.
+ * Returns per-command outcomes instead of silently swallowing protocol rejections.
  */
 export async function applyStealthToSession(
   send: CdpSender,
   session: string,
   profile: StealthProfile,
-): Promise<void> {
-  await Promise.all([
-    send('Emulation.setUserAgentOverride', {
+): Promise<StealthApplyResult> {
+  const commands: readonly (readonly [string, Answer])[] = [
+    ['Emulation.setUserAgentOverride', {
       userAgent: profile.userAgent,
       acceptLanguage: profile.acceptLanguage,
       platform: profile.userAgentMetadata.platform,
       userAgentMetadata: profile.userAgentMetadata,
-    }, session).catch(() => undefined),
-    send('Emulation.setTimezoneOverride', {
+    }],
+    ['Emulation.setTimezoneOverride', {
       timezoneId: profile.timezoneId,
-    }, session).catch(() => undefined),
-    send('Emulation.setLocaleOverride', {
+    }],
+    ['Emulation.setLocaleOverride', {
       locale: profile.locale,
-    }, session).catch(() => undefined),
-  ])
+    }],
+  ]
+  const applied: string[] = []
+  const failed: StealthApplyFailure[] = []
+  await Promise.all(commands.map(async ([method, params]) => {
+    try {
+      await send(method, params, session)
+      applied.push(method)
+    } catch (err) {
+      failed.push({ method, error: err instanceof Error ? err.message : String(err) })
+    }
+  }))
+  return { ok: failed.length === 0, applied, failed }
 }
 
 /**

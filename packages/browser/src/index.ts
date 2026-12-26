@@ -6,6 +6,7 @@ export { BrowserAwayError, type BrowserAddress } from './wire.ts'
 
 export {
   EgoTaskSpaceManager,
+  TASK_SPACE_CHECKPOINT_VERSION,
   buildCompactAXTree,
   keyboardPasteShortcut,
   type CompactAXNode,
@@ -33,6 +34,8 @@ export {
   type StealthMode,
   type StealthOptions,
   type StealthPlatform,
+  type StealthApplyFailure,
+  type StealthApplyResult,
   type StealthProfile,
   type UserAgentBrand,
   type UserAgentMetadata,
