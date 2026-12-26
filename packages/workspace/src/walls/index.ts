@@ -6,7 +6,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { connect, createServer as listenPlain, type AddressInfo, type Server as PlainServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -35,6 +35,17 @@ export interface WallOptions extends NetOptions {
   readonly bwrap?: string
 }
 
+/** After a power cut or a hard stop, the folder with the sockets is still there. The programs behind those walls ended with the app. */
+function clearLeftovers(): void {
+  for (const name of readdirSync(tmpdir())) {
+    const pid = Number(/^nyx-walls-(\d+)-\w+$/.exec(name)?.[1])
+    if (!Number.isSafeInteger(pid) || pid === process.pid) continue
+    try { process.kill(pid, 0) } catch (error) {
+      if ((error as { code?: unknown }).code === 'ESRCH') try { rmSync(join(tmpdir(), name), { recursive: true, force: true }) } catch { /* It belongs to somebody else. */ }
+    }
+  }
+}
+
 /** Walls can't stand here, and the words say why. */
 export class NoWallsError extends Error {}
 
@@ -57,7 +68,8 @@ export class WalledWorkspace extends DoorWorkspace {
     if (bwrap === undefined) throw new NoWallsError('Bubblewrap isn\'t installed here. It is the package "bubblewrap" of your system.')
     const why = whyNotFolder(resolve(options.root), options.homeDir, { isWorkspace: true })
     if (why !== undefined) throw new NoWallsError(`${why} Give her a folder of her own with NYX_WORKSPACE.`)
-    const sockets = mkdtempSync(join(tmpdir(), 'nyx-walls-'))
+    clearLeftovers()
+    const sockets = mkdtempSync(join(tmpdir(), `nyx-walls-${process.pid}-`))
     const workspace = new WalledWorkspace({ ...options, root: realpathSync(options.root) }, bwrap, sockets)
     try {
       await workspace.build()
