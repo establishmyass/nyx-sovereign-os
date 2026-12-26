@@ -3,7 +3,7 @@ import { AVATAR_ACCESSORIES, AVATAR_COLORS, AVATAR_SHAPES } from '@nyx-os/memory
 import { describe, expect, it } from 'vitest'
 // The app's own files, as the browser gets them.
 import { COLORS, EXTRAS, SHAPES, drawFace } from '../app/js/face-drawing.js'
-import { Hands, expressionFor, feel, feelingAt, idleBeat } from '../app/js/face-mood.js'
+import { Hands, expressionFor, feel, feelingAt, idleBeat, whoseEnd } from '../app/js/face-mood.js'
 import { t } from '../app/js/i18n.js'
 import { MEANING } from '../app/js/presets.js'
 
@@ -44,6 +44,11 @@ describe('her face', () => {
     expect(idleBeat(12, 3, 0)).not.toBe(idleBeat(12, -3, 0))
     expect(idleBeat(12, 0, 1)).toBeTypeOf('string')
   })
+})
+
+it('shows the end of whole work only, on the face of who did it', () => {
+  const ends = [['app-1'], ['app-with-coach--abc'], ['tm:coach:12345678'], ['goal:g1:2'], ['app-1:sub:coach:12345678'], ['app-1:sub:12345678', 'run_1']].map(([sessionId = '', parentId = '']) => whoseEnd({ sessionId, parentId }))
+  expect(ends).toEqual(['', 'coach', 'coach', '', undefined, undefined])
 })
 
 describe('a hand on her', () => {

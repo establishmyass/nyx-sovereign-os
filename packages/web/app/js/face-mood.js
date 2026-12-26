@@ -27,6 +27,9 @@ export function idleBeat(hour, feeling, chance) {
   return /** @type {string} */ (all[Math.min(all.length - 1, Math.floor(chance * all.length))])
 }
 
+/** Whose face shows how a run ended: the id of a helper, or '' for hers. A part of something that goes on is no end. @param {{ sessionId: string, parentId?: string }} run */
+export const whoseEnd = ({ sessionId, parentId = '' }) => parentId !== '' || sessionId.includes(':sub:') ? undefined : /^(?:app-with-(.+)--[^-]+|tm:([^:]+):.+)$/.exec(sessionId)?.slice(1).find(Boolean) ?? ''
+
 export const LONG_PRESS = 380
 const DOUBLE = 300
 const COMBO = 1200
