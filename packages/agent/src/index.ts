@@ -45,3 +45,20 @@ export {
   type SandboxMode,
   type WorkspaceFile,
 } from '@nyx-os/workspace'
+
+export {
+  AdaptiveContextEngine,
+  estimateTokens,
+  resolveModelContextProfile,
+  type AnchoredFoldNote,
+  type ContextEvent,
+  type ModelContextProfile,
+} from './context-engine.ts'
+export {
+  FamilyWorkerOrchestrator,
+  filterRoleConditionedContext,
+  type BackgroundWorkerState,
+  type FamilySubBotProfile,
+  type WorkerRunner,
+  type WorkerStatus,
+} from './worker-orchestrator.ts'
