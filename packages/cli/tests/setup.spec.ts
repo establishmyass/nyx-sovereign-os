@@ -160,6 +160,21 @@ describe('nyx setup', () => {
     for (const url of ['https://agent.example.com', 'https://localhost', 'http://localhost:3080']) expect(await missingParts({ homeDir, env: { ...env, NYX_PUBLIC_URL: url } })).toContain('a domain')
   })
 
+  it('takes a model that the owner added in the app for one, and leaves it alone', async () => {
+    await withNyx((os) => {
+      os.router.upsertCustomProvider({ id: 'at-home', name: 'My own model', protocol: 'openai', baseUrl: 'http://127.0.0.1:9/v1', models: ['small'] })
+      os.router.setRoleRoute('coordinator', { primaryRoute: 'at-home/small' })
+    })
+    expect(await missingParts({ homeDir, env })).toEqual(['a domain', 'a password'])
+    await answer([''], { part: 'model' })
+    await withNyx((os) => {
+      expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('at-home/small')
+      os.router.removeCustomProvider('at-home')
+    })
+    // Keeping it was no choice to go without one.
+    expect(await missingParts({ homeDir, env })).toContain('an AI model')
+  })
+
   it('needs no domain on the owner\'s own computer', async () => {
     await answer(['', ...OWNER, '', '', '', '', '', ''], { env: { ...env, NYX_DOMAIN_IN_APP: '' } })
     expect(screen).not.toContain('A record')

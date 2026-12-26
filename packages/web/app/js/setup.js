@@ -8,6 +8,7 @@ import { startChat } from './home.js'
 import { t } from './i18n.js'
 import { bar, group, page, row, selectRow, switchRow } from './parts.js'
 import { IDEAS } from './plans.js'
+import { telegramScreen } from './telegram.js'
 
 /** @typedef {{ id: string, state: 'works' | 'weak' | 'broken' | 'untried' | 'missing', words: string, at?: number, said?: string }} Step */
 /** @typedef {{ data: any, step: Step, show: (step?: Step) => void, reload: () => Promise<void> }} Tools */
@@ -159,6 +160,8 @@ let tryStep = async () => { throw new Error('Nothing is open.') }
 
 export function setupScreen() {
   const wanted = new URLSearchParams(location.search).get('step')
+  // The first screen of the app leads here when the bot stopped working.
+  if (wanted === 'telegram') return telegramScreen()
   return STEPS.some(step => step.id === wanted) ? oneStep(/** @type {string} */ (wanted)) : overview()
 }
 
