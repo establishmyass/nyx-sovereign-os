@@ -24,7 +24,6 @@
     "@nyx-os/mesh": "workspace:*",
     "@nyx-os/coding": "workspace:*",
     "@nyx-os/voice": "workspace:*",
-    "@nyx-os/goals": "workspace:*",
     "@nyx-os/pulse": "workspace:*",
     "@nyx-os/router": "workspace:*",
     "@nyx-os/sentinel": "workspace:*",

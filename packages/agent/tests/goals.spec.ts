@@ -5,8 +5,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { AbilityRegistry, NyxKernel, SettingsStore, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
 import { NyxPulseService } from '@nyx-os/pulse'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NyxGoalsService, type GoalStep, type GoalTurn, type NyxGoalsOptions } from '../src/index.ts'
-import { readVerdict } from '../src/words.ts'
+import { NyxGoalsService, type GoalStep, type GoalTurn, type NyxGoalsOptions } from '../src/goals/index.ts'
+import { readVerdict } from '../src/goals/words.ts'
 
 type Play = (turn: GoalTurn, update: (args: object) => Promise<string>) => Promise<string> | string
 const step = (output: string, tool = 'bash_exec', ok = true): GoalStep => ({ tool, input: '{}', output, ok })
