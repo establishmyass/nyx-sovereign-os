@@ -56,14 +56,15 @@ export function nowStrip() {
     if (next === shown) return
     shown = next
     if (all.length === 0) { el.replaceChildren(); return }
-    // A press on something in the strip leaves the keyboard where it was.
-    const focused = el.contains(document.activeElement) ? document.activeElement?.getAttribute('aria-label') ?? '' : ''
+    // The numbers change while somebody goes through the strip, and the keyboard stays where it was.
+    const nameOf = (/** @type {Element} */ item) => item.getAttribute('aria-label') ?? item.getAttribute('href') ?? item.tagName
+    const focused = document.activeElement !== null && el.contains(document.activeElement) ? nameOf(document.activeElement) : ''
     const asking = all.filter(work => work.state === 'asks').length
     el.replaceChildren(h('details.fold.card', { open: localStorage.getItem('nyx.now') !== 'closed', ontoggle: (/** @type {any} */ event) => { if (event.target.open) localStorage.removeItem('nyx.now'); else localStorage.setItem('nyx.now', 'closed') } },
       h('summary.row', {}, h('span.dotted.busy'), h('span.main', {}, h('b', {}, 'At work now')), asking > 0 ? h('span.badge', { role: 'img', 'aria-label': `${asking} waiting for you` }, String(asking)) : h('span.value', {}, String(all.length)), icon('arrow')),
       all.slice(0, MOST).map(row),
       all.length > MOST ? h('a.row.more', { href: '/activity', data: { nav: '1' } }, 'Show all') : ''))
-    if (focused !== '') /** @type {HTMLElement | undefined} */ ([...el.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === focused))?.focus()
+    if (focused !== '') /** @type {HTMLElement | undefined} */ ([...el.querySelectorAll('summary, a, button')].find(item => nameOf(item) === focused))?.focus()
   }
   // Steps come without an event, so the numbers are read again while something runs.
   const timer = setInterval(() => { if (document.visibilityState === 'visible' && el.childElementCount > 0) void loadHome() }, 8000)
