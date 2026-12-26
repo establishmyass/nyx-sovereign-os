@@ -17,6 +17,6 @@ describe('reading outside text with a model that has no tools', () => {
 
   it('takes nothing else for an answer', async () => {
     for (const answer of ['I ran it.', '[]', 'null', '{"vendor":"Acme"}', '{"vendor":"Acme","totalUsd":"420"}', '{"vendor":["Acme"],"totalUsd":1}']) await expect(read(answer), answer).rejects.toThrow('The reader')
-    await expect(read('{}', { name: 'proto', fields: { toString: { type: 'string', required: true } } })).rejects.toThrow('left out')
+    await expect(read('{}', { name: 'proto', fields: { toString: { type: 'string' as const, required: true } } })).rejects.toThrow('left out')
   })
 })

@@ -162,7 +162,7 @@ const ZH = {
   'Programs that write code by themselves. She gives them larger tasks in your projects.': '能自己写代码的程序。她会把你项目里较大的任务交给它们。',
   'Lets Claude Code, Codex or another coding agent work on a copy of a project, and looks over what comes back.': '让 Claude Code、Codex 或其他编程助手在项目的副本上工作，并检查它们的成果。',
   'Works on it': '进行中',
-  'This works where she has a container of her own, as on a server that was set up with the install script. There such a program gets nothing of yours but the project.': '这需要她有自己的容器，例如用安装脚本设置的服务器。在那里，这类程序除了项目之外得不到你的任何东西。',
+  'This works where her programs are kept apart: in a container, as on a server that was set up with the install script, or behind walls on a Linux computer. There such a program gets nothing of yours but the project.': '这需要她的程序被隔开：在容器里，例如用安装脚本设置的服务器；或者在 Linux 电脑上隔在墙后。在那里，这类程序除了项目之外得不到您的任何东西。',
   'Each of them is a program of its maker. It works on a copy of one project, apart from her memory and your keys, and she looks its work over before it counts. Before one gets to see a project for the first time, she asks you.': '它们都是各自公司的程序，只在一个项目的副本上工作，接触不到她的记忆和你的密钥。成果要经她检查才算数。第一次把某个项目交给它们之前，她会先问你。',
   'Get a key': '获取密钥',
   'New key, or empty to remove the one from before': '新密钥，留空则移除之前的',

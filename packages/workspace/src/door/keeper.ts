@@ -195,7 +195,7 @@ async function installAgain(): Promise<void> {
   await install(missing).catch(async () => { for (const name of missing) await install([name]).catch((error: unknown) => { note(`${name}: ${error instanceof Error ? error.message.slice(-300) : String(error)}`) }) })
 }
 
-const status = (): DoorStatus => ({ isSeparate: isProven, problem, boot, freeBytes: freeBytes(), packages: wanted() })
+const status = (): DoorStatus => ({ isSeparate: isProven, problem, boot, freeBytes: freeBytes(), packages: wanted(), inward: INWARD_PORT })
 
 async function readSmall(req: IncomingMessage): Promise<string> {
   let said = ''
