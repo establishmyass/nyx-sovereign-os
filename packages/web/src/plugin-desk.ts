@@ -283,7 +283,11 @@ export class PluginDesk {
       where: transport === 'http' ? address?.host ?? '' : lineOf(plugin),
       isProgram: transport === 'stdio', place: transport !== 'stdio' || !this.forge().keepsProgramsApart ? '' : config.isBesideHer === true ? 'beside-her' : 'workspace', isSignedIn: config.isSignedIn === true, way, pick: PLUGIN_PICKS.find(item => item.address === config.url)?.id ?? '',
       tools: tools.map(tool => ({ name: tool.name, about: firstWords(tool.description) })),
-      ...(waiting === undefined ? {} : { changes: { pin: pinOf(waiting), tools: changedTools(tools, waiting).map(({ name, before, now }) => ({ name, before: wholeText(before), now: wholeText(now) })) } }),
+      ...(waiting === undefined ? {} : { changes: { pin: pinOf(waiting), tools: changedTools(tools, waiting).map(({ name, before, now }) => {
+        // What it takes is hard to read, so it only stands there when it isn't the same any more.
+        const isSame = before !== undefined && now !== undefined && pinOf([{ ...before, description: '' }]) === pinOf([{ ...now, description: '' }])
+        return { name, before: wholeText(before, isSame), now: wholeText(now, isSame) }
+      }) } }),
     }
   }
 
@@ -486,7 +490,7 @@ const A_KEY = /\{\{secret:([A-Z0-9_]+)\}\}/g
 /** The command of a program as the owner may see it, without its keys. */
 const lineOf = ({ config }: McpServerRecord): string => [config.command, ...config.args ?? []].join(' ').replace(A_KEY, '…')
 /** Every word of a tool that she would read, because an order can stand in any of them. */
-const wholeText = (tool: McpToolDescriptor | undefined): string => tool === undefined ? '' : [tool.description, ...(Object.keys(tool.inputSchema).length === 0 ? [] : [JSON.stringify(tool.inputSchema, null, 1)])].join('\n\n').trim()
+const wholeText = (tool: McpToolDescriptor | undefined, isSameInput: boolean): string => tool === undefined ? '' : [tool.description, ...(isSameInput || Object.keys(tool.inputSchema).length === 0 ? [] : [JSON.stringify(tool.inputSchema, null, 1)])].join('\n\n').trim()
 const isRefused = ({ lastError }: McpServerRecord): boolean => lastError.startsWith('The plugin answered 401 ')
 const isOver = ({ since }: { readonly since: number }): boolean => Date.now() - since > TEN_MINUTES
 
