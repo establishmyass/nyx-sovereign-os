@@ -4,6 +4,11 @@ import { PAGE_READERS, SEARCH_MAKERS } from '../src/index.ts'
 
 /** What each service answers, in the form that its own documentation shows. */
 const ANSWERS: Readonly<Record<string, { url: RegExp, isSent: (init: RequestInit, url: URL) => boolean, answer: () => Response, found: object }>> = {
+  keenable: {
+    url: /^https:\/\/api\.keenable\.ai\/v1\/search$/, isSent: (init) => { const body = JSON.parse(String(init.body)); return (init.headers as Record<string, string>).authorization === 'Bearer a-key' && body.query === 'tea shops' && body.max_results === 3 && body.recency === 'week' },
+    answer: () => Response.json({ results: [{ title: 'Tea', url: 'https://tea.example/', content: 'Green tea', published_at: '2026-12-20' }] }),
+    found: { title: 'Tea', url: 'https://tea.example/', extract: 'Green tea', date: '2026-12-20' },
+  },
   searxng: {
     url: /^http:\/\/search\.home\/search\?/, isSent: (_init, url) => url.searchParams.get('q') === 'tea shops' && url.searchParams.get('time_range') === 'week',
     answer: () => Response.json({ results: [{ title: 'Tea', url: 'https://tea.example/', content: 'Green tea', publishedDate: '2026-12-20T10:00:00' }] }),
@@ -55,7 +60,7 @@ describe.each(SEARCH_MAKERS.map(maker => [maker.name, maker] as const))('%s fill
   it('asks for all days without a wish', async () => {
     const bodies: string[] = []
     await maker.search({ ...question, recent: undefined }, { key, reach: async (address, init = {}) => { bodies.push(`${address} ${String(init.body)}`); return answer() } })
-    expect(bodies[0]).not.toMatch(/time_range|freshness|startPublished|tbs|df=/)
+    expect(bodies[0]).not.toMatch(/time_range|freshness|startPublished|tbs|df=|recency/)
   })
 
   it.each([[401, /refused the key|format "json"|DuckDuckGo/], [403, /refused the key|format "json"|DuckDuckGo/], [429, /too many searches|DuckDuckGo/], [402, /no credit|DuckDuckGo/], [500, /answered with 500|DuckDuckGo/]])('says in plain words what a %i means', async (status, words) => {
@@ -77,6 +82,8 @@ it('keeps the name and password of the owner\'s own search server out of its add
 
 describe('the services that read a page', () => {
   it.each([
+    ['keenable', { title: 'Tea shop', markdown: '# Tea\nGreen' }, { title: 'Tea shop', text: '# Tea\nGreen' }],
+    ['keenable', { title: 'Tea shop', markdown: '' }, undefined],
     ['firecrawl', { data: { markdown: '# Tea\nGreen', metadata: { title: 'Tea shop', statusCode: 200 } } }, { title: 'Tea shop', text: '# Tea\nGreen' }],
     ['firecrawl', { data: { markdown: 'Not found', metadata: { statusCode: 404 } } }, undefined],
     ['firecrawl', { success: false }, undefined],
@@ -91,6 +98,6 @@ describe('the services that read a page', () => {
 })
 
 it('offers the owner first what is free, and tries a key without anything else answering for it', async () => {
-  expect(searchChoices(SEARCH_MAKERS).map(({ name }) => name)).toEqual(['TAVILY_API_KEY', 'FIRECRAWL_API_KEY', 'BRAVE_API_KEY', 'EXA_API_KEY', 'SEARXNG_URL'])
+  expect(searchChoices(SEARCH_MAKERS).map(({ name }) => name)).toEqual(['KEENABLE_API_KEY', 'TAVILY_API_KEY', 'FIRECRAWL_API_KEY', 'BRAVE_API_KEY', 'EXA_API_KEY', 'SEARXNG_URL'])
   expect((await trySearchKey(SEARCH_MAKERS, 'SEARXNG_URL', 'http://127.0.0.1:9/')).works).toBe(false)
 })

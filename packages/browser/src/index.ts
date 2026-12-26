@@ -13,3 +13,27 @@ export {
   type TakeoverState,
   type TaskSpaceCheckpoint,
 } from './ego-bridge.ts'
+
+export {
+  StealthDomainRouter,
+  applyStealthToSession,
+  bezierMousePath,
+  buildStealthChromiumArgs,
+  createStealthProfile,
+  detectBotChallenge,
+  humanClickDwellMs,
+  humanKeyDelayMs,
+  resolveBrowserBinary,
+  type AntiDetectBackend,
+  type BotChallengeMatch,
+  type CdpSender,
+  type ChromiumLaunchConfig,
+  type DomainStealthStats,
+  type Point2D,
+  type StealthMode,
+  type StealthOptions,
+  type StealthPlatform,
+  type StealthProfile,
+  type UserAgentBrand,
+  type UserAgentMetadata,
+} from './stealth.ts'
