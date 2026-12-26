@@ -44,6 +44,23 @@ export interface CompanionSessionSnapshot {
   readonly updatedAt: number
 }
 
+const MAX_OVERLAY_ANNOTATIONS = 32
+
+function cloneAnnotation(item: OverlayAnnotation): OverlayAnnotation {
+  return {
+    id: String(item.id).slice(0, 64),
+    kind: item.kind,
+    bounds: {
+      x: Number.isFinite(item.bounds.x) ? item.bounds.x : 0,
+      y: Number.isFinite(item.bounds.y) ? item.bounds.y : 0,
+      width: Number.isFinite(item.bounds.width) ? Math.max(0, item.bounds.width) : 0,
+      height: Number.isFinite(item.bounds.height) ? Math.max(0, item.bounds.height) : 0,
+    },
+    ...(item.label !== undefined ? { label: String(item.label).slice(0, 120) } : {}),
+    ...(item.accent !== undefined ? { accent: item.accent } : {}),
+  }
+}
+
 /**
  * Host-side controller for a paired Local Companion Daemon enforcing human-outranks-agent
  * safety guarantees (physical mouse move or double-Escape immediately halts agent actions).
@@ -52,7 +69,7 @@ export class LocalCompanionController {
   private state: CompanionControlState = 'idle'
   private lastYieldReason: string | undefined
   private annotations: OverlayAnnotation[] = []
-  private lastEscAt = 0
+  private lastEscAt: number | undefined
   private readonly deviceId: string
   private readonly os: CompanionOs
 
@@ -62,9 +79,41 @@ export class LocalCompanionController {
   }
 
   startAgentSession(): CompanionSessionSnapshot {
+    if (this.state === 'emergency_stopped') {
+      throw new Error('Companion is emergency stopped. Call resetEmergencyStop() explicitly before starting a new agent session.')
+    }
     this.state = 'agent_active'
     this.lastYieldReason = undefined
     return this.snapshot()
+  }
+
+  /** Pause active agent control cleanly without triggering emergency lock. */
+  pause(reason = 'Paused by owner.', now = Date.now()): CompanionSessionSnapshot {
+    if (this.state === 'agent_active') {
+      this.state = 'idle'
+      this.lastYieldReason = reason
+      this.annotations = []
+    }
+    return this.snapshot(now)
+  }
+
+  /** Immediately halt companion control and require explicit human reset before resuming. */
+  emergencyStop(reason = 'Emergency stopped by owner.', now = Date.now()): CompanionSessionSnapshot {
+    this.state = 'emergency_stopped'
+    this.lastYieldReason = reason
+    this.annotations = []
+    this.lastEscAt = undefined
+    return this.snapshot(now)
+  }
+
+  /** Explicitly clear an emergency stop back to `idle` after human review. */
+  resetEmergencyStop(now = Date.now()): CompanionSessionSnapshot {
+    if (this.state === 'emergency_stopped') {
+      this.state = 'idle'
+      this.lastYieldReason = undefined
+      this.lastEscAt = undefined
+    }
+    return this.snapshot(now)
   }
 
   /** Triggered by native Rust input hook whenever the human moves the physical mouse or types. */
@@ -79,26 +128,53 @@ export class LocalCompanionController {
 
   /** Double-Escape within 600ms triggers an immediate hard emergency stop. */
   onEscapeKey(now = Date.now()): CompanionSessionSnapshot {
-    if (now - this.lastEscAt <= 600) {
+    const ts = Number.isFinite(now) ? now : Date.now()
+    if (this.lastEscAt !== undefined && ts >= this.lastEscAt && ts - this.lastEscAt <= 600) {
       this.state = 'emergency_stopped'
       this.lastYieldReason = 'Emergency stopped by double-Escape.'
       this.annotations = []
-      this.lastEscAt = 0
+      this.lastEscAt = undefined
     } else {
-      this.lastEscAt = now
+      this.lastEscAt = ts
     }
-    return this.snapshot(now)
+    return this.snapshot(ts)
   }
 
-  /** Guard every desktop action: refuses execution unless control state is `agent_active`. */
+  /** Guard every desktop action: refuses execution unless control state is `agent_active` and action payload is well-formed. */
   assertCanAct(action: CompanionAction): void {
     if (this.state !== 'agent_active') {
       throw new Error(`Companion action "${action.kind}" blocked: control state is "${this.state}"${this.lastYieldReason ? ` (${this.lastYieldReason})` : ''}.`)
     }
+    switch (action.kind) {
+      case 'click_element':
+        if (typeof action.elementId !== 'string' || action.elementId.trim() === '') {
+          throw new Error('Companion action "click_element" requires a non-empty elementId.')
+        }
+        break
+      case 'type_text':
+        if (typeof action.text !== 'string' || action.text.length === 0) {
+          throw new Error('Companion action "type_text" requires non-empty text.')
+        }
+        break
+      case 'hotkey':
+        if (!Array.isArray(action.keys) || action.keys.length === 0 || action.keys.some(k => typeof k !== 'string' || k.trim() === '')) {
+          throw new Error('Companion action "hotkey" requires a non-empty keys list.')
+        }
+        break
+      case 'scroll':
+        if (typeof action.deltaY !== 'number' || !Number.isFinite(action.deltaY)) {
+          throw new Error('Companion action "scroll" requires a finite deltaY.')
+        }
+        break
+      case 'capture_delta':
+        break
+    }
   }
 
   setAnnotations(items: readonly OverlayAnnotation[]): CompanionSessionSnapshot {
-    this.annotations = this.state === 'agent_active' ? [...items] : []
+    this.annotations = this.state === 'agent_active'
+      ? items.slice(0, MAX_OVERLAY_ANNOTATIONS).map(cloneAnnotation)
+      : []
     return this.snapshot()
   }
 
@@ -108,8 +184,8 @@ export class LocalCompanionController {
       os: this.os,
       state: this.state,
       ...(this.lastYieldReason !== undefined ? { lastYieldReason: this.lastYieldReason } : {}),
-      activeAnnotations: [...this.annotations],
-      updatedAt: now,
+      activeAnnotations: this.annotations.map(cloneAnnotation),
+      updatedAt: Number.isFinite(now) ? now : Date.now(),
     }
   }
 }

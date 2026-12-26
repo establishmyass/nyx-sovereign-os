@@ -20,8 +20,19 @@ export type HttpPostFn = (url: string, headers: Readonly<Record<string, string>>
 export type VisualDispatchFn = (platform: ChannelPlatform, targetId: string, text: string) => Promise<{ ok: boolean; id?: string; error?: string }>
 
 const defaultHttpPost: HttpPostFn = async (url, headers, body) => {
-  const res = await fetch(url, { method: 'POST', headers: { ...headers }, body })
-  return { ok: res.ok, status: res.status, text: await res.text() }
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { ...headers },
+    body,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {})
+    return { ok: false, status: res.status, text: 'Redirect blocked to prevent credential leakage.' }
+  }
+  const text = (await res.text()).slice(0, 4096)
+  return { ok: res.ok, status: res.status, text }
 }
 
 /** L1: WhatsApp Cloud API adapter. */
@@ -98,7 +109,14 @@ export class QqOneBotAdapter implements ChannelBusAdapter {
     const base = (this.secret('ONEBOT_API_URL') ?? '').replace(/\/+$/, '')
     const token = this.secret('ONEBOT_ACCESS_TOKEN')
     const isGroup = req.targetId.startsWith('group:')
-    const numericId = Number(req.targetId.replace(/^(?:group|private):/, ''))
+    const stripped = req.targetId.replace(/^(?:group|private):/, '').trim()
+    if (!/^\d+$/.test(stripped)) {
+      return { ok: false, layerUsed: this.layer, error: `Invalid QQ numeric targetId "${req.targetId}".` }
+    }
+    const numericId = Number(stripped)
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+      return { ok: false, layerUsed: this.layer, error: `QQ targetId "${req.targetId}" exceeds safe integer bounds.` }
+    }
     const endpoint = isGroup ? `${base}/send_group_msg` : `${base}/send_private_msg`
     const payload = isGroup ? { group_id: numericId, message: req.text } : { user_id: numericId, message: req.text }
     const res = await this.post(
@@ -132,9 +150,18 @@ export class GenericWebhookAdapter implements ChannelBusAdapter {
   constructor(private readonly secret: SecretLookup, private readonly post: HttpPostFn = defaultHttpPost) {}
   isConfigured(): boolean { return Boolean(this.secret('NYX_OUTBOUND_WEBHOOK_URL')) }
   async send(req: ChannelOutboundRequest): Promise<ChannelSendResult> {
-    const url = this.secret('NYX_OUTBOUND_WEBHOOK_URL') ?? ''
+    const url = (this.secret('NYX_OUTBOUND_WEBHOOK_URL') ?? '').trim()
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      return { ok: false, layerUsed: this.layer, error: 'Configured webhook URL is invalid.' }
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, layerUsed: this.layer, error: 'Configured webhook URL must use http or https.' }
+    }
     const res = await this.post(
-      url,
+      parsed.href,
       { 'content-type': 'application/json' },
       JSON.stringify({ targetId: req.targetId, text: req.text, replyToId: req.replyToId }),
     )

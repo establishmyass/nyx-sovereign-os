@@ -10,18 +10,24 @@ interface ChatMessage {
 }
 
 interface WorkerCard {
-  readonly id: string
+  readonly workerId: string
   readonly botId: string
   readonly goal: string
   readonly status: 'queued' | 'running' | 'paused_for_human' | 'completed' | 'failed' | 'cancelled'
-  readonly steeringNotes?: readonly string[]
+  readonly progressNote?: string
+  readonly steeringQueue?: readonly string[]
 }
 
 interface SubBotCard {
-  readonly id: string
+  readonly botId: string
   readonly name: string
   readonly role: string
-  readonly memoryScope: string
+  readonly mission?: string
+  readonly sharedHome?: {
+    readonly memoryNamespace?: string
+    readonly workspaceRoot?: string
+    readonly browserPoolId?: string
+  }
 }
 
 interface MemoryNode {
@@ -34,7 +40,7 @@ interface MemoryNode {
 interface MemoryCommit {
   readonly hash: string
   readonly message: string
-  readonly timestamp?: string
+  readonly date?: string
 }
 
 interface ChannelAdapterInfo {
@@ -64,13 +70,23 @@ const NAV_ITEMS: readonly { readonly id: NavView; readonly label: string; readon
   { id: 'settings', label: '安全 & 设置', code: '05' },
 ]
 
-async function safeJson<T>(url: string, init?: RequestInit): Promise<T | null> {
+interface JsonFetchResult<T> {
+  readonly ok: boolean
+  readonly status: number
+  readonly data: T | null
+  readonly error?: string
+}
+
+async function safeJson<T>(url: string, init?: RequestInit): Promise<JsonFetchResult<T>> {
   try {
     const res = await fetch(url, { credentials: 'same-origin', ...init })
-    if (!res.ok) return null
-    return (await res.json()) as T
-  } catch {
-    return null
+    const parsed = await res.json().catch(() => null) as (T & { error?: string }) | null
+    if (!res.ok) {
+      return { ok: false, status: res.status, data: parsed, error: parsed?.error ?? `HTTP ${res.status}` }
+    }
+    return { ok: true, status: res.status, data: parsed }
+  } catch (err) {
+    return { ok: false, status: 0, data: null, error: err instanceof Error ? err.message : 'Network error' }
   }
 }
 
@@ -109,23 +125,23 @@ export function App() {
       safeJson<{ active: string; presets: AutonomyPresetInfo[] }>('/api/autonomy/presets'),
       safeJson<{ companion: CompanionSnapshot | null }>('/api/companion/status'),
     ])
-    if (nyxInfo?.persona?.agentName) setAgentName(nyxInfo.persona.agentName)
-    if (nyxInfo?.avatar) setAvatarLook(nyxInfo.avatar)
-    if (conv?.messages) setMessages(conv.messages)
-    if (w?.workers) setWorkers(w.workers)
-    if (f?.bots) setBots(f.bots)
-    if (m?.nodes) setMemoryNodes(m.nodes)
-    if (m?.history) setMemoryHistory(m.history)
-    if (c?.adapters) setAdapters(c.adapters)
-    if (p?.presets) {
-      setPresets(p.presets)
-      setActivePreset(p.active)
+    if (nyxInfo.data?.persona?.agentName) setAgentName(nyxInfo.data.persona.agentName)
+    if (nyxInfo.data?.avatar) setAvatarLook(nyxInfo.data.avatar)
+    if (conv.data?.messages) setMessages(conv.data.messages)
+    if (w.data?.workers) setWorkers(w.data.workers)
+    if (f.data?.bots) setBots(f.data.bots)
+    if (m.data?.nodes) setMemoryNodes(m.data.nodes)
+    if (m.data?.history) setMemoryHistory(m.data.history)
+    if (c.data?.adapters) setAdapters(c.data.adapters)
+    if (p.data?.presets) {
+      setPresets(p.data.presets)
+      setActivePreset(p.data.active)
     }
-    if (comp?.companion) setCompanion(comp.companion)
+    if (comp.data?.companion) setCompanion(comp.data.companion)
 
-    const waiting = (homeData?.waiting ?? 0) > 0
-    const runningWorkers = (w?.workers ?? []).some(item => item.status === 'running')
-    const busyChat = (conv?.openRuns?.length ?? 0) > 0 || Boolean(homeData?.chats?.some(chat => chat.isBusy))
+    const waiting = (homeData.data?.waiting ?? 0) > 0
+    const runningWorkers = (w.data?.workers ?? []).some(item => item.status === 'running')
+    const busyChat = (conv.data?.openRuns?.length ?? 0) > 0 || Boolean(homeData.data?.chats?.some(chat => chat.isBusy))
     setAvatarState(waiting ? 'attention' : runningWorkers ? 'working' : busyChat ? 'thinking' : 'idle')
   }
 
@@ -157,7 +173,10 @@ export function App() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: sessionId(), text }),
       })
-      if (res?.ok === false) setStatusNote(res.error ?? 'Message failed')
+      if (!res.ok || res.data?.ok === false) {
+        setChatInput(text)
+        setStatusNote(res.error ?? res.data?.error ?? 'Message failed')
+      }
       await refreshAll()
     } finally {
       setSendingChat(false)
@@ -168,26 +187,31 @@ export function App() {
     const instruction = (steerInputs()[workerId] ?? '').trim()
     if (!instruction) return
     setSteerInputs(prev => ({ ...prev, [workerId]: '' }))
-    const res = await safeJson<{ ok?: boolean }>('/api/workers/steer', {
+    const res = await safeJson<{ ok?: boolean; error?: string }>('/api/workers/steer', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ workerId, instruction }),
     })
-    if (res?.ok) {
+    if (res.ok && res.data?.ok) {
       setStatusNote(`已发送纠偏指令至 ${workerId}`)
       await refreshAll()
+    } else {
+      setSteerInputs(prev => ({ ...prev, [workerId]: instruction }))
+      setStatusNote(res.error ?? res.data?.error ?? '纠偏指令发送失败')
     }
   }
 
   const cancelWorker = async (workerId: string) => {
-    const res = await safeJson<{ ok?: boolean }>('/api/workers/cancel', {
+    const res = await safeJson<{ ok?: boolean; error?: string }>('/api/workers/cancel', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ workerId }),
     })
-    if (res?.ok) {
+    if (res.ok && res.data?.ok) {
       setStatusNote(`已取消任务 ${workerId}`)
       await refreshAll()
+    } else {
+      setStatusNote(res.error ?? res.data?.error ?? '取消任务失败')
     }
   }
 
@@ -196,7 +220,7 @@ export function App() {
     const uri = newMemUri().trim()
     const l0Abstract = newMemAbstract().trim()
     if (!uri || !l0Abstract) return
-    const res = await safeJson<{ ok?: boolean }>('/api/memory-tree/retain', {
+    const res = await safeJson<{ ok?: boolean; error?: string }>('/api/memory-tree/retain', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -207,44 +231,57 @@ export function App() {
         l2Detail: newMemDetail().trim() || l0Abstract,
       }),
     })
-    if (res?.ok) {
+    if (res.ok && res.data?.ok) {
       setNewMemAbstract('')
       setNewMemDetail('')
       setStatusNote(`已写入记忆节点 ${uri}`)
       await refreshAll()
+    } else {
+      setStatusNote(res.error ?? res.data?.error ?? '记忆写入失败')
     }
   }
 
   const rollbackMemory = async (hash: string) => {
-    const res = await safeJson<{ ok?: boolean }>('/api/memory-tree/rollback', {
+    const res = await safeJson<{ ok?: boolean; error?: string }>('/api/memory-tree/rollback', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ hash }),
     })
-    if (res?.ok) {
+    if (res.ok && res.data?.ok) {
       setStatusNote(`记忆树已回滚至 ${hash.slice(0, 7)}`)
       await refreshAll()
+    } else {
+      setStatusNote(res.error ?? res.data?.error ?? '记忆回滚失败')
     }
   }
 
   const triggerCompanionStop = async () => {
-    const res = await safeJson<{ ok?: boolean; companion?: CompanionSnapshot }>('/api/companion/stop', {
+    const res = await safeJson<{ ok?: boolean; companion?: CompanionSnapshot; error?: string }>('/api/companion/stop', {
       method: 'POST',
     })
-    if (res?.companion) {
-      setCompanion(res.companion)
+    if (res.ok && res.data?.companion) {
+      setCompanion(res.data.companion)
       setStatusNote('本地伴侣已触发急停 (Esc x2)')
+      await refreshAll()
+    } else {
+      setStatusNote(res.error ?? res.data?.error ?? '急停失败')
     }
   }
 
   const selectPreset = async (id: string) => {
+    const previous = activePreset()
     setActivePreset(id)
-    const res = await safeJson<{ ok?: boolean }>('/api/autonomy/preset', {
+    const res = await safeJson<{ ok?: boolean; error?: string }>('/api/autonomy/preset', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id }),
     })
-    if (res?.ok) setStatusNote(`权限档位已切换为 ${id}`)
+    if (res.ok && res.data?.ok) {
+      setStatusNote(`权限档位已切换为 ${id}`)
+    } else {
+      setActivePreset(previous)
+      setStatusNote(res.error ?? res.data?.error ?? '切换权限档位失败')
+    }
   }
 
   return (
@@ -328,13 +365,13 @@ export function App() {
                       <input
                         type="text"
                         placeholder="中途纠偏指令 (Mid-run steering)..."
-                        value={steerInputs()[w.id] ?? ''}
-                        onInput={e => setSteerInputs(prev => ({ ...prev, [w.id]: e.currentTarget.value }))}
+                        value={steerInputs()[w.workerId] ?? ''}
+                        onInput={e => setSteerInputs(prev => ({ ...prev, [w.workerId]: e.currentTarget.value }))}
                       />
-                      <button type="button" onClick={() => void sendSteer(w.id)}>
+                      <button type="button" onClick={() => void sendSteer(w.workerId)}>
                         Steering
                       </button>
-                      <button type="button" class="danger" onClick={() => void cancelWorker(w.id)}>
+                      <button type="button" class="danger" onClick={() => void cancelWorker(w.workerId)}>
                         Cancel
                       </button>
                     </div>
@@ -353,7 +390,7 @@ export function App() {
                 {(b) => (
                   <div class="nyx-worker-card">
                     <strong>{b.name}</strong>
-                    <p class="nyx-muted">{b.role} · scope: {b.memoryScope}</p>
+                    <p class="nyx-muted">{b.role} · id: {b.botId} · scope: {b.sharedHome?.memoryNamespace ?? 'shared'}</p>
                   </div>
                 )}
               </For>

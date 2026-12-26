@@ -47,6 +47,7 @@ import {
   validateForgedToolInput,
   whyAsk,
 } from './executor.ts'
+import { McpToolPinStore } from './mcp-pinning.ts'
 import { PluginSignIns } from './mcp-sign-in.ts'
 import {
   HELLO,
@@ -214,6 +215,7 @@ export class NyxForgeService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private readonly mountedDisposers = new Map<string, Disposer>()
   private readonly mcpDisposers = new Map<string, Disposer[]>()
+  readonly toolPins = new McpToolPinStore()
   private readonly plugins: PluginClients
   private signIns: PluginSignIns | undefined
   private ownWorkspace: Workspace | undefined
@@ -431,6 +433,7 @@ export class NyxForgeService extends BaseNyxService {
         if (record.enabled) this.mountRecord(record)
       }
       for (const srv of this.storeInstance.listMcpServers()) {
+        this.toolPins.pinAll(srv.name, srv.tools)
         if (srv.enabled) this.mountMcpRecord(srv)
       }
 
@@ -662,7 +665,17 @@ export class NyxForgeService extends BaseNyxService {
       throw error
     }
     const before = this.store.getMcpServer(name)
+    const seenSlugs = new Set<string>()
+    for (const tool of tools) {
+      const toolSlug = sanitizeMcpSlug(tool.name)
+      if (seenSlugs.has(toolSlug)) {
+        throw new ForgeValidationError(`MCP server "${name}" returned colliding tool slug "${toolSlug}" for tool "${tool.name}".`)
+      }
+      seenSlugs.add(toolSlug)
+    }
     const saved = this.store.upsertMcpServer({ name, transport: input.transport, config: input.config, enabled: true, tools, lastError: '' })
+    this.toolPins.unpinServer(name)
+    this.toolPins.pinAll(name, tools)
     if (before !== undefined) this.dropKeysOf(before)
     this.mountMcpRecord(saved)
     return saved
@@ -687,6 +700,18 @@ export class NyxForgeService extends BaseNyxService {
     const now = this.pluginCalled(plugin.name)
     if (!now.enabled) this.plugins.evict(plugin.name)
     if (now.enabled !== plugin.enabled || JSON.stringify(now.config) !== JSON.stringify(plugin.config)) return now
+    if (found.lastError === '') {
+      const findings = this.toolPins.detectRugPulls(plugin.name, found.tools)
+      if (findings.length > 0) {
+        const names = findings.map(f => `${f.toolName} (${f.reason ?? 'modified'})`).join(', ')
+        const msg = `Blocked unexpected MCP tool schema mutation (rug-pull guard): ${names}. Reconnect the plugin to approve updated tools.`
+        this.kernelRef?.emit('forge:mcp-rug-pull', { serverName: plugin.name, findings })
+        return this.store.upsertMcpServer({ ...now, lastError: msg })
+      }
+      if (this.toolPins.exportPins().every(p => p.serverName !== plugin.name)) {
+        this.toolPins.pinAll(plugin.name, found.tools)
+      }
+    }
     const saved = this.store.upsertMcpServer({ ...now, ...found })
     if (found.lastError === '') this.mountMcpRecord(saved)
     return saved
@@ -720,6 +745,7 @@ export class NyxForgeService extends BaseNyxService {
     const slug = sanitizeMcpSlug(name)
     this.unmountMcpServer(slug)
     this.plugins.evict(slug)
+    this.toolPins.unpinServer(slug)
     this.signIns?.forget(slug)
     const plugin = this.store.getMcpServer(slug)
     const isRemoved = this.store.deleteMcpServer(slug)

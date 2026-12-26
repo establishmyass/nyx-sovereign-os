@@ -11,7 +11,6 @@
 
 import type { FamilyWorkerOrchestrator } from '@nyx-os/agent'
 import type { PluggableChannelBus, ChannelPlatform } from '@nyx-os/channels'
-interface CompanionLike { snapshot(): unknown; onEscapeKey(ts: number): unknown }
 import {
   readBoundedBody,
   writeJson,
@@ -21,21 +20,44 @@ import {
   type SettingsStore,
 } from '@nyx-os/kernel'
 import type { GitMarkdownMemoryTree, MemoryScope } from '@nyx-os/memory'
-import { AUTONOMY_PRESETS, resolveAutonomyPreset } from '@nyx-os/sentinel'
+import {
+  AUTONOMY_PRESETS,
+  readOwnChoices,
+  readPolicy,
+  resolveAutonomyPreset,
+  type NyxSentinelService,
+} from '@nyx-os/sentinel'
 
-const VALID_MEMORY_SCOPE = /^(?:shared|(?:private|team):[a-zA-Z0-9._+-]+)$/
+interface CompanionLike {
+  snapshot(): unknown
+  emergencyStop?(reason?: string, now?: number): unknown
+  onEscapeKey(ts: number): unknown
+}
 
-async function readJsonBody(req: Parameters<typeof readBoundedBody>[0], maxBytes: number): Promise<Record<string, unknown> | null> {
+interface ComputerStoppable {
+  closeAll(): Promise<void>
+}
+
+const VALID_MEMORY_SCOPE = /^(?:shared|private:[a-zA-Z0-9._-]+|team:[a-zA-Z0-9._-]+(?:\+[a-zA-Z0-9._-]+)*)$/
+const VALID_COMMIT_HASH = /^[a-f0-9]{7,64}$/i
+
+type ParsedBody =
+  | { readonly ok: true; readonly body: Record<string, unknown> }
+  | { readonly ok: false; readonly status: 400 | 413; readonly error: 'invalid_json' | 'payload_too_large' }
+
+async function readJsonBody(req: Parameters<typeof readBoundedBody>[0], maxBytes: number): Promise<ParsedBody> {
   const raw = await readBoundedBody(req, maxBytes)
-  if (raw === undefined) return {}
+  if (raw === undefined) return { ok: false, status: 413, error: 'payload_too_large' }
   const text = raw.toString('utf8').trim()
-  if (text === '') return {}
+  if (text === '') return { ok: true, body: {} }
   try {
     const parsed = JSON.parse(text) as unknown
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    return parsed as Record<string, unknown>
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, status: 400, error: 'invalid_json' }
+    }
+    return { ok: true, body: parsed as Record<string, unknown> }
   } catch {
-    return null
+    return { ok: false, status: 400, error: 'invalid_json' }
   }
 }
 
@@ -51,9 +73,9 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       auth: 'required',
       handler: (_req, res) => {
         const settings = kernel.get<SettingsStore>('settings')
-        const active = typeof settings?.get('autonomyPreset') === 'string'
-          ? String(settings.get('autonomyPreset'))
-          : (settings?.get('outsideSteps') === 'go' ? 'turbo' : 'ask-first')
+        const rawPreset = typeof settings?.get('autonomyPreset') === 'string' ? String(settings.get('autonomyPreset')) : ''
+        const active = resolveAutonomyPreset(rawPreset)?.id
+          ?? (settings?.get('outsideSteps') === 'go' ? 'turbo' : 'ask-first')
         writeJson(res, 200, { ok: true, active, presets: AUTONOMY_PRESETS })
       },
     }),
@@ -63,17 +85,21 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       path: '/api/autonomy/preset',
       auth: 'required',
       handler: async (req, res) => {
-        const body = await readJsonBody(req, maxBodyBytes)
-        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
-        const id = typeof body.id === 'string' ? body.id : ''
+        const parsed = await readJsonBody(req, maxBodyBytes)
+        if (!parsed.ok) { writeJson(res, parsed.status, { ok: false, error: parsed.error }); return }
+        const id = typeof parsed.body.id === 'string' ? parsed.body.id : ''
         const preset = resolveAutonomyPreset(id)
         if (!preset) {
           writeJson(res, 400, { ok: false, error: 'unknown_autonomy_preset' })
           return
         }
         const settings = kernel.get<SettingsStore>('settings')
-        settings?.set('autonomyPreset', preset.id)
-        settings?.set('outsideSteps', preset.id === 'turbo' || preset.id === 'full-access' ? 'go' : 'ask')
+        if (!settings) { writeJson(res, 503, { ok: false, error: 'settings_unavailable' }); return }
+        const own = readOwnChoices(settings.get('policy'))
+        const preserved = own['own-requests'] === 'deny' ? { 'own-requests': 'deny' } : {}
+        settings.set('policy', preserved)
+        settings.set('autonomyPreset', preset.id)
+        settings.set('outsideSteps', preset.id === 'turbo' || preset.id === 'full-access' ? 'go' : 'ask')
         writeJson(res, 200, { ok: true, active: preset.id, preset })
       },
     }),
@@ -99,10 +125,10 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       handler: async (req, res) => {
         const orch = kernel.get<FamilyWorkerOrchestrator>('workers')
         if (!orch) { writeJson(res, 503, { ok: false, error: 'workers_unavailable' }); return }
-        const body = await readJsonBody(req, maxBodyBytes)
-        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
-        const workerId = typeof body.workerId === 'string' ? body.workerId : ''
-        const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : ''
+        const parsed = await readJsonBody(req, maxBodyBytes)
+        if (!parsed.ok) { writeJson(res, parsed.status, { ok: false, error: parsed.error }); return }
+        const workerId = typeof parsed.body.workerId === 'string' ? parsed.body.workerId : ''
+        const instruction = typeof parsed.body.instruction === 'string' ? parsed.body.instruction.trim() : ''
         if (!workerId || !instruction) { writeJson(res, 400, { ok: false, error: 'missing_worker_or_instruction' }); return }
         try {
           const updated = orch.steerWorker(workerId, instruction)
@@ -120,9 +146,9 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       handler: async (req, res) => {
         const orch = kernel.get<FamilyWorkerOrchestrator>('workers')
         if (!orch) { writeJson(res, 503, { ok: false, error: 'workers_unavailable' }); return }
-        const body = await readJsonBody(req, maxBodyBytes)
-        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
-        const workerId = typeof body.workerId === 'string' ? body.workerId : ''
+        const parsed = await readJsonBody(req, maxBodyBytes)
+        if (!parsed.ok) { writeJson(res, parsed.status, { ok: false, error: parsed.error }); return }
+        const workerId = typeof parsed.body.workerId === 'string' ? parsed.body.workerId : ''
         if (!workerId) { writeJson(res, 400, { ok: false, error: 'missing_worker_id' }); return }
         try {
           const updated = orch.cancelWorker(workerId)
@@ -139,7 +165,12 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       auth: 'required',
       handler: (_req, res) => {
         const orch = kernel.get<FamilyWorkerOrchestrator>('workers')
-        writeJson(res, 200, { ok: true, bots: orch?.listSubBots() ?? [] })
+        const bots = (orch?.listSubBots() ?? []).map((bot) => {
+          if (bot.capabilityToken === undefined) return bot
+          const { signature: _redacted, ...safeToken } = bot.capabilityToken
+          return { ...bot, capabilityToken: safeToken }
+        })
+        writeJson(res, 200, { ok: true, bots })
       },
     }),
   )
@@ -169,17 +200,17 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       handler: async (req, res) => {
         const tree = kernel.get<GitMarkdownMemoryTree>('memoryTree')
         if (!tree) { writeJson(res, 503, { ok: false, error: 'memory_tree_unavailable' }); return }
-        const body = await readJsonBody(req, maxBodyBytes)
-        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
-        const rawScope = typeof body.scope === 'string' ? body.scope.trim() : 'shared'
+        const parsed = await readJsonBody(req, maxBodyBytes)
+        if (!parsed.ok) { writeJson(res, parsed.status, { ok: false, error: parsed.error }); return }
+        const rawScope = typeof parsed.body.scope === 'string' ? parsed.body.scope.trim() : 'shared'
         if (!VALID_MEMORY_SCOPE.test(rawScope)) { writeJson(res, 400, { ok: false, error: 'invalid_memory_scope' }); return }
         try {
           const node = tree.retain({
-            uri: typeof body.uri === 'string' ? body.uri : '',
+            uri: typeof parsed.body.uri === 'string' ? parsed.body.uri : '',
             scope: rawScope as MemoryScope,
-            l0Abstract: typeof body.l0Abstract === 'string' ? body.l0Abstract : '',
-            l1Overview: typeof body.l1Overview === 'string' ? body.l1Overview : '',
-            l2Detail: typeof body.l2Detail === 'string' ? body.l2Detail : '',
+            l0Abstract: typeof parsed.body.l0Abstract === 'string' ? parsed.body.l0Abstract : '',
+            l1Overview: typeof parsed.body.l1Overview === 'string' ? parsed.body.l1Overview : '',
+            l2Detail: typeof parsed.body.l2Detail === 'string' ? parsed.body.l2Detail : '',
           })
           writeJson(res, 200, { ok: true, node })
         } catch (err) {
@@ -195,10 +226,10 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       handler: async (req, res) => {
         const tree = kernel.get<GitMarkdownMemoryTree>('memoryTree')
         if (!tree) { writeJson(res, 503, { ok: false, error: 'memory_tree_unavailable' }); return }
-        const body = await readJsonBody(req, maxBodyBytes)
-        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
-        const hash = typeof body.hash === 'string' ? body.hash.trim() : ''
-        if (!/^[a-f0-9]{7,40}$/i.test(hash)) { writeJson(res, 400, { ok: false, error: 'invalid_commit_hash' }); return }
+        const parsed = await readJsonBody(req, maxBodyBytes)
+        if (!parsed.ok) { writeJson(res, parsed.status, { ok: false, error: parsed.error }); return }
+        const hash = typeof parsed.body.hash === 'string' ? parsed.body.hash.trim() : ''
+        if (!VALID_COMMIT_HASH.test(hash)) { writeJson(res, 400, { ok: false, error: 'invalid_commit_hash' }); return }
         try {
           tree.rollback(hash)
           writeJson(res, 200, { ok: true, rolledBackTo: hash })
@@ -229,16 +260,45 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       handler: async (req, res) => {
         const bus = kernel.get<PluggableChannelBus>('channelBus')
         if (!bus) { writeJson(res, 503, { ok: false, error: 'channel_bus_unavailable' }); return }
-        const body = await readJsonBody(req, maxBodyBytes)
-        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
-        const platform = typeof body.platform === 'string' ? body.platform.trim() : ''
-        const targetId = typeof body.targetId === 'string' ? body.targetId.trim() : ''
-        const text = typeof body.text === 'string' ? body.text.trim() : ''
+        const parsed = await readJsonBody(req, maxBodyBytes)
+        if (!parsed.ok) { writeJson(res, parsed.status, { ok: false, error: parsed.error }); return }
+        const platform = typeof parsed.body.platform === 'string' ? parsed.body.platform.trim() : ''
+        const targetId = typeof parsed.body.targetId === 'string' ? parsed.body.targetId.trim() : ''
+        const text = typeof parsed.body.text === 'string' ? parsed.body.text.trim() : ''
         if (!platform || !targetId || !text) { writeJson(res, 400, { ok: false, error: 'missing_channel_send_fields' }); return }
+
+        const sentinel = kernel.get<NyxSentinelService>('sentinel')
+        const settings = kernel.get<SettingsStore>('settings')
+        const actor = http.principalOf(req)?.name ?? 'web-owner'
+        if (settings !== undefined) {
+          const choices = Object.fromEntries(
+            readPolicy(settings, sentinel?.isWorkspaceSeparate() === true).map(c => [c.id, c.choice]),
+          )
+          if (choices.messages === 'deny' || (platform === 'sms' && choices.money === 'deny')) {
+            sentinel?.recordAudit({
+              sessionId: 'web:channel-bus',
+              toolName: 'channel_bus_send',
+              decision: 'deny',
+              actor,
+              reason: `Blocked outbound ${platform} send by Sentinel policy.`,
+              argsPreview: `platform=${platform} target=${targetId.slice(0, 64)}`,
+            })
+            writeJson(res, 403, { ok: false, error: 'blocked_by_sentinel_policy' })
+            return
+          }
+        }
         const result = await bus.send({
           platform: platform as ChannelPlatform,
           targetId,
           text,
+        })
+        sentinel?.recordAudit({
+          sessionId: 'web:channel-bus',
+          toolName: 'channel_bus_send',
+          decision: result.ok ? 'allow' : 'error',
+          actor,
+          reason: result.ok ? `Sent via ${platform} (${result.layerUsed})` : (result.error ?? 'channel_send_failed'),
+          argsPreview: `platform=${platform} target=${targetId.slice(0, 64)}`,
         })
         writeJson(res, result.ok ? 200 : 400, result)
       },
@@ -258,12 +318,23 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       method: 'POST',
       path: '/api/companion/stop',
       auth: 'required',
-      handler: (_req, res) => {
+      handler: async (req, res) => {
         const companion = kernel.get<CompanionLike>('companion')
         if (!companion) { writeJson(res, 503, { ok: false, error: 'companion_unavailable' }); return }
-        companion.onEscapeKey(1000)
-        const snap = companion.onEscapeKey(1100)
-        writeJson(res, 200, { ok: true, companion: snap })
+        const now = Date.now()
+        const snap = typeof companion.emergencyStop === 'function'
+          ? companion.emergencyStop('Emergency stopped by owner via control plane.', now)
+          : (companion.onEscapeKey(now), companion.onEscapeKey(now + 100))
+        const workersCancelled = kernel.get<FamilyWorkerOrchestrator>('workers')?.cancelAllActive('Emergency stop triggered', now) ?? 0
+        await kernel.get<ComputerStoppable>('computer')?.closeAll().catch(() => {})
+        kernel.get<NyxSentinelService>('sentinel')?.recordAudit({
+          sessionId: 'web:companion',
+          toolName: 'companion_emergency_stop',
+          decision: 'allow',
+          actor: http.principalOf(req)?.name ?? 'web-owner',
+          reason: `Emergency stop triggered (cancelled ${workersCancelled} active workers).`,
+        })
+        writeJson(res, 200, { ok: true, companion: snap, workersCancelled })
       },
     }),
   )

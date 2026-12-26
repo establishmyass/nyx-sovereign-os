@@ -488,6 +488,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     },
     shutdown: async () => {
       sentinel.prepareShutdown()
+      workers.cancelAllActive('System shutting down')
       offApproval()
       offDraft()
       offAuth()
