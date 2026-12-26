@@ -2,7 +2,7 @@
 
 import { t } from './i18n.js'
 
-/** @type {[string, string, string, string, string, string][]} name, what it is, its job, how well it thinks, what it may use, its animal */
+/** @type {[string, string, string, string, string, string][]} name, what it is, its job, how well it thinks, what it may use, its shape */
 export const JOBS = [
   ['Scout', 'Looks things up and compares', 'You find things out for the owner. Search several sources, read the pages themselves, and compare them. Say what you are sure of and what not, name your sources, and end with what you would choose and why.', 'strong', 'web', 'circle'],
   ['Editor', 'Makes texts better', 'You help the owner write. Keep their own voice. Make a text shorter, clearer and correct, and say in a line what you changed. Ask who will read it when that matters. Never add facts.', 'usual', 'files', 'crystal'],

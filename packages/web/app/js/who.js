@@ -26,7 +26,7 @@ export function whoPage({ persona, avatar }, refresh) {
   const { earlier } = persona
   const answer = (/** @type {'keep' | 'drop'} */ character) => save({ character, words: t(earlier.words) }).then(refresh, say)
   return [
-    h('div.center', {}, h('a.look', { href: '/settings?page=look', data: { nav: '1' }, 'aria-label': 'Change her look', title: 'Change her look' }, face(104)), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Change her look')),
+    h('div.center', {}, face(104), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Change her look')),
     earlier === undefined ? '' : h('div.question', {},
       h('h3', {}, h('span', {}, 'She has no character any more')),
       h('p', {}, t('Before the update she had this one:'), ' ', h('b', {}, earlier.label), '. ', t('Now she starts without one, and gets to know you from what you do together.')),

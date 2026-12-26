@@ -109,9 +109,8 @@ export function chatScreen() {
   function showState() {
     const waiting = scroller.querySelector('.question:not(.answered)') !== null
     const isBusy = running !== undefined
-    status.classList.toggle('waits', waiting)
-    setMood(herFace, waiting ? 'attention' : isBusy ? 'thinking' : 'idle')
-    status.textContent = t(!live.isOnline ? 'Offline' : waiting ? 'Waiting for your answer' : isBusy ? 'Working on it' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : home.chats.find(chat => chat.id === sessionId)?.title ?? (withHelper !== '' ? 'Your helper' : 'Here for you'))
+    setMood(herFace, waiting ? 'attention' : !isBusy ? 'idle' : now.querySelector('.step[data-state=running]') === null ? 'thinking' : 'working', withHelper === '' ? undefined : { id: withHelper, name: helper })
+    status.textContent = t(!live.isOnline ? 'Offline' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : home.chats.find(chat => chat.id === sessionId)?.title ?? (withHelper !== '' ? 'Your helper' : 'New chat'))
     const canSend = input.value.trim() !== '' || files.length > 0
     const showStop = isBusy && !canSend
     sendButton.classList.toggle('stop', showStop)

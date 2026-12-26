@@ -128,9 +128,8 @@ label { font-weight: 500; }
 .menu .sheet { position: absolute; inset: 0 auto 0 0; width: min(21rem, 87vw); display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); background: var(--side); padding: calc(.75rem + env(safe-area-inset-top)) 0 0; transform: translateX(-102%); transition: transform .22s ease-out; border-radius: 0 1.75rem 1.75rem 0; }
 .menu.open .sheet { transform: none; box-shadow: var(--shadow); }
 .her { display: flex; align-items: center; gap: .8rem; margin: 0 .75rem .5rem; padding: .6rem .7rem; border-radius: 1.25rem; text-decoration: none; }
-.her .main { display: grid; min-width: 0; }
 .her b { font-size: 1.1rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.her small, .who small { color: var(--soft); }
+.who small { color: var(--soft); }
 small.waits { color: var(--gold) !important; }
 .menu-scroll { overflow-y: auto; overscroll-behavior: contain; padding: 0 .75rem 1rem; scrollbar-width: thin; scrollbar-color: var(--raise) transparent; }
 .menu .label { margin: 1.35rem 0 .3rem; padding: 0 .75rem; }
@@ -174,10 +173,16 @@ small.waits { color: var(--gold) !important; }
 
 /* ── Home ──────────────────────────────────────────────────────────── */
 .home { position: relative; height: 100%; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
-.hero { display: grid; justify-items: center; justify-content: center; gap: .15rem; margin: -.75rem auto 1.4rem; text-decoration: none; text-align: center; width: fit-content; max-width: 100%; border-radius: 2rem; padding: 0 1.5rem; }
-.hero .face { margin-bottom: .5rem; }
+.hero { display: grid; justify-items: center; gap: .25rem; margin: -.75rem auto 1.4rem; padding: 0 1.5rem; text-align: center; }
+.hero a { max-width: 100%; padding: .25rem 1rem; border-radius: 1.5rem; text-decoration: none; }
 .hero b { font-size: 1.6rem; font-weight: 700; letter-spacing: -.015em; overflow-wrap: anywhere; }
-.hero small { color: var(--soft); font-size: 1rem; }
+.now-strip summary b { font-weight: 500; }
+.now-strip progress { height: .3rem; margin: .3rem 0 .15rem; }
+.now-strip .with-end { gap: 0; }
+.now-strip .with-end > .row::before { display: none; }
+.now-strip .with-end::before { content: ""; position: absolute; top: -1px; left: 1.1rem; right: 1.1rem; height: 1px; background: var(--line); }
+.now-strip .with-end > .row { padding-right: .3rem; }
+.now-strip .value.waits { color: var(--gold); }
 .waits-card { max-width: 42rem; margin: 0 auto; padding: 0 1rem; }
 .waits-card:not(:empty) { padding-bottom: 1rem; }
 .home .chats { max-width: 42rem; margin: 0 auto; padding: 0 .5rem 1.5rem; }
@@ -186,7 +191,9 @@ small.waits { color: var(--gold) !important; }
 .home .start { display: none; }
 .searching :is(.hero, .waits-card, .start) { display: none; }
 @media (min-width: 960px) {
-  .home > .scroll { display: grid; grid-template: auto auto auto minmax(3rem, 1fr) / minmax(0, 1fr); align-content: start; }
+  /* Everything that may stand between her and the field comes first. The field keeps its place at the bottom. */
+  .home > .scroll { display: grid; grid-template: repeat(6, auto) minmax(1rem, 1fr) / minmax(0, 1fr); align-content: start; }
+  .now-strip:not(:empty) { width: 100%; }
   .hero { margin: max(1rem, 11vh) auto 1.75rem; }
   .home .start { display: block; width: 100%; max-width: 44rem; margin: 0 auto; padding: 0 1rem; }
   .home > .dock, .home .chats { display: none; }
@@ -198,11 +205,44 @@ small.waits { color: var(--gold) !important; }
 
 /* ── Her face, and the helpers' ────────────────────────────────────── */
 .face { position: relative; display: inline-block; flex: none; width: var(--size, 2.5rem); height: var(--size, 2.5rem); }
-.face svg, .face img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
-.face svg { border-radius: 0; overflow: visible; }
+.face svg, .face img { display: block; width: 100%; height: 100%; object-fit: cover; overflow: visible; }
+.face img { border-radius: 50%; }
 .face .nyx-attn-dot { animation: dot 1.6s ease-in-out infinite; }
 @keyframes dot { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+/* A hand on her. Rubbing to the side strokes her, and up and down still moves the page. */
+.face.interactive { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-y; }
+.face.interactive:active { cursor: grabbing; }
+/* The drawing is made anew while a finger is down, so the finger has to be on what stays. */
+.face.interactive > * { pointer-events: none; }
+.face .nyx-head-grp { transform-origin: 50px 78px; animation: her-breath 3.8s ease-in-out infinite; }
+.face[data-state=thinking] .nyx-head-grp { animation: her-thinking 2s ease-in-out infinite; }
+.face[data-state=working] .nyx-head-grp { animation: her-work 1.2s ease-in-out infinite; }
+.face[data-expression=sleepy] .nyx-head-grp { animation: her-sleep 4.6s ease-in-out infinite; }
+.face.talking .nyx-head-grp { animation: her-breath .5s ease-in-out infinite; }
+.face.fx-press .nyx-head-grp { animation: none; transform: scale(1.22, .76) translateY(7px); }
+.face.fx-squish .nyx-head-grp { animation: her-squish .58s cubic-bezier(.34, 1.56, .64, 1); }
+.face.fx-jump .nyx-head-grp { animation: her-jump .78s cubic-bezier(.28, .84, .42, 1); }
+.face.fx-dizzy .nyx-head-grp { animation: her-dizzy .72s ease-in-out 2; }
+.face.fx-pet .nyx-head-grp { animation: her-pat .52s ease-in-out infinite; }
+.face .nyx-eyes-gaze { transform: translate(var(--look-x, 0), var(--look-y, 0)); transition: transform .16s ease-out; }
+.face .nyx-eyes-blink { transform-origin: 50px 52px; animation: her-blink 4.5s ease-in-out infinite; }
+.face .nyx-ahoge-wiggle { transform-origin: 50px 22px; animation: her-wiggle 2.5s ease-in-out infinite; }
+.face .nyx-float-acc { animation: her-float 3s ease-in-out infinite; }
+.faces .face * { animation: none; }
+.face-sign { position: absolute; top: 12%; width: 1.4rem; height: 1.4rem; animation: her-sign .8s ease-out forwards; }
+@keyframes her-breath { 0%, 100% { transform: scale(1.02, .98) rotate(-1.1deg); } 45% { transform: scale(.97, 1.035) translateY(-2.8px) rotate(1.4deg); } 75% { transform: scale(1.025, .975) translateY(.5px) rotate(-.5deg); } }
+@keyframes her-thinking { 0%, 100% { transform: rotate(-5deg); } 50% { transform: scale(.955, 1.045) translateY(-3.5px) rotate(5.5deg); } }
+@keyframes her-sleep { 0%, 100% { transform: scale(1.06, .93) translateY(2px) rotate(-2deg); } 50% { transform: scale(1.01, .98) rotate(1deg); } }
+@keyframes her-work { 0%, 100% { transform: scale(1.03, .97) rotate(-1.5deg); } 50% { transform: scale(.98, 1.02) rotate(1.5deg) translateY(-2px); } }
+@keyframes her-squish { 22% { transform: scale(1.24, .76) translateY(6px); } 54% { transform: scale(.87, 1.15) translateY(-9px); } 78% { transform: scale(1.06, .95) translateY(1px); } }
+@keyframes her-jump { 0% { transform: scale(1.16, .82) translateY(5px); } 32% { transform: scale(.88, 1.14) translateY(-24px) rotate(-14deg); } 58% { transform: scale(.94, 1.08) translateY(-18px) rotate(12deg); } 82% { transform: scale(1.18, .84) translateY(4px); } }
+@keyframes her-dizzy { 20% { transform: rotate(-14deg) scale(1.08, .92); } 45% { transform: rotate(15deg) scale(.94, 1.06); } 70% { transform: rotate(-9deg) scale(1.05, .95); } 88% { transform: rotate(6deg) scale(.98, 1.02); } }
+@keyframes her-pat { 0%, 100% { transform: scale(1.09, .91) rotate(-3deg); } 50% { transform: scale(1.05, .95) rotate(3.5deg); } }
+@keyframes her-blink { 0%, 44%, 48%, 92%, 96%, 100% { transform: scaleY(1); } 46%, 94% { transform: scaleY(.08); } }
+@keyframes her-wiggle { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(7deg); } }
+@keyframes her-float { 50% { transform: translateY(-3px); } }
+@keyframes her-sign { 0% { opacity: 0; transform: scale(.45) rotate(-10deg); } 24% { opacity: 1; transform: translate(var(--tx), -1.1rem) scale(1.16) rotate(6deg); } 100% { opacity: 0; transform: translate(var(--tx), -3rem) scale(.85) rotate(14deg); } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } .face .nyx-head-grp { transform: none !important; } }
 
 /* ── Groups and rows ───────────────────────────────────────────────── */
 .group { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; }
@@ -225,6 +265,9 @@ button.row:active:not(:disabled) { transform: none; }
 .row > svg.i:last-child:not(:first-child) { width: 1.05rem; height: 1.05rem; color: var(--faint); margin-right: -.2rem; }
 .main { min-width: 0; }
 .row > .main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: .1rem; }
+/* What stands beside the words never squeezes them into a column of letters. */
+.row:has(> .value) > .main { min-width: 45%; }
+html[data-size=huge] .row .value { white-space: normal; }
 .row .main b { font-weight: 400; overflow-wrap: anywhere; line-height: 1.4; }
 .row .main small { color: var(--soft); overflow-wrap: anywhere; line-height: 1.4; }
 .value .dotted { display: inline-block; margin-right: .5rem; vertical-align: .08em; }
@@ -294,10 +337,11 @@ summary > svg.i:last-child, summary .end svg.i { transition: transform .18s; }
 .profile h1 { margin-top: .6rem; font-size: 1.75rem; }
 .profile p { color: var(--soft); }
 .profile .primary { margin-top: .9rem; padding-inline: 2rem; }
-.look { position: relative; display: block; padding: 0; background: none !important; border-radius: 50%; min-height: 0; }
+.look { position: relative; }
 .look .face { display: block; }
-.pen { position: absolute; right: -.25rem; bottom: -.1rem; display: grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: 50%; background: var(--raise); color: var(--text); box-shadow: 0 0 0 .25rem var(--bg); }
+.pen { position: absolute; right: -1rem; bottom: -.35rem; display: grid; place-items: center; width: 2.2rem; height: 2.2rem; min-height: 0; padding: 0; border-radius: 50%; background: var(--raise); color: var(--text); box-shadow: 0 0 0 .25rem var(--bg); }
 .pen svg.i { width: 1.1rem; height: 1.1rem; }
+.pen::after { content: ""; position: absolute; inset: -.3rem; }
 .center { display: grid; justify-items: center; gap: .9rem; }
 .sides { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .5rem; }
 .sides a { display: grid; justify-items: center; gap: .3rem; padding: .8rem .25rem .7rem; border-radius: 1.25rem; background: var(--group); color: var(--soft); text-decoration: none; font-size: .875rem; font-weight: 500; }
@@ -570,11 +614,9 @@ dialog .preview { position: sticky; top: -1.4rem; background: var(--bg); z-index
 
 .call { --bg: #121214; width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border-radius: 0; background: var(--bg) !important; padding: calc(1.5rem + env(safe-area-inset-top)) 1.25rem calc(2rem + env(safe-area-inset-bottom)); }
 :root[data-theme=light] .call { --bg: #f4f3f0; }
-.call[open] { display: grid; grid-template: auto auto auto minmax(0, 1fr) auto auto / minmax(0, 35rem); justify-content: center; justify-items: center; align-content: end; gap: .6rem; text-align: center; }
+.call[open] { display: grid; grid-template: auto auto minmax(0, 1fr) auto auto / minmax(0, 35rem); justify-content: center; justify-items: center; align-content: end; gap: .6rem; text-align: center; }
 .call .face { margin-top: 8vh; border-radius: 50%; box-shadow: 0 0 0 calc(var(--loud, 0) * 1.6rem) color-mix(in srgb, var(--gold) 18%, transparent); transition: box-shadow 90ms linear; }
-.call .face.talking .nyx-head-grp { animation: nyx-mochi-breathe .5s ease-in-out infinite; }
 .call h2 { font-size: 1.6rem; margin-top: .5rem; }
-.call .call-status { color: var(--soft); min-height: 1.5em; }
 .call .call-words { width: 100%; overflow: auto; display: grid; gap: .8rem; align-content: start; padding-top: 1rem; }
 .call .call-heard { color: var(--faint); }
 .call .call-said { color: var(--text); font-size: 1.15rem; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -649,58 +691,3 @@ progress::-moz-progress-bar { background: var(--good); border-radius: .25rem; }
 .column .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: .4rem; }
 .column .three:empty { display: none; }
 
-
-/* === NYX 2026 Q4 CYBER-MINIMALIST THEME === */
-:root,
-[data-theme="dark"] {
-  --bg: #0b0e14;
-  --surface: #111622;
-  --surface-2: #161d2d;
-  --border: #1e293b;
-  --text: #e2e8f0;
-  --muted: #8b9bb4;
-  --accent: #22d3ee;
-  --accent-soft: rgba(34, 211, 238, 0.14);
-  --ok: #34d399;
-  --danger: #f43f5e;
-  --think: #a78bfa;
-}
-
-/* === NYX LIVING AVATAR MOTION (served via self-origin stylesheet for strict CSP) === */
-.face.interactive { cursor: grab; user-select: none; touch-action: none; }
-.face.interactive:active { cursor: grabbing; }
-.face .nyx-head-grp { transform-origin: 50px 78px; animation: nyx-mochi-breathe 3.8s ease-in-out infinite; transition: transform .18s ease-out; }
-.face[data-state=thinking] .nyx-head-grp { animation: nyx-mochi-think 2s ease-in-out infinite; }
-.face[data-state=working] .nyx-head-grp { animation: nyx-mochi-work 1.2s ease-in-out infinite; }
-.face.fx-press .nyx-head-grp { animation: none !important; transform: scale(1.22, .76) translateY(7px) !important; }
-.face.fx-squish .nyx-head-grp { animation: nyx-mochi-squish .58s cubic-bezier(.34, 1.56, .64, 1) !important; }
-.face.fx-jump .nyx-head-grp { animation: nyx-mochi-jump .78s cubic-bezier(.28, .84, .42, 1) !important; }
-.face.fx-dizzy .nyx-head-grp { animation: nyx-mochi-dizzy .72s ease-in-out !important; }
-.face.fx-pet .nyx-head-grp { animation: nyx-mochi-pet .52s ease-in-out infinite !important; }
-.face.fx-ambient-think .nyx-head-grp { animation: nyx-mochi-think 2.2s ease-in-out infinite; }
-.face.fx-ambient-sleep .nyx-head-grp { animation: nyx-mochi-sleep 4.6s ease-in-out infinite; }
-.face .nyx-eyes-blink { transform-origin: 50px 52px; animation: nyx-blink 4.5s ease-in-out infinite; }
-.face .nyx-eyes-gaze { transition: transform .18s ease-out; }
-.face .nyx-ahoge-wiggle { transform-origin: 50px 22px; animation: nyx-wiggle 2.5s ease-in-out infinite; }
-.face .nyx-float-acc { transform-origin: 50px 18px; animation: nyx-float 3s ease-in-out infinite; }
-.faces .face .nyx-head-grp, .faces .face .nyx-eyes-blink, .faces .face .nyx-ahoge-wiggle, .faces .face .nyx-float-acc { animation: none !important; }
-.nyx-pop-fx { position: absolute; pointer-events: none; font-size: .95rem; font-weight: 700; text-shadow: 0 2px 6px rgba(0, 0, 0, .5); animation: nyx-pop-up .8s ease-out forwards; }
-@keyframes nyx-mochi-breathe { 0%, 100% { transform: scale(1.02, .98) rotate(-1.1deg); } 45% { transform: scale(.97, 1.035) translateY(-2.8px) rotate(1.4deg); } 75% { transform: scale(1.025, .975) translateY(.5px) rotate(-.5deg); } }
-@keyframes nyx-mochi-think { 0%, 100% { transform: scale(1, 1) rotate(-5deg); } 50% { transform: scale(.955, 1.045) translateY(-3.5px) rotate(5.5deg); } }
-@keyframes nyx-mochi-sleep { 0%, 100% { transform: scale(1.06, .93) translateY(2px) rotate(-2deg); } 50% { transform: scale(1.01, .98) translateY(0) rotate(1deg); } }
-@keyframes nyx-mochi-work { 0%, 100% { transform: scale(1.03, .97) rotate(3deg) translateX(2px); } 50% { transform: scale(.97, 1.03) rotate(5deg) translateY(-3px) translateX(4px); } }
-@keyframes nyx-mochi-squish { 0% { transform: scale(1, 1); } 22% { transform: scale(1.24, .76) translateY(6px); } 54% { transform: scale(.87, 1.15) translateY(-9px); } 78% { transform: scale(1.06, .95) translateY(1px); } 100% { transform: scale(1, 1); } }
-@keyframes nyx-mochi-jump { 0% { transform: scale(1.16, .82) translateY(5px); } 32% { transform: scale(.88, 1.14) translateY(-24px) rotate(-14deg); } 58% { transform: scale(.94, 1.08) translateY(-18px) rotate(12deg); } 82% { transform: scale(1.18, .84) translateY(4px) rotate(0deg); } 100% { transform: scale(1, 1) translateY(0); } }
-@keyframes nyx-mochi-dizzy { 0%, 100% { transform: rotate(0deg) scale(1, 1); } 20% { transform: rotate(-14deg) scale(1.08, .92); } 45% { transform: rotate(15deg) scale(.94, 1.06); } 70% { transform: rotate(-9deg) scale(1.05, .95); } 88% { transform: rotate(6deg) scale(.98, 1.02); } }
-@keyframes nyx-mochi-pet { 0%, 100% { transform: scale(1.09, .91) rotate(-3deg); } 50% { transform: scale(1.05, .95) rotate(3.5deg); } }
-@keyframes nyx-blink { 0%, 44%, 48%, 92%, 96%, 100% { transform: scaleY(1); } 46%, 94% { transform: scaleY(.08); } }
-@keyframes nyx-wiggle { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(7deg); } }
-@keyframes nyx-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
-@keyframes nyx-pop-up { 0% { opacity: 0; transform: translate(0, 0) scale(.45) rotate(-10deg); } 24% { opacity: 1; transform: translate(var(--tx), -18px) scale(1.16) rotate(6deg); } 100% { opacity: 0; transform: translate(var(--tx), -48px) scale(.85) rotate(14deg); } }
-
-[data-motion="silent"] *,
-[data-motion="silent"] *::before,
-[data-motion="silent"] *::after {
-  animation: none !important;
-  transition: none !important;
-}
