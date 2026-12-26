@@ -23,7 +23,7 @@ const ABILITY = 'coding-agents'
 const SIGNED_IN = 'codingSignedIn'
 /** What one job may cost, when the owner pays by use. */
 const USD_FOR_ONE = 5
-const NOT_APART = 'Coding agents work only where your workspace is a container of its own, as on a server that was set up with the install script. There they get nothing of the owner\'s but the project.'
+const NOT_APART = 'Coding agents work only where your programs are kept apart: in a container, as on a server that was set up with the install script, or behind walls on a Linux computer. There they get nothing of the owner\'s but the project.'
 
 export interface NyxCodingOptions {
   readonly dbPath?: string

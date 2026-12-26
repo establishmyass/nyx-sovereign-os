@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SettingsStore } from '@nyx-os/kernel'
-import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+import { createNyxOs, type NyxOsInstance, type NyxOsBootOptions } from '../src/index.ts'
+import { ApartWorkspace } from './support/apart.ts'
 
 describe('how much she may do without asking', () => {
   let folder: string
@@ -22,12 +23,16 @@ describe('how much she may do without asking', () => {
     return asked > before
   }
 
+  const boot = async (options: NyxOsBootOptions): Promise<void> => {
+    os = await createNyxOs({ homeDir: join(folder, 'home'), port: 0, authToken: 'app-token-0123456789', env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, ...options })
+    await os.listen()
+    os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { asked += 1; setTimeout(() => os.sentinel.decidePending(code, 'trust'), 1) })
+  }
+
   beforeEach(async () => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-autonomy-'))
     asked = 0
-    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
-    await os.listen()
-    os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { asked += 1; setTimeout(() => os.sentinel.decidePending(code, 'trust'), 1) })
+    await boot({ workspace: new ApartWorkspace(join(folder, 'work')) })
   })
   afterEach(async () => {
     await os.shutdown()
@@ -56,7 +61,25 @@ describe('how much she may do without asking', () => {
       expect(settings().get('policy')).toMatchObject({ 'own-requests': 'deny' })
     }
     // Everything else follows the preset.
-    expect(await choices()).toMatchObject({ files: 'allow', commands: 'allow' })
+    expect(await choices()).toMatchObject({ tools: 'allow', commands: 'allow' })
+  })
+
+  it('never lets a command go without a question where nothing keeps it apart, whatever the owner chose before', async () => {
+    await os.shutdown()
+    await boot({ workspaceRoot: join(folder, 'work') })
+    for (const id of ['approve-for-me', 'turbo', 'full-access']) {
+      await post('/api/autonomy/preset', { id })
+      expect(await choices()).toMatchObject({ commands: 'ask', files: 'ask' })
+      // They pressed "for 30 minutes", and that counts for no command either.
+      expect(await asks()).toBe(true)
+      expect(await asks()).toBe(true)
+    }
+    settings().set('policy', { commands: 'allow', files: 'allow' })
+    expect(await choices()).toMatchObject({ commands: 'ask', files: 'ask' })
+    expect((await get('/api/nyx')).policy.filter((group: { mayAlways: boolean }) => !group.mayAlways).map((group: { id: string }) => group.id)).toEqual(['commands', 'files'])
+    expect(await asks()).toBe(true)
+    await post('/api/nyx/policy', { id: 'commands', choice: 'deny' })
+    expect(await choices()).toMatchObject({ commands: 'deny' })
   })
 
   it.each([
@@ -64,6 +87,7 @@ describe('how much she may do without asking', () => {
     ['one group', '/api/nyx/policy', { id: 'commands', choice: 'ask' }],
     ['all steps that reach other people', '/api/nyx/outside-steps', { choice: 'ask' }],
   ])('asks again after the owner chose %s, also within the 30 minutes', async (_what, path, body) => {
+    settings().set('policy', { commands: 'ask' })
     expect(await asks()).toBe(true)
     expect(await asks()).toBe(false)
     expect((await post(path, body)).ok).toBe(true)
@@ -72,6 +96,7 @@ describe('how much she may do without asking', () => {
   })
 
   it('lets the 30 minutes go on when the owner only allows something more', async () => {
+    settings().set('policy', { commands: 'ask' })
     expect(await asks()).toBe(true)
     expect((await post('/api/nyx/policy', { id: 'mailbox', choice: 'allow' })).ok).toBe(true)
     expect(await asks()).toBe(false)

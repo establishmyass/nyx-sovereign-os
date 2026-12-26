@@ -115,7 +115,8 @@ describe('what is switched off stays off, and what a tool touches decides who is
     made('pays', ['money']); made('pays_by_program', ['money'], { runsCommands: true }); made('sends_and_pays', ['others', 'money'])
     allow('money', 'commands', 'messages', 'tools')
     for (const name of ['pays', 'pays_by_program', 'sends_and_pays']) expect(await use(name), name).toMatchObject({ ok: false })
-    expect(questions.map(({ toolName, canTrust, reason }) => [toolName, canTrust, reason])).toEqual(['pays', 'pays_by_program', 'sends_and_pays'].map(name => [name, false, 'She wants to do something that may cost money.']))
+    expect(questions.map(({ toolName, canTrust }) => [toolName, canTrust])).toEqual(['pays', 'pays_by_program', 'sends_and_pays'].map(name => [name, false]))
+    for (const { reason } of questions) expect(reason).toContain('She wants to do something that may cost money.')
     questions = []
     allow('!money', 'commands', 'messages', 'tools')
     for (const name of ['pays', 'pays_by_program', 'sends_and_pays']) expect((await use(name)).output, name).toContain('denied')

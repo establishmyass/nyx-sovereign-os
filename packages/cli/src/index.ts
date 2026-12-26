@@ -3,7 +3,6 @@
  * @module @nyx-os/cli
  */
 
-import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { NyxAgentService, NyxGoalsService, type ChatAudience } from '@nyx-os/agent'
@@ -21,6 +20,7 @@ import {
   SettingsStore,
   SystemPromptRegistry,
   ToolRegistry,
+  publicAddress,
   type SlotMaker,
 } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
@@ -31,13 +31,14 @@ import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService } from '@nyx-os/router'
 import { CODING_SLOT, MAIL_SLOT, READER_SLOT, SEARCH_SLOT, type Recording } from '@nyx-os/slots'
 import { NyxVoiceService } from '@nyx-os/voice'
-import { openWorkspace, type Workspace } from '@nyx-os/workspace'
+import type { Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
 
 import { holdHome, tidyRestores } from './backup.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 import { createGoalWorker } from './goal-work.ts'
+import { openHerWorkspace } from './her-workspace.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
 export const NYX_OS_VERSION = '4.1.0'
@@ -47,6 +48,8 @@ export interface NyxOsBootOptions {
   readonly workspaceRoot?: string
   /** Instead of the folder, or the container that the environment names. */
   readonly workspace?: Workspace
+  /** Build walls around her programs where there is no container for them. The program itself always wants them. */
+  readonly walls?: boolean
   readonly host?: string
   readonly port?: number
   readonly authToken?: string
@@ -122,8 +125,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const workspaceRoot = resolvePath(options.workspaceRoot ?? env.NYX_WORKSPACE ?? process.cwd())
   // On a server with Docker it is a container of its own. Then nothing of hers ever runs in here, also when that one is away.
   const door = env.NYX_WORKSPACE_DOOR?.trim()
-  if (!door) mkdirSync(workspaceRoot, { recursive: true })
-  const workspace = options.workspace ?? openWorkspace({ root: workspaceRoot, ...(door ? { door: resolvePath(door) } : {}) })
 
   tidyRestores(homeDir)
   const kernel = new NyxKernel()
@@ -139,6 +140,12 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   })
 
   const settings = new SettingsStore(join(homeDir, 'settings.json'))
+  const outside = (): string | undefined => publicAddress(settings, vault.resolve('NYX_PUBLIC_URL'))
+  const workspace = options.workspace ?? await openHerWorkspace({
+    root: workspaceRoot, homeDir, settings, walls: options.walls === true, ...(door ? { door: resolvePath(door) } : {}),
+    ownHosts: () => { const address = outside(); return address !== undefined && URL.canParse(address) ? [new URL(address).hostname] : [] },
+  })
+  kernel.provide('workspace', workspace)
   kernel.provide('vault', vault)
   kernel.provide('settings', settings)
   kernel.provide('prompts', prompts)
@@ -172,6 +179,11 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     blockOnAsk: options.sentinelBlockOnAsk ?? true,
     policy: () => readPolicy(settings, workspace.isSeparate()),
     workspace,
+    homeDir,
+    ownHosts: () => {
+      const address = outside()
+      return [...['127.0.0.1', 'localhost', '[::1]'].map(name => `${name}:${http.port ?? port}`), ...(address !== undefined && URL.canParse(address) ? [new URL(address).host] : [])]
+    },
   }))
   const webhookUrl = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_URL')
   const webhookSecret = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_SECRET')
@@ -416,7 +428,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   })
 
   const backups = new BackupKeeper({
-    homeDir, workspace: workspace.address, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
+    // Behind walls it is still a folder of the owner, and those they keep themselves.
+    homeDir, workspace: workspace.describe().kind === 'container' ? workspace.address : { root: workspace.root }, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
     intervalMs: options.backupIntervalMs ?? (options.schedulerIntervalMs === 0 ? 0 : 600_000),
     tell: (problem) => { void pulse.notify({ title: 'No backup last night', body: problem, urgency: 'high', source: 'backup' }).catch(() => undefined) },
   })

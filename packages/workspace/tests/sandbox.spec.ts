@@ -2,10 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { LocalWorkspace, assertSafeFilePath, buildSanitizedChildEnv, wrapSandboxedCommand } from '../src/index.ts'
+import { LocalWorkspace, assertSafeFilePath, buildSanitizedChildEnv } from '../src/index.ts'
 
-describe('the walls around her workspace', () => {
-  it('follows no link out of it, finds no keys, and hands none to a program', async () => {
+describe('her files and the settings of this computer', () => {
+  it('follows no link out of a folder, finds no keys, and hands none to a program', async () => {
     const base = mkdtempSync(join(tmpdir(), 'nyx-sandbox-'))
     const ws = join(base, 'ws')
     const outside = join(base, 'outside')
@@ -30,32 +30,29 @@ describe('the walls around her workspace', () => {
     writeFileSync(join(ws, '.old-keys'), 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210')
 
     try {
-      expect(() => assertSafeFilePath(linkPath, ws, 'workspace')).toThrow(/confinement blocked/i)
-      expect(() => assertSafeFilePath(danglingLink, ws, 'workspace')).toThrow(/confinement blocked/i)
-      expect(() => assertSafeFilePath(join(ws, 'loop-a'), ws, 'workspace')).toThrow(/too many symlink hops/i)
-      expect(assertSafeFilePath(dotDotFile, ws, 'workspace')).toContain('..notes.md')
+      expect(() => assertSafeFilePath(linkPath, ws, { isConfined: true })).toThrow(/confinement blocked/i)
+      expect(() => assertSafeFilePath(danglingLink, ws, { isConfined: true })).toThrow(/confinement blocked/i)
+      expect(() => assertSafeFilePath(join(ws, 'loop-a'), ws, { isConfined: true })).toThrow(/too many symlink hops/i)
+      expect(assertSafeFilePath(dotDotFile, ws, { isConfined: true })).toContain('..notes.md')
 
-      const jobs = new LocalWorkspace({ root: ws, confinementMode: 'workspace' })
+      const jobs = new LocalWorkspace({ root: ws, hidden: [outside] })
       try {
         const searchRes = await jobs.run('fs_search', { query: '0123456789abcdef' }) as { hits: unknown[] }
         expect(searchRes.hits).toHaveLength(0)
         const searchOld = await jobs.run('fs_search', { query: 'fedcba9876543210' }) as { hits: unknown[] }
         expect(searchOld.hits).toHaveLength(0)
+        // Where Nyx keeps her memory and keys, no tool gets, also not through a link.
+        for (const path of [secretFile, 'escape-link', outside, 'dangling-escape']) await expect(jobs.run('fs_read', { path }), path).rejects.toThrow('No tool opens that')
+        await expect(jobs.run('fs_write', { path: 'dangling-escape', content: 'x' })).rejects.toThrow('No tool opens that')
+        await expect(jobs.run('git_ops', { op: 'status', cwd: outside })).rejects.toThrow('No tool opens that')
+        expect((await jobs.run('fs_search', { query: 'top-secret' }) as { hits: unknown[] }).hits).toEqual([])
       } finally {
         await jobs.close()
       }
 
-      const wrapped = wrapSandboxedCommand('bwrap', 'echo hi', ws, { unshareNet: true })
-      expect(wrapped.args).toContain('--die-with-parent')
-      expect(wrapped.args).toContain('--new-session')
-      expect(wrapped.args).toContain('--unshare-net')
-      expect(wrapped.args).toContain('--cap-drop')
-      expect(wrapped.args).toContain('--ro-bind-try')
-      expect(() => wrapSandboxedCommand('bwrap', 'echo hi', ws, { workingDir: outside })).toThrow(/must stay inside workspace root/i)
-
-      const dockerWrapped = wrapSandboxedCommand('docker', 'echo hi', ws)
-      expect(dockerWrapped.args).toContain('--cap-drop=ALL')
-      expect(dockerWrapped.args).toContain('--security-opt=no-new-privileges:true')
+      // Her workspace may lie in the very folder that is hidden.
+      expect(assertSafeFilePath(join(ws, 'a.txt'), ws, { hidden: [base] })).toContain('a.txt')
+      expect(() => assertSafeFilePath(secretFile, ws, { hidden: [base] })).toThrow('No tool opens that')
 
       const cleanEnv = buildSanitizedChildEnv({
         PATH: '/usr/bin',

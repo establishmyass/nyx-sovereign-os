@@ -4,9 +4,9 @@
  * @module @nyx-os/workspace/door/programs
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import type { Duplex, Readable } from 'node:stream'
+import type { Duplex, Readable, Writable } from 'node:stream'
 import { endGroup } from '../commands.ts'
 import { END, ERR, OUT, readWanted, writePart, type Wanted } from './line.ts'
 
@@ -57,6 +57,28 @@ export interface Place {
   readonly env: Readonly<Record<string, string>>
   /** End everything of this user, also what left the program's group. */
   readonly endRest?: () => void
+  /** Where walls have to be built around the program first. */
+  readonly wrap?: (program: Wrapped) => BuiltIn
+}
+
+export interface Wrapped {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly env: Readonly<Record<string, string>>
+}
+/** The program that builds the walls. What it has to know it reads from its fourth stream, so that no key stands in its words or in its own settings. */
+export interface BuiltIn {
+  readonly file: string
+  readonly args: readonly string[]
+  readonly input: string
+}
+/** Start it, and tell it what to build. */
+export function startBuiltIn({ file, args, input }: BuiltIn, options: SpawnOptions = {}): ChildProcess {
+  const child = spawn(file, args, { ...options, env: {}, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] })
+  const ear = child.stdio[3] as Writable | null
+  ear?.on('error', () => undefined)
+  ear?.end(input)
+  return child
 }
 
 /** The programs that run, by the name of their plugin. */
@@ -107,9 +129,10 @@ async function run(line: Duplex, { name, command, args, env }: Wanted, placeOf: 
     return await new Promise((resolve) => {
       // What it writes is for nobody else, wherever it writes it.
       const mask = process.umask(0o077)
-      let program
+      let program: ChildProcessWithoutNullStreams
       try {
-        program = spawn(command, args, { cwd: place.folder, env: { ...place.env, ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'], ...(place.user === undefined ? {} : { uid: place.user, gid: place.user }) })
+        if (place.wrap !== undefined) program = startBuiltIn(place.wrap({ command, args, env: { ...place.env, ...env } }), { cwd: place.folder, detached: true }) as ChildProcessWithoutNullStreams
+        else program = spawn(command, args, { cwd: place.folder, env: { ...place.env, ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'], ...(place.user === undefined ? {} : { uid: place.user, gid: place.user }) })
       } finally {
         process.umask(mask)
       }

@@ -208,7 +208,7 @@ export function pluginScreen(id) {
     const side = (/** @type {string} */ title, /** @type {string} */ words, /** @type {string} */ none) => h('div', {}, h('small', {}, title), words === '' ? h('p.none', {}, none) : h('p.as-written', { dir: 'auto' }, words))
     body.replaceChildren(
       plugin.changes === undefined ? '' : group('Its tools changed', [
-        ...plugin.changes.tools.map(({ name, before, now }) => h('div.row.wrap', {}, h('span.main', {}, h('b', {}, plainName(name)), h('div.sides', {}, side('Until now', before, 'It is new.'), side('Now', now, 'It is gone.'))))),
+        ...plugin.changes.tools.map(({ name, before, now }) => h('div.row.wrap', {}, h('span.main', {}, h('b', {}, plainName(name)), h('div.then-and-now', {}, side('Until now', before, 'It is new.'), side('Now', now, 'It is gone.'))))),
         row({ title: 'Accept the new tools', onclick: accept }),
       ], { note: 'She goes on with the ones from before until you accept these. She reads such words in every chat, and a plugin could hide orders for her in them. So read them first, and remove the plugin if something is odd.' }),
       group('', [
