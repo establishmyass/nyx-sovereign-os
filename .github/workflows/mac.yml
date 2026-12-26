@@ -1,9 +1,10 @@
 name: Mac app
 
 # The check "desktop (mac)" in ci.yml starts this when the desktop app changed. You can also start it by hand under
-# Actions, Mac app, Run workflow.
+# Actions, Mac app, Run workflow. A release runs it too, from release.yml.
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

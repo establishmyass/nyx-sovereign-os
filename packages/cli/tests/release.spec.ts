@@ -1,0 +1,60 @@
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+const SCRIPT = join(import.meta.dirname, '../../../scripts/release.sh')
+const DESKTOP = ['linux-amd64.deb', 'linux-amd64.tar.gz', 'windows-x64-setup.exe', 'windows-x64.zip', 'mac-apple-silicon.dmg', 'mac-intel.dmg'].map(kind => `nyx-desktop-1.0.0-${kind}`)
+
+let folder = ''
+const at = (path: string): string => join(folder, path)
+
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), 'nyx-release-'))
+  mkdirSync(at('files'))
+  mkdirSync(at('bin'))
+  for (const name of DESKTOP) writeFileSync(at(`files/${name}`), name)
+  // Stands in for GitHub's program, and writes down what it was asked for.
+  writeFileSync(at('bin/gh'), `#!/bin/bash
+printf '%s\\n' "$@" > '${at('asked')}'
+while [ $# -gt 0 ]; do [ "$1" != --notes-file ] || cp "$2" '${at('notes')}'; shift; done
+`)
+  chmodSync(at('bin/gh'), 0o755)
+})
+afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
+
+const release = (): { status: number | null, stdout: string } => spawnSync('bash', [SCRIPT, at('files')], {
+  encoding: 'utf8',
+  env: { ...process.env, PATH: `${at('bin')}:${process.env.PATH}`, TMPDIR: folder, GITHUB_REF_NAME: 'v4.1.0', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'someone/nyx' },
+})
+
+describe('a release', () => {
+  it('has every app with its checksum, and says when the Android app is missing', () => {
+    expect(release().status).toBe(0)
+    const asked = readFileSync(at('asked'), 'utf8').trimEnd().split('\n')
+    expect(asked.slice(0, 3)).toEqual(['release', 'create', 'v4.1.0'])
+    expect(asked.slice(asked.indexOf('--') + 1).sort()).toEqual(['SHA256SUMS.txt', ...DESKTOP].sort())
+    execFileSync('sha256sum', ['--check', '--quiet', 'SHA256SUMS.txt'], { cwd: at('files') })
+    expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8').trimEnd().split('\n')).toHaveLength(DESKTOP.length)
+    const notes = readFileSync(at('notes'), 'utf8')
+    expect(notes).toContain('No Android app this time')
+    expect(notes).toContain('https://github.com/someone/nyx/blob/v4.1.0/apps/desktop/README.md')
+  })
+
+  it('has the Android app when it was signed with the owner\'s key', () => {
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    expect(release().status).toBe(0)
+    expect(readFileSync(at('asked'), 'utf8')).toContain('nyx-android.apk')
+    expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8')).toContain('nyx-android.apk')
+    expect(readFileSync(at('notes'), 'utf8')).toMatch(/\| Android \| `nyx-android\.apk`/)
+    expect(readFileSync(at('notes'), 'utf8')).not.toContain('No Android app')
+  })
+
+  it('isn\'t made when an app for one system is missing', () => {
+    rmSync(at('files/nyx-desktop-1.0.0-mac-intel.dmg'))
+    const { status, stdout } = release()
+    expect([status, stdout]).toEqual([1, 'There is no file for mac-intel.dmg.\n'])
+    expect(existsSync(at('asked'))).toBe(false)
+  })
+})
