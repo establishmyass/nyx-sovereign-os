@@ -1,7 +1,7 @@
 /**
  * Works on the goals while the owner does something else. The model does the work, and this decides by itself, in code,
  * when a goal goes on, waits, ends or needs the owner. So no answer of a model keeps her busy without end.
- * @module @nyx-os/goals/work
+ * @module @nyx-os/agent/goals/work
  */
 
 import { createHash } from 'node:crypto'
