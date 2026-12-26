@@ -17,7 +17,7 @@ const KINDS = {
   'calendar:remove': ['Remove an event', 'Remove it', 'Removed.'],
 }
 /** @type {Record<string, string>} */
-const LABELS = { from: 'From', to: 'To', cc: 'Cc', bcc: 'Hidden copy', subject: 'Subject', body: 'Text', when: 'When', location: 'Where', notes: 'Notes', repeat: 'Repeats', calendar: 'Calendar', event: 'Event', careful: 'Careful', title: 'Title', replyTo: 'Answer to' }
+const LABELS = { from: 'From', to: 'To', cc: 'Cc', bcc: 'Hidden copy', subject: 'Subject', body: 'Text', when: 'When', location: 'Where', notes: 'Notes', repeat: 'Repeats', calendar: 'Calendar', event: 'Event', careful: 'Careful', title: 'Title', replyTo: 'Answer to', person: 'Person' }
 /** What the owner can change here. */
 const EDITABLE = ['to', 'cc', 'bcc', 'subject', 'title', 'location', 'notes', 'text']
 const OWN_HIDDEN = new Set(['technical', 'inReplyTo', 'references', 'text', 'files'])
