@@ -1,11 +1,12 @@
 /**
- * @nyx-os/agent — her turns, her conversations, her plans, her helpers, her skills and her library.
+ * @nyx-os/agent — her turns, her conversations, her plans, her goals, her helpers, her skills and her library.
  *
  * Where to look:
  * - `service.ts` puts everything together and is what the rest of Nyx talks to.
  * - `turn/` is what happens between a message and its answer, in five phases.
  * - `live-runs.ts` decides which turn is next, and goes on after a restart.
  * - `plans.ts`, `helpers.ts` and `idle.ts` start turns of their own.
+ * - `goals/` is what she works on in the background until it is done. It is a service of its own, with a database of its own.
  * - `weapons/` holds the tools that she brings along.
  * @module @nyx-os/agent
  */
@@ -17,6 +18,7 @@ export type { RunRecord, RunStatus, RunStreamEvent } from './runs.ts'
 export { AudienceMismatchError, toolsForAudience, type ChatAudience } from './audience.ts'
 export { extractCompanionSignals, type ExtractedMemorySignal } from './companion-extractor.ts'
 export { computeNextCronRunMs, parseCronExpression, type ParsedCron } from './cron.ts'
+export { NyxGoalsService, isOpen, type GoalStep, type GoalWorker } from './goals/index.ts'
 export { LibraryStore, LostCellsError, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
 export { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from './owner-time.ts'
 export { ReceivedFiles } from './received-files.ts'

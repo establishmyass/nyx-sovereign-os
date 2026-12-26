@@ -4,8 +4,7 @@
  * @module @nyx-os/cli/goal-work
  */
 
-import type { AgentChatEvent, NyxAgentService } from '@nyx-os/agent'
-import type { GoalStep, GoalWorker } from '@nyx-os/goals'
+import type { AgentChatEvent, GoalStep, GoalWorker, NyxAgentService } from '@nyx-os/agent'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 

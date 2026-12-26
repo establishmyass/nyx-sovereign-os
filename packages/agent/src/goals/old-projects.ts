@@ -1,7 +1,7 @@
 /**
  * The projects of earlier versions, with their fixed steps. Their file stays as it was, so that an older Nyx still finds
  * everything there. Only the end of a project is noted in it, so that she doesn't do the work once more.
- * @module @nyx-os/goals/old-projects
+ * @module @nyx-os/agent/goals/old-projects
  */
 
 import { existsSync } from 'node:fs'

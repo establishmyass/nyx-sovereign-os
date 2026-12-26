@@ -1,6 +1,6 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 22 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 21 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
 Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77 tools, of which 12 are off until the owner wants them. Twelve are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
 
@@ -15,7 +15,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
 | `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
-| `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
+| `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, goals that she works on by herself (`src/goals`, with a limit for each), helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
 | `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
 | `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
 | `coding` | Gives work in a project to a coding agent such as Claude Code, on a copy, and brings the result back as a branch. |
@@ -26,7 +26,6 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
-| `goals` | What she works on by herself until it is there, with a limit for each. |
 | `mesh` | The owner's other computers: pairing, models that run there, and Home Assistant. |
 | `web` | The app, its API and alerts by Web Push. |
 | `cli` | The command `nyx`: start, ask, pair, back up, restore and check. |
@@ -111,7 +110,7 @@ A few files here come from Alma. `NOTICE` names each one, and `pnpm run verify:p
 
 A goal is what the owner wants to have in the end, in their words. There is no list of steps that she has to follow: she works in turns, and each turn is a new conversation that begins with the goal, her own notes and what happened since. So a long job never fills a conversation, and a restart costs at most one turn.
 
-The model does the work, and `packages/goals/src/work.ts` decides in code how it goes on:
+The model does the work, and `packages/agent/src/goals/work.ts` decides in code how it goes on:
 
 - **She ends a turn with `goal_update`:** more to do, waiting until a time, stuck, or done. Without that she is asked once.
 - **Done** counts only after a second look by a new conversation. It can only read, and sees what the last steps really answered. Its very last line says met, not yet or impossible, so a page that it quotes can't say it. After three times not yet, the owner decides.

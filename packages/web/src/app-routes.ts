@@ -4,7 +4,7 @@
  */
 
 import { lookup } from 'node:dns/promises'
-import { isBareZone, isTimeZone, type NyxAgentService, type RunRecord } from '@nyx-os/agent'
+import { isBareZone, isOpen, isTimeZone, type NyxAgentService, type NyxGoalsService, type RunRecord } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
@@ -22,7 +22,6 @@ import {
   type SettingsStore,
   type AbilityRegistry,
 } from '@nyx-os/kernel'
-import { isOpen, type NyxGoalsService } from '@nyx-os/goals'
 import type { NyxLlmService } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
 import type { NyxMeshService } from '@nyx-os/mesh'
