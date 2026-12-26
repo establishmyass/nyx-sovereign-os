@@ -153,7 +153,10 @@ describe('the shield, when a model obeys a hostile text', () => {
     expect((await raw('fs_read', { path: saved }, 'clean')).output).toContain('SENTINEL CAMEL WARNING')
     expect(os.sentinel.taintStatus().find(mark => mark.sessionId === 'clean')).toMatchObject({ suspicious: true })
     writeFileSync(join(folder, 'work', 'own.txt'), 'Mine')
-    expect((await raw('fs_read', { path: 'own.txt' }, 'other')).output).not.toContain('SPOTLIGHT')
+    // Nobody knows who put this one there, and what she wrote herself is hers.
+    expect((await raw('fs_read', { path: 'own.txt' }, 'other')).output).toContain('SPOTLIGHT')
+    await raw('fs_write', { path: 'hers.txt', content: 'Hers' }, 'another')
+    expect((await raw('fs_read', { path: 'hers.txt' }, 'another')).output).not.toContain('SPOTLIGHT')
 
     script = () => ({ content: 'I saw a giraffe.' })
     await os.agent.chat({ sessionId: 'talk', message: 'What is in the picture?' })

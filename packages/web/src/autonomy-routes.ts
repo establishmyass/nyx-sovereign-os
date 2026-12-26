@@ -35,6 +35,7 @@ export function registerAutonomyRoutes(kernel: NyxKernel, http: NyxHttpServer, m
           const kept = DEFAULT_POLICY_GROUPS.filter(({ id }) => own[id] === 'deny').map(({ id, label }) => ({ id, label }))
           settings().set('policy', Object.fromEntries(kept.map(({ id }) => [id, 'deny'])))
           settings().set('autonomyPreset', preset.id)
+          settings().set('outsideStepsOver', '')
           settings().set('outsideSteps', preset.id === 'turbo' || preset.id === 'full-access' ? 'go' : 'ask')
           kernel.get<NyxSentinelService>('sentinel')?.endTrust()
           return { active: preset.id, preset, kept }
