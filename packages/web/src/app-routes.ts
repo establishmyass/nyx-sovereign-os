@@ -32,7 +32,7 @@ import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
 import { OWN_SERVER, type NyxVoiceService } from '@nyx-os/voice'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { OWNER } from './version-routes.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, tiersOf, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
 /** Keys that the app may set. The other keys have pages of their own. */
 const APP_KEYS: Readonly<Record<string, string>> = {
@@ -245,7 +245,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     post('/api/nyx/model', (body) => {
       const requestedProvider = text(body.provider)
       const pair = requestedProvider !== ''
-        ? PROVIDER_TIERS.find(entry => entry.provider === normalizeTierProvider(requestedProvider))
+        ? tiersOf(router()).find(entry => entry.provider === normalizeTierProvider(requestedProvider))
         : activePair(router(), kernel.get<NyxLlmService>('llm'))
       if (pair === undefined) throw new RequestError('Unknown provider.')
       const rawChoice = text(body.choice)
