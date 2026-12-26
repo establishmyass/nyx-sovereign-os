@@ -416,8 +416,11 @@ export class LiveRuns implements TurnContext {
     const step = run?.beside.get(stepId)
     if (run === undefined || step === undefined) throw new Error('This step is over. What became of it stands in this chat, or comes in a moment.')
     if (what === 'stop') {
+      if (step.isOver) return { stopped: false, note: 'It was over before that. What it brought comes next.' }
       step.controller.abort(new Error('Stopped by the owner.'))
       await Promise.race([step.done, new Promise(resolve => setTimeout(resolve, STOPPED_WITHIN_MS).unref())])
+      // One that doesn't end at once still brings its last words later.
+      if (!step.isOver) return { stopped: false, note: 'It was told to stop, and hasn\'t ended yet.' }
       run.beside.delete(stepId)
       return { stopped: true, ...(step.outcome === undefined ? {} : { itSaid: step.outcome.output.slice(0, 1000) }) }
     }
