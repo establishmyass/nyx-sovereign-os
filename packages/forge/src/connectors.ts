@@ -2,10 +2,12 @@
  * Zero-dependency REST/GraphQL productivity connectors:
  * `gmail`, `google_calendar`, `google_drive`, `notion`, `linear`, `github`, and `x`.
  * Write actions (`gmail:send_email`, `google_calendar:create_event`, `github:create_issue`,
- * `github:comment_issue`, `x:post_tweet`) are automatically intercepted by `NyxForgeService`
+ * `github:comment_issue`, `x:post_tweet`, `x:send_message`) are automatically intercepted by `NyxForgeService`
  * into the Draft-and-Approve queue.
  * @module @nyx-os/forge/connectors
  */
+
+import { X_TOKEN } from './x-account.ts'
 
 export type ProductivityConnectorKind =
   | 'gmail'
@@ -26,12 +28,15 @@ export const STAGED_WRITE_OPS = new Set<string>([
   'github:create_issue',
   'github:comment_issue',
   'x:post_tweet',
+  'x:send_message',
 ])
 
 export interface ConnectorExecContext {
   readonly resolveSecret: (name: string) => string | undefined
   readonly fetchFn?: typeof fetch
   readonly timeoutMs?: number
+  /** The owner's account at X, where they signed in. */
+  readonly x?: { readonly owner: unknown, run(op: string, params: Readonly<Record<string, unknown>>): Promise<unknown> }
 }
 
 let cachedGoogleToken: { token: string; expiresAt: number } | undefined
@@ -153,7 +158,7 @@ export const HOW_TO_CONNECT: Readonly<Record<ProductivityConnectorKind, string>>
   notion: 'Notion isn\'t connected. The owner presses Notion in the app under Connections, Plugins, and signs in there. No key is needed. After that, its tools are yours.',
   linear: 'Linear isn\'t connected. The owner presses Linear in the app under Connections, Plugins, and signs in there. No key is needed. After that, its tools are yours.',
   github: 'GitHub isn\'t connected. The owner presses GitHub in the app under Connections, Plugins, which says where the token comes from. After that, its tools are yours.',
-  x: 'X isn\'t connected. It needs a bearer token of the owner\'s own app at X, saved in the app under Settings, Saved keys, with the name X_BEARER_TOKEN.',
+  x: 'X isn\'t connected. The owner connects it in the app under Connections, X, and signs in there with their own account.',
 }
 
 const GOOGLE = [['GOOGLE_OAUTH_ACCESS_TOKEN'], ['GOOGLE_OAUTH_REFRESH_TOKEN', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET']]
@@ -165,9 +170,9 @@ const KEYS: Readonly<Record<ProductivityConnectorKind, readonly (readonly string
   notion: [['NOTION_API_KEY']],
   linear: [['LINEAR_API_KEY']],
   github: [['GITHUB_TOKEN'], ['GH_TOKEN']],
-  x: [['X_BEARER_TOKEN']],
+  x: [[X_TOKEN], ['X_BEARER_TOKEN']],
 }
-export const NO_SERVICE = 'None of these services is connected here. The owner adds Notion, Linear and GitHub in the app under Connections, Plugins, and mail and calendars under Connections. Google Drive works through the plugin of Zapier there. X needs a bearer token of the owner\'s own app at X, saved under Settings, Saved keys, with the name X_BEARER_TOKEN.'
+export const NO_SERVICE = 'None of these services is connected here. The owner adds Notion, Linear and GitHub in the app under Connections, Plugins, and mail and calendars under Connections. Google Drive works through the plugin of Zapier there. X stands under Connections too.'
 
 /** The services that have a key. */
 export function connectedServices(resolveSecret: (name: string) => string | undefined): ProductivityConnectorKind[] {
@@ -182,7 +187,7 @@ export const CONNECTOR_STEPS = [
   'notion: search (query), read_page (pageId), append_note (pageId, text).',
   'linear: list_issues, create_issue (teamId, title, description).',
   'github, always with repo as "owner/name": list_prs, list_issues and list_workflow_runs (state, limit), get_pr_files (pullNumber), create_issue (title, body, labels), comment_issue (issueNumber, body).',
-  'x: search_recent (query), post_tweet (text).',
+  'x: search_recent (query, limit), list_mentions and read_messages (limit), post_tweet (text, and replyTo with the id of a post to answer it), send_message (to with the id of a person, text). Each call costs the owner a little money.',
 ].join(' ')
 
 function bearerHeaders(connector: ProductivityConnectorKind, token: string | undefined, extra: Record<string, string> = {}): Record<string, string> {
@@ -417,18 +422,15 @@ export async function runProductivityConnector(
   }
 
   if (connector === 'x') {
-    const token = ctx.resolveSecret('X_BEARER_TOKEN')
-    const headers = bearerHeaders(connector, token)
-    if (op === 'search_recent') {
-      const q = encodeURIComponent(String(params.query ?? 'ai'))
-      return fetchJson(fetchFn, `https://api.x.com/2/tweets/search/recent?query=${q}&max_results=10`, { headers }, timeoutMs)
-    }
-    if (op === 'post_tweet') {
-      return fetchJson(fetchFn, 'https://api.x.com/2/tweets', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ text: String(params.text ?? '').slice(0, 280) }),
-      }, timeoutMs)
+    if (ctx.x?.owner !== undefined) {
+      const said = await ctx.x.run(op, params)
+      if (said !== undefined) return said
+    } else if (op === 'search_recent') {
+      // The key of an app can only search.
+      const headers = bearerHeaders(connector, ctx.resolveSecret('X_BEARER_TOKEN'))
+      return fetchJson(fetchFn, `https://api.x.com/2/tweets/search/recent?query=${encodeURIComponent(String(params.query ?? ''))}&max_results=10`, { headers }, timeoutMs)
+    } else {
+      throw new Error(HOW_TO_CONNECT.x)
     }
   }
 
