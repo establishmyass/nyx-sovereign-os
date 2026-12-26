@@ -5,8 +5,9 @@
  * @module @nyx-os/browser/ego-bridge
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { createStealthProfile, type StealthOptions, type StealthProfile } from './stealth.ts'
 
 export interface CompactAXNode {
@@ -63,7 +64,10 @@ export function buildCompactAXTree(rawNodes: readonly RawCdpAXNode[], maxNodes =
 
 export type TakeoverState = 'agent' | 'handoff_requested' | 'human_control'
 
+export const TASK_SPACE_CHECKPOINT_VERSION = 1
+
 export interface TaskSpaceCheckpoint {
+  readonly version?: number
   readonly taskId: string
   readonly profileDir: string
   readonly currentUrl: string
@@ -87,9 +91,28 @@ export class EgoTaskSpaceManager {
     this.rootDir = rootDir
   }
 
+  private dirKey(taskId: string): string {
+    const prefix = taskId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'task'
+    const digest = createHash('sha256').update(taskId).digest('hex').slice(0, 16)
+    return `${prefix}-${digest}`
+  }
+
   private checkpointPath(taskId: string): string {
-    const safe = taskId.replace(/[^a-zA-Z0-9_-]/g, '_')
-    return join(this.rootDir, 'task-spaces', safe, 'checkpoint.json')
+    return join(this.rootDir, 'task-spaces', this.dirKey(taskId), 'checkpoint.json')
+  }
+
+  private validateCheckpoint(raw: unknown, expectedTaskId: string): TaskSpaceCheckpoint | undefined {
+    if (typeof raw !== 'object' || raw === null) return undefined
+    const obj = raw as Record<string, unknown>
+    if (obj.version !== undefined && obj.version !== TASK_SPACE_CHECKPOINT_VERSION) return undefined
+    if (obj.taskId !== expectedTaskId) return undefined
+    if (typeof obj.profileDir !== 'string' || typeof obj.currentUrl !== 'string') return undefined
+    if (typeof obj.activeStep !== 'number' || !Number.isFinite(obj.activeStep)) return undefined
+    if (obj.takeoverState !== 'agent' && obj.takeoverState !== 'handoff_requested' && obj.takeoverState !== 'human_control') return undefined
+    const expectedRoot = resolve(this.rootDir, 'task-spaces', this.dirKey(expectedTaskId))
+    const resolvedProfile = resolve(obj.profileDir)
+    if (!resolvedProfile.startsWith(expectedRoot)) return undefined
+    return obj as unknown as TaskSpaceCheckpoint
   }
 
   openOrResume(
@@ -102,18 +125,26 @@ export class EgoTaskSpaceManager {
     if (existing !== undefined) return existing
     const file = this.checkpointPath(taskId)
     if (existsSync(file)) {
-      const loaded = JSON.parse(readFileSync(file, 'utf8')) as TaskSpaceCheckpoint
-      this.spaces.set(taskId, loaded)
-      return loaded
+      try {
+        const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown
+        const loaded = this.validateCheckpoint(parsed, taskId)
+        if (loaded !== undefined) {
+          this.spaces.set(taskId, loaded)
+          return loaded
+        }
+      } catch {
+        // Fall through to recreate a clean checkpoint if disk JSON is corrupt.
+      }
     }
-    const safe = taskId.replace(/[^a-zA-Z0-9_-]/g, '_')
+    const key = this.dirKey(taskId)
     const stealthProfile = createStealthProfile({
-      seed: `task-space:${safe}`,
+      seed: `task-space:${taskId}`,
       ...stealthOptions,
     })
     const cp: TaskSpaceCheckpoint = {
+      version: TASK_SPACE_CHECKPOINT_VERSION,
       taskId,
-      profileDir: join(this.rootDir, 'task-spaces', safe, 'profile'),
+      profileDir: join(this.rootDir, 'task-spaces', key, 'profile'),
       currentUrl: initialUrl,
       activeStep: 0,
       takeoverState: 'agent',
@@ -172,10 +203,14 @@ export class EgoTaskSpaceManager {
   }
 
   private save(cp: TaskSpaceCheckpoint): void {
-    this.spaces.set(cp.taskId, cp)
     const file = this.checkpointPath(cp.taskId)
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify(cp, null, 2), 'utf8')
+    const dir = dirname(file)
+    mkdirSync(dir, { recursive: true })
+    const tmp = join(dir, `.checkpoint.${randomBytes(6).toString('hex')}.tmp`)
+    const persisted: TaskSpaceCheckpoint = { ...cp, version: TASK_SPACE_CHECKPOINT_VERSION }
+    writeFileSync(tmp, JSON.stringify(persisted, null, 2), 'utf8')
+    renameSync(tmp, file)
+    this.spaces.set(cp.taskId, persisted)
   }
 }
 

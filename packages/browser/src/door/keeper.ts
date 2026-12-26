@@ -49,7 +49,15 @@ function startScreen(): void {
   rmSync('/tmp/.X99-lock', { force: true })
   rmSync('/tmp/.X11-unix/X99', { force: true })
   const screen = spawn('Xvfb', [':99', '-screen', '0', `${SIZE}x24`, '-nolisten', 'tcp'], { stdio: 'ignore' })
-  screen.once('exit', () => { note('The screen ended, so all starts again.'); process.exit(1) })
+  let screenDone = false
+  const onScreenEnd = (reason: string): void => {
+    if (screenDone) return
+    screenDone = true
+    note(`The screen ended (${reason}), so all starts again.`)
+    process.exit(1)
+  }
+  screen.once('error', (err) => { onScreenEnd(err.message) })
+  screen.once('exit', (code, sig) => { onScreenEnd(String(code ?? sig ?? 'signal')) })
 }
 
 function startChromium(): void {
@@ -77,16 +85,21 @@ function startChromium(): void {
   chromium = child
   ;(child.stdio[4] as Readable).on('data', pass(() => line))
   ;(child.stdio[3] as Writable).on('error', () => undefined)
-  child.once('exit', (code, signal) => {
+  let handled = false
+  const onChildDone = (reason: string, signal: NodeJS.Signals | null, isSpawnError: boolean): void => {
+    if (handled) return
+    handled = true
     if (isEnding) process.exit(0)
-    note(`Chromium ended (${code ?? 'by a signal'}). It starts again.`)
+    note(`Chromium ended (${reason}). It starts again.`)
     chromium = undefined
     line?.destroy()
     const wasQuick = Date.now() - startedAt < 10_000
-    // The server ends it like this when the memory is used up, and then the profile is fine.
-    if (signal !== 'SIGKILL') changeProfile(wasQuick)
+    // Do not rotate user profile on binary config/spawn errors (e.g. ENOENT) or OOM SIGKILL.
+    if (!isSpawnError && signal !== 'SIGKILL') changeProfile(wasQuick)
     setTimeout(startChromium, wasQuick ? 5000 : 500)
-  })
+  }
+  child.once('error', (err) => { onChildDone(err.message, null, true) })
+  child.once('exit', (code, signal) => { onChildDone(String(code ?? signal ?? 'by a signal'), signal, false) })
 }
 
 /** Three quick ends in a row: try a new profile. If that doesn't help either, the one from before was not to blame. */
