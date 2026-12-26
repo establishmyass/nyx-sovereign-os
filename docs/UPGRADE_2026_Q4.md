@@ -1,6 +1,6 @@
 # Nyx Sovereign OS — Q4 2026 Architecture Upgrade Summary
 
-This document maps all 7 upgraded modules implemented on `feat/new-core` for review, native desktop compilation, and further polish.
+This document maps all upgraded modules across Phases 1–4, now integrated on `main` with automated tests, brand asset generation, Solid 2.0 web shell, and Tauri 2 native desktop compilation.
 
 ## Phase 1: Security Hardening, Autonomy Presets, Persona Cleanup & TUI
 - **`packages/sentinel/src/default-policy.ts`**: Added 4-tier `AUTONOMY_PRESETS` (`ask-first`, `approve-for-me`, `turbo`, `full-access` with risk warning) mapped to Sentinel policy groups; removed Home Assistant IoT (`mesh_iot_control`) and forged template tool rules.
@@ -9,8 +9,8 @@ This document maps all 7 upgraded modules implemented on `feat/new-core` for rev
 - **`packages/kernel/src/egress-secrets-proxy.ts`**: Host-side Egress Secrets Proxy injecting Vault secrets strictly on allowlisted HTTPS hosts, blocking redirects, and scrubbing echoed secrets.
 - **`packages/workspace/src/sandbox.ts`**: Fixed symlink escape via `realpathSync` ancestor resolution; hardened `bwrap` with `--die-with-parent`, `--new-session`, and optional `--unshare-net`.
 - **`packages/forge/src/mcp-pinning.ts`**: Canonical SHA-256 `McpToolPinStore` to detect silent MCP tool definition Rug Pulls.
-- **`packages/memory/src/persona.ts`**: Removed legacy `EARLIER_CHARACTERS` and `EARLIER_TITLE`; switched default avatar profile to machined titanium abstract geometry.
-- **`packages/cli/src/index.ts` & `setup-tui.ts`**: Made daily budget cap strictly opt-in; added zero-dep Cyber-Minimalist dark-cool ANSI TUI primitives (`#22D3EE` / `#34D399` / `#F43F5E` / `#E2E8F0`).
+- **`packages/memory/src/persona.ts`**: Removed legacy `EARLIER_CHARACTERS` and `EARLIER_TITLE`; retained 12×12×12×8 geometric/organic avatar ID space with clean migration safety.
+- **`packages/cli/src/index.ts` & `setup-tui.ts`**: Made daily budget cap strictly opt-in; added zero-dep Cyber-Minimalist dark-cool ANSI TUI primitives (`#22D3EE` / `#34D399` / `#F43F5E` / `#E2E8F0`) and streamlined 6-step first-run flow.
 
 ## Phase 2: Search/Browser Fusion, Context Engineering, Family Workers & Git Memory Tree
 - **`packages/adapters/src/search/keenable.ts`**: Keyless default Keenable `/v1/search` & `/v1/fetch` adapter (optional `KEENABLE_API_KEY` for 100k free/mo).
@@ -22,15 +22,18 @@ This document maps all 7 upgraded modules implemented on `feat/new-core` for rev
 
 ## Phase 3: External Connections & Local Companion Daemon
 - **`packages/channels/src/channel-bus.ts`**: 3-layer Pluggable Channel Bus (`L1-native-api`, `L2-bridge`, `L3-visual-fallback`) decoupled from the sovereign control plane.
-- **`packages/computer/src/companion-daemon.ts`**: Skydive-inspired `LocalCompanionController` enforcing zero-latency physical mouse/keyboard yield, double-Escape emergency stop, and transparent overlay annotations.
+- **`packages/computer/src/companion-daemon.ts`**: Skydive-inspired `LocalCompanionController` enforcing zero-latency physical mouse/keyboard yield, double-Escape emergency stop (`<=600ms`), and transparent overlay annotations.
 
-## Phase 4: Cyber-Minimalist Theme, Mechanical Kinetic Avatar, Solid 2.0 & Tauri 2
-- **`packages/web/app/js/face-drawing.js` & `app.css` & `index.html`**: Replaced cartoon animal avatars with Mechanical / Classical-Physics Abstract Kinetic SVG (machined threads, deep lacquer enamel, points/lines/planes) and Cyber-Minimalist dark-cool theme (`#0B0E14` / `#22D3EE` / `#34D399` / `#F43F5E`).
-- **`packages/web/solid-app/`**: Solid 2.0 + Vite 8 (Rolldown) 5-view shell scaffold with non-blocking Active Workers strip, mid-run steering, and silent-motion toggle.
-- **`apps/desktop/src-tauri/` & `docs/desktop-release.workflow.yml`**: Tauri 2 Rust desktop host + Local Companion Daemon state commands + transparent overlay window + GitHub Actions cross-platform pre-built Release workflow (move `docs/desktop-release.workflow.yml` to `.github/workflows/desktop-release.yml` locally to activate CI).
+## Phase 4: Living Filmic Avatar, Brand Asset Pipeline, Solid 2.0 Web Shell & Tauri 2 Desktop
+- **Living Filmic Avatar & Strict-CSP Motion (`packages/web/app/js/face-drawing.js`, `face.js`, `look.js`, `app.css`, `docs/pictures/nyx.svg`)**: Analog-anime living avatar with muted filmic low-saturation palettes, cel-shaded depth, comic-inked pupil-less eyes, no speech bubbles or manual mode toggle buttons, autonomous runtime-state/time-of-day micro-moods, tactile press/squish/jump/pet/gaze reactions, and strict-CSP stylesheet motion rules (`style-src 'self'`).
+- **Brand Asset Pipeline (`scripts/generate-brand-assets.py`)**: Renders `docs/pictures/nyx.svg` via `rsvg-convert` (with CairoSVG/Pillow fallbacks) into synced Web PWA (`packages/web/app/icons/{icon.svg,icon-512.png,icon-192.png,badge-96.png,maskable-512.png}`) and Desktop (`apps/desktop/assets/{icon.png,icon-mac.png,icon.ico,tray.png,trayTemplate.png,trayTemplate@2x.png}`) brand assets.
+- **Solid 2.0 + Vite 8 Web Shell (`packages/web/solid-app/` & `packages/web/src/app-files.ts`)**: Completed Solid 2.0 (`solid-js@2`, `@solidjs/web@2`, `@solidjs/vite-plugin@3`) + Vite 8 (Rolldown) 5-view shell wired to live Nyx HTTP/SSE endpoints (non-blocking chat, active background workers with mid-run steering & cancellation, Family sub-bots, Git+Markdown `nyx://` memory tree retain & rollback, 3-layer Channel Bus, Local Companion status & Esc x2 emergency stop, 4-tier Sentinel autonomy presets), reusing `face-drawing.js` via `LivingAvatar` with `prefers-reduced-motion` support and served behind auth + strict CSP at `/next` when built.
+- **Tauri 2 Native Desktop Host & Release CI (`apps/desktop/src-tauri/` & `.github/workflows/desktop-release.yml`)**: Completed Tauri 2 Rust host with `build.rs`, Tauri 2 window capabilities, system tray menu & hide-on-close lifecycle, `CompanionMachine` (immediate physical human yield, 600ms double-Escape emergency stop, overlay reticle management + transparent overlay window sync), platform AX/UIA/AT-SPI hooks, Rust unit tests (`cargo test`), verified Linux `.deb` release packaging, and activated `.github/workflows/desktop-release.yml`.
 
 ## Verification Commands
 ```bash
-pnpm run build
-npx vitest run packages/sentinel/tests/phase1-security.spec.ts packages/cli/tests/phase2-3-frontier.spec.ts packages/cli/tests/setup.spec.ts
+pnpm run build && pnpm run typecheck && pnpm run test && pnpm run lint && pnpm run verify:pure
+node scripts/check-screens/check.mjs google-chrome
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+pnpm --dir packages/web/solid-app install && pnpm --dir packages/web/solid-app run typecheck && pnpm --dir packages/web/solid-app run build
 ```
