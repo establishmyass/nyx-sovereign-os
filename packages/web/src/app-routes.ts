@@ -5,6 +5,7 @@
 
 import { lookup } from 'node:dns/promises'
 import { isBareZone, isTimeZone, type NyxAgentService, type RunRecord } from '@nyx-os/agent'
+import { qrSvg } from '@nyx-os/auth'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
@@ -127,10 +128,13 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   }
   const environment = (name: string): string | undefined => kernel.require<CredentialsVault>('vault').resolve(name)
   const canSetAddress = (): boolean => environment('NYX_DOMAIN_IN_APP') === 'true'
+  /** For the camera of the phone. An address that only this computer knows helps nobody there. */
+  const drawAddress = (url = ''): string => url.startsWith('https:') ? qrSvg(`${url}/`, 'QR code with her address') : ''
   const readAddress = (): object => ({
     canChange: canSetAddress(),
     domain: chosenDomain(settings()) ?? '',
     url: publicAddress(settings(), environment('NYX_PUBLIC_URL')) ?? '',
+    qr: drawAddress(publicAddress(settings(), environment('NYX_PUBLIC_URL'))),
   })
 
   return [

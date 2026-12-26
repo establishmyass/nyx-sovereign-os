@@ -11,7 +11,7 @@ addEventListener('appinstalled', () => { offer = undefined; dispatchEvent(new Ev
 const isDesktopApp = navigator.userAgent.includes('NyxDesktop')
 /** The Android app has settings of its own, for what belongs to the phone. */
 export const phoneApp = window.nyxAndroid
-export const isInstalled = () => matchMedia('(display-mode: standalone)').matches || isDesktopApp || phoneApp !== undefined
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || isDesktopApp || phoneApp !== undefined
 const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !isDesktopApp
 
 /** Alerts on this device. */

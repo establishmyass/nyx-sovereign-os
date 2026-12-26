@@ -7,7 +7,7 @@ import { parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type
 import { writeJson, type AbilityRegistry, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
 import { MODELS_SLOT, type ModelHosts } from '@nyx-os/slots'
-import { SKILL_PICKS } from './ready-made.ts'
+import { SKILL_PICKS, takeSkill } from './ready-made.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const WEB = ['web_search', 'web_fetch']
@@ -78,8 +78,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     post('/api/crew/skill/take', (body) => {
       const pick = SKILL_PICKS.find(item => item.id === body.id)
       if (pick === undefined) throw new RequestError('There is no such skill.')
-      const { slug } = agent().saveSkill(undefined, { name: pick.name, description: `${pick.about}. ${pick.when}`, stepsMarkdown: pick.steps })
-      return { id: slug }
+      return { id: takeSkill(agent(), pick) }
     }),
     post('/api/crew/playbook/forget', body => ({ removed: agent().removeSkill(text(body.id)) })),
     post('/api/crew/playbook/decide', (body) => {

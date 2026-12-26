@@ -23,7 +23,7 @@ const kindOfDevice = () => {
 
 /** @param {string} code @param {string} name */
 export async function connect(code, name) {
-  if (crypto.subtle === undefined) throw new Error('This needs a safe connection. Open Nyx at her https address, or through the tunnel.')
+  if (crypto.subtle === undefined) throw new Error('This needs a safe connection. Open Nyx at her https address.')
   const letters = readCode(code)
   if (letters.length !== 16) throw new Error('The code has 16 letters and digits.')
   // The key can sign, but no program can read it.
