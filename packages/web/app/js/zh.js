@@ -120,7 +120,7 @@ const ZH = {
   'Offline. You can read, and write for later.': '当前离线。仍可阅读或写下消息待联网发送。',
   'She reads this next': '她接下来会读这条',
   'She has read this': '她已读到这条',
-  'Goes on': '继续进行中',
+  'Goes on below': '在下方继续',
   'Look after a step that goes on': '照看仍在进行的步骤',
   'Your helpers': '你的助手',
   'Sending': '发送中',
