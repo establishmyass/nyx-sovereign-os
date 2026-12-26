@@ -37,6 +37,14 @@ function parseRetryAfterMs(headerVal: string | null): number | undefined {
   return undefined
 }
 
+/** Where an answer sends the request on to, or `undefined` when it is a real answer. Following it would hand the key and the conversation to whoever runs that address. */
+export function movedTo(url: string, { status, headers }: Response): string | undefined {
+  if (status < 300 || status >= 400) return undefined
+  const location = headers.get('location') ?? ''
+  return URL.canParse(location, url) ? new URL(location, url).origin : 'an address that it doesn\'t name'
+}
+
+/** It never follows a redirect: see {@link movedTo}. */
 export async function fetchWithRetry(
   url: string,
   init: RequestInit,
@@ -58,7 +66,7 @@ export async function fetchWithRetry(
       throw signal.reason instanceof Error ? signal.reason : new Error('Aborted')
     }
     try {
-      const res = await fetchFn(url, init)
+      const res = await fetchFn(url, { ...init, redirect: 'manual' })
       if (signal?.aborted) {
         throw signal.reason instanceof Error ? signal.reason : new Error('Aborted')
       }

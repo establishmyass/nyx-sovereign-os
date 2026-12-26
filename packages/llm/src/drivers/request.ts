@@ -4,7 +4,7 @@
  * @module @nyx-os/llm/drivers/request
  */
 
-import { fetchWithRetry } from '../retry.ts'
+import { fetchWithRetry, movedTo } from '../retry.ts'
 import { iterateSseData } from '../sse.ts'
 import { LlmHttpError, type LlmStreamRequest, type ResolvedEndpoint } from '../types.ts'
 
@@ -54,6 +54,8 @@ export async function openStream(endpoint: ResolvedEndpoint, req: LlmStreamReque
   let response: Response
   try {
     response = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(payload), signal }, { maxRetries: req.maxRetries, signal, fetchFn: endpoint.fetchFn })
+    const elsewhere = movedTo(url, response)
+    if (elsewhere !== undefined) throw new LlmHttpError(provider, model, response.status, `moved to ${elsewhere}`)
     if (!response.ok || response.body === null) throw new LlmHttpError(provider, model, response.status, await response.text().catch(() => ''))
   } catch (error) {
     clearTimeout(timer)

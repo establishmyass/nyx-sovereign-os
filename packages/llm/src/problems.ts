@@ -21,6 +21,7 @@ export type LlmProblemKind =
   | 'declined'
   | 'empty'
   | 'stuck'
+  | 'moved'
   | 'other'
 
 export interface LlmProblem {
@@ -30,7 +31,7 @@ export interface LlmProblem {
 }
 
 /** Problems that stay until the owner does something about them. */
-export const LASTING_PROBLEMS: ReadonlySet<LlmProblemKind> = new Set(['no-key', 'refused-key', 'no-credit', 'no-model', 'not-allowed'])
+export const LASTING_PROBLEMS: ReadonlySet<LlmProblemKind> = new Set(['no-key', 'refused-key', 'no-credit', 'no-model', 'not-allowed', 'moved'])
 
 /** Something wrong with the answer itself, though the provider said that all is well. */
 export class LlmAnswerError extends Error {
@@ -66,9 +67,12 @@ function kindOf(provider: string, status: number, body: string): LlmProblemKind 
   // The words come first, because providers use the numbers in different ways. Some send 400 for a wrong key or 429 for an empty account.
   if (/insufficient[ _](?:balance|quota|credits?|funds)|credit balance is too low|(?:out of|no|enough|any) (?:more )?credits?\b|exceeded your current quota|billing(?:_| )?(?:hard|not)|payment required/i.test(body) || status === 402) return 'no-credit'
   if (status === 401 || /(?:invalid|incorrect|wrong|expired|not valid)[^.{}]{0,40}(?:api[ _-]?key|token|credential)|api[ _-]?key[^.{}]{0,40}(?:invalid|incorrect|not valid|not found|expired|revoked)|authentication[ _](?:error|fails?|failed)/i.test(body)) return 'refused-key'
+  if (status >= 300 && status < 400) return 'moved'
   if (status === 408) return 'silent'
   if (status === 429) return 'busy'
-  if ((status === 404 || status === 400 || status === 422) && /model/i.test(body) && /not[ _](?:exist|found|supported|available|a valid)|no such|unknown|invalid|does(?:n't| not) exist/i.test(body)) return 'no-model'
+  // Claude's strongest models are only for accounts that let Anthropic keep their data for a while.
+  if (status === 400 && /data[ -]retention/i.test(body)) return 'not-allowed'
+  if ((status === 404 || status === 400 || status === 422) && /model/i.test(body) && /not[ _](?:exist|found|supported|available|a valid)|no such|unknown|invalid(?!_request)|does(?:n't| not) exist/i.test(body)) return 'no-model'
   if (status === 403) return 'not-allowed'
   if (/connection closed before|terminated|other side closed|broke off/i.test(body)) return 'cut-off'
   if (status >= 500) return 'down'
@@ -96,6 +100,7 @@ export function explainLlmProblem(error: unknown): LlmProblem | undefined {
     case 'silent': return { kind, words: `${who} didn't answer in time. Try again, and if it stays like this, choose another model in Settings, under AI model.` }
     case 'unreachable': return { kind, words: closedWay(error.message) ?? `Your server can't reach ${who} right now. Try again in a few minutes.` }
     case 'cut-off': return { kind, words: `The connection to ${who} broke off in the middle of the answer. Try again.` }
+    case 'moved': return { kind, words: `The address of ${who} sent her on to ${detail.replace(/^moved to /, '')}. She didn't go there, because your key would have gone along. If you trust it, save it as the new address.` }
     default: return { kind, words: `${who} couldn't answer. It says: ${detail || `error ${error.status}`}` }
   }
 }
