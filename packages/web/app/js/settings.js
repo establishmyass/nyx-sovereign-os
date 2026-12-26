@@ -16,6 +16,7 @@ import { lookPicker } from './look.js'
 import { browserSpeechCtor } from './mic.js'
 import { modelPage } from './models.js'
 import { group, nothing, page, row, selectRow, switchRow } from './parts.js'
+import { permissionsPage } from './permissions.js'
 import { providersPage } from './providers.js'
 import { LIVE_PAGE } from './questions.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
@@ -146,28 +147,17 @@ const PAGES = {
     const button = h('button.primary.wide', { type: 'button', disabled: true, onclick: async () => {
       button.disabled = true
       try {
-        await call('/api/nyx/look', { shape: draft.shape, color: draft.color, expression: draft.expression, accessory: draft.accessory, customImage: draft.customImage })
+        await call('/api/nyx/look', { shape: draft.shape, color: draft.color, accessory: draft.accessory, customImage: draft.customImage })
         setLook(draft)
         buzz()
         toast('Saved')
       } catch (error) { button.disabled = false; say(error) }
     } }, 'Save')
     const picker = lookPicker(draft, () => { button.disabled = false })
-    return [picker.preview, picker.animals, picker.moons, picker.more, h('div.foot', {}, button)]
+    return [picker.preview, picker.shapes, picker.colors, picker.more, h('div.foot', {}, button)]
   } },
   model: { title: 'AI model', about: 'She thinks with a model from a provider, using your own key.', build: ({ refresh }) => data => modelPage(data, refresh) },
-  permissions: { title: 'Permissions', build: () => ({ policy, outsideSteps }) => {
-    const choices = /** @type {[string, string][]} */ ([['allow', 'Always'], ['ask', 'Ask'], ['deny', 'Never']])
-    const line = (/** @type {any} */ item) => selectRow({ title: item.label, options: item.isOutside ? [['', 'As above'], ...choices] : choices, value: item.isOutside && !item.isOwn ? '' : item.choice, change: value => call('/api/nyx/policy', { id: item.id, choice: value }) })
-    return [
-      group('Steps that reach other people', [
-        selectRow({ title: 'Mail, messages, posts and links', options: [['ask', 'Ask me first'], ['go', 'Go ahead']], value: outsideSteps, change: value => call('/api/nyx/outside-steps', { choice: value }) }),
-        ...policy.filter((/** @type {any} */ item) => item.isOutside).map(line),
-      ], { note: 'With "Go ahead" she writes by herself to people whom you named or wrote to before. She still asks before she writes to somebody new after she read a mail or a page, because that text may have named them.' }),
-      group('Everything else', policy.filter((/** @type {any} */ item) => !item.isOutside).map(line),
-        { note: 'Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it. A few dangerous commands stay blocked either way.' }),
-    ]
-  } },
+  permissions: { title: 'Permissions', about: 'What she does by herself, and what she asks you first.', build: ({ isClosed }) => permissionsPage(isClosed) },
   can: { title: 'What she can do', build: ({ isClosed }) => abilitiesPage(isClosed) },
   voice: { title: 'Voice', about: 'For calls, dictation and reading aloud.', build: ({ refresh }) => data => voicePage(data, refresh) },
   quiet: { title: 'Quiet hours', build: ({ refresh }) => ({ quietHours }) => {
@@ -178,8 +168,8 @@ const PAGES = {
       return call('/api/nyx/quiet-hours', quietHours)
     }
     return [group('', [
-      selectRow({ title: 'From', label: 'Quiet from', options: hours, value: String(quietHours.startHour), change: value => save({ startHour: Number(value) }) }),
-      selectRow({ title: 'Until', label: 'Quiet until', options: hours, value: String(quietHours.endHour), change: value => save({ endHour: Number(value) }) }),
+      selectRow({ title: 'Start', label: 'Quiet from', options: hours, value: String(quietHours.startHour), change: value => save({ startHour: Number(value) }) }),
+      selectRow({ title: 'End', label: 'Quiet until', options: hours, value: String(quietHours.endHour), change: value => save({ endHour: Number(value) }) }),
       row({ title: 'Time zone', value: quietHours.timeZone }),
       quietHours.timeZone === zone ? '' : row({ title: `Use the time zone of this device, ${zone}`, onclick: () => save({}).then(refresh, say) }),
     ], { note: 'She keeps alerts for later, unless something is urgent or waits for your answer.' })]

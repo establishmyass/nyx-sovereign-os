@@ -73,12 +73,12 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.shot('03-more')
     await page.press('Continue')
 
-    await page.sees('Before she writes to others')
+    await page.sees('What she does by herself')
     await page.shot('03-asks')
-    await page.press('Go ahead', '[role=radiogroup]')
+    await page.press('Turbo', '[role=radiogroup]')
     await page.press('Continue')
-    await until('The choice is saved', async () => (await api('/api/nyx')).outsideSteps === 'go')
-    await api('/api/nyx/outside-steps', { choice: 'ask' })
+    await until('The choice is saved', async () => (await api('/api/autonomy/presets')).active === 'turbo')
+    await api('/api/autonomy/preset', { id: 'ask-first' })
 
     await page.sees('She needs an address of her own')
     await page.sees('203.0.113.7')
@@ -91,7 +91,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.sees('She does something by herself already')
     await page.shot('03-first')
     await page.press('Finish')
-    await page.sees('Here for you')
+    await until('The first screen', () => page.run('document.querySelector(".home .hero .face") !== null'))
     await lost('Finish setting her up')
     const { persona } = await api('/api/nyx')
     // The browser notes each key and token that was refused on purpose.
