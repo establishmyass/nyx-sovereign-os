@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { NyxError } from '@nyx-os/kernel'
-import type { CustomProviderRecord, ProviderProtocol } from '@nyx-os/llm'
+import type { CustomProviderRecord, ProviderProtocol, ReasoningEffort } from '@nyx-os/llm'
 import {
   DEFAULT_ROLE_ROUTES,
   MODEL_ROLE_IDS,
@@ -15,6 +15,7 @@ import {
   type ModelRoleId,
   type ModelUsageRow,
   type RoleRouteEntry,
+  type RoleRoutePatch,
   type RoutingPriority,
   type RoutingProfileRecord,
 } from './types.ts'
@@ -175,6 +176,7 @@ export class ModelUsageLedger {
       ) STRICT;
     `)
     this.ensureSavedUsdColumn()
+    this.ensureChoiceColumns()
     this.seedDefaultRoleRoutes()
     this.leaveHomeModels()
   }
@@ -183,27 +185,34 @@ export class ModelUsageLedger {
     const saved = Object.fromEntries(this.listRoleRoutes().map(entry => [entry.role, entry]))
     for (const [role, route] of Object.entries(withoutHomeModels(saved)) as [ModelRoleId, RoleRoute][]) {
       const { primaryRoute, fallbackRoute, priority } = saved[role] ?? route
-      if (primaryRoute !== route.primaryRoute || fallbackRoute !== route.fallbackRoute || priority !== route.priority) this.upsertRoleRoute(role, route)
+      if (primaryRoute !== route.primaryRoute || fallbackRoute !== route.fallbackRoute || priority !== route.priority) this.upsertRoleRoute(role, { ...route, isByHand: saved[role]?.isByHand ?? false })
     }
   }
 
   private seedDefaultRoleRoutes(): void {
     const stmt = this.db.prepare(`
-      INSERT OR IGNORE INTO role_routes (role, primary_route, fallback_route, priority, updated_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO role_routes (role, primary_route, fallback_route, priority, updated_at, by_hand)
+      VALUES (?, ?, ?, ?, ?, 0)
     `)
     const now = Date.now()
     for (const entry of DEFAULT_ROLE_ROUTES) {
       stmt.run(entry.role, entry.primaryRoute, entry.fallbackRoute, entry.priority, now)
     }
-    this.db.prepare(`
-      UPDATE role_routes SET primary_route = 'openai-codex/gpt-6.2-astra', updated_at = ?
-      WHERE primary_route = 'openai-codex/gpt-6.3-astra'
-    `).run(now)
-    this.db.prepare(`
-      UPDATE role_routes SET fallback_route = 'openai-codex/gpt-6.2-astra', updated_at = ?
-      WHERE fallback_route = 'openai-codex/gpt-6.3-astra'
-    `).run(now)
+  }
+
+  /** In a file from before nobody knows who chose a route. Only what stands there from the first day is surely no choice. */
+  private ensureChoiceColumns(): void {
+    const columns = new Set((this.db.prepare('PRAGMA table_info(role_routes)').all() as SqlRow[]).map(column => asString(column.name)))
+    if (!columns.has('effort')) this.db.exec("ALTER TABLE role_routes ADD COLUMN effort TEXT NOT NULL DEFAULT ''")
+    if (columns.has('by_hand')) return
+    this.db.exec('ALTER TABLE role_routes ADD COLUMN by_hand INTEGER')
+    const set = this.db.prepare('UPDATE role_routes SET by_hand = 0 WHERE role = ? AND primary_route = ? AND fallback_route = ?')
+    for (const { role, primaryRoute, fallbackRoute } of DEFAULT_ROLE_ROUTES) set.run(role, primaryRoute, fallbackRoute)
+  }
+
+  /** Routes from before, of which nobody knows yet whether the owner chose them one by one. */
+  hasUnsettledRoutes(): boolean {
+    return this.db.prepare('SELECT 1 FROM role_routes WHERE by_hand IS NULL').get() !== undefined
   }
 
   private ensureSavedUsdColumn(): void {
@@ -315,6 +324,8 @@ export class ModelUsageLedger {
         fallbackRoute: asString(row.fallback_route),
         priority: (asString(row.priority) || 'balanced') as RoutingPriority,
         updatedAt: asNumber(row.updated_at),
+        isByHand: row.by_hand !== 0,
+        ...(asString(row.effort) === '' ? {} : { effort: asString(row.effort) as ReasoningEffort }),
       })
     }
     return MODEL_ROLE_IDS
@@ -325,7 +336,7 @@ export class ModelUsageLedger {
   /** Update one cognitive role's primary route, fallback route, or routing priority. */
   upsertRoleRoute(
     role: ModelRoleId,
-    patch: { readonly primaryRoute?: string; readonly fallbackRoute?: string; readonly priority?: RoutingPriority },
+    patch: RoleRoutePatch,
   ): RoleRouteEntry {
     this.ensureOpen()
     const current = this.listRoleRoutes().find(item => item.role === role)
@@ -333,17 +344,21 @@ export class ModelUsageLedger {
     const primaryRoute = (patch.primaryRoute?.trim() || current?.primaryRoute || fallbackDef?.primaryRoute || 'deepseek/deepseek-flash')
     const fallbackRoute = (patch.fallbackRoute?.trim() || current?.fallbackRoute || fallbackDef?.fallbackRoute || 'deepseek/deepseek-v4-pro')
     const priority = patch.priority ?? current?.priority ?? fallbackDef?.priority ?? 'balanced'
+    const isByHand = patch.isByHand ?? (patch.primaryRoute !== undefined || (current?.isByHand ?? false))
+    const effort = patch.effort ?? current?.effort ?? ''
     const updatedAt = Date.now()
     this.db.prepare(`
-      INSERT INTO role_routes (role, primary_route, fallback_route, priority, updated_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO role_routes (role, primary_route, fallback_route, priority, updated_at, by_hand, effort)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(role) DO UPDATE SET
         primary_route = excluded.primary_route,
         fallback_route = excluded.fallback_route,
         priority = excluded.priority,
-        updated_at = excluded.updated_at
-    `).run(role, primaryRoute, fallbackRoute, priority, updatedAt)
-    return { role, primaryRoute, fallbackRoute, priority, updatedAt }
+        updated_at = excluded.updated_at,
+        by_hand = excluded.by_hand,
+        effort = excluded.effort
+    `).run(role, primaryRoute, fallbackRoute, priority, updatedAt, isByHand ? 1 : 0, effort)
+    return { role, primaryRoute, fallbackRoute, priority, updatedAt, isByHand, ...(effort === '' ? {} : { effort }) }
   }
 
   /** List built-in and saved custom routing profiles ("方案"). */
