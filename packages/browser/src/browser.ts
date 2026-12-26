@@ -10,6 +10,7 @@ import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
+import type { SettingsStore } from '@nyx-os/kernel'
 import type { Workspace } from '@nyx-os/workspace'
 import { Connection, PageError, type Answer } from './cdp.ts'
 import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, isWayOut, namesPrice, showsPrice, stricter, type Effect } from './effects.ts'
@@ -17,14 +18,18 @@ import { heldKeys, isCopying, isLetter, isPasting, isSending, isShortcut, keyIn,
 import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
 import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
 import { doorSocket, knock, type BrowserAddress } from './wire.ts'
-import { applyStealthToSession, bezierMousePath, createStealthProfile, detectBotChallenge, humanClickDwellMs, humanKeyDelayMs, StealthDomainRouter, type StealthOptions, type StealthProfile } from './stealth.ts'
 
 export interface BrowserOptions {
   readonly address: BrowserAddress
   readonly workspace: () => Workspace
   readonly logins: LoginBook
-  readonly stealth?: StealthOptions
+  /** Keeps which chat has which page, so that a restart of Nyx takes none away. Without it that lasts as long as the program. */
+  readonly settings?: () => SettingsStore
 }
+
+/** A page in the browser, and the conversation that it belongs to. */
+interface KeptTab { readonly id: string, readonly owner: string, readonly isCurrent: boolean }
+const KEPT = 'browserTabs'
 
 /** A place on the page: the number of something, or a point on the picture. */
 export type Target = number | { readonly x: number, readonly y: number }
@@ -91,7 +96,6 @@ interface Tab {
   isLeaving?: boolean
   chooser: { readonly session: string, readonly node: number, readonly takesMany: boolean, readonly host: string } | undefined
   pointer: { x: number, y: number }
-  lastStealthUrl?: string
   readonly news: string[]
 }
 
@@ -105,8 +109,6 @@ const siteOfFrame = (frame: FrameAt): string => [...frame.parents, frame.url].ma
 
 export class HerBrowser {
   readonly logins: LoginBook
-  readonly stealthProfile: StealthProfile | undefined
-  readonly stealthRouter = new StealthDomainRouter()
   private readonly options: BrowserOptions
   private connection: Connection | undefined
   private opening: Promise<Connection> | undefined
@@ -121,8 +123,10 @@ export class HerBrowser {
   private readonly nextNumbers = new Map<string, number>()
   /** Whose hand was last on the clipboard, which all pages share. */
   private copiedBy = ''
-  /** The conversation whose tab the owner has in hand. */
-  private inHand: string | undefined
+  /** The conversations whose page the owner has in hand, or is asked to take. They see the first one. */
+  private readonly inHands: string[] = []
+  /** What was last written down about the tabs. */
+  private kept: readonly KeptTab[] | undefined
   /** The tabs that have the size of the owner's phone, and its width. */
   private readonly phones = new Map<string, number>()
   private temporary: string | undefined
@@ -132,9 +136,6 @@ export class HerBrowser {
   constructor(options: BrowserOptions) {
     this.options = options
     this.logins = options.logins
-    this.stealthProfile = options.stealth && options.stealth.mode !== 'off'
-      ? createStealthProfile(options.stealth)
-      : undefined
   }
 
   /** Whether there is a browser, as far as that is known without a look. */
@@ -155,6 +156,7 @@ export class HerBrowser {
   private line(): Promise<Connection> {
     if (this.connection?.isOpen === true) return Promise.resolve(this.connection)
     this.opening ??= (async () => {
+      const kept = new Map(this.readKept().map(tab => [tab.id, tab]))
       this.tabs.clear()
       this.downloads.clear()
       const connection = new Connection((method, params, session) => { this.hear(method, params, session) })
@@ -162,17 +164,29 @@ export class HerBrowser {
       this.connection = connection
       await connection.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: this.options.address.door === undefined ? this.folder : '/data/files/out', eventsEnabled: true }).catch(() => undefined)
       const { targetInfos = [] } = await connection.send('Target.getTargets')
-      for (const info of targetInfos as Answer[]) if (isPage(info)) await this.adopt(info, '').catch(() => undefined)
-      // After a break in the line her pages are still there. After a restart of the browser they are gone.
-      for (const [owner, targetId] of this.current) {
-        const tab = this.tabs.get(targetId)
-        if (tab === undefined) this.current.delete(owner)
-        else tab.owner = owner
-      }
+      // After a break in the line, or a restart of Nyx, her pages are still there. After a restart of the browser they are gone.
+      for (const info of targetInfos as Answer[]) if (isPage(info)) await this.adopt(info, kept.get(String(info.targetId))?.owner ?? '').catch(() => undefined)
+      this.current.clear()
+      for (const tab of this.tabs.values()) if (tab.owner !== '' && (kept.get(tab.targetId)?.isCurrent === true || !this.current.has(tab.owner))) this.current.set(tab.owner, tab.targetId)
+      this.keepTabs()
       await connection.send('Target.setDiscoverTargets', { discover: true })
       return connection
     })().finally(() => { this.opening = undefined })
     return this.opening
+  }
+
+  private readKept(): readonly KeptTab[] {
+    if (this.kept !== undefined) return this.kept
+    const saved = this.options.settings?.().get(KEPT)
+    return Array.isArray(saved) ? saved.filter((tab): tab is KeptTab => typeof tab?.id === 'string' && typeof tab.owner === 'string') : []
+  }
+
+  /** Write down which chat has which page, when that changed. */
+  private keepTabs(): void {
+    const now = [...this.tabs.values()].filter(({ owner }) => owner !== '').map(({ targetId: id, owner }): KeptTab => ({ id, owner, isCurrent: this.current.get(owner) === id }))
+    if (JSON.stringify(now) === JSON.stringify(this.readKept())) return
+    this.kept = now
+    this.options.settings?.().set(KEPT, now)
   }
 
   private send(method: string, params: Answer, session: string, timeoutMs?: number): Promise<Answer> {
@@ -196,10 +210,9 @@ export class HerBrowser {
       this.send('DOM.enable', {}, tab.session),
       this.send('Page.setInterceptFileChooserDialog', { enabled: true }, tab.session),
       this.watchFrames(tab.session),
+      // Several chats have pages at once, and only one window can really be in front. A page that thinks it was left closes its menus.
+      this.send('Emulation.setFocusEmulationEnabled', { enabled: true }, tab.session).catch(() => undefined),
     ])
-    if (this.stealthProfile !== undefined) {
-      await applyStealthToSession((method, params, session) => this.send(method, params, session), tab.session, this.stealthProfile)
-    }
     return tab
   }
 
@@ -212,11 +225,13 @@ export class HerBrowser {
     const info = (params.targetInfo ?? {}) as Answer
     if (method === 'Target.targetCreated' && isPage(info)) {
       const opener = this.tabs.get(String(info.openerId ?? ''))
-      if (opener === undefined) return
+      // At the start the browser names all that are open, also the ones that she knows.
+      if (opener === undefined || this.tabs.has(String(info.targetId))) return
       quietly(this.adopt(info, opener.owner).then((tab) => {
         tell(opener, 'A new tab opened, and you are in it now.')
         tab.news.push(...opener.news.splice(0))
         this.current.set(opener.owner, tab.targetId)
+        this.keepTabs()
       }))
       return
     }
@@ -276,6 +291,7 @@ export class HerBrowser {
       if (left === undefined) this.current.delete(owner)
       else this.current.set(owner, left.targetId)
     }
+    this.keepTabs()
   }
 
   // ── Files ──
@@ -310,22 +326,33 @@ export class HerBrowser {
     const connection = await this.line()
     // The oldest tab makes room, but never one that somebody works in right now.
     const old = [...this.tabs.values()].toSorted((a, b) => a.usedAt - b.usedAt)
-    for (const tab of old.slice(0, Math.max(0, old.length - MOST_TABS + 1))) if (Date.now() - tab.usedAt > 600_000 || tab.owner === owner) await connection.send('Target.closeTarget', { targetId: tab.targetId }).catch(() => undefined)
+    for (const tab of old.slice(0, Math.max(0, old.length - MOST_TABS + 1))) if (!this.inHands.includes(tab.owner) && (Date.now() - tab.usedAt > 600_000 || tab.owner === owner)) await connection.send('Target.closeTarget', { targetId: tab.targetId }).catch(() => undefined)
     const empty = [...this.tabs.values()].find(tab => tab.owner === '' && /^(?:about:blank|chrome:\/\/new-?tab)/.test(tab.url))
-    const tab = empty ?? await this.adopt({ ...(await connection.send('Target.createTarget', { url: 'about:blank' })), url: 'about:blank' }, owner)
+    // In a window of its own: a page behind another one of the same window stands still, and the owner may have that one in hand.
+    const tab = empty ?? await this.adopt({ ...(await connection.send('Target.createTarget', { url: 'about:blank', newWindow: true })), url: 'about:blank' }, owner)
     tab.owner = owner
     this.current.set(owner, tab.targetId)
+    this.keepTabs()
+    if (empty === undefined && this.options.address.door !== undefined) await this.toCorner(tab.targetId)
     await this.toFront(tab)
     return tab
+  }
+
+  /** In the container the screen is as large as a window, and a new one would begin a little further in. */
+  private async toCorner(targetId: string): Promise<void> {
+    try {
+      const { windowId } = await this.send('Browser.getWindowForTarget', { targetId }, '')
+      await this.send('Browser.setWindowBounds', { windowId, bounds: { left: 0, top: 0 } }, '')
+    } catch { /* It works there too. */ }
   }
 
   /** A page behind another one stands still: it draws nothing, and a press on it waits for ever. */
   private async toFront(tab: Tab): Promise<void> { if (tab.dialog === undefined) await this.send('Page.bringToFront', {}, tab.session).catch(() => undefined) }
 
-  /** Run one step after the steps before it. While the owner has the page in hand, she waits. `isFree` for a step that a question of the page doesn't hold up. */
+  /** Run one step after the steps before it. While the owner has a page in hand, she doesn't touch it, and other chats go on with theirs. `isFree` for a step that a question of the page doesn't hold up. */
   private step<T>(owner: string, work: () => Promise<T>, isFree = false): Promise<T> {
     const next = this.queue.then(async () => {
-      if (this.inHand !== undefined) throw new PageError('The owner is using your browser right now. Wait until they are done.')
+      if (this.inHands.includes(owner)) throw new PageError('The owner is using this page right now. Wait until they are done.')
       await this.line()
       const tab = this.tabs.get(this.current.get(owner) ?? '')
       const dialog = tab?.dialog
@@ -448,15 +475,6 @@ export class HerBrowser {
 
   private async viewOf(tab: Tab, isScreen: boolean, from = 0, withPicture = false): Promise<View> {
     const { text, view, showsSecret } = await this.read(tab, isScreen)
-    if (this.stealthProfile !== undefined) {
-      const host = hostOf(tab.url)
-      if (host !== '' && tab.lastStealthUrl !== tab.url) {
-        tab.lastStealthUrl = tab.url
-        const challenge = detectBotChallenge(tab.title, text)
-        if (challenge !== undefined) this.stealthRouter.record(host, 'challenged', challenge.vendor)
-        else this.stealthRouter.record(host, 'ok')
-      }
-    }
     const tabs = this.tabsOf(tab.owner)
     const most = isScreen ? MOST_TEXT : 9000
     const part = text.slice(from, from + most)
@@ -549,35 +567,20 @@ export class HerBrowser {
     tab.pointer = { x: at.x, y: at.y }
   }
 
-  private shouldHumanize(tab: Tab): boolean {
-    if (this.stealthProfile === undefined) return false
-    return this.stealthProfile.humanize || this.stealthRouter.shouldHumanize(hostOf(tab.url))
-  }
-
   /** Move there as a hand would, because menus open along the way. */
   private async glide(tab: Tab, to: { readonly x: number, readonly y: number }, buttons = 0, steps = 6): Promise<void> {
     const from = tab.pointer
     const extra = { buttons, ...(buttons === 1 ? { button: 'left' } : {}) }
-    if (this.shouldHumanize(tab)) {
-      const curve = bezierMousePath(from, to, { steps: Math.max(steps, 8) })
-      for (const point of curve) {
-        await this.mouse(tab, 'mouseMoved', point, extra)
-        await pause(6 + Math.floor(Math.random() * 12))
-      }
-      return
-    }
     for (let i = 1; i <= steps; i += 1) await this.mouse(tab, 'mouseMoved', { x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }, extra)
   }
 
   private async press(tab: Tab, at: { readonly x: number, readonly y: number }, button: 'left' | 'right' = 'left', count = 1, modifiers = 0, check?: () => Promise<void>): Promise<void> {
     await this.glide(tab, at)
     const buttons = button === 'left' ? 1 : 2
-    const humanize = this.shouldHumanize(tab)
     for (let i = 1; i <= count; i += 1) {
       // The first press may bring something else under the mouse, and so may the way there.
       await check?.()
       await this.mouse(tab, 'mousePressed', at, { button, buttons, clickCount: i, modifiers })
-      if (humanize) await pause(humanClickDwellMs())
       await this.mouse(tab, 'mouseReleased', at, { button, buttons: 0, clickCount: i, modifiers })
     }
   }
@@ -590,13 +593,11 @@ export class HerBrowser {
   private async typeText(tab: Tab, text: string, isRich = false, isOver = (): boolean => false): Promise<void> {
     // Key by key, as many pages expect it. A long text goes in as if it was pasted.
     if (text.length > 400) { await this.send('Input.insertText', { text }, tab.session); return }
-    const humanize = this.shouldHumanize(tab)
     for (const sign of text.replace(/\r\n?/g, '\n')) {
       if (isOver()) return
       if (sign === '\n' && isRich) await this.keys(tab, 'Shift+Enter')
       else if (/^[\x20-\x7e]$/.test(sign)) await this.keys(tab, sign === ' ' ? 'Space' : sign)
       else await this.send('Input.insertText', { text: sign }, tab.session)
-      if (humanize && !isOver()) await pause(humanKeyDelayMs(sign))
     }
   }
 
@@ -821,7 +822,7 @@ export class HerBrowser {
       const tabs = this.tabsOf(owner)
       const tab = tabs[number - 1] ?? (what === 'close' && number === 0 ? this.tabFor(owner) : undefined)
       if (what === 'list' || tab === undefined) return { text: tabs.length === 0 ? 'No page is open.' : tabs.map((item, i) => `${i + 1}. "${cut(item.title, 100)}" ${cut(this.shownAddress(item.url), 200)}${item.targetId === this.current.get(owner) ? ' (you are here)' : ''}`).join('\n') }
-      if (what === 'go') { this.current.set(owner, tab.targetId); await this.toFront(tab); return this.show(this.tabFor(owner)) }
+      if (what === 'go') { this.current.set(owner, tab.targetId); this.keepTabs(); await this.toFront(tab); return this.show(this.tabFor(owner)) }
       await this.leaving(tab, () => this.send('Target.closeTarget', { targetId: tab.targetId }, ''))
       this.forget(tab.targetId)
       if (this.tabsOf(owner).length === 0) return { text: 'Closed. No page is open any more.' }
@@ -1082,16 +1083,16 @@ export class HerBrowser {
 
   /** The owner has this conversation's page in hand until the work is done. */
   async inOwnersHands<T>(owner: string, work: () => Promise<T>): Promise<T> {
-    await this.step(owner, async () => { this.tabFor(owner); this.inHand = owner }, true)
+    await this.step(owner, async () => { this.tabFor(owner); this.inHands.push(owner) }, true)
     try { return await work() } finally {
-      this.inHand = undefined
+      this.inHands.splice(this.inHands.indexOf(owner), 1)
       for (const tab of this.tabsOf(owner)) this.noteUse(tab)
-      await this.usualSize()
+      await this.usualSize(owner)
     }
   }
 
   private shownTab(): Tab | undefined {
-    const inHand = this.inHand === undefined ? undefined : this.tabs.get(this.current.get(this.inHand) ?? '')
+    const inHand = this.tabs.get(this.current.get(this.inHands[0] ?? '') ?? '')
     return inHand ?? [...this.tabs.values()].filter(tab => tab.owner !== '').toSorted((a, b) => b.usedAt - a.usedAt)[0] ?? [...this.tabs.values()][0]
   }
 
@@ -1103,7 +1104,7 @@ export class HerBrowser {
     const { dialog } = tab
     if (dialog !== undefined) return { mimeType: 'image/jpeg', dataBase64: '', url: tab.url, title: tab.title, width: 0, height: 0, dialog, tab: tab.targetId }
     await this.toFront(tab)
-    if (size !== undefined && this.inHand !== undefined) await this.sizeFor(tab, size)
+    if (size !== undefined && this.inHands.includes(tab.owner)) await this.sizeFor(tab, size)
     await this.guard(tab)
     const main = (await this.framesOf(tab))[0]
     const [across, down] = main === undefined ? [] : (await this.inFrame(main, '[innerWidth, innerHeight]')).value as number[]
@@ -1125,12 +1126,11 @@ export class HerBrowser {
     await this.send('Emulation.setDeviceMetricsOverride', { width: Math.max(320, Math.min(1600, Math.round(width))), height: Math.max(400, Math.min(1400, Math.round(height))), deviceScaleFactor: 1.5, mobile: false }, tab.session)
   }
 
-  private async usualSize(): Promise<void> {
-    const phones = [...this.phones]
-    this.phones.clear()
-    for (const [targetId, phoneWidth] of phones) {
-      const tab = this.tabs.get(targetId)
-      if (tab === undefined) continue
+  private async usualSize(owner: string): Promise<void> {
+    for (const tab of this.tabsOf(owner)) {
+      const phoneWidth = this.phones.get(tab.targetId)
+      if (phoneWidth === undefined) continue
+      this.phones.delete(tab.targetId)
       await this.send('Emulation.clearDeviceMetricsOverride', {}, tab.session).catch(() => undefined)
       // The page takes a moment to be large again, and until then everything lies elsewhere.
       for (let i = 0; i < 20 && tab.dialog === undefined; i += 1) {
@@ -1148,7 +1148,7 @@ export class HerBrowser {
     // What the owner does belongs to the page that they saw, and another one may have come to the front.
     const tab = this.tabs.get(input.tab ?? '')
     if (tab !== undefined && input.kind !== 'navigate' && input.page !== undefined && hostOf(input.page) !== hostOf(tab.url)) throw new PageError('Another page came up. Look again.')
-    if (tab === undefined || (this.inHand !== undefined && tab.owner !== this.inHand)) throw new PageError('This page is gone. Look again.')
+    if (tab === undefined || (this.inHands.length > 0 && !this.inHands.includes(tab.owner))) throw new PageError('This page is gone. Look again.')
     if (tab !== this.shownTab()) await this.toFront(tab)
     const at = { x: Number(input.x) || 0, y: Number(input.y) || 0 }
     // The page's own eye beside a password would show it in another kind of field.

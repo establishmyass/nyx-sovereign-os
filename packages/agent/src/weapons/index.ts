@@ -55,10 +55,10 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
     }),
     ...(socketPath === '' ? [] : serverCare),
     createBrowserTool(ctx.browser, {
-      handOver: async ({ url, reason, sessionId, signal }) => {
+      handOver: async ({ url, reason, sessionId, runId, callId, durable, signal }) => {
         if (parts.sentinel === undefined) throw new Error('Nobody can be asked here.')
         kernel.emit('browser:takeover-requested', { url, reason, sessionId })
-        return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000 }, signal) === 'approved'
+        return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000, ...(runId === undefined || callId === undefined ? {} : { runId, callId, durable: durable === true }) }, signal) === 'approved'
       },
     }),
     ...createHelperTools(parts, ctx.helpers, ctx.saveHelper),

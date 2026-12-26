@@ -22,7 +22,8 @@ const web = await startPages()
 const vault = new CredentialsVault({ homeDir: folder })
 const settings = new SettingsStore()
 const logins = new LoginBook(() => vault, () => settings)
-const browser = new HerBrowser({ address: { url: 'http://127.0.0.1:9333' }, workspace: () => new LocalWorkspace({ root: folder }), logins })
+const connect = () => new HerBrowser({ address: { url: 'http://127.0.0.1:9333' }, workspace: () => new LocalWorkspace({ root: folder }), logins, settings: () => settings })
+const browser = connect()
 const tool = createBrowserTool(browser, { handOver: async () => { await browser.input({ kind: 'text', text: 'by hand', tab: (await browser.frame()).tab }); return true } })
 
 let count = 0
@@ -382,6 +383,36 @@ await check('the owner takes the page over, on a phone, and gives it back', asyn
     await use({ op: 'look' }).then(() => { throw new Error('She works beside the owner.') }, (error) => { has(error.message, 'The owner is using') })
   })
   if ((await browser.frame()).width < 1000) throw new Error('The page stayed small.')
+})
+await check('other chats go on in windows of their own while the owner has one page in hand, and both pages keep drawing', async () => {
+  await use({ op: 'open', url: `${web.here}/form` })
+  await browser.inOwnersHands('one', async () => {
+    let isOver = false
+    const pictures = []
+    // As the app does it: a picture again and again, and a word of the owner in between.
+    const watching = (async () => { while (!isOver) { const shot = await browser.frame(); pictures.push(shot.url); await browser.input({ kind: 'text', text: 'x', tab: shot.tab, page: shot.url }); await wait(150) } })()
+    let said = await use({ op: 'open', url: `${web.here}/menu` }, 'two')
+    said = await use({ op: 'hover', target: numberOf(said, 'Products') }, 'two')
+    await wait(600)
+    has(await use({ op: 'click', target: numberOf(said, 'Chairs') }, 'two'), 'Chairs it is')
+    said = await use({ op: 'open', url: `${web.here}/copy` }, 'two')
+    has(await use({ op: 'type', target: numberOf(said, 'Second'), text: 'only my own words' }, 'two'), 'holds "only my own words"')
+    isOver = true
+    await watching
+    if (pictures.length < 5 || pictures.some(url => !url.endsWith('/form'))) throw new Error(`The owner saw ${pictures.join(', ')}`)
+  })
+  has(await use({ op: 'look' }), '# Order a cake')
+})
+await check('after a restart of Nyx each chat finds its page again, with its numbers', async () => {
+  const said = await use({ op: 'open', url: `${web.here}/shadow` })
+  browser.close()
+  const next = connect()
+  const looked = (await next.look('one', false)).text
+  has(looked, 'Words in the shadow')
+  if (numberOf(looked, 'Open the box') !== numberOf(said, 'Open the box')) throw new Error('A number went to another thing.')
+  has((await next.click('one', Number(numberOf(looked, 'Open the box')))).text, 'The box is open')
+  has((await next.look('two', false)).text, 'Second')
+  next.close()
 })
 await check('only web addresses open, and a wrong one says why', async () => {
   for (const url of ['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)']) await use({ op: 'open', url }).then(() => { throw new Error(`${url} opened.`) }, (error) => { has(error.message, 'Only web addresses') })

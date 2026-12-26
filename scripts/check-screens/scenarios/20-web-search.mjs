@@ -21,7 +21,7 @@ export default async function ({ page, api, answer }) {
       await page.shot('20-search-address')
       await page.fill('Address', `http://127.0.0.1:${search.address().port}`)
       await page.press('Save')
-      await page.sees('She uses the first of these')
+      await page.sees('She asks the first of these')
       await page.press('Try a search')
       await page.sees('It works, with your own search server')
       await page.shot('21-search-works')
