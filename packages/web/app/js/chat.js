@@ -568,6 +568,12 @@ export function chatScreen() {
       resize()
     })
   }
+  if (!params.has('chat') && params.has('call')) {
+    // "Talk" on the icon of the phone's app. The app ends all listening when a page has loaded, so the call begins after that.
+    const ring = () => { if (!closed) startCall(sessionId).catch(say) }
+    if (document.readyState === 'complete') ring()
+    else addEventListener('load', ring, { once: true })
+  }
   showState()
 
   return {
