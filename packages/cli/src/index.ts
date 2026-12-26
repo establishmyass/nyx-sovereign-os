@@ -428,8 +428,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   })
 
   const backups = new BackupKeeper({
-    // Behind walls it is still a folder of the owner, and those they keep themselves.
-    homeDir, workspace: workspace.describe().kind === 'container' ? workspace.address : { root: workspace.root }, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
+    // Behind walls it is mostly a folder of the owner, and those they keep themselves. One beside her memory goes along, and comes through the door like from a container.
+    homeDir, workspace: workspace.describe().kind === 'container' || workspace.root === join(homeDir, 'workspace') ? workspace.address : { root: workspace.root }, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
     intervalMs: options.backupIntervalMs ?? (options.schedulerIntervalMs === 0 ? 0 : 600_000),
     tell: (problem) => { void pulse.notify({ title: 'No backup last night', body: problem, urgency: 'high', source: 'backup' }).catch(() => undefined) },
   })
