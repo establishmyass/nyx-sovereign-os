@@ -8,7 +8,7 @@ import * as live from './live.js'
 import { nothing, row, switchRow } from './parts.js'
 import { earlierButton } from './versions.js'
 
-/** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, chat?: string }} Learned */
+/** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, onlyFor: string[], chat?: string }} Learned */
 
 /** @type {Record<string, string>} */
 const FROM = { said: 'You said', corrected: 'You corrected her', turned_down: 'You turned down', praised: 'You liked it', repeated: 'You asked for it several times', mistake: 'It went wrong before' }
@@ -62,7 +62,7 @@ export function learnedGroup() {
         h('button.primary', { type: 'button', onclick: async () => { await switchTo(idea.id, false).catch(say); startChat(`${t('Yes, please do this from now on:')} ${idea.rule}`, { send: true }) } }, 'Yes, do it'),
         h('button', { type: 'button', onclick: () => switchTo(idea.id, false).then(read, say) }, 'No')))))
     const all = () => list.replaceChildren(
-      ...rules.slice(0, shown).map((/** @type {Learned} */ item) => row({ title: h('span', { dir: 'auto' }, item.rule), sub: h('small', { dir: 'auto' }, [reason(item), item.fits === '' ? '' : `${t('For')}: ${item.fits}`].filter(Boolean).join(' · ')), onclick: () => edit(item, read) })),
+      ...rules.slice(0, shown).map((/** @type {Learned} */ item) => row({ title: h('span', { dir: 'auto' }, item.rule), sub: h('small', { dir: 'auto' }, [reason(item), item.fits === '' ? '' : `${t('For')}: ${item.fits}`, item.onlyFor.length === 0 ? '' : t(`Only ${item.onlyFor.join(', ')}`)].filter(Boolean).join(' · ')), onclick: () => edit(item, read) })),
       rules.length === 0 ? nothing('Nothing yet. Tell her when something should be different, and it will stand here.') : '',
       rules.length > shown ? h('button.row.more', { type: 'button', onclick: () => { shown += 40; all() } }, 'Show more') : '')
     all()
@@ -86,6 +86,7 @@ export function learnedGroup() {
       h('section.group', {}, h('div.label', {}, h('h2', {}, 'How she works with you'), h('button.small', { type: 'button', onclick: () => edit(undefined, read) }, 'Add')), list,
         h('p.note', {}, 'She learns this from what you say and do. Press one to see why, to change it, or to take it back.')),
       h('section.group', {}, more)),
+    refresh: read,
     close() { closed = true; off() },
   }
 }

@@ -140,7 +140,7 @@ function below({ title, about, back = '/settings', build }) {
 
 /** @type {Record<string, Parameters<typeof below>[0]>} */
 const PAGES = {
-  her: { title: 'Who she is', build: ({ refresh }) => data => whoPage(data, refresh) },
+  her: { title: 'Who she is', build: () => data => whoPage(data) },
   look: { title: 'Her look', build: () => (data) => {
     const draft = { ...data.avatar }
     const button = h('button.primary.wide', { type: 'button', disabled: true, onclick: async () => {
