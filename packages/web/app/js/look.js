@@ -5,13 +5,13 @@ import { face } from './face.js'
 import { AV_ACCS, AV_EXPRS, AV_PALETTES, AV_SHAPES } from './face-drawing.js'
 
 /** @type {Record<string, string>} */
-export const ANIMALS = { neko: 'Cat', circle: 'Owl', crystal: 'Fox', capsule: 'Hare', squircle: 'Bear', shield: 'Bat', cloud: 'Sheep', pebble: 'Seal', arch: 'Hedgehog', hexagon: 'Frog', starblob: 'Moth', droplet: 'Jellyfish' }
+export const ANIMALS = { hexagon: 'Hex Vernier', circle: 'Gyroscope', crystal: 'Prism Pendulum', shield: 'Phase Shield', arch: 'Parabolic Arc', capsule: 'Resonator', squircle: 'Dial Plate', droplet: 'Gravity Drop', pebble: 'Eccentric Cam', cloud: 'Field Loop', starblob: 'Astrolabe', neko: 'Dipole Oscillator' }
 /** @type {Record<string, string>} */
-export const MOONS = { 'obsidian-gold': 'Gold', sakura: 'Pink', arctic: 'Blue', jade: 'Green', amber: 'Orange', crimson: 'Red', porcelain: 'White', mint: 'Teal', titanium: 'Gray', mocha: 'Brown', starlight: 'Yellow', ink: 'Dark' }
+export const MOONS = { titanium: 'Titanium', arctic: 'Prussian Blue', ink: 'Deep Ink', crimson: 'Crimson', mint: 'Mint Lacquer', jade: 'Jade', porcelain: 'Porcelain', starlight: 'Silver Cyan', 'obsidian-gold': 'Obsidian Gold', sakura: 'Dark Sakura', amber: 'Copper Amber', mocha: 'Walnut' }
 /** @type {Record<string, string>} */
-const EYES = { curious: 'Curious', attentive: 'Attentive', happy: 'Happy', proud: 'Content', wink: 'Wink', excited: 'Excited', focused: 'Focused', mischievous: 'Mischievous', shy: 'Shy', surprised: 'Surprised', sleepy: 'Sleepy', cool: 'Cool' }
+const EYES = { focused: 'Locked', cool: 'Static', attentive: 'Calibrated', curious: 'Probe', happy: 'Resonant', proud: 'Full Load', excited: 'Transit', wink: 'Yaw', mischievous: 'Perturb', surprised: 'Pulse', shy: 'Damped', sleepy: 'Idle' }
 /** @type {Record<string, string>} */
-const EXTRAS = { crescent: 'Bell', none: 'Nothing', headphones: 'Headphones', halo: 'Star ring', visor: 'Glasses', crown: 'Crown', sprout: 'Sprout', antenna: 'Scarf' }
+const EXTRAS = { none: 'Pure', visor: 'Vernier', antenna: 'Polar Axis', crescent: 'Eccentric Arc', halo: 'Precession Ring', headphones: 'Dipole Anchor', crown: 'Tri-Node', sprout: 'Vector Arrow' }
 
 /** A face to begin with that no other helper has yet. @param {any[]} [taken] */
 export function freshLook(taken = []) {
@@ -58,7 +58,7 @@ export function lookPicker(draft, changed) {
   const named = (/** @type {readonly any[]} */ list, /** @type {Record<string, string>} */ names) => /** @type {[string, string][]} */ (list.map(item => [item.id, names[item.id] ?? item.id]))
   const moon = (/** @type {string} */ id) => {
     const dot = h('span.moon')
-    dot.style.setProperty('--moon', /** @type {any} */ (AV_PALETTES)[id].moon)
+    const pal = /** @type {any} */ (AV_PALETTES)[id]; dot.style.setProperty('--moon', pal?.moon ?? pal?.accent ?? '#22d3ee')
     return dot
   }
   const picker = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
@@ -71,11 +71,11 @@ export function lookPicker(draft, changed) {
     draw()
     changed?.()
   } })
-  const animals = choices('Animal', 'shape', named(AV_SHAPES, ANIMALS), id => face(56, { ...draft, customImage: '', accessory: 'none', shape: id }), 'faces')
+  const animals = choices('Geometry', 'shape', named(AV_SHAPES, ANIMALS), id => face(56, { ...draft, customImage: '', accessory: 'none', shape: id }), 'faces')
   const moons = choices('Color', 'color', Object.keys(AV_PALETTES).map(id => [id, MOONS[id] ?? id]), moon, 'moons')
-  const more = h('details.fold.card', {}, h('summary.row', {}, h('span.main', {}, h('b', {}, 'Eyes, extras and pictures')), icon('arrow')),
-    h('div.fold-body', {}, h('h3', {}, 'Eyes'), choices('Eyes', 'expression', named(AV_EXPRS, EYES), id => face(50, { ...draft, customImage: '', expression: id }), 'faces'),
-      h('h3', {}, 'Extra'), choices('Extra', 'accessory', named(AV_ACCS, EXTRAS), id => face(50, { ...draft, customImage: '', accessory: id }), 'faces'),
+  const more = h('details.fold.card', {}, h('summary.row', {}, h('span.main', {}, h('b', {}, 'Motion, accents and pictures')), icon('arrow')),
+    h('div.fold-body', {}, h('h3', {}, 'Motion'), choices('Motion', 'expression', named(AV_EXPRS, EYES), id => face(50, { ...draft, customImage: '', expression: id }), 'faces'),
+      h('h3', {}, 'Accent'), choices('Accent', 'accessory', named(AV_ACCS, EXTRAS), id => face(50, { ...draft, customImage: '', accessory: id }), 'faces'),
       h('button', { type: 'button', onclick: () => picker.click() }, 'Use a picture instead'), picker))
   draw()
   return { preview, animals, moons, more, draw }

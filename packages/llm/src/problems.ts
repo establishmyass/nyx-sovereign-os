@@ -20,6 +20,7 @@ export type LlmProblemKind =
   | 'cut-off'
   | 'declined'
   | 'empty'
+  | 'stuck'
   | 'other'
 
 export interface LlmProblem {
@@ -35,7 +36,7 @@ export const LASTING_PROBLEMS: ReadonlySet<LlmProblemKind> = new Set(['no-key', 
 export class LlmAnswerError extends Error {
   readonly kind: LlmProblemKind
 
-  constructor(kind: 'declined' | 'empty' | 'no-key', message: string) {
+  constructor(kind: 'declined' | 'empty' | 'no-key' | 'stuck', message: string) {
     super(message)
     this.name = 'LlmAnswerError'
     this.kind = kind
@@ -75,6 +76,9 @@ function kindOf(provider: string, status: number, body: string): LlmProblemKind 
   return 'other'
 }
 
+/** What the router in `sidecars/egress` said, where the owner sends her out through it. It knows better than anybody why nothing came. */
+const closedWay = (message: string): string | undefined => /(?:The proxy "|The way out |The owner's rules for the way out ).*/s.exec(message)?.[0].replace(/\s+/g, ' ').trim()
+
 /** Read an error of an AI model. `undefined` when it is about something else. */
 export function explainLlmProblem(error: unknown): LlmProblem | undefined {
   if (error instanceof LlmAnswerError) return { kind: error.kind, words: error.message }
@@ -90,7 +94,7 @@ export function explainLlmProblem(error: unknown): LlmProblem | undefined {
     case 'not-allowed': return { kind, words: `${who} doesn't allow this for your account. It says: ${detail || 'nothing more'}` }
     case 'down': return { kind, words: `${who} has a problem of its own right now. Try again in a few minutes.` }
     case 'silent': return { kind, words: `${who} didn't answer in time. Try again, and if it stays like this, choose another model in Settings, under AI model.` }
-    case 'unreachable': return { kind, words: `Your server can't reach ${who} right now. Try again in a few minutes.` }
+    case 'unreachable': return { kind, words: closedWay(error.message) ?? `Your server can't reach ${who} right now. Try again in a few minutes.` }
     case 'cut-off': return { kind, words: `The connection to ${who} broke off in the middle of the answer. Try again.` }
     default: return { kind, words: `${who} couldn't answer. It says: ${detail || `error ${error.status}`}` }
   }

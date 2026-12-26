@@ -1,0 +1,24 @@
+/**
+ * The fifth phase of a turn: what follows once the answer stands. It keeps what the owner said about themselves and how
+ * they want things done, unless she wrote that down herself. Nothing here can make the answer fail.
+ * @module @nyx-os/agent/turn/after
+ */
+
+import { extractCompanionSignals } from '../companion-extractor.ts'
+import { wishesIn } from '../learning.ts'
+import type { AgentParts } from '../parts.ts'
+import type { Turn } from './turn.ts'
+
+export function followUp({ memory, options }: AgentParts, { req, session, helper, isOwners, hasRemembered, hasLearned }: Turn): void {
+  if (!isOwners || memory === undefined) return
+  if (!hasRemembered && options.autoCaptureMemory !== false) {
+    for (const item of extractCompanionSignals(req.message)) {
+      void memory.rememberAsync({ ...item, trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }).catch(() => undefined)
+    }
+  }
+  if (!hasLearned && helper === undefined) {
+    for (const wish of wishesIn(req.message)) {
+      try { memory.learned.keep({ rule: wish, from: 'said', quote: wish, sessionId: session.id }) } catch { /* It holds a password, or it is no rule. */ }
+    }
+  }
+}

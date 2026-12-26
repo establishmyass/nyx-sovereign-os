@@ -5,9 +5,9 @@
  */
 
 import { createHash } from 'node:crypto'
-import type { SearchTrial } from '@nyx-os/agent'
 import type { AccountBook, AccountView } from '@nyx-os/forge'
 import type { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
+import type { SearchTrial } from '@nyx-os/slots'
 
 export const STEP_IDS = ['you', 'model', 'search', 'accounts', 'telegram', 'more', 'asks', 'phone', 'first'] as const
 export type StepId = typeof STEP_IDS[number]
@@ -56,19 +56,6 @@ export class SetupRecord {
   }
   pass(id: StepId): void { this.save({ passed: [...new Set([...this.read().passed ?? [], id])] }) }
 }
-
-export interface SearchService {
-  readonly key: string
-  readonly label: string
-  /** Where the owner gets the key. A server of their own has none. */
-  readonly page: string
-  readonly about: string
-}
-export const SEARCH_SERVICES: readonly SearchService[] = [
-  { key: 'TAVILY_API_KEY', label: 'Tavily', page: 'https://app.tavily.com', about: '1,000 searches a month are free, and it asks for no card.' },
-  { key: 'BRAVE_API_KEY', label: 'Brave Search', page: 'https://api-dashboard.search.brave.com', about: 'An index of its own. About 1,000 searches a month are covered by its free credit.' },
-  { key: 'SEARXNG_URL', label: 'Your own SearXNG server', page: '', about: 'The most private way, if you run one already.' },
-]
 
 /** @param hasService whether the owner chose one of the services above */
 export function judgeSearch(trial: SearchTrial, hasService: boolean): CheckResult {

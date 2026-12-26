@@ -8,6 +8,7 @@ import { learnedLine } from './learned.js'
 import { fileCard, libraryCard } from './library.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
+import { stepBehind } from './steps.js'
 
 /** What a planned job is called, or what it is about when it has no name. Undefined for the owner's own words. @param {string} content */
 export function planOf(content) {
@@ -50,6 +51,14 @@ const STEPS = {
   attached_file: ['Get your file into her workspace', 'file'],
   subagent_delegate: ['Give a task to a helper', 'spark', 'task'],
   teammate_handoff: ['Give a task to a helper', 'spark', 'task'],
+  goal_start: ['Start a goal', 'activity', 'title'],
+  goal_update: ['Note how a goal stands', 'activity', 'text'],
+  goal_answer: ['Go on with a goal', 'activity', 'answer'],
+  coding_agent: ['Work with a coding agent', 'terminal', 'task'],
+  coding_agent_step: ['A step of a coding agent', 'terminal', 'command'],
+  payment: ['Pay for something', 'check', 'purpose'],
+  computer: ['Use the apps on a computer', 'devices', 'reason'],
+  // These four and the others with this beginning stand only in chats from before there were goals.
   mission_create: ['Start a project', 'activity', 'title'],
   mission_step_update: ['Update a project', 'activity', 'evidence'],
   mission_answer: ['Go on with a project', 'activity', 'answer'],
@@ -73,7 +82,9 @@ const STEPS = {
   library_share: ['Make a link for others', 'send'],
   persona_tune: ['Change something about herself', 'moon'],
   skill_read: ['Read a skill', 'file', 'name'],
+  skill_history: ['Look at what a skill said before', 'clock', 'name'],
   memory_profile: ['Look at what she knows about you', 'moon'],
+  memory_history: ['Look at what a memory said before', 'clock', 'id'],
   memory_commitment_list: ['Look at her promises', 'list'],
   memory_entity_link: ['Note how things belong together', 'moon'],
   memory_entity_graph: ['Look at how things belong together', 'moon'],
@@ -93,6 +104,7 @@ const STEPS = {
   mcp_sync_tools: ['Look what a plugin can do', 'globe'],
   mesh_register_node: ['Add a computer or device', 'devices'],
   mesh_remove_node: ['Remove a computer or device', 'devices'],
+  goal_list: ['Look at the goals', 'list'],
   mission_list: ['Look at the projects', 'list'],
   mission_complete: ['Finish a project', 'list'],
   mission_autopilot_step: ['Work on a project', 'list'],
@@ -249,9 +261,10 @@ export function createTurn(options = {}) {
     startStep(call) {
       endWords()
       const args = call.arguments ?? {}
-      const [, image = 'spark', usual] = STEPS[call.name] ?? []
-      const [title = stepName(call.name), , key = usual] = browserStep(call.name, args) ?? []
-      const said = key === undefined ? '' : String(args[key] ?? '')
+      const [behind, words] = stepBehind(call.name, args)
+      const [, image = 'spark', usual] = STEPS[behind] ?? []
+      const [title = stepName(behind), , key = usual] = browserStep(call.name, args) ?? []
+      const said = words ?? (key === undefined ? '' : String(args[key] ?? ''))
       const about = call.name === 'browser' && key === 'url' ? siteOf(said) || said : said
       const input = Object.entries(args).map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}`).join('\n')
       const step = h('details.step', { data: { state: 'running' } },

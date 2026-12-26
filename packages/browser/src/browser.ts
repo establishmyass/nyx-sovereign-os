@@ -17,11 +17,13 @@ import { heldKeys, isCopying, isLetter, isPasting, isSending, isShortcut, keyIn,
 import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
 import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
 import { doorSocket, knock, type BrowserAddress } from './wire.ts'
+import { applyStealthToSession, bezierMousePath, createStealthProfile, detectBotChallenge, humanClickDwellMs, humanKeyDelayMs, StealthDomainRouter, type StealthOptions, type StealthProfile } from './stealth.ts'
 
 export interface BrowserOptions {
   readonly address: BrowserAddress
   readonly workspace: () => Workspace
   readonly logins: LoginBook
+  readonly stealth?: StealthOptions
 }
 
 /** A place on the page: the number of something, or a point on the picture. */
@@ -89,6 +91,7 @@ interface Tab {
   isLeaving?: boolean
   chooser: { readonly session: string, readonly node: number, readonly takesMany: boolean, readonly host: string } | undefined
   pointer: { x: number, y: number }
+  lastStealthUrl?: string
   readonly news: string[]
 }
 
@@ -102,6 +105,8 @@ const siteOfFrame = (frame: FrameAt): string => [...frame.parents, frame.url].ma
 
 export class HerBrowser {
   readonly logins: LoginBook
+  readonly stealthProfile: StealthProfile | undefined
+  readonly stealthRouter = new StealthDomainRouter()
   private readonly options: BrowserOptions
   private connection: Connection | undefined
   private opening: Promise<Connection> | undefined
@@ -127,6 +132,9 @@ export class HerBrowser {
   constructor(options: BrowserOptions) {
     this.options = options
     this.logins = options.logins
+    this.stealthProfile = options.stealth && options.stealth.mode !== 'off'
+      ? createStealthProfile(options.stealth)
+      : undefined
   }
 
   /** Whether there is a browser, as far as that is known without a look. */
@@ -189,6 +197,9 @@ export class HerBrowser {
       this.send('Page.setInterceptFileChooserDialog', { enabled: true }, tab.session),
       this.watchFrames(tab.session),
     ])
+    if (this.stealthProfile !== undefined) {
+      await applyStealthToSession((method, params, session) => this.send(method, params, session), tab.session, this.stealthProfile)
+    }
     return tab
   }
 
@@ -437,6 +448,15 @@ export class HerBrowser {
 
   private async viewOf(tab: Tab, isScreen: boolean, from = 0, withPicture = false): Promise<View> {
     const { text, view, showsSecret } = await this.read(tab, isScreen)
+    if (this.stealthProfile !== undefined) {
+      const host = hostOf(tab.url)
+      if (host !== '' && tab.lastStealthUrl !== tab.url) {
+        tab.lastStealthUrl = tab.url
+        const challenge = detectBotChallenge(tab.title, text)
+        if (challenge !== undefined) this.stealthRouter.record(host, 'challenged', challenge.vendor)
+        else this.stealthRouter.record(host, 'ok')
+      }
+    }
     const tabs = this.tabsOf(tab.owner)
     const most = isScreen ? MOST_TEXT : 9000
     const part = text.slice(from, from + most)
@@ -529,19 +549,35 @@ export class HerBrowser {
     tab.pointer = { x: at.x, y: at.y }
   }
 
+  private shouldHumanize(tab: Tab): boolean {
+    if (this.stealthProfile === undefined) return false
+    return this.stealthProfile.humanize || this.stealthRouter.shouldHumanize(hostOf(tab.url))
+  }
+
   /** Move there as a hand would, because menus open along the way. */
   private async glide(tab: Tab, to: { readonly x: number, readonly y: number }, buttons = 0, steps = 6): Promise<void> {
     const from = tab.pointer
-    for (let i = 1; i <= steps; i += 1) await this.mouse(tab, 'mouseMoved', { x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }, { buttons, ...(buttons === 1 ? { button: 'left' } : {}) })
+    const extra = { buttons, ...(buttons === 1 ? { button: 'left' } : {}) }
+    if (this.shouldHumanize(tab)) {
+      const curve = bezierMousePath(from, to, { steps: Math.max(steps, 8) })
+      for (const point of curve) {
+        await this.mouse(tab, 'mouseMoved', point, extra)
+        await pause(6 + Math.floor(Math.random() * 12))
+      }
+      return
+    }
+    for (let i = 1; i <= steps; i += 1) await this.mouse(tab, 'mouseMoved', { x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }, extra)
   }
 
   private async press(tab: Tab, at: { readonly x: number, readonly y: number }, button: 'left' | 'right' = 'left', count = 1, modifiers = 0, check?: () => Promise<void>): Promise<void> {
     await this.glide(tab, at)
     const buttons = button === 'left' ? 1 : 2
+    const humanize = this.shouldHumanize(tab)
     for (let i = 1; i <= count; i += 1) {
       // The first press may bring something else under the mouse, and so may the way there.
       await check?.()
       await this.mouse(tab, 'mousePressed', at, { button, buttons, clickCount: i, modifiers })
+      if (humanize) await pause(humanClickDwellMs())
       await this.mouse(tab, 'mouseReleased', at, { button, buttons: 0, clickCount: i, modifiers })
     }
   }
@@ -554,11 +590,13 @@ export class HerBrowser {
   private async typeText(tab: Tab, text: string, isRich = false, isOver = (): boolean => false): Promise<void> {
     // Key by key, as many pages expect it. A long text goes in as if it was pasted.
     if (text.length > 400) { await this.send('Input.insertText', { text }, tab.session); return }
+    const humanize = this.shouldHumanize(tab)
     for (const sign of text.replace(/\r\n?/g, '\n')) {
       if (isOver()) return
       if (sign === '\n' && isRich) await this.keys(tab, 'Shift+Enter')
       else if (/^[\x20-\x7e]$/.test(sign)) await this.keys(tab, sign === ' ' ? 'Space' : sign)
       else await this.send('Input.insertText', { text: sign }, tab.session)
+      if (humanize && !isOver()) await pause(humanKeyDelayMs(sign))
     }
   }
 
@@ -1121,7 +1159,7 @@ export class HerBrowser {
       case 'move': await this.mouse(tab, 'mouseMoved', at, { button: 'left', buttons: 1 }); break
       case 'up': await this.act(tab, () => this.mouse(tab, 'mouseReleased', at, { button: 'left', buttons: 0, clickCount: 1 })); break
       case 'wheel': await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: Number(input.deltaX) || 0, deltaY: Number(input.deltaY) || 0 }, tab.session); break
-      case 'text': await this.act(tab, () => this.typeText(tab, String(input.text ?? '').slice(0, 5000))); await this.guard(tab); break
+      case 'text': await this.act(tab, (isOver) => this.typeText(tab, String(input.text ?? '').slice(0, 5000), false, isOver)); await this.guard(tab); break
       case 'key': await this.act(tab, () => this.keys(tab, String(input.key ?? 'Enter'))); break
       case 'navigate': {
         if (input.navAction === 'reload') { await this.send('Page.reload', {}, tab.session); break }

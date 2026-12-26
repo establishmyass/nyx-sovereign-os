@@ -6,5 +6,6 @@ export default defineConfig({
   },
   test: {
     include: ['packages/*/tests/**/*.spec.ts'],
+    globalSetup: ['packages/cli/tests/outside/support/build.ts'],
   },
 })

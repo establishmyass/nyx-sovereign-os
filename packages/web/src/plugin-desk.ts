@@ -6,7 +6,7 @@
 
 import { lookup } from 'node:dns/promises'
 import { PluginHttpError, PluginSignIns, SignInProblem, sanitizeMcpSlug, type McpServerConfig, type McpServerRecord, type McpTransportKind, type NyxForgeService } from '@nyx-os/forge'
-import { isBlockedPrivateIp, isLocalHost, type CredentialsVault } from '@nyx-os/kernel'
+import { isBlockedPrivateIp, isLocalHost, lookUpThrough, readWayOut, type CredentialsVault } from '@nyx-os/kernel'
 import { RequestError, text, type JsonBody } from './json-route.ts'
 import { PLUGIN_PICKS } from './ready-made.ts'
 
@@ -498,8 +498,9 @@ function keeperFor(plugin: string): ((name: string, value: string) => string) & 
 /** An address in the owner's own network, also under a name of its own. There, many services have no https. */
 async function isAtHome(host: string): Promise<boolean> {
   if (isLocalHost(host)) return true
-  const found = await lookup(host, { all: true }).catch(() => [])
-  return found.length > 0 && found.every(item => isBlockedPrivateIp(item.address))
+  const wayOut = readWayOut()
+  const found = await (wayOut === undefined ? lookup(host, { all: true }).then(all => all.map(item => item.address)) : lookUpThrough(wayOut, host)).catch(() => [])
+  return found.length > 0 && found.every(isBlockedPrivateIp)
 }
 
 function tokenIn(body: JsonBody): string {

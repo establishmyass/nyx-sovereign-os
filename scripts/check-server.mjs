@@ -9,69 +9,9 @@
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { totpCode, totpStep } from '../packages/auth/src/totp.ts'
-import { startDeepSeekStandin } from '../packages/llm/tests/support/deepseek-standin.ts'
-
-const HOME = 'https://localhost'
-const PASSWORD = 'quiet moon over water'
-const VPS = resolve(import.meta.dirname, '../deploy/vps')
-const wait = ms => new Promise(done => setTimeout(done, ms))
-
-function check(isRight, what, seen) {
-  if (!isRight) throw new Error(`${what}${seen === undefined ? '' : `\nInstead: ${typeof seen === 'string' ? seen : JSON.stringify(seen)}`}`)
-  console.log(`ok  ${what}`)
-}
-function sovereignctl(...args) {
-  return execFileSync(join(VPS, 'sovereignctl'), args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
-}
-async function until(what, attempt, seconds = 90) {
-  let problem
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(1000)) {
-    try {
-      const found = await attempt()
-      if (found) return found
-    } catch (error) {
-      problem = error
-    }
-  }
-  throw new Error(`${what} didn't happen within ${seconds} seconds.${problem === undefined ? '' : ` ${problem.cause ?? problem}`}`)
-}
-
-let cookie = ''
-async function call(path, body) {
-  const response = await fetch(HOME + path, {
-    headers: { cookie, origin: HOME, 'content-type': 'application/json' },
-    redirect: 'manual',
-    ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-  })
-  const text = await response.text()
-  let data
-  try { data = JSON.parse(text) } catch { data = {} }
-  return { status: response.status, headers: response.headers, text, data }
-}
-const sessionOf = response => /nyx_session=[^;]+/.exec(response.headers.get('set-cookie') ?? '')?.[0] ?? ''
-/** An authenticator code works once, so wait for one that wasn't used yet. */
-let usedStep = 0
-async function freshCode(secret) {
-  while (totpStep() <= usedStep) await wait(500)
-  usedStep = totpStep()
-  return totpCode(secret, usedStep)
-}
-const replies = []
-const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', replies: () => replies.shift() ?? { content: 'Nothing to add.' } })
-/** Write to her and wait for the end of her answer. */
-async function say(text, ...answers) { return sayIn('check', text, ...answers) }
-async function sayIn(sessionId, text, ...answers) {
-  replies.push(...answers)
-  const sent = await call('/api/messages', { text, sessionId })
-  if (!sent.data.ok) throw new Error(`The message was refused: ${sent.text}`)
-  return until('Her answer', async () => {
-    const { data } = await call(`/api/conversation?sessionId=${sessionId}`)
-    return data.openRuns.length === 0 ? data.messages : undefined
-  })
-}
+import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, sessionOf, setUp, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
 
 let bridge
 try {
@@ -82,33 +22,18 @@ try {
   check(plain.status === 308 && plain.headers.get('location') === `${HOME}/`, 'http leads to https', plain.status)
   check((await call('/api/nyx')).status === 401, 'nobody gets in before the setup')
 
-  const link = /https?:\S+/.exec(sovereignctl('setup-link'))?.[0] ?? ''
+  const { link, secret, finished } = await setUp()
   check(link.startsWith(`${HOME}/setup#token=`), 'the setup link has the address of the server', link.replace(/token=.*/, 'token=…'))
-  const token = decodeURIComponent(new URL(link).hash.slice('#token='.length))
-  const { data: draft } = await call('/api/auth/setup/start', { token })
-  const finished = await call('/api/auth/setup/finish', { token, draftId: draft.draftId, password: PASSWORD, code: await freshCode(draft.secret), deviceName: 'First device' })
   check(finished.status === 200 && finished.data.recoveryCodes?.length === 10, 'the password and the authenticator app are set', finished.text)
-  cookie = ''
-  const signedIn = await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(draft.secret) })
-  cookie = sessionOf(signedIn)
-  check(cookie !== '' && /; ?Secure/i.test(signedIn.headers.get('set-cookie')), 'a second device signs in, and its cookie travels only over https', signedIn.text)
+  device.cookie = ''
+  const signedIn = await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(secret) })
+  device.cookie = sessionOf(signedIn)
+  check(device.cookie !== '' && /; ?Secure/i.test(signedIn.headers.get('set-cookie')), 'a second device signs in, and its cookie travels only over https', signedIn.text)
   check((await call('/')).text.includes('<title>Nyx'), 'the app opens')
 
   // ── Her workspace ──
-  const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
-  /** She runs something in her workspace, and nobody is asked. */
-  const runs = async (command, answer = 'Done.', timeoutMs = 120_000) => {
-    const messages = await say('Go on.', { toolCalls: [{ name: 'bash_exec', arguments: { command, timeoutMs } }] }, { content: answer })
-    return messages.findLast(message => message.role === 'tool').content
-  }
-  /** A step in her browser, and what she reads afterwards. */
-  const browses = async (args) => {
-    // In a chat of its own, because the tries in her workspace wrote down addresses that nobody gave her.
-    const messages = await sayIn('websites', 'Go on.', { toolCalls: [{ name: 'browser', arguments: args }] }, { content: 'Done.' })
-    return messages.findLast(message => message.role === 'tool').content
-  }
   const nobodyWasAsked = async () => (await call('/api/approvals')).data.pending.length === 0
-  await until('Her workspace', () => docker('logs', 'sovereign-workspace').includes('Apart from the rest of the server.'), 90).catch((error) => { throw new Error(`${error.message}\n${docker('logs', 'sovereign-workspace')}`) })
+  await untilWorkspace()
   // The answer to a question that nobody gives would stop her for minutes, and then this check too.
   const command = await runs('id -u; pwd; touch hello.txt && echo wrote; rm -rf nothing; touch /usr/changed || echo refused', 'In my own folder.', 10_000)
   check(command.includes('10003') && command.includes('/workspace') && command.includes('wrote') && command.includes('refused'), 'she runs commands in her workspace without a question, as a user without rights', command)
@@ -144,6 +69,13 @@ try {
   const looked = await plugin('echo "user $(id -u) in $(id -G) with ${#HUB_TOKEN} letters"; echo mine > note; for place in /workspace /var/lib/nyx-workspace/home /var/lib/nyx-workspace/plugins /run/nyx-door /run/nyx/worker; do ls $place && echo OPEN; done; curl -sS --unix-socket /run/nyx/packages.sock -d jq http://keeper/install && echo OPEN; curl -sS -m 5 http://169.254.169.254 && echo OPEN')
   check(looked.includes('user 20001 in 20001 with 14 letters') && !looked.includes('OPEN'), 'the plugin has a user of its own and its key, and sees none of her files', looked)
 
+  // A coding agent gets a copy of one project. In its place stands a program that does what its task says.
+  await runs('git init -q site && cd site && echo one > index.js && echo KEY=1 > .env && echo .env > .gitignore && git add . && git -c user.name=Sam -c user.email=sam@example.com commit -qm "What only she knows"')
+  const agent = JSON.parse(execFileSync('docker', ['exec', '-i', '-e', `STANDIN_PROGRAM=${readFileSync(join(import.meta.dirname, '../packages/coding/tests/support/agent.mjs'), 'utf8')}`, 'sovereign-agent', 'node', '--input-type=module', '-'], { input: readFileSync(join(import.meta.dirname, 'check-server-agent.mjs')), encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'] }).trim().split('\n').at(-1))
+  check(/user 2000[2-9] in 2000[2-9]/.test(agent.first.report) && !agent.first.report.includes('OPEN') && agent.first.report.includes('"KEY":"key-of-the-agent"'), 'a coding agent works as a user of its own, with its own key, and sees none of her files', agent.first)
+  check(agent.first.report.includes('The project as it stands') && !/What only she knows|KEY=1/.test(agent.first.report) && agent.asked.includes('git push') && agent.first.note.includes('Not allowed: Push'), 'it gets the project without its past and its keys, and is asked about before it sends something', agent)
+  check(agent.second.state === 'done' && agent.second.branch === agent.first.branch && agent.stdout === 'two\nmore\nKEY=1\nNyx\n', 'its work comes back as a branch, also after more to do, and nothing else in the project changes', agent)
+
   const installed = await runs('apt-get install -y cowsay && /usr/games/cowsay moo && python3 -m pip install --quiet cowsay && python3 -c "import cowsay; print(cowsay.__name__)" && npm install -g --silent semver && command -v semver', 'Done.', 300_000)
   check(installed.includes('< moo >') && installed.includes('/var/lib/nyx-workspace/home/.local/bin/semver'), 'she installs programs for herself, from Debian, for Python and for Node', installed)
   const online = await runs('curl -sS -o /dev/null -w "%{http_code}" https://github.com')
@@ -169,19 +101,16 @@ try {
   bridge.kill()
 
   // ── Her browser ──
-  const VAULT = 'sovereign-browser-vault'
-  const untilBrowser = () => until('Her browser', () => docker('inspect', '-f', '{{.State.Health.Status}}', VAULT).trim() === 'healthy')
-    .catch((error) => { throw new Error(`${error.message}\n${docker('logs', VAULT)}`) })
   await untilBrowser()
   const page = await browses({ op: 'open', url: 'https://example.com' })
   check(page.includes('Example Domain'), 'she opens a page on the internet in her browser, and reads it', page)
   const frame = await call('/api/browser/frame')
   const picture = Buffer.from(frame.data.dataBase64 ?? '', 'base64')
   check(frame.data.url === 'https://example.com/' && picture.length > 1000 && picture.subarray(0, 3).toString('hex') === 'ffd8ff', 'the owner sees it in the app', frame.text.slice(0, 300))
-  const owner = cookie
-  cookie = ''
+  const owner = device.cookie
+  device.cookie = ''
   check((await call('/api/browser/frame')).status === 401 && (await call('/api/browser/input', { kind: 'key', key: 'Tab' })).status === 401, 'and a stranger doesn\'t')
-  cookie = owner
+  device.cookie = owner
   const whole = await browses({ op: 'read' })
   const number = /\[(\d+) link/.exec(whole)?.[1]
   check(number !== undefined, 'every link there has a number', whole)
@@ -258,7 +187,7 @@ try {
 
   sovereignctl('backup')
   await until('Her return after the backup', async () => (await call('/api/nyx')).status === 200)
-  await fetch(`${HOME}/api/sessions?id=check`, { method: 'DELETE', headers: { cookie, origin: HOME } })
+  await fetch(`${HOME}/api/sessions?id=check`, { method: 'DELETE', headers: { cookie: device.cookie, origin: HOME } })
   check(!await remembers(), 'a deleted chat is gone')
   docker('exec', 'sovereign-workspace', 'rm', '/workspace/hello.txt')
   docker('exec', '-u', '10003', 'sovereign-workspace', 'sh', '-c', 'echo newer > /workspace/newer.txt')
@@ -270,13 +199,13 @@ try {
   check(docker('exec', 'sovereign-agent', 'sh', '-c', 'test -e /data/sovereign/workspace || echo gone').trim() === 'gone', 'and the files, in her workspace, where the newer ones stay in a hidden folder')
 
   // A copy that the owner saves in the app, on a server where everything else is gone.
-  const { data: made } = await call('/api/backup/copy', { passphrase: 'seven quiet moons', password: PASSWORD, code: await freshCode(draft.secret) })
-  const saved = await fetch(`${HOME}/api/backup/copy?id=${made.id}`, { headers: { cookie } })
+  const { data: made } = await call('/api/backup/copy', { passphrase: 'seven quiet moons', password: PASSWORD, code: await freshCode(secret) })
+  const saved = await fetch(`${HOME}/api/backup/copy?id=${made.id}`, { headers: { cookie: device.cookie } })
   const copy = join(mkdtempSync(join(tmpdir(), 'nyx-copy-')), 'my copy.nyxbak')
   writeFileSync(copy, Buffer.from(await saved.arrayBuffer()))
   // As a careful owner keeps it: nobody else on this computer may read it.
   chmodSync(copy, 0o600)
-  await fetch(`${HOME}/api/sessions?id=check`, { method: 'DELETE', headers: { cookie, origin: HOME } })
+  await fetch(`${HOME}/api/sessions?id=check`, { method: 'DELETE', headers: { cookie: device.cookie, origin: HOME } })
   process.env.NYX_BACKUP_PASSPHRASE = 'something else'
   let refused = false
   try { sovereignctl('restore', copy) } catch { refused = true }
@@ -287,7 +216,7 @@ try {
   sovereignctl('up')
   await until('Her return', async () => (await call('/api/health')).status === 200)
   check((await call('/api/nyx')).status === 401, 'after a copy is brought back, every device signs in again')
-  cookie = sessionOf(await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(draft.secret) }))
+  device.cookie = sessionOf(await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(secret) }))
   check(await remembers(), 'a copy from the app brings the chat back')
   docker('exec', '-u', '10003', 'sovereign-workspace', 'test', '-O', '/workspace/hello.txt')
   console.log('ok  and the files')
@@ -297,6 +226,7 @@ try {
   writeFileSync(settings, readFileSync(settings, 'utf8').replace(/^COMPOSE_PROFILES=.*$/m, 'COMPOSE_PROFILES='))
   sovereignctl('up')
   await isBack()
+  check(/^NYX_WEB_LISTEN=127\.0\.0\.1:$/m.test(readFileSync(settings, 'utf8')), 'without a domain nobody on the internet reaches her web ports, also after a start while she runs')
   const without = (await call('/api/browser/frame')).data
   check(!docker('ps', '-a', '--format', '{{.Names}}').includes(VAULT) && /isn't there.*4 GB/.test(without.error), 'her browser can be turned off, and the app says so', without)
   console.log(sovereignctl('doctor'))

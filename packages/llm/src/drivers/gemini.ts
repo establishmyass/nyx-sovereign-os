@@ -109,12 +109,10 @@ export async function* streamGemini(
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   const url = `${base}/v1beta/models/${encodeURIComponent(endpoint.model)}:streamGenerateContent?alt=sse`
 
-  if (endpoint.oauthToken !== undefined && endpoint.oauthToken.length > 0) {
-    headers.authorization = `Bearer ${endpoint.oauthToken}`
-  } else if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
+  if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
     headers['x-goog-api-key'] = endpoint.apiKey
   } else {
-    throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing GEMINI_API_KEY or GOOGLE_OAUTH_ACCESS_TOKEN')
+    throw new LlmHttpError(endpoint.provider, endpoint.model, 401, 'Missing GEMINI_API_KEY')
   }
 
   const sysParts = [

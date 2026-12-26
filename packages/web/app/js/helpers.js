@@ -12,6 +12,8 @@ import { bar, group, nothing, page, row, selectRow, textRow } from './parts.js'
 
 /** @type {[string, string][]} */
 const REACH = [['all', 'Everything she may use'], ['files', 'Web, library and files'], ['web', 'Only the web']]
+/** @type {[string, string][]} */
+const THINKS = [['usual', 'As usual'], ['strong', 'Harder, for more money'], ['at home', 'On your own computer']]
 
 export function helpersScreen() {
   const params = new URLSearchParams(location.search)
@@ -53,13 +55,13 @@ function create() {
   const picker = lookPicker(draft, () => { hasOwnAnimal = true })
   const name = h('input.name-field', { type: 'text', maxlength: 40, placeholder: 'Name', 'aria-label': 'Name', autocomplete: 'off', oninput: () => check() })
   const job = h('textarea', { rows: 4, maxlength: 8000, placeholder: 'What should it do for you?', 'aria-label': 'Its job', oninput: () => check() })
-  let role = 'companion'
+  let thinks = 'usual'
   let reach = 'all'
-  const ideas = h('div.chips', { role: 'group', 'aria-label': 'Ideas for a job' }, JOBS.map(([title, about, words, itsRole, itsReach, shape]) => h('button', { type: 'button', title: about, onclick: (/** @type {any} */ event) => {
+  const ideas = h('div.chips', { role: 'group', 'aria-label': 'Ideas for a job' }, JOBS.map(([title, about, words, itsThinking, itsReach, shape]) => h('button', { type: 'button', title: about, onclick: (/** @type {any} */ event) => {
     for (const other of ideas.children) other.setAttribute('aria-pressed', String(other === event.currentTarget))
     if (name.value.trim() === '' || JOBS.some(idea => t(idea[0]) === name.value)) name.value = t(title)
     job.value = t(words)
-    role = itsRole
+    thinks = itsThinking
     reach = itsReach
     if (!hasOwnAnimal) { draft.shape = shape; picker.draw() }
     check()
@@ -67,7 +69,7 @@ function create() {
   const button = h('button.primary.wide', { type: 'button', onclick: async () => {
     button.disabled = true
     try {
-      const { id } = await call('/api/crew/helper', { name: name.value, job: job.value, role, reach, budget: 1, look: draft })
+      const { id } = await call('/api/crew/helper', { name: name.value, job: job.value, thinks, reach, budget: 1, look: draft })
       buzz()
       await loadHome()
       history.replaceState(history.state, '', `/helpers?id=${encodeURIComponent(id)}`)
@@ -93,12 +95,13 @@ function one(id) {
   const body = h('div.page.her-page')
   const el = h('div.scroll', {}, bar({ back: '/helpers' }), body)
   let shown = ''
+  let hasOwnModel = false
 
   /** @param {any} helper */
   function show(helper) {
     const save = async (/** @type {any} */ patch) => {
       Object.assign(helper, patch)
-      await call('/api/crew/helper', { id: helper.id, name: helper.name, job: helper.job, role: helper.role, reach: helper.reach, budget: String(helper.budget).replace(',', '.'), ...(patch.look === undefined ? {} : { look: helper.look }) })
+      await call('/api/crew/helper', { id: helper.id, name: helper.name, job: helper.job, thinks: helper.thinks, reach: helper.reach, budget: String(helper.budget).replace(',', '.'), ...(patch.look === undefined ? {} : { look: helper.look }) })
       title.textContent = helper.name
       void loadHome()
     }
@@ -121,6 +124,7 @@ function one(id) {
       group('', [
         textRow({ title: 'Name', id: 'helper-name', value: helper.name, change: name => save({ name }) }),
         selectRow({ title: 'May use', label: 'What it may use', options: helper.reach === 'own' ? [...REACH, ['own', 'What it may use now']] : REACH, value: helper.reach, change: reach => save({ reach }) }),
+        selectRow({ title: 'Thinks', label: 'How well it thinks', options: THINKS.filter(([id]) => id !== 'at home' || helper.thinks === id || hasOwnModel), value: helper.thinks, change: thinks => save({ thinks }) }),
         textRow({ title: 'Limit for a day, in dollars', id: 'helper-budget', value: String(helper.budget), change: budget => save({ budget }) }),
       ], { note: `Used today: $${helper.spent.toFixed(2)}. 0 means no limit of its own.` }),
       chats.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your chats'), h('button.small', { type: 'button', onclick: () => startChat('', { helper: helper.id }) }, 'New chat')),
@@ -130,7 +134,8 @@ function one(id) {
   }
   const refresh = async () => {
     try {
-      await load('/api/crew', ({ helpers }, fresh) => {
+      await load('/api/crew', ({ helpers, hasOwnModel: has }, fresh) => {
+        hasOwnModel = has === true
         const helper = helpers.find((/** @type {any} */ item) => item.id === id)
         if (closed) return
         if (helper === undefined) { if (fresh) go('/helpers'); return }

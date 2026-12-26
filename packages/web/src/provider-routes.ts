@@ -15,17 +15,18 @@ import { CHOICE_IDS, PROVIDER_TIERS, WORKING_ROLES, providerName, routeForChoice
 const WORK: readonly (readonly [ModelRoleId, string])[] = [
   ['coordinator', 'Talking with you'],
   ['companion', 'Helpers'],
-  ['researcher', 'Research'],
-  ['architect', 'Planning'],
-  ['coder', 'Projects and code'],
+  ['architect', 'Hard thinking'],
+  ['coder', 'Goals'],
   ['vision-gui', 'Looking at pictures'],
   ['heartbeat-daemon', 'Plans and background work'],
 ]
+/** Helpers from before still have the work called research. It goes along with the hard thinking. */
+const WITH: Partial<Readonly<Record<ModelRoleId, readonly ModelRoleId[]>>> = { architect: ['architect', 'researcher'] }
 /** With these, the key or the address is wrong. An empty account or a busy hour says nothing against them. */
 const REFUSED: ReadonlySet<LlmProblemKind> = new Set(['no-key', 'refused-key', 'not-allowed'])
 const NO_CHAT = /embed|whisper|tts|rerank|moderation|image|audio|speech/i
 /** Copilot has a sign-in of its own, and a model on the owner's computer comes with that computer. */
-const ELSEWHERE = new Set(['github-copilot', 'pc-gpu'])
+const ELSEWHERE = new Set(['pc-gpu'])
 const ownId = (id: string): string => `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
 
 const cheapest = (models: readonly CatalogModelSpec[]): string | undefined => {
@@ -93,7 +94,6 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     if (!llm().isProviderConfigured(provider)) throw new RequestError('Add this provider first.')
     return { provider, model }
   }
-  const needPlanSignIn = (): void => { if (!llm().allowPlanSignIn) throw new RequestError('Turn on plan sign-in first.') }
 
   const read = (): object => {
     const routes = new Map(router().listRoleRoutes().map(item => [item.role, item.primaryRoute]))
@@ -223,7 +223,7 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     /** Which model does a kind of work. `all` is everything that she does for the owner. */
     post('/api/models/work', async (body) => {
       const route = text(body.route)
-      const roles = body.id === 'all' ? WORKING_ROLES : WORK.filter(([id]) => id === body.id).map(([id]) => id)
+      const roles = body.id === 'all' ? WORKING_ROLES : WORK.filter(([id]) => id === body.id).flatMap(([id]) => WITH[id] ?? [id])
       if (roles.length === 0) throw new RequestError('There is no such work.')
       if (route === '') {
         for (const role of roles) useUsual(role)
@@ -239,23 +239,5 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     }),
     /** After too many requests she leaves a provider alone for a while. The owner may know better. */
     post('/api/models/resume', body => ({ resumed: router().clearRouteCooldown(text(body.id)) })),
-
-    post('/api/models/sign-in/copilot', async () => {
-      needPlanSignIn()
-      try {
-        return await llm().oauth.startCopilotDeviceFlow()
-      } catch (error) {
-        throw new RequestError(error instanceof Error ? error.message : String(error))
-      }
-    }),
-    post('/api/models/sign-in/copilot/check', async (body) => {
-      needPlanSignIn()
-      const { status } = await llm().oauth.pollCopilotDeviceFlow(text(body.flowId), vault())
-      return { status, words: status === 'authorized' ? 'Signed in.' : status === 'expired' ? 'The code is no longer valid. Start again.' : status === 'error' ? 'GitHub said no. Start again.' : '' }
-    }),
-    post('/api/models/sign-in/copilot/forget', () => {
-      for (const name of ['GITHUB_COPILOT_OAUTH_TOKEN', 'GITHUB_COPILOT_TOKEN', 'COPILOT_GITHUB_TOKEN', 'NYX_OAUTH_META_GITHUB_COPILOT']) vault().deleteSecret(name)
-      return {}
-    }),
   ]
 }

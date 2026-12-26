@@ -58,12 +58,15 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     expect((await post('/api/models/own', { id: 'own-at-home', name: 'At home', address: 'http://127.0.0.1:9/v1', model: 'deepseek-flash' })).ok).toBe(false)
     expect((await post('/api/models/test', { id: 'own-at-home' })).works).toBe(true)
 
-    expect(await workOf('researcher')).toMatchObject({ route: 'deepseek/deepseek-v4-pro', isUsual: true })
-    expect((await post('/api/models/work', { id: 'researcher', route: 'own-at-home/deepseek-flash' })).ok).toBe(true)
-    expect(await workOf('researcher')).toMatchObject({ route: 'own-at-home/deepseek-flash', provider: 'At home', isUsual: false })
+    expect(await workOf('architect')).toMatchObject({ route: 'deepseek/deepseek-v4-pro', isUsual: true })
+    expect((await post('/api/models/work', { id: 'architect', route: 'own-at-home/deepseek-flash' })).ok).toBe(true)
+    expect(await workOf('architect')).toMatchObject({ route: 'own-at-home/deepseek-flash', provider: 'At home', isUsual: false })
+    // A helper from before may still have the work that was called research. It is hard thinking too.
+    expect(os.router.resolveRolePlan('researcher').primaryRoute).toBe('own-at-home/deepseek-flash')
     expect(await workOf('coordinator')).toMatchObject({ isUsual: true })
-    await post('/api/models/work', { id: 'researcher', route: '' })
-    expect(await workOf('researcher')).toMatchObject({ route: 'deepseek/deepseek-v4-pro', isUsual: true })
+    await post('/api/models/work', { id: 'architect', route: '' })
+    expect(os.router.resolveRolePlan('researcher').primaryRoute).toBe('deepseek/deepseek-v4-pro')
+    expect(await workOf('architect')).toMatchObject({ route: 'deepseek/deepseek-v4-pro', isUsual: true })
 
     await post('/api/models/work', { id: 'all', route: 'own-at-home/deepseek-flash' })
     expect((await get('/api/nyx')).models).toMatchObject({ choice: 'custom', thinksWith: 'At home' })
@@ -91,30 +94,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     expect((await get('/api/models')).resting).toMatchObject([{ id: 'deepseek', name: 'DeepSeek' }])
     expect((await post('/api/models/resume', { id: 'deepseek' })).resumed).toBe(true)
     expect((await get('/api/models')).resting).toEqual([])
-  })
-
-  it('signs in to Copilot in steps, and uses what comes back', async () => {
-    expect((await post('/api/models/sign-in/copilot')).error).toBe('Turn on plan sign-in first.')
-    await post('/api/nyx/plan-sign-in', { enabled: true })
-    let isDone = false
-    os.llm.oauth.startCopilotDeviceFlow = async () => ({ flowId: 'flow-1', userCode: 'AB-CD', verificationUri: 'https://github.com/login/device', expiresAt: Date.now() + 60_000, intervalSec: 5 })
-    os.llm.oauth.pollCopilotDeviceFlow = async (flowId, vault) => {
-      if (!isDone || flowId !== 'flow-1') return { status: 'pending' }
-      vault?.setSecret('GITHUB_COPILOT_OAUTH_TOKEN', 'standin-sign-in')
-      vault?.setSecret('GITHUB_COPILOT_TOKEN', 'standin-session')
-      return { status: 'authorized', expiresAt: Date.now() + 60_000 }
-    }
-    const { flowId, userCode } = await post('/api/models/sign-in/copilot')
-    expect(userCode).toBe('AB-CD')
-    expect((await post('/api/models/sign-in/copilot/check', { flowId })).status).toBe('pending')
-    isDone = true
-    expect(await post('/api/models/sign-in/copilot/check', { flowId })).toMatchObject({ status: 'authorized', words: 'Signed in.' })
-    const copilot = async (): Promise<any> => (await get('/api/nyx')).models.planSignIn.keys.find((key: { name: string }) => key.name === 'COPILOT_GITHUB_TOKEN')
-    expect((await copilot()).configured).toBe(true)
-    expect(await os.llm.resolveEndpoint('github-copilot/claude-sonnet-5.5')).toMatchObject({ oauthToken: 'standin-session' })
-    expect((await get('/api/nyx')).models.providers.map((provider: { id: string }) => provider.id)).toContain('github-copilot')
-    await post('/api/models/sign-in/copilot/forget')
-    expect((await copilot()).configured).toBe(false)
   })
 
   it('shows keys by name only, and leaves alone what she made herself', async () => {

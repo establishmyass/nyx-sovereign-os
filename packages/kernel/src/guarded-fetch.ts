@@ -11,7 +11,9 @@ import { request as requestPlain, type IncomingMessage } from 'node:http'
 import { request as requestTls } from 'node:https'
 import { isIP, type LookupFunction } from 'node:net'
 import { Readable, type Transform } from 'node:stream'
+import { connect as connectTls } from 'node:tls'
 import { constants, createBrotliDecompress, createGunzip, createInflate, createInflateRaw } from 'node:zlib'
+import { openLine, readWayOut } from './way-out.ts'
 
 const inside = (parts: readonly number[]): boolean => {
   const [a = 0, b = 0, c = 0] = parts
@@ -58,7 +60,7 @@ export function isLocalHost(name: string): boolean {
 /** Where a hosting company keeps the keys of a server. Nothing of the owner's stands there. */
 export const isHostersOwn = (ip: string): boolean => {
   const host = ip.toLowerCase()
-  return /^(?:::ffff:)?169\.254\./.test(host) || /^::ffff:a9fe:/.test(host) || host === '168.63.129.16' || host === '100.100.100.200' || host.startsWith('fd00:ec2:')
+  return /^(?:::ffff:)?169\.254\./.test(host) || host.startsWith('::ffff:a9fe:') || host === '168.63.129.16' || host === '100.100.100.200' || host.startsWith('fd00:ec2:')
 }
 
 export function guardedLookup(isBlocked: (ip: string) => boolean, ask: typeof lookup = lookup): LookupFunction {
@@ -110,12 +112,18 @@ export async function guardedFetch(url: URL, init: GuardedRequest, isBlocked: (i
   const host = url.hostname.replace(/^\[|\]$/g, '')
   // An address written as a number is never looked up, so it is checked here.
   if (isIP(host) !== 0 && isBlocked(host)) throw new Error(`"${host}" leads into a private network, so it wasn't opened.`)
+  // Behind the router nobody here can look a name up. The door that is asked checks where it leads, right when it connects.
+  const wayOut = readWayOut()
+  const isSafe = url.protocol === 'https:'
+  const line = wayOut === undefined ? undefined
+    : await openLine(isBlocked('192.168.0.1') ? wayOut.strict : wayOut.owner, { host, port: Number(url.port) || (isSafe ? 443 : 80) }, { signal: init.signal })
   const answer = await new Promise<IncomingMessage>((resolve, reject) => {
-    const request = (url.protocol === 'https:' ? requestTls : requestPlain)(url, {
+    const request = (isSafe ? requestTls : requestPlain)(url, {
       method: init.method ?? 'GET',
       headers: { 'accept-encoding': 'gzip, deflate, br', ...init.headers, ...(init.body === undefined ? {} : { 'content-length': String(Buffer.byteLength(init.body)) }) },
       signal: init.signal,
-      lookup: guardedLookup(isBlocked),
+      ...(line === undefined ? { lookup: guardedLookup(isBlocked) }
+        : { defaultPort: isSafe ? 443 : 80, createConnection: () => isSafe ? connectTls({ socket: line, host, ALPNProtocols: ['http/1.1'], ...(isIP(host) === 0 ? { servername: host } : {}) }) : line }),
     }, resolve)
     request.on('error', reject)
     // Only a page is wanted. Without these two, an odd answer would keep her waiting for ever.

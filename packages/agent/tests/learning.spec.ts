@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { holdsQuote, ownWords, readLookBack, renderLookBack, wishesIn, type LookBackInput } from '../src/learning.ts'
+import { holdsQuote, ownWords, readLookBack, readSkill, renderLookBack, renderWork, wishesIn, type LookBackInput } from '../src/learning.ts'
 
 describe('how she learns', () => {
   it('finds the owner\'s words whatever their quotation marks, and nothing that they didn\'t write', () => {
@@ -50,6 +50,7 @@ describe('how she learns', () => {
       { kind: 'offer', rule: 'Shall I tell you the weather every morning at 7?', from: 'repeated', quote: 'What is the weather today / weather today please / How is the weather today', sessionId: 'a' },
     ])
     expect(readLookBack('I found nothing.', input)).toEqual([])
+    expect(readLookBack('null', input)).toEqual([])
     expect(readLookBack('{"learned":"no","offers":[{"offer":"Shall I do it?","quotes":["weather today please"]}]}', input)).toEqual([])
   })
 
@@ -59,5 +60,16 @@ describe('how she learns', () => {
     expect(text).toContain('## Before that\n')
     expect(text).toContain('## Turned down or changed\nchannel_send')
     expect(text).not.toContain('## Plans')
+  })
+
+  it('offers a skill only for a job that was really done, and with steps', () => {
+    const work = [{ title: 'Find a train to Hue', steps: ['web_search {"query":"train Hue"}', 'web_fetch {"url":"https://trains.example"}'] }]
+    const text = renderWork(work, ['Weekly review: How the week was'])
+    expect(text).toBe('## Work that Nyx finished\n1. Find a train to Hue\n   - web_search {"query":"train Hue"}\n   - web_fetch {"url":"https://trains.example"}\n\n## Skills so far\nWeekly review: How the week was')
+    const skill = { work: 1, name: 'Find a train', description: 'For trips by train', steps: '1. Look at the timetable.\n2. Compare prices.' }
+    const read = (answer: object): unknown => readSkill(`Here: ${JSON.stringify({ skill: answer })}`, work)
+    expect(read(skill)).toEqual({ name: 'Find a train', description: 'For trips by train', stepsMarkdown: skill.steps, from: 'Find a train to Hue' })
+    for (const wrong of [{ work: 2 }, { work: undefined }, { name: '' }, { description: 'x' }, { steps: 'Just do it.' }, { steps: ['1', '2'] }]) expect(read({ ...skill, ...wrong })).toBeUndefined()
+    for (const answer of ['{}', 'None.', '{"skill":null}', '{"skill":[]}']) expect(readSkill(answer, work)).toBeUndefined()
   })
 })

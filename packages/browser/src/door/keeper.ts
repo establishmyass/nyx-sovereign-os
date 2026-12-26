@@ -11,6 +11,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { Duplex, Readable, Writable } from 'node:stream'
+import { buildStealthChromiumArgs, resolveBrowserBinary } from '../stealth.ts'
 
 const SOCKET = join(process.env.NYX_BROWSER_DOOR ?? '/run/nyx-browser', 'browser.sock')
 const PROFILE = '/data/browser-profile'
@@ -48,32 +49,57 @@ function startScreen(): void {
   rmSync('/tmp/.X99-lock', { force: true })
   rmSync('/tmp/.X11-unix/X99', { force: true })
   const screen = spawn('Xvfb', [':99', '-screen', '0', `${SIZE}x24`, '-nolisten', 'tcp'], { stdio: 'ignore' })
-  screen.once('exit', () => { note('The screen ended, so all starts again.'); process.exit(1) })
+  let screenDone = false
+  const onScreenEnd = (reason: string): void => {
+    if (screenDone) return
+    screenDone = true
+    note(`The screen ended (${reason}), so all starts again.`)
+    process.exit(1)
+  }
+  screen.once('error', (err) => { onScreenEnd(err.message) })
+  screen.once('exit', (code, sig) => { onScreenEnd(String(code ?? sig ?? 'signal')) })
 }
 
 function startChromium(): void {
   // After a crash or an update these say that the profile is still in use by a container that is gone.
   for (const name of readdirSync(profile)) if (name.startsWith('Singleton')) rmSync(join(profile, name), { force: true })
   startedAt = Date.now()
-  const child = spawn('chromium', [
-    ...(process.env.NYX_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
-    `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-dev-shm-usage', '--disable-gpu',
-    '--hide-crash-restore-bubble', '--disable-session-crashed-bubble', '--password-store=basic', '--disable-features=Translate,MediaRouter',
-    `--window-size=${SIZE.replace('x', ',')}`, '--window-position=0,0', 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...process.env, DISPLAY: ':99' } })
+  const binary = resolveBrowserBinary(process.env)
+  const args = buildStealthChromiumArgs({
+    profileDir: profile,
+    windowSize: SIZE,
+    noSandbox: process.env.NYX_BROWSER_NO_SANDBOX === '1',
+    disableGpu: process.env.NYX_BROWSER_GPU !== '1',
+    stealth: process.env.NYX_BROWSER_STEALTH !== '0',
+    ...(process.env.NYX_BROWSER_PROXY ? { proxyServer: process.env.NYX_BROWSER_PROXY } : {}),
+    ...(process.env.NYX_BROWSER_LOCALE ? { locale: process.env.NYX_BROWSER_LOCALE } : {}),
+  })
+  const child = spawn(binary, args, {
+    stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      DISPLAY: ':99',
+      ...(process.env.NYX_BROWSER_TIMEZONE ? { TZ: process.env.NYX_BROWSER_TIMEZONE } : {}),
+    },
+  })
   chromium = child
   ;(child.stdio[4] as Readable).on('data', pass(() => line))
   ;(child.stdio[3] as Writable).on('error', () => undefined)
-  child.once('exit', (code, signal) => {
+  let handled = false
+  const onChildDone = (reason: string, signal: NodeJS.Signals | null, isSpawnError: boolean): void => {
+    if (handled) return
+    handled = true
     if (isEnding) process.exit(0)
-    note(`Chromium ended (${code ?? 'by a signal'}). It starts again.`)
+    note(`Chromium ended (${reason}). It starts again.`)
     chromium = undefined
     line?.destroy()
     const wasQuick = Date.now() - startedAt < 10_000
-    // The server ends it like this when the memory is used up, and then the profile is fine.
-    if (signal !== 'SIGKILL') changeProfile(wasQuick)
+    // Do not rotate user profile on binary config/spawn errors (e.g. ENOENT) or OOM SIGKILL.
+    if (!isSpawnError && signal !== 'SIGKILL') changeProfile(wasQuick)
     setTimeout(startChromium, wasQuick ? 5000 : 500)
-  })
+  }
+  child.once('error', (err) => { onChildDone(err.message, null, true) })
+  child.once('exit', (code, signal) => { onChildDone(String(code ?? signal ?? 'by a signal'), signal, false) })
 }
 
 /** Three quick ends in a row: try a new profile. If that doesn't help either, the one from before was not to blame. */

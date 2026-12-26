@@ -84,12 +84,15 @@ export function chatScreen() {
   const down = iconButton('back', 'To the newest message', () => { stick = true; scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }) }, '.round.down')
   down.hidden = true
   const top = bar({ title: who, back: '/', right: [iconButton('phone', 'Voice call', () => { startCall(sessionId).catch(say) }), moreButton] })
+  const box = h('div.box', {}, editRow, fileRow, h('div.line', {}, iconButton('plus', 'Add a file', () => picker.click()), input, mic, sendButton))
+  /** In place of the field in a chat where she works alone. */
+  const alone = h('p.note.center', {}, h('a', { href: '/activity', data: { nav: '1' } }, 'This is work of her own. What she needs from you stands under Activity.'))
   const el = h('div.talk', {
     ondragover: (/** @type {DragEvent} */ event) => event.preventDefault(),
     ondrop: (/** @type {DragEvent} */ event) => { event.preventDefault(); void addFiles([...event.dataTransfer?.files ?? []]) },
   },
   top, scroller,
-  h('div.composer', {}, down, h('div.box', {}, editRow, fileRow, h('div.line', {}, iconButton('plus', 'Add a file', () => picker.click()), input, mic, sendButton)), picker))
+  h('div.composer', {}, down, box, picker))
 
   // ── Following the conversation ───────────────────────────────────────────
   const isAtEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
@@ -185,6 +188,7 @@ export function chatScreen() {
         isAnswering = data.openRuns.length > 0
         isKeyMissing = data.isKeyMissing === true
         helper = data.helper ?? ''
+        if (data.isHersAlone === true) box.replaceWith(alone)
         showName()
         if (!fresh) { showMessages(); return }
         const [first, ...others] = data.openRuns

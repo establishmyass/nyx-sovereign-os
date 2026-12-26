@@ -10,23 +10,30 @@ import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
   DOMAIN_SETTING,
   chosenDomain,
+  lookUpThrough,
   parseDomain,
   publicAddress,
+  readWayOut,
   writeText,
   type CredentialsVault,
   type Disposer,
   type NyxHttpServer,
   type NyxKernel,
   type SettingsStore,
+  type AbilityRegistry,
 } from '@nyx-os/kernel'
+import { isOpen, type NyxGoalsService } from '@nyx-os/goals'
 import type { NyxLlmService } from '@nyx-os/llm'
 import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
 import type { NyxMeshService } from '@nyx-os/mesh'
-import type { NyxMissionsService } from '@nyx-os/missions'
 import type { NyxPulseService } from '@nyx-os/pulse'
-import type { NyxRouterService, SubscriptionPlanId } from '@nyx-os/router'
+import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
+import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
+import { OWN_SERVER, type NyxVoiceService } from '@nyx-os/voice'
+import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { OWNER } from './version-routes.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
 /** Keys that the app may set. The other keys have pages of their own. */
@@ -39,40 +46,6 @@ const APP_KEYS: Readonly<Record<string, string>> = {
   OPENROUTER_API_KEY: 'OpenRouter',
 }
 
-/** Subscription plan OAuth tokens unlocked when plan sign-in is turned on. */
-const PLAN_KEYS: Readonly<Record<string, string>> = {
-  ANTHROPIC_OAUTH_TOKEN: 'Claude Max / Pro (Anthropic)',
-  OPENAI_OAUTH_TOKEN: 'ChatGPT Pro / Plus (OpenAI)',
-  GOOGLE_OAUTH_ACCESS_TOKEN: 'Gemini Ultra (Google)',
-  COPILOT_GITHUB_TOKEN: 'GitHub Copilot',
-  XAI_OAUTH_TOKEN: 'X Premium / SuperGrok (xAI)',
-}
-
-const DEFAULT_SUBSCRIPTIONS: readonly SubscriptionPlanId[] = ['claude-max', 'chatgpt-pro', 'gemini-ultra', 'x-premium']
-const VALID_SUB_IDS = new Set<SubscriptionPlanId>([
-  'claude-max',
-  'chatgpt-pro',
-  'gemini-ultra',
-  'x-premium',
-  'magpie-pool',
-  'github-copilot',
-  'kimi-code',
-  'glm-coding-plan',
-  'volcengine-coding-plan',
-  'qwen-token-plan',
-])
-
-function parsePlanSubscriptions(raw: string | undefined): SubscriptionPlanId[] {
-  if (raw === undefined || raw.trim().length === 0) return [...DEFAULT_SUBSCRIPTIONS]
-  return raw
-    .split(',')
-    .map(item => item.trim().toLowerCase() as SubscriptionPlanId)
-    .filter(item => VALID_SUB_IDS.has(item))
-}
-
-/** Where she searches the web. Without any of them she asks DuckDuckGo, which often refuses programs. */
-const SEARCH_KEYS: Readonly<Record<string, string>> = { SEARXNG_URL: 'Your own SearXNG server', BRAVE_API_KEY: 'Brave Search', TAVILY_API_KEY: 'Tavily' }
-
 /** She always asks before she says yes to something of her own, so there is nothing to choose. */
 const HIDDEN_GROUPS = new Set(DEFAULT_POLICY_GROUPS.filter(group => group.isHidden === true).map(group => group.id))
 
@@ -83,8 +56,10 @@ const MEMORY_CATEGORIES = new Set(['identity', 'preference', 'goal', 'relationsh
 
 /** Try the way that a phone takes: the name, the open ports, the certificate, and that it is she who answers. */
 export async function testDomain(domain: string): Promise<{ works: boolean, reason?: string }> {
+  const wayOut = readWayOut()
   try {
-    await lookup(domain)
+    if (wayOut === undefined) await lookup(domain)
+    else if ((await lookUpThrough(wayOut, domain, { isHerOwn: true })).length === 0) throw new Error('nobody knows it')
   } catch {
     return { works: false, reason: `Nobody knows ${domain} yet. Where you got the domain, add an A record for it with your server's IP address. It can take a while until it counts everywhere.` }
   }
@@ -112,7 +87,7 @@ async function inWords<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** An answer without a step stands in the chat. Here it would only hide what she did. */
-const isWorthShowing = (run: RunRecord): boolean => run.parentId === '' && (run.status !== 'done' || run.toolCalls > 0 || /^\[Scheduled Task|^Execute mission step/.test(run.title))
+const isWorthShowing = (run: RunRecord): boolean => run.parentId === '' && !(run.status === 'done' && run.title.startsWith('[Goal check]')) && (run.status !== 'done' || run.toolCalls > 0 || /^\[(?:Scheduled Task|Goal\])/.test(run.title))
 
 /** How a finished turn ended, in her own words. */
 function outcomeOf(agent: NyxAgentService, run: RunRecord): string {
@@ -144,6 +119,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   })
 
   const accounts = (): AccountBook | undefined => kernel.get<NyxForgeService>('forge')?.accounts
+  const searchMakers = (): SearchMaker[] => kernel.get<AbilityRegistry>('abilities')?.slot<SearchMaker>(SEARCH_SLOT)?.makers ?? []
   const needAccounts = (): AccountBook => {
     const book = accounts()
     if (book === undefined) throw new RequestError('Accounts are not available here.')
@@ -160,12 +136,15 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   return [
     get('/api/activity', () => {
       const today = router().dailySummary()
-      const missions = kernel.get<NyxMissionsService>('missions')
+      const goals = kernel.get<NyxGoalsService>('goals')
       return {
         approvals: kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals() ?? [],
         drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
         runs: agent().listRuns({ limit: 200 }).filter(isWorthShowing).slice(0, 60).map(run => ({ ...run, outcome: outcomeOf(agent(), run) })),
-        missions: (missions?.listMissions() ?? []).filter(mission => mission.status !== 'completed' && mission.status !== 'failed').slice(0, 20),
+        goals: (goals?.list() ?? []).filter(isOpen).map(({ id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns }) => ({
+          id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns, isWorking: goals?.isWorkingOn(id) === true,
+          happened: goals?.events(id, 40).filter(event => ['turn', 'refused', 'answer', 'limits'].includes(event.kind)).slice(-6).map(({ at, kind, text: words }) => ({ at, kind, text: words.slice(0, 600) })),
+        })),
         commitments: memory().listCommitments('open').slice(0, 30),
         spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
       }
@@ -182,13 +161,21 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }, 1_048_576),
     post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id)) })),
 
-    post('/api/activity/mission', (body) => {
-      const missions = kernel.require<NyxMissionsService>('missions')
+    post('/api/activity/goal', (body) => {
+      const goals = kernel.require<NyxGoalsService>('goals')
       const id = text(body.id)
-      if (missions.getMission(id) === undefined) throw new RequestError('That project is gone.', 404)
-      if (body.drop === true) missions.dropMission(id)
-      else missions.resumeMission(id, text(body.answer).slice(0, 4000))
-      return {}
+      if (goals.get(id) === undefined) throw new RequestError('That goal is gone.', 404)
+      return inWords(async () => {
+        switch (body.decision) {
+          case 'go-on': goals.answer(id, text(body.answer).slice(0, 4000)); break
+          case 'pause': goals.pause(id); break
+          case 'drop': goals.drop(id); break
+          case 'done': goals.finish(id); break
+          case 'limit': goals.setLimit(id, Number(text(body.limitUsd).replace(',', '.'))); break
+          default: throw new Error('Say what to do with it.')
+        }
+        return {}
+      })
     }),
 
     get('/api/nyx', () => {
@@ -209,20 +196,16 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           thinksWith: thinksWith(router(), llm),
           providers: PROVIDER_TIERS.filter(entry => llm?.isProviderConfigured(entry.provider) === true).map(entry => ({ id: entry.provider, label: entry.label })),
           keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
-          planSignIn: {
-            enabled: llm?.allowPlanSignIn ?? false,
-            keys: vault.listSecretStatus(Object.keys(PLAN_KEYS)).map(entry => ({ name: entry.key, label: PLAN_KEYS[entry.key], configured: entry.configured || entry.key === 'COPILOT_GITHUB_TOKEN' && vault.has('GITHUB_COPILOT_OAUTH_TOKEN') })),
-          },
           dailyLimitUsd: router().dailySummary().dailyBudgetUsd,
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
         accounts: accounts()?.list() ?? [],
-        search: vault.listSecretStatus(Object.keys(SEARCH_KEYS)).map(entry => ({ name: entry.key, label: SEARCH_KEYS[entry.key], configured: entry.configured })),
+        search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name) }]),
         voice: {
-          canListen: llm?.canTranscribe() ?? false,
-          canSpeak: llm?.canSpeak() ?? false,
-          listenUrl: vault.resolve('SOVEREIGN_PC_STT_URL') ?? '',
-          speakUrl: vault.resolve('SOVEREIGN_TTS_URL') ?? '',
+          canListen: kernel.get<NyxVoiceService>('voice')?.canHear() ?? false,
+          canSpeak: kernel.get<NyxVoiceService>('voice')?.canSpeak() ?? false,
+          listenUrl: vault.resolve(OWN_SERVER.hear) ?? '',
+          speakUrl: vault.resolve(OWN_SERVER.speak) ?? '',
         },
         connections: channels?.listAccess() ?? [],
         turnedAway: channels?.listBlockedSenders() ?? [],
@@ -270,19 +253,9 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       chooseModels(router(), pair, choice)
       return { provider: pair.provider, choice }
     }),
-    post('/api/nyx/plan-sign-in', (body) => {
-      const enabled = body.enabled === true
-      const vault = kernel.require<CredentialsVault>('vault')
-      settings().set('allowPlanSignIn', enabled)
-      kernel.require<NyxLlmService>('llm').setAllowPlanSignIn(enabled)
-      router().setSubscriptions(enabled ? parsePlanSubscriptions(vault.resolve('SOVEREIGN_SUBSCRIPTIONS')) : [])
-      return { enabled }
-    }),
     post('/api/nyx/key', (body) => {
       const name = text(body.name)
-      const isPlanKey = Object.hasOwn(PLAN_KEYS, name)
-      if (!Object.hasOwn(APP_KEYS, name) && !Object.hasOwn(SEARCH_KEYS, name) && !isPlanKey) throw new RequestError('That key can\'t be set here.')
-      if (isPlanKey && !kernel.require<NyxLlmService>('llm').allowPlanSignIn) throw new RequestError('Turn on plan sign-in first.')
+      if (!Object.hasOwn(APP_KEYS, name) && !searchMakers().some(({ needs }) => needs?.name === name)) throw new RequestError('That key can\'t be set here.')
       const vault = kernel.require<CredentialsVault>('vault')
       const value = text(body.value)
       if (value === '') vault.deleteSecret(name)
@@ -340,7 +313,10 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         return { id, name, platform, lastSeenAt, isOnline: Date.now() - lastSeenAt < 90_000, models: gpuAvailable === true ? llmModels ?? [] : [] }
       }),
     })),
-    post('/api/computers/pair', () => ({ code: kernel.require<NyxMeshService>('mesh').createPairingCode().code })),
+    post('/api/computers/pair', () => {
+      wants(kernel, 'own-models')
+      return { code: kernel.require<NyxMeshService>('mesh').createPairingCode().code }
+    }),
     post('/api/computers/remove', body => ({ removed: kernel.get<NyxMeshService>('mesh')?.removeNode(text(body.id)) ?? false })),
 
     get('/api/memories', (url) => {
@@ -353,18 +329,23 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const category = MEMORY_CATEGORIES.has(text(body.category)) ? text(body.category) as MemoryCategory : 'knowledge'
       const input = { category, content, pinned: body.pinned === true, source: 'app', trustTier: 'owner-verified' as const }
       const id = text(body.id)
-      // A correction replaces the old entry, so she can't recall both.
-      if (id !== '' && !memory().forget(id)) throw new RequestError('That memory is gone already.', 404)
-      return { memory: memory().remember({ ...input, ...(text(body.key) === '' ? {} : { key: text(body.key) }) }) }
+      if (id === '') return { memory: memory().remember(input, OWNER) }
+      return inWords(async () => {
+        const saved = memory().remember({ ...input, id }, OWNER)
+        // They read it and wrote it, so it is theirs now.
+        kernel.get<NyxSentinelService>('sentinel')?.trustItem(id)
+        return { memory: saved }
+      })
     }),
-    post('/api/memories/forget', body => ({ forgotten: memory().forget(text(body.id)) })),
+    post('/api/memories/forget', body => ({ forgotten: memory().forget(text(body.id), OWNER) })),
 
     // Speech services on the owner's own computers, so that no recording leaves the house.
     post('/api/nyx/voice', (body) => {
       const vault = kernel.require<CredentialsVault>('vault')
-      const urls = [['SOVEREIGN_PC_STT_URL', text(body.listenUrl)], ['SOVEREIGN_TTS_URL', text(body.speakUrl)]] as const
+      const voice = kernel.require<NyxVoiceService>('voice')
+      const urls = [[OWN_SERVER.hear, text(body.listenUrl)], [OWN_SERVER.speak, text(body.speakUrl)]] as const
       for (const [, url] of urls) {
-        if (url !== '' && !/^https?:\/\/[^\s/]+/.test(url)) throw new RequestError('An address starts with http:// or https://.')
+        if (url !== '' && !voice.knows(url)) throw new RequestError('Write it like http://192.168.1.20:8080/v1, or like tcp://192.168.1.20:10300 for a program that speaks Wyoming.')
       }
       for (const [name, url] of urls) {
         if (url === '') vault.deleteSecret(name)
@@ -373,24 +354,23 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       return {}
     }),
     post('/api/voice/transcribe', async (body) => {
-      const llm = kernel.require<NyxLlmService>('llm')
-      if (!llm.canTranscribe()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one under Settings, Voice.', 409)
+      const voice = kernel.require<NyxVoiceService>('voice')
+      if (!voice.canHear()) throw new RequestError('Nyx has no way to turn speech into text yet. Add one under Settings, Voice.', 409)
       const audio = text(body.audio)
       if (audio === '') throw new RequestError('The recording is empty.')
       try {
-        const heard = await llm.transcribeAudio({ dataBase64: audio, mimeType: text(body.mimeType) || 'audio/wav', signal: AbortSignal.timeout(60_000) })
-        return { text: heard.text }
+        return { text: await voice.hear({ bytes: Buffer.from(audio, 'base64'), mimeType: text(body.mimeType) || 'audio/wav' }) }
       } catch (error) {
         throw new RequestError(`The speech service didn't work: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`, 422)
       }
     }, MAX_RECORDING_BYTES),
     post('/api/voice/speak', async (body) => {
-      const llm = kernel.require<NyxLlmService>('llm')
+      const voice = kernel.require<NyxVoiceService>('voice')
       const words = text(body.text).slice(0, 2000)
-      if (words === '' || !llm.canSpeak()) throw new RequestError('Nyx has no voice of her own yet.', 409)
+      if (words === '' || !voice.canSpeak()) throw new RequestError('Nyx has no voice of her own yet.', 409)
       try {
-        const { mimeType, dataBase64 } = await llm.synthesizeSpeech({ text: words, signal: AbortSignal.timeout(30_000) })
-        return { mimeType, audio: dataBase64 }
+        const { mimeType, bytes } = await voice.speak(words, { signal: AbortSignal.timeout(30_000) })
+        return { mimeType, audio: bytes.toString('base64') }
       } catch (error) {
         throw new RequestError(`The voice service didn't work: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`, 422)
       }

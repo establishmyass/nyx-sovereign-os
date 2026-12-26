@@ -1,0 +1,14 @@
+{
+  "name": "@nyx-os/goals",
+  "version": "4.1.0",
+  "description": "What she works on in the background until it is done: goals in the owner's words, with notes, limits and a second look at the end.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "dependencies": {
+    "@nyx-os/kernel": "workspace:*",
+    "@nyx-os/pulse": "workspace:*"
+  }
+}

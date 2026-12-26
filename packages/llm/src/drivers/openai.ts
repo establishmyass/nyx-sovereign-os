@@ -124,7 +124,7 @@ export async function* streamOpenAiCompatible(
     'content-type': 'application/json',
     ...endpoint.extraHeaders,
   }
-  const token = endpoint.oauthToken ?? endpoint.apiKey
+  const token = endpoint.apiKey
   const isKeylessAllowed = endpoint.provider === 'pc-gpu'
     || endpoint.provider === 'ollama'
     || endpoint.provider === 'lmstudio'
@@ -138,7 +138,7 @@ export async function* streamOpenAiCompatible(
   const base = endpoint.baseUrl.replace(/\/+$/, '')
   const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
   const supportsReasoningEffort = [
-    'openai', 'openai-codex', 'magpie', 'openrouter', 'github-copilot', 'xai', 'deepseek',
+    'openai', 'openai-codex', 'openrouter', 'xai', 'deepseek',
   ].includes(endpoint.provider)
   // DeepSeek takes `max` as it is. The others stop at `high`.
   const topEffort = endpoint.provider === 'deepseek' ? 'max' : 'high'
@@ -242,6 +242,7 @@ export async function* streamOpenAiCompatible(
         if (typeof tc.function?.name === 'string') current.name += tc.function.name
         if (typeof tc.function?.arguments === 'string') current.args += tc.function.arguments
         toolBufs.set(idx, current)
+        if (current.name !== '') yield { type: 'tool-input-delta', id: current.id, name: current.name, delta: tc.function?.arguments ?? '' }
       }
     }
     const usage = chunk.usage as {

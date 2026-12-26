@@ -9,16 +9,19 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 import { Writable } from 'node:stream'
-import { SkillStore, isTimeZone, ownerTime, readClock, trySearch, zoneOfClock } from '@nyx-os/agent'
-import { qrText } from '@nyx-os/auth'
-import { TelegramPairing, TelegramProblem, type TelegramOwner } from '@nyx-os/channels'
+import { MAIL_WAYS, SEARCH_MAKERS } from '@nyx-os/adapters'
+import { isTimeZone } from '@nyx-os/agent'
 import { AccountBook, NyxForgeService, PROVIDERS } from '@nyx-os/forge'
 import { LocalWorkspace, openWorkspace } from '@nyx-os/workspace'
-import { CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, chosenDomain, parseDomain } from '@nyx-os/kernel'
+import { AbilityRegistry, CredentialsVault, DOMAIN_SETTING, NyxKernel, SettingsStore, Slot, chosenDomain, lookUpThrough, parseDomain, readWayOut } from '@nyx-os/kernel'
 import { NyxLlmService } from '@nyx-os/llm'
 import { NyxMemoryService } from '@nyx-os/memory'
+import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxRouterService } from '@nyx-os/router'
-import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SEARCH_SERVICES, SKILL_PICKS, SetupRecord, activePair, chooseModels, dayCost, helloOnTelegram, judgeSearch, keyPage, ownersAccounts, readModelChoice, telegramMark, telegramWorks, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
+import { AUTONOMY_PRESETS } from '@nyx-os/sentinel'
+import { renderBanner, renderStepHeader, useAnsiColor } from './setup-tui.ts'
+import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
+import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 
 const LONGEST_NAME = 40
 
@@ -64,7 +67,7 @@ class Questions {
 
   /** Set the first line of a part apart, where the screen can. */
   title(text: string): void {
-    this.say(this.isTerminal && process.env.NO_COLOR === undefined ? `\n\u001B[1m${text}\u001B[0m` : `\n${text}`)
+    this.say(useAnsiColor(this.output) ? `\n\u001B[1;36m${text}\u001B[0m` : `\n${text}`)
   }
 
   say(text: string): void {
@@ -153,7 +156,10 @@ class Questions {
 }
 
 /** Where a name leads, or nothing while nobody knows it. */
-const readAddresses = (domain: string): Promise<string[]> => lookup(domain, { all: true }).then(found => found.map(item => item.address), () => [])
+const readAddresses = async (domain: string): Promise<string[]> => {
+  const wayOut = readWayOut()
+  return (wayOut === undefined ? lookup(domain, { all: true }).then(found => found.map(item => item.address)) : lookUpThrough(wayOut, domain, { isHerOwn: true })).catch(() => [])
+}
 
 async function askDomain(questions: Questions, current: string | undefined, serverAddress: string, findAddresses: (domain: string) => Promise<string[]> = readAddresses): Promise<string> {
   questions.say([
@@ -227,6 +233,8 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const settings = new SettingsStore(join(homeDir, 'settings.json'))
   kernel.provide('vault', vault)
   kernel.provide('settings', settings)
+  const abilities = new AbilityRegistry(settings, kernel)
+  kernel.provide('abilities', abilities)
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
   const llm = await kernel.mount(new NyxLlmService())
@@ -238,14 +246,14 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
     },
   }))
-  const accounts = new AccountBook({ settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => { const known = settings.get('timeZone'); return isTimeZone(known) ? known : 'UTC' } })
+  const accounts = new AccountBook({ ways: new Slot<MailWay>({ id: MAIL_SLOT, secret: name => vault.resolve(name) }, MAIL_WAYS), settings, vault, workspace: new LocalWorkspace({ root: homeDir }), timeZone: () => { const known = settings.get('timeZone'); return isTimeZone(known) ? known : 'UTC' } })
   const forge = await kernel.mount(new NyxForgeService({
     dbPath: join(state, 'forge.sqlite'), registerTools: false,
     // Where she has a container for programs, those of plugins start there from the first moment on.
     ...(env.NYX_WORKSPACE_DOOR?.trim() ? { workspace: openWorkspace({ root: env.NYX_WORKSPACE ?? homeDir, door: env.NYX_WORKSPACE_DOOR.trim() }, { watches: false }) } : {}),
   }))
+  await kernel.mount(new NyxMeshService({ dbPath: join(state, 'mesh.sqlite'), registerTools: false }))
   const desk = new PluginDesk(() => forge, () => vault)
-  const skills = new SkillStore({ skillsDir: join(homeDir, 'skills') })
   const record = new SetupRecord(() => settings, () => wasInUse)
   const questions = new Questions(options.input ?? process.stdin, options.output ?? process.stdout)
   const say = (text: string): void => { questions.say(text) }
@@ -291,7 +299,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   async function setLimit(): Promise<void> {
     say('\nShe stops for the day when this much is spent, so that a mistake never gets expensive. 0 means no limit.')
     for (;;) {
-      const answer = await questions.ask('Dollars per day', String(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10'))
+      const answer = await questions.ask('Dollars per day (0 = unlimited)', String(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '0'))
       const usd = Number(answer.replace(/^\$/, '').replace(',', '.'))
       if (Number.isFinite(usd) && usd >= 0 && usd <= 10_000) { settings.set('dailyLimitUsd', usd); return }
       say('Please type a number, for example 10.')
@@ -300,73 +308,25 @@ export async function runSetup(options: SetupOptions): Promise<void> {
 
   async function setUpSearch(): Promise<void> {
     for (;;) {
-      const service = await questions.choose(SEARCH_SERVICES, item => `${item.label.padEnd(25)}${item.about}`, 'Number (Enter to skip)')
+      const service = await questions.choose(searchChoices(SEARCH_MAKERS), item => `${item.label.padEnd(25)}${item.about ?? ''}`, 'Number (Enter to skip)')
       if (service === undefined) return
-      const isAddress = service.page === ''
+      const isAddress = service.page === undefined
       steps(isAddress ? ['Its settings must allow the format "json".', 'Write its address here, the way that this server reaches it.'] : [`Open ${service.page} and make an account.`, 'Copy the key from there, and paste it here. It stays invisible, and is kept encrypted.'])
       for (;;) {
         const value = isAddress ? await questions.ask('Address, like http://192.168.1.20:8888 (Enter to go back)') : await askKey(`${service.label} key`)
         if (value === '') break
         if (isAddress && !/^https?:\/\/[^\s/]+/.test(value)) { say('An address starts with http:// or https://.'); continue }
         say('Searching for the weather…')
-        const trial = await trySearch(name => name === service.key ? value : undefined, { onlyKeys: true })
+        const trial = await trySearchKey(SEARCH_MAKERS, service.name, value)
         if (!trial.works) {
           say(`! ${trial.problems.join(' ') || 'It found nothing.'}`)
           continue
         }
-        vault.setSecret(service.key, value)
-        report(record.keep('search', judgeSearch(trial, true), SEARCH_SERVICES.map(item => item.key).filter(name => vault.has(name)).join()))
+        vault.setSecret(service.name, value)
+        report(record.keep('search', judgeSearch(trial, true), searchChoices(SEARCH_MAKERS).map(item => item.name).filter(name => vault.has(name)).join()))
         if (trial.found !== '') say(`  The first page that she found: ${trial.found}`)
         return
       }
-    }
-  }
-
-  async function setUpTelegram(): Promise<void> {
-    steps(['In Telegram, open @BotFather and send /newbot. Any name works.', 'Copy the token that it gives you, and paste it here. It stays invisible, and is kept encrypted.'])
-    const way = { apiBaseUrl: vault.resolve('TELEGRAM_API_URL') }
-    for (;;) {
-      const token = await questions.askSecret('Token (Enter to skip)')
-      if (token === '') return
-      try {
-        const pairing = await TelegramPairing.start({ token, ...way })
-        say(`\nThis is @${pairing.bot}. Now open it, and press Start. So she knows which account is yours, and answers nobody else.\n\n  ${pairing.link}\n`)
-        if (questions.isTerminal) say(`Or scan this with the camera of your phone:\n${qrText(pairing.link)}`)
-        say('Waiting for you to press Start…')
-        let owner: TelegramOwner | undefined
-        for (let rounds = 1; owner === undefined; rounds += 1) {
-          owner = await questions.unlessLeft(() => pairing.wait(20))
-          if (owner === undefined && rounds % 6 === 0 && !await questions.askYes('Nothing came yet. Wait longer?')) return
-        }
-        vault.setSecret('TELEGRAM_BOT_TOKEN', token)
-        vault.setSecret('TELEGRAM_ALLOWED_USER_IDS', owner.id)
-        record.keep('telegram', telegramWorks(pairing.bot), telegramMark(vault))
-        await pairing.greet(owner, helloOnTelegram(memory.getPersona().agentName))
-        report({ state: 'works', words: `It works${owner.name === '' ? '' : `, ${owner.name}`}. She wrote to you there, and answers as soon as she runs.` })
-        await setClock()
-        return
-      } catch (error) {
-        if (!(error instanceof TelegramProblem)) throw error
-        say(`! ${error.message}`)
-      }
-    }
-  }
-
-  /** Somebody may write to her in Telegram long before the app tells her about their clock. */
-  async function setClock(): Promise<void> {
-    if (isTimeZone(settings.get('timeZone'))) return
-    say('\nShe can\'t see your clock from there. With it, "tomorrow at nine" means your nine.')
-    for (;;) {
-      const answer = await questions.ask('What time is it for you now, such as 21:40 or 9:40 PM? (Enter to skip)')
-      if (answer === '') return
-      const minutes = readClock(answer)
-      if (typeof minutes === 'number') {
-        const timeZone = zoneOfClock(minutes, Date.now())
-        settings.set('timeZone', timeZone)
-        say(`✓ So it is ${ownerTime(Date.now(), timeZone)} for you. Her app corrects this by itself when you open it.`)
-        return
-      }
-      say(minutes === 'half' ? 'Please add AM or PM, such as 9:40 PM.' : 'Please type hours and minutes, such as 21:40 or 9:40 PM.')
     }
   }
 
@@ -402,14 +362,6 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         say(`! ${reasonOf(error)}`)
       }
     }
-  }
-
-  async function setUpSkills(): Promise<void> {
-    const taken = new Set(skills.listSkills().map(item => item.name))
-    const chosen = await questions.chooseSome(SKILL_PICKS, item => `${item.name.padEnd(28)}${taken.has(item.name) ? 'She knows it already.' : item.about}`, 'Numbers with spaces, or "all" (Enter to skip)')
-    const added = chosen.filter(item => !taken.has(item.name))
-    for (const item of added) skills.save(undefined, { name: item.name, description: item.about, triggers: item.words, stepsMarkdown: item.steps })
-    if (added.length > 0) report({ state: 'works', words: `She knows ${added.length === 1 ? 'it' : `these ${added.length}`} now. You read and change ${added.length === 1 ? 'it' : 'them'} in the app, under Connections, Skills.` })
   }
 
   async function setUpPlugins(): Promise<void> {
@@ -460,32 +412,39 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   }
 
   async function setUpAsking(): Promise<void> {
-    const now = settings.get(OUTSIDE_SETTING) === 'go' ? 'go' : 'ask'
-    const chosen = await questions.choose(OUTSIDE_CHOICES, item => `${item.label.padEnd(15)}${item.about}${item.id === now ? ' (now)' : ''}`, 'Number (Enter leaves it as it is)')
-    settings.set(OUTSIDE_SETTING, chosen?.id ?? now)
+    const currentPreset = typeof settings.get('autonomyPreset') === 'string'
+      ? String(settings.get('autonomyPreset'))
+      : (settings.get(OUTSIDE_SETTING) === 'go' ? 'turbo' : 'ask-first')
+    const chosen = await questions.choose(
+      AUTONOMY_PRESETS,
+      item => `${item.label.padEnd(20)}${item.summary}${item.id === currentPreset ? ' (now)' : ''}`,
+      'Autonomy tier (Enter leaves it as it is)',
+    )
+    const selected = chosen ?? AUTONOMY_PRESETS.find(item => item.id === currentPreset) ?? AUTONOMY_PRESETS[0]!
+    if (selected.warning) {
+      say(`! Warning: ${selected.warning}`)
+    }
+    settings.set('autonomyPreset', selected.id)
+    settings.set(OUTSIDE_SETTING, selected.id === 'turbo' || selected.id === 'full-access' ? 'go' : 'ask')
     record.pass('asks')
-    report({ state: 'works', words: OUTSIDE_CHOICES.find(item => item.id === (chosen?.id ?? now))?.words ?? '' })
+    report({ state: 'works', words: `Autonomy set to ${selected.label}.` })
   }
 
   async function setUpAddress(): Promise<void> {
     settings.set(DOMAIN_SETTING, await askDomain(questions, chosenDomain(settings), vault.resolve('NYX_SERVER_ADDRESS') ?? '', options.findAddresses))
   }
 
+  // Streamlined 6-step first-run flow (Telegram, Skills, and Extra Abilities live in Connections/Settings).
   const parts: readonly Part[] = [
     {
       title: 'AI model', run: setUpModel,
-      about: ['It does the thinking, so she can\'t answer without one. You use a key from your own account, and pay the provider', 'only for what she uses. The amount is what a busy day costs. What you write goes to the provider that you choose.'],
+      about: ['It does the thinking, so she can\'t answer without one. You use a key from your own account, and pay the provider', 'only for what she uses. Daily budget cap is optional (0 = unlimited).'],
       now: () => llm.isProviderConfigured(activePair(router, llm).provider) ? activePair(router, llm).label : '',
     },
     {
       title: 'Web search', run: setUpSearch,
-      about: ['For news, prices, opening hours and everything else that changes. You need only one of these.', 'Without one she asks DuckDuckGo, which often turns away servers.'],
-      now: () => SEARCH_SERVICES.filter(item => vault.has(item.key)).map(item => item.label).join(', '),
-    },
-    {
-      title: 'Telegram', run: setUpTelegram,
-      about: ['You write to her there like to anyone else, also without her app. She answers only you, and asks you there', 'when something needs your yes. You find Discord and others in the app, under Connections.'],
-      now: () => vault.has('TELEGRAM_BOT_TOKEN') && vault.has('TELEGRAM_ALLOWED_USER_IDS') ? 'your own bot' : '',
+      about: ['Keenable keyless search works out of the box. Add another provider key or SearXNG URL here if you prefer.'],
+      now: () => searchChoices(SEARCH_MAKERS).filter(item => vault.has(item.name)).map(item => item.label).join(', '),
     },
     {
       title: 'Mail and calendar', run: setUpAccounts,
@@ -493,33 +452,35 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       now: () => ownersAccounts(accounts).map(item => item.address || item.label).join(', '),
     },
     {
-      title: 'Skills', run: setUpSkills,
-      about: ['A skill says how a kind of job is done, step by step. She follows it when it fits. These are ready to take,', 'and in the app you change them, write your own or show her how you do something.'],
-      now: () => skills.listSkills().map(item => item.name).join(', '),
-    },
-    {
       title: 'Plugins', run: setUpPlugins,
       about: ['With a plugin she works in a service that you use. For Notion, Todoist and Linear you sign in with your browser,', 'so you add them in her app, under Connections, Plugins. The others work from here.'],
       now: () => forge.listMcpServers().map(item => item.config.label ?? item.name).join(', '),
     },
     {
-      title: 'Before she writes to others', run: setUpAsking,
-      about: ['This counts for mail, messages, posts and links.'],
-      now: () => OUTSIDE_CHOICES.find(item => item.id === settings.get(OUTSIDE_SETTING))?.label ?? '',
+      title: 'Autonomy & permissions', run: setUpAsking,
+      about: ['Choose one of the 4 Sentinel autonomy tiers (Ask First, Approve For Me, Turbo, Full Access).'],
+      now: () => AUTONOMY_PRESETS.find(item => item.id === settings.get('autonomyPreset'))?.label
+        ?? OUTSIDE_CHOICES.find(item => item.id === settings.get(OUTSIDE_SETTING))?.label
+        ?? '',
     },
     {
       title: 'Her address', run: setUpAddress,
-      about: ['Your phone reaches her app at a domain of your own, for example nyx.example.com.', 'Without one you open the app from your computer, and Telegram still works on the phone.'],
+      about: ['Your phone reaches her app at a domain of your own, for example nyx.example.com.', 'Without one you open the app from your computer.'],
       now: () => chosenDomain(settings) ?? '',
     },
   ]
   const setUp = async (part: Part, at?: number): Promise<void> => {
-    questions.title(at === undefined ? part.title : `${at} of ${parts.length}  ${part.title}`)
+    if (at !== undefined) {
+      say(renderStepHeader(at, parts.length, part.title, useAnsiColor(options.output ?? process.stdout)))
+    } else {
+      questions.title(part.title)
+    }
     say(part.about.join('\n'))
     await part.run()
   }
 
   try {
+    say(renderBanner('NYX SOVEREIGN OS', 'Q4 2026 Cyber-Minimalist Setup // 6-Step First-Run', useAnsiColor(options.output ?? process.stdout)))
     if (record.read().passed === undefined && parts.every(part => part.now() === '')) {
       questions.title('What should she be able to do?')
       say('Pick what you want now, and leave out the rest with Enter. Each part is tried for real, and what works is saved')

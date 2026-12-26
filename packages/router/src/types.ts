@@ -31,12 +31,11 @@ export interface ModelUsageRow {
   readonly costUsd: number
 }
 
-/** Summary of all model usage, remaining cash budget, and subscription API-value saved for one UTC day. */
+/** Summary of all model usage, and what is left of the daily limit, for one UTC day. */
 export interface DailySpendSummary {
   readonly day: string
   readonly dailyBudgetUsd: number
   readonly totalCostUsd: number
-  readonly subscriptionSavedUsd: number
   readonly remainingUsd: number | null
   readonly totalCalls: number
   readonly totalInputTokens: number
@@ -44,19 +43,6 @@ export interface DailySpendSummary {
   readonly totalCacheReadTokens: number
   readonly models: readonly ModelUsageRow[]
 }
-
-/** Flat-rate subscription crowns and coding plans wired into the sovereign fleet. */
-export type SubscriptionPlanId =
-  | 'claude-max'
-  | 'chatgpt-pro'
-  | 'gemini-ultra'
-  | 'x-premium'
-  | 'magpie-pool'
-  | 'github-copilot'
-  | 'kimi-code'
-  | 'glm-coding-plan'
-  | 'volcengine-coding-plan'
-  | 'qwen-token-plan'
 
 /** Persisted one-click routing profile ("方案") mapping all cognitive roles. */
 export interface RoutingProfileRecord {
@@ -76,19 +62,6 @@ export type RoutingPriority =
   | 'cost'
   | 'pc-gpu-preferred'
   | 'sovereign-local'
-
-/** Live health metadata for one active subscription crown. */
-export interface SubscriptionCrownStatus {
-  readonly plan: SubscriptionPlanId
-  readonly label: string
-  readonly provider: string
-  readonly primaryRoute: string
-  readonly fastRoute: string
-  readonly quotaMultiplier: number
-  readonly cooldownUntil?: number
-  readonly cooldownReason?: string
-  readonly healthy: boolean
-}
 
 /** Temporary rolling-window cooldown applied after a 429 or quota error. */
 export interface RouteCooldownEntry {

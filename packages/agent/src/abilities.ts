@@ -1,29 +1,10 @@
 /**
- * What she can do: the areas of her tools, what each works with now, and what is missing. `tool_search` tells her.
+ * What she can do, in one text: every ability with its tools, what each works with now, what is missing, and what is
+ * switched off. `tool_search` tells her.
  * @module @nyx-os/agent/abilities
  */
 
-import type { NyxTool } from '@nyx-os/kernel'
-
-/** The areas, by how the names of their tools begin. A tool that belongs to none of them fails a test. */
-export const AREAS: readonly (readonly [area: string, names: RegExp])[] = [
-  ['Web and websites', /^(?:web_|browser$)/],
-  ['Files, programs, data and Git', /^(?:fs_|bash_|process_|data_|git_|attached_|file_)/],
-  ['Mail and calendar', /^(?:mail_|calendar_|email_)/],
-  ['Messages, alerts, drafts and other services', /^(?:channel_|pulse_notify$|draft_|connector_)/],
-  ['Memory', /^(?:memory_|session_|persona_)/],
-  ['Pages and trackers', /^(?:artifact_|tracker_|library_)/],
-  ['Plans and long jobs', /^(?:schedule_|mission_)/],
-  ['Helpers', /^(?:subagent_|teammate_)/],
-  ['Skills', /^skill_/],
-  ['New tools and plugins', /^(?:tool_|forge_|custom_|mcp_)/],
-  ['Other computers and the smart home', /^(?:mesh_|ssh_)/],
-  ['The server', /^(?:server_|pulse_status$)/],
-  ['AI models and what they cost', /^router_/],
-  ['Safety and saved keys', /^(?:sentinel_|vault_)/],
-]
-
-export const areaOf = (toolName: string): string | undefined => AREAS.find(([, names]) => names.test(toolName))?.[0]
+import { HOW_TO_SWITCH, type AbilityRegistry, type NyxTool } from '@nyx-os/kernel'
 
 /** A tool that this setup doesn't give her. She hears of it only from here. */
 export interface AbsentTool {
@@ -32,7 +13,7 @@ export interface AbsentTool {
 }
 
 type AnyTool = Pick<NyxTool, 'name' | 'missing' | 'worksWith'>
-/** So many names of one area are shown. With many tools of her own the rest would push out everything else. */
+/** So many names of one ability are shown. With many tools of her own the rest would push out everything else. */
 const MOST_NAMES = 30
 const LONGEST_NOTE = 400
 
@@ -45,19 +26,22 @@ export async function stateOf(tool: AnyTool): Promise<{ readonly missing?: strin
 }
 
 /** Everything that she can do, in one short text. */
-export async function showAbilities(tools: readonly AnyTool[], absent: readonly AbsentTool[]): Promise<string> {
+export async function showAbilities(abilities: AbilityRegistry, tools: readonly AnyTool[], absent: readonly AbsentTool[]): Promise<string> {
   const states = await Promise.all(tools.map(async tool => ({ name: tool.name, ...await stateOf(tool) })))
-  const parts = AREAS.map(([area, names]) => {
-    const here = states.filter(({ name }) => names.test(name))
-    const gone = absent.filter(({ tool }) => names.test(tool.name))
+  const all = abilities.list()
+  const parts = all.filter(({ id }) => abilities.isOn(id)).map(({ name: ability, about, tools: names }) => {
+    const here = states.filter(({ name }) => names?.test(name) === true)
+    const gone = absent.filter(({ tool }) => names?.test(tool.name) === true)
     // The tools of a plugin stand behind its name, under mcp_list_servers.
     const shown = here.map(({ name }) => name).filter(name => !isFromPlugin(name))
     if (shown.length + gone.length === 0) return ''
-    const lines = [shown.slice(0, MOST_NAMES).join(', ') + (shown.length > MOST_NAMES ? ` and ${shown.length - MOST_NAMES} more` : '')]
+    const lines = [about, shown.slice(0, MOST_NAMES).join(', ') + (shown.length > MOST_NAMES ? ` and ${shown.length - MOST_NAMES} more` : '')]
     for (const [note, whose] of together(here.map(({ name, worksWith }) => [worksWith, name]))) lines.push(`- ${whose.join(', ')} now: ${note}`)
     for (const [note, whose] of together([...here.map(({ name, missing }): [string | undefined, string] => [missing, name]), ...gone.map(({ tool, needs }): [string, string] => [needs, tool.name])])) lines.push(`- Missing for ${whose.join(', ')}: ${note}`)
-    return `## ${area}\n${lines.filter(line => line !== '').join('\n')}`
+    return `## ${ability}\n${lines.filter(line => line !== '').join('\n')}`
   })
+  const off = all.filter(({ id }) => !abilities.isOn(id)).map(({ name, about }) => `- ${name}: ${about}`)
+  if (off.length > 0) parts.push(`## Switched off\n${off.join('\n')}\nSay so when one of them would help. ${HOW_TO_SWITCH}`)
   return `All that you can do, with the names of the tools. To use one that you don't see among your tools, search for its name first.\n\n${parts.filter(part => part !== '').join('\n\n')}`
 }
 

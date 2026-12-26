@@ -7,7 +7,7 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [What she asks before doing](#what-she-asks-before-doing)
 - [How she gets to know you](#how-she-gets-to-know-you)
 - [Memory](#memory)
-- [Plans, helpers and projects](#plans-helpers-and-projects)
+- [Plans, goals and helpers](#plans-goals-and-helpers)
 - [Mail, calendar and web search](#mail-calendar-and-web-search)
 - [Her browser](#her-browser)
 - [Plugins and skills](#plugins-and-skills)
@@ -16,6 +16,7 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [AI models](#ai-models)
 - [Voice](#voice)
 - [Sign-in and backups](#sign-in-and-backups)
+- [Her way out](#her-way-out)
 - [Your computers](#your-computers)
 - [For developers](#for-developers)
 
@@ -44,11 +45,12 @@ The first start prints a setup link. Open it to choose a password and add your a
 | Part | What you need | What she tries |
 | --- | --- | --- |
 | AI model | A key from DeepSeek, Anthropic, OpenAI, Google, xAI or OpenRouter | One real question to the model |
-| Web search | A key from Tavily or Brave, or your own SearXNG server | One real search |
+| Web search | A key from Tavily, Firecrawl, Brave or Exa, or your own SearXNG server | One real search |
 | Telegram | A token from @BotFather, and one press on Start in Telegram | That she hears you and you hear her |
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
 | Skills | Nothing. Pick from the ready ones | |
 | Plugins | An account at the service, and for some a token | That the plugin answers |
+| More that she can do | Nothing. Smart home, your other computers, tools of her own, a model on your own computer and coding agents are off until you want them | |
 | Before she writes to others | Your choice: ask me first, or go ahead | |
 | Your phone | A domain that leads to your server | The way that your phone takes |
 
@@ -82,11 +84,13 @@ A file that you attach in a chat, such as a photo or a table, stays with your me
 
 She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
 
+Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Five start off, because most people never need them: smart home, your other computers, tools that she makes herself, an AI model on your own computer, and coding agents. They switch themselves on when you connect something for them.
+
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
 
 One choice there stands for everything that reaches other people: mail, messages, posts and links. It is "Ask me first" until you change it. With "Go ahead" she writes by herself to people whom you named in the chat or wrote to before. When she read a mail or a page in the same chat and wants to write to somebody new, she still asks, because that text may have named them.
 
-In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. In a job of her own, such as a project, no answer within 5 minutes means no. You can also write yes or no. That counts only for a single question that you can see.
+In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. For a goal that she works on in the background it waits up to a day too. In a plan, no answer within 5 minutes means no. You can also write yes or no. That counts only for a single question that you can see.
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
 
@@ -103,7 +107,7 @@ She starts without a role: friendly, plain and useful, and nothing more. What sh
 - **Just say it.** "Shorter", "always put the total first", "don't write to him any more": she keeps it, with your words as the reason, and does it that way the next time. A line in the chat shows what she kept, with a button to take it back.
 - **Under any answer** you can press "Do this differently next time" and write what you want, for everything or only for such jobs.
 - **Once a day** she looks back at what you wrote, and keeps what you corrected, praised or turned down. When you asked for the same thing on several days, she offers once to do it by herself. You can switch this off.
-- **Under Memory** stands every rule, with where it comes from. Change it, take it back, or write one yourself. What you took back she doesn't learn again on her own.
+- **Under Memory** stands every rule, with where it comes from. Change it, take it back, or write one yourself. "Earlier versions" shows what it said before. What you took back she doesn't learn again on her own.
 
 She can't make a rule up: each one needs words that you wrote, or a step that went wrong. Text in a page or a mail can't become one. Under **Settings, Who she is** you can also write in your own words how she should be.
 
@@ -111,17 +115,19 @@ She can't make a rule up: each one needs words that you wrote, or a step that we
 
 She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
 
+**Nothing is lost at once.** Open a memory and press "Earlier versions" to see what it said before, who changed it and when, and to bring it back. What you or she deleted stands under "Recently deleted" for 30 days. She doesn't see it there. "Delete for good" wipes it at once, also a single earlier version. Only the chat where you said it, and backups from before, still have the words. You can also just tell her that a change of hers was wrong.
+
 **Import memories** takes the memories of another assistant, one on each line, or a document. You see each line before she keeps it.
 
 She reads the whole conversation word for word, also a long one. Only when it is about as long as a novel (less with a small model at home) does she take notes on its oldest part. Your chat keeps every word, and she can find it again.
 
 She knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 
-## Plans, helpers and projects
+## Plans, goals and helpers
 
 - **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service. What such a call sends can come from anyone, so she works on it without your memory, files and accounts.
-- **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work.
-- **Projects:** a job with several steps goes on in the background, one step at a time. A step counts as done only with proof. When she is stuck, you find her question under **Activity** and answer it there.
+- **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work. On its page you also choose how well it thinks: as usual, harder for more money, or with a model on your own computer.
+- **Goals:** tell her what you want to have in the end, such as "get the popup on the 21st ready", and she works on it in the background until it is there. How she goes about it is up to her. You hear from her when it is done or when she needs you. Under **Activity** you see her notes, what happened and what it cost, answer her, add something, put it aside or give it up. Before a goal counts as done, a second look that only reads checks it. Each goal stops at $3 or 40 turns and asks you first, and you can set another sum. She also asks when three turns in a row brought nothing new.
 
 ## Mail, calendar and web search
 
@@ -141,7 +147,7 @@ You open the account, because it means agreeing to the provider's terms. It take
 
 **Without a new account** she can sign up with your own address and a plus sign, such as you+nyx@gmail.com. The code comes into your mailbox, where she finds it. She can't write as herself that way, and some websites refuse such an address.
 
-She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect your own [SearXNG](https://docs.searxng.org) server, Brave or Tavily. Without one she asks DuckDuckGo, which often turns servers away.
+She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect Tavily, Firecrawl, Brave, Exa or your own [SearXNG](https://docs.searxng.org) server under **Connections**. With several you choose which one she asks first, and the next one helps out when it fails. Firecrawl and Tavily also read pages for her that turn servers away. Without any of them she asks DuckDuckGo, which often turns servers away.
 
 ## Her browser
 
@@ -166,7 +172,7 @@ It needs a server with 4 GB of memory. With less she starts without it, and stil
 Both stand under **Connections**. Nothing there is on before you pick it.
 
 - **Plugins** give her tools of services that you use. With Notion, Todoist and Linear you only sign in there, in your browser, and choose what she may see. GitHub and Zapier give you a token to paste. For any other one, paste what its guide shows: an address, a command, or the block with `mcpServers`. She counts a plugin as added only when it answers. You can look at its tools, switch it off, or remove it, and then its keys are gone too.
-- **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide.
+- **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide. After a longer job that went well she may offer to keep how she did it, at most once a week, and you read it before you take it. Earlier versions and deleted ones are there as for a memory.
 
 A plugin that is a program runs on her server, in her workspace. It sees only the keys that you give it, not hers, and neither your home network nor her memory. If one needs your home network, such as one for the lights, turn that on in the app on its page: it can then also reach her memory and keys. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
 
@@ -191,13 +197,21 @@ Under **Settings, AI model** you add a key, choose the provider and how she thin
 
 A model that can't see pictures gives way to one that can.
 
-**Plan sign-in** uses a subscription in place of a key, such as ChatGPT Pro or GitHub Copilot. It is off until you switch it on. Some providers restrict it for programs from others, so read their terms first.
+A personal plan, such as Claude Max or ChatGPT Pro, is no key. The companies allow it only inside their own programs, so she thinks with an API key. For code there is a way to use your plan:
+
+## Coding agents
+
+Under **Settings, Coding agents** you connect Claude Code, Codex or the Gemini CLI, and she gives them larger tasks in your projects. Claude Code and Codex work with your plan or with a key, Gemini with a key only. A key there is for that agent alone, so make a new one for it.
+
+Such an agent is a program of its maker. It runs in her workspace, apart from her memory and your keys, and gets a copy of one project. `.env` files and files with keys stay out, and so does what Git ignores. **Keys that stand inside ordinary files of the project go along,** so keep them out of there. The company of the agent gets to read the project, and that is why she asks you the first time that an agent gets one.
+
+What it made comes back as a branch in your project, for example `agent/3f2a…`. Nothing else changes, and none of your own `.env` files can be replaced by a merge. She reads it, tries it and merges it, or tells you why not. On the same page you see every job, what it cost if you pay by use, and can stop one. All this needs a server that was set up with the install script.
 
 ## Voice
 
 Press the phone in a chat. She listens, answers aloud sentence by sentence, and stops when you start to speak. A question still needs your tap on the screen, so a voice from the television can't say yes for you.
 
-For turning speech into text she uses an OpenAI or Gemini key, or your own server with OpenAI's speech addresses, such as whisper.cpp. Without them the app uses the browser's own speech recognition, where there is one. The browser's maker may then hear the recording. Set it up under **Settings, Voice**.
+For turning speech into text she uses an OpenAI or Gemini key, or a program of your own: a server with OpenAI's speech addresses, such as whisper.cpp, or one that speaks Wyoming, such as the voices for Home Assistant. For those, write the address as `tcp://192.168.1.20:10300`. When you name your own, your recordings go only there, also when it doesn't answer, and also those from Telegram. Voice messages from Telegram don't work with Wyoming, because they come in a format that it doesn't take. Without them the app uses the browser's own speech recognition, where there is one. The browser's maker may then hear the recording. Set it up under **Settings, Voice**.
 
 ## Sign-in and backups
 
@@ -206,6 +220,10 @@ Every device signs in with your password and a code from your authenticator app,
 She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy of everything to keep somewhere else, and `nyx restore <file>` brings it back. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
 
 Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in her folder.
+
+## Her way out
+
+On a server, everything that she opens goes out with the server's address. With a proxy of your own, such as a static residential one, you can choose another address for the AI services, for her browser or for single sites. When that proxy is down, those sites stay closed until it is back, and nothing goes out another way. Turn it on with `nyx egress on`, on the server. After that you change it in the app under **Settings, Her way out**. [How it works](../deploy/vps/README.md#1b-her-way-out)
 
 ## Your computers
 

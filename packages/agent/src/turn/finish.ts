@@ -1,0 +1,164 @@
+/**
+ * The fourth phase of a turn: write down what the model answered, run the tools that it asked for, and decide whether
+ * there is another step.
+ * @module @nyx-os/agent/turn/finish
+ */
+
+import { toolToJsonSchema, type NyxTool } from '@nyx-os/kernel'
+import { LlmAnswerError, type LlmAttachment, type LlmToolCall } from '@nyx-os/llm'
+import { howItWorks } from '../tool-router.ts'
+import { filesOf } from './files.ts'
+import { withoutRepeats } from './guards.ts'
+import { resultOf, type Answer, type Turn, type TurnContext } from './turn.ts'
+import type { AgentChatResult } from '../types.ts'
+
+/** How the providers say that an answer reached the longest length, or that a model doesn't want to give one. */
+const CUT_SHORT = /^(?:length|max_tokens|model_context_window_exceeded)$/i
+const DECLINED = /^(?:refusal|content_filter|safety|prohibited_content|blocklist|recitation|spii|other)$/i
+const CUT_SHORT_NOTE = '\n\n*This is as long as one answer can be. Say "go on" for the rest.*'
+const REPEATED_NOTE = '\n\n*I began to repeat myself without end, so I stopped here.*'
+const NOTHING_SAID = 'I have to stop here for now. Say "go on", and I continue where I left off.'
+const RESTARTED_DURING_STEP = 'Nyx restarted while this step was running. It may or may not have finished, and it was not started again. Check the result before you try it once more.'
+const NOT_APPROVED = 'The owner did not approve this step, so it did not run.'
+/** So often in a row an answer may be lost. The same question again usually brings one. */
+const LOST_ANSWERS_MAX = 2
+const RUNAWAYS_MAX = 3
+
+/** @returns whether the answer is complete. */
+export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): Promise<boolean> {
+  const { run, session } = turn
+  const { parts } = ctx
+  if (isLost(ctx, turn, answer)) return false
+
+  let { text } = answer
+  const add = (words: string): void => {
+    ctx.publish(run, turn.req, { type: 'text-delta', delta: words })
+    text += words
+  }
+  const isLast = turn.lastStepNote !== undefined
+  const calls = isLast ? [] : answer.calls
+  turn.saidNothing = isLast && text.trim() === ''
+  if (answer.wasStuck === 'text') text = withoutRepeats(text)
+  if (answer.wasStuck === 'text' || (answer.wasStuck === 'thinking' && calls.length === 0)) add(REPEATED_NOTE)
+  // Nobody should take half an answer for a whole one.
+  else if (answer.calls.length === 0 && CUT_SHORT.test(answer.stopReason)) add(CUT_SHORT_NOTE)
+  else if (turn.saidNothing) add(NOTHING_SAID)
+
+  turn.text = text
+  // A thought that went round in circles is worth nothing, and reading it again could start the next one.
+  const thinking = answer.wasStuck === 'thinking' ? '' : answer.thinking
+  turn.thinking += thinking
+  // Another chat can find her answer later, and an address in it isn't one that somebody gave her.
+  parts.sentinel?.noteHerWords(session.id, text)
+  const saved = ctx.keep(run, {
+    role: 'assistant',
+    content: text,
+    ...(thinking === '' ? {} : { thinking }),
+    ...(calls.length > 0 ? { toolCalls: calls } : {}),
+    routeUsed: turn.routeUsed,
+  })
+  parts.runs.addStep(run.id, calls.length)
+  if (calls.length === 0 || parts.tools === undefined) return true
+  await Promise.all(calls.map((call, index) => runTool(ctx, turn, call, `${saved.id}:${index}`)))
+  return turn.steps >= turn.maxSteps
+}
+
+/** An answer with nothing in it, or one in which the model was stuck. The model gets the same question again, a few times at most. */
+function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuck }: Answer): boolean {
+  const isEmpty = calls.length === 0 && text.trim() === ''
+  if (isEmpty && wasStuck === undefined && DECLINED.test(stopReason)) throw new LlmAnswerError('declined', 'The AI model declined to answer this. Say it in other words, or choose another model in Settings, under AI model.')
+  // Her last answer is what the owner reads of all the work. One without words, such as another call, gets one more try.
+  if (turn.lastStepNote !== undefined && text.trim() === '' && turn.lostAnswers === 0) {
+    turn.lostAnswers += 1
+    turn.steps -= 1
+    return true
+  }
+  // After that she says without the model that the work goes on later.
+  if (turn.lastStepNote !== undefined || (!isEmpty && wasStuck !== 'call')) {
+    turn.lostAnswers = 0
+    return false
+  }
+  turn.lostAnswers += 1
+  if (wasStuck === 'call') {
+    // The call itself says to her why it was stopped, so the step counts and is written down.
+    if (turn.lostAnswers < RUNAWAYS_MAX) return false
+    // The owner has read these words, so they stay.
+    if (text.trim() !== '') ctx.keep(turn.run, { role: 'assistant', content: text, routeUsed: turn.routeUsed })
+    throw new LlmAnswerError('stuck', `The AI model repeated the same piece of text without end, ${RUNAWAYS_MAX} times in a row, so I stopped. Try again, or choose another model in Settings, under AI model.`)
+  }
+  if (turn.lostAnswers >= LOST_ANSWERS_MAX) {
+    throw wasStuck === 'thinking'
+      ? new LlmAnswerError('stuck', 'The AI model went round in circles while it was thinking, twice in a row, so I stopped. Try again, or choose another model in Settings, under AI model.')
+      : new LlmAnswerError('empty', 'The AI model sent an empty answer twice. Try again, or choose another model in Settings, under AI model.')
+  }
+  // Nothing happened in this step, so it doesn't count.
+  turn.steps -= 1
+  return true
+}
+
+function keepResult(ctx: TurnContext, turn: Turn, call: LlmToolCall, output: string, files: readonly LlmAttachment[] = []): void {
+  ctx.keep(turn.run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: output, ...(files.length > 0 ? { attachments: files } : {}) })
+}
+
+/** She can know the name of a tool from an old conversation, without having seen how it works. A guess at that doesn't run. */
+function explainUnseen({ tools, foundTools }: TurnContext['parts'], { session, shownTools, allowedTools }: Turn, { name, arguments: args }: LlmToolCall): string | undefined {
+  const tool = tools?.list().find(item => item.name === name)
+  if (tool === undefined || shownTools === undefined || shownTools.has(name) || allowedTools?.has(name) === false) return undefined
+  foundTools.add(session.id, [tool.behind ?? name])
+  // Behind another one, it is a name from before. It still means the same step.
+  return tool.behind === undefined ? howItWorks(toolToJsonSchema(tool as NyxTool<never, unknown>), args) : undefined
+}
+
+/** `callId` stays the same after a restart, unlike the ids of some models, which repeat within a run. */
+async function runTool(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: string): Promise<void> {
+  const { parts } = ctx
+  const { run, req } = turn
+  if (parts.tools === undefined) return
+  ctx.publish(run, req, { type: 'tool-start', call })
+  const unseen = call.argumentsError === undefined ? explainUnseen(parts, turn, call) : undefined
+  const result = call.argumentsError !== undefined || unseen !== undefined
+    ? { ok: false, output: unseen ?? `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
+    : await parts.tools.invoke(call.name, call.arguments, {
+      sessionId: turn.session.id,
+      actor: turn.actor,
+      signal: turn.signal,
+      runId: run.id,
+      callId,
+      durable: run.durable,
+      ...(turn.allowedTools === undefined ? {} : { allowedTools: turn.allowedTools }),
+    })
+  // This step ends after the restart, so leave it open.
+  if (parts.isStopping && run.durable) return
+  if (/^memory_(?:remember|supersede)$/.test(parts.tools.stepOf(call.name, call.arguments).name)) turn.hasRemembered = true
+  if (call.name === 'memory_learn' && result.ok) turn.hasLearned = true
+  const output = result.output + turn.repeated.note(call.name, call.arguments, result.output)
+  ctx.publish(run, req, { type: 'tool-end', call, ok: result.ok, ...(result.blocked === true ? { blocked: true } : {}), output })
+  keepResult(ctx, turn, call, output, filesOf(result.raw))
+}
+
+/**
+ * After a restart: end the steps that were open. Only a step that is known not to have started may run now.
+ * @returns the whole result, when the answer was complete already.
+ */
+export async function endOpenSteps(ctx: TurnContext, turn: Turn): Promise<AgentChatResult | undefined> {
+  const { parts } = ctx
+  const tail = parts.store.listMessages(turn.session.id, 100)
+  const lastAnswer = tail.findLastIndex(message => message.role === 'assistant')
+  const lastQuestion = tail.findLastIndex(message => message.role === 'user')
+  const answer = lastAnswer > lastQuestion ? tail[lastAnswer] : undefined
+  if (answer === undefined) return undefined
+  if (answer.toolCalls.length === 0) {
+    turn.text = answer.content
+    turn.thinking = answer.thinking
+    return resultOf(turn)
+  }
+  const finished = new Set(tail.slice(lastAnswer + 1).map(message => message.toolCallId))
+  await Promise.all(answer.toolCalls.map(async (call, index) => {
+    if (finished.has(call.id)) return
+    const callId = `${answer.id}:${index}`
+    const status = parts.sentinel?.approvalForCall(turn.run.id, callId)?.status
+    if (status === 'pending' || status === 'approved') await runTool(ctx, turn, call, callId)
+    else keepResult(ctx, turn, call, status === undefined || status === 'started' || status === 'finished' ? RESTARTED_DURING_STEP : NOT_APPROVED)
+  }))
+  return undefined
+}

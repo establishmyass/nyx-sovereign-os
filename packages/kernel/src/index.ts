@@ -24,9 +24,23 @@ export {
   openVault,
   vaultKeyFrom,
 } from './vault.ts'
+export { answered } from './answered.ts'
+export { HiddenSecrets, findSecret, hideSecrets } from './hidden-secrets.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
+export { MACHINE_CHATS, isOwnerActor } from './chats.ts'
+export { AbilityRegistry, HOW_TO_SWITCH, offerAbility, putFirst, readSlotOrder, type Ability } from './abilities.ts'
+export { Slot, type FirstAnswer, type OwnersKey, type SlotMaker, type SlotOptions } from './slots.ts'
+export { KEPT_MS, VersionLog, atOnce, leaveNothing, type Change, type ChangedBy, type Gone, type Version } from './versions.ts'
+export { WayOutError, askRouter, lookUpThrough, openLine, readWayOut, withReasons, type WayOut } from './way-out.ts'
 export { guardedFetch, isBlockedPrivateIp, isHostersOwn, isLocalHost, type GuardedRequest } from './guarded-fetch.ts'
+export {
+  EgressSecretsProxy,
+  type EgressProxyRequest,
+  type EgressProxyResponse,
+  type EgressSecretBinding,
+  type SecretResolver,
+} from './egress-secrets-proxy.ts'
 export { DOMAIN_SETTING, chosenDomain, parseDomain, publicAddress } from './address.ts'
 export {
   SystemPromptRegistry,
@@ -46,6 +60,8 @@ export {
   type ToolPostExecuteEvent,
   type ToolPreExecuteDecision,
   type ToolPreExecuteRequest,
+  type ToolTouch,
+  type ToolOutcome,
 } from './tools.ts'
 export {
   NyxHttpServer,

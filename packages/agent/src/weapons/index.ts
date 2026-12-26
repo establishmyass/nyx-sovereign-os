@@ -1,0 +1,89 @@
+/**
+ * All tools that the agent brings along itself.
+ * @module @nyx-os/agent/weapons
+ */
+
+import { createBrowserTool, type HerBrowser } from '@nyx-os/browser'
+import { MACHINE_CHATS, type Disposer, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
+import type { AbsentTool } from '../abilities.ts'
+import type { Helpers } from '../helpers.ts'
+import { createLearningTool, ownWords } from '../learning.ts'
+import type { WebSlots } from '../own-abilities.ts'
+import { ownerTime } from '../owner-time.ts'
+import type { AgentParts } from '../parts.ts'
+import { createReceivedFilesTool } from '../received-files.ts'
+import type { TeammateRecord, UpsertTeammateInput } from '../teammates.ts'
+import { PLAN_START } from '../turn/marks.ts'
+import { createCoreWeapons } from './core-weapons.ts'
+import { createFindTools } from './find-tools.ts'
+import { createHelperTools } from './helper-tools.ts'
+import { createLibraryTools } from './library-tools.ts'
+import { NO_SERVER_CARE, createServerCareTools } from './server-care.ts'
+import { createSkillTools } from './skill-tools.ts'
+
+export interface OwnToolsContext {
+  readonly helpers: Helpers
+  readonly browser: HerBrowser
+  readonly startPlan: (id: string) => boolean
+  readonly saveHelper: (input: UpsertTeammateInput) => TeammateRecord
+  readonly shareSecret: () => string
+  readonly addressForOthers: () => string | undefined
+  readonly noteLibraryChange: (id: string) => void
+  readonly web: WebSlots
+}
+
+/** Add them all. What comes back takes them away again. */
+export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: OwnToolsContext): Disposer[] {
+  const { kernel, library, received, store, workspace } = parts
+  const ownerTimeZone = (): string => parts.ownerTimeZone()
+  const sentinel = () => parts.sentinel
+  const socketPath = parts.secret('NYX_SERVER_CARE_SOCKET') ?? ''
+  const serverCare = createServerCareTools({ socketPath, sentinel, ownerTimeZone })
+  // Only the setup for a server names this door. On other computers she has no such tools, and knows why.
+  const absent: AbsentTool[] = socketPath === '' ? serverCare.map(tool => ({ tool, needs: NO_SERVER_CARE })) : []
+  const tools: NyxTool<never>[] = [
+    ...(parts.memory === undefined ? [] : [learningTool(parts)]),
+    ...(received === undefined ? [] : [createReceivedFilesTool(() => received, async (folder, name, content) => workspace.save(folder, name, content))]),
+    ...createCoreWeapons({
+      workspace,
+      getSessionStore: () => store,
+      ownerTimeZone,
+      startPlan: ctx.startPlan,
+      hasMail: () => parts.mail?.accounts.list().some(account => account.hasMail) ?? false,
+      web: ctx.web,
+    }),
+    ...(socketPath === '' ? [] : serverCare),
+    createBrowserTool(ctx.browser, {
+      handOver: async ({ url, reason, sessionId, signal }) => {
+        if (parts.sentinel === undefined) throw new Error('Nobody can be asked here.')
+        kernel.emit('browser:takeover-requested', { url, reason, sessionId })
+        return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000 }, signal) === 'approved'
+      },
+    }),
+    ...createHelperTools(parts, ctx.helpers, ctx.saveHelper),
+    ...createSkillTools(parts.skills),
+    ...createFindTools(parts, registry, absent),
+    ...createLibraryTools({
+      library,
+      secret: ctx.shareSecret,
+      address: ctx.addressForOthers,
+      showTime: at => ownerTime(at, ownerTimeZone()),
+      workspace: () => workspace,
+      changed: ctx.noteLibraryChange,
+    }),
+  ] as NyxTool<never>[]
+  return tools.map(tool => registry.register(tool))
+}
+
+function learningTool(parts: AgentParts): NyxTool {
+  const { store } = parts
+  return createLearningTool({
+    learned: () => { const { memory } = parts; if (memory === undefined) throw new Error('Her memory is not there.'); return memory.learned },
+    wordsOf: sessionId => store.getSession(sessionId)?.audience === 'private' && !MACHINE_CHATS.test(sessionId)
+      ? store.listMessages(sessionId, 200).filter(message => message.role === 'user' && !message.content.startsWith(PLAN_START)).map(message => ownWords(message.content))
+      : [],
+    answersOf: sessionId => store.listMessages(sessionId, 100).filter(message => message.role === 'tool').map(message => message.content),
+    hasOutsideText: sessionId => parts.sentinel?.hasOutsideText(sessionId) ?? false,
+    isInTheirWords: (sessionId, sentence) => parts.sentinel?.isOwnersOwn(sessionId, sentence) ?? false,
+  })
+}

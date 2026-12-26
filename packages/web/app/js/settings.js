@@ -1,7 +1,9 @@
 /** Settings: one short list, and one level below it. */
 
+import { abilitiesPage } from './abilities.js'
 import { call, callPatiently, load } from './api.js'
 import { browserScreen } from './browser.js'
+import { codingPage } from './coding.js'
 import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
 import { ask, buzz, h, say, toast } from './dom.js'
@@ -19,6 +21,7 @@ import { LIVE_PAGE } from './questions.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
 import { SERVER_VOICE, readAloud } from './speaker.js'
+import { wayOutPage } from './way-out.js'
 import { whoPage } from './who.js'
 
 const HOME = 'https://github.com/establishmyass/nyx-sovereign-os'
@@ -75,6 +78,7 @@ function index() {
       ]),
       group(persona.agentName, [
         row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
+        row({ title: 'What she can do', href: '/settings?page=can' }),
         row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Voice', href: '/settings?page=voice' }),
         row({ title: 'Quiet hours', value: `${showHour(quietHours.startHour)} – ${showHour(quietHours.endHour)}`, href: '/settings?page=quiet' }),
@@ -83,6 +87,7 @@ function index() {
       group('Apps', [
         row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/what-works' }),
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
+        row({ title: 'Coding agents', sub: 'Claude Code and others, for work on your projects', href: '/settings?page=coding' }),
         row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: LIVE_PAGE }),
         row({ title: 'Website sign-ins', sub: 'So that she can sign in for you', href: '/settings?page=logins' }),
       ]),
@@ -93,6 +98,7 @@ function index() {
         row({ title: 'Log', sub: 'What she did, and what you allowed', href: '/settings?page=log' }),
         row({ title: 'Backups', href: '/settings?page=backups' }),
         row({ title: 'Her address', sub: 'For reaching her from everywhere', href: '/settings?page=address' }),
+        row({ title: 'Her way out', sub: 'Send sites through a proxy of yours', href: '/settings?page=way-out' }),
         row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
       ]),
       group('More', [
@@ -162,6 +168,7 @@ const PAGES = {
         { note: 'Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it. A few dangerous commands stay blocked either way.' }),
     ]
   } },
+  can: { title: 'What she can do', build: ({ isClosed }) => abilitiesPage(isClosed) },
   voice: { title: 'Voice', about: 'For calls, dictation and reading aloud.', build: ({ refresh }) => data => voicePage(data, refresh) },
   quiet: { title: 'Quiet hours', build: ({ refresh }) => ({ quietHours }) => {
     const hours = /** @type {[string, string][]} */ (Array.from({ length: 24 }, (_hour, hour) => [String(hour), showHour(hour)]))
@@ -177,11 +184,13 @@ const PAGES = {
       quietHours.timeZone === zone ? '' : row({ title: `Use the time zone of this device, ${zone}`, onclick: () => save({}).then(refresh, say) }),
     ], { note: 'She keeps alerts for later, unless something is urgent or waits for your answer.' })]
   } },
+  coding: { title: 'Coding agents', about: 'Programs that write code by themselves. She gives them larger tasks in your projects.', build: ({ isClosed }) => codingPage(isClosed) },
   logins: { title: 'Website sign-ins', build: ({ isClosed }) => loginsPage(isClosed) },
   devices: { title: 'Signed-in devices', build: ({ isClosed }) => devicesPage(isClosed) },
   'sign-in': { title: 'Password and codes', build: ({ isClosed }) => signInPage(isClosed) },
   address: { title: 'Her address', about: 'With a domain of your own you reach her from everywhere, and can install the app on Android.', build: ({ isClosed }) => addressPage(isClosed) },
   server: { title: 'Her server', about: 'She runs locked in, away from the rest of your server. If you want, she can look after it too.', build: ({ isClosed }) => serverPage(isClosed) },
+  'way-out': { title: 'Her way out', about: 'How she, her programs and her browser reach the internet.', build: ({ isClosed }) => wayOutPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
   providers: { title: 'Other providers', about: 'More places to think with, and a model for each kind of work.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
   keys: { title: 'Saved keys', about: 'For her AI models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },
@@ -203,7 +212,7 @@ function voicePage({ voice, persona }, refresh) {
   const edit = async () => {
     const done = await ask({
       title: 'Your own speech server',
-      about: 'With programs such as whisper.cpp and Kokoro on a computer of yours that Nyx can reach, no recording goes to a provider. Any server with OpenAI\'s speech addresses works. Leave a field empty to use the key you saved.',
+      about: 'With programs such as whisper.cpp and Kokoro on a computer of yours that Nyx can reach, no recording goes to a provider. Any server with OpenAI\'s speech addresses works, and with tcp:// any program that speaks Wyoming, such as the ones for Home Assistant. Leave a field empty to use the key you saved.',
       fields: [
         h('div', {}, h('label', { for: 'listen-url' }, 'Turns speech into text'), h('input', { id: 'listen-url', type: 'text', name: 'listenUrl', inputmode: 'url', placeholder: 'http://192.168.1.20:8080/v1', value: voice.listenUrl })),
         h('div', {}, h('label', { for: 'speak-url' }, 'Makes her voice'), h('input', { id: 'speak-url', type: 'text', name: 'speakUrl', inputmode: 'url', placeholder: 'http://192.168.1.20:8880/v1', value: voice.speakUrl })),

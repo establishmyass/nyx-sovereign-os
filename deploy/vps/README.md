@@ -33,6 +33,17 @@ A server that was set up before December 25, 2026 needs the line itself once. Un
 - **What it can't see:** a firewall that your provider has in front of the server. With a domain, ports 80 and 443 have to be open there too.
 - **What it leaves alone:** servers with `firewalld`, or with iptables rules of their own (`netfilter-persistent`).
 
+**Her way out:** everything that Nyx opens goes out with the address of your server. If you have a proxy, such as a static residential one, she can use it for the sites that you pick. It is off until you turn it on:
+
+```bash
+nyx egress on            # asks for your proxy, and closes every other way out
+nyx egress               # what goes where, and which address a site sees
+nyx egress off           # as before
+nyx egress reset         # begins again when the router can't read its settings
+```
+
+More about it is in [1b](#1b-her-way-out).
+
 **Server care:** Nyx runs locked in and can't see or change the server itself. If you want her to look after it, turn that on. It is off until you do.
 
 ```sh
@@ -85,6 +96,22 @@ GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 an
 - **The program runs as root.** It is short, takes only the steps above and no commands, and only her container reaches it, through one socket. But a mistake in it would weigh more than one in Nyx.
 
 It needs `systemd` and the Docker setup, and works on Ubuntu and Debian. It stays on after updates and restarts. The log is `/var/log/nyx-server-care.log`, with what she looked at beside it in `/var/log/nyx-server-care-looks.log`. It stays when you turn server care off.
+
+### 1b. Her way out
+
+With `nyx egress on`, a small router (`sidecars/egress`, written in Go) stands between Nyx and the internet. She, the programs in her workspace and her browser move into networks that lead nowhere but to it. It sends each site the way that your rules say: directly, through a proxy of yours, or not at all. You change the rules in the app, under **Settings, Her way out**.
+
+- **When a proxy is down, what belongs to it stands still.** It never goes out another way. Nyx tells you, and goes on when the proxy is back. The other sites are not affected.
+- **When the router itself is down or its settings can't be read, nothing goes out at all.** A site that no rule names stays closed too. The usual last rule sends everything else directly.
+- **Proxies:** HTTP, HTTPS and SOCKS5, with or without a password. Paste the line that your provider shows. The proxy looks up the names of its sites, so your server doesn't even ask for them.
+- **Rules:** single sites with everything below them, the AI services, her browser, the programs in her workspace, and all the rest. The first one that fits counts, in this order. A network such as `203.0.113.0/24` works too, also for the names that lead there directly. Where a proxy opens a name, only the proxy knows the address.
+- **The password of a proxy** stands only in the router's own volume (`egress_settings`). Nyx, her programs and the AI model never see it, and it is in no backup. After a move to a new server, add the proxy again.
+- **What it doesn't cover:** the server's own updates, the certificate for your domain, and Docker's builds. A model that runs on the server itself or in your own network is reached directly.
+- **What it is not:** a disguise. Limits that a provider or a site sets on place, connection or plan still count. And a program that wants to deceive can hide the site that it means, for example behind a large hoster's shared address, so it is a wall against accidents and leaks, not against a program that works against you.
+
+Programs find the router through the usual variables (`HTTPS_PROXY` and so on), and `ssh` through its settings. A program that knows neither gets no connection. It needs Docker 28 and Docker Compose 2.24.4 or newer.
+
+**Going back to an older version of Nyx** ends it, because that version knows nothing of the router. Everything goes out directly again then.
 
 ## 2. By hand (Docker Compose)
 
@@ -157,20 +184,11 @@ The earlier view at `/cockpit` is gone. Its address leads into the app, which ha
 
 **Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working, because they were signed with the start-up token.
 
-## 5. Models: API keys, and optional plan sign-in
+## 5. Models: API keys
 
-Models use **API keys only** by default. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`.
+Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
 
-The rest of this section applies only after you set `NYX_ALLOW_PLAN_SIGN_IN=true`. Without it, Nyx ignores `*_OAUTH_TOKEN` values and hides the plan sign-in buttons. Some providers don't allow a personal plan to be used by other apps, so check their terms first.
-
-Flat-rate subscriptions and coding plans are billed at \$0 marginal cash against `SOVEREIGN_DAILY_BUDGET_USD` while tracking estimated API value saved across 29+ presets:
-
-- **Claude Max**: `ANTHROPIC_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`
-- **ChatGPT Pro (\$100)**: `OPENAI_OAUTH_TOKEN` / `OPENAI_API_KEY`
-- **Gemini Ultra (5x)**: `GOOGLE_OAUTH_ACCESS_TOKEN` / `GEMINI_API_KEY`
-- **X Premium**: `XAI_OAUTH_TOKEN` / `XAI_API_KEY`
-- **GitHub Copilot**: sign in with a code, in the app under **Settings**, **AI model**, after you turn on the plan sign-in there
-- **DeepSeek API / Magpie Pool / Kimi Code / GLM Coding / Volcengine Ark / Qwen Token Plan**
+A personal plan, such as Claude Max or ChatGPT Pro, doesn't work here. The companies allow it only inside their own programs. Settings from an earlier version, such as `NYX_ALLOW_PLAN_SIGN_IN` or `ANTHROPIC_OAUTH_TOKEN`, do nothing any more and can go.
 
 ## 6. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
 

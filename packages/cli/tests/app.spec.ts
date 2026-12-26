@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SettingsStore } from '@nyx-os/kernel'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
@@ -128,6 +129,33 @@ describe('the app', () => {
     expect(await post('/api/nyx/key', { name: 'OPENAI_API_KEY', value: '' })).toMatchObject({ configured: false })
   })
 
+  it('switches off what the owner never wants her to do, and on what they want', async () => {
+    await boot()
+    const { abilities } = await get('/api/abilities')
+    const isOn = (all: { id: string, isOn: boolean }[], id: string): boolean | undefined => all.find(item => item.id === id)?.isOn
+    expect(abilities.length).toBeGreaterThan(15)
+    expect([isOn(abilities, 'mail'), isOn(abilities, 'home'), isOn(abilities, 'own-models')]).toEqual([true, false, false])
+    expect(isOn((await post('/api/abilities', { id: 'mail', isOn: false })).abilities, 'mail')).toBe(false)
+    expect(isOn((await post('/api/abilities', { id: 'home', isOn: true })).abilities, 'home')).toBe(true)
+    expect(os.tools.list().map(({ name }) => name)).toEqual(expect.arrayContaining(['mesh_iot_control']))
+    expect(os.tools.list().map(({ name }) => name)).not.toContain('mail_search')
+    // What she can't be without has no switch, and neither has what isn't there.
+    for (const body of [{ id: 'memory', isOn: false }, { id: 'nothing', isOn: false }, { id: 'mail' }, { id: 'mail', isOn: 'no' }, {}]) expect((await post('/api/abilities', body)).ok, JSON.stringify(body)).toBe(false)
+    expect(isOn((await get('/api/abilities')).abilities, 'memory')).toBe(true)
+  })
+
+  it('asks the search service first that the owner put first', async () => {
+    await boot()
+    for (const name of ['TAVILY_API_KEY', 'EXA_API_KEY']) os.vault.setSecret(name, `a-key-for-${name}`)
+    const first = (): string | undefined => os.abilities.slot('search')?.ready[0]?.id
+    expect(first()).toBe('tavily')
+    expect((await post('/api/slots/first', { slot: 'search', maker: 'exa' })).ok).not.toBe(false)
+    expect(first()).toBe('exa')
+    expect((await get('/api/nyx')).search.map((item: { id: string }) => item.id)[0]).toBe('exa')
+    for (const body of [{ slot: 'search', maker: 'duckduckgo' }, { slot: 'search', maker: 'nobody' }, { slot: 'nothing', maker: 'exa' }, {}]) expect((await post('/api/slots/first', body)).ok, JSON.stringify(body)).toBe(false)
+    expect(first()).toBe('exa')
+  })
+
   it('searches the web on the owner\'s own server, and asks before an address could carry something away', async () => {
     const asked: string[] = []
     const searx = createServer((request, response) => {
@@ -140,7 +168,7 @@ describe('the app', () => {
       const address = `http://127.0.0.1:${(searx.address() as AddressInfo).port}`
       expect((await post('/api/nyx/key', { name: 'SEARXNG_URL', value: 'my-server' })).ok).toBe(false)
       expect(await post('/api/nyx/key', { name: 'SEARXNG_URL', value: address })).toMatchObject({ configured: true })
-      expect((await get('/api/nyx')).search[0]).toEqual({ name: 'SEARXNG_URL', label: 'Your own SearXNG server', configured: true })
+      expect((await get('/api/nyx')).search.find((item: { id: string }) => item.id === 'searxng')).toEqual({ id: 'searxng', name: 'SEARXNG_URL', label: 'Your own SearXNG server', about: expect.stringContaining('private'), configured: true })
       expect(await post('/api/nyx/test-search')).toMatchObject({ works: true, with: 'your own search server' })
 
       const ctx = { sessionId: 's', actor: 'owner' as const }
@@ -378,22 +406,17 @@ describe('the app', () => {
     late.close()
   })
 
-  it('toggles OAuth plan sign-in at runtime and persists the choice across restarts', async () => {
-    await boot([], { ANTHROPIC_OAUTH_TOKEN: 'oauth-token-123' })
-    expect(os.llm.allowPlanSignIn).toBe(false)
-    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(false)
-    expect((await post('/api/nyx/key', { name: 'ANTHROPIC_OAUTH_TOKEN', value: 'new-token' })).ok).toBe(false)
-
-    expect(await post('/api/nyx/plan-sign-in', { enabled: true })).toMatchObject({ ok: true, enabled: true })
-    expect(os.llm.allowPlanSignIn).toBe(true)
-    expect(os.router.fleetStatus().subscriptions.length).toBeGreaterThan(0)
-    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(true)
-    expect(await post('/api/nyx/key', { name: 'ANTHROPIC_OAUTH_TOKEN', value: 'updated-token' })).toMatchObject({ ok: true, configured: true })
-
+  it('takes no token of a personal plan, also when an earlier version had that switched on', async () => {
+    await boot([], { ANTHROPIC_OAUTH_TOKEN: 'oauth-token-123', NYX_ALLOW_PLAN_SIGN_IN: 'true' })
+    os.kernel.require<SettingsStore>('settings').set('allowPlanSignIn', true)
     await os.shutdown()
-    await boot()
-    expect(os.llm.allowPlanSignIn).toBe(true)
-    expect((await get('/api/nyx')).models.planSignIn.enabled).toBe(true)
+    await boot([], { ANTHROPIC_OAUTH_TOKEN: 'oauth-token-123', NYX_ALLOW_PLAN_SIGN_IN: 'true' })
+    expect(os.llm.isProviderConfigured('anthropic')).toBe(false)
+    expect((await get('/api/nyx')).models.planSignIn).toBeUndefined()
+    expect((await post('/api/nyx/key', { name: 'ANTHROPIC_OAUTH_TOKEN', value: 'new-token' })).error).toBe('That key can\'t be set here.')
+    os.vault.setSecret('OPENAI_OAUTH_TOKEN', 'from-before')
+    expect((await get('/api/keys')).keys).toContainEqual(expect.objectContaining({ name: 'OPENAI_OAUTH_TOKEN', label: 'An old plan sign-in, not used any more' }))
+    expect((await post('/api/keys/remove', { name: 'OPENAI_OAUTH_TOKEN' })).ok).toBe(true)
   })
 
   it('adapts /api/nyx/model choices across configured providers', async () => {

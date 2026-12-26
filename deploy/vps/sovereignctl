@@ -16,21 +16,21 @@ if [ -f "$ENV_FILE" ] && ! grep -q '^COMPOSE_PROFILES=' "$ENV_FILE"; then
   export COMPOSE_PROFILES="${COMPOSE_PROFILES:-browser}"
 fi
 
-# What the walls around her workspace have to know. The addresses of the server itself stay closed to her programs, and a
-# program that needs too much memory ends before the server gets into trouble. Your own value in .env goes before this.
-NYX_SERVER_ADDRESSES="$(ip -o addr show scope global 2>/dev/null | awk '$2 !~ /^(docker|br-|veth)/ && !/temporary/ { sub(/\/.*/, "", $4); print $4 }' | sort -u | tr '\n' ' ' || true)"
-export NYX_SERVER_ADDRESSES
+# What the walls around her workspace have to know.
+# shellcheck source=addresses.sh
+. "$SCRIPT_DIR/addresses.sh"
+# A program that needs too much memory ends before the server gets into trouble. Your own value in .env goes before this.
 if ! grep -qs '^NYX_WORKSPACE_MEMORY=' "$ENV_FILE"; then
   NYX_WORKSPACE_MEMORY="$(awk '/^MemTotal:/ { mb = int($2 / 1024 / 3); if (mb < 700) mb = 700; if (mb > 8192) mb = 8192; print mb "m" }' /proc/meminfo 2>/dev/null || true)"
   if [ -n "$NYX_WORKSPACE_MEMORY" ]; then export NYX_WORKSPACE_MEMORY; else unset NYX_WORKSPACE_MEMORY; fi
 fi
 
 compose() {
-  if [ -f "$ENV_FILE" ]; then
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
-  else
-    docker compose -f "$COMPOSE_FILE" "$@"
-  fi
+  local files=(-f "$COMPOSE_FILE")
+  # With the way out, every command has to know it. One that doesn't would start her with the open networks.
+  if egress_is_on; then files+=(-f "$SCRIPT_DIR/docker-compose.egress.yml"); fi
+  if [ -f "$ENV_FILE" ]; then files+=(--env-file "$ENV_FILE"); fi
+  docker compose "${files[@]}" "$@"
 }
 
 # The firewall, and which ports are open to the internet.
@@ -39,6 +39,9 @@ compose() {
 # What she may see and do on the server itself. Nothing, unless the owner turned it on.
 # shellcheck source=server-care.sh
 . "$SCRIPT_DIR/server-care.sh"
+# The router that everything of hers goes through. Not there, unless the owner turned it on.
+# shellcheck source=egress.sh
+. "$SCRIPT_DIR/egress.sh"
 
 is_running() {
   docker ps --format '{{.Names}}' | grep -qx sovereign-agent
@@ -107,6 +110,8 @@ start_her() {
   fi
   if [ "$(id -u)" -eq 0 ] && care_is_on; then care_start; fi
   move_files
+  # She waits for the router, and a new version of it keeps its settings.
+  if egress_is_on; then egress_start; fi
   # Compose lets a part go on that was turned off in .env.
   case ",$(printf '%s' "${COMPOSE_PROFILES:-$(read_env COMPOSE_PROFILES)}" | tr -d '" ')," in
     *,browser,*) ;;
@@ -234,6 +239,9 @@ case "$cmd" in
     ;;
   server-care)
     server_care "$@"
+    ;;
+  egress)
+    egress "$@"
     ;;
   web-ports)
     # The server runs this by itself when her domain changes.
@@ -366,6 +374,7 @@ Looks after Nyx on this server.
   status                   What is running, and what the internet can reach
   firewall [on|off]        What the internet can reach, or turn the firewall on or off
   server-care [on|off]     Let her look after this server, with your yes to every change. Off unless you turn it on
+  egress [on|off]          Send what she opens through a router, and sites that you pick through your own proxy. Off unless you turn it on
   logs [service]           Follow what she writes down
   start, stop, restart     Start her, stop her, or both
   backup                   Save her memory, chats and settings into the folder deploy/vps/backups

@@ -1,0 +1,107 @@
+/**
+ * What a goal is, and what whoever works on it tells about it.
+ * @module @nyx-os/goals/types
+ */
+
+/**
+ * - `active`: she goes on with it by herself.
+ * - `waiting`: nothing to do until `waitUntil`. That costs nothing.
+ * - `asking`: only the owner can say how it goes on. `kind` and `why` say what is needed.
+ * - `paused`: the owner put it aside.
+ * - `done` and `dropped` are over.
+ */
+export type GoalStatus = 'active' | 'waiting' | 'asking' | 'paused' | 'done' | 'dropped'
+
+/** Why the owner is asked: she needs something, a limit is reached, she gets nowhere, the second look says no, or it keeps failing. */
+export type GoalQuestion = '' | 'stuck' | 'limit' | 'no-progress' | 'not-convinced' | 'failing'
+
+export interface Goal {
+  readonly id: string
+  readonly title: string
+  /** What the owner wants, in their words, and what they added later. */
+  readonly wish: string
+  /** What is there or true when it is done. The second look goes by this. */
+  readonly doneWhen: string
+  readonly status: GoalStatus
+  readonly question: GoalQuestion
+  /** What she needs, or what she waits for. */
+  readonly why: string
+  /** No turn before this time. */
+  readonly waitUntil: number
+  /** Her own notes. Every turn begins with nothing but the goal and these. */
+  readonly notes: string
+  /** What came out, for the owner. */
+  readonly result: string
+  readonly limitUsd: number
+  readonly limitTurns: number
+  readonly usedUsd: number
+  readonly turns: number
+  /** Turns in a row that brought nothing new. */
+  readonly idle: number
+  /** How often the second look said that it isn't done. */
+  readonly refused: number
+  /** How often in a row a turn broke off for a passing reason. */
+  readonly failures: number
+  readonly priority: number
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly workedAt: number
+}
+
+export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status'
+
+/** Something that happened with a goal. These are only ever added. */
+export interface GoalEvent {
+  readonly n: number
+  readonly at: number
+  readonly kind: GoalEventKind
+  readonly text: string
+}
+
+export interface NewGoal {
+  readonly title: string
+  readonly wish: string
+  readonly doneWhen?: string
+  readonly notes?: string
+  readonly priority?: number
+  /** Less than the usual limit. More is only the owner's to give. */
+  readonly limitUsd?: number
+}
+
+/** How a turn ended, in her own words. */
+export interface GoalReport {
+  readonly state: 'working' | 'waiting' | 'stuck' | 'done'
+  /** For the owner: what she needs, what she waits for, or what came out. */
+  readonly text: string
+  readonly waitMinutes?: number
+}
+
+export interface GoalStep {
+  readonly tool: string
+  readonly input: string
+  readonly output: string
+  readonly ok: boolean
+}
+
+export interface GoalTurn {
+  readonly goalId: string
+  readonly sessionId: string
+  readonly message: string
+  /** Everything in the message that somebody else may have written, for the shield. */
+  readonly words: string
+  readonly maxSteps: number
+  /** The second look only reads. */
+  readonly onlyReads: boolean
+  readonly signal: AbortSignal
+  readonly onStep: (step: GoalStep) => void
+}
+
+/** Whoever does the work. The goals know nothing about models and conversations. */
+export interface GoalWorker {
+  /** @returns what she said at the end. It throws when the turn broke off. */
+  turn(turn: GoalTurn): Promise<string>
+  /** What a turn did that was cut off. What the shield knows about the text in it goes on with the goal. */
+  takeUp(goalId: string, sessionId: string): readonly GoalStep[]
+  /** Whether a turn could begin at all, or the money for today is used up. */
+  isReady?(): boolean
+}

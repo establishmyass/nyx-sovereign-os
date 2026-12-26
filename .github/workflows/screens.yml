@@ -3,7 +3,7 @@ name: Screens
 # Uses the app in a real browser on every pull request and keeps the pictures for two weeks.
 on:
   push:
-    branches: [main, 'try-screens/**']
+    branches: [main, 'feat/new-core', 'try-screens/**']
   pull_request:
 
 jobs:

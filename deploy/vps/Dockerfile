@@ -2,6 +2,7 @@
 # `runtime` is Nyx herself. She runs as a user without rights (10001).
 # `workspace` is where she runs programs and keeps files. It holds nothing of hers, and her programs run as another user (10003). Each plugin's program has a user of its own there.
 # `browser` is her Chromium, as a third user (10002).
+# `egress` is the router that all three go through when the owner turned it on ("nyx egress on"), as a user of its own (10004).
 
 FROM node:24-trixie-slim AS builder
 
@@ -51,10 +52,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   # Old chats and plans name her files by the place where they were before.
   && ln -s /workspace /data/sovereign/workspace
 
-COPY deploy/vps/workspace/close-network deploy/vps/workspace/try-network /usr/local/lib/nyx/
+COPY deploy/vps/workspace/close-network deploy/vps/workspace/try-network deploy/vps/egress/through /usr/local/lib/nyx/
+COPY deploy/vps/egress/ssh.conf /etc/ssh/ssh_config.d/nyx-way-out.conf
 COPY deploy/vps/workspace/entrypoint.sh /usr/local/lib/nyx/entrypoint.sh
 COPY deploy/vps/workspace/apt-get /usr/local/bin/apt-get
 RUN ln -s apt-get /usr/local/bin/apt && ln -s apt-get /usr/local/bin/sudo
+COPY --from=builder /app/LICENSE /app/NOTICE /app/
 COPY --from=builder /app/packages/kernel /app/packages/kernel
 COPY --from=builder /app/packages/memory /app/packages/memory
 COPY --from=builder /app/packages/workspace /app/packages/workspace
@@ -83,9 +86,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY deploy/vps/workspace/close-network deploy/vps/workspace/try-network /usr/local/lib/nyx/
 COPY deploy/vps/browser/entrypoint.sh /usr/local/lib/nyx/entrypoint.sh
 COPY deploy/vps/browser/policies.json /etc/chromium/policies/managed/nyx.json
+COPY --from=builder /app/LICENSE /app/NOTICE /app/
 COPY --from=builder /app/packages/browser /app/packages/browser
 
 CMD ["/usr/local/lib/nyx/entrypoint.sh"]
+
+FROM golang:1.25-alpine AS egress-builder
+
+WORKDIR /src
+COPY sidecars/egress/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /nyx-egress .
+
+FROM scratch AS egress
+
+COPY --from=egress-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=egress-builder /nyx-egress /nyx-egress
+COPY LICENSE NOTICE /
+
+ENTRYPOINT ["/nyx-egress"]
 
 FROM node:24-trixie-slim AS runtime
 
@@ -102,6 +120,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && useradd --uid 10001 --gid 10001 --home-dir /data/sovereign --create-home --shell /bin/bash sovereign
 
 WORKDIR /app
+COPY deploy/vps/egress/through /usr/local/lib/nyx/through
+COPY deploy/vps/egress/ssh.conf /etc/ssh/ssh_config.d/nyx-way-out.conf
 # Her program belongs to root, so she can't change it. Her data is in /data/sovereign.
 COPY --from=builder /app /app
 

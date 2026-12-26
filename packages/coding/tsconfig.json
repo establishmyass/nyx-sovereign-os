@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
+  "include": ["src"],
+  "references": [
+    { "path": "../kernel" },
+    { "path": "../pulse" },
+    { "path": "../router" },
+    { "path": "../sentinel" },
+    { "path": "../slots" },
+    { "path": "../workspace" }
+  ]
+}

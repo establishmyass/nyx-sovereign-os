@@ -5,7 +5,8 @@
 
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { decodeEntities, defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, plainText, type NyxTool } from '@nyx-os/kernel'
+import { defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, readWayOut, type NyxTool, type Slot } from '@nyx-os/kernel'
+import { searchWith, type PageReader, type Reach, type SearchMaker, reachBy } from '@nyx-os/slots'
 import { extractDocumentText, isBinaryDocument } from '@nyx-os/workspace'
 
 /** Names no version and no owner. A page only needs to know that it isn't a person. */
@@ -28,6 +29,8 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
     }
     return parsed
   }
+  // There the router looks the name up and checks where it leads, when it connects.
+  if (readWayOut() !== undefined) return parsed
   const resolved = await lookup(host, { all: true })
   if (resolved.length === 0) {
     throw new Error(`DNS resolution failed for "${host}".`)
@@ -62,153 +65,41 @@ function decodeText(bytes: Buffer, contentType: string): string {
   }
 }
 
-export interface FoundPage {
-  readonly title: string
-  readonly url: string
-  readonly extract: string
-  readonly date?: string
+/**
+ * The address that a service may get to read the page in her place. None, when the address itself works as a key, such as
+ * a private link from a mail. What stands behind "#" stays here: it never went to the site either, but a service that
+ * opens the page in a browser would hand it to the scripts there.
+ */
+export function forReader(address: URL): string | undefined {
+  const url = new URL(address)
+  url.hash = ''
+  if (url.username !== '' || url.password !== '') return undefined
+  const isKeyName = (name: string): boolean => /(?:^|[_-])(?:token|key|sig|signature|code|auth|session|sid|secret|pass|password|invite|ticket|otp|pin|access|hash|share)(?:$|[_-])|token$|key$/i.test(name)
+  // Long and mixed is how a made-up part looks. The words of a headline are short, or have no numbers in them.
+  const isMadeUp = (part: string): boolean => /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i.test(part) || part.split(/[-_.~+=,;:!]/).some(piece => piece.length >= 16 && /\d/.test(piece) && /[a-z]/i.test(piece)) || part.length > 200
+  if ([...url.searchParams].some(([name, value]) => value !== '' && (isKeyName(name) || isMadeUp(value)))) return undefined
+  const parts = url.pathname.split('/').map((part) => { try { return decodeURIComponent(part) } catch { return part } })
+  return parts.some(isMadeUp) ? undefined : url.href
 }
 
-type Recent = 'day' | 'week' | 'month' | 'year'
+/** Answers with which a site turns programs away, or has no time. */
+const TURNED_AWAY = new Set([403, 406, 429, 503])
 
-interface SearchRequest {
-  readonly query: string
-  readonly limit: number
-  readonly recent: Recent | undefined
-}
-
-interface SearchSource {
-  readonly id: string
-  /** `undefined` when it isn't set up. */
-  readonly search: ((request: SearchRequest, get: (url: string, init?: RequestInit) => Promise<Response>) => Promise<FoundPage[]>) | undefined
-}
-
-/** DuckDuckGo's links lead through its own address. This gives the real one. */
-function realAddress(href: string): string | undefined {
-  try {
-    const url = new URL(decodeEntities(href), 'https://duckduckgo.com')
-    const target = url.hostname.endsWith('duckduckgo.com') ? url.searchParams.get('uddg') : url.href
-    return target !== null && /^https?:\/\//.test(target) && !/^https?:\/\/(?:[\w-]+\.)?duckduckgo\.com\/y\.js/.test(target) ? target : undefined
-  } catch {
-    return undefined
-  }
-}
-
-export function readDuckDuckGo(html: string, limit: number): FoundPage[] {
-  const pages: FoundPage[] = []
-  for (const block of html.split(/<div[^>]*class="[^"]*\bresult\b[^"]*"/i).slice(1)) {
-    if (/^[^>]*result--ad/.test(block)) continue
-    const link = /<a\b(?=[^>]*class="[^"]*result__a)[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block)
-    const url = link === null ? undefined : realAddress(link[1] ?? '')
-    if (url === undefined || pages.some(page => page.url === url)) continue
-    pages.push({ title: plainText(link?.[2] ?? ''), url, extract: plainText(/class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|td)>/i.exec(block)?.[1] ?? '') })
-    if (pages.length >= limit) break
-  }
-  return pages
-}
-
-function searchSources(secret: (name: string) => string | undefined): SearchSource[] {
-  const own = secret('SEARXNG_URL')?.trim()
-  const brave = secret('BRAVE_API_KEY')
-  const tavily = secret('TAVILY_API_KEY')
-  const json = async (res: Response, name: string): Promise<unknown> => {
-    if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? `${name} refused the key.` : res.status === 429 ? `${name} got too many searches for now.` : `${name} answered with ${res.status}.`)
-    return res.json()
-  }
-  return [
-    {
-      id: 'your own search server',
-      search: !own ? undefined : async ({ query, limit, recent }, get) => {
-        const url = new URL('search', own.endsWith('/') ? own : `${own}/`)
-        url.search = new URLSearchParams({ q: query, format: 'json', ...(recent === undefined ? {} : { time_range: recent }) }).toString()
-        const res = await get(url.href)
-        // It refuses the form that programs read, until its settings allow it.
-        if (res.status === 403) throw new Error('Your search server doesn\'t allow the format "json" yet. Add json under search, formats in its settings.yml, and restart it.')
-        const data = await json(res, 'Your search server') as { results?: { title?: string, url?: string, content?: string, publishedDate?: string }[] }
-        return (data.results ?? []).slice(0, limit).map(item => ({ title: item.title ?? '', url: item.url ?? '', extract: item.content ?? '', ...(item.publishedDate ? { date: item.publishedDate.slice(0, 10) } : {}) }))
-      },
-    },
-    {
-      id: 'Brave',
-      search: !brave ? undefined : async ({ query, limit, recent }, get) => {
-        const params = new URLSearchParams({ q: query, count: String(limit), extra_snippets: 'true', ...(recent === undefined ? {} : { freshness: `p${recent.charAt(0)}` }) })
-        const data = await json(await get(`https://api.search.brave.com/res/v1/web/search?${params}`, { headers: { 'X-Subscription-Token': brave, accept: 'application/json' } }), 'Brave') as {
-          web?: { results?: { title?: string, url?: string, description?: string, extra_snippets?: string[], page_age?: string }[] }
-        }
-        return (data.web?.results ?? []).slice(0, limit).map(item => ({
-          title: plainText(item.title ?? ''), url: item.url ?? '', extract: plainText([item.description ?? '', ...(item.extra_snippets ?? []).slice(0, 2)].join(' … ')), ...(item.page_age ? { date: item.page_age.slice(0, 10) } : {}),
-        }))
-      },
-    },
-    {
-      id: 'Tavily',
-      search: !tavily ? undefined : async ({ query, limit, recent }, get) => {
-        const data = await json(await get('https://api.tavily.com/search', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${tavily}` },
-          body: JSON.stringify({ query, max_results: limit, ...(recent === undefined ? {} : { time_range: recent }) }),
-        }), 'Tavily') as { results?: { title?: string, url?: string, content?: string, published_date?: string }[] }
-        return (data.results ?? []).slice(0, limit).map(item => ({ title: item.title ?? '', url: item.url ?? '', extract: item.content ?? '', ...(item.published_date ? { date: item.published_date } : {}) }))
-      },
-    },
-    {
-      id: 'DuckDuckGo',
-      search: async ({ query, limit, recent }, get) => {
-        const res = await get('https://html.duckduckgo.com/html/', {
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': USER_AGENT },
-          body: new URLSearchParams({ q: query, ...(recent === undefined ? {} : { df: recent.charAt(0) }) }).toString(),
-        })
-        const html = await res.text()
-        const pages = readDuckDuckGo(html, limit)
-        if (pages.length === 0 && !/no-results|No results/i.test(html)) throw new Error('DuckDuckGo doesn\'t answer programs from this server right now.')
-        return pages
-      },
-    },
-  ]
-}
-
-/** Ask one service after the other, until one of them finds something. */
-async function searchInOrder(sources: readonly SearchSource[], request: SearchRequest, fetchFn: typeof fetch, signal: AbortSignal | undefined): Promise<{ readonly id: string, readonly pages: FoundPage[], readonly problems: string[] }> {
-  const get = (url: string, init: RequestInit = {}): Promise<Response> =>
-    fetchFn(url, { ...init, signal: AbortSignal.any([AbortSignal.timeout(12_000), ...(signal === undefined ? [] : [signal])]) })
-  const problems: string[] = []
-  for (const { id, search } of sources) {
-    if (search === undefined) continue
-    try {
-      const pages = (await search(request, get)).filter(page => /^https?:\/\//.test(page.url))
-      if (pages.length > 0) return { id, pages, problems }
-      problems.push(`${id} found nothing.`)
-    } catch (error) {
-      if (signal?.aborted === true) throw error
-      const reason = error instanceof Error ? error.message : String(error)
-      problems.push(error instanceof Error && (error.name === 'TimeoutError' || reason === 'fetch failed') ? `${id} can't be reached from your server.` : reason)
-    }
-  }
-  return { id: '', pages: [], problems }
-}
-
-export interface SearchTrial {
-  readonly works: boolean
-  /** The service that answered. */
-  readonly with: string
-  /** The first page it found, to show that it is real. */
-  readonly found: string
-  readonly problems: readonly string[]
-}
-
-/** Search for real. With only one secret given, this tries a key or an address before it is saved. */
-export async function trySearch(secret: (name: string) => string | undefined, options: { readonly onlyKeys?: boolean, readonly fetchFn?: typeof fetch } = {}): Promise<SearchTrial> {
-  const sources = searchSources(secret).filter(source => options.onlyKeys !== true || source.id !== 'DuckDuckGo')
-  const { id, pages, problems } = await searchInOrder(sources, { query: 'weather forecast', limit: 3, recent: undefined }, options.fetchFn ?? ((...args) => fetch(...args)), undefined)
-  return { works: pages.length > 0, with: id, found: pages[0]?.title ?? '', problems }
+export interface WebToolsContext {
+  readonly search: Slot<SearchMaker>
+  readonly reader: Slot<PageReader>
+  readonly fetchFn?: typeof fetch
 }
 
 /** What the owner can do for a better search. */
-const MORE_SEARCH = 'The owner can add a key for Tavily or Brave, or the address of their own SearXNG server, in the app under Connections, Web search.'
+const moreSearch = ({ search }: WebToolsContext): string => {
+  const names = search.makers.flatMap(({ needs }) => needs === undefined ? [] : [needs.label])
+  return names.length === 0 ? '' : `The owner can set up a better one in the app under Connections, Web search: ${names.join(', ')}.`
+}
 
-export function createWebTools(options: { readonly secret: (name: string) => string | undefined, readonly fetchFn?: typeof fetch }): NyxTool[] {
+export function createWebTools(options: WebToolsContext): NyxTool[] {
   const fetchFn: typeof fetch = options.fetchFn ?? ((...args) => fetch(...args))
+  const reachWith = (signal: AbortSignal | undefined, ms: number): Reach => reachBy(fetchFn, ms, signal)
   return [
     defineTool({
       name: 'web_fetch',
@@ -254,25 +145,38 @@ export function createWebTools(options: { readonly secret: (name: string) => str
           text = decodeText(bytes, contentType)
           if (args.rawHtml !== true && (/html/i.test(contentType) || /^\s*<(?:!doctype html|html)/i.test(text))) ({ title, text } = extractReadableHtml(text, finalUrl))
         }
+        // The page builds itself with scripts, so there is little to read here.
+        const isShell = res.ok && text.length < 200 && /html/i.test(contentType) && bytes.length > 3000
+        let readWith: string | undefined
+        const address = (isShell || TURNED_AWAY.has(res.status)) && args.rawHtml !== true ? forReader(currentUrl) : undefined
+        if (address !== undefined) {
+          const reach = reachWith(callCtx.signal, 45_000)
+          const { maker, answer } = await options.reader.firstOf((item, key) => item.read(address, { key, reach }), callCtx.signal)
+          if (answer !== undefined) {
+            readWith = maker?.name
+            text = answer.text
+            if (answer.title !== '') ({ title } = answer)
+          }
+        }
         const body = text.slice(from, from + PAGE_CHARS)
         const end = from + body.length
-        const isShell = from === 0 && res.ok && text.length < 200 && /html/i.test(contentType) && bytes.length > 3000
         return {
           ...about,
+          ...(readWith === undefined ? {} : { ok: true, readWith }),
           ...(title === '' ? {} : { title }),
           body,
           ...(end < text.length ? { more: `This is up to character ${end} of ${text.length}. Go on with from: ${end}.` } : isWhole ? {} : { more: 'The file is larger than 8 MB, so its end is missing.' }),
-          ...(isShell ? { hint: 'The page builds itself with scripts, so there is little to read here. Open it with `browser`.' } : {}),
+          ...(isShell && from === 0 && readWith === undefined ? { hint: 'The page builds itself with scripts, so there is little to read here. Open it with `browser`.' } : {}),
         }
       },
     }),
 
     defineTool({
       name: 'web_search',
-      description: 'Search the web. You get titles, addresses, short extracts and, where known, dates. Read a page with web_fetch before you rely on it, and check a claim that matters on a second page.',
+      description: 'Search the web, also for what changes, such as news, weather, prices and opening hours. You get titles, addresses, short extracts and, where known, dates. Read a page with web_fetch before you rely on it, and check a claim that matters on a second page.',
       worksWith: () => {
-        const ready = searchSources(options.secret).filter(({ search }) => search !== undefined).map(({ id }) => id)
-        return ready.length > 1 ? ready.join(', then ') : `only DuckDuckGo, which often turns servers away. ${MORE_SEARCH}`
+        const { ready } = options.search
+        return ready.some(maker => maker.isLastResort !== true) ? ready.map(({ name }) => name).join(', then ') : `only ${ready[0]?.name ?? 'nothing'}, which often turns servers away. ${moreSearch(options)}`.trim()
       },
       parameters: {
         query: { type: 'string', required: true },
@@ -284,14 +188,14 @@ export function createWebTools(options: { readonly secret: (name: string) => str
         if (query.length === 0) throw new Error('web_search requires a non-empty query.')
         const limit = Math.max(1, Math.min(15, Math.floor(Number(args.limit ?? 6)) || 6))
         const recent = (['day', 'week', 'month', 'year'] as const).find(item => item === args.recent)
-        const { id, pages, problems } = await searchInOrder(searchSources(options.secret), { query, limit, recent }, fetchFn, callCtx.signal)
-        if (pages.length > 0) return { searchedWith: id, results: pages, ...(problems.length === 0 ? {} : { problems }) }
+        const { maker, answer, problems } = await searchWith(options.search, { query, limit, recent }, reachWith(callCtx.signal, 12_000), callCtx.signal)
+        if (answer !== undefined) return { searchedWith: maker?.name, results: answer, ...(problems.length === 0 ? {} : { problems }) }
         return {
           results: [],
           problems,
-          hint: problems.every(item => item.endsWith('found nothing.'))
+          hint: problems.length > 0 && problems.every(item => item.endsWith('found nothing.'))
             ? 'Try fewer or other words.'
-            : `The search itself didn't work. ${MORE_SEARCH} An address that you know can still be read with web_fetch.`,
+            : `The search itself didn't work. ${moreSearch(options)} An address that you know can still be read with web_fetch.`,
         }
       },
     }),
