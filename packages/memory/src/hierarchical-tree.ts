@@ -50,7 +50,7 @@ function uriToRelPath(uri: string): string {
   if (matched === undefined) {
     throw new Error(`Invalid memory URI "${uri}". Must start with one of: ${VALID_PREFIXES.join(', ')}`)
   }
-  const clean = uri.slice('nyx://'.length).replace(/[^a-zA-Z0-9/_-]/g, '-').replace(/\/+/, '/').replace(/^\/|\/$/g, '')
+  const clean = uri.slice('nyx://'.length).replace(/[^a-zA-Z0-9/_-]/g, '-').replace(/\/+/g, '/').replace(/^\/|\/$/g, '')
   if (clean.includes('..') || clean === '') throw new Error(`Unsafe memory URI "${uri}".`)
   return `${clean}.md`
 }

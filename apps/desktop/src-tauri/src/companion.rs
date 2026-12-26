@@ -173,16 +173,22 @@ pub fn capture_focused_ax_tree() -> Vec<AxElementSnapshot> {
 /// Send an iMessage natively on macOS via AppleScript/Messages bridge (explicit error on non-macOS).
 #[tauri::command]
 pub fn send_native_imessage(recipient: String, body: String) -> Result<String, String> {
+    let recipient = recipient.trim();
+    if recipient.is_empty() || recipient.contains(['\0', '\r', '\n']) {
+        return Err("Invalid iMessage recipient.".into());
+    }
+    if body.trim().is_empty() || body.contains('\0') {
+        return Err("Invalid iMessage body.".into());
+    }
     #[cfg(target_os = "macos")]
     {
-        let script = format!(
-            "tell application \"Messages\" to send \"{}\" to buddy \"{}\"",
-            body.replace('\\', "\\\\").replace('"', "\\\""),
-            recipient.replace('\\', "\\\\").replace('"', "\\\"")
-        );
+        const SCRIPT: &str = "on run argv\n  set targetBuddy to item 1 of argv\n  set msgText to item 2 of argv\n  tell application \"Messages\" to send msgText to buddy targetBuddy\nend run";
         let out = std::process::Command::new("osascript")
             .arg("-e")
-            .arg(script)
+            .arg(SCRIPT)
+            .arg("--")
+            .arg(recipient)
+            .arg(&body)
             .output()
             .map_err(|e| format!("osascript failed: {e}"))?;
         if out.status.success() {
@@ -266,10 +272,29 @@ mod tests {
         assert!(tree[0].id.starts_with('@'));
     }
 
+    #[test]
+    fn rejects_invalid_imessage_inputs() {
+        assert_eq!(
+            send_native_imessage("alice\ndo shell script \"id\"".into(), "hi".into()),
+            Err("Invalid iMessage recipient.".into())
+        );
+        assert_eq!(
+            send_native_imessage("   ".into(), "hi".into()),
+            Err("Invalid iMessage recipient.".into())
+        );
+        assert_eq!(
+            send_native_imessage("alice".into(), "   ".into()),
+            Err("Invalid iMessage body.".into())
+        );
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn rejects_imessage_on_non_macos() {
         let res = send_native_imessage("alice".into(), "hello".into());
-        assert!(res.is_err());
+        assert_eq!(
+            res,
+            Err("Native iMessage bridge is only supported on macOS.".into())
+        );
     }
 }

@@ -23,12 +23,20 @@ import {
 import type { GitMarkdownMemoryTree, MemoryScope } from '@nyx-os/memory'
 import { AUTONOMY_PRESETS, resolveAutonomyPreset } from '@nyx-os/sentinel'
 
-async function readJsonBody(req: Parameters<typeof readBoundedBody>[0], maxBytes: number): Promise<Record<string, unknown>> {
+const VALID_MEMORY_SCOPE = /^(?:shared|(?:private|team):[a-zA-Z0-9._+-]+)$/
+
+async function readJsonBody(req: Parameters<typeof readBoundedBody>[0], maxBytes: number): Promise<Record<string, unknown> | null> {
   const raw = await readBoundedBody(req, maxBytes)
   if (raw === undefined) return {}
   const text = raw.toString('utf8').trim()
   if (text === '') return {}
-  return JSON.parse(text) as Record<string, unknown>
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
 }
 
 export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBodyBytes: number): Disposer[] {
@@ -56,6 +64,7 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
       auth: 'required',
       handler: async (req, res) => {
         const body = await readJsonBody(req, maxBodyBytes)
+        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
         const id = typeof body.id === 'string' ? body.id : ''
         const preset = resolveAutonomyPreset(id)
         if (!preset) {
@@ -91,6 +100,7 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
         const orch = kernel.get<FamilyWorkerOrchestrator>('workers')
         if (!orch) { writeJson(res, 503, { ok: false, error: 'workers_unavailable' }); return }
         const body = await readJsonBody(req, maxBodyBytes)
+        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
         const workerId = typeof body.workerId === 'string' ? body.workerId : ''
         const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : ''
         if (!workerId || !instruction) { writeJson(res, 400, { ok: false, error: 'missing_worker_or_instruction' }); return }
@@ -111,6 +121,7 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
         const orch = kernel.get<FamilyWorkerOrchestrator>('workers')
         if (!orch) { writeJson(res, 503, { ok: false, error: 'workers_unavailable' }); return }
         const body = await readJsonBody(req, maxBodyBytes)
+        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
         const workerId = typeof body.workerId === 'string' ? body.workerId : ''
         if (!workerId) { writeJson(res, 400, { ok: false, error: 'missing_worker_id' }); return }
         try {
@@ -159,13 +170,16 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
         const tree = kernel.get<GitMarkdownMemoryTree>('memoryTree')
         if (!tree) { writeJson(res, 503, { ok: false, error: 'memory_tree_unavailable' }); return }
         const body = await readJsonBody(req, maxBodyBytes)
+        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
+        const rawScope = typeof body.scope === 'string' ? body.scope.trim() : 'shared'
+        if (!VALID_MEMORY_SCOPE.test(rawScope)) { writeJson(res, 400, { ok: false, error: 'invalid_memory_scope' }); return }
         try {
           const node = tree.retain({
-            uri: String(body.uri ?? ''),
-            scope: (typeof body.scope === 'string' ? body.scope : 'shared') as MemoryScope,
-            l0Abstract: String(body.l0Abstract ?? ''),
-            l1Overview: String(body.l1Overview ?? ''),
-            l2Detail: String(body.l2Detail ?? ''),
+            uri: typeof body.uri === 'string' ? body.uri : '',
+            scope: rawScope as MemoryScope,
+            l0Abstract: typeof body.l0Abstract === 'string' ? body.l0Abstract : '',
+            l1Overview: typeof body.l1Overview === 'string' ? body.l1Overview : '',
+            l2Detail: typeof body.l2Detail === 'string' ? body.l2Detail : '',
           })
           writeJson(res, 200, { ok: true, node })
         } catch (err) {
@@ -182,6 +196,7 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
         const tree = kernel.get<GitMarkdownMemoryTree>('memoryTree')
         if (!tree) { writeJson(res, 503, { ok: false, error: 'memory_tree_unavailable' }); return }
         const body = await readJsonBody(req, maxBodyBytes)
+        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
         const hash = typeof body.hash === 'string' ? body.hash.trim() : ''
         if (!/^[a-f0-9]{7,40}$/i.test(hash)) { writeJson(res, 400, { ok: false, error: 'invalid_commit_hash' }); return }
         try {
@@ -215,10 +230,15 @@ export function registerFrontierRoutes(kernel: NyxKernel, http: NyxHttpServer, m
         const bus = kernel.get<PluggableChannelBus>('channelBus')
         if (!bus) { writeJson(res, 503, { ok: false, error: 'channel_bus_unavailable' }); return }
         const body = await readJsonBody(req, maxBodyBytes)
+        if (body === null) { writeJson(res, 400, { ok: false, error: 'invalid_json' }); return }
+        const platform = typeof body.platform === 'string' ? body.platform.trim() : ''
+        const targetId = typeof body.targetId === 'string' ? body.targetId.trim() : ''
+        const text = typeof body.text === 'string' ? body.text.trim() : ''
+        if (!platform || !targetId || !text) { writeJson(res, 400, { ok: false, error: 'missing_channel_send_fields' }); return }
         const result = await bus.send({
-          platform: String(body.platform ?? '') as ChannelPlatform,
-          targetId: String(body.targetId ?? ''),
-          text: String(body.text ?? ''),
+          platform: platform as ChannelPlatform,
+          targetId,
+          text,
         })
         writeJson(res, result.ok ? 200 : 400, result)
       },
