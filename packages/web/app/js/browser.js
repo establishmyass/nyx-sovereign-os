@@ -108,7 +108,7 @@ export function browserScreen() {
     const began = Date.now()
     if (document.activeElement !== line || place.clientWidth !== room.width) room = { width: place.clientWidth, height: place.clientHeight }
     try {
-      show(await inTime(call(`/api/browser/frame?width=${room.width}&height=${room.height}`)))
+      show(await inTime(call(`/api/browser/frame?width=${room.width}&height=${room.height}${waiting === undefined ? '' : `&chat=${encodeURIComponent(waiting.sessionId)}`}`)))
       misses = 0
     } catch (error) {
       misses += 1
