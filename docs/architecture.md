@@ -13,7 +13,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `adapters` | What fills the slots, one small file for each service. Only `cli` knows that it exists. |
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. |
-| `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
+| `router` | Chooses a model and an effort for each kind of work, writes down what became of each run and learns from it, counts what it costs, and keeps the daily limit. |
 | `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, goals that she works on by herself (`src/goals`, with a limit for each), helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
 | `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |

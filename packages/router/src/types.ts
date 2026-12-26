@@ -3,6 +3,8 @@
  * @module @nyx-os/router/types
  */
 
+import type { ReasoningEffort } from '@nyx-os/llm'
+
 /** Per-1M-token USD pricing rates for one model matcher. */
 export interface ModelPricingRule {
   /** Case-insensitive substring matched against the provider or model name. */
@@ -88,6 +90,10 @@ export interface RoleRouteEntry {
   readonly fallbackRoute: string
   readonly priority: RoutingPriority
   readonly updatedAt: number
+  /** The owner named this model themselves, so nothing takes its place. The others follow the newest version of their model. */
+  readonly isByHand: boolean
+  /** How hard it thinks, when the owner chose that. */
+  readonly effort?: ReasoningEffort
 }
 
 /** Partial override applied when updating a role mapping. */
@@ -95,10 +101,14 @@ export interface RoleRoutePatch {
   readonly primaryRoute?: string
   readonly fallbackRoute?: string
   readonly priority?: RoutingPriority
+  /** A new model counts as chosen by hand unless this says otherwise. */
+  readonly isByHand?: boolean
+  /** Empty for the usual one. */
+  readonly effort?: ReasoningEffort | ''
 }
 
 /** December-2026 5-Crown + DeepSeek API default role matrix. */
-export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] = [
+export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt' | 'isByHand'>[] = [
   {
     role: 'coordinator',
     primaryRoute: 'anthropic/claude-opus-5-5',
