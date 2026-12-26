@@ -23,7 +23,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxRouterService } from '@nyx-os/router'
 import { AUTONOMY_PRESETS } from '@nyx-os/sentinel'
 import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
-import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
+import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, tiersOf, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 import {
   interactiveConfirm,
   interactiveSelect,
@@ -423,7 +423,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
 
   async function setUpModel(): Promise<void> {
     for (;;) {
-      const ready = PROVIDER_TIERS.filter(item => item.key !== undefined)
+      const ready = tiersOf(router).filter(item => item.key !== undefined)
       const pair = await questions.select(
         ready,
         item => ({

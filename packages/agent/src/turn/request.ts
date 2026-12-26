@@ -30,11 +30,13 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   const { notes, rows } = await readConversation(parts, turn)
   const tools = toolsFor(parts, turn)
   turn.shownTools = new Set(tools.map(({ name }) => name))
+  const seeing = hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route
+  const effort = seeing === route ? turn.route.effort : parts.router?.effortOf('picture')
   return {
     // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
-    route: hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route,
+    route: seeing,
     ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
-    ...(turn.req.reasoningEffort === undefined ? {} : { reasoningEffort: turn.req.reasoningEffort }),
+    ...(effort === undefined ? {} : { reasoningEffort: effort }),
     messages: withLastStepNote(turn, repairToolTranscript([
       ...(notes === undefined ? [] : [{ role: 'user' as const, content: presentNotes(notes.text) }]),
       ...toLlmMessages(rows, turn.timeZone),

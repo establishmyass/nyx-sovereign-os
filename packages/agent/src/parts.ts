@@ -5,7 +5,7 @@
  */
 
 import { AbilityRegistry, type CredentialsVault, type NyxKernel, type NyxService, type SettingsStore, type SystemPromptRegistry, type ToolRegistry } from '@nyx-os/kernel'
-import type { NyxLlmService } from '@nyx-os/llm'
+import type { NyxLlmService, ReasoningEffort } from '@nyx-os/llm'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ModelRoleId, NyxRouterService } from '@nyx-os/router'
@@ -25,6 +25,8 @@ import type { NyxAgentOptions } from './types.ts'
 export interface Route {
   readonly route: string
   readonly fallbackRoute?: string
+  /** How hard it thinks. It stays the same for the whole turn. */
+  readonly effort?: ReasoningEffort
 }
 
 export class AgentParts {
