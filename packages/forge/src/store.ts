@@ -43,7 +43,8 @@ export class ForgeStore {
         enabled INTEGER NOT NULL DEFAULT 1,
         tools_json TEXT NOT NULL DEFAULT '[]',
         last_sync_at INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT NOT NULL DEFAULT ''
+        last_error TEXT NOT NULL DEFAULT '',
+        waiting_json TEXT NOT NULL DEFAULT ''
       );
 
       CREATE TABLE IF NOT EXISTS action_drafts (
@@ -60,6 +61,8 @@ export class ForgeStore {
         decided_by TEXT NOT NULL DEFAULT ''
       );
     `)
+    const columns = this.db.prepare('PRAGMA table_info(mcp_servers)').all() as { name?: string }[]
+    if (!columns.some(({ name }) => name === 'waiting_json')) this.db.exec("ALTER TABLE mcp_servers ADD COLUMN waiting_json TEXT NOT NULL DEFAULT ''")
   }
 
   /**
@@ -78,6 +81,7 @@ export class ForgeStore {
     readonly config: McpServerConfig
     readonly enabled?: boolean
     readonly tools?: readonly McpToolDescriptor[]
+    readonly waiting?: readonly McpToolDescriptor[] | undefined
     readonly lastError?: string
   }): McpServerRecord {
     const now = Date.now()
@@ -85,16 +89,17 @@ export class ForgeStore {
     const tools = input.tools ?? []
     const lastError = (input.lastError ?? '').slice(0, 400)
     this.db.prepare(`
-      INSERT INTO mcp_servers (name, transport, config_json, enabled, tools_json, last_sync_at, last_error)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO mcp_servers (name, transport, config_json, enabled, tools_json, last_sync_at, last_error, waiting_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         transport = excluded.transport,
         config_json = excluded.config_json,
         enabled = excluded.enabled,
         tools_json = excluded.tools_json,
         last_sync_at = excluded.last_sync_at,
-        last_error = excluded.last_error
-    `).run(input.name, input.transport, JSON.stringify(input.config), enabled ? 1 : 0, JSON.stringify(tools), now, lastError)
+        last_error = excluded.last_error,
+        waiting_json = excluded.waiting_json
+    `).run(input.name, input.transport, JSON.stringify(input.config), enabled ? 1 : 0, JSON.stringify(tools), now, lastError, input.waiting === undefined ? '' : JSON.stringify(input.waiting))
     const saved = this.getMcpServer(input.name)
     if (saved === undefined) throw new ForgeValidationError(`Failed to save MCP server "${input.name}".`)
     return saved
@@ -104,6 +109,7 @@ export class ForgeStore {
     const raw = this.db.prepare('SELECT * FROM mcp_servers WHERE name = ?').get(name) as Record<string, unknown> | undefined
     if (raw === undefined) return undefined
     const transport: McpTransportKind = raw.transport === 'http' ? 'http' : 'stdio'
+    const waiting = typeof raw.waiting_json === 'string' && raw.waiting_json !== '' ? JSON.parse(raw.waiting_json) as McpToolDescriptor[] : undefined
     return {
       name: typeof raw.name === 'string' ? raw.name : '',
       transport,
@@ -112,6 +118,7 @@ export class ForgeStore {
       tools: JSON.parse(typeof raw.tools_json === 'string' ? raw.tools_json : '[]') as McpToolDescriptor[],
       lastSyncAt: typeof raw.last_sync_at === 'number' ? raw.last_sync_at : 0,
       lastError: typeof raw.last_error === 'string' ? raw.last_error : '',
+      ...(waiting === undefined ? {} : { waiting }),
     }
   }
 
