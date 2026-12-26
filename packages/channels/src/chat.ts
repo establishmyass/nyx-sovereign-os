@@ -1,0 +1,111 @@
+/**
+ * What a message from a chat app looks like to her, whichever app it came from.
+ * @module @nyx-os/channels/chat
+ */
+
+import type { InboundChatChannel } from './access.ts'
+
+/** Telegram has a bridge of its own, with buttons and answers that grow. */
+export type ChatChannel = Exclude<InboundChatChannel, 'telegram'>
+
+export interface ChatMedia {
+  readonly kind: 'image' | 'audio' | 'document'
+  readonly mimeType: string
+  readonly dataBase64: string
+  readonly filename?: string
+}
+
+/** A file in a message. It is fetched only after the sender was let in. */
+export interface ChatFile {
+  readonly kind: ChatMedia['kind']
+  readonly mimeType: string
+  readonly filename?: string
+  readonly load: () => Promise<Buffer>
+}
+
+export interface ChatMessage {
+  readonly channel: ChatChannel
+  /** Names the message, so that a repeated delivery of it is ignored. */
+  readonly messageId: string
+  /** The conversation. An answer that comes late finds its way back with it alone. */
+  readonly sessionId: string
+  /** Every id that the app gave for the sender. The owner's list may hold any of them. */
+  readonly senderIds: readonly string[]
+  readonly senderName?: string
+  /** A chat with her alone. Anything else is a room that other people read. */
+  readonly isPrivate: boolean
+  readonly text: string
+  readonly files: readonly ChatFile[]
+}
+
+/** The same message with its files. */
+export type HeardMessage = Omit<ChatMessage, 'files'> & { readonly media: readonly ChatMedia[] }
+
+/** Something that the owner has to know, in words for them. */
+export class ChatProblem extends Error {
+  /** Trying again changes nothing. Only the owner can. */
+  readonly isFinal: boolean
+  /** The app itself says how long to wait. */
+  readonly waitMs: number | undefined
+  constructor(words: string, { isFinal = false, waitMs }: { readonly isFinal?: boolean, readonly waitMs?: number } = {}) {
+    super(words)
+    this.isFinal = isFinal
+    this.waitMs = waitMs
+  }
+}
+
+export const CANT_READ = 'I can\'t read this kind of message. Write it, say it, or send a picture or a file of up to 20 MB.'
+export const FAILED = 'Sorry, I could not finish that. Please try again.'
+/** The owner ended it, or wrote something new instead. Nothing went wrong then. */
+export const wasEnded = (error: unknown): boolean => /stopped|something new/i.test(error instanceof Error ? error.message : String(error))
+
+export const kindOf = (mimeType: string): ChatMedia['kind'] => mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('audio/') ? 'audio' : 'document'
+
+const MOST_BYTES = 20 * 1_048_576
+
+/** The content of an answer, unless it is larger than a chat app should send. */
+export async function readFileFrom(response: Response): Promise<Buffer> {
+  if (!response.ok) throw new Error(`The file didn't come: HTTP ${response.status}.`)
+  const parts: Uint8Array[] = []
+  let size = 0
+  for await (const part of (response.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+    size += part.byteLength
+    if (size > MOST_BYTES) throw new Error('The file is too large.')
+    parts.push(part)
+  }
+  return Buffer.concat(parts)
+}
+
+/**
+ * Fetch a file from the app's own servers. A message names the address, and the key goes along, so it must be one of theirs.
+ * @param hosts names, or endings that begin with a dot
+ */
+export async function fetchFile(address: string, hosts: readonly string[], { fetchFn, headers = {} }: { readonly fetchFn: typeof fetch, readonly headers?: Record<string, string> }): Promise<Buffer> {
+  const url = URL.canParse(address) ? new URL(address) : undefined
+  if (url?.protocol !== 'https:' || !hosts.some(host => host.startsWith('.') ? url.hostname.endsWith(host) : url.hostname === host)) throw new Error('The file is at an address that isn\'t the app\'s own.')
+  const response = await fetchFn(address, { headers, signal: AbortSignal.timeout(60_000) })
+  // Without the right to see files, some apps send her to their sign-in page instead of saying no.
+  if (response.redirected && /text\/html/.test(response.headers.get('content-type') ?? '')) throw new Error('She may not open files there.')
+  return readFileFrom(response)
+}
+
+const SESSION = /^(room:)?(wa|slack|feishu|discord|qq|sms|tg):([^:]+)(?::(\d+\.\d+))?$/
+const NAMES = { wa: 'whatsapp', slack: 'slack', feishu: 'feishu', discord: 'discord', qq: 'qq', sms: 'sms', tg: 'telegram' } as const
+
+export interface ChatPlace {
+  readonly channel: InboundChatChannel
+  readonly id: string
+  readonly isRoom: boolean
+  /** Slack's thread. */
+  readonly thread?: string
+}
+
+/** Rooms get their own session ids, so a room never continues a private conversation. */
+export const sessionIn = (short: keyof typeof NAMES, id: string, isPrivate: boolean): string => `${isPrivate ? '' : 'room:'}${short}:${id}`
+
+/** Where a conversation takes place, or nothing for one in the app. */
+export function placeOf(sessionId: string): ChatPlace | undefined {
+  const [, room, short, id, thread] = SESSION.exec(sessionId) ?? []
+  if (short === undefined || id === undefined) return undefined
+  return { channel: NAMES[short as keyof typeof NAMES], id, isRoom: room !== undefined, ...(thread === undefined ? {} : { thread }) }
+}

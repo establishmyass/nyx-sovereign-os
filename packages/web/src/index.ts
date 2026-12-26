@@ -21,6 +21,7 @@ import { registerAppRoutes } from './app-routes.ts'
 import { registerBrowserRoutes } from './browser-routes.ts'
 import { registerCrewRoutes } from './crew-routes.ts'
 import { registerFrontierRoutes } from './frontier-routes.ts'
+import { registerChatAppRoutes } from './chat-app-routes.ts'
 import { registerHomeRoutes } from './home-routes.ts'
 import { registerCodingRoutes } from './coding-routes.ts'
 import { registerKeyRoutes } from './keys-routes.ts'
@@ -181,6 +182,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerAppFiles(http),
       ...registerRunRoutes(kernel, http, maxMediaBytes),
       ...registerHomeRoutes(kernel, http),
+      ...registerChatAppRoutes(kernel, http),
       ...registerAppRoutes(kernel, http),
       ...registerAbilityRoutes(kernel, http),
       ...registerSetupRoutes(kernel, http),

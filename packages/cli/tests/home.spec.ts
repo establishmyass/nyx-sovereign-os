@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { CredentialsVault } from '@nyx-os/kernel'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { STANDIN_TOKEN, startTelegramStandin } from '../../channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
@@ -94,24 +95,28 @@ describe('the first screen, and what the owner brings along', () => {
 
   it('connects a chat app only with a token and the accounts that may write', async () => {
     const vault = os.kernel.require<CredentialsVault>('vault')
-    const token = `123456:${'a'.repeat(35)}`
+    const telegram = await startTelegramStandin()
+    vault.setSecret('TELEGRAM_API_URL', telegram.url)
+    const token = STANDIN_TOKEN
     for (const body of [
       { channel: 'telegram', token, accounts: '' },
       { channel: 'telegram', token, accounts: 'everyone' },
       { channel: 'telegram', token: 'no token', accounts: '12345' },
+      { channel: 'telegram', token: `123456:${'a'.repeat(35)}`, accounts: '12345' },
       { channel: 'telegram', token: '', accounts: '12345' },
       { channel: 'slack', token, accounts: '12345' },
       { channel: 'constructor', token, accounts: '12345' },
     ]) expect((await post('/api/nyx/chat-app', body)).ok, JSON.stringify(body)).toBe(false)
     expect(vault.has('TELEGRAM_BOT_TOKEN')).toBe(false)
 
-    expect(await post('/api/nyx/chat-app', { channel: 'telegram', token, accounts: '12345, 67890' })).toEqual({ ok: true })
+    expect(await post('/api/nyx/chat-app', { channel: 'telegram', token, accounts: '12345, 67890' })).toMatchObject({ ok: true, name: '@luna_test_bot' })
     expect(vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('12345,67890')
     // No page of the app ever gets the token back.
     expect(JSON.stringify(await get('/api/nyx'))).not.toContain(token)
-    expect(await post('/api/nyx/chat-app', { channel: 'telegram', token: '', accounts: '12345' })).toEqual({ ok: true })
+    expect(await post('/api/nyx/chat-app', { channel: 'telegram', token: '', accounts: '12345' })).toMatchObject({ ok: true })
     expect(vault.resolve('TELEGRAM_BOT_TOKEN')).toBe(token)
     await post('/api/nyx/chat-app', { channel: 'telegram', remove: true })
     expect(vault.has('TELEGRAM_BOT_TOKEN')).toBe(false)
+    await telegram.close()
   })
 })

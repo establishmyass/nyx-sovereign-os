@@ -5,7 +5,8 @@
 
 import { accountsGroup, herMailboxGroup } from './accounts.js'
 import { call, load } from './api.js'
-import { ask, chooseFrom, go, h, icon, say, toast, when } from './dom.js'
+import { chatAppGroups } from './chat-apps.js'
+import { ask, chooseFrom, h, icon, say, when } from './dom.js'
 import { t } from './i18n.js'
 import { editKey } from './models.js'
 import { toolsGroup } from './own-tools.js'
@@ -13,13 +14,6 @@ import { group, nothing, page, row } from './parts.js'
 import { pluginScreen, pluginsPart } from './plugins.js'
 import { skillsPart } from './skills.js'
 
-/** @type {Record<string, string>} */
-const APPS = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu' }
-/** @type {Record<string, string[]>} */
-const STEPS = {
-  telegram: ['In Telegram, open @BotFather and send /newbot. Any name works.', 'Copy the token that it gives you to here.', 'To allow somebody by their ID, let them write to @userinfobot. It answers with it.'],
-  discord: ['At discord.com/developers, make an application, and in it a bot.', 'Under Bot, turn on "Message Content Intent" and copy the token to here.', 'In Discord, turn on the developer mode, then hold or right-click your name and copy your user ID.'],
-}
 const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 
 /** @type {Record<string, [any, string, string, () => { el: HTMLElement, close: () => void }]>} */
@@ -47,35 +41,6 @@ function appsPart() {
   const body = h('div.stack')
   const computers = h('div.card')
 
-  /** @param {any} app */
-  async function connectApp(app) {
-    const name = APPS[app.channel] ?? app.channel
-    const steps = STEPS[app.channel]
-    if (steps === undefined) {
-      await ask({ title: name, about: `${name} needs an address on the internet for its messages, so you set it up on the server. The guide says how.`, fields: [h('a.button', { href: 'https://github.com/establishmyass/nyx-sovereign-os/blob/main/docs/guide.md#chat-apps', target: '_blank', rel: 'noopener noreferrer' }, 'Open the guide')], action: 'Close', cancel: null, submit: () => undefined })
-      return
-    }
-    const done = await ask({
-      title: name,
-      about: h('ol.steps', {}, steps.map(step => h('li', {}, step))),
-      fields: [
-        h('div', {}, h('label', { for: 'app-token' }, app.connected ? 'New token, or empty to keep the one from before' : 'Token'), h('input', { id: 'app-token', type: 'password', name: 'token', autocomplete: 'off', required: !app.connected })),
-        h('div', {}, h('label', { for: 'app-accounts' }, 'Your ID. More than one with commas between them.'), h('input', { id: 'app-accounts', type: 'text', name: 'accounts', inputmode: 'numeric', autocomplete: 'off', required: true, value: app.accounts ?? '' })),
-      ],
-      action: 'Connect',
-      submit: form => call('/api/nyx/chat-app', { channel: app.channel, token: form.get('token'), accounts: form.get('accounts') }),
-    })
-    if (done) { toast(`Connected. Write to her on ${name}.`); await refresh() }
-  }
-
-  /** @param {any} app */
-  const openApp = app => app.channel === 'telegram' && (!app.connected || app.allowedCount === 0) ? go('/what-works?step=telegram') : !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
-    ['edit', 'Change the token or the accounts', () => connectApp(app)],
-    ['trash', 'Disconnect', async () => {
-      if (await ask({ title: `Disconnect ${APPS[app.channel]}?`, about: 'She forgets the token and no longer answers there. Your chats stay.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/chat-app', { channel: app.channel, remove: true }) })) await refresh()
-    }, { danger: true }],
-  ] })
-
   /** @param {any} key */
   const openSearch = key => !key.configured ? editKey(key, refresh) : chooseFrom({ title: key.label, options: [
     ['arrow', 'Ask this one first', async () => { await call('/api/slots/first', { slot: 'search', maker: key.id }); await refresh() }],
@@ -98,16 +63,10 @@ function appsPart() {
       button.disabled = false
     }
     const isSet = data.search.some((/** @type {any} */ key) => key.configured)
-    const apps = [...data.connections].sort((a, b) => Object.keys(APPS).indexOf(a.channel) - Object.keys(APPS).indexOf(b.channel))
     body.replaceChildren(
       accountsGroup(data, refresh),
       herMailboxGroup(data, refresh),
-      group('Chat apps', apps.map(app => row({
-        title: APPS[app.channel] ?? app.channel,
-        sub: app.connected && app.allowedCount === 0 ? h('small.bad', {}, 'She answers nobody there yet. Add your account.') : '',
-        value: app.connected ? app.allowedCount === 0 ? 'Finish' : [dot('.good'), `${app.allowedCount} ${app.allowedCount === 1 ? 'account' : 'accounts'}`] : STEPS[app.channel] === undefined ? 'On the server' : 'Connect', onclick: () => openApp(app),
-      })), { note: 'There she answers only the accounts that you allow.' }),
-      data.turnedAway.length === 0 ? '' : group('Got no answer', data.turnedAway.slice(0, 5).map((/** @type {any} */ item) => row({ title: item.senderName || item.senderId, sub: `Wrote on ${APPS[item.channel] ?? item.channel}. Account ${item.senderId}` })), { note: 'If one of these is you, allow the account above.' }),
+      ...chatAppGroups(data, refresh),
       group('Web search', [
         ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.configured ? '' : key.about, value: key.configured ? [dot('.good'), 'On'] : 'Set up', onclick: () => openSearch(key) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),

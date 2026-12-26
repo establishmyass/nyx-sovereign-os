@@ -14,6 +14,7 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 const OLD_SIGN_INS = ['ANTHROPIC_OAUTH_TOKEN', 'OPENAI_OAUTH_TOKEN', 'XAI_OAUTH_TOKEN', 'COPILOT_GITHUB_TOKEN', 'GITHUB_COPILOT_TOKEN', 'GITHUB_COPILOT_OAUTH_TOKEN', 'NYX_OAUTH_META_GITHUB_COPILOT']
 /** What she made herself. Each of these belongs to something else, and goes when that is removed. */
 const HERS: readonly (readonly [RegExp, string])[] = [
+  [/^ACCOUNT_X_/, 'Your account at X'],
   [/^ACCOUNT_/, 'A mail or calendar account'],
   [/^PLUGIN_/, 'A plugin'],
   [/^NYX_PC_KEY_/, 'A computer that you connected'],
@@ -34,7 +35,7 @@ export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   ])
 
   const labelOf = (name: string): string => {
-    if (!name.startsWith('ACCOUNT_')) return herOwn(name) ?? names().get(name) ?? kernel.get<NyxRouterService>('router')?.listCustomProviders().find(item => item.apiKeyEnv === name)?.name ?? name
+    if (!name.startsWith('ACCOUNT_') || name.startsWith('ACCOUNT_X_')) return herOwn(name) ?? names().get(name) ?? kernel.get<NyxRouterService>('router')?.listCustomProviders().find(item => item.apiKeyEnv === name)?.name ?? name
     const account = kernel.get<NyxForgeService>('forge')?.accounts.list().find(item => `ACCOUNT_${item.id.toUpperCase()}` === name)
     return account === undefined ? 'A mail or calendar account' : account.address || account.label
   }

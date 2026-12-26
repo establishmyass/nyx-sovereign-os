@@ -39,8 +39,8 @@ addEventListener('nyx:chats', soon)
 /** The app where a chat takes place, when it isn't this one. @param {string} id */
 export function placeOf(id) {
   if (id.startsWith('tg:') || id.startsWith('room:tg:')) return 'Telegram'
-  const app = /^(?:room:)?(slack|discord|feishu|wa):/.exec(id)?.[1]
-  return app === 'wa' ? 'WhatsApp' : app === undefined ? '' : app.charAt(0).toUpperCase() + app.slice(1)
+  const app = /^(?:room:)?(slack|discord|feishu|wa|qq|sms):/.exec(id)?.[1]
+  return app === 'wa' ? 'WhatsApp' : app === 'qq' || app === 'sms' ? app.toUpperCase() : app === undefined ? '' : app.charAt(0).toUpperCase() + app.slice(1)
 }
 
 /** @param {string} id */
