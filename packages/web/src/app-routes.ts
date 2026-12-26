@@ -212,9 +212,8 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     post('/api/nyx/outside-steps', (body) => {
       if (body.choice !== 'ask' && body.choice !== 'go') throw new RequestError('Choose whether she asks first or goes ahead.')
       settings().set('outsideSteps', body.choice)
-      if (typeof settings().get('autonomyPreset') === 'string' && settings().get('autonomyPreset') !== '') {
-        settings().set('autonomyPreset', '')
-      }
+      // The preset goes on for everything else. This choice counts more than the preset under which it was made.
+      settings().set('outsideStepsOver', settings().get('autonomyPreset') ?? '')
       if (body.choice === 'ask') kernel.get<NyxSentinelService>('sentinel')?.endTrust()
       return {}
     }),

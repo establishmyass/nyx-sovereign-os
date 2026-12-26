@@ -197,6 +197,7 @@ export class Plans {
       sessionId: chat,
       role: 'heartbeat-daemon',
       ...(event === undefined ? {} : { audience: 'event' as const }),
+      ...(plan.onlyTools === undefined ? {} : { allowedTools: new Set(plan.onlyTools) }),
       message: `${PLAN_START}] You planned ${plan.title === '' ? 'this' : `"${plan.title}"`} with the owner ${why}: ${plan.prompt}\nDo it now.${quoted} Then write only what the owner should read. If there is nothing worth telling, write ${NOTHING_TO_TELL} and nothing else.`,
       actor: 'scheduler',
       maxSteps: 20,

@@ -11,7 +11,8 @@ import type { Goal, GoalReport } from './types.ts'
 const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 
 /** A page or a mail that she reads in the background must not start work, answer for the owner or lift a limit. */
-function needOwner({ sessionId, actor }: NyxToolCallContext): void {
+function needOwner({ sessionId, actor, allowedTools }: NyxToolCallContext): void {
+  if (allowedTools !== undefined) throw new Error('You may use only some of the tools here, and work on a goal has all of them. Say to whoever asked you what should be done.')
   if (MACHINE_CHATS.test(sessionId) || !isOwnerActor(actor)) throw new Error('Only when the owner writes to you in a chat. While you work on a goal, put it into your notes, or end with goal_update "stuck" and say what you need from them. In a plan, tell them in your answer.')
 }
 

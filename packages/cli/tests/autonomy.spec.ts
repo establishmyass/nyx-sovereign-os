@@ -64,6 +64,21 @@ describe('how much she may do without asking', () => {
     expect(await choices()).toMatchObject({ tools: 'allow', commands: 'allow' })
   })
 
+  it('changes only what reaches other people with the one choice for that, and leaves the preset as it is', async () => {
+    await post('/api/autonomy/preset', { id: 'ask-first' })
+    expect(await choices()).toMatchObject({ commands: 'ask', messages: 'ask' })
+    await post('/api/nyx/outside-steps', { choice: 'go' })
+    expect((await get('/api/autonomy/presets')).active).toBe('ask-first')
+    expect(await choices()).toMatchObject({ commands: 'ask', mailbox: 'ask', tools: 'ask', messages: 'allow', sharing: 'allow', accounts: 'allow' })
+    await post('/api/nyx/outside-steps', { choice: 'ask' })
+    expect(await choices()).toMatchObject({ messages: 'ask', sharing: 'ask', accounts: 'ask' })
+    // The next preset counts as a whole again.
+    await post('/api/autonomy/preset', { id: 'turbo' })
+    expect(await choices()).toMatchObject({ messages: 'allow', accounts: 'ask', commands: 'allow' })
+    await post('/api/nyx/outside-steps', { choice: 'ask' })
+    expect(await choices()).toMatchObject({ messages: 'ask', commands: 'allow', mailbox: 'allow' })
+  })
+
   it('never lets a command go without a question where nothing keeps it apart, whatever the owner chose before', async () => {
     await os.shutdown()
     await boot({ workspaceRoot: join(folder, 'work') })

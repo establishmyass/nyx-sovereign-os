@@ -227,10 +227,12 @@ export function readPolicy(settings: { get(name: string): unknown }, isSeparate:
   const presetId = typeof settings.get('autonomyPreset') === 'string' ? String(settings.get('autonomyPreset')) : ''
   const preset = resolveAutonomyPreset(presetId)
   const mayGo = settings.get('outsideSteps') === 'go'
+  // What the owner chose for these steps after the preset. Another preset begins anew.
+  const isLater = preset !== undefined && settings.get('outsideStepsOver') === preset.id
   return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside, isHidden, whenSeparate, needsWalls }) => {
     const hers = isSeparate ? whenSeparate : undefined
     const isOpen = hers !== undefined || (isOutside === true && mayGo)
-    const presetChoice = isHidden === true ? undefined : preset?.policy[id]
+    const presetChoice = isHidden === true ? undefined : isLater && isOutside === true ? mayGo ? 'allow' : 'ask' : preset?.policy[id]
     const mayAlways = isHidden !== true && (isSeparate || needsWalls !== true)
     const wanted = own[id] ?? presetChoice ?? (isOpen ? 'allow' : defaultAction)
     return {
