@@ -97,8 +97,8 @@ describe('a line that stays open', () => {
     for (const [i, [why, code, bytes]] of wrong.entries()) {
       const { socket, said } = await ask()
       socket.write(bytes)
-      await expect.poll(() => codeIn(said()), why).toBe(code)
-      await expect.poll(() => closed, why).toBe(i + 1)
+      await expect.poll(() => codeIn(said()), { message: why }).toBe(code)
+      await expect.poll(() => closed, { message: why }).toBe(i + 1)
     }
   })
 

@@ -50,7 +50,7 @@ The first start prints a setup link. Open it to choose a password and add your a
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
 | Skills | Nothing. Pick from the ready ones | |
 | Plugins | An account at the service, and for some a token | That the plugin answers |
-| More that she can do | Nothing. Smart home, your other computers, tools of her own, a model on your own computer and coding agents are off until you want them | |
+| More that she can do | Nothing. Smart home, the apps on your computer, your other computers, tools of her own, a model on your own computer and coding agents are off until you want them | |
 | Before she writes to others | Your choice: ask me first, or go ahead | |
 | Your phone | A domain that leads to your server | The way that your phone takes |
 
@@ -84,7 +84,7 @@ A file that you attach in a chat, such as a photo or a table, stays with your me
 
 She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
 
-Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Five start off, because most people never need them: smart home, your other computers, tools that she makes herself, an AI model on your own computer, and coding agents. They switch themselves on when you connect something for them.
+Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Six start off, because most people never need them: smart home, the apps on your computer, your other computers, tools that she makes herself, an AI model on your own computer, and coding agents. They switch themselves on when you connect something for them.
 
 Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
 

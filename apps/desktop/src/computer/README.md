@@ -54,4 +54,6 @@ await desk.answer({ id: 1, do: 'open', session: 's', apps: ['Text Editor'], forM
 console.log((await desk.answer({ id: 2, do: 'look', session: 's', picture: true, whole: false }, never)).ok)
 ```
 
+`tests/installed.mjs` tries the installed app on GitHub's computers, on every system. A driver belongs into it too: connect with six digits, answer the app's own question with a real key press, open a program that the system brings, and press something in it.
+
 A desktop without the app, such as one in a container, uses `pair()` and `connectComputer()` from `computer.js` in the same way.
