@@ -23,15 +23,18 @@ export interface ProviderTierPair {
   readonly about?: string
   /** Where the money goes in before a key works. */
   readonly pay?: string
+  /** The two that stood here before. Whoever chose them keeps them until they choose again. */
+  readonly before?: { readonly fast: string, readonly best: string }
 }
 
+/** The prices and the pages behind them stand in packages/llm/src/catalog.ts. */
 export const PROVIDER_TIERS: readonly ProviderTierPair[] = [
-  { provider: 'deepseek', label: 'DeepSeek', fast: 'deepseek/deepseek-flash', best: 'deepseek/deepseek-v4-pro', key: 'DEEPSEEK_API_KEY', about: 'Capable for little money. It reads and writes only text.', pay: 'Under Top up, add a few dollars. Without them the key doesn\'t work.' },
-  { provider: 'anthropic', label: 'Anthropic', fast: 'anthropic/claude-sonnet-5-5', best: 'anthropic/claude-opus-5-5', key: 'ANTHROPIC_API_KEY', about: 'Careful with long work. Sees pictures.', pay: 'Under Billing, buy some credits. A Claude plan doesn\'t count for this.' },
-  { provider: 'openai', label: 'OpenAI', fast: 'openai/gpt-6-luna', best: 'openai/gpt-6.2-astra', key: 'OPENAI_API_KEY', about: 'Sees pictures, and the same key understands voice messages.', pay: 'Under Billing, add some credit. A ChatGPT plan doesn\'t count for this.' },
-  { provider: 'google', label: 'Google Gemini', fast: 'google/gemini-3.8-flash', best: 'google/gemini-4-neon', key: 'GEMINI_API_KEY', about: 'Sees pictures, and the same key understands voice messages.' },
+  { provider: 'deepseek', label: 'DeepSeek', fast: 'deepseek/deepseek-flash', best: 'deepseek/deepseek-v4-pro', key: 'DEEPSEEK_API_KEY', about: 'Capable for little money. Only its fast model sees pictures.', pay: 'Under Top up, add a few dollars. Without them the key doesn\'t work.' },
+  { provider: 'anthropic', label: 'Anthropic', fast: 'anthropic/claude-sonnet-5-6', best: 'anthropic/claude-opus-5-6', key: 'ANTHROPIC_API_KEY', about: 'Careful with long work. Sees pictures.', pay: 'Under Billing, buy some credits. A Claude plan doesn\'t count for this.', before: { fast: 'anthropic/claude-sonnet-5-5', best: 'anthropic/claude-opus-5-5' } },
+  { provider: 'openai', label: 'OpenAI', fast: 'openai/gpt-6-luna', best: 'openai/gpt-6.3-astra', key: 'OPENAI_API_KEY', about: 'Sees pictures, and the same key understands voice messages.', pay: 'Under Billing, add some credit. A ChatGPT plan doesn\'t count for this.', before: { fast: 'openai/gpt-6-luna', best: 'openai/gpt-6.2-astra' } },
+  { provider: 'google', label: 'Google Gemini', fast: 'google/gemini-helium', best: 'google/gemini-4-neon', key: 'GEMINI_API_KEY', about: 'Sees pictures, and the same key understands voice messages.', before: { fast: 'google/gemini-3.8-flash', best: 'google/gemini-4-neon' } },
   { provider: 'xai', label: 'xAI', fast: 'xai/grok-4.3', best: 'xai/grok-4.7', key: 'XAI_API_KEY', about: 'Grok, from the company behind X.', pay: 'Add some credit under Billing.' },
-  { provider: 'openrouter', label: 'OpenRouter', fast: 'openrouter/deepseek/deepseek-v4.1-flash-1017', best: 'openrouter/anthropic/claude-opus-5.5', key: 'OPENROUTER_API_KEY', about: 'One key for the models of many companies.', pay: 'Add some credits there first.' },
+  { provider: 'openrouter', label: 'OpenRouter', fast: 'openrouter/deepseek/deepseek-v4.1-flash-1214', best: 'openrouter/anthropic/claude-opus-5.6', key: 'OPENROUTER_API_KEY', about: 'One key for the models of many companies.', pay: 'Add some credits there first.', before: { fast: 'openrouter/deepseek/deepseek-v4.1-flash-1017', best: 'openrouter/anthropic/claude-opus-5.5' } },
 ]
 
 export function normalizeTierProvider(provider: string): string {
@@ -41,7 +44,7 @@ export function normalizeTierProvider(provider: string): string {
   return lower
 }
 
-export function routeForChoice(pair: ProviderTierPair, choice: ModelChoiceId, role: ModelRoleId): string {
+export function routeForChoice(pair: Pick<ProviderTierPair, 'fast' | 'best'>, choice: ModelChoiceId, role: ModelRoleId): string {
   if (choice === 'fast') return pair.fast
   if (choice === 'best') return pair.best
   return role === 'architect' || role === 'researcher' ? pair.best : pair.fast
@@ -68,7 +71,7 @@ export function activePair(router: NyxRouterService, llm: NyxLlmService | undefi
 /** Which of the three choices fits what really answers, or `custom` when none does. */
 export function readModelChoice(router: NyxRouterService): ModelChoiceId | 'custom' {
   const routes = WORKING_ROLES.map(role => [role, router.resolveRolePlan(role).primaryRoute] as const)
-  for (const pair of PROVIDER_TIERS) {
+  for (const pair of PROVIDER_TIERS.flatMap(({ before, ...now }) => before === undefined ? [now] : [now, before])) {
     for (const choice of CHOICE_IDS) {
       if (routes.every(([role, route]) => route === routeForChoice(pair, choice, role))) return choice
     }

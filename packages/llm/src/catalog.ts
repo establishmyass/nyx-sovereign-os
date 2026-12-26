@@ -118,7 +118,10 @@ const m = (
   ...(opts.cacheWritePerMillion === undefined ? {} : { cacheWritePerMillion: opts.cacheWritePerMillion }),
 })
 
-/** 26 providers, as they were on Dec 23, 2026. Prices and sizes come from `yetone/magpie` and `models.dev`. */
+/**
+ * 26 providers, as they were on Dec 26, 2026. The page behind the numbers stands above each list. Where there is none,
+ * they come from https://models.dev/api.json. This is the only place where the price of a model is written down.
+ */
 export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
   {
     id: 'anthropic',
@@ -133,9 +136,16 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     docsUrl: 'https://docs.anthropic.com',
     keysUrl: 'https://console.anthropic.com/settings/keys',
     note: 'Native Messages API with ephemeral prompt caching & adaptive thinking',
+    // https://platform.claude.com/docs/en/about-claude/pricing. Opus 5.6 needs an account that keeps data for 30 days.
     models: [
       m('claude-fable-5-2', 'Claude Fable 5.2', {
         releaseDate: '2026-11-09', vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.2, cacheWritePerMillion: 10,
+      }),
+      m('claude-opus-5-6', 'Claude Opus 5.6', {
+        releaseDate: '2026-12-21', vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2, cacheWritePerMillion: 5,
+      }),
+      m('claude-sonnet-5-6', 'Claude Sonnet 5.6', {
+        releaseDate: '2026-12-21', vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1, cacheWritePerMillion: 2.5,
       }),
       m('claude-opus-5-5', 'Claude Opus 5.5', {
         releaseDate: '2026-09-22', vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2, cacheWritePerMillion: 5,
@@ -161,8 +171,12 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     supportsLiveModels: true,
     docsUrl: 'https://platform.openai.com/docs',
     keysUrl: 'https://platform.openai.com/api-keys',
-    note: 'GPT-6.2 Astra / Sol, 6.1 Terra, 6 Luna & Codex',
+    note: 'GPT-6.3 Astra, 6.2 Sol, 6.1 Terra & 6 Luna',
+    // https://developers.openai.com/api/docs/pricing
     models: [
+      m('gpt-6.3-astra', 'GPT-6.3 Astra', {
+        releaseDate: '2026-12-11', contextWindow: 1_050_000, vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4, cacheWritePerMillion: 10,
+      }),
       m('gpt-6.2-astra', 'GPT-6.2 Astra', {
         releaseDate: '2026-11-17', contextWindow: 1_050_000, vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4, cacheWritePerMillion: 10,
       }),
@@ -181,9 +195,6 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
       m('gpt-6-astra', 'GPT-6 Astra', {
         releaseDate: '2026-09-04', contextWindow: 1_050_000, vision: true, inputPerMillion: 10, outputPerMillion: 50, cacheReadPerMillion: 1,
       }),
-      m('gpt-5.3-codex', 'GPT-5.3 Codex', {
-        contextWindow: 1_050_000, vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.2,
-      }),
     ],
   },
   {
@@ -199,22 +210,24 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     supportsLiveModels: true,
     docsUrl: 'https://ai.google.dev/gemini-api/docs',
     keysUrl: 'https://aistudio.google.com/apikey',
-    note: 'Gemini 4 Neon, Carbon, Argon, Hydrogen & 3.8 Flash multimodal family',
+    note: 'Gemini Helium, 4 Neon, Carbon & Hydrogen',
+    // https://aistudio.google.com/docs/pricing
     models: [
+      m('gemini-helium', 'Gemini Helium', {
+        releaseDate: '2026-12-18', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.075,
+      }),
       m('gemini-4-neon', 'Gemini 4 Neon', {
         releaseDate: '2026-11-18', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.15,
       }),
       m('gemini-4-carbon', 'Gemini 4 Carbon', {
-        releaseDate: '2026-11-10', contextWindow: 1_048_576, maxOutputTokens: 32_768, vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2,
-      }),
-      m('gemini-4-argon', 'Gemini 4 Argon', {
-        releaseDate: '2026-10-13', contextWindow: 1_048_576, maxOutputTokens: 32_768, vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2,
+        releaseDate: '2026-11-10', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2,
       }),
       m('gemini-4-hydrogen', 'Gemini 4 Hydrogen', {
         releaseDate: '2026-11-12', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.075,
       }),
+      // Half of this until the end of 2026.
       m('gemini-3.8-flash', 'Gemini 3.8 Flash', {
-        releaseDate: '2026-09-02', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 0.75, outputPerMillion: 3.75, cacheReadPerMillion: 0.075,
+        releaseDate: '2026-09-02', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.15,
       }),
       m('gemini-3.5-flash-lite', 'Gemini 3.5 Flash Lite', {
         releaseDate: '2026-07-21', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 0.3, outputPerMillion: 2.5, cacheReadPerMillion: 0.03,
@@ -235,26 +248,19 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     supportsLiveModels: true,
     docsUrl: 'https://api-docs.deepseek.com',
     keysUrl: 'https://platform.deepseek.com/api_keys',
-    note: 'V4.1 Flash 1017 & V4 Pro with 1M context and ultra-cheap cache hits',
+    note: 'V4.1 Flash & V4 Pro with 1M context and ultra-cheap cache hits',
+    // https://api-docs.deepseek.com/quick_start/pricing, outside the busy hours. Then it is twice as much.
     models: [
       // Flash sees pictures, V4 Pro doesn't: https://api-docs.deepseek.com/guides/vision/
-      m('deepseek-flash', 'DeepSeek V4.1 Flash 1017', {
-        releaseDate: '2026-10-17', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
+      m('deepseek-flash', 'DeepSeek V4.1 Flash', {
+        releaseDate: '2026-12-14', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
       }),
+      // An old name for the same model.
       m('deepseek-v4-flash', 'DeepSeek V4 Flash', {
-        releaseDate: '2026-10-17', contextWindow: 1_048_576, maxOutputTokens: 393_216, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
-      }),
-      m('deepseek-v4-flash-vision-exp', 'DeepSeek V4 Flash Vision Exp', {
-        releaseDate: '2026-10-17', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
+        releaseDate: '2026-12-14', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
       }),
       m('deepseek-v4-pro', 'DeepSeek V4 Pro', {
         releaseDate: '2026-08-13', contextWindow: 1_048_576, maxOutputTokens: 393_216, inputPerMillion: 0.66, outputPerMillion: 1.98, cacheReadPerMillion: 0.022,
-      }),
-      m('deepseek-chat', 'DeepSeek Chat (Alias)', {
-        contextWindow: 1_048_576, maxOutputTokens: 128_000, reasoning: false, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
-      }),
-      m('deepseek-reasoner', 'DeepSeek Reasoner (Alias)', {
-        contextWindow: 1_048_576, maxOutputTokens: 128_000, inputPerMillion: 0.55, outputPerMillion: 2.19, cacheReadPerMillion: 0.14,
       }),
     ],
   },
@@ -271,6 +277,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     docsUrl: 'https://docs.x.ai',
     keysUrl: 'https://console.x.ai',
     note: 'Real-time Grok 4.7 / 4.6 / 4.3 with live pulse research capability',
+    // https://docs.grok.com/developers/models
     models: [
       m('grok-4.7', 'Grok 4.7', {
         releaseDate: '2026-09-21', contextWindow: 500_000, maxOutputTokens: 500_000, vision: true, inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0.5,
@@ -300,6 +307,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
       { id: 'global', name: 'Global (moonshot.ai)', baseUrl: 'https://api.moonshot.ai/v1', anthropicBaseUrl: 'https://api.moonshot.ai/anthropic' },
       { id: 'cn', name: 'China (moonshot.cn)', baseUrl: 'https://api.moonshot.cn/v1', anthropicBaseUrl: 'https://api.moonshot.cn/anthropic' },
     ],
+    // https://platform.kimi.ai/docs/models
     models: [
       m('kimi-k3.1-pro', 'Kimi K3.1 Pro', {
         releaseDate: '2026-10-23', contextWindow: 1_048_576, maxOutputTokens: 1_048_576, vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.2,
@@ -309,9 +317,6 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
       }),
       m('kimi-k3', 'Kimi K3', {
         releaseDate: '2026-07-16', contextWindow: 1_048_576, maxOutputTokens: 1_048_576, vision: true, inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3,
-      }),
-      m('kimi-k2.7-code', 'Kimi K2.7 Code', {
-        releaseDate: '2026-06-12', contextWindow: 262_144, maxOutputTokens: 262_144, inputPerMillion: 0.95, outputPerMillion: 4, cacheReadPerMillion: 0.19,
       }),
     ],
   },
@@ -341,7 +346,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
         releaseDate: '2026-08-26', contextWindow: 1_000_000, maxOutputTokens: 131_072, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.5, cacheReadPerMillion: 0.03,
       }),
       m('glm-5.3-flashx', 'GLM-5.3 FlashX', {
-        releaseDate: '2026-09-18', contextWindow: 1_000_000, maxOutputTokens: 131_072, inputPerMillion: 0.37, outputPerMillion: 1.25, cacheReadPerMillion: 0.075,
+        releaseDate: '2026-09-18', contextWindow: 1_000_000, maxOutputTokens: 131_072, vision: true, inputPerMillion: 0.37, outputPerMillion: 1.25, cacheReadPerMillion: 0.075,
       }),
       m('glm-5.3', 'GLM-5.3', {
         releaseDate: '2026-08-14', contextWindow: 1_000_000, maxOutputTokens: 131_072, inputPerMillion: 1.4, outputPerMillion: 4.4, cacheReadPerMillion: 0.26,
@@ -365,15 +370,19 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
       { id: 'global', name: 'Global (minimax.io)', baseUrl: 'https://api.minimax.io/v1', anthropicBaseUrl: 'https://api.minimax.io/anthropic' },
       { id: 'cn', name: 'China (minimaxi.com)', baseUrl: 'https://api.minimaxi.com/v1', anthropicBaseUrl: 'https://api.minimaxi.com/anthropic' },
     ],
+    // https://platform.minimax.io/docs/guides/pricing-paygo
     models: [
+      m('MiniMax-M4', 'MiniMax M4', {
+        releaseDate: '2026-12-03', contextWindow: 1_000_000, maxOutputTokens: 262_144, vision: true, inputPerMillion: 0.8, outputPerMillion: 3.1, cacheReadPerMillion: 0.05,
+      }),
+      m('MiniMax-M4-Highspeed', 'MiniMax M4 Highspeed', {
+        releaseDate: '2026-12-14', contextWindow: 1_000_000, maxOutputTokens: 262_144, vision: true, inputPerMillion: 1.6, outputPerMillion: 6.2, cacheReadPerMillion: 0.1,
+      }),
       m('MiniMax-M3.1-Flash', 'MiniMax M3.1 Flash', {
-        releaseDate: '2026-10-19', contextWindow: 1_000_000, maxOutputTokens: 524_288, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.015,
+        releaseDate: '2026-10-19', contextWindow: 1_000_000, maxOutputTokens: 524_288, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.015,
       }),
       m('MiniMax-M3', 'MiniMax M3', {
-        releaseDate: '2026-06-01', contextWindow: 1_000_000, maxOutputTokens: 524_288, inputPerMillion: 0.3, outputPerMillion: 1.2, cacheReadPerMillion: 0.06,
-      }),
-      m('MiniMax-M2.7', 'MiniMax M2.7', {
-        releaseDate: '2026-03-18', contextWindow: 204_800, maxOutputTokens: 131_072, inputPerMillion: 0.3, outputPerMillion: 1.2, cacheReadPerMillion: 0.06,
+        releaseDate: '2026-06-01', contextWindow: 1_000_000, maxOutputTokens: 524_288, vision: true, inputPerMillion: 0.3, outputPerMillion: 1.2, cacheReadPerMillion: 0.06,
       }),
     ],
   },
@@ -402,7 +411,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
         releaseDate: '2026-09-17', contextWindow: 1_000_000, maxOutputTokens: 131_072, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.47, cacheReadPerMillion: 0.016,
       }),
       m('qwen3.8-flash', 'Qwen3.8 Flash', {
-        releaseDate: '2026-08-26', contextWindow: 1_000_000, maxOutputTokens: 131_072, inputPerMillion: 0.15, outputPerMillion: 0.47, cacheReadPerMillion: 0.016,
+        releaseDate: '2026-08-26', contextWindow: 1_000_000, maxOutputTokens: 131_072, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.47, cacheReadPerMillion: 0.016,
       }),
     ],
   },
@@ -418,9 +427,18 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     supportsLiveModels: true,
     docsUrl: 'https://ai.meta.com/docs',
     models: [
-      m('muse-ember-1.0', 'Muse Ember 1.0', { releaseDate: '2026-11-09', vision: true }),
-      m('muse-wonder-1.0', 'Muse Wonder 1.0', { releaseDate: '2026-10-12', vision: true }),
-      m('muse-spark-1.3', 'Muse Spark 1.3', { releaseDate: '2026-09-02', vision: true }),
+      m('muse-ember-1.1', 'Muse Ember 1.1', {
+        releaseDate: '2026-12-08', contextWindow: 1_048_576, maxOutputTokens: 524_288, vision: true, inputPerMillion: 0.07, outputPerMillion: 0.35, cacheReadPerMillion: 0.002,
+      }),
+      m('muse-ember-1.0', 'Muse Ember 1.0', {
+        releaseDate: '2026-11-09', contextWindow: 1_048_576, maxOutputTokens: 524_288, vision: true, inputPerMillion: 0.1, outputPerMillion: 0.5, cacheReadPerMillion: 0.004,
+      }),
+      m('muse-wonder-1.0', 'Muse Wonder 1.0', {
+        releaseDate: '2026-10-12', contextWindow: 1_048_576, maxOutputTokens: 131_072, vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2,
+      }),
+      m('muse-spark-1.3', 'Muse Spark 1.3', {
+        releaseDate: '2026-09-02', contextWindow: 1_048_576, maxOutputTokens: 131_072, vision: true, inputPerMillion: 1.25, outputPerMillion: 4.25, cacheReadPerMillion: 0.15,
+      }),
     ],
   },
   {
@@ -437,13 +455,16 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     keysUrl: 'https://console.mistral.ai/api-keys',
     models: [
       m('mistral-large-4', 'Mistral Large 4', {
-        releaseDate: '2026-10-05', contextWindow: 1_048_576, maxOutputTokens: 262_144, inputPerMillion: 0.7, outputPerMillion: 2.1, cacheReadPerMillion: 0.07,
+        releaseDate: '2026-10-05', contextWindow: 1_048_576, maxOutputTokens: 262_144, vision: true, inputPerMillion: 0.7, outputPerMillion: 2.1, cacheReadPerMillion: 0.07,
       }),
-      m('mistral-medium-2604', 'Mistral Medium 3.5', {
-        releaseDate: '2026-04-28', contextWindow: 262_144, maxOutputTokens: 262_144, inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.15,
+      m('mistral-5-flash', 'Mistral 5 Flash', {
+        releaseDate: '2026-12-17', contextWindow: 1_048_576, maxOutputTokens: 256_000, vision: true, inputPerMillion: 0.21, outputPerMillion: 0.6, cacheReadPerMillion: 0.025,
+      }),
+      m('mistral-5-nano', 'Mistral 5 Nano', {
+        releaseDate: '2026-12-17', contextWindow: 1_048_576, maxOutputTokens: 256_000, vision: true, inputPerMillion: 0.105, outputPerMillion: 0.3, cacheReadPerMillion: 0.0125,
       }),
       m('mistral-small-2603', 'Mistral Small 4', {
-        releaseDate: '2026-03-16', contextWindow: 262_144, maxOutputTokens: 256_000, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.015,
+        releaseDate: '2026-03-16', contextWindow: 262_144, maxOutputTokens: 256_000, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.015,
       }),
     ],
   },
@@ -600,12 +621,13 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     models: [
       m('openrouter/auto', 'OpenRouter Auto', { vision: true }),
       m('anthropic/claude-fable-5.2', 'Claude Fable 5.2', { vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.2 }),
-      m('anthropic/claude-opus-5.5', 'Claude Opus 5.5', { vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2 }),
-      m('google/gemini-4-neon', 'Gemini 4 Neon', { contextWindow: 1_048_576, vision: true, inputPerMillion: 3, outputPerMillion: 15 }),
-      m('openai/gpt-6.2-astra', 'GPT-6.2 Astra', { contextWindow: 1_050_000, vision: true, inputPerMillion: 8, outputPerMillion: 40 }),
-      m('deepseek/deepseek-v4.1-flash-1017', 'DeepSeek V4.1 Flash 1017', { contextWindow: 1_048_576, inputPerMillion: 0.15, outputPerMillion: 0.6 }),
-      m('meta/muse-spark-1.3', 'Muse Spark 1.3', { vision: true }),
-      m('google/gemma-4-31b-it:free', 'Gemma 4 31B (Free)', { contextWindow: 131_072, reasoning: false }),
+      m('anthropic/claude-opus-5.6', 'Claude Opus 5.6', { vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2 }),
+      m('anthropic/claude-sonnet-5.6', 'Claude Sonnet 5.6', { vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1 }),
+      m('google/gemini-4-neon', 'Gemini 4 Neon', { contextWindow: 1_048_576, vision: true, inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.15 }),
+      m('openai/gpt-6.3-astra', 'GPT-6.3 Astra', { contextWindow: 1_050_000, vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4 }),
+      m('deepseek/deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash 1214', { contextWindow: 1_048_576, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.018 }),
+      m('meta/muse-spark-1.3', 'Muse Spark 1.3', { contextWindow: 1_048_576, vision: true, inputPerMillion: 1.25, outputPerMillion: 4.25, cacheReadPerMillion: 0.15 }),
+      m('google/gemma-4-31b-it:free', 'Gemma 4 31B (Free)', { contextWindow: 262_144, vision: true, reasoning: false }),
     ],
   },
   {
@@ -620,8 +642,8 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     supportsLiveModels: true,
     docsUrl: 'https://vercel.com/docs/ai-gateway',
     models: [
-      m('anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5 (Vercel)', { vision: true }),
-      m('openai/gpt-6.2-sol', 'GPT-6.2 Sol (Vercel)', { vision: true }),
+      m('anthropic/claude-sonnet-5.6', 'Claude Sonnet 5.6 (Vercel)', { vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1 }),
+      m('openai/gpt-6.2-sol', 'GPT-6.2 Sol (Vercel)', { contextWindow: 1_050_000, vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1 }),
     ],
   },
   {
@@ -692,7 +714,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     docsUrl: 'https://console.groq.com/docs',
     keysUrl: 'https://console.groq.com/keys',
     models: [
-      m('openai/gpt-oss-120b', 'GPT-OSS 120B (Groq)', { contextWindow: 131_072 }),
+      m('openai/gpt-oss-120b', 'GPT-OSS 120B (Groq)', { contextWindow: 131_072, inputPerMillion: 0.33, outputPerMillion: 0.71, cacheReadPerMillion: 0.17 }),
     ],
   },
   {
@@ -761,21 +783,64 @@ export function findCatalogModel(providerId: string, modelId: string): CatalogMo
   return preset.models.find(item => item.id.toLowerCase() === lower)
 }
 
-export function enrichRawModelId(providerId: string, modelId: string, displayName?: string): CatalogModelSpec {
+/** The name without its maker, a tag such as `:free` and a date, such as `-1214` or `-2026-12-11`, in small letters. `Claude-Opus-5.6` and `claude-opus-5-6` are the same model. */
+export function plainModelName(modelId: string): string {
+  const name = modelId.trim().toLowerCase().split('/').at(-1)?.split(':')[0] ?? ''
+  return name.replace(/[^a-z0-9]+/g, '-').replace(/-(?:latest|preview|\d{4}-\d{2}-\d{2}|\d{4,8})$/, '')
+}
+
+/** What a name says about a model: its family, what kind it is, and its version. */
+function readName(modelId: string): { readonly family: string, readonly kinds: readonly string[], readonly version: number } {
+  const name = plainModelName(modelId)
+  const [family = '', ...kinds] = name.match(/[a-z]{2,}/g) ?? []
+  const [, whole = '0', part = '0'] = /(\d+)(?:-(\d)(?!\d))?/.exec(name) ?? []
+  return { family, kinds, version: Number(`${whole}.${part}`) }
+}
+
+/**
+ * The model itself, or its nearest relative by name for one that came out after this list: the same family, as many
+ * words in common as possible, and the nearest version. `undefined` for a name that says nothing.
+ */
+export function findRelative(providerId: string, modelId: string): CatalogModelSpec | undefined {
   const exact = findCatalogModel(providerId, modelId)
-  if (exact !== undefined) {
-    return displayName && displayName.trim().length > 0 ? { ...exact, name: displayName.trim() } : exact
-  }
-  const lower = modelId.toLowerCase()
-  const isVision = /vision|omni|vl|gemini|claude|gpt-6|gpt-5|gpt-4o|grok-4|glm-5\.4|glm-5\.3-flash|kimi-k3|muse-|qwen4-max/i.test(lower)
-  const isReasoning = !/flash-lite|nano|mini-tts|embed|whisper|tts|image|video|rerank/i.test(lower)
+  if (exact !== undefined) return exact
+  const wanted = readName(modelId)
+  const nearest = (models: readonly CatalogModelSpec[], isElsewhere: boolean): CatalogModelSpec | undefined => models
+    .map((model) => {
+      const { family, kinds, version } = readName(model.id)
+      const common = wanted.kinds.filter(word => kinds.includes(word)).length
+      const isSame = plainModelName(model.id) === plainModelName(modelId)
+      // Somebody else's server may run a small one of a big family, so there the family alone says too little.
+      const fits = isSame || (family === wanted.family && family !== '' && (!isElsewhere || common > 0))
+      return { model, score: !fits ? -Infinity : isSame ? Infinity : common * 10 - (kinds.length - common) * 3 - Math.min(2, Math.abs(version - wanted.version)) }
+    })
+    .filter(({ score }) => score > -Infinity)
+    .sort((a, b) => a.score === b.score ? 0 : b.score - a.score)[0]?.model
+  const preset = findProviderPreset(providerId)
+  const known = nearest(preset?.models ?? [], false)
+  return known ?? (preset?.category === 'own-address' ? undefined : nearest(PROVIDER_PRESETS.filter(item => item.category !== 'own-address').flatMap(item => item.models), true))
+}
+
+/** Many models that see say so in their name, also when their nearest relative is blind: `qwen3-vl` or `glm-4.6v`. */
+const NAMED_FOR_SIGHT = /vision|omni|vl(?!lm)|\dv(?![a-z])/i
+
+/** Whether a model sees pictures. `undefined` when neither its name nor a relative says it. */
+export function seesPictures(providerId: string, modelId: string): boolean | undefined {
+  return findCatalogModel(providerId, modelId)?.vision ?? (NAMED_FOR_SIGHT.test(modelId) ? true : findRelative(providerId, modelId)?.vision)
+}
+
+export function enrichRawModelId(providerId: string, modelId: string, displayName?: string): CatalogModelSpec {
+  const name = displayName?.trim() ?? ''
+  const exact = findCatalogModel(providerId, modelId)
+  if (exact !== undefined) return name === '' ? exact : { ...exact, name }
+  const relative = findRelative(providerId, modelId)
   return {
     id: modelId,
-    name: displayName && displayName.trim().length > 0 ? displayName.trim() : modelId,
-    contextWindow: /deepseek|claude|gpt-6|gpt-5\.6|gemini|qwen4|kimi-k3|glm-5|minimax-m3|mistral-large-4/i.test(lower) ? 1_000_000 : 128_000,
-    maxOutputTokens: /deepseek-v4|deepseek-flash/i.test(lower) ? 393_216 : 65_536,
-    reasoning: isReasoning,
-    vision: isVision,
+    name: name === '' ? modelId : name,
+    contextWindow: relative?.contextWindow ?? 128_000,
+    maxOutputTokens: relative?.maxOutputTokens ?? 65_536,
+    reasoning: !/flash-lite|nano|mini-tts|embed|whisper|tts|image|video|rerank/i.test(modelId),
+    vision: seesPictures(providerId, modelId) ?? false,
     toolCall: true,
     inputPerMillion: 0,
     outputPerMillion: 0,

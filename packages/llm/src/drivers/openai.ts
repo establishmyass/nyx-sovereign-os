@@ -1,6 +1,6 @@
 /**
  * Universal OpenAI-compatible `/chat/completions` SSE streaming driver.
- * Powers OpenAI / ChatGPT Pro, xAI Grok / X Premium, DeepSeek, Kimi, ZAI, OpenRouter, and tunneled PC GPU.
+ * Powers DeepSeek, Kimi, GLM, MiniMax, OpenRouter, every other provider that speaks it, and the owner's own addresses.
  * @module @nyx-os/llm/drivers/openai
  */
 
@@ -12,6 +12,7 @@ import {
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
+import { AnswerOrder } from './provider-parts.ts'
 import { answerLimit, cutOff, openStream, readArguments } from './request.ts'
 
 function attachmentToOpenAiPart(att: LlmAttachment): Record<string, unknown> {
@@ -47,10 +48,29 @@ function mustReturnReasoning(endpoint: ResolvedEndpoint): boolean {
   }
 }
 
+/**
+ * These ask for it too, but go on without it where there was none: https://platform.kimi.ai/docs/guide/use-thinking-models,
+ * https://docs.z.ai/guides/capabilities/thinking-mode and https://platform.minimax.io/docs/guides/text-m2-function-call
+ */
+const WANT_REASONING = /^(?:moonshot|kimi|zai|zhipu|glm-coding|minimax)/
+
+/** A relay cuts sealed reasoning into pieces for the stream. They have to go back whole: https://openrouter.ai/docs/guides/best-practices/reasoning-tokens */
+function addDetail(details: Record<string, unknown>[], piece: Record<string, unknown>): void {
+  const last = details.at(-1)
+  if (last === undefined || last.type !== piece.type || last.index !== piece.index || piece.type === 'reasoning.encrypted') {
+    details.push({ ...piece })
+    return
+  }
+  for (const [name, value] of Object.entries(piece)) {
+    if (value === null || value === undefined) continue
+    last[name] = (name === 'text' || name === 'summary') && typeof last[name] === 'string' ? last[name] + String(value) : value
+  }
+}
+
 export function formatOpenAiMessages(
   messages: readonly LlmMessage[],
   systemPrompt?: string,
-  options: { readonly returnReasoning?: boolean } = {},
+  options: { readonly returnReasoning?: boolean | 'where-there-is-some' } = {},
 ): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
   const pendingVisualMessages: Record<string, unknown>[] = []
@@ -83,9 +103,11 @@ export function formatOpenAiMessages(
       continue
     }
     flushVisuals()
-    const reasoning = options.returnReasoning === true && msg.role === 'assistant'
-      ? { reasoning_content: msg.thinking ?? '' }
-      : {}
+    const details = msg.providerParts?.order.flatMap(({ own }) => own ?? []) ?? []
+    const reasoning = {
+      ...(msg.role === 'assistant' && (options.returnReasoning === true || (options.returnReasoning === 'where-there-is-some' && msg.thinking)) ? { reasoning_content: msg.thinking ?? '' } : {}),
+      ...(details.length === 0 ? {} : { reasoning_details: details }),
+    }
     if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
       out.push({
         role: 'assistant',
@@ -125,8 +147,7 @@ export async function* streamOpenAiCompatible(
     ...endpoint.extraHeaders,
   }
   const token = endpoint.apiKey
-  const isKeylessAllowed = endpoint.provider === 'pc-gpu'
-    || endpoint.provider === 'ollama'
+  const isKeylessAllowed = endpoint.provider === 'ollama'
     || endpoint.provider === 'lmstudio'
     || !/^https:\/\//i.test(endpoint.baseUrl)
   if (token !== undefined && token.length > 0) {
@@ -149,7 +170,7 @@ export async function* streamOpenAiCompatible(
     model: endpoint.model,
     stream: true,
     stream_options: { include_usage: true },
-    messages: formatOpenAiMessages(req.messages, req.systemPrompt, { returnReasoning: mustReturnReasoning(endpoint) }),
+    messages: formatOpenAiMessages(req.messages, req.systemPrompt, { returnReasoning: mustReturnReasoning(endpoint) || (WANT_REASONING.test(endpoint.provider) ? 'where-there-is-some' : false) }),
     // OpenAI's own models refuse the name that everybody else took over from it.
     ...(limit === undefined ? {} : { [endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']: limit }),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
@@ -199,6 +220,7 @@ export async function* streamOpenAiCompatible(
   let cacheReadTokens = 0
   let stopReason: string | undefined
   let sawEnd = false
+  const details: Record<string, unknown>[] = []
   const toolBufs = new Map<number, { id: string; name: string; args: string }>()
 
   for await (const raw of answer.lines()) {
@@ -223,14 +245,16 @@ export async function* streamOpenAiCompatible(
       delta?: {
         content?: string | null
         reasoning_content?: string | null
+        reasoning?: string | null
+        reasoning_details?: Record<string, unknown>[] | null
         tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]
       }
     } | undefined
     if (typeof choice?.finish_reason === 'string') stopReason = choice.finish_reason
     const delta = choice?.delta
-    if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
-      yield { type: 'thinking-delta', delta: delta.reasoning_content }
-    }
+    const thinking = delta?.reasoning_content ?? delta?.reasoning
+    if (typeof thinking === 'string' && thinking.length > 0) yield { type: 'thinking-delta', delta: thinking }
+    if (Array.isArray(delta?.reasoning_details)) for (const piece of delta.reasoning_details) addDetail(details, piece)
     if (typeof delta?.content === 'string' && delta.content.length > 0) {
       yield { type: 'text-delta', delta: delta.content }
     }
@@ -265,6 +289,9 @@ export async function* streamOpenAiCompatible(
     yield { type: 'tool-call', call: { id: slot.id, name: slot.name, ...readArguments(slot.args) } }
   }
 
+  const order = new AnswerOrder()
+  for (const detail of details) order.block(detail)
+  yield* order.events(endpoint)
   yield { type: 'usage', usage: { inputTokens: Math.max(0, inputTokens - cacheReadTokens), outputTokens, cacheReadTokens } }
   yield { type: 'done', stopReason: stopReason ?? 'stop', routeUsed: `${endpoint.provider}/${endpoint.model}` }
 }

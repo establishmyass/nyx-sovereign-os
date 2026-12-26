@@ -25,29 +25,29 @@ export const BUILTIN_ROUTING_PROFILES: readonly Omit<RoutingProfileRecord, 'upda
   {
     id: 'frontier-5-crown',
     name: '5-Crown Frontier',
-    description: 'Claude Fable 5.2 / Opus 5.5 + GPT-6.2 Astra + Gemini 4 Neon + Grok 4.7 + DeepSeek Flash',
+    description: 'Claude Fable 5.2 / Opus 5.6 + GPT-6.3 Astra + Gemini 4 Neon + Grok 4.7 + DeepSeek Flash',
     builtIn: true,
     roles: {
-      coordinator: { primaryRoute: 'anthropic/claude-opus-5-5', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
-      architect: { primaryRoute: 'anthropic/claude-fable-5-2', fallbackRoute: 'openai-codex/gpt-6.2-astra', priority: 'quality' },
-      coder: { primaryRoute: 'anthropic/claude-sonnet-5-5', fallbackRoute: 'openai-codex/gpt-6.2-sol', priority: 'balanced' },
+      coordinator: { primaryRoute: 'anthropic/claude-opus-5-6', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
+      architect: { primaryRoute: 'anthropic/claude-fable-5-2', fallbackRoute: 'openai-codex/gpt-6.3-astra', priority: 'quality' },
+      coder: { primaryRoute: 'anthropic/claude-sonnet-5-6', fallbackRoute: 'openai-codex/gpt-6.2-sol', priority: 'balanced' },
       researcher: { primaryRoute: 'xai/grok-4.7', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
-      'vision-gui': { primaryRoute: 'openai-codex/gpt-6.2-astra', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
-      companion: { primaryRoute: 'google/gemini-4-neon', fallbackRoute: 'anthropic/claude-sonnet-5-5', priority: 'balanced' },
-      'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'google/gemini-3.8-flash', priority: 'cost' },
+      'vision-gui': { primaryRoute: 'openai-codex/gpt-6.3-astra', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
+      companion: { primaryRoute: 'google/gemini-4-neon', fallbackRoute: 'anthropic/claude-sonnet-5-6', priority: 'balanced' },
+      'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'google/gemini-helium', priority: 'cost' },
     },
   },
   {
     id: 'deepseek-sovereign',
     name: 'DeepSeek Economy',
-    description: 'Single-key ultra-low-cost profile using DeepSeek V4.1 Flash 1017 & DeepSeek V4 Pro',
+    description: 'Single-key ultra-low-cost profile using DeepSeek V4.1 Flash & DeepSeek V4 Pro',
     builtIn: true,
     roles: {
       coordinator: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'cost' },
       architect: { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-flash', priority: 'quality' },
       coder: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'balanced' },
       researcher: { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
-      'vision-gui': { primaryRoute: 'deepseek/deepseek-v4-flash-vision-exp', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
+      'vision-gui': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
       companion: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'balanced' },
       'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
     },
@@ -196,14 +196,6 @@ export class ModelUsageLedger {
     for (const entry of DEFAULT_ROLE_ROUTES) {
       stmt.run(entry.role, entry.primaryRoute, entry.fallbackRoute, entry.priority, now)
     }
-    this.db.prepare(`
-      UPDATE role_routes SET primary_route = 'openai-codex/gpt-6.2-astra', updated_at = ?
-      WHERE primary_route = 'openai-codex/gpt-6.3-astra'
-    `).run(now)
-    this.db.prepare(`
-      UPDATE role_routes SET fallback_route = 'openai-codex/gpt-6.2-astra', updated_at = ?
-      WHERE fallback_route = 'openai-codex/gpt-6.3-astra'
-    `).run(now)
   }
 
   private ensureSavedUsdColumn(): void {

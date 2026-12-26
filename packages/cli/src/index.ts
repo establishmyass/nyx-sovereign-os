@@ -259,6 +259,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
         body: JSON.stringify({ model: 'text-embedding-3-small', input: text.slice(0, 4000) }),
+        // Sent on to another address, her memory would go along.
+        redirect: 'error',
         signal: AbortSignal.timeout(4000),
       })
       if (!res.ok) return undefined
