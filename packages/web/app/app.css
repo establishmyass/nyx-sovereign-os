@@ -658,3 +658,38 @@ progress::-moz-progress-bar { background: var(--good); border-radius: .25rem; }
 .pair { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: .4rem; align-items: center; }
 .column .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: .4rem; }
 .column .three:empty { display: none; }
+
+
+/* === NYX 2026 Q4 CYBER-MINIMALIST THEME === */
+:root,
+[data-theme="dark"] {
+  --bg: #0b0e14;
+  --surface: #111622;
+  --surface-2: #161d2d;
+  --border: #1e293b;
+  --text: #e2e8f0;
+  --muted: #8b9bb4;
+  --accent: #22d3ee;
+  --accent-soft: rgba(34, 211, 238, 0.14);
+  --ok: #34d399;
+  --danger: #f43f5e;
+  --think: #a78bfa;
+}
+
+@keyframes nyx-harmonic-orbit {
+  0%   { transform: rotate(0deg) scale(1); }
+  50%  { transform: rotate(180deg) scale(1.015); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+
+.nyx-phase {
+  transform-origin: 50px 50px;
+  animation: nyx-harmonic-orbit 9s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+[data-motion="silent"] *,
+[data-motion="silent"] *::before,
+[data-motion="silent"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
