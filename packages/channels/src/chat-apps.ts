@@ -13,6 +13,8 @@ export interface ChatAppField {
   readonly setting: string
   /** A key goes to the vault, and she never reads it. Anything else, such as her own number, she may know. */
   readonly isKey?: boolean
+  /** There is a usual one, so it may stay away. */
+  readonly isOptional?: boolean
   /** What is kept of what the owner typed. It throws when that can't be right. */
   readonly read?: (typed: string) => string
 }
@@ -60,7 +62,7 @@ export const CHAT_APPS: Readonly<Record<InboundChatChannel, ChatAppPlan>> = {
     name: 'Feishu', accounts: 'FEISHU_ALLOWED_USER_IDS', readAccount: like(/^[\w-]{4,80}$/), accountWords: 'An ID begins with ou_, on_ or is the user ID. Put commas between more than one.',
     fields: {
       appId: { setting: 'FEISHU_APP_ID', read: must(/^cli_\w{8,40}$/, 'An App ID begins with cli_.') }, secret: { setting: 'FEISHU_APP_SECRET', isKey: true },
-      server: { setting: 'FEISHU_API_URL', read: typed => typed === 'lark' ? LARK_API : FEISHU_API },
+      server: { setting: 'FEISHU_API_URL', isOptional: true, read: typed => typed === 'lark' ? LARK_API : FEISHU_API },
     },
   },
   qq: {
