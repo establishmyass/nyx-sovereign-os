@@ -14,7 +14,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, with 29 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. |
 | `router` | Chooses a model for each kind of work, counts what it costs, and keeps the daily limit. |
-| `memory` | What she knows: full-text and vector search together, how things relate, since when they are true and how far to trust them. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
+| `memory` | What she knows, as files that people can read, with Git behind them and an index for full text, vectors and relations: since when something is true, who of the family knows it, and how far to trust it. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
 | `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
 | `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
@@ -127,13 +127,32 @@ Helpers have no roles. What a helper is stands in its job, in words. The only th
 
 Projects from an earlier version are taken over as goals, with their steps as notes. Their old file stays as it is, apart from a note that one ended, so going back to that version loses nothing.
 
+## Her memory is a folder of files
+
+Every memory, rule, promise and relation is a Markdown file in `memory` in her home folder, with a few lines about it at the top. The files count. `state/memory.sqlite` is an index of them for full text (FTS5), vectors and relations, and `nyx memory rebuild` makes it again.
+
+```
+memory/preference/likes-tea.mem_3f2a91bc12.md     what she knows, by kind
+memory/earlier/…                                  what another one took the place of
+memory/rules/…  promises/…  relations/…
+memory/bots/scout/…  teams/editor+primary/…       what only some of the family know
+```
+
+- **Files and index** (`packages/memory/src/files.ts`): for each thing the index also knows what both said when they were last the same. If the file is different from that, somebody changed it by hand, and the index follows. If the row is, the program stopped before the file was written, or an older Nyx changed it, and the file follows. So a stop at any moment loses nothing. A file without the lines at the top becomes a new memory. One with a key in it is left alone, and the app says so.
+- **The first start after the update** writes the files from the database, reads each of them again, and compares. Until all of them are right, the database counts.
+- **History** (`history.ts`): each change is a commit, written with `git fast-import`, which runs no hook. The repository has no remote, its settings are written anew at each start, and Git gets neither the settings of the user nor any key (`packages/workspace/src/private-git.ts`). The messages of the commits never hold words of a memory. Without Git everything else works.
+- **Addresses:** `nyx://preference/mem_…` names one thing, and `nyx://preference` a folder. `memory_recall` answers a search with one line for each hit. With the address she gets a short look, and all of it with `full`.
+- **Who knows it:** without another word, everybody in the family. `private:<helper>` and `team:<a>+<b>` keep a thing from the others, in their prompts, searches and changes. A rule that the owner tells a helper is for that one alone. The owner sees all of it.
+- **What a new memory may contradict** comes back with the answer of `memory_remember`, so that she replaces the old one in the same turn. A relation that is true again is a new one, and the earlier time stays.
+- **Search by meaning** needs a service that the owner chooses under Memory. Without that choice nothing is sent anywhere, whatever keys are saved, and she compares words.
+
 ## How a change is taken back
 
 Every change of a memory, a rule or a skill writes a line into the table `versions` (`packages/kernel/src/versions.ts`), in the same step as the change itself: what it says now, who did it, and in which chat. The database refuses to change such a line or to delete it. Only its text can be emptied.
 
 - **Bringing one back** is a new change with the old words, so nothing gets lost by going back either.
-- **Changed elsewhere,** by hand in a `SKILL.md` or by another version of Nyx: at the start, and before every change, what stands there is compared with the last version and noted as `found`. The first start after an update notes everything in this way.
-- **Deleted things** are out of her reach at once: no search in her memory, no prompt and no tool shows them. A memory takes the older ones with it whose place it had taken. The owner can bring them back for 30 days. Then the text is emptied in every version and wiped from the file of the database. The owner can do that at once too, also for a single version. The chat in which something was said keeps its words, and so does a backup from before.
+- **Changed elsewhere,** by hand in a `SKILL.md` or a file of her memory, or by another version of Nyx: at the start, and before every change, what stands there is compared with the last version and noted as `found`. The first start after an update notes everything in this way.
+- **Deleted things** are out of her reach at once: no search in her memory, no prompt and no tool shows them. A memory takes the older ones with it whose place it had taken. The owner can bring them back for 30 days. Then the text is emptied in every version and wiped from the file of the database, and the history in Git is written anew without it: a new repository takes the place of the old one, which is deleted. The owner can do that at once too, also for a single version. If Git doesn't work just then, she says so, and does it at the next start. The chat in which something was said keeps its words, and so does a backup from before.
 - **The other files of a skill's folder** wait in the database meanwhile, not in a folder that her file tools could read.
 - **She herself** sees and takes back only what she did since the owner's last change (`memory_history`, `skill_history`). In a chat with text from outside she asks first, with the words in the question.
 - **At night** only memories with the very same words are put together, and of those only one that nobody but her ever wrote goes. Nothing is thrown away because it seems old or similar.
