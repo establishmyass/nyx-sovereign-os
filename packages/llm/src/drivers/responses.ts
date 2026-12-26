@@ -72,6 +72,8 @@ export function formatResponsesInput(messages: readonly LlmMessage[], systemProm
 /** `undefined` for a model that takes no such setting. */
 function effortFor({ model }: ResolvedEndpoint, effort: ReasoningEffort | undefined): string | undefined {
   if (effort === undefined || !/^(?:gpt-(?:5(?!-chat)|[6-9])|o\d|grok-4\.[3-9]$)/.test(model)) return undefined
+  // https://docs.x.ai/developers/model-capabilities/text/reasoning
+  if (model === 'grok-4.3' && (effort === 'high' || effort === 'max')) return 'medium'
   // The older ones and xAI stop below that.
   return effort === 'max' && !/^gpt-(?:5\.6|[6-9])/.test(model) ? 'high' : effort
 }

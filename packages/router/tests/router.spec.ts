@@ -140,6 +140,9 @@ describe('@nyx-os/router', () => {
     expect(resolveModelPricing('anthropic', 'claude-opus-5-7')).toMatchObject({ inputPerMillion: 8, outputPerMillion: 40 })
     expect(resolveModelPricing('openrouter', 'anthropic/claude-sonnet-5.6')).toMatchObject({ inputPerMillion: 2 })
     expect(resolveModelPricing('openrouter', 'deepseek/deepseek-v4.1-flash-1301')).toMatchObject({ inputPerMillion: 0.15 })
+    // OpenAI's own list has each model a second time, with its date.
+    expect(resolveModelPricing('openai', 'gpt-6-luna-2026-09-22')).toMatchObject({ inputPerMillion: 0.1 })
+    expect(resolveModelPricing('anthropic', 'claude-haiku-5-5-20261007')).toMatchObject({ inputPerMillion: 0.1 })
     expect(resolveModelPricing('moonshot', 'kimi-k3.2-flash')).toMatchObject({ inputPerMillion: 4 })
     expect(resolveModelPricing('openai', 'gpt-6-cyber')).toMatchObject({ inputPerMillion: 20 })
     expect(resolveModelPricing('openrouter', 'some/model:free').inputPerMillion).toBe(0)

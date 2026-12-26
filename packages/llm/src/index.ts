@@ -10,6 +10,7 @@ import {
   enrichRawModelId,
   findProviderPreset,
   findRelative,
+  seesPictures,
   type CatalogModelSpec,
   type CustomProviderRecord,
   type DiscoveredModelsResult,
@@ -425,7 +426,7 @@ export class NyxLlmService extends BaseNyxService {
   /** Whether a model sees pictures. A new one is like its nearest relative, and a name that says nothing gets the benefit of the doubt. */
   seesPictures(route: string): boolean {
     const { provider, model } = splitRoute(route)
-    return findRelative(provider, model)?.vision ?? true
+    return seesPictures(provider, model) ?? true
   }
 
   /** How much a model reads at once, in tokens. A model at home that nobody knows usually reads little. */
