@@ -15,6 +15,7 @@ import {
 } from '@nyx-os/kernel'
 import {
   PROVIDER_PRESETS,
+  explainLlmProblem,
   isQuotaOrRateError,
   splitRoute,
   type CustomProviderRecord,
@@ -98,6 +99,8 @@ export class NyxRouterService extends BaseNyxService {
     readonly registerTools: boolean
   }
   private readonly warnedDays = new Set<string>()
+  /** Models that a provider doesn't offer to this account, as far as the owner was told. */
+  private readonly missingRoutes = new Set<string>()
   private readonly cooldowns = new Map<string, RouteCooldownEntry>()
   private readonly disposers: Disposer[] = []
   private ledgerInstance: ModelUsageLedger | undefined
@@ -306,13 +309,21 @@ export class NyxRouterService extends BaseNyxService {
     })
   }
 
+  /** The second route answers when the account can't use the model that the owner chose. That works, so nobody would notice. */
+  private sayMissing({ route, fallbackRoute }: LlmStreamRequest, error: unknown): void {
+    const problem = explainLlmProblem(error)
+    if (problem === undefined || (problem.kind !== 'no-model' && problem.kind !== 'not-allowed') || this.missingRoutes.has(route)) return
+    this.missingRoutes.add(route)
+    const isHelped = fallbackRoute !== undefined && fallbackRoute !== route
+    void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({ title: 'An AI model can\'t be used', body: `${problem.words}${isHelped ? ' Until then another one answers.' : ''}`, urgency: 'high', source: 'router', tags: ['models'] })
+  }
+
   private interceptStream(
     req: LlmStreamRequest,
     next: (override?: LlmStreamRequest) => Promise<AsyncIterable<LlmStreamEvent>>,
   ): AsyncIterable<LlmStreamEvent> {
     const day = this.today()
     const { provider, model } = splitRoute(req.route)
-    const price = resolveModelPricing(provider, model, this.opts.customPricing)
     const isFree = this.isFree(provider, model)
 
     const summaryBefore = this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
@@ -328,7 +339,16 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     const ledger = this.ledger
-    const warnOnce = (): void => { this.warnOnce(day) }
+    /** What it cost, by the model that answered. A provider may know the one that was asked for under another name. */
+    const count = (route: string, inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number): void => {
+      const answered = splitRoute(route)
+      const wasFree = this.isFree(answered.provider, answered.model)
+      const costUsd = wasFree ? 0 : estimateUsageCostUsd(resolveModelPricing(answered.provider, answered.model, this.opts.customPricing), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+      ledger.recordUsage({ day, ...answered, inputTokens, outputTokens, cacheReadTokens, costUsd })
+      kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
+      if (!wasFree) this.warnOnce(day)
+    }
+    const sayMissing = (error: unknown): void => { this.sayMissing(req, error) }
     const cooldownMs = this.opts.cooldownDefaultMs
     const kernelRef = this.kernelRef
     const markCooldown = (reason: string): void => {
@@ -342,6 +362,7 @@ export class NyxRouterService extends BaseNyxService {
       let cacheWriteTokens = 0
       let hasUsage = false
       let received = 0
+      let answeredBy = req.route
       try {
         const inner = await next(req)
         for await (const event of inner) {
@@ -352,6 +373,8 @@ export class NyxRouterService extends BaseNyxService {
             outputTokens += event.usage.outputTokens
             cacheReadTokens += event.usage.cacheReadTokens
             cacheWriteTokens += event.usage.cacheWriteTokens ?? 0
+          } else if (event.type === 'done') {
+            answeredBy = event.routeUsed
           }
           yield event
         }
@@ -359,6 +382,7 @@ export class NyxRouterService extends BaseNyxService {
         if (isQuotaOrRateError(error)) {
           markCooldown('rate-limit-429')
         }
+        sayMissing(error)
         throw error
       } finally {
         // An answer that is stopped in the middle never says what it cost. It still costs, so count it roughly.
@@ -366,10 +390,7 @@ export class NyxRouterService extends BaseNyxService {
           ({ newTokens: inputTokens, knownTokens: cacheReadTokens } = roughInput(req))
           outputTokens = Math.ceil(received / 4)
         }
-        const costUsd = isFree ? 0 : estimateUsageCostUsd(price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
-        ledger.recordUsage({ day, provider, model, inputTokens, outputTokens, cacheReadTokens, costUsd })
-        kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
-        if (!isFree) warnOnce()
+        count(answeredBy, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
       }
     }
 

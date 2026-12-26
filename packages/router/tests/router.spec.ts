@@ -79,10 +79,10 @@ describe('@nyx-os/router', () => {
     expect(router.listRoleRoutes()).toHaveLength(DEFAULT_ROLE_ROUTES.length)
 
     for (const provider of ['kimi-code', 'anthropic']) {
-      llm.setDriver(provider, async function* () {
+      llm.setDriver(provider, async function* (_endpoint, { route }) {
         yield { type: 'usage', usage: { inputTokens: 100_000, outputTokens: 10_000, cacheReadTokens: 0 } }
         yield { type: 'text-delta', delta: 'hello' }
-        yield { type: 'done', stopReason: 'end_turn', routeUsed: provider }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: route }
       })
     }
     const say = async (route: string): Promise<string> => (await llm.complete({ route, messages: [{ role: 'user', content: 'hi' }] })).text
@@ -93,6 +93,14 @@ describe('@nyx-os/router', () => {
     await expect(say('anthropic/claude-opus-5-5')).rejects.toThrow(/limit for the AI model is used up/)
     expect(await say('kimi-code/kimi-k3.1-pro')).toBe('hello')
     router.setDailyBudget(0)
+
+    // The price is that of the model that answered.
+    llm.setDriver('anthropic', async function* () {
+      yield { type: 'usage', usage: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0 } }
+      yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-sonnet-5-6' }
+    })
+    await say('anthropic/claude-fable-5-2')
+    expect(router.dailySummary().models.filter(row => /fable|sonnet/.test(row.model)).map(({ model, costUsd }) => [model, costUsd])).toEqual([['claude-sonnet-5-6', 2]])
 
     llm.setDriver('openai-codex', async function* () {
       yield* []
@@ -127,14 +135,6 @@ describe('@nyx-os/router', () => {
     expect(resolveModelPricing('glm-coding', 'glm-5.4').inputPerMillion).toBe(0)
     expect(resolveModelPricing('deepseek', 'deepseek-v4-pro').inputPerMillion).toBe(0.66)
 
-    const rule = resolveModelPricing('anthropic', 'claude-opus-5-5')
-    const baseCost = estimateUsageCostUsd(rule, 1_000_000, 0, 0, 0)
-    const writeCost = estimateUsageCostUsd(rule, 0, 0, 0, 1_000_000)
-    expect(writeCost).toBeCloseTo(baseCost * 1.25, 5)
-
-    router.setRoleRoute('architect', {
-      primaryRoute: 'anthropic/claude-opus-5-5',
-      fallbackRoute: 'google/gemini-4-neon',
     expect(resolveModelPricing('anthropic', 'claude-opus-5-6')).toMatchObject({ inputPerMillion: 4, outputPerMillion: 20 })
     // One that nobody knows costs as much as the most expensive of its provider. Variants and dates are the same model.
     expect(resolveModelPricing('anthropic', 'claude-opus-5-7')).toMatchObject({ inputPerMillion: 8, outputPerMillion: 40 })
@@ -146,6 +146,14 @@ describe('@nyx-os/router', () => {
     expect(resolveModelPricing('stepfun', 'step-9').inputPerMillion).toBe(0)
     expect(resolveModelPricing('my-own-server', 'my-model')).toMatchObject({ inputPerMillion: 1, outputPerMillion: 3 })
 
+    const rule = resolveModelPricing('anthropic', 'claude-opus-5-5')
+    const baseCost = estimateUsageCostUsd(rule, 1_000_000, 0, 0, 0)
+    const writeCost = estimateUsageCostUsd(rule, 0, 0, 0, 1_000_000)
+    expect(writeCost).toBeCloseTo(baseCost * 1.25, 5)
+
+    router.setRoleRoute('architect', {
+      primaryRoute: 'anthropic/claude-opus-5-5',
+      fallbackRoute: 'google/gemini-4-neon',
     })
     router.markRouteCooldown('anthropic', 60_000, '429')
     router.markRouteCooldown('google', 60_000, '429')
