@@ -1,6 +1,6 @@
 /**
  * @nyx-os/router — which AI model does which kind of work, what it costs, and what steps in when one fails,
- * PC-GPU bridge routing, `'llm:stream'` spend firewall, and 429 cooldown failover.
+ * `'llm:stream'` spend firewall, and 429 cooldown failover.
  * @module @nyx-os/router
  */
 
@@ -23,12 +23,11 @@ import {
   type NyxLlmService,
   type ProviderProtocol,
 } from '@nyx-os/llm'
-import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import { ModelUsageLedger, dayKey, type RoleRouteMap } from './ledger.ts'
 import {
   estimateUsageCostUsd,
-  isPcGpuRoute,
+  isOwnServerRoute,
   resolveModelPricing,
 } from './pricing.ts'
 import {
@@ -50,7 +49,7 @@ export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, dayKey } from './ledger.ts'
 export {
   DEFAULT_PRICING_RULES,
   estimateUsageCostUsd,
-  isPcGpuRoute,
+  isOwnServerRoute,
   resolveModelPricing,
 } from './pricing.ts'
 
@@ -59,8 +58,6 @@ const ROUTING_PRIORITIES = [
   'quality',
   'latency',
   'cost',
-  'pc-gpu-preferred',
-  'sovereign-local',
 ] as const
 const DEFAULT_COOLDOWN_MS = 15 * 60_000
 
@@ -71,7 +68,6 @@ export interface NyxRouterOptions {
   readonly hardStopOverBudget?: boolean
   readonly customPricing?: readonly ModelPricingRule[]
   readonly tiers?: ModelTierRoutes
-  readonly localRoute?: string
   readonly cooldownDefaultMs?: number
   readonly registerTools?: boolean
 }
@@ -94,7 +90,6 @@ export class NyxRouterService extends BaseNyxService {
     readonly hardStopOverBudget: boolean
     readonly customPricing: readonly ModelPricingRule[]
     readonly tiers: ModelTierRoutes
-    readonly localRoute: string
     readonly cooldownDefaultMs: number
     readonly registerTools: boolean
   }
@@ -116,7 +111,6 @@ export class NyxRouterService extends BaseNyxService {
         standard: 'deepseek/deepseek-flash',
         deep: 'deepseek/deepseek-v4-pro',
       },
-      localRoute: options.localRoute ?? 'pc-gpu/local-model',
       cooldownDefaultMs: options.cooldownDefaultMs ?? DEFAULT_COOLDOWN_MS,
       registerTools: options.registerTools ?? true,
     }
@@ -266,10 +260,10 @@ export class NyxRouterService extends BaseNyxService {
     super.stop()
   }
 
-  /** The owner's own computer, and plans with a key where one more question costs nothing. */
+  /** A server of the owner's own, and plans with a key where one more question costs nothing. */
   private isFree(provider: string, model: string): boolean {
     const price = resolveModelPricing(provider, model, this.opts.customPricing)
-    return isPcGpuRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
+    return isOwnServerRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
   }
 
   /** Whether the limit for today stands in the way of this kind of work. */
@@ -410,32 +404,19 @@ export class NyxRouterService extends BaseNyxService {
 
   /**
    * Resolve the live primary & fallback routes for a declarative cognitive role,
-   * respecting active 429 cooldowns and live PC GPU bridge discovery.
+   * respecting active 429 cooldowns.
    */
   resolveRolePlan(role: ModelRoleId): {
     role: ModelRoleId
     primaryRoute: string
     fallbackRoute: string
     priority: RoutingPriority
-    pcGpuOnline: boolean
     cooledDownFallback: boolean
   } {
     const entry = this.ledger.listRoleRoutes().find(r => r.role === role)
     const primaryDefault = entry?.primaryRoute ?? this.opts.tiers.standard
     const fallbackDefault = entry?.fallbackRoute ?? this.opts.tiers.deep
     const priority = entry?.priority ?? 'balanced'
-    const pcGpu = this.resolveLivePcGpu()
-
-    if (priority === 'sovereign-local' || role === 'private-local') {
-      return {
-        role,
-        primaryRoute: pcGpu.route,
-        fallbackRoute: pcGpu.route,
-        priority: 'sovereign-local',
-        pcGpuOnline: pcGpu.online,
-        cooledDownFallback: false,
-      }
-    }
 
     const configured = this.listConfiguredProviders()
     const isPrimaryUsable = this.isRouteUsable(primaryDefault, configured)
@@ -449,7 +430,6 @@ export class NyxRouterService extends BaseNyxService {
         primaryRoute: promotedPrimary,
         fallbackRoute: secondaryFallback,
         priority,
-        pcGpuOnline: pcGpu.online,
         cooledDownFallback: true,
       }
     }
@@ -462,7 +442,6 @@ export class NyxRouterService extends BaseNyxService {
       primaryRoute: primaryDefault,
       fallbackRoute: effectiveFallback,
       priority,
-      pcGpuOnline: pcGpu.online,
       cooledDownFallback: false,
     }
   }
@@ -487,9 +466,6 @@ export class NyxRouterService extends BaseNyxService {
           if (provider === 'google-ai-ultra') out.add('google')
         }
       }
-    }
-    if (this.resolveLivePcGpu().online) {
-      out.add('pc-gpu')
     }
     return out
   }
@@ -519,7 +495,6 @@ export class NyxRouterService extends BaseNyxService {
         'zai/glm-5.4',
         'minimax/MiniMax-M3.1-Flash',
         'qwen/qwen4-max',
-        this.resolveLivePcGpu().route,
       ]
       const usable = configuredCandidates.find(
         route => route !== excludeRoute && this.isRouteUsable(route, configured),
@@ -531,22 +506,6 @@ export class NyxRouterService extends BaseNyxService {
 
     const { deep, fast } = this.opts.tiers
     return [deep, fast].find(route => route !== excludeRoute && !this.isRouteCooling(route)) ?? fast
-  }
-
-  private resolveLivePcGpu(): { route: string; online: boolean } {
-    const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
-    if (mesh !== undefined) {
-      const best = mesh.listOnlinePcGpuNodes()[0]
-      if (best !== undefined) {
-        return { route: `pc-gpu/${best.models[0] ?? 'local-model'}`, online: true }
-      }
-    }
-    const envUrl = process.env.SOVEREIGN_PC_LLM_URL?.trim()
-    if (envUrl !== undefined && envUrl.length > 0) {
-      const model = process.env.SOVEREIGN_PC_LLM_MODEL?.trim() || 'local-model'
-      return { route: `pc-gpu/${model}`, online: true }
-    }
-    return { route: this.opts.localRoute, online: false }
   }
 
   private getCooldownFor(providerOrRoute: string, now: number = Date.now()): RouteCooldownEntry | undefined {
@@ -596,28 +555,10 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   fleetStatus(now: number = Date.now()): {
-    pcGpuNodes: { nodeId: string; llmEndpoint: string; models: readonly string[] }[]
     cooldowns: RouteCooldownEntry[]
     elasticFallback: string
   } {
-    const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
-    const meshNodes = mesh !== undefined
-      ? mesh.listOnlinePcGpuNodes(600_000, now).map(node => ({
-        nodeId: node.nodeId,
-        llmEndpoint: node.llmEndpoint,
-        models: node.models,
-      }))
-      : []
-    const envUrl = process.env.SOVEREIGN_PC_LLM_URL?.trim()
-    if (meshNodes.length === 0 && envUrl !== undefined && envUrl.length > 0) {
-      meshNodes.push({
-        nodeId: 'env-pc-gpu',
-        llmEndpoint: envUrl,
-        models: [process.env.SOVEREIGN_PC_LLM_MODEL?.trim() || 'local-model'],
-      })
-    }
     return {
-      pcGpuNodes: meshNodes,
       cooldowns: this.listActiveCooldowns(now),
       elasticFallback: this.opts.tiers.deep,
     }

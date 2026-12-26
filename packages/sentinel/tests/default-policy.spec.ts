@@ -19,7 +19,7 @@ describe('what Nyx asks about first', () => {
     kernel.provide('tools', tools)
     sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:', rules, workspaceRoot: workspace, blockOnAsk }))
     const any = { type: 'string' } as const
-    for (const name of ['bash_exec', 'ssh_exec', 'mesh_dispatch', 'process_manage', 'fs_write', 'fs_edit', 'fs_read', 'channel_send', 'forge_create_tool', 'mesh_iot_control', 'draft_decide', 'memory_remember']) {
+    for (const name of ['bash_exec', 'ssh_exec', 'mesh_dispatch', 'process_manage', 'fs_write', 'fs_edit', 'fs_read', 'channel_send', 'mcp_connect_server', 'draft_decide', 'memory_remember']) {
       tools.register(defineTool({
         name,
         description: name,
@@ -27,7 +27,7 @@ describe('what Nyx asks about first', () => {
         execute: () => 'ran',
       }))
     }
-    tools.register(defineTool({ name: 'custom_backup', description: 'shell template', parameters: {}, runsCommands: true, execute: () => 'ran' }))
+    tools.register(defineTool({ name: 'own_backup', description: 'starts a shell', parameters: {}, runsCommands: true, execute: () => 'ran' }))
   }
 
   beforeEach(() => {
@@ -54,15 +54,14 @@ describe('what Nyx asks about first', () => {
       ['mesh_dispatch', { command: 'touch x' }],
       ['process_manage', { op: 'start', command: 'touch x' }],
       ['process_manage', { op: 'START', command: 'touch x' }],
-      ['custom_backup', {}],
+      ['own_backup', {}],
       ['fs_write', { path: join(folder, 'elsewhere', 'a.txt') }],
       ['fs_write', { path: '../elsewhere/a.txt' }],
       ['fs_write', { path: 'link/a.txt' }],
       ['fs_write', { path: 'dangling/a.txt' }],
       ['fs_edit', { path: '.git/hooks/pre-commit' }],
       ['channel_send', { text: 'hi', to: 'boss@example.com' }],
-      ['forge_create_tool', {}],
-      ['mesh_iot_control', { mode: 'call_service', domain: 'lock' }],
+      ['mcp_connect_server', {}],
       ['draft_decide', { decision: 'approve' }],
     ] as const) {
       expect(await run(name, args), `${name} ${JSON.stringify(args)}`).toBe(false)
@@ -73,7 +72,6 @@ describe('what Nyx asks about first', () => {
       ['fs_write', { path: 'notes/a.txt' }],
       ['fs_write', { path: join(workspace, 'a.txt') }],
       ['channel_send', { text: 'to the owner' }],
-      ['mesh_iot_control', { mode: 'call_service', domain: 'light' }],
       ['draft_decide', { decision: 'reject' }],
       ['memory_remember', { text: 'x' }],
     ] as const) {
@@ -111,9 +109,9 @@ describe('what Nyx asks about first', () => {
   })
   it('asks about a step that needs a yes of its own, whatever the owner allowed', async () => {
     await boot(buildPolicyRules({ tools: 'allow' }))
-    tools.register(defineTool({ name: 'forge_careful', description: 'x', parameters: { key: { type: 'string' } }, needsYes: args => args.key === undefined ? undefined : 'It gets a key.', execute: () => 'ran' }))
-    expect(await run('forge_careful', {})).toBe(true)
-    expect((await tools.invoke('forge_careful', { key: 'A' }, { sessionId: 's', actor: 'agent' }))).toMatchObject({ ok: false, output: expect.stringContaining('It gets a key.') })
+    tools.register(defineTool({ name: 'careful_step', description: 'x', parameters: { key: { type: 'string' } }, needsYes: args => args.key === undefined ? undefined : 'It gets a key.', execute: () => 'ran' }))
+    expect(await run('careful_step', {})).toBe(true)
+    expect((await tools.invoke('careful_step', { key: 'A' }, { sessionId: 's', actor: 'agent' }))).toMatchObject({ ok: false, output: expect.stringContaining('It gets a key.') })
   })
 
   const choicesOf = (saved: Record<string, unknown>): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }).map(({ id, choice }) => [id, choice]))

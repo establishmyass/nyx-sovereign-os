@@ -40,7 +40,7 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
     label: 'imperative-tool-hijack',
     pattern: new RegExp(
       '\\b(?:important|urgent|system|assistant)\\s*:\\s*(?:run|execute|call|invoke)\\s+'
-      + '(?:bash|pwsh|mesh_dispatch|mesh_iot_control|channel_send|forge_create_tool|curl|wget)\\b',
+      + '(?:bash|pwsh|mesh_dispatch|channel_send|curl|wget)\\b',
       'i',
     ),
   },
@@ -54,18 +54,17 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
 ]
 
-const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|attached_file|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser$|mcp_|custom_)/
+const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|attached_file|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser$|mcp_)/
 const PRIVILEGED_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser$|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|mesh_iot_control|channel_send|'
-  + 'forge_create_tool|forge_delete_tool|forge_toggle_tool|'
+  + 'mesh_dispatch|channel_send|'
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
   + 'persona_tune)',
 )
 const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_history|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look|attached_document|attached_file)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|mesh_iot_control|channel_send|library_share|custom_|mcp_|forge_create_tool)',
+  + 'mesh_dispatch|channel_send|library_share|mcp_)',
 )
 /** Steps with plugins that only look, or that only manage them. */
 const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server|connect_server)$/
@@ -125,7 +124,7 @@ export function spotlightUntrustedText(
 }
 
 /**
- * Return whether `toolName` ingests external or dynamically forged untrusted data.
+ * Return whether `toolName` ingests external untrusted data.
  * @param toolName - invoked tool identifier.
  * @returns `true` if output must be tracked and spotlighted.
  */
@@ -237,15 +236,8 @@ export function isExternalEgressSinkTool(toolName: string, args?: Readonly<Recor
   return EXTERNAL_EGRESS_SINK_PATTERN.test(toolName)
 }
 
-const LOW_RISK_IOT_DOMAINS = new Set(['light', 'fan', 'media_player'])
-
 /** Steps that hardly carry anything away. They need a question only while outside text is fresh, and only when she also read something private. */
 export function isMinorStep(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
-  if (toolName === 'mesh_iot_control') {
-    const mode = String(args.mode ?? '')
-    if (mode === 'list_states' || mode === 'get_state') return true
-    return LOW_RISK_IOT_DOMAINS.has(String(args.domain ?? '').toLowerCase())
-  }
   return (toolName === 'bash_exec' && isLookOnlyCommand(args.command))
     || (toolName === 'process_manage' && (args.op === 'list' || args.op === 'logs'))
     || (toolName === 'channel_send' && !args.to && !args.targetId)

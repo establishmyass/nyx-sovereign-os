@@ -25,8 +25,6 @@ const WITH: Partial<Readonly<Record<ModelRoleId, readonly ModelRoleId[]>>> = { a
 /** With these, the key or the address is wrong. An empty account or a busy hour says nothing against them. */
 const REFUSED: ReadonlySet<LlmProblemKind> = new Set(['no-key', 'refused-key', 'not-allowed'])
 const NO_CHAT = /embed|whisper|tts|rerank|moderation|image|audio|speech/i
-/** Copilot has a sign-in of its own, and a model on the owner's computer comes with that computer. */
-const ELSEWHERE = new Set(['pc-gpu'])
 const ownId = (id: string): string => `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
 
 const cheapest = (models: readonly CatalogModelSpec[]): string | undefined => {
@@ -85,7 +83,7 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
   const kept = (name: string): string | undefined => vault().listVaultKeys().includes(name) ? vault().resolve(name) : undefined
   const needPreset = (id: string): ProviderPresetSpec => {
     const preset = PROVIDER_PRESETS.find(item => item.id === id)
-    if (preset === undefined || ELSEWHERE.has(id)) throw new RequestError('Unknown provider.')
+    if (preset === undefined) throw new RequestError('Unknown provider.')
     return preset
   }
   const needModel = (route: string): { provider: string, model: string } => {
@@ -102,12 +100,12 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
         const { primaryRoute } = router().resolveRolePlan(id)
         return { id, label, route: primaryRoute, model: modelName(primaryRoute), provider: nameOf(splitRoute(primaryRoute).provider), isUsual: routes.get(id) === usualRoute(id) }
       }),
-      providers: llm().listProviderStatuses().filter(item => item.isCustom || !ELSEWHERE.has(item.id) || item.configured).map(item => ({
+      providers: llm().listProviderStatuses().map(item => ({
         id: item.id,
         name: nameOf(item.id),
         isOwn: item.isCustom,
         // Their keys have a place on the page above.
-        isUsual: PROVIDER_TIERS.some(pair => pair.provider === item.id && pair.key !== undefined) || ELSEWHERE.has(item.id),
+        isUsual: PROVIDER_TIERS.some(pair => pair.provider === item.id && pair.key !== undefined),
         configured: item.configured,
         needsKey: !item.keyOptional,
         address: item.baseUrl,

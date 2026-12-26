@@ -13,7 +13,7 @@ import { bar, group, nothing, page, row, selectRow, textRow } from './parts.js'
 /** @type {[string, string][]} */
 const REACH = [['all', 'Everything she may use'], ['files', 'Web, library and files'], ['web', 'Only the web']]
 /** @type {[string, string][]} */
-const THINKS = [['usual', 'As usual'], ['strong', 'Harder, for more money'], ['at home', 'On your own computer']]
+const THINKS = [['usual', 'As usual'], ['strong', 'Harder, for more money']]
 
 export function helpersScreen() {
   const params = new URLSearchParams(location.search)
@@ -95,7 +95,6 @@ function one(id) {
   const body = h('div.page.her-page')
   const el = h('div.scroll', {}, bar({ back: '/helpers' }), body)
   let shown = ''
-  let hasOwnModel = false
 
   /** @param {any} helper */
   function show(helper) {
@@ -124,7 +123,7 @@ function one(id) {
       group('', [
         textRow({ title: 'Name', id: 'helper-name', value: helper.name, change: name => save({ name }) }),
         selectRow({ title: 'May use', label: 'What it may use', options: helper.reach === 'own' ? [...REACH, ['own', 'What it may use now']] : REACH, value: helper.reach, change: reach => save({ reach }) }),
-        selectRow({ title: 'Thinks', label: 'How well it thinks', options: THINKS.filter(([id]) => id !== 'at home' || helper.thinks === id || hasOwnModel), value: helper.thinks, change: thinks => save({ thinks }) }),
+        selectRow({ title: 'Thinks', label: 'How well it thinks', options: THINKS, value: helper.thinks, change: thinks => save({ thinks }) }),
         textRow({ title: 'Limit for a day, in dollars', id: 'helper-budget', value: String(helper.budget), change: budget => save({ budget }) }),
       ], { note: `Used today: $${helper.spent.toFixed(2)}. 0 means no limit of its own.` }),
       chats.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your chats'), h('button.small', { type: 'button', onclick: () => startChat('', { helper: helper.id }) }, 'New chat')),
@@ -134,8 +133,7 @@ function one(id) {
   }
   const refresh = async () => {
     try {
-      await load('/api/crew', ({ helpers, hasOwnModel: has }, fresh) => {
-        hasOwnModel = has === true
+      await load('/api/crew', ({ helpers }, fresh) => {
         const helper = helpers.find((/** @type {any} */ item) => item.id === id)
         if (closed) return
         if (helper === undefined) { if (fresh) go('/helpers'); return }

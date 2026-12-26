@@ -21,7 +21,7 @@ describe('@nyx-os/cli', () => {
     }
   })
 
-  it('starts with all her tools and routes, and finds a model that runs on a computer at home', async () => {
+  it('starts with all her tools and routes', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-test-'))
     os = await createNyxOs({
       homeDir: tempDir,
@@ -37,7 +37,7 @@ describe('@nyx-os/cli', () => {
 
     const names = os.tools.list().map(tool => tool.name)
     expect(names.length).toBe(75)
-    expect(os.tools.listAll()).toHaveLength(88)
+    expect(os.tools.listAll()).toHaveLength(82)
     // Experiments from the first version, which she doesn't have any more.
     expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|mission_|memory_consolidate|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
     // Nothing about her stands open on the internet, and no other company's agent can give her work.
@@ -68,17 +68,12 @@ describe('@nyx-os/cli', () => {
       headers: { 'content-type': 'application/json', authorization: 'Bearer mesh-cli-secret' },
       body: JSON.stringify({
         id: 'pc-rtx',
-        name: 'Home GPU',
+        name: 'Home PC',
         platform: 'windows',
         status: 'online',
-        telemetry: { gpuAvailable: true, llmEndpoint: 'http://100.64.0.9:11434/v1', llmModels: ['qwen4-32b'] },
       }),
     })
     expect(hb.status).toBe(200)
-
-    const endpoint = await os.llm.resolveEndpoint('pc-gpu/qwen4-32b')
-    expect(endpoint.baseUrl).toBe('http://127.0.0.1:21434/v1')
-    expect(endpoint.model).toBe('qwen4-32b')
   })
 
   it('opens only for a signed-in device once the owner has set up', async () => {

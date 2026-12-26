@@ -43,7 +43,7 @@ describe('the few tools that are always there, and the way to the others', () =>
     const more = os.abilities.list().filter(({ id }) => os.abilities.isOn(id) && os.tools.list().some(({ name, behind }) => behind === undefined && !ALWAYS_THERE.includes(name) && os.abilities.ofTool(name)?.id === id)).map(({ id }) => id)
     expect(lines).toEqual(more)
     expect(more.length).toBeGreaterThan(10)
-    expect(prompt()).toMatch(/switched off: .*Smart home/)
+    expect(prompt()).toMatch(/switched off: .*Your other computers/)
     // Everything that she has is reached from there, in one step.
     const reached = new Set(ALWAYS_THERE)
     for (const id of more) for (const { name } of (JSON.parse((await os.tools.invoke('tool_search', { query: id }, { sessionId: 'x', actor: 'owner' })).output) as { found: { name: string }[] }).found) reached.add(name)
