@@ -26,7 +26,7 @@ import {
 /** The owner left before the end. */
 export class SetupStopped extends Error {
   constructor() {
-    super('Stopped. What worked before is saved. Go on at any time with: nyx setup')
+    super('Stopped. What worked before is saved.\nGo on at any time with: nyx setup')
   }
 }
 
@@ -185,7 +185,11 @@ export class Questions {
     }
   }
 
-  spin<T>(label: string, work: () => Promise<T>): Promise<T> { return withSpinner(this.output, label, work) }
+  spin<T>(label: string, work: () => Promise<T>): Promise<T> {
+    // Nobody needs the keys meanwhile. A reader that still has them would keep a Ctrl-C to itself until the next question.
+    if (this.isTerminal) this.close()
+    return withSpinner(this.output, label, work)
+  }
 
   close(): void {
     const old = this.reader

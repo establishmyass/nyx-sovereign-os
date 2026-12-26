@@ -201,6 +201,11 @@ async function main(): Promise<void> {
       process.exitCode = 1
       return
     }
+    // While she waits for somebody else, no question is there that could hear Ctrl-C.
+    process.once('SIGINT', () => {
+      console.error(`\n\n${new SetupStopped().message}`)
+      process.exit(130)
+    })
     const [part, value] = argv.slice(1).filter((word, index, all) => !word.startsWith('--') && all[index - 1] !== '--home')
     try {
       await runSetup({ homeDir, ...(part === undefined ? {} : { part }), ...(value === undefined ? {} : { value }) })

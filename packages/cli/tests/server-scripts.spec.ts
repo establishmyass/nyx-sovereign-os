@@ -17,6 +17,7 @@ describe.skipIf(process.platform !== 'linux')('the scripts of the server', () =>
     program('docker', `case "$1" in
   ps) [ ! -e '${at('running')}' ] || echo sovereign-agent ;;
   compose)
+    echo "$*" >>'${at('asked')}'
     while [ "$#" -gt 0 ] && [ "$1" != node ]; do shift; done
     [ "$#" -gt 1 ] || exit 0
     shift 2
@@ -39,6 +40,8 @@ esac`)
   it('knows when she is set up, takes the domain without a question, and says what is missing instead of a link', () => {
     expect(sovereignctl('is-configured')).toEqual({ code: 1, out: '' })
     expect(sovereignctl('setup', '--before-start', 'domain', 'nyx.example.org').code).toBe(0)
+    // Nobody can be asked there, so Docker must not look for a terminal.
+    expect(readFileSync(at('asked'), 'utf8')).toMatch(/ run --rm --no-deps -T sovereign node \S+ setup --no-hint domain nyx\.example\.org\n/)
     const link = sovereignctl('link')
     expect(link.code).toBe(0)
     expect(link.out).toMatch(/Not finished yet: run \S*sovereignctl setup\nMissing: a password, an AI model\n/)

@@ -259,7 +259,7 @@ nyx_main() {
       nyx_step "Setting her up"
       bash "$control" setup --before-start </dev/tty || nyx_say "She starts with what is saved."
     else
-      nyx_say "There is no terminal here to ask you in, so your password is still missing."
+      nyx_say "There is no terminal here to ask you in, so she isn't finished yet."
     fi
   fi
 

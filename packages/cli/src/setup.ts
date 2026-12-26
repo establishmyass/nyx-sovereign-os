@@ -19,7 +19,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxRouterService } from '@nyx-os/router'
 import { AUTONOMY_PRESETS, DEFAULT_POLICY_GROUPS, readOwnChoices } from '@nyx-os/sentinel'
 import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
-import { CHOICE_IDS, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
+import { CHOICE_IDS, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, thinksWith, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 import { readDailyLimit } from './daily-limit.ts'
 import { Questions, SetupStopped, WentBack } from './setup-questions.ts'
 import { GO_BACK, renderBanner, renderStepHeader, renderSummaryBox, style } from './setup-tui.ts'
@@ -95,12 +95,18 @@ async function openHome({ homeDir, env = process.env, scryptCost }: Pick<SetupOp
   return { state, kernel, vault, settings, auth, llm, router }
 }
 
+/** Which AI model answers, also one that the owner added in the app. Empty without any. */
+function herModel(router: NyxRouterService, llm: NyxLlmService): string {
+  const usual = activePair(router, llm)
+  return thinksWith(router, llm) || (llm.isProviderConfigured(usual.provider) ? usual.label : '')
+}
+
 /** What a server still needs before its owner can use her, in the owner's words. */
 export async function missingParts(options: Pick<SetupOptions, 'homeDir' | 'env'>): Promise<string[]> {
   const { kernel, vault, settings, auth, llm, router } = await openHome(options)
   try {
     const { passed } = new SetupRecord(() => settings, () => false).read()
-    const hasModel = llm.isProviderConfigured(activePair(router, llm).provider) || passed?.includes('model') === true
+    const hasModel = herModel(router, llm) !== '' || passed?.includes('model') === true
     return [...(herDomain(settings, vault) === undefined ? ['a domain'] : []), ...(auth.isSetUp ? [] : ['a password']), ...(hasModel ? [] : ['an AI model'])]
   } finally {
     await kernel.shutdown()
@@ -255,6 +261,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
 
   async function setUpModel(): Promise<void> {
     for (;;) {
+      const now = herModel(router, llm)
       const ready = PROVIDER_TIERS.filter(item => item.key !== undefined)
       const pair = await questions.select(
         ready,
@@ -264,9 +271,12 @@ export async function runSetup(options: SetupOptions): Promise<void> {
           hint: item.about ?? '',
         }),
         'Choose an AI provider',
-        { skipLabel: 'Go on without an AI model for now' },
+        now === '' ? { skipLabel: 'Go on without an AI model for now' } : { startsAt: 'skip', skipLabel: `Keep it as it is (${now})` },
       )
-      if (pair?.key === undefined) { record.pass('model'); return }
+      if (pair?.key === undefined) {
+        if (now === '') record.pass('model')
+        return
+      }
       steps([`Open ${keyPage(pair.provider)} and sign in.`, ...(pair.pay === undefined ? [] : [pair.pay]), 'Create an API key and paste it below. It is stored encrypted.'])
       for (;;) {
         const key = await askKey(`${pair.label} API key`)
@@ -452,7 +462,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     {
       id: 'model', title: 'AI model', isRequired: true, run: setUpModel,
       about: 'It does the thinking, with a key from your own account. She tries the key before she keeps it.',
-      now: () => llm.isProviderConfigured(activePair(router, llm).provider) ? activePair(router, llm).label : '', without: 'none, so she can\'t answer yet',
+      now: () => herModel(router, llm), without: 'none, so she can\'t answer yet',
     },
     {
       id: 'search', title: 'Web search', run: setUpSearch,
