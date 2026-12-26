@@ -89,7 +89,8 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
         amount: { type: 'number', description: 'For scroll: screens, less than 0 for up.' },
         twice: { type: 'boolean' },
         button: { type: 'string', enum: ['left', 'right'] },
-        picture: { type: 'boolean', description: 'For look: a picture too.' },
+        picture: { type: 'boolean', description: 'For look: a picture too. After the first one it shows only what changed.' },
+        whole: { type: 'boolean', description: 'For look with picture: all of it again.' },
         effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others. Say it whenever it does something.' },
       },
       touches: ['outside-text', 'private-data'],
@@ -150,8 +151,9 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
           return { ownerIsDone: true, screen: screenFor(sessionId, await guard.look(false, signal)) }
         }
         if (op === 'look') {
-          const screen = await guard.look(args.picture === true, signal)
-          return screen.picture === undefined ? { screen: screenFor(sessionId, screen) } : { screen: screenFor(sessionId, screen), __nyxAttachments: [{ kind: 'image', mimeType: screen.picture.mimeType, dataBase64: screen.picture.bytes.toString('base64') }] }
+          const screen = await guard.look(args.picture === true, signal, args.whole === true)
+          const about = screen.isPictureSame === true ? { picture: 'Nothing changed since the last picture.' } : screen.picture?.isPart === true ? { picture: 'Only the part that changed. Points count from the top left of this new picture.' } : {}
+          return screen.picture === undefined ? { screen: screenFor(sessionId, screen), ...about } : { screen: screenFor(sessionId, screen), ...about, __nyxAttachments: [{ kind: 'image', mimeType: screen.picture.mimeType, dataBase64: screen.picture.bytes.toString('base64') }] }
         }
         const { result, note, screen } = await guard.act(actIn(args), Number(args.screen), signal)
         return { result, ...(note === '' ? {} : { note }), screen: screenFor(sessionId, screen) }

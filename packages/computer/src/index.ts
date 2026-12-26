@@ -10,7 +10,7 @@ import { COMPUTER_SLOT, type ComputerDriver, type ComputerTarget } from '@nyx-os
 import { ComputerGuard } from './guard.ts'
 import { createComputerTools } from './tools.ts'
 
-export { ComputerGuard, type OpenComputer } from './guard.ts'
+export { ComputerGuard, type GuardNews, type OpenComputer } from './guard.ts'
 
 const HAND_OVER_MS = 1_800_000
 const TO_ANSWER_MS = 60_000
@@ -20,7 +20,7 @@ export class NyxComputerService extends BaseNyxService {
   private readonly slot = new Slot<ComputerDriver>({ id: COMPUTER_SLOT, secret: name => this.kernelRef?.get<CredentialsVault>('vault')?.resolve(name) })
   /** Her tool and the owner's switch, as long as there is a driver. */
   private offered: Disposer[] = []
-  private leave: Disposer | undefined
+  private readonly leave: Disposer[] = []
   /** What the computers are called, as they said last. */
   private readonly names = new Map<string, string>()
   /** What is open, by the target. */
@@ -58,12 +58,19 @@ export class NyxComputerService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     // What the owner switches off, stops.
-    this.leave = kernel.on('abilities:changed', () => { if (this.open.size + this.opening.size > 0 && kernel.get<AbilityRegistry>('abilities')?.isOn(ABILITY) === false) void this.closeAll() })
+    this.leave.push(
+      kernel.on('abilities:changed', () => { if (this.open.size + this.opening.size > 0 && kernel.get<AbilityRegistry>('abilities')?.isOn(ABILITY) === false) void this.closeAll() }),
+      // Whoever stops her answer wants her hands off the computer too.
+      kernel.on<{ readonly sessionId: string, readonly status: string }>('agent:run', ({ sessionId, status }) => { if (status === 'stopped') void this.close(sessionId) }),
+    )
   }
+  private changed(target: string): void { this.kernelRef?.emit('computer:changed', { target }) }
+  /** The owner stopped her, here or at the computer itself. So what she was doing in that chat ends as well. */
+  private stopped(sessionId: string): void { this.kernelRef?.emit('computer:stopped', { sessionId }) }
 
   override async stop(): Promise<void> {
     await this.closeAll()
-    this.leave?.()
+    for (const leave of this.leave.splice(0)) leave()
     this.takeAway()
     await super.stop()
   }
@@ -73,14 +80,20 @@ export class NyxComputerService extends BaseNyxService {
     if (driver === undefined) throw new Error('No computer is connected that she could use.')
     return driver
   }
-  missing(): string | undefined { return this.slot.ready.length === 0 ? 'No computer is connected that she could use.' : undefined }
+  missing(): string | undefined { const [driver] = this.slot.ready; return driver === undefined ? 'No computer is connected that she could use.' : driver.missing?.() }
 
-  async targets(): Promise<{ readonly id: string, readonly name: string, readonly apps: readonly string[] }[]> {
+  async targets(): Promise<{ readonly id: string, readonly name: string, readonly apps: readonly string[], readonly missing?: string }[]> {
     const { driver } = this
     const limit = AbortSignal.timeout(TO_ANSWER_MS)
     const found = await answered(driver.targets(), limit)
     for (const { id, name } of found) this.names.set(id, name)
-    return Promise.all(found.map(async ({ id, name }) => ({ id, name, apps: await answered(driver.apps(id), limit) })))
+    return Promise.all(found.map(async ({ id, name, missing }) => missing === undefined ? { id, name, apps: await answered(driver.apps(id), limit) } : { id, name, apps: [], missing }))
+  }
+
+  /** The ones that are there now, also those that still need something of the owner. */
+  async connected(): Promise<readonly ComputerTarget[]> {
+    const [driver] = this.slot.ready
+    return driver === undefined ? [] : answered(driver.targets(), AbortSignal.timeout(TO_ANSWER_MS))
   }
 
   nameOf(targetId: string): string { return this.names.get(targetId) ?? targetId }
@@ -91,6 +104,7 @@ export class NyxComputerService extends BaseNyxService {
     const limit = AbortSignal.timeout(TO_ANSWER_MS)
     const target = (await answered(driver.targets(), limit)).find(({ id }) => id === targetId)
     if (target === undefined) throw new Error(`There is no computer "${targetId}" that answers now. See op: list.`)
+    if (target.missing !== undefined) throw new Error(`${target.name}: ${target.missing}`)
     const known = await answered(driver.apps(targetId), limit)
     const unknown = apps.filter(app => !known.includes(app))
     if (apps.length === 0 || unknown.length > 0) throw new Error(apps.length === 0 ? 'Name the apps that you need.' : `${target.name} has no app called ${unknown.join(', ')}. See op: list.`)
@@ -110,9 +124,18 @@ export class NyxComputerService extends BaseNyxService {
       await Promise.all(this.list().filter(({ about }) => about.target.id === targetId || about.sessionId === sessionId).map(async guard => guard.close()))
       const until = Date.now() + minutes * 60_000
       const session = await answered(driver.open({ target: targetId, apps, until }), AbortSignal.timeout(TO_ANSWER_MS), (late) => { void late.close().catch(() => undefined) })
-      const guard = new ComputerGuard(session, { target, apps, until, sessionId }, () => { if (this.open.get(targetId) === guard) this.open.delete(targetId) })
+      let isOver = false
+      let mine: ComputerGuard | undefined
+      const guard = mine = new ComputerGuard(session, { target, apps, until, sessionId }, (news) => {
+        if (news === 'stopped') { this.stopped(sessionId); return }
+        if (news === 'over') { isOver = true; if (mine !== undefined && this.open.get(targetId) === mine) this.open.delete(targetId) }
+        this.changed(targetId)
+      })
       if (turn !== this.turn) { await guard.close(); throw new Error('It was stopped before it was open.') }
+      // The owner can be faster at the computer itself.
+      if (isOver) throw new Error('The owner stopped it at the computer, or it is gone.')
       this.open.set(targetId, guard)
+      this.changed(targetId)
       return guard
     } finally { this.opening.delete(targetId) }
   }
@@ -133,6 +156,15 @@ export class NyxComputerService extends BaseNyxService {
     await guard.give(isTheirs ? 'owner' : 'her')
   }
 
+  /** The owner stops her there: the session, and the answer that uses it. */
+  async stopAt(targetId: string): Promise<boolean> {
+    const guard = this.open.get(targetId)
+    if (guard === undefined) return false
+    this.stopped(guard.about.sessionId)
+    await guard.close()
+    return true
+  }
+
   /** Give the owner something to do there, and wait until they are done. Without their yes it stays with them. */
   async handOver(sessionId: string, reason: string, signal?: AbortSignal): Promise<boolean> {
     const guard = this.of(sessionId)
@@ -142,6 +174,12 @@ export class NyxComputerService extends BaseNyxService {
     const isDone = await sentinel.askOwner({ sessionId, toolName: 'computer:hand_over', reason: `She needs you at ${guard.about.target.name}. ${reason.replace(/\s+/g, ' ').slice(0, 500)}`, detail: 'Mouse and keyboard are yours. Say yes when you are done, and she goes on from there.', waitMs: HAND_OVER_MS }, signal) === 'approved'
     if (isDone) await guard.give('her')
     return isDone
+  }
+
+  /** What the owner sees of an open one. */
+  status(targetId: string): { readonly sessionId: string, readonly apps: readonly string[], readonly until: number, readonly isWithOwner: boolean } | undefined {
+    const guard = this.open.get(targetId)
+    return guard === undefined ? undefined : { sessionId: guard.about.sessionId, apps: guard.about.apps, until: guard.about.until, isWithOwner: guard.isWithOwner }
   }
 
   async close(sessionId: string): Promise<void> {

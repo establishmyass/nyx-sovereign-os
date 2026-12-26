@@ -66,7 +66,7 @@ For some things the best service changes every few months. Each of them has a sl
 | `coding-agents` | Works on a task in a project, over the Agent Client Protocol | Claude Code, Codex, Gemini CLI |
 | `voice` | Turns speech into text, and text into speech | Programs that speak Wyoming, servers with OpenAI's speech addresses, OpenAI, Gemini |
 | `payments` | Makes an offer, pays it once, and says what became of it | None yet |
-| `computer` | Shows the screen of a computer as text and pictures, and does one step on it | None yet |
+| `computer` | Shows the screen of a computer as text and pictures, and does one step on it | The owner's own computers, with the Nyx app |
 
 The slot asks the makers one after the other, in the owner's order, and only those that have what they need. When one fails, the next one is asked, and she hears why the first brought nothing.
 
@@ -74,10 +74,12 @@ The slot asks the makers one after the other, in the owner's order, and only tho
 
 A tool of a new ability says what it `touches`: text of strangers, private data, other people, money, devices, or what lasts. The shield goes by that and by the rules for its name, and the strictest one counts. For money she asks every time, also with "Always".
 
-The last two slots are empty for now. Everything around them is there and tested with stand-ins, and as long as no maker is connected, she has no such tool and the app shows nothing of it.
+The slot for payments is empty for now. Everything around it is there and tested with stand-ins, and as long as no maker is connected, she has no such tool and the app shows nothing of it.
 
 - **Payments** (`packages/payments`): first an offer, which costs nothing, then the payment. The owner's yes counts for one offer, with the site, the sum in all and the purpose, and the question is written from the ledger and not from her words. Each payment is tried once. When the answer gets lost, it counts as spent until the maker says otherwise, and she looks again by herself. There is a limit for one payment and one for 24 hours, and without limits nothing can be paid. The ledger only grows, and no card number gets into it. When more money left than was agreed, everything stops until the owner looks.
 - **Computer** (`packages/computer`): the owner says yes to one computer, to the apps and to the time, each time. A step names the screen that she saw last, so nothing happens on one that she hasn't read. It goes only to an app that was allowed, and of any other app she sees only the name. She never writes into a field for a password, also not by keys. What sends, signs in or costs money asks again, and so does whatever could be anything: a point in a picture, "OK", or Enter. The owner can take mouse and keyboard at any moment. What was under way then counts for nothing, and she sees nothing until they say that they are done.
+
+  The computer opens one WebSocket to the server (`/nyx/computer`, on her own port), signed in with the key that it got for the six digits, so nothing on it listens. What the two say is written down in `packages/slots/computer-protocol.json`, and both sides test against that file. The computer trusts the server with nothing that keeps the owner safe: its own part (`apps/desktop/src/computer/desk.js`) holds the list of apps, the time and the state of the screen once more. There the owner's mouse or keyboard takes over at once, Escape twice within 600 ms ends the session and her answer, and so do a lost line, a locked screen and the end of the time. A picture shows only the windows of allowed apps, and after the first one only what changed.
 
 ## Coding agents
 
