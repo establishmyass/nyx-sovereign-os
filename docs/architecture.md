@@ -23,7 +23,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `computer` | The guard between her and a driver for a whole computer. |
 | `voice` | Turns speech into text and back, with a provider or a program of the owner. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
-| `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
+| `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, and other connectors. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
 | `goals` | What she works on by herself until it is there, with a limit for each. |

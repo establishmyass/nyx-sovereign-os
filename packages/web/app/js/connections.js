@@ -8,7 +8,6 @@ import { call, load } from './api.js'
 import { ask, chooseFrom, go, h, icon, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { editKey } from './models.js'
-import { toolsGroup } from './own-tools.js'
 import { group, nothing, page, row } from './parts.js'
 import { pluginScreen, pluginsPart } from './plugins.js'
 import { skillsPart } from './skills.js'
@@ -25,7 +24,7 @@ const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 /** @type {Record<string, [any, string, string, () => { el: HTMLElement, close: () => void }]>} */
 const PARTS = {
   apps: ['plug', 'Apps', 'What she can reach. You decide what she may do there.', appsPart],
-  plugins: ['plugin', 'Plugins', 'More tools for her, from services that you use.', () => { const part = pluginsPart(); return { ...part, el: h('div.stack', {}, part.el, toolsGroup()) } }],
+  plugins: ['plugin', 'Plugins', 'More tools for her, from services that you use.', pluginsPart],
   skills: ['book', 'Skills', 'How a kind of job is done, step by step.', skillsPart],
 }
 

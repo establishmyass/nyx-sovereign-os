@@ -67,7 +67,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
       name: 'vault_status',
       description: 'See which keys for AI models, search, chat apps and services are saved, without their values. The owner adds one in the app under Settings, Saved keys. Mailboxes and logins for websites aren\'t among them.',
       parameters: {
-        keys: { type: 'array', items: { type: 'string' }, description: 'Ask for these names, such as the key of a tool that you made. Without it, all that Nyx knows by name.' },
+        keys: { type: 'array', items: { type: 'string' }, description: 'Ask for these names, such as the key of a plugin. Without it, all that Nyx knows by name.' },
       },
       execute: (args) => {
         const targetKeys = Array.isArray(args.keys) && args.keys.length > 0

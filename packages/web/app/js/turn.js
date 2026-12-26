@@ -57,7 +57,8 @@ const STEPS = {
   coding_agent_step: ['A step of a coding agent', 'terminal', 'command'],
   payment: ['Pay for something', 'check', 'purpose'],
   computer: ['Use the apps on a computer', 'devices', 'reason'],
-  // These four and the others with this beginning stand only in chats from before there were goals.
+  // From here to `mission_answer` and the others with these beginnings stand only in chats from before.
+  mesh_iot_control: ['Smart home', 'spark', 'entityId'],
   mission_create: ['Start a project', 'activity', 'title'],
   mission_step_update: ['Update a project', 'activity', 'evidence'],
   mission_answer: ['Go on with a project', 'activity', 'answer'],
@@ -92,6 +93,7 @@ const STEPS = {
   channel_list: ['Look at your chat apps', 'list'],
   draft_list: ['Look at the drafts', 'list'],
   draft_decide: ['Finish a draft', 'edit'],
+  // These five stand only in chats from before, too.
   forge_create_tool: ['Make herself a tool', 'edit'],
   forge_delete_tool: ['Remove a tool of hers', 'edit'],
   forge_toggle_tool: ['Turn a tool of hers on or off', 'edit'],
