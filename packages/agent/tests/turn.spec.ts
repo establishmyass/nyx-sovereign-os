@@ -162,6 +162,43 @@ describe('one turn', () => {
     }
   })
 
+  it('lets a long step go on when the owner writes, and brings its result', async () => {
+    const results = ({ messages }: LlmStreamRequest): string[] => messages.filter(({ role }) => role === 'tool').map(({ content }) => content)
+    const { agent, requests, tools } = await boot((_request, index) => index === 0 ? call('long') : say(index === 1 ? 'Hello to you.' : 'It says: found.'), { letGoAfterMs: 20 })
+    let end = (_words: string): void => undefined
+    let isAtWork = false
+    tools.register(defineTool({ name: 'long', description: '', parameters: {}, execute: () => { isAtWork = true; return new Promise<string>((resolve) => { end = resolve }) } }))
+    const first = agent.chat({ sessionId: 's', message: 'Look for long' })
+    await expect.poll(() => isAtWork).toBe(true)
+    expect((await agent.chat({ sessionId: 's', message: 'Hello' })).text).toBe('Hello to you.')
+    expect(results(requests[1]!)[0]).toMatch(/^\[Not done yet\] This step goes on by itself/)
+    expect(agent.openRuns('s')).toMatchObject([{ status: 'running' }])
+    end('found')
+    expect((await first).text).toBe('It says: found.')
+    expect(results(requests[2]!)[1]).toBe('found')
+  })
+
+  it('passes on to a helper what the owner adds while it works, and says how far it is', async () => {
+    const answers = { main: 0, helper: 0 }
+    const { agent, requests, tools } = await boot(({ messages }) => {
+      const isHelper = messages[0]?.content.includes('Find a flight') === true
+      const id = /step_\d+_\d+/.exec(JSON.stringify(messages))?.[0] ?? ''
+      if (isHelper) return answers.helper++ === 0 ? call('long') : say(messages.some(({ content }) => content.includes('Only in May')) ? 'In May for 312 euros.' : 'For 200 euros.')
+      return [call('subagent_delegate', { task: 'Find a flight' }), call('step_change', { id, do: 'look' }), call('step_change', { id, do: 'say', words: 'Only in May' }), say('I passed it on.'), say('In May for 312 euros.')][answers.main++] ?? say('?')
+    }, { letGoAfterMs: 20, registerTools: true })
+    let end = (_words: string): void => undefined
+    let isAtWork = false
+    tools.register(defineTool({ name: 'long', description: '', parameters: {}, execute: () => { isAtWork = true; return new Promise<string>((resolve) => { end = resolve }) } }))
+    const first = agent.chat({ sessionId: 's', message: 'A flight, please' })
+    await expect.poll(() => isAtWork).toBe(true)
+    expect((await agent.chat({ sessionId: 's', message: 'Only in May' })).text).toBe('I passed it on.')
+    const steps = requests.at(-1)?.messages.filter(({ role }) => role === 'tool').map(({ content }) => content) ?? []
+    expect(steps[1]).toContain('"didLast":["long {}"]')
+    expect(steps[2]).toBe('{"passedOn":true}')
+    end('here')
+    expect((await first).text).toBe('In May for 312 euros.')
+  })
+
   it('stands still for everybody in the line while the owner thinks about a helper\'s question, and gives a helper no more time than is left', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
     try {

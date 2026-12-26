@@ -6,7 +6,9 @@
 import type { LiveRun } from '../live-runs.ts'
 import { TookTooLongError, type AgentChatRequest, type AgentChatResult } from '../types.ts'
 import { followUp } from './after.ts'
+import { endBeside, hear, somethingNew } from './beside.ts'
 import { endOpenSteps, finishStep } from './finish.ts'
+import { RepeatedCalls } from './guards.ts'
 import { prepare } from './prepare.ts'
 import { buildRequest } from './request.ts'
 import { streamAnswer } from './stream.ts'
@@ -19,20 +21,43 @@ const LAST_WORDS_MS = 10 * 60_000
 
 export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, resumed?: Resumed): Promise<AgentChatResult> {
   const turn = prepare(ctx, run, req, resumed)
-  const callOff = run.clock.after(run.workLimitMs + LAST_WORDS_MS, () => { run.controller.abort(new TookTooLongError()) })
+  const { maxSteps } = turn
+  const { workLimitMs } = run
+  const callOffLater = (): (() => void) => run.clock.after(run.workLimitMs + LAST_WORDS_MS, () => { run.controller.abort(new TookTooLongError()) })
+  let callOff = callOffLater()
+  const listen = (): boolean => {
+    if (!hear(ctx, turn)) return false
+    // Whatever the owner adds may take as long as a message of its own.
+    turn.maxSteps = turn.steps + maxSteps
+    turn.repeated = new RepeatedCalls()
+    run.workLimitMs = run.clock.workedMs + workLimitMs
+    callOff()
+    callOff = callOffLater()
+    return true
+  }
   try {
-    if (resumed?.messageSaved === true) {
-      const done = await endOpenSteps(ctx, turn)
-      if (done !== undefined) return done
+    let isComplete = resumed?.messageSaved === true && await endOpenSteps(ctx, turn)
+    let isNew = !isComplete
+    for (;;) {
+      while (!isComplete) {
+        if (turn.steps > 0 || resumed !== undefined) listen()
+        const request = await buildRequest(ctx.parts, turn)
+        const answer = await streamAnswer(ctx, turn, request)
+        isComplete = await finishStep(ctx, turn, answer) && !ctx.hasPassed(run)
+        isNew = true
+      }
+      for (const asked of turn.asked.splice(0)) followUp(ctx.parts, { ...turn, req: asked })
+      if (run.beside.size === 0) return resultOf(turn)
+      // The chat is free, though something still goes on.
+      if (isNew) ctx.answered(run, req, resultOf(turn))
+      isNew = false
+      run.isIdle = true
+      await somethingNew(ctx, turn)
+      isComplete = !listen()
     }
-    let isComplete = false
-    while (!isComplete) {
-      const request = await buildRequest(ctx.parts, turn)
-      const answer = await streamAnswer(ctx, turn, request)
-      isComplete = await finishStep(ctx, turn, answer)
-    }
-    followUp(ctx.parts, turn)
-    return resultOf(turn)
+  } catch (error) {
+    await endBeside(ctx, turn)
+    throw error
   } finally {
     callOff()
   }

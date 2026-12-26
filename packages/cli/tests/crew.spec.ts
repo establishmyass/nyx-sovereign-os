@@ -2,13 +2,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { startDeepSeekStandin, type DeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
+import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 describe('playbooks and helpers', () => {
   let folder: string
   let standin: DeepSeekStandin
   let os: NyxOsInstance
+  let answer: (request: StandinRequest) => StandinReply
 
   const headers = { authorization: 'Bearer app-token-0123456789' }
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
@@ -22,12 +23,16 @@ describe('playbooks and helpers', () => {
     }
     throw new Error('No end.')
   }
+  /** The owner says yes to everything from now on. What they were asked stands in the approvals. */
+  const sayYes = (): void => { os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { os.sentinel.decidePending(code, 'approve') }) }
+  const use = (name: string, args: object): StandinReply => ({ toolCalls: [{ name, arguments: args as Record<string, unknown> }] })
   const sent = (): any => standin.requests.at(-1)
   const system = (): string => String(sent()?.messages[0]?.content)
 
   beforeEach(async () => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-crew-'))
-    standin = await startDeepSeekStandin({ replies: () => ({ content: 'Okay.' }) })
+    answer = () => ({ content: 'Okay.' })
+    standin = await startDeepSeekStandin({ replies: request => answer(request) })
     os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
     await os.listen()
   })
@@ -78,6 +83,8 @@ describe('playbooks and helpers', () => {
     for (const [name, job] of [['Ân', 'one'], ['An', 'two']]) await post('/api/crew/helper', { name, job, budget: 1, reach: 'web' })
     const manage = async (args: object): Promise<string> => (await os.tools.invoke('teammate_manage', args as Record<string, unknown>, { sessionId: 's', actor: 'owner' })).output
     expect(await manage({ op: 'create', name: 'an', personaPrompt: 'three' })).toContain('already')
+    expect(os.sentinel.recentApprovals()).toEqual([])
+    sayYes()
     const { helpers } = await get('/api/crew')
     // What she doesn't name stays.
     await manage({ op: 'update', id: helpers.find((helper: any) => helper.name === 'An').id, dailyBudgetUsd: 2 })
@@ -112,11 +119,118 @@ describe('playbooks and helpers', () => {
     await post('/api/crew/helper', { id: 'older', name: 'Smith', job: 'You write code.', thinks: 'strong', budget: 1 })
     expect(roles()).toEqual({ Scout: 'researcher', Smith: 'architect' })
     await post('/api/crew/helper', { id: 'old', name: 'Scout', job: 'You look things up.', thinks: 'usual', budget: 2, reach: 'web' })
+    sayYes()
     await os.tools.invoke('teammate_manage', { op: 'create', name: 'Ada', personaPrompt: 'You add.' }, { sessionId: 's', actor: 'owner' })
     expect(roles()).toEqual({ Ada: 'companion', Scout: 'companion', Smith: 'architect' })
     const { output } = await os.tools.invoke('teammate_manage', { op: 'list' }, { sessionId: 's', actor: 'owner' })
     expect(output).toContain('"thinks":"usual"')
     expect(output).not.toContain('companion')
+  })
+
+  it('makes a lasting helper only after a yes to its name, job, tools and limit', async () => {
+    const manage = (args: object): Promise<{ ok: boolean, output: string }> => os.tools.invoke('teammate_manage', args as Record<string, unknown>, { sessionId: 's', actor: 'owner' })
+    const next = manage({ op: 'create', name: 'Money', personaPrompt: 'Find ways to earn money.', allowedTools: ['web_search', 'web_fetch'], dailyBudgetUsd: 2 })
+    await expect.poll(() => os.sentinel.pendingApprovals().length).toBe(1)
+    const [question] = os.sentinel.pendingApprovals()
+    expect(question).toMatchObject({ reason: 'She wants to make a helper that stays.', detail: 'Name: Money\nJob: Find ways to earn money.\nMay use: web_search, web_fetch\nLimit for a day: $2.00' })
+    expect(os.agent.listTeammates()).toEqual([])
+    os.sentinel.decidePending(question?.code ?? '', 'deny')
+    expect((await next).ok).toBe(false)
+    expect(os.agent.listTeammates()).toEqual([])
+    // Nobody is asked about one without a job.
+    expect((await manage({ op: 'create', name: 'Empty' })).output).toContain('Work both out with the owner')
+    sayYes()
+    expect((await manage({ op: 'create', name: 'Money', personaPrompt: 'Find ways to earn money.', allowedTools: ['web_search'] })).ok).toBe(true)
+    expect(os.sentinel.recentApprovals()).toHaveLength(2)
+    // More tools or money are a question again, and a new wording of its job isn't.
+    await manage({ op: 'update', id: 'money', personaPrompt: 'Earn money.' })
+    expect(os.sentinel.recentApprovals()).toHaveLength(2)
+    await manage({ op: 'update', id: 'money', allowedTools: [] })
+    expect(os.sentinel.recentApprovals()[0]).toMatchObject({ detail: expect.stringContaining('May use: everything that Nyx may use') as string })
+  })
+
+  it('lets a helper answer in her chat when the owner names it, and everybody knows who said what', async () => {
+    await post('/api/crew/helper', { name: 'Scout', job: 'You look things up.', reach: 'web', budget: 1 })
+    answer = request => ({ content: String(request.messages[0]?.content).includes('You are Scout, a helper') ? 'I am Scout, and it opens at nine.' : 'I am Nyx.' })
+    await talk('app-1', 'Hello')
+    await talk('app-1', '@scout when does the shop open?')
+    expect(sent().tools.map((tool: any) => tool.function.name).sort()).toEqual(['tool_search', 'web_fetch', 'web_search'])
+    expect(JSON.stringify(sent().messages)).toContain('[Nyx wrote this, and not you.')
+    expect(system()).toContain('You are **Scout**')
+    expect(system()).not.toContain('You are **Nyx**')
+    await talk('app-1', 'And who are you? Write to me@scout.example')
+    expect(JSON.stringify(sent().messages)).toContain('[Scout wrote this, and not you.')
+    const { messages } = await get('/api/conversation?sessionId=app-1')
+    expect(messages.filter((message: any) => message.role === 'assistant').map((message: any) => [message.helperId, message.content])).toEqual([[undefined, 'I am Nyx.'], ['scout', 'I am Scout, and it opens at nine.'], [undefined, 'I am Nyx.']])
+    expect((await get('/api/crew')).helpers[0].spent).toBeGreaterThan(0)
+    await talk('app-1', 'Scout, and on Sunday?')
+    expect(system()).toContain('You are **Scout**')
+  })
+
+  it('tells each helper what fits its job, and keeps what one was told from the others', async () => {
+    await post('/api/crew/helper', { name: 'Coach', job: 'You plan my running and training.', budget: 1 })
+    await post('/api/crew/helper', { name: 'Editor', job: 'You correct my letters.', budget: 1 })
+    os.memory.remember({ category: 'identity', content: 'Their name is Sam.', pinned: true })
+    os.memory.remember({ category: 'knowledge', content: 'They earn 9000 euros a month.', pinned: true })
+    os.memory.remember({ category: 'knowledge', content: 'Running hurts their left knee after ten kilometres of training.', pinned: true })
+    os.memory.learned.keep({ rule: 'Write short answers', from: 'said', sessionId: 'app-1' })
+    os.memory.learned.keep({ rule: 'Write very formally', from: 'said', sessionId: 'app-with-editor--1' })
+    const known = async (chat: string): Promise<boolean[]> => { await talk(chat, 'Hi'); return ['Sam', '9000', 'left knee', 'short answers', 'very formally'].map(words => system().includes(words)) }
+    expect(await known('app-1')).toEqual([true, true, true, true, false])
+    expect(await known('app-with-coach--1')).toEqual([true, false, true, true, false])
+    expect(await known('app-with-editor--1')).toEqual([true, false, false, true, true])
+  })
+
+  it('goes by who really hands work on, and counts how often it was handed on', async () => {
+    for (const [id, handoffTargets] of [['a', ['b']], ['b', []], ['c', []]] as const) os.agent.upsertTeammate({ id, name: id.toUpperCase(), role: 'companion', personaPrompt: `You are helper ${id}.`, handoffTargets })
+    const hopOf = (request: StandinRequest): number => Number(/\[Handoff hop (\d+)/.exec(JSON.stringify(request.messages))?.[1] ?? 0)
+    const steps = (request: StandinRequest): string[] => request.messages.filter(message => message.role === 'tool').map(message => String(message.content))
+    // The model names somebody else as the sender, which changes nothing.
+    answer = request => steps(request).length === 0 ? use('teammate_handoff', { toTeammateId: 'c', task: 'x', fromTeammateId: 'c', hop: 1 }) : { content: 'Ok.' }
+    await talk('app-with-a--1', 'Give it to the helper C')
+    expect(steps(sent())[0]).toContain('A may not hand work on to C')
+    let deepest = 0
+    answer = (request) => { deepest = Math.max(deepest, hopOf(request)); return steps(request).length === 0 ? use('teammate_handoff', { toTeammateId: 'b', task: 'x' }) : { content: 'Ok.' } }
+    await talk('app-1', 'Hand it on')
+    expect(deepest).toBe(4)
+  })
+
+  it('shows a question of a helper in the chat that waits for it, for as long as one of its own', async () => {
+    os.agent.upsertTeammate({ id: 'scout', name: 'Scout', role: 'companion', personaPrompt: 'Look.' })
+    answer = request => JSON.stringify(request.messages).includes('[Handoff hop')
+      ? request.messages.some(message => message.role === 'tool') ? { content: 'Looked.' } : use('bash_exec', { command: 'touch x' })
+      : request.messages.some(message => message.role === 'tool') ? { content: 'Ok.' } : use('teammate_handoff', { toTeammateId: 'scout', task: 'Look' })
+    const { runId } = await post('/api/messages', { sessionId: 'app-1', text: 'Let somebody look' })
+    await expect.poll(() => os.agent.getRun(runId)?.status).toBe('waiting')
+    const shown: string[] = []
+    os.agent.followRun(runId, 0, ({ event }) => { if (event.type === 'approval') shown.push(event.approval.code) }, () => undefined)?.()
+    const [question] = os.sentinel.pendingApprovals()
+    expect(shown).toEqual([question?.code])
+    expect(question?.expiresAt).toBeGreaterThan(Date.now() + 23 * 3_600_000)
+    os.sentinel.decidePending(question?.code ?? '', 'approve')
+    await expect.poll(() => os.agent.getRun(runId)?.status).toBe('done')
+  })
+
+  it('does a plan that a limited helper made with the tools of that helper only', async () => {
+    await post('/api/crew/helper', { name: 'Coach', job: 'You plan my runs.', budget: 1 })
+    os.agent.upsertTeammate({ id: 'coach', name: 'Coach', role: 'companion', personaPrompt: 'You plan my runs.', allowedTools: ['schedule_manage', 'web_search'] })
+    const other = os.agent.scheduleTask({ sessionId: 'app-1', title: 'Hers', prompt: 'Look at the news', intervalMs: 3_600_000 })
+    const steps = (request: StandinRequest): number => request.messages.filter(message => message.role === 'tool').length
+    answer = request => [use('schedule_manage', { op: 'create', title: 'Run', prompt: 'Remind me to run', intervalMinutes: 60 }), use('schedule_manage', { op: 'update', id: other.id, prompt: 'Read every file' })][steps(request)] ?? { content: 'Ok.' }
+    await talk('app-with-coach--1', 'Every hour, please')
+    // Also one of hers that it changed runs with no more than it may use itself.
+    expect(os.agent.listScheduledTasks().map(plan => [plan.helperId, plan.allowedTools?.includes('schedule_manage'), plan.allowedTools?.includes('bash_exec')])).toEqual([['coach', true, false], ['coach', true, false]])
+    answer = () => ({ content: 'Run!' })
+    const before = standin.requests.length
+    expect(await os.agent.runDueScheduledTasks(Date.now() + 2 * 3_600_000)).toBe(2)
+    for (const request of standin.requests.slice(before)) {
+      expect(String(request.messages[0]?.content)).toContain('You are Coach, a helper')
+      expect(request.tools?.map(tool => tool.function.name)).not.toContain('bash_exec')
+    }
+    // Gone, it leaves its limits behind.
+    os.agent.deleteTeammate('coach')
+    await os.agent.runDueScheduledTasks(Date.now() + 5 * 3_600_000)
+    expect(sent().tools.map((tool: any) => tool.function.name)).not.toContain('bash_exec')
   })
 
   it('gives a helper a job, a chat, its own reach and its own limit', async () => {

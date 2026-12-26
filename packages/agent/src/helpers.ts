@@ -18,15 +18,16 @@ export function assertWithinBudget(helper: TeammateRecord | undefined): void {
 }
 
 export interface Handoff {
+  /** The helper that hands it on. The program says so: a model could name another one to get around its limits. */
   readonly fromTeammateId?: string
   readonly toTeammateId: string
   readonly task: string
   readonly context?: string
-  readonly hop?: number
   /** The conversation that this work is for. The helper may use no more than it, and knows what it has read. */
   readonly forSession?: string
   /** The run that waits for the answer. */
   readonly forRunId?: string
+  readonly forCallId?: string
   readonly allowedTools?: ReadonlySet<string>
   readonly signal?: AbortSignal
 }
@@ -42,12 +43,15 @@ export interface HandoffResult {
 export class Helpers {
   private readonly parts: AgentParts
   private readonly chat: (req: AgentChatRequest) => Promise<AgentChatResult>
+  private readonly depthOf: (runId: string) => number
   /** Conversations in which a helper works now that has a limit of its own. */
   private readonly working = new Map<string, string>()
 
-  constructor(parts: AgentParts, chat: (req: AgentChatRequest) => Promise<AgentChatResult>) {
+  /** `depthOf` counts how many wait for each other in the line that ends with a run, itself included. */
+  constructor(parts: AgentParts, chat: (req: AgentChatRequest) => Promise<AgentChatResult>, depthOf: (runId: string) => number) {
     this.parts = parts
     this.chat = chat
+    this.depthOf = depthOf
   }
 
   /** Whatever this conversation costs while the turn runs counts for its helper. */
@@ -77,18 +81,30 @@ export class Helpers {
     }
   }
 
-  /** Give a task to a helper that stays, and wait for its answer. */
-  async handOver(input: Handoff): Promise<HandoffResult> {
+  /** Work goes from hand to hand only so often. That is counted along the runs that wait for each other. */
+  nextHop(forRunId: string | undefined): number {
+    const hop = Math.max(1, forRunId === undefined ? 1 : this.depthOf(forRunId))
+    if (hop > MAX_HOPS) throw new Error(`This work went through ${MAX_HOPS} hands already, so do it yourself, or say what is left to do.`)
+    return hop
+  }
+
+  /** Whether one may give work to the other, and there is money for it. */
+  needTarget(toTeammateId: string, fromTeammateId: string | undefined): TeammateRecord {
     const { teammates } = this.parts
-    const hop = Math.max(1, input.hop ?? 1)
-    if (hop > MAX_HOPS) throw new Error(`Teammate handoff hop ceiling exceeded (hop ${hop} > ${MAX_HOPS}).`)
-    const target = teammates.get(input.toTeammateId)
-    if (target === undefined) throw new Error(`Teammate "${input.toTeammateId}" not found.`)
-    const from = input.fromTeammateId === undefined ? undefined : teammates.get(input.fromTeammateId)
+    const target = teammates.get(toTeammateId)
+    if (target === undefined) throw new Error(`There is no helper with the id "${toTeammateId}". teammate_manage lists them.`)
+    const from = fromTeammateId === undefined ? undefined : teammates.get(fromTeammateId)
     if (from !== undefined && from.handoffTargets.length > 0 && !from.handoffTargets.includes(target.id)) {
-      throw new Error(`Handoff denied: "${from.id}" is not allowed to delegate to "${target.id}".`)
+      throw new Error(`${from.name} may not hand work on to ${target.name}. The owner decides that.`)
     }
     assertWithinBudget(target)
+    return target
+  }
+
+  /** Give a task to a helper that stays, and wait for its answer. */
+  async handOver(input: Handoff): Promise<HandoffResult> {
+    const hop = this.nextHop(input.forRunId)
+    const target = this.needTarget(input.toTeammateId, input.fromTeammateId)
     const { text, routeUsed } = await this.chatFor(input.forSession, {
       ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
       // It belongs to the conversation that it works for: what it costs, and how long its questions wait.
@@ -103,6 +119,7 @@ export class Helpers {
       actor: `teammate:${target.id}`,
       maxSteps: 8,
       ...(input.forRunId === undefined ? {} : { forRunId: input.forRunId }),
+      ...(input.forCallId === undefined ? {} : { forCallId: input.forCallId }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
     return { ok: true, teammateId: target.id, hop, reply: text, routeUsed }

@@ -342,7 +342,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
           }
         },
       })
-      return res.text
+      return res.leftToTell ?? res.text
     },
   })
 
@@ -354,7 +354,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       message: msg.text,
       actor: `whatsapp:${msg.from}`,
     })
-    return res.text
+    return res.leftToTell ?? res.text
   })
   channels.setSlackHook(async (ev) => {
     const res = await agent.chat({
@@ -362,7 +362,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       message: ev.text,
       actor: `slack:${ev.user}`,
     })
-    return res.text
+    return res.leftToTell ?? res.text
   })
   channels.setFeishuHook(async (msg) => {
     const res = await agent.chat({
@@ -370,7 +370,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       message: msg.text,
       actor: `feishu:${msg.senderId}`,
     })
-    return res.text
+    return res.leftToTell ?? res.text
   })
   channels.setDiscordHook(async (msg) => {
     const res = await agent.chat({
@@ -378,7 +378,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       message: msg.content,
       actor: `discord:${msg.authorId}`,
     })
-    return res.text
+    return res.leftToTell ?? res.text
   })
   channels.setReactiveEventHook(async (ev) => {
     await agent.chat({

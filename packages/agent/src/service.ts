@@ -79,8 +79,8 @@ export class NyxAgentService extends BaseNyxService {
       received: this.opts.receivedDir === undefined ? undefined : new ReceivedFiles(this.opts.receivedDir),
     })
     const chat = async (req: AgentChatRequest): Promise<AgentChatResult> => this.chat(req)
-    const helpers = new Helpers(parts, chat)
-    const live = new LiveRuns(parts, (ctx, run, req, resumed) => helpers.countSpending(run.sessionId, req.teammateId, () => runTurn(ctx, run, req, resumed)))
+    const helpers = new Helpers(parts, chat, runId => live.depthOf(runId))
+    const live: LiveRuns = new LiveRuns(parts, (ctx, run, req, resumed) => helpers.countSpending(run.sessionId, req.teammateId, () => runTurn(ctx, run, req, resumed)))
     const plans = new Plans(parts, live, chat)
     const idle = new IdleWork(parts, live)
     this.running = { parts, live, helpers, plans, idle }
@@ -100,6 +100,7 @@ export class NyxAgentService extends BaseNyxService {
       void this.browser.missing()
       this.disposers.push(...createOwnTools(parts, parts.tools, {
         helpers,
+        live,
         browser: this.browser,
         startPlan: id => plans.start(id),
         saveHelper: input => this.upsertTeammate(input),
@@ -172,6 +173,11 @@ export class NyxAgentService extends BaseNyxService {
   followRun(runId: string, afterSeq: number, listener: (item: RunStreamEvent<AgentChatEvent>) => void, onEnd: () => void): (() => void) | undefined {
     return this.on.live.follow(runId, afterSeq, listener, onEnd)
   }
+  /** Write into a chat what came of other work, though nobody asked there just now. */
+  tellInChat(...about: Parameters<LiveRuns['tell']>): boolean { return this.on.live.tell(...about) }
+  /** Words of the owner for a turn that is at work in this conversation. */
+  passWords(...about: Parameters<LiveRuns['pass']>): boolean { return this.on.live.pass(...about) }
+  lastSteps(sessionId: string): string[] { return this.on.live.lastSteps(sessionId) }
   resumeInterruptedRuns(now: number = Date.now()): number { return this.on.live.resumeInterrupted(now) }
   isKeyMissing(): Promise<boolean> { return isKeyMissing(this.parts) }
   ownerTimeZone(): string { return this.parts.ownerTimeZone() }

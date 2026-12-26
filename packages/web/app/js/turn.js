@@ -1,6 +1,8 @@
 /** One answer from Nyx: her text, and the steps she took on the way. Built from a stream or from saved messages. */
 
+import { helperOf } from './chats.js'
 import { h, icon, iconButton, siteOf, toast } from './dom.js'
+import { face } from './face.js'
 import { locale, t } from './i18n.js'
 import { copy, markdown } from './markdown.js'
 import { draftSlot } from './drafts.js'
@@ -121,6 +123,7 @@ const STEPS = {
   skill_crystallize: ['Write down how you want something done', 'file'],
   skill_decide_diff: ['Change a skill', 'file'],
   teammate_manage: ['Change a helper', 'edit'],
+  step_change: ['Look after a step that goes on', 'activity', 'words'],
 }
 
 /** Her browser has many steps in one tool: what each is called, how it reads when it's done, and which argument says the most about it. */
@@ -231,8 +234,16 @@ export function createTurn(options = {}) {
 
   const turn = {
     el,
-    get isEmpty() { return el.childElementCount === 0 },
+    get isEmpty() { return el.querySelector(':scope > :not(.by)') === null },
     get text() { return allText.trim() },
+
+    /** One of her helpers says this, with its own face. @param {string | undefined} helperId */
+    by(helperId) {
+      const helper = helperId === undefined ? undefined : helperOf(helperId)
+      if (helper === undefined || el.querySelector(':scope > .by') !== null) return
+      el.setAttribute('aria-label', helper.name)
+      el.prepend(h('a.by', { href: `/helpers?id=${encodeURIComponent(helper.id)}`, data: { nav: '1' } }, face(28, helper.look), h('b', { dir: 'auto' }, helper.name)))
+    },
 
     /** @param {string} delta */
     addText(delta) {
@@ -280,6 +291,12 @@ export function createTurn(options = {}) {
       const step = steps.find(item => item.id === id && !item.done)
       if (step === undefined) return
       step.done = true
+      if (output.startsWith('[Not done yet]')) {
+        // It goes on beside the chat. What becomes of it comes as a step further down.
+        step.el.dataset.state = 'later'
+        step.el.querySelector('.end').replaceChildren(t('Goes on'))
+        return
+      }
       step.el.dataset.state = ok ? 'done' : 'failed'
       step.el.querySelector('.end').replaceChildren(ok ? icon('check') : blocked ? 'Not done' : 'Didn\'t work')
       const done = browserStep(step.name, step.args)?.[1]
@@ -349,12 +366,13 @@ const dayOf = at => new Date(at).toDateString()
 
 /**
  * Build the thread from saved messages. With `onEdit` and `onAgain` the last message and its answer can be changed, and
- * with `onCorrect` the owner says what an answer should have been like. `learned` is what she learned in this chat.
+ * with `onCorrect` the owner says what an answer should have been like. `learned` is what she learned in this chat, and
+ * `helper` the one that the whole chat is with.
  * @param {any[]} messages
- * @param {{ onEdit?: (message: any, words: string) => void, onAgain?: (message: any, words: string) => void, onCorrect?: (messageId: number) => void, learned?: any[] }} [options]
+ * @param {{ helper?: string, onEdit?: (message: any, words: string) => void, onAgain?: (message: any, words: string) => void, onCorrect?: (messageId: number) => void, learned?: any[] }} [options]
  * @returns {HTMLElement[]}
  */
-export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned = [] } = {}) {
+export function renderMessages(messages, { helper = '', onEdit, onAgain, onCorrect, learned = [] } = {}) {
   const out = []
   const last = messages.findLast(message => message.role === 'user')
   let day = messages[0]?.createdAt ? '' : dayOf(Date.now())
@@ -363,6 +381,8 @@ export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned =
   let turn = createTurn()
   /** The message of hers that the turn ends with. */
   let answerId = 0
+  /** The answer to the last message of the owner. What came of other work since then is none. */
+  let lastAnswer = turn
   // Older ones belong to messages that aren't loaded.
   const lessons = learned.filter(item => item.at >= (messages[0]?.createdAt ?? 0)).sort((a, b) => a.at - b.at)
   const close = (until = Infinity) => {
@@ -378,6 +398,7 @@ export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned =
   for (const message of messages) {
     if (message.role === 'user') {
       close(message.createdAt)
+      lastAnswer = turn
       if (message.createdAt && dayOf(message.createdAt) !== day) {
         day = dayOf(message.createdAt)
         out.push(h('p.day', {}, dayName(message.createdAt)))
@@ -390,13 +411,22 @@ export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned =
       out.push(ownerBubble(message.content, (message.attachments ?? []).map((/** @type {any} */ file) => file.filename ?? (file.kind === 'image' ? 'Picture' : 'File')),
       message === last && onEdit !== undefined ? h('div.tools', {}, iconButton('edit', 'Change this message', () => onEdit(message, wordsOf(message.content)))) : undefined))
       // How she gets at a file is nothing that she remembered.
-      const inMind = (message.context ?? '').split('\n').filter((/** @type {string} */ line) => line !== '' && !line.startsWith('- They attached "'))
+      const inMind = (message.context ?? '').split('\n').filter((/** @type {string} */ line) => line !== '' && !/^- (?:They attached "|\[At work\] )/.test(line))
       if (inMind.length > 0) {
         out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What she remembered')),
           h('ul.in-mind', {}, inMind.map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
       }
+    } else if (message.role === 'assistant' && message.fromWork) {
+      // It came by itself, so it is a message of its own.
+      close(message.createdAt)
+      answerId = message.id
+      if (message.helperId !== helper) turn.by(message.helperId)
+      turn.addText(message.content)
+      close(message.createdAt)
     } else if (message.role === 'assistant') {
       answerId = message.id
+      lastAnswer = turn
+      if (message.helperId !== helper) turn.by(message.helperId)
       if (message.thinking) turn.addThought(message.thinking)
       if (message.content) turn.addText(message.content)
       for (const call of message.toolCalls ?? []) turn.startStep(call)
@@ -405,7 +435,6 @@ export function renderMessages(messages, { onEdit, onAgain, onCorrect, learned =
       turn.endStep(message.toolCallId, message.content, !failed, failed)
     }
   }
-  const lastAnswer = turn
   close()
   if (onAgain !== undefined && last !== undefined && lastAnswer.text !== '' && !last.content.startsWith('[Scheduled Task')) {
     lastAnswer.el.querySelector(':scope > .tools')?.append(iconButton('again', 'Answer again', () => onAgain(last, wordsOf(last.content))))

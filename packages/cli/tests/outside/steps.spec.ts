@@ -63,14 +63,21 @@ describe('steps and questions, from outside', () => {
     expect(lastWords(nyx.requests.at(-1)!).length).toBeGreaterThan(10)
   })
 
-  it('drops the question when the owner writes something new instead', async () => {
-    nyx.answer = request => lastWords(request).includes('Forget it') ? { content: 'All right.' } : command('echo old >> old.txt')
+  it('answers something else while a question waits, and still does the step after the yes', async () => {
+    nyx.answer = (request) => {
+      if (lastWords(request).includes('How is the weather')) return { content: 'Sunny.' }
+      return /"exitCode":0/.test(lastWords(request)) ? { content: 'And the file is there.' } : command('echo late >> late.txt')
+    }
     const { runId } = await nyx.send('Go', { sessionId: chat })
     const question = await nyx.waitsFor(runId)
-    expect(await talk('Forget it')).toBe('All right.')
-    expect((await nyx.runOf(runId)).status).toBe('stopped')
-    expect((await nyx.decide(question.code, 'approve')).decided).toBe(false)
-    expect(nyx.file('old.txt')).toBeUndefined()
+    const next = await nyx.send('How is the weather?', { sessionId: chat })
+    await nyx.over(next.runId)
+    expect((await nyx.runOf(runId)).status).toBe('waiting')
+    expect(nyx.file('late.txt')).toBeUndefined()
+    expect((await nyx.decide(question.code, 'approve')).decided).toBe(true)
+    expect((await nyx.over(runId)).status).toBe('done')
+    expect(nyx.linesIn('late.txt')).toBe(1)
+    expect(await nyx.lastAnswer(chat)).toBe('And the file is there.')
   })
 
   it('does what the owner allowed for good, and never what they forbade', async () => {
