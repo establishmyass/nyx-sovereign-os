@@ -77,6 +77,9 @@ describe('Feishu without an address on the internet', () => {
     expect(her.stateOf('feishu')).toMatchObject({ connected: false })
     await her.channels.connectApp('feishu', { appId: FEISHU.FEISHU_APP_ID, secret: FEISHU.FEISHU_APP_SECRET, server: 'lark', accounts: '' })
     expect(her.stateOf('feishu')).toMatchObject({ connected: true, allowedCount: 0, hasHeard: false })
+    // A change keeps what stays empty, also which of the two servers it is.
+    await her.channels.connectApp('feishu', { appId: '', secret: '', server: '' })
+    expect(her.settings.get('chatApps')).toMatchObject({ FEISHU_API_URL: 'https://open.larksuite.com' })
     feishu.write('ou_me', 'text', { text: 'it is me' })
     await until(() => her.channels.listBlockedSenders().length === 1)
     expect(feishu.said).toEqual([])

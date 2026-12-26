@@ -222,7 +222,7 @@ export class NyxChannelsService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.disposers.push(offerAbility(kernel, {
-      id: 'messages', order: 50, name: 'Messages and alerts', about: 'Writes to you, and to others through your chat apps. Keeps drafts until you say yes.', tools: /^(?:channel_|pulse_notify$|draft_)/, isFixed: true, words: /\b(?:telegram|discord|slack|whatsapp|feishu|lark|qq|sms|texts?|codes?|messages?|drafts?|notify|alerts?|(?:tell|write|text|send|let) (?!me\b|you\b)\w+)\b|消息|短信|验证码|草稿|通知|告诉|发给|微信|飞书/i,
+      id: 'messages', order: 50, name: 'Messages and alerts', about: 'Writes to you, and to others through your chat apps. Keeps drafts until you say yes.', tools: /^(?:channel_|pulse_notify$|draft_)/, isFixed: true, words: /\b(?:telegram|discord|slack|whatsapp|feishu|lark|qq|sms|(?:verification|one-time|sign-in) codes?|messages?|drafts?|notify|alerts?|(?:tell|write|text|send|let) (?!me\b|you\b)\w+)\b|消息|短信|验证码|草稿|通知|告诉|发给|微信|飞书/i,
       keys: [
         { name: 'TELEGRAM_BOT_TOKEN', label: 'Telegram: token of her bot' },
         { name: 'TELEGRAM_ALLOWED_USER_IDS', label: 'Telegram: accounts that she answers' },
@@ -518,9 +518,9 @@ export class NyxChannelsService extends BaseNyxService {
     const plan = CHAT_APPS[channel]
     if (plan.path !== undefined && this.address()?.startsWith('https://') !== true) throw new ChatProblem(`${plan.name} brings its messages to an address on the internet, so she needs a domain with https first.`)
     const next: { name: string, value: string, isKey: boolean }[] = []
-    for (const [field, { setting, isKey = false, read }] of Object.entries(plan.fields)) {
+    for (const [field, { setting, isKey = false, isOptional = false, read }] of Object.entries(plan.fields)) {
       const typed = (given[field] ?? '').trim()
-      if (typed === '' && !this.has(setting)) throw new ChatProblem(field === 'token' ? 'Paste the token first.' : 'Fill in every field first.')
+      if (typed === '' && !isOptional && !this.has(setting)) throw new ChatProblem(field === 'token' ? 'Paste the token first.' : 'Fill in every field first.')
       if (typed === '') continue
       if (isKey && /\s/.test(typed)) throw new ChatProblem('A token has no spaces in it. Copy it again.')
       next.push({ name: setting, value: read?.(typed) ?? typed, isKey })
