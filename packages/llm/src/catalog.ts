@@ -4,6 +4,7 @@
  * @module @nyx-os/llm/catalog
  */
 
+import type { LiveModel } from './live-models.ts'
 import type { ProviderProtocol } from './types.ts'
 
 export type ProviderCategory =
@@ -72,6 +73,8 @@ export interface DiscoveredModelsResult {
   readonly source: 'live' | 'preset'
   readonly fetchedAt: number
   readonly models: readonly CatalogModelSpec[]
+  /** Only what the provider said itself, without what the catalog or a guess adds. */
+  readonly told?: readonly LiveModel[]
   readonly error?: string
 }
 
