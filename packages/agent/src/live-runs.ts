@@ -302,10 +302,10 @@ export class LiveRuns implements TurnContext {
         for (const other of isStopping ? [] : run.heard) this.setStatus(other, status, message)
       }
       this.publish(run, req, { type: 'failed', status, error: message })
-      for (const other of run.heard) other.answer.resolve({ sessionId: run.sessionId, runId: other.id, text: '', thinking: '', routeUsed: '', steps: 0 })
       // Who waits for the answer, like a chat app, gets the plain words too.
       throw problem === undefined ? error : new Error(message, { cause: error })
     }).finally(() => {
+      for (const other of run.heard) other.answer.resolve({ sessionId: run.sessionId, runId: other.id, text: '', thinking: '', routeUsed: '', steps: 0 })
       this.runs.delete(run.id)
       this.hub.end(run.id)
       if (run.isForgotten !== true && !this.parts.isStopping) this.writeNews(run)

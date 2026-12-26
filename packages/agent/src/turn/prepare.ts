@@ -6,7 +6,7 @@
 
 import { isOwnerActor, type NyxTool, type PromptReader } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
-import { showRule } from '@nyx-os/memory'
+import { isRuleFor, showRule } from '@nyx-os/memory'
 import { renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
 import { cutWords } from '../library.ts'
 import type { LiveRun } from '../live-runs.ts'
@@ -123,7 +123,7 @@ export function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwn
   for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
   sentinel?.notePrivateWords(session.id, inMind.map(item => item.content).join('\n'))
 
-  const learned = isPrivate ? memory?.learned.fitting(req.message) ?? [] : []
+  const learned = isPrivate ? (memory?.learned.fitting(req.message) ?? []).filter(item => isRuleFor(item, helper?.id)) : []
   const offer = isOwners && helper === undefined ? memory?.learned.openOffers()[0] : undefined
   const used = [...learned, ...(offer === undefined ? [] : [offer])]
   if (used.length > 0) memory?.learned.noteUse(used.map(item => item.id))

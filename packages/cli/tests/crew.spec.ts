@@ -175,10 +175,13 @@ describe('playbooks and helpers', () => {
     os.memory.remember({ category: 'knowledge', content: 'Running hurts their left knee after ten kilometres of training.', pinned: true })
     os.memory.learned.keep({ rule: 'Write short answers', from: 'said', sessionId: 'app-1' })
     os.memory.learned.keep({ rule: 'Write very formally', from: 'said', sessionId: 'app-with-editor--1' })
+    os.memory.learned.keep({ rule: 'Sign with Yours faithfully', fits: 'letters to the bank', from: 'said', sessionId: 'app-with-editor--1' })
     const known = async (chat: string): Promise<boolean[]> => { await talk(chat, 'Hi'); return ['Sam', '9000', 'left knee', 'short answers', 'very formally'].map(words => system().includes(words)) }
     expect(await known('app-1')).toEqual([true, true, true, true, false])
     expect(await known('app-with-coach--1')).toEqual([true, false, true, true, false])
     expect(await known('app-with-editor--1')).toEqual([true, false, false, true, true])
+    const signs = async (chat: string): Promise<boolean> => { await talk(chat, 'Write letters to the bank'); return JSON.stringify(sent().messages.at(-1)).includes('Yours faithfully') }
+    expect([await signs('app-1'), await signs('app-with-editor--1')]).toEqual([false, true])
   })
 
   it('goes by who really hands work on, and counts how often it was handed on', async () => {
