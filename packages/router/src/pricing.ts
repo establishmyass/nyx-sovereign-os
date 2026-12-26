@@ -1,102 +1,40 @@
 /**
- * Built-in per-1M-token USD pricing table.
+ * What a model costs, in USD per 1M tokens. The prices stand in the catalog of `@nyx-os/llm`, with their sources.
  * @module @nyx-os/router/pricing
  */
 
+import { PROVIDER_PRESETS, findCatalogModel, findProviderPreset, plainModelName, type CatalogModelSpec } from '@nyx-os/llm'
 import type { ModelPricingRule } from './types.ts'
 
 const PC_GPU_PATTERN = /(?:^|[/:])(?:pc-gpu|ollama|vllm|sglang|lmstudio|local)(?:$|[/:])/i
-/** Default per-1M-token USD estimates synced from Dec-23-2026 `models.dev` via `yetone/magpie`. */
-export const DEFAULT_PRICING_RULES: readonly ModelPricingRule[] = [
-  // Flat-rate gateways, coding plans, free tiers & local GPU routes ($0 marginal cash)
-  { pattern: 'kimi-code/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'glm-coding/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'zai-coding/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'volcengine-coding/', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'qwen-token-plan', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'tencent-token-plan', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'pc-gpu', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'ollama', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'lmstudio', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'vllm', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'sglang', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: ':free', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  { pattern: 'local', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 },
-  // DeepSeek (Dec-2026 official rates)
-  { pattern: 'deepseek-v4-pro', inputPerMillion: 0.66, outputPerMillion: 1.98, cacheReadPerMillion: 0.022 },
-  { pattern: 'deepseek-v4.1-flash', inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003 },
-  { pattern: 'deepseek-v4-flash', inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003 },
-  { pattern: 'deepseek-flash', inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003 },
-  { pattern: 'deepseek-chat', inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003 },
-  { pattern: 'deepseek-reasoner', inputPerMillion: 0.55, outputPerMillion: 2.19, cacheReadPerMillion: 0.14 },
-  // Anthropic
-  { pattern: 'claude-fable-5-2', inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.2 },
-  { pattern: 'claude-fable-5.2', inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.2 },
-  { pattern: 'claude-opus-5-5', inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2 },
-  { pattern: 'claude-opus-5.5', inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2 },
-  { pattern: 'claude-sonnet-5-5', inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1 },
-  { pattern: 'claude-sonnet-5.5', inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1 },
-  { pattern: 'claude-haiku-5-5', inputPerMillion: 0.1, outputPerMillion: 0.5, cacheReadPerMillion: 0.01 },
-  { pattern: 'claude-haiku-5.5', inputPerMillion: 0.1, outputPerMillion: 0.5, cacheReadPerMillion: 0.01 },
-  // OpenAI
+
+const FREE: ModelPricingRule = { pattern: 'free', inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 }
+/** For an address of the owner's own, which nobody has a price for. */
+const FALLBACK_PRICING: ModelPricingRule = { pattern: 'default', inputPerMillion: 1.0, outputPerMillion: 3.0, cacheReadPerMillion: 0.2 }
+
+const costOf = ({ inputPerMillion, outputPerMillion }: CatalogModelSpec): number => inputPerMillion + outputPerMillion
+const hasPrice = (model: CatalogModelSpec): boolean => costOf(model) > 0
+const ruleOf = ({ id, inputPerMillion, outputPerMillion, cacheReadPerMillion }: CatalogModelSpec): ModelPricingRule => ({ pattern: id, inputPerMillion, outputPerMillion, cacheReadPerMillion })
+
+/** Only for approved accounts, so no list offers them. https://developers.openai.com/api/docs/pricing#cyber-models */
+const APPROVED_ONLY: readonly ModelPricingRule[] = [
+  { pattern: 'gpt-6-2-cyber', inputPerMillion: 40, outputPerMillion: 200, cacheReadPerMillion: 2 },
   { pattern: 'gpt-6-cyber', inputPerMillion: 20, outputPerMillion: 100, cacheReadPerMillion: 2 },
-  { pattern: 'gpt-6.3-astra', inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4 },
-  { pattern: 'gpt-6.2-astra', inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4 },
-  { pattern: 'gpt-6-astra', inputPerMillion: 10, outputPerMillion: 50, cacheReadPerMillion: 1 },
-  { pattern: 'gpt-6.2-sol', inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1 },
-  { pattern: 'gpt-6.1-sol', inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1 },
-  { pattern: 'gpt-6.1-terra', inputPerMillion: 1, outputPerMillion: 5, cacheReadPerMillion: 0.05 },
-  { pattern: 'gpt-6-luna', inputPerMillion: 0.1, outputPerMillion: 0.5, cacheReadPerMillion: 0.01 },
-  { pattern: 'gpt-5.3-codex', inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.2 },
-  { pattern: 'gpt-5.6', inputPerMillion: 5, outputPerMillion: 30, cacheReadPerMillion: 0.5 },
-  // Google Gemini
-  { pattern: 'gemini-4-argon', inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2 },
-  { pattern: 'gemini-4-carbon', inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2 },
-  { pattern: 'gemini-4-neon', inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.15 },
-  { pattern: 'gemini-4-hydrogen', inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.075 },
-  { pattern: 'gemini-3.8-flash', inputPerMillion: 0.75, outputPerMillion: 3.75, cacheReadPerMillion: 0.075 },
-  { pattern: 'gemini-3.5-flash-lite', inputPerMillion: 0.3, outputPerMillion: 2.5, cacheReadPerMillion: 0.03 },
-  // xAI Grok
-  { pattern: 'grok-4.7', inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0.5 },
-  { pattern: 'grok-4.6', inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0.5 },
-  { pattern: 'grok-4.3', inputPerMillion: 1.25, outputPerMillion: 2.5, cacheReadPerMillion: 0.2 },
-  // Moonshot Kimi
-  { pattern: 'kimi-k3.1-pro-highspeed', inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2 },
-  { pattern: 'kimi-k3.1-pro', inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.2 },
-  { pattern: 'kimi-k3', inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3 },
-  { pattern: 'kimi-k2.7-code', inputPerMillion: 0.95, outputPerMillion: 4, cacheReadPerMillion: 0.19 },
-  { pattern: 'kimi-for-coding', inputPerMillion: 0.95, outputPerMillion: 4, cacheReadPerMillion: 0.19 },
-  // Z.ai / Zhipu GLM
-  { pattern: 'glm-5.4', inputPerMillion: 1.4, outputPerMillion: 4.4, cacheReadPerMillion: 0.26 },
-  { pattern: 'glm-5.3-flashx', inputPerMillion: 0.37, outputPerMillion: 1.25, cacheReadPerMillion: 0.075 },
-  { pattern: 'glm-5.3-flash', inputPerMillion: 0.15, outputPerMillion: 0.5, cacheReadPerMillion: 0.03 },
-  { pattern: 'glm-5.3', inputPerMillion: 1.4, outputPerMillion: 4.4, cacheReadPerMillion: 0.26 },
-  // MiniMax
-  { pattern: 'minimax-m3.1-flash', inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.015 },
-  { pattern: 'minimax-m3', inputPerMillion: 0.3, outputPerMillion: 1.2, cacheReadPerMillion: 0.06 },
-  { pattern: 'minimax-m2.7', inputPerMillion: 0.3, outputPerMillion: 1.2, cacheReadPerMillion: 0.06 },
-  // Alibaba Qwen
-  { pattern: 'qwen4-max', inputPerMillion: 1.5, outputPerMillion: 4.5, cacheReadPerMillion: 0.075 },
-  { pattern: 'qwen3.8-omni-flash', inputPerMillion: 0.15, outputPerMillion: 0.47, cacheReadPerMillion: 0.016 },
-  { pattern: 'qwen3.8-flash', inputPerMillion: 0.15, outputPerMillion: 0.47, cacheReadPerMillion: 0.016 },
-  // Mistral
-  { pattern: 'mistral-large-4', inputPerMillion: 0.7, outputPerMillion: 2.1, cacheReadPerMillion: 0.07 },
-  { pattern: 'mistral-medium-2604', inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.15 },
-  { pattern: 'mistral-small-2603', inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.015 },
 ]
 
-const FALLBACK_PRICING: ModelPricingRule = {
-  pattern: 'default',
-  inputPerMillion: 1.0,
-  outputPerMillion: 3.0,
-  cacheReadPerMillion: 0.2,
-}
+/** Every model that has a price, by its plain name. The maker's own price comes before a reseller's. */
+const PRICED = new Map<string, ModelPricingRule>([
+  ...PROVIDER_PRESETS.filter(({ category }) => category !== 'frontier-vendor'),
+  ...PROVIDER_PRESETS.filter(({ category }) => category === 'frontier-vendor'),
+].flatMap(({ models }) => models.filter(hasPrice).map(model => [plainModelName(model.id), ruleOf(model)] as const)))
+for (const rule of APPROVED_ONLY) PRICED.set(rule.pattern, rule)
 
 /**
- * Resolve pricing rates for a provider and model pair, checking custom overrides first.
+ * Resolve pricing rates for a provider and model pair, checking custom overrides first. A model that nobody knows costs
+ * as much as the most expensive one of its provider, so that a limit never lets more through than the owner allowed.
  * @param provider - route provider name.
  * @param model - model identifier.
- * @param customRules - user-supplied rules checked ahead of defaults.
+ * @param customRules - user-supplied rules checked ahead of the catalog.
  * @returns matched {@link ModelPricingRule}.
  */
 export function resolveModelPricing(
@@ -105,13 +43,15 @@ export function resolveModelPricing(
   customRules: readonly ModelPricingRule[] = [],
 ): ModelPricingRule {
   const haystack = `${provider}/${model}`.toLowerCase()
-  for (const rule of customRules) {
-    if (haystack.includes(rule.pattern.toLowerCase())) return rule
-  }
-  for (const rule of DEFAULT_PRICING_RULES) {
-    if (haystack.includes(rule.pattern.toLowerCase())) return rule
-  }
-  return FALLBACK_PRICING
+  const own = customRules.find(rule => haystack.includes(rule.pattern.toLowerCase()))
+  if (own !== undefined) return own
+  const preset = findProviderPreset(provider)
+  if (preset?.flatRatePlan === true || isPcGpuRoute(provider, model) || model.toLowerCase().endsWith(':free')) return FREE
+  const listed = findCatalogModel(provider, model)
+  const known = listed !== undefined && hasPrice(listed) ? ruleOf(listed) : PRICED.get(plainModelName(model))
+  if (known !== undefined) return known
+  const dearest = (preset?.models ?? []).filter(hasPrice).toSorted((a, b) => costOf(b) - costOf(a))[0]
+  return dearest === undefined ? FALLBACK_PRICING : ruleOf(dearest)
 }
 
 /**

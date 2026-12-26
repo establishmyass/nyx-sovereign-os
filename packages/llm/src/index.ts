@@ -6,10 +6,10 @@
 
 import { BaseNyxService, type CredentialsVault } from '@nyx-os/kernel'
 import {
-  findCatalogModel,
   PROVIDER_PRESETS,
   enrichRawModelId,
   findProviderPreset,
+  findRelative,
   type CatalogModelSpec,
   type CustomProviderRecord,
   type DiscoveredModelsResult,
@@ -39,6 +39,7 @@ export {
   type CatalogModelSpec,
   type CustomProviderRecord,
   type DiscoveredModelsResult,
+  plainModelName,
   type ProviderCategory,
   type ProviderPresetSpec,
   type ProviderRegionSpec,
@@ -424,16 +425,16 @@ export class NyxLlmService extends BaseNyxService {
     yield* streamOpenAiCompatible(endpoint, req)
   }
 
-  /** Whether a model sees pictures. One that isn't in the catalog gets the benefit of the doubt. */
+  /** Whether a model sees pictures. A new one is like its nearest relative, and a name that says nothing gets the benefit of the doubt. */
   seesPictures(route: string): boolean {
     const { provider, model } = splitRoute(route)
-    return findCatalogModel(provider, model)?.vision ?? true
+    return findRelative(provider, model)?.vision ?? true
   }
 
   /** How much a model reads at once, in tokens. A model at home that nobody knows usually reads little. */
   contextWindow(route: string): number {
     const { provider, model } = splitRoute(route)
-    return findCatalogModel(provider, model)?.contextWindow ?? (provider === 'pc-gpu' ? 32_768 : 128_000)
+    return findRelative(provider, model)?.contextWindow ?? (provider === 'pc-gpu' ? 32_768 : 128_000)
   }
 
   /** The name of the provider when it needs a key that isn't set. A server of the owner's own may work without one. */

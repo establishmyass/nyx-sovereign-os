@@ -48,7 +48,6 @@ export type * from './types.ts'
 export { MODEL_ROLE_IDS, DEFAULT_ROLE_ROUTES } from './types.ts'
 export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, dayKey } from './ledger.ts'
 export {
-  DEFAULT_PRICING_RULES,
   estimateUsageCostUsd,
   isPcGpuRoute,
   resolveModelPricing,
@@ -511,7 +510,7 @@ export class NyxRouterService extends BaseNyxService {
         this.opts.tiers.fast,
         this.opts.tiers.deep,
         'openai/gpt-6.2-sol',
-        'anthropic/claude-sonnet-5-5',
+        'anthropic/claude-sonnet-5-6',
         'google/gemini-4-neon',
         'xai/grok-4.7',
         'openrouter/openrouter/auto',
