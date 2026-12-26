@@ -115,7 +115,7 @@ She can't make a rule up: each one needs words that you wrote, or a step that we
 
 She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
 
-**Her memory is a folder of files** that you can open with any editor, in `memory` in her home folder (`~/.nyx-os`, or `/data/sovereign` with Docker). When you change a file, she notices it. A text file that you put into one of the folders there becomes a memory. If Git is on her server, "What changed" shows every step, and you can take one back or make all of it like it was on that day. `nyx memory rebuild` reads all files anew.
+**Her memory is a folder of files** that you can open with any editor, in `memory` in her home folder (`~/.nyx-os`, or `/data/sovereign` with Docker). When you change a file, she notices it. A new file that ends in `.md`, in one of the folders there, becomes a memory. If Git is on her server, "What changed" shows every step, and you can take one back or make all of it like it was on that day. `nyx memory rebuild` reads all files anew.
 
 **Everybody in the family knows it,** she and all helpers, unless you or she says that something is only for one or a few of them. You set that in the memory itself. When you tell a helper how to work, or what to call you, that counts for this helper alone.
 
