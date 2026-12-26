@@ -10,7 +10,7 @@ import * as live from './live.js'
 /** @typedef {{ id: string, title: string, updatedAt: number, words: string, isMine: boolean, isBusy: boolean, isWaiting: boolean, helper: string }} Chat */
 /** @typedef {{ id: string, name: string, job: string, look: any }} Helper */
 
-/** @type {{ chats: Chat[], helpers: Helper[], waiting: number, earlier?: string }} */
+/** @type {{ chats: Chat[], helpers: Helper[], waiting: number, earlier?: string, now?: import('./now.js').Work[] }} */
 export let home = { chats: [], helpers: [], waiting: 0 }
 export let isLoaded = false
 const listeners = new Set()
@@ -43,6 +43,9 @@ export function placeOf(id) {
   return app === 'wa' ? 'WhatsApp' : app === undefined ? '' : app.charAt(0).toUpperCase() + app.slice(1)
 }
 
+/** What her face shows, from everything that goes on. @returns {import('./face.js').State} */
+export const herState = () => home.waiting > 0 ? 'attention' : home.now?.some(work => work.state === 'works' && work.kind !== 'chat') ? 'working' : home.chats.some(chat => chat.isBusy) ? 'thinking' : 'idle'
+
 /** @param {string} id */
 export const helperOf = id => home.helpers.find(helper => helper.id === id)
 
@@ -56,12 +59,12 @@ export const plain = words => words.replace(/```[\s\S]*?(?:```|$)/g, ' ').replac
 export function chatRow(chat, { small = false, current = false } = {}) {
   const helper = helperOf(chat.helper)
   const place = placeOf(chat.id)
-  const words = chat.isWaiting ? t('Waiting for your answer') : chat.isBusy ? t('Working on it') : chat.words === '' ? jobLine(helper?.job ?? '') : plain(chat.words)
+  const words = chat.isWaiting ? t('Waiting for your answer') : chat.words === '' ? jobLine(helper?.job ?? '') : plain(chat.words)
   const title = helper === undefined ? chat.title : small ? `${helper.name}: ${chat.title}` : helper.name
   const link = h('a.chat', { href: `/?chat=${encodeURIComponent(chat.id)}`, data: { nav: '1' }, 'aria-current': current ? 'page' : undefined, oncontextmenu: (/** @type {Event} */ event) => { event.preventDefault(); void manageChat(chat) } },
     small ? '' : helper === undefined ? h('span.mark.big', {}, icon('chat')) : face(52, helper.look),
     h('span.main', {},
-      h('span.top', {}, h('b', { dir: 'auto' }, title), small ? '' : h('time', {}, shortWhen(chat.updatedAt))),
+      h('span.top', {}, h('b', { dir: 'auto' }, title), chat.isBusy ? h('span.dotted.busy', { role: 'img', 'aria-label': 'Working on it' }) : '', small ? '' : h('time', {}, shortWhen(chat.updatedAt))),
       small ? '' : h(chat.isWaiting ? 'small.waits' : 'small', { dir: 'auto' }, place === '' ? '' : h('span.place', {}, place), chat.isMine && !chat.isBusy ? icon('send') : '', words)))
   return small ? h('div.chat-line', {}, link, iconButton('more', `More about "${chat.title}"`, () => { void manageChat(chat) })) : link
 }
