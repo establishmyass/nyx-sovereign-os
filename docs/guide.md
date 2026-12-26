@@ -86,7 +86,7 @@ She asks you before she controls another device, adds a tool, moves mail to anot
 
 Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Five start off, because most people never need them: smart home, your other computers, tools that she makes herself, an AI model on your own computer, and coding agents. They switch themselves on when you connect something for them.
 
-Under **Settings, Permissions** you set each kind of step to always, ask or never. A few dangerous commands stay blocked either way.
+Under **Settings, Permissions** you set each kind of step to always, ask or never. When you set one to ask or never, everything that you allowed for 30 minutes ends too. A few dangerous commands stay blocked either way.
 
 One choice there stands for everything that reaches other people: mail, messages, posts and links. It is "Ask me first" until you change it. With "Go ahead" she writes by herself to people whom you named in the chat or wrote to before. When she read a mail or a page in the same chat and wants to write to somebody new, she still asks, because that text may have named them.
 
