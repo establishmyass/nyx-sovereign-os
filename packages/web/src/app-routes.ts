@@ -201,7 +201,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
         accounts: accounts()?.list() ?? [],
-        search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name), isOptional: maker.needs.isOptional === true, trouble: searchSlot()?.troubleOf(maker)?.words ?? '' }]),
+        search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name), isOptional: maker.needs.isOptional === true, trouble: searchSlot()?.lastingTroubleOf(maker)?.words ?? '' }]),
         voice: {
           canListen: kernel.get<NyxVoiceService>('voice')?.canHear() ?? false,
           canSpeak: kernel.get<NyxVoiceService>('voice')?.canSpeak() ?? false,

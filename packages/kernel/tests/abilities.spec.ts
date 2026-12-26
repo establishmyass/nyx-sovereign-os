@@ -47,6 +47,18 @@ describe('a slot', () => {
     expect(slot.troubleOf(maker('busy'))).toBeUndefined()
   })
 
+  it('keeps the longest rest that one asked for, when several questions were on their way at once', async () => {
+    vi.useFakeTimers()
+    const slot = new Slot({ id: 'x', secret: () => undefined }, [maker('busy'), maker('good')])
+    const asked: string[] = []
+    const waits = [60_000, 0]
+    const ask = async ({ id }: SlotMaker): Promise<number> => { asked.push(id); if (id === 'busy') throw new Refusal('Too much for now.', { waitMs: waits.shift() ?? 0 }); return 42 }
+    await Promise.all([slot.firstOf(ask), slot.firstOf(ask)])
+    asked.length = 0
+    await slot.firstOf(ask)
+    expect(asked).toEqual(['good'])
+  })
+
   it('knows when the first one keeps failing, and not after one bad minute', async () => {
     vi.useFakeTimers()
     const secrets: Record<string, string> = { A_KEY: 'old' }
@@ -55,6 +67,7 @@ describe('a slot', () => {
     const ask = async ({ id }: SlotMaker): Promise<number> => { if (id === 'a') throw error; return 42 }
     await Promise.all([slot.firstOf(ask), slot.firstOf(ask), slot.firstOf(ask), slot.firstOf(ask)])
     expect(slot.failing).toBeUndefined()
+    expect(slot.lastingTroubleOf(withKey('a'))).toBeUndefined()
     vi.advanceTimersByTime(11 * 60_000)
     await slot.firstOf(ask)
     expect(slot.failing).toMatchObject({ maker: { id: 'a' }, trouble: { words: 'A is away.' } })
