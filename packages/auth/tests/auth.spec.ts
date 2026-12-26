@@ -245,8 +245,16 @@ describe('@nyx-os/auth', () => {
   it('refuses requests that another website sends', async () => {
     await boot()
     const { cookie } = await setUp()
-    for (const headers of [{ origin: 'https://evil.example' }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }] as Record<string, string>[]) {
-      expect((await fetch(`${http.baseUrl}/api/private`, { method: 'POST', headers: { cookie, ...headers } })).status).toBe(403)
+    for (const headers of [
+      { origin: 'https://evil.example' },
+      { origin: 'null' },
+      { 'sec-fetch-site': 'cross-site' },
+      { 'sec-fetch-site': 'same-site' },
+      { referer: 'https://evil.example/page' },
+      { origin: 'https://evil.example', authorization: 'Basic dGVzdDp0ZXN0' },
+      { origin: 'https://evil.example', authorization: 'Bearer invalid-token' },
+    ] as Record<string, string>[]) {
+      expect((await fetch(`${http.baseUrl}/api/private`, { method: 'POST', headers: { cookie, ...headers } })).status, JSON.stringify(headers)).toBe(403)
       expect((await post('sign-in', { password: PASSWORD, code: newCode() }, headers)).status).toBe(403)
     }
     expect((await fetch(`${http.baseUrl}/api/private`, { method: 'POST', headers: { cookie, origin: http.baseUrl } })).status).toBe(200)

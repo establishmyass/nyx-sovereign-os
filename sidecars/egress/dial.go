@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -48,7 +49,7 @@ var statusOf = map[string]int{
 
 var insideNetworks = func() (networks []netip.Prefix) {
 	for _, text := range strings.Fields(`0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24
-		192.168.0.0/16 198.18.0.0/15 224.0.0.0/3 168.63.129.16/32 ::/96 64:ff9b:1::/48 fc00::/7 fe80::/10 ff00::/8`) {
+		192.168.0.0/16 198.18.0.0/15 224.0.0.0/3 168.63.129.16/32 ::/96 ::ffff:0:0:0/96 64:ff9b:1::/48 fc00::/7 fe80::/10 ff00::/8`) {
 		networks = append(networks, netip.MustParsePrefix(text))
 	}
 	return networks
@@ -76,12 +77,15 @@ func isHostersOwn(ip netip.Addr) bool {
 func meantBy(ip netip.Addr) netip.Addr {
 	ip = ip.Unmap().WithZone("")
 	if ip.Is6() {
-		bytes := ip.As16()
-		if bytes[0] == 0x20 && bytes[1] == 0x02 {
-			return netip.AddrFrom4([4]byte(bytes[2:6]))
+		raw := ip.As16()
+		if raw[0] == 0x20 && raw[1] == 0x02 {
+			return netip.AddrFrom4([4]byte(raw[2:6]))
 		}
-		if netip.MustParsePrefix("64:ff9b::/96").Contains(ip) {
-			return netip.AddrFrom4([4]byte(bytes[12:16]))
+		if netip.MustParsePrefix("64:ff9b::/96").Contains(ip) || netip.MustParsePrefix("64:ff9b:1::/48").Contains(ip) {
+			return netip.AddrFrom4([4]byte(raw[12:16]))
+		}
+		if netip.MustParsePrefix("::/96").Contains(ip) || netip.MustParsePrefix("::ffff:0:0:0/96").Contains(ip) {
+			return netip.AddrFrom4([4]byte(raw[12:16]))
 		}
 	}
 	return ip
@@ -155,7 +159,17 @@ func dialProxy(ctx context.Context, proxy *Proxy, host string, port int) (net.Co
 	down := func() error {
 		return refuse("proxy-down", "The proxy %q can't be reached, so %s was not opened. Nothing went out another way.", proxy.Name, host)
 	}
-	conn, err := (&net.Dialer{Timeout: dialTime}).DialContext(ctx, "tcp", net.JoinHostPort(proxy.Host, strconv.Itoa(proxy.Port)))
+	proxyDialer := &net.Dialer{
+		Timeout: dialTime,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			at, err := netip.ParseAddrPort(address)
+			if err != nil || isHostersOwn(at.Addr()) {
+				return leadsInside(proxy.Host)
+			}
+			return nil
+		},
+	}
+	conn, err := proxyDialer.DialContext(ctx, "tcp", net.JoinHostPort(proxy.Host, strconv.Itoa(proxy.Port)))
 	if err != nil {
 		return nil, down()
 	}
@@ -227,7 +241,8 @@ func askConnect(conn net.Conn, proxy *Proxy, host string, port int) (net.Conn, e
 	if _, err := io.WriteString(conn, ask+"\r\n"); err != nil {
 		return nil, err
 	}
-	reader := bufio.NewReader(conn)
+	limited := io.LimitReader(conn, mostHeaders)
+	reader := bufio.NewReader(limited)
 	answer, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		return nil, err
@@ -238,7 +253,14 @@ func askConnect(conn net.Conn, proxy *Proxy, host string, port int) (net.Conn, e
 	case answer.StatusCode < 200 || answer.StatusCode > 299:
 		return nil, targetRefused(proxy, host)
 	}
-	return &readAhead{Conn: conn, reader: reader}, nil
+	if buffered := reader.Buffered(); buffered > 0 {
+		early := make([]byte, buffered)
+		if _, err := io.ReadFull(reader, early); err != nil {
+			return nil, err
+		}
+		return &readAhead{Conn: conn, reader: io.MultiReader(bytes.NewReader(early), conn)}, nil
+	}
+	return conn, nil
 }
 
 // askSocks speaks SOCKS5 (RFC 1928, and RFC 1929 for the sign-in).

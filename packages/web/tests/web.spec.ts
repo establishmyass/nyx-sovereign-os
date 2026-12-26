@@ -155,4 +155,13 @@ describe('@nyx-os/web', () => {
     expect(arrRes.status).toBe(400)
     expect(await arrRes.json()).toEqual({ ok: false, error: 'invalid_json' })
   })
+
+  it('excludes root shell files from anonymous /app/ static prefix and handles malformed /share/ URIs cleanly', async () => {
+    for (const leaked of ['/app/index.html', '/app/sw.js', '/app/manifest.webmanifest']) {
+      expect((await fetch(`${http.baseUrl}${leaked}`)).status, leaked).toBe(404)
+    }
+    const badShare = await fetch(`${http.baseUrl}/share/%E0%A4%A`)
+    expect(badShare.status).toBe(403)
+    expect(badShare.headers.get('content-type')).toContain('text/html')
+  })
 })

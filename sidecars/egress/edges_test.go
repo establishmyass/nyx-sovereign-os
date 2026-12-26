@@ -296,3 +296,50 @@ func TestHeadersHaveALimit(t *testing.T) {
 		t.Errorf("%d", code)
 	}
 }
+
+func TestIPv6HostersOwnAndFailClosedInspection(t *testing.T) {
+	for _, raw := range []string{
+		"::ffff:169.254.169.254",
+		"::ffff:a83f:8110",
+		"::ffff:6464:64c8",
+		"64:ff9b::a9fe:a9fe",
+		"64:ff9b:1::a9fe:a9fe",
+		"2002:a9fe:a9fe::1",
+		"::a9fe:a9fe",
+		"::ffff:0:169.254.169.254",
+		"fd00:ec2::254",
+		"fd20:ce::254",
+	} {
+		ip := netip.MustParseAddr(raw)
+		if !isHostersOwn(ip) {
+			t.Errorf("expected isHostersOwn(%s) to be true", raw)
+		}
+	}
+
+	// Partial HTTP request closed before header completion must fail closed.
+	client, server := net.Pipe()
+	go func() {
+		io.WriteString(client, "GET / HTTP/1.1")
+		client.Close()
+	}()
+	if _, _, err := firstWords(server, time.Second); err == nil {
+		t.Error("expected incomplete plain HTTP request to fail closed")
+	}
+	server.Close()
+
+	// Bare IP CONNECT to a webPort with no SNI/Host must fail closed when domain rules exist.
+	thisComputerIsOutside(t)
+	siteSrv, visits := site(t, false)
+	port := siteSrv.Listener.Addr().(*net.TCPAddr).Port
+	w := start(t, settingsWith([]Proxy{proxyAt("http", 9)}, Rule{To: []string{"preset:ai"}, Via: "home"}))
+	w.webPorts = []int{port}
+	_, _, conn, reader := w.line("workspace", "127.0.0.1:"+strconv.Itoa(port))
+	io.WriteString(conn, "RAW-NON-HTTP-PAYLOAD\r\n")
+	if _, err := reader.ReadByte(); err != io.EOF {
+		t.Errorf("expected unnamed bare-IP webPort connection to be closed, got %v", err)
+	}
+	conn.Close()
+	if visits.Load() != 0 {
+		t.Errorf("expected 0 visits on unnamed bare-IP webPort connection, got %d", visits.Load())
+	}
+}

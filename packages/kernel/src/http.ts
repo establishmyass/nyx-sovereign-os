@@ -207,6 +207,10 @@ export class NyxHttpServer {
   /** Replace the static token as the key to every `auth: 'required'` route. */
   setAuthenticator(authenticator: HttpAuthenticator | undefined): void {
     this.authenticator = authenticator
+    if (this.watchTimer !== undefined) {
+      clearInterval(this.watchTimer)
+      this.watchTimer = undefined
+    }
   }
 
   /** The signed-in principal of a request, once the server has checked it. */
@@ -224,16 +228,33 @@ export class NyxHttpServer {
     return this.trustProxy && String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)?.trim() === 'https'
   }
 
-  /** False when another website's page sent the request. */
+  /** False when another website's page (or cross-scheme/same-site sibling origin) sent the request. */
   isSameOrigin(req: IncomingMessage): boolean {
-    if (req.headers['sec-fetch-site'] === 'cross-site') return false
+    const secFetchSite = req.headers['sec-fetch-site']
+    if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') return false
+    const expectedProtocol = this.isHttps(req) ? 'https:' : 'http:'
+    const expectedHost = req.headers.host
     const origin = req.headers.origin
-    if (origin === undefined) return true
-    try {
-      return new URL(origin).host === req.headers.host
-    } catch {
-      return false
+    if (origin !== undefined) {
+      if (expectedHost === undefined) return false
+      try {
+        const parsed = new URL(origin)
+        return parsed.host === expectedHost && parsed.protocol === expectedProtocol
+      } catch {
+        return false
+      }
     }
+    const referer = req.headers.referer
+    if (referer !== undefined) {
+      if (expectedHost === undefined) return false
+      try {
+        const parsed = new URL(referer)
+        return parsed.host === expectedHost && parsed.protocol === expectedProtocol
+      } catch {
+        return false
+      }
+    }
+    return true
   }
 
   /** Cut every open answer of a principal, such as a live stream on a device that was removed. */
@@ -290,22 +311,41 @@ export class NyxHttpServer {
     })
   }
 
-  /** Who is asking, by the authenticator that is in charge. */
-  authenticate(req: IncomingMessage): HttpPrincipal | undefined {
+  private authenticateWithVia(req: IncomingMessage): { readonly principal: HttpPrincipal; readonly via: 'bearer' | 'cookie' } | undefined {
     const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization?.trim() ?? '')?.[1]?.trim()
     const cookie = parseCookieHeader(req.headers.cookie)[SESSION_COOKIE]
     if (this.authenticator !== undefined) {
-      return this.authenticator.authenticate({
-        ...(cookie === undefined ? {} : { cookie }),
-        ...(bearer === undefined ? {} : { bearer }),
-      }, req)
+      if (bearer !== undefined) {
+        const byBearer = this.authenticator.authenticate({ bearer }, req)
+        if (byBearer !== undefined) return { principal: byBearer, via: 'bearer' }
+      }
+      if (cookie !== undefined) {
+        const byCookie = this.authenticator.authenticate({ cookie }, req)
+        if (byCookie !== undefined) return { principal: byCookie, via: 'cookie' }
+      }
+      return undefined
     }
-    const known = [bearer, cookie].some(value => value !== undefined && safeEqualString(value, this.authTokenValue))
-    return known ? { id: 'launch-token', name: 'launch token' } : undefined
+    if (bearer !== undefined && safeEqualString(bearer, this.authTokenValue)) {
+      return { principal: { id: 'launch-token', name: 'launch token' }, via: 'bearer' }
+    }
+    if (cookie !== undefined && safeEqualString(cookie, this.authTokenValue)) {
+      return { principal: { id: 'launch-token', name: 'launch token' }, via: 'cookie' }
+    }
+    return undefined
+  }
+
+  /** Who is asking, by the authenticator that is in charge. */
+  authenticate(req: IncomingMessage): HttpPrincipal | undefined {
+    return this.authenticateWithVia(req)?.principal
   }
 
   /** The static token, for a server without an authenticator. Guessing it is slowed down per address. */
-  private checkLaunchToken(req: IncomingMessage, res: ServerResponse, url: URL): HttpPrincipal | undefined {
+  private checkLaunchToken(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    method: string,
+  ): { readonly principal: HttpPrincipal; readonly via: 'bearer' | 'cookie' | 'query' } | undefined {
     const ip = this.clientIp(req)
     const now = Date.now()
     const failures = this.failedAuth.get(ip)
@@ -313,15 +353,17 @@ export class NyxHttpServer {
       writeJson(res, 429, { ok: false, error: 'too_many_failed_auth_attempts' }, { 'retry-after': '60' })
       return undefined
     }
-    const queryToken = url.searchParams.get('token')
+    const queryToken = method === 'GET' ? url.searchParams.get('token') : null
     if (queryToken !== null && safeEqualString(queryToken, this.authTokenValue)) {
-      res.setHeader('set-cookie', `${SESSION_COOKIE}=${encodeURIComponent(this.authTokenValue)}; HttpOnly; SameSite=Strict; Path=/`)
-      return { id: 'launch-token', name: 'launch token' }
-    }
-    const principal = this.authenticate(req)
-    if (principal !== undefined) {
       this.failedAuth.delete(ip)
-      return principal
+      const secureFlag = this.isHttps(req) ? '; Secure' : ''
+      res.setHeader('set-cookie', `${SESSION_COOKIE}=${encodeURIComponent(this.authTokenValue)}; HttpOnly; SameSite=Strict; Path=/${secureFlag}`)
+      return { principal: { id: 'launch-token', name: 'launch token' }, via: 'query' }
+    }
+    const verified = this.authenticateWithVia(req)
+    if (verified !== undefined) {
+      this.failedAuth.delete(ip)
+      return verified
     }
     if (failures === undefined || now - failures.windowStart >= 60_000) {
       if (this.failedAuth.size >= 1024) {
@@ -340,12 +382,17 @@ export class NyxHttpServer {
     this.principals.set(req, principal)
     this.openAnswers.set(res, principal)
     res.once('close', () => { this.openAnswers.delete(res) })
-    const { authenticator } = this
-    if (authenticator === undefined || this.watchTimer !== undefined) return
+    if (this.authenticator === undefined || this.watchTimer !== undefined) return
     // A device can also be removed from the command line, which is another process.
     this.watchTimer = setInterval(() => {
+      const auth = this.authenticator
+      if (auth === undefined) return
       for (const [open, owner] of this.openAnswers) {
-        if (!authenticator.isCurrent(owner)) open.destroy()
+        try {
+          if (!auth.isCurrent(owner)) open.destroy()
+        } catch {
+          open.destroy()
+        }
       }
     }, 5000)
     this.watchTimer.unref()
@@ -377,10 +424,10 @@ export class NyxHttpServer {
       return
     }
     if (matched.auth === 'required') {
-      const principal = this.authenticator === undefined
-        ? this.checkLaunchToken(req, res, url)
-        : this.authenticate(req)
-      if (principal === undefined) {
+      const verified = this.authenticator === undefined
+        ? this.checkLaunchToken(req, res, url, method)
+        : this.authenticateWithVia(req)
+      if (verified === undefined) {
         if (res.writableEnded) return
         const isVisit = method === 'GET' && String(req.headers.accept ?? '').includes('text/html')
         if (isVisit && this.authenticator?.onSignedOutVisit?.(req, res, url) === true) return
@@ -388,11 +435,11 @@ export class NyxHttpServer {
         return
       }
       const changesSomething = method !== 'GET' && method !== 'HEAD'
-      if (changesSomething && req.headers.authorization === undefined && !this.isSameOrigin(req)) {
+      if (changesSomething && verified.via !== 'bearer' && !this.isSameOrigin(req)) {
         writeJson(res, 403, { ok: false, error: 'other_website' })
         return
       }
-      this.follow(req, res, principal)
+      this.follow(req, res, verified.principal)
     }
     try {
       await matched.handler(req, res, url)

@@ -44,6 +44,66 @@ function matchesHost(hostname: string, pattern: string): boolean {
   return h === p
 }
 
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+
+const FORBIDDEN_CALLER_HEADERS = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'proxy-authorization',
+  'proxy-connection',
+  'upgrade',
+  'te',
+  'trailer',
+])
+
+function buildScrubPatterns(secrets: readonly string[]): string[] {
+  const variants = new Set<string>()
+  for (const secret of secrets) {
+    if (secret.length < 6) continue
+    variants.add(secret)
+    const encoded = encodeURIComponent(secret)
+    if (encoded.length >= 6) variants.add(encoded)
+    const b64 = Buffer.from(secret, 'utf8').toString('base64')
+    if (b64.length >= 6) variants.add(b64)
+  }
+  return [...variants].sort((a, b) => b.length - a.length)
+}
+
+function scrubText(text: string, patterns: readonly string[]): string {
+  let out = text
+  for (const pat of patterns) {
+    if (out.includes(pat)) {
+      out = out.replaceAll(pat, '[REDACTED_SECRET]')
+    }
+  }
+  return out
+}
+
+async function readBoundedResponseText(res: Response, maxBytes: number): Promise<string> {
+  if (res.body === null) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new Error(`EgressSecretsProxy blocked response exceeding ${maxBytes} bytes.`)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
 /**
  * Host-side proxy that resolves secret references strictly for allowlisted hosts,
  * refuses redirects to prevent credential leakage, and scrubs echoed secrets from responses.
@@ -81,6 +141,9 @@ export class EgressSecretsProxy {
     if (parsed.protocol !== 'https:') {
       throw new Error(`EgressSecretsProxy requires HTTPS for credentialed egress (got "${parsed.protocol}").`)
     }
+    if (parsed.username !== '' || parsed.password !== '') {
+      throw new Error('EgressSecretsProxy rejected URL with embedded credentials.')
+    }
 
     const method = (request.method ?? 'GET').toUpperCase()
     const matched = this.bindings.filter(b =>
@@ -91,7 +154,22 @@ export class EgressSecretsProxy {
       throw new Error(`EgressSecretsProxy blocked request: host "${parsed.hostname}" has no allowlisted secret binding.`)
     }
 
-    const headers: Record<string, string> = { ...request.headers }
+    const boundHeaderNamesLower = new Set(matched.map(b => b.headerName.toLowerCase()))
+    const headers: Record<string, string> = {}
+    const seenCallerLower = new Set<string>()
+    if (request.headers !== undefined) {
+      for (const [rawKey, value] of Object.entries(request.headers)) {
+        const lower = rawKey.trim().toLowerCase()
+        if (lower === '' || FORBIDDEN_CALLER_HEADERS.has(lower) || boundHeaderNamesLower.has(lower)) continue
+        if (/[\r\n]/.test(rawKey) || /[\r\n]/.test(value)) {
+          throw new Error(`EgressSecretsProxy rejected invalid header "${rawKey}".`)
+        }
+        if (seenCallerLower.has(lower)) continue
+        seenCallerLower.add(lower)
+        headers[lower] = value
+      }
+    }
+
     const injectedValues: string[] = []
     for (const binding of matched) {
       const secret = this.resolveSecret(binding.secretName)?.trim()
@@ -102,33 +180,26 @@ export class EgressSecretsProxy {
       injectedValues.push(secret)
     }
 
+    const scrubPatterns = buildScrubPatterns(injectedValues)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120_000, request.timeoutMs ?? 30_000)))
     try {
       const res = await this.fetcher(parsed, {
         method,
         headers,
+        redirect: 'manual',
         ...(request.body !== undefined ? { body: request.body } : {}),
         signal: controller.signal,
       })
-      if (res.status >= 300 && res.status < 400) {
+      if (res.redirected || (res.status >= 300 && res.status < 400)) {
+        await res.body?.cancel().catch(() => {})
         throw new Error(`EgressSecretsProxy blocked redirect (${res.status}) to prevent credential leakage.`)
       }
-      let body = await res.text()
-      for (const secret of injectedValues) {
-        if (secret.length >= 6 && body.includes(secret)) {
-          body = body.replaceAll(secret, '[REDACTED_SECRET]')
-        }
-      }
+      const rawBody = await readBoundedResponseText(res, MAX_RESPONSE_BYTES)
+      const body = scrubText(rawBody, scrubPatterns)
       const resHeaders: Record<string, string> = {}
       res.headers.forEach((value, key) => {
-        let safeVal = value
-        for (const secret of injectedValues) {
-          if (secret.length >= 6 && safeVal.includes(secret)) {
-            safeVal = safeVal.replaceAll(secret, '[REDACTED_SECRET]')
-          }
-        }
-        resHeaders[key] = safeVal
+        resHeaders[key] = scrubText(value, scrubPatterns)
       })
       return { status: res.status, ok: res.ok, headers: resHeaders, body }
     } finally {

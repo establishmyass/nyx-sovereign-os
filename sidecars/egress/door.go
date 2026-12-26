@@ -228,7 +228,7 @@ func (d *theDoor) connect(answer http.ResponseWriter, ask *http.Request) {
 		return
 	}
 	// A bare number says nothing about the site behind it, so its line opens only after the program said the name.
-	_, notANumber := netip.ParseAddr(host)
+	parsedAddr, notANumber := netip.ParseAddr(host)
 	waitsForName := notANumber == nil && d.router.hasRules()
 	var far *keptLine
 	if waitsForName {
@@ -260,15 +260,19 @@ func (d *theDoor) connect(answer http.ResponseWriter, ask *http.Request) {
 	var name string
 	if waitsForName {
 		patience := time.Second
-		if slices.Contains(d.router.webPorts, port) {
+		isWebPort := slices.Contains(d.router.webPorts, port)
+		if isWebPort {
 			// Nobody needs a line there for a program that says nothing.
 			patience = 0
 			near.SetReadDeadline(time.Now().Add(speakTime))
 		}
 		first, name, err = d.checkedFirstWords(from, host, patience)
 		near.SetReadDeadline(time.Time{})
-		if err == nil && patience == 0 && len(first) == 0 {
+		if err == nil && isWebPort && len(first) == 0 {
 			return
+		}
+		if err == nil && isWebPort && name == "" && !(d.from.mayBeInside && isInside(parsedAddr)) {
+			err = refuse("other-name", "A program connected to %s without saying which site it meant, so its line was closed.", host)
 		}
 		if err == nil {
 			// The server ends the request's own time once its line was taken, so this has another one.
@@ -341,7 +345,7 @@ func (d *theDoor) checkedFirstWords(from net.Conn, host string, patience time.Du
 	}
 	name, err := readHost(said)
 	if err != nil {
-		return first, "", nil
+		return nil, "", refuse("other-name", "A program said a site name that isn't clear, so its line was closed.")
 	}
 	return first, name, d.mustGoTheSameWay(host, name)
 }
@@ -403,15 +407,20 @@ func firstWords(from net.Conn, patience time.Duration) (first []byte, name strin
 		}
 		return listener.heard, name, nil
 	}
+	var readErr error
 	for isPlainRequest(first) && !hasWholeHead(first) && len(first) < mostFirstWords {
 		count, err := from.Read(piece)
 		first = append(first, piece[:count]...)
 		if err != nil {
+			readErr = err
 			break
 		}
 	}
-	if !isPlainRequest(first) || !bytes.Contains(first, []byte("\n")) {
+	if !isPlainRequest(first) {
 		return first, "", nil
+	}
+	if readErr != nil || !hasWholeHead(first) || !bytes.Contains(first, []byte("\n")) {
+		return nil, "", refuse("other-name", "A program said something that isn't clear, so its line was closed.")
 	}
 	ask, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(first)))
 	if err != nil || ask.ProtoMajor != 1 {
