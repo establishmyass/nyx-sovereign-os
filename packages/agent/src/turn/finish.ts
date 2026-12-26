@@ -44,7 +44,9 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
   else if (answer.calls.length === 0 && CUT_SHORT.test(answer.stopReason)) add(CUT_SHORT_NOTE)
   else if (turn.saidNothing) add(NOTHING_SAID)
 
-  turn.text = text
+  // Whoever reads the answer later, in the app or in Telegram, finds the page behind each claim.
+  const shown = turn.req.spoken === true ? text : parts.sources.link(session.id, text)
+  turn.text = shown
   // A thought that went round in circles is worth nothing, and reading it again could start the next one.
   const thinking = answer.wasStuck === 'thinking' ? '' : answer.thinking
   turn.thinking += thinking
@@ -52,7 +54,7 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
   parts.sentinel?.noteHerWords(session.id, text)
   const saved = ctx.keep(run, {
     role: 'assistant',
-    content: text,
+    content: shown,
     ...(thinking === '' ? {} : { thinking }),
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
     routeUsed: turn.routeUsed,

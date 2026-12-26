@@ -102,7 +102,7 @@ describe('what she knows about her own tools', () => {
       'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'mesh_iot_control', 'server_change', 'server_look',
     ])
     expect(missing.get('browser')).toContain('--remote-debugging-port')
-    expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toContain('only DuckDuckGo')
+    expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toBe('Keenable, then DuckDuckGo')
   })
 
   it('shows everything that she can do in one short text, also what this setup can\'t give her', async () => {
@@ -138,7 +138,7 @@ describe('what she knows about her own tools', () => {
     expect(text).toContain('mail_draft, mail_organize, mail_read, mail_search now: lan@example.com, nyx@example.org (your own)')
     expect(text).toContain('Missing for calendar_draft, calendar_remove: The connected calendar is only a link')
     expect(text).toContain('browser now: saved logins for shop.example')
-    expect(text).toContain('web_search now: Tavily, then DuckDuckGo')
+    expect(text).toContain('web_search now: Tavily, then Keenable, then DuckDuckGo')
     expect(text).toContain('connector_execute now: github')
     expect(text).toContain('mesh_list_nodes now: Home PC (idle)')
     expect(text).not.toMatch(/a-password-1|tavily-key|github-token/)

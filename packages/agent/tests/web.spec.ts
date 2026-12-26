@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { PAGE_READERS, SEARCH_MAKERS, readDuckDuckGo } from '@nyx-os/adapters'
 import { Slot, extractReadableHtml, type NyxKernel } from '@nyx-os/kernel'
+import { SourceBook } from '../src/sources.ts'
 import { assertSafeExternalUrl, createWebTools } from '../src/weapons/web.ts'
 
 const DUCK = `<div class="serp__results">
@@ -18,6 +19,7 @@ describe('the web', () => {
     const list = createWebTools({
       search: new Slot({ id: 'search', secret: name => secrets[name] }, SEARCH_MAKERS),
       reader: new Slot({ id: 'reader', secret: name => secrets[name] }, PAGE_READERS),
+      sources: new SourceBook(),
       fetchFn: (async (input: URL | string, init?: RequestInit) => {
         calls.push({ url: String(input), init })
         const reply = replies(String(input))
@@ -34,14 +36,38 @@ describe('the web', () => {
       { title: 'Austin weather \'26', url: 'https://weather.example/austin?days=3', extract: 'Sunny, 18°C & dry' },
       { title: 'Second', url: 'https://second.example/', extract: '' },
     ])
-    const run = tools(() => page(DUCK))
-    expect(await run('web_search', { query: 'austin weather', recent: 'week' })).toMatchObject({ searchedWith: 'DuckDuckGo', results: [{ url: 'https://weather.example/austin?days=3' }, {}] })
-    expect(String(calls[0]?.init?.body)).toBe('q=austin+weather&df=w')
+    // Keenable is asked first, and when it has a limit, the page of DuckDuckGo.
+    const run = tools(url => url.includes('keenable') ? new Response('{}', { status: 429 }) : page(DUCK))
+    expect(await run('web_search', { query: 'austin weather', recent: 'week' })).toMatchObject({ searchedWith: 'DuckDuckGo', results: [{ source: 's1', url: 'https://weather.example/austin?days=3' }, { source: 's2' }], problems: ['Keenable got too many searches for now.'] })
+    expect(calls[0]?.url).toBe('https://api.keenable.ai/v1/search/public')
+    expect(String(calls[1]?.init?.body)).toBe('q=austin+weather&df=w')
+  })
+
+  it('searches several phrases side by side, and gives a page the same id each time', async () => {
+    const found: Record<string, string[]> = { one: ['https://a.example/', 'https://both.example/'], two: ['https://b.example/', 'https://both.example/'] }
+    const run = tools((url) => {
+      if (!url.includes('keenable')) return page('<p>Tea is green.</p>')
+      const { query } = JSON.parse(String(calls.at(-1)?.init?.body)) as { query: string }
+      return Response.json({ results: (found[query] ?? []).map(address => ({ title: address, url: address, snippet: query })) })
+    })
+    const { results, searchedWith } = await run('web_search', { query: 'one', also: ['two', 'One ', '', 'three', 'four', 'five'] })
+    expect(calls.filter(({ url }) => url.includes('keenable')).map(call => (JSON.parse(String(call.init?.body)) as { query: string }).query)).toEqual(['one', 'two', 'three', 'four'])
+    expect(searchedWith).toBe('Keenable')
+    expect(results.map(({ source, url }: { source: string, url: string }) => [source, url])).toEqual([['s1', 'https://both.example/'], ['s2', 'https://a.example/'], ['s3', 'https://b.example/']])
+    expect((await run('web_search', { query: 'two' })).results.map(({ source }: { source: string }) => source)).toEqual(['s3', 's1'])
+    expect((await run('web_fetch', { url: 'https://8.8.8.8/tea#part' })).source).toBe('s4')
+    expect((await run('web_fetch', { url: 'https://8.8.8.8/tea' })).source).toBe('s4')
+  })
+
+  it('says why nobody could read a page that turns her away', async () => {
+    const run = tools(url => url.includes('keenable') ? Response.json({ code: 'public_rate_limit_hourly' }, { status: 429 }) : new Response('no', { status: 403, headers: { 'content-type': 'text/html' } }))
+    expect(await run('web_fetch', { url: 'https://8.8.8.8/news' })).toMatchObject({ ok: false, problems: ['Keenable read too many pages for now.'] })
   })
 
   it('uses the owner\'s own server first, and goes on with the next one when something fails', async () => {
     const secrets = { SEARXNG_URL: 'http://192.168.1.20:8888', BRAVE_API_KEY: 'brave-key', TAVILY_API_KEY: 'tavily-key' }
     const run = tools((url) => {
+      if (url.includes('keenable')) throw new Error('She asks what the owner set up first.')
       if (url.startsWith('http://192')) return new Error('connect refused')
       if (url.includes('brave')) return new Response('no', { status: 429 })
       return Response.json({ results: [{ title: 'T', url: 'https://t.example', content: 'words' }] })
@@ -57,7 +83,7 @@ describe('the web', () => {
     const found = await tools(() => page('<html>Please prove that you are human</html>'))('web_search', { query: 'x' })
     expect(found.results).toEqual([])
     expect(found.hint).toContain('Web search')
-    expect((await tools(() => page('<div class="no-results">No results.</div>'))('web_search', { query: 'x' })).hint).toBe('Try fewer or other words.')
+    expect((await tools(url => url.includes('keenable') ? Response.json({ results: [] }) : page('<div class="no-results">No results.</div>'))('web_search', { query: 'x' })).hint).toBe('Try fewer or other words.')
   })
 
   it('reads what a page is about, with whole links, and leaves out its frame', () => {
@@ -112,9 +138,9 @@ describe('the web', () => {
   })
 
   it('gives a key only to the computer that it is for', async () => {
-    const answers = (to: string, status = 302) => (url: string): Response => url.endsWith('/search') && !url.includes('/v2/') ? new Response(null, { status, headers: { location: to } }) : Response.json({ results: [{ title: 'T', url: 'https://t.example', content: 'x' }] })
+    const answers = (to: string, status = 302) => (url: string): Response => url.includes('keenable') ? new Response('{}', { status: 429 }) : url.endsWith('/search') && !url.includes('/v2/') ? new Response(null, { status, headers: { location: to } }) : Response.json({ results: [{ title: 'T', url: 'https://t.example', content: 'x' }] })
     expect((await tools(answers('https://evil.example/search2'), { TAVILY_API_KEY: 'tavily-key' })('web_search', { query: 'x' })).results).toEqual([])
-    expect(calls.map(call => new URL(call.url).host)).toEqual(['api.tavily.com', 'html.duckduckgo.com'])
+    expect(calls.map(call => new URL(call.url).host)).toEqual(['api.tavily.com', 'api.keenable.ai', 'html.duckduckgo.com'])
     expect((await tools(answers('http://api.tavily.com/v2/other'), { TAVILY_API_KEY: 'tavily-key' })('web_search', { query: 'x' })).results).toEqual([])
     expect(await tools(answers('/v2/other', 307), { TAVILY_API_KEY: 'tavily-key' })('web_search', { query: 'x' })).toMatchObject({ searchedWith: 'Tavily', results: [{ title: 'T' }] })
     expect(calls[1]).toMatchObject({ url: 'https://api.tavily.com/v2/other', init: { method: 'POST' } })

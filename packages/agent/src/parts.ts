@@ -18,6 +18,7 @@ import type { ReceivedFiles } from './received-files.ts'
 import type { RunStore } from './runs.ts'
 import type { AgentSessionStore } from './session-store.ts'
 import type { SkillStore } from './skills.ts'
+import type { SourceBook } from './sources.ts'
 import type { TeammateStore } from './teammates.ts'
 import { FoundTools } from './tool-router.ts'
 import type { NyxAgentOptions } from './types.ts'
@@ -35,6 +36,7 @@ export class AgentParts {
   readonly teammates: TeammateStore
   readonly skills: SkillStore
   readonly library: LibraryStore
+  readonly sources: SourceBook
   readonly received: ReceivedFiles | undefined
   readonly workspace: Workspace
   readonly foundTools: FoundTools
@@ -43,7 +45,7 @@ export class AgentParts {
   /** Nyx shuts down. What goes on after the start writes nothing more. */
   isStopping = false
 
-  constructor(all: Pick<AgentParts, 'kernel' | 'options' | 'store' | 'runs' | 'teammates' | 'skills' | 'library' | 'received' | 'workspace'>) {
+  constructor(all: Pick<AgentParts, 'kernel' | 'options' | 'store' | 'runs' | 'teammates' | 'skills' | 'library' | 'sources' | 'received' | 'workspace'>) {
     this.kernel = all.kernel
     this.options = all.options
     this.store = all.store
@@ -51,6 +53,7 @@ export class AgentParts {
     this.teammates = all.teammates
     this.skills = all.skills
     this.library = all.library
+    this.sources = all.sources
     this.received = all.received
     this.workspace = all.workspace
     this.foundTools = new FoundTools(id => all.store.listMessages(id, 100).flatMap(({ toolCalls }) => toolCalls.map(({ name }) => name)))

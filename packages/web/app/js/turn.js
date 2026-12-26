@@ -203,6 +203,8 @@ export function createTurn(options = {}) {
   const steps = []
   /** Pages that she really read, with their titles. */
   const pages = new Map()
+  /** Where the ids lead that she puts behind her claims. A saved answer holds the addresses already. @type {Map<string, string>} */
+  const sources = new Map()
   /** Pages and trackers that she made or changed. @type {Map<string, [string, string]>} */
   const made = new Map()
   /** Files that she gave, by their path. @type {Map<string, [string, number]>} */
@@ -215,7 +217,7 @@ export function createTurn(options = {}) {
   const paint = () => {
     painting = 0
     if (words === undefined) return
-    const next = markdown(words.source)
+    const next = markdown(words.source, sources)
     if (words.live) next.classList.add('live')
     words.el.replaceWith(next)
     words.el = next
@@ -294,6 +296,7 @@ export function createTurn(options = {}) {
         const { file, name, size } = JSON.parse(/\{.*\}/s.exec(output)?.[0] ?? '{}')
         if (typeof file === 'string') files.set(file, [String(name), Number(size)])
       }
+      if (ok) for (const [, id = '', url = ''] of output.matchAll(/"source":\s*"(s\d+)",\s*"(?:url|finalUrl)":\s*"(https?:[^"\\]+)"/g)) sources.set(id, url)
       if (ok && step.name === 'web_fetch') {
         const url = /"finalUrl":\s*"(https?:[^"\\]+)"/.exec(output)?.[1]
         const title = /"title":\s*"((?:[^"\\]|\\.)*)"/.exec(output)?.[1]
