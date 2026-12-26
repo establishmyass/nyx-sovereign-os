@@ -4,10 +4,9 @@
  */
 
 import { extractDocumentText, isBinaryDocument, type NyxAgentService, type RunRecord, type SessionRecord } from '@nyx-os/agent'
-import type { NyxChannelsService } from '@nyx-os/channels'
 import type { NyxForgeService } from '@nyx-os/forge'
 import type { NyxGoalsService } from '@nyx-os/goals'
-import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
+import type { Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { lookOf } from './crew-routes.ts'
@@ -40,12 +39,6 @@ function rememberDocument(memory: NyxMemoryService, payload: JsonBody): { filena
     memory.remember({ key: `kb:${slug}:${i + 1}`, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, pinned: false, source: 'kb-ingest' }, OWNER)
   })
   return { filename, documentKind: kind, chars: clean.length, chunksStored: chunks.length }
-}
-
-/** The chat apps that connect with a token alone, without an address on the internet. */
-const CHAT_APPS: Readonly<Record<string, { token: string, accounts: string }>> = {
-  telegram: { token: 'TELEGRAM_BOT_TOKEN', accounts: 'TELEGRAM_ALLOWED_USER_IDS' },
-  discord: { token: 'DISCORD_BOT_TOKEN', accounts: 'DISCORD_ALLOWED_USER_IDS' },
 }
 
 export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
@@ -107,27 +100,5 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       return { count: fresh.length }
     }, 1_048_576),
     post('/api/memories/document', body => rememberDocument(memory(), body), MAX_DOCUMENT_BYTES),
-
-    post('/api/nyx/chat-app', async (body) => {
-      const channel = text(body.channel)
-      const names = Object.hasOwn(CHAT_APPS, channel) ? CHAT_APPS[channel] : undefined
-      if (names === undefined) throw new RequestError('This chat app is set up on the server.')
-      const vault = kernel.require<CredentialsVault>('vault')
-      if (body.remove === true) {
-        vault.deleteSecret(names.token)
-        if (vault.has(names.token)) throw new RequestError('This token is set on the server, so it can only be removed there.')
-      } else {
-        const token = text(body.token)
-        const accounts = [...new Set(text(body.accounts).split(/[\s,]+/).filter(Boolean))]
-        if (accounts.length === 0 || accounts.some(id => !/^\d{3,25}$/.test(id))) throw new RequestError('An ID has only digits. Put commas between more than one.')
-        if (/\s/.test(token)) throw new RequestError('A token has no spaces in it. Copy it again.')
-        if (channel === 'telegram' && token !== '' && !/^\d+:[\w-]{20,}$/.test(token)) throw new RequestError('That is not a token from @BotFather. It looks like 123456:ABC and is longer.')
-        if (token === '' && !vault.has(names.token)) throw new RequestError('Paste the token first.')
-        if (token !== '') vault.setSecret(names.token, token)
-        vault.setSecret(names.accounts, accounts.join(','))
-      }
-      await kernel.require<NyxChannelsService>('channels').reconnect(channel === 'telegram' ? 'telegram' : 'discord')
-      return {}
-    }, 16_384),
   ]
 }

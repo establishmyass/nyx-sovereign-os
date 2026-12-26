@@ -6,9 +6,9 @@
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
-import { FamilyWorkerOrchestrator, NyxAgentService, type ChatAudience } from '@nyx-os/agent'
+import { FamilyWorkerOrchestrator, NyxAgentService } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
-import { NyxChannelsService, createDefaultChannelBus, type ChannelAccessStatus, type PluggableChannelBus } from '@nyx-os/channels'
+import { NyxChannelsService, createDefaultChannelBus, sessionIn, type ChannelAccessStatus, type ChatMedia, type PluggableChannelBus } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import { NyxGoalsService } from '@nyx-os/goals'
 import { CODING_AGENTS, COMPUTER_DRIVERS, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
@@ -55,6 +55,7 @@ export interface NyxOsBootOptions {
   readonly enableTelegramPolling?: boolean
   readonly enableDiscordGateway?: boolean
   readonly enableFeishuWs?: boolean
+  readonly enableQq?: boolean
   readonly sentinelBlockOnAsk?: boolean
   readonly watchdogIntervalMs?: number
   readonly schedulerIntervalMs?: number
@@ -100,19 +101,9 @@ export interface NyxOsInstance {
   shutdown(): Promise<void>
 }
 
-/**
- * The conversation for a chat, and who can read it. Rooms get their own session ids, so a room never continues
- * a private conversation.
- */
-function chatPlace(isPrivate: boolean, app: string, place: string): { sessionId: string, audience: ChatAudience, durable: boolean } {
-  return isPrivate
-    ? { sessionId: `${app}:${place}`, audience: 'private', durable: true }
-    : { sessionId: `room:${app}:${place}`, audience: 'shared', durable: false }
-}
-
 /** Telegram gives groups a negative id. A private chat has the id of its user. */
 function telegramSessionId(chatId: string): string {
-  return chatPlace(!chatId.startsWith('-'), 'tg', chatId).sessionId
+  return sessionIn('tg', chatId, !chatId.startsWith('-'))
 }
 
 export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOsInstance> {
@@ -217,6 +208,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     enableTelegramPolling: options.enableTelegramPolling ?? true,
     enableDiscordGateway: options.enableDiscordGateway ?? options.enableTelegramPolling ?? true,
     enableFeishuWs: options.enableFeishuWs ?? options.enableTelegramPolling ?? true,
+    enableQq: options.enableQq ?? options.enableTelegramPolling ?? true,
     ...(discordCh === undefined ? {} : { discordDefaultChannelId: discordCh }),
     ...(slackCh === undefined ? {} : { slackDefaultChannel: slackCh }),
     ...(emailFrom === undefined ? {} : { emailFromAddress: emailFrom }),
@@ -302,6 +294,24 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   goals.setWorker(createGoalWorker(agent, sentinel, router))
 
+  /** What came with a message, as she can use it. A voice message is written down first. */
+  const takeMedia = async (text: string, media: readonly ChatMedia[]): Promise<{ message: string, attachments: LlmAttachment[] }> => {
+    const attachments: LlmAttachment[] = []
+    let message = text
+    for (const { kind, mimeType, dataBase64, filename } of media) {
+      if (kind !== 'audio') {
+        attachments.push({ kind, mimeType, dataBase64, ...(filename === undefined ? {} : { filename }) })
+        continue
+      }
+      const { words, why, mayGoOn } = await voice.take({ bytes: Buffer.from(dataBase64, 'base64'), mimeType })
+      if (words !== '') message = `${message}\n[Voice]: ${words}`.trim()
+      // The owner's own speech program is the only one that gets their voice. The provider of the model isn't.
+      else if (!mayGoOn) message = `${message}\n[A voice message that couldn't be turned into words. ${why}]`.trim()
+      if (mayGoOn) attachments.push({ kind, mimeType, dataBase64, ...(words === '' ? {} : { transcript: words }) })
+    }
+    return { message, attachments }
+  }
+
   // Wire Telegram multimodal voice/photo + streaming editMessageText + /stop + Sentinel & Draft inline buttons.
   channels.setTelegramHooks({
     onApprovalDecision: (code, action, actor) => sentinel.decidePending(code, action, actor),
@@ -331,32 +341,13 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       return 'Commands: /status, /fleet, /new, /stop, /approve <code>, /trust <code>, /deny <code>'
     },
     onMessage: async ({ chatId, userId, isPrivate, text, media, onProgressDelta }) => {
-      const attachments: LlmAttachment[] = []
-      let effectiveText = text
-      for (const item of media) {
-        if (item.kind === 'audio') {
-          const { words, why, mayGoOn } = await voice.take({ bytes: Buffer.from(item.dataBase64, 'base64'), mimeType: item.mimeType })
-          if (words !== '') effectiveText = `${effectiveText}\n[Voice]: ${words}`.trim()
-          // The owner's own speech program is the only one that gets their voice. The provider of the model isn't.
-          else if (!mayGoOn) effectiveText = `${effectiveText}\n[A voice message that couldn't be turned into words. ${why}]`.trim()
-          if (mayGoOn) attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64, ...(words === '' ? {} : { transcript: words }) })
-        } else if (item.kind === 'image') {
-          attachments.push({ kind: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 })
-        } else {
-          attachments.push({
-            kind: 'document',
-            mimeType: item.mimeType,
-            dataBase64: item.dataBase64,
-            ...(item.filename === undefined ? {} : { filename: item.filename }),
-          })
-        }
-      }
+      const { message, attachments } = await takeMedia(text, media)
       let streamed = ''
       const res = await agent.chat({
         sessionId: telegramSessionId(chatId),
         audience: isPrivate ? 'private' : 'shared',
         durable: isPrivate,
-        message: effectiveText,
+        message,
         ...(attachments.length > 0 ? { attachments } : {}),
         actor: `telegram:${userId}`,
         onEvent: (ev) => {
@@ -370,37 +361,13 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     },
   })
 
-  // Wire WhatsApp, Slack Events, and reactive webhook auto-wake into the autonomous agent.
-  channels.setWhatsAppHook(async (msg) => {
+  // Every other chat app: Discord, Slack, WhatsApp, Feishu, QQ and SMS.
+  channels.setChatHook(async ({ channel, sessionId, senderIds, isPrivate, text, media }) => {
+    const { message, attachments } = await takeMedia(text, media)
     const res = await agent.chat({
-      sessionId: `wa:${msg.from}`,
-      durable: true,
-      message: msg.text,
-      actor: `whatsapp:${msg.from}`,
-    })
-    return res.text
-  })
-  channels.setSlackHook(async (ev) => {
-    const res = await agent.chat({
-      ...chatPlace(ev.isDm, 'slack', ev.isDm && !ev.inThread ? ev.channel : `${ev.channel}:${ev.threadTs}`),
-      message: ev.text,
-      actor: `slack:${ev.user}`,
-    })
-    return res.text
-  })
-  channels.setFeishuHook(async (msg) => {
-    const res = await agent.chat({
-      ...chatPlace(msg.isDm, 'feishu', msg.chatId || msg.senderId),
-      message: msg.text,
-      actor: `feishu:${msg.senderId}`,
-    })
-    return res.text
-  })
-  channels.setDiscordHook(async (msg) => {
-    const res = await agent.chat({
-      ...chatPlace(msg.isDm, 'discord', msg.channelId),
-      message: msg.content,
-      actor: `discord:${msg.authorId}`,
+      sessionId, audience: isPrivate ? 'private' : 'shared', durable: isPrivate, message,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      actor: `${channel}:${senderIds[0] ?? ''}`,
     })
     return res.text
   })
@@ -415,24 +382,23 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     })
   })
   const offApproval = kernel.on<PendingImApproval>('sentinel:approval-requested', (approval) => {
-    void channels.telegram?.sendApprovalRequest(approval)
+    void channels.telegram?.sendApprovalRequest(approval).catch(() => undefined)
+    void channels.tellWaiting(approval.sessionId, `I need your yes before I go on. ${approval.reason}`).catch(() => undefined)
   })
   const offResumed = kernel.on<{ sessionId: string, actor: string, title: string, text: string }>('agent:resumed-answer', ({ sessionId, actor, title, text }) => {
     // The app hears about its own answers by itself.
     if (text.trim().length === 0 || actor.startsWith('web-')) return
-    const telegramChat = /^tg:(\d+)$/.exec(sessionId)?.[1]
-    if (telegramChat !== undefined && channels.telegram !== undefined) {
-      void channels.telegram.sendMessage(telegramChat, text).catch(() => undefined)
-    } else {
-      void pulse.notify({ title: `Finished: ${title.slice(0, 80)}`, body: text.slice(0, 600), urgency: 'normal', source: 'resumed' }).catch(() => undefined)
-    }
+    void channels.sayIn(sessionId, text).then((isSaid) => {
+      if (!isSaid) return pulse.notify({ title: `Finished: ${title.slice(0, 80)}`, body: text.slice(0, 600), urgency: 'normal', source: 'resumed' })
+    }).catch(() => undefined)
   })
   const offAuth = kernel.on<SignInEvent>('auth:event', (event) => {
     const notice = describeSignIn(event)
     void pulse.notify({ ...notice, urgency: 'high', source: 'sign-in' }).catch(() => undefined)
   })
-  const offDraft = kernel.on<ActionDraftRecord>('forge:draft-staged', (draft) => {
-    void channels.telegram?.sendDraftApprovalRequest(draft)
+  const offDraft = kernel.on<ActionDraftRecord & { readonly sessionId?: string }>('forge:draft-staged', (draft) => {
+    void channels.telegram?.sendDraftApprovalRequest(draft).catch(() => undefined)
+    void channels.tellWaiting(draft.sessionId ?? '', 'I prepared something, and it waits for your yes.').catch(() => undefined)
   })
 
   const backups = new BackupKeeper({
