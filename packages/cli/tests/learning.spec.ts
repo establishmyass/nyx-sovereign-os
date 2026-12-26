@@ -156,7 +156,7 @@ describe('learning from real work', () => {
     expect(standin.requests).toHaveLength(7)
   })
 
-  it('takes over an older home: the names, wishes and lessons stay, and the character waits for the owner\'s word', async () => {
+  it('takes over an older home: the names, wishes and lessons stay, and the character is gone', async () => {
     await boot([])
     await os.shutdown()
     await standin.close()
@@ -169,14 +169,13 @@ describe('learning from real work', () => {
     missions.close()
     rmSync(join(folder, 'home', 'settings.json'), { force: true })
     await boot([{ content: 'Hello.' }])
-    expect((await get('/api/home')).earlier).toBe('')
     expect((await get('/api/learned')).rules).toMatchObject([{ rule: 'Make a copy before a migration.', from: 'mistake', fits: 'database migration' }])
     await say('app-1', 'Hi')
     expect(system(0)).toContain('You are **Luna**')
     expect(system(0)).toContain('Answer in English.')
     expect(system(0)).not.toMatch(/warm and caring|companion|darling/i)
-    const { persona } = await post('/api/nyx/her', { character: 'drop' })
-    expect(persona).toMatchObject({ agentName: 'Luna', ownerTitle: '', customCharter: 'Answer in English.' })
-    expect((await get('/api/home')).earlier).toBe('')
+    // A title that they choose now stays, whatever it is.
+    const { persona } = await post('/api/nyx/her', { ownerTitle: 'Honey' })
+    expect(persona).toMatchObject({ agentName: 'Luna', ownerTitle: 'Honey', customCharter: 'Answer in English.' })
   })
 })

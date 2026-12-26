@@ -30,7 +30,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxPaymentsService } from '@nyx-os/payments'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService } from '@nyx-os/router'
-import { CODING_SLOT, MAIL_SLOT, MODELS_SLOT, READER_SLOT, SEARCH_SLOT, type ModelHost, type ModelHosts, type Recording } from '@nyx-os/slots'
+import { CODING_SLOT, MAIL_SLOT, READER_SLOT, SEARCH_SLOT, type Recording } from '@nyx-os/slots'
 import { NyxVoiceService } from '@nyx-os/voice'
 import { openWorkspace, type Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
@@ -39,6 +39,7 @@ import { NyxWebService } from '@nyx-os/web'
 import { holdHome, tidyRestores } from './backup.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 import { createGoalWorker } from './goal-work.ts'
+import { chosenMeaning, memoryPlaces } from './her-memory.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
 export const NYX_OS_VERSION = '4.1.0'
@@ -165,7 +166,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   const llm = await kernel.mount(new NyxLlmService())
   const memory = await kernel.mount(new NyxMemoryService({
-    path: join(dbDir, 'memory.sqlite'),
+    ...memoryPlaces(homeDir),
+    meaning: () => chosenMeaning(settings, vault),
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
@@ -262,34 +264,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   for (const maker of [...VOICE_MAKERS, geminiVoice(writeDown)]) voice.connect(maker)
   abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
   if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
-
-  // Local PC GPU hosting has been retired; use cloud or user-configured OpenAI-compatible endpoints.
-  const modelHost = (): ModelHost | undefined => abilities.isOn('own-models') ? abilities.slot<ModelHosts>(MODELS_SLOT)?.ready.flatMap(maker => maker.hosts())[0] : undefined
-  const modelHostKey = (): string => vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc'
-
-  // Searching her memory by meaning takes a small model too: the one at home, or OpenAI's. Without either she searches by words.
-  memory.setDenseEmbedder(async (text) => {
-    const host = modelHost()
-    const openaiKey = vault.resolve('OPENAI_API_KEY')
-    if (host === undefined && openaiKey === undefined) return undefined
-    const way = host === undefined
-      ? { baseUrl: vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1', model: 'text-embedding-3-small', key: openaiKey }
-      : { baseUrl: host.baseUrl, model: vault.resolve('SOVEREIGN_PC_EMBED_MODEL') ?? 'nomic-embed-text', key: modelHostKey() }
-    try {
-      const res = await fetch(`${way.baseUrl.replace(/\/+$/, '')}/embeddings`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(way.key ? { authorization: `Bearer ${way.key}` } : {}) },
-        body: JSON.stringify({ model: way.model, input: text.slice(0, 4000) }),
-        signal: AbortSignal.timeout(4000),
-      })
-      if (!res.ok) return undefined
-      const data = await res.json() as { data?: { embedding?: number[] }[] }
-      const arr = data.data?.[0]?.embedding
-      return Array.isArray(arr) && arr.length > 0 ? new Float32Array(arr) : undefined
-    } catch {
-      return undefined
-    }
-  })
 
   // What she noted after mistakes in earlier versions stands with everything else that she learned now.
   if (settings.get('lessonsMoved') !== true) {

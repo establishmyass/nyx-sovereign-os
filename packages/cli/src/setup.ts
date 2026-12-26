@@ -24,6 +24,7 @@ import { NyxRouterService } from '@nyx-os/router'
 import { AUTONOMY_PRESETS } from '@nyx-os/sentinel'
 import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
 import { CHOICE_IDS, OUTSIDE_CHOICES, OUTSIDE_SETTING, PLUGIN_PICKS, PROVIDER_TIERS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
+import { memoryPlaces } from './her-memory.ts'
 import {
   interactiveConfirm,
   interactiveSelect,
@@ -328,7 +329,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const llm = await kernel.mount(new NyxLlmService())
   const router = await kernel.mount(new NyxRouterService({ dbPath: join(state, 'router.sqlite') }))
   const memory = await kernel.mount(new NyxMemoryService({
-    path: join(state, 'memory.sqlite'),
+    ...memoryPlaces(homeDir),
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
