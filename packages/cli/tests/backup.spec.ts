@@ -1,7 +1,9 @@
+import { createCipheriv, randomBytes, scryptSync } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { totpCode, totpStep } from '@nyx-os/auth'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
@@ -139,6 +141,29 @@ describe('backups', () => {
     // Without the key of its vault, a copy would be of no use.
     writeFileSync(join(home, '.master.key'), 'b'.repeat(64))
     await expect(exportSovereignBackup({ homeDir: home, outPath: join(folder, 'copy'), passphrase: PHRASE })).rejects.toThrow('NYX_MASTER_KEY')
+  })
+
+  it('brings back a folder that only an older version made, and leaves one alone that isn\'t in the backup', async () => {
+    const parts = ['skills/a/SKILL.md', 'from-before/notes/tea.md'].flatMap((path) => {
+      const head = Buffer.from(JSON.stringify({ path, mode: 0o600, size: 4 }))
+      const length = Buffer.alloc(4)
+      length.writeUInt32BE(head.length)
+      return [length, head, Buffer.from('kept')]
+    })
+    const [salt, iv] = [randomBytes(16), randomBytes(12)]
+    const cipher = createCipheriv('aes-256-gcm', scryptSync(PHRASE, salt, 32), iv)
+    const old = join(folder, 'old.nyxbak')
+    writeFileSync(old, Buffer.concat([Buffer.from(`${JSON.stringify({ format: 'nyx-backup-v2', createdAt: 1, salt: salt.toString('base64'), iv: iv.toString('base64') })}\n`), cipher.update(gzipSync(Buffer.concat([...parts, Buffer.alloc(4)]))), cipher.final(), cipher.getAuthTag()]))
+    await importSovereignBackup({ homeDir: home, inPath: old, passphrase: PHRASE })
+    const note = join(home, 'from-before', 'notes', 'tea.md')
+    expect(readFileSync(note, 'utf8')).toBe('kept')
+
+    await boot(home)
+    await stop()
+    const copy = join(folder, 'copy.nyxbak')
+    await exportSovereignBackup({ homeDir: home, outPath: copy, passphrase: PHRASE })
+    await importSovereignBackup({ homeDir: home, inPath: copy, passphrase: PHRASE })
+    expect(readFileSync(note, 'utf8')).toBe('kept')
   })
 
   it('makes one every night, keeps seven, and makes up for a night when it was off', async () => {
