@@ -4,7 +4,7 @@
  */
 
 /** Supported outbound delivery channels. */
-export type OutboundChannelKind = 'discord' | 'slack' | 'email' | 'telegram' | 'whatsapp' | 'feishu'
+export type OutboundChannelKind = 'discord' | 'slack' | 'email' | 'telegram' | 'whatsapp' | 'feishu' | 'qq' | 'sms'
 
 /** Urgency label carried by inbound webhook events. */
 export type InboundUrgency = 'low' | 'normal' | 'high' | 'critical'
@@ -31,6 +31,8 @@ export interface ChannelStatusItem {
   readonly channel: OutboundChannelKind
   readonly configured: boolean
   readonly mode: string
+  /** Her own phone number, for SMS. */
+  readonly number?: string
 }
 
 /** Persisted inbound webhook inbox entry. */
@@ -42,24 +44,4 @@ export interface InboundInboxRecord {
   readonly urgency: InboundUrgency
   readonly payloadJson: string
   readonly receivedAt: number
-}
-
-/** Plugin configuration for `@nyx-os/channels`. */
-export interface SovereignChannelsConfig {
-  readonly dbPath: string
-  readonly inboundRoutePath: string
-  readonly inboundSecretRef: string
-  readonly discordWebhookRef: string
-  readonly discordBotTokenRef: string
-  readonly discordDefaultChannelId?: string | undefined
-  readonly slackWebhookRef: string
-  readonly slackBotTokenRef: string
-  readonly slackDefaultChannel?: string | undefined
-  readonly emailApiUrlRef: string
-  readonly emailApiKeyRef: string
-  readonly emailFromAddress?: string | undefined
-  readonly emailDefaultTo?: string | undefined
-  readonly maxBodyBytes: number
-  readonly timeoutMs: number
-  readonly registerTools: boolean
 }

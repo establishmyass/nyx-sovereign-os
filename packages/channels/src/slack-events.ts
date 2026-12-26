@@ -1,25 +1,11 @@
 /**
- * Zero-dependency Slack Events API webhook verifier (`v0=` HMAC-SHA256 + 300s replay window),
- * `app_mention` / DM parser, and threaded reply sender (`chat.postMessage`).
+ * What Slack sends to her address: the check of its signature (`v0=` HMAC-SHA256, at most five minutes old), and the
+ * messages in it.
  * @module @nyx-os/channels/slack-events
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { sendPieces } from './pieces.ts'
-
-export interface SlackInboundEvent {
-  readonly channel: string
-  readonly user: string
-  readonly text: string
-  readonly threadTs: string
-  readonly type: 'app_mention' | 'message'
-  /** A direct message to Nyx. Anything else is a room that other people read. */
-  readonly isDm: boolean
-  /** The message was written inside an existing thread. */
-  readonly inThread: boolean
-  /** Identifies the message, so that a repeated delivery can be ignored. */
-  readonly messageKey: string
-}
+import { ChatProblem, fetchFile, kindOf, sessionIn, type ChatMessage } from './chat.ts'
 
 export function verifySlackSignature(
   signingSecret: string | undefined,
@@ -39,66 +25,38 @@ export function verifySlackSignature(
   return timingSafeEqual(a, b)
 }
 
-export function parseSlackInboundEvent(payload: unknown): SlackInboundEvent | undefined {
+export function parseSlackInboundEvent(payload: unknown, way: { readonly botToken: string | undefined, readonly fetchFn: typeof fetch }): ChatMessage | undefined {
   const root = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {}
-  if (root.type !== 'event_callback') return undefined
-  const ev = typeof root.event === 'object' && root.event !== null ? root.event as Record<string, unknown> : undefined
-  if (ev === undefined) return undefined
-  // Ignore bot messages to prevent infinite self-reply loops.
+  if (root.type !== 'event_callback' || typeof root.event !== 'object' || root.event === null) return undefined
+  const ev = root.event as Record<string, unknown>
+  // Messages of bots would make her answer herself without end.
   if (typeof ev.bot_id === 'string' && ev.bot_id.length > 0) return undefined
-  if (typeof ev.subtype === 'string' && ev.subtype.length > 0) return undefined
-  const type = ev.type === 'app_mention' ? 'app_mention' : (ev.type === 'message' && ev.channel_type === 'im' ? 'message' : undefined)
-  if (type === undefined) return undefined
-  const channel = typeof ev.channel === 'string' ? ev.channel : ''
-  const user = typeof ev.user === 'string' ? ev.user : ''
-  const text = typeof ev.text === 'string' ? ev.text.replace(/<@[A-Z0-9]+>/g, '').trim() : ''
-  const threadTs = typeof ev.thread_ts === 'string' ? ev.thread_ts : (typeof ev.ts === 'string' ? ev.ts : '')
-  if (!channel || !user || !text) return undefined
-  const ts = typeof ev.ts === 'string' ? ev.ts : ''
-  const eventId = typeof root.event_id === 'string' ? root.event_id : ''
+  // Changes, removals and the like. One with a file is a message like any other.
+  if (typeof ev.subtype === 'string' && ev.subtype !== '' && ev.subtype !== 'file_share') return undefined
+  const isPrivate = ev.type === 'message' && ev.channel_type === 'im'
+  if (!isPrivate && ev.type !== 'app_mention') return undefined
+  const [channel, user, ts, threadTs] = [ev.channel, ev.user, ev.ts, ev.thread_ts].map(value => typeof value === 'string' ? value : '')
+  if (!channel || !user) return undefined
+  const thread = threadTs || ts
+  const files = Array.isArray(ev.files) ? ev.files as { url_private_download?: string, url_private?: string, mimetype?: string, name?: string }[] : []
   return {
-    channel,
-    user,
-    text,
-    threadTs,
-    type,
-    isDm: type === 'message',
-    inThread: typeof ev.thread_ts === 'string' && ev.thread_ts !== ts,
-    messageKey: ts ? `${channel}:${ts}` : eventId,
+    channel: 'slack', messageId: ts ? `${channel}:${ts}` : String(root.event_id ?? ''),
+    // In a direct message, the conversation goes on in itself unless the owner started a thread.
+    sessionId: sessionIn('slack', (isPrivate && (threadTs === '' || threadTs === ts)) || !thread ? channel : `${channel}:${thread}`, isPrivate),
+    senderIds: [user], isPrivate,
+    text: typeof ev.text === 'string' ? ev.text.replace(/<@[A-Z0-9]+>/g, '').trim() : '',
+    files: files.map(({ url_private_download: download, url_private: view, mimetype = 'application/octet-stream', name }) => ({
+      kind: kindOf(mimetype), mimeType: mimetype, ...(name === undefined ? {} : { filename: name }),
+      load: () => fetchFile(download ?? view ?? '', ['files.slack.com'], { fetchFn: way.fetchFn, headers: { authorization: `Bearer ${way.botToken ?? ''}` } }),
+    })),
   }
 }
 
-interface PostSlackThreadReplyInput {
-  readonly botToken?: string | undefined
-  readonly channel: string
-  readonly threadTs?: string | undefined
-  readonly text: string
-  readonly fetchFn?: typeof fetch | undefined
-  readonly timeoutMs?: number | undefined
-}
-
-export async function postSlackThreadReply(input: PostSlackThreadReplyInput): Promise<boolean> {
-  return sendPieces(input.text, 3900, sent => sent, text => postSlackThreadReplyPiece({ ...input, text }))
-}
-
-async function postSlackThreadReplyPiece(input: PostSlackThreadReplyInput): Promise<boolean> {
-  if (!input.botToken) return false
-  const fetchFn = input.fetchFn ?? fetch
-  const res = await fetchFn('https://slack.com/api/chat.postMessage', {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${input.botToken}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      channel: input.channel,
-      text: input.text,
-      ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
-    }),
-    signal: AbortSignal.timeout(input.timeoutMs ?? 15_000),
-  })
-  if (!res.ok) return false
-  // Slack reports most failures as HTTP 200 with `ok: false`.
-  const body = await res.json().catch(() => ({})) as { ok?: boolean }
-  return body.ok !== false
+/** Whose token this is. */
+export async function whoOnSlack(token: string, fetchFn: typeof fetch): Promise<string> {
+  const res = await fetchFn('https://slack.com/api/auth.test', { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) })
+  const said = await res.json().catch(() => ({})) as { ok?: boolean, error?: string, user?: string, bot_id?: string }
+  if (said.ok !== true) throw new ChatProblem(/auth|token|revoked|inactive/.test(said.error ?? '') ? 'Slack doesn\'t know this token. Copy the "Bot User OAuth Token", which begins with xoxb-.' : `Slack said no: ${said.error ?? `HTTP ${res.status}`}`, { isFinal: true })
+  if (said.bot_id === undefined) throw new ChatProblem('This is your own token, not the one of a bot. Copy the "Bot User OAuth Token", which begins with xoxb-.', { isFinal: true })
+  return said.user ?? ''
 }
