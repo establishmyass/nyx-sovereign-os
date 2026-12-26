@@ -124,6 +124,14 @@ describe('what Nyx asks about first', () => {
     for (const odd of ['yes', true, 1, null, { go: true }]) expect(choicesOf({ outsideSteps: odd }).messages).toBe('ask')
   })
 
+  it('asks before commands with "Approve for me", unless a container stands around them', () => {
+    const commands = (saved: Record<string, unknown>, isSeparate: boolean): string | undefined => readPolicy({ get: name => saved[name] }, isSeparate).find(item => item.id === 'commands')?.choice
+    expect(commands({ autonomyPreset: 'approve-for-me' }, false)).toBe('ask')
+    expect(commands({ autonomyPreset: 'approve-for-me' }, true)).toBe('allow')
+    expect(commands({ autonomyPreset: 'approve-for-me', policy: { commands: 'allow' } }, false)).toBe('allow')
+    expect(commands({ autonomyPreset: 'turbo' }, false)).toBe('allow')
+  })
+
   it('keeps the stricter one of two old choices, and never lets her say yes to herself', () => {
     expect(choicesOf({ policy: { remote: 'allow', home: 'allow' } }).devices).toBe('allow')
     expect(choicesOf({ policy: { remote: 'allow' } }).devices).toBe('ask')
