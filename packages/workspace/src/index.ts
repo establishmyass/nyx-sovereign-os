@@ -19,7 +19,7 @@ export { extractDocumentText, isBinaryDocument, readZipEntries, type ExtractedDo
 export { assertReadOnlySql, parseCsvRows } from './data-query.ts'
 export { assertSafeFilePath, buildSanitizedChildEnv, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './sandbox.ts'
 
-/** Open the workspace that an address names. With a door it is always the container, and never a folder of this one. */
-export function openWorkspace(address: WorkspaceAddress, options: { readonly watches?: boolean } = {}): Workspace {
-  return address.door === undefined ? new LocalWorkspace(address) : new DoorWorkspace({ root: address.root, door: address.door }, options)
+/** Open the workspace that an address names. With a door it is always the container, and never a folder of this one. `memory` is the folder that her file tools keep out of. */
+export function openWorkspace(address: WorkspaceAddress, { memory, ...options }: { readonly watches?: boolean, readonly memory?: string } = {}): Workspace {
+  return address.door === undefined ? new LocalWorkspace({ ...address, ...(memory === undefined ? {} : { memory }) }) : new DoorWorkspace({ root: address.root, door: address.door }, options)
 }
