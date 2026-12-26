@@ -83,6 +83,20 @@ describe('what each provider demands', () => {
     }
   })
 
+  it('Claude: sends thinking that it blacked out back in its place', async () => {
+    const { standin, llm } = await connect('anthropic', startClaude((_body, index) => index > 0 ? { text: 'It says one.' } : { events: [
+      { type: 'message_start', message: { usage: {} } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'redacted_thinking', data: 'blacked-out' } }, { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 't1', name: 'fs_read' } }, { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":"a.txt"}' } }, { type: 'content_block_stop', index: 1 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+    ] }))
+    await work(llm, 'anthropic/claude-opus-5-6')
+    expect(standin.asked[1]?.body.messages[1].content).toEqual([
+      { type: 'redacted_thinking', data: 'blacked-out' },
+      { type: 'tool_use', id: 't1', name: 'fs_read', input: { path: 'a.txt' } },
+    ])
+  })
+
   it('OpenAI: sends pictures and files, also as a result, and never the shape of the older way', () => {
     const endpoint = { provider: 'openai', model: 'gpt-6.3-astra', baseUrl: 'https://api.openai.com/v1' }
     const messages: LlmMessage[] = [
@@ -112,6 +126,8 @@ describe('what each provider demands', () => {
     expect(effort('openai', 'gpt-5.4', 'max')).toBe('high')
     expect(effort('openai', 'gpt-4o', 'high')).toBeUndefined()
     expect(effort('xai', 'grok-4.7', 'max')).toBe('high')
+    expect(effort('xai', 'grok-4.3', 'high')).toBe('medium')
+    expect(effort('xai', 'grok-4.3', 'low')).toBe('low')
     expect(effort('xai', 'grok-4.20-0309-non-reasoning', 'low')).toBeUndefined()
   })
 
@@ -276,5 +292,10 @@ describe('what each provider demands', () => {
     expect(llm.contextWindow('my-server/gpt-oss-20b')).toBe(131_072)
     expect(llm.contextWindow('my-server/something')).toBe(128_000)
     expect(llm.seesPictures('my-server/something')).toBe(true)
+    // Its nearest relative is blind, but the name says that it sees.
+    expect(llm.seesPictures('ollama/qwen3:8b')).toBe(false)
+    expect(llm.seesPictures('ollama/qwen3-vl:8b')).toBe(true)
+    expect(llm.seesPictures('ollama/qwen2.5vl:7b')).toBe(true)
+    expect(llm.seesPictures('zai/glm-5.3v')).toBe(true)
   })
 })

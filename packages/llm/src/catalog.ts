@@ -806,10 +806,10 @@ export function findCatalogModel(providerId: string, modelId: string): CatalogMo
   return preset.models.find(item => item.id.toLowerCase() === lower)
 }
 
-/** The name without its maker, a tag such as `:free` and a date, in small letters. `Claude-Opus-5.6` and `claude-opus-5-6` are the same model. */
+/** The name without its maker, a tag such as `:free` and a date, such as `-1214` or `-2026-12-11`, in small letters. `Claude-Opus-5.6` and `claude-opus-5-6` are the same model. */
 export function plainModelName(modelId: string): string {
   const name = modelId.trim().toLowerCase().split('/').at(-1)?.split(':')[0] ?? ''
-  return name.replace(/[^a-z0-9]+/g, '-').replace(/-(?:latest|preview|\d{4,8})$/, '')
+  return name.replace(/[^a-z0-9]+/g, '-').replace(/-(?:latest|preview|\d{4}-\d{2}-\d{2}|\d{4,8})$/, '')
 }
 
 /** What a name says about a model: its family, what kind it is, and its version. */
@@ -844,6 +844,14 @@ export function findRelative(providerId: string, modelId: string): CatalogModelS
   return known ?? (preset?.category === 'local-gpu' ? undefined : nearest(PROVIDER_PRESETS.filter(item => item.category !== 'local-gpu').flatMap(item => item.models), true))
 }
 
+/** Many models that see say so in their name, also when their nearest relative is blind: `qwen3-vl` or `glm-4.6v`. */
+const NAMED_FOR_SIGHT = /vision|omni|vl(?!lm)|\dv(?![a-z])/i
+
+/** Whether a model sees pictures. `undefined` when neither its name nor a relative says it. */
+export function seesPictures(providerId: string, modelId: string): boolean | undefined {
+  return findCatalogModel(providerId, modelId)?.vision ?? (NAMED_FOR_SIGHT.test(modelId) ? true : findRelative(providerId, modelId)?.vision)
+}
+
 export function enrichRawModelId(providerId: string, modelId: string, displayName?: string): CatalogModelSpec {
   const name = displayName?.trim() ?? ''
   const exact = findCatalogModel(providerId, modelId)
@@ -855,7 +863,7 @@ export function enrichRawModelId(providerId: string, modelId: string, displayNam
     contextWindow: relative?.contextWindow ?? 128_000,
     maxOutputTokens: relative?.maxOutputTokens ?? 65_536,
     reasoning: !/flash-lite|nano|mini-tts|embed|whisper|tts|image|video|rerank/i.test(modelId),
-    vision: relative?.vision ?? /vision|omni|vl/i.test(modelId),
+    vision: seesPictures(providerId, modelId) ?? false,
     toolCall: true,
     inputPerMillion: 0,
     outputPerMillion: 0,
