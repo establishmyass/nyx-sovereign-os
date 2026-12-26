@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
+import { SettingsStore } from '@nyx-os/kernel'
 import { HerBrowser, type BrowserAddress, type LoginBook } from '../src/index.ts'
 import { startBrowserStandin, type BrowserStandin } from './support/browser-standin.ts'
 
@@ -13,7 +14,7 @@ describe('her browser', () => {
   const folder = mkdtempSync(join(tmpdir(), 'nyx-her-browser-'))
   let standin: BrowserStandin | undefined
   let browser: HerBrowser | undefined
-  const connect = (address: BrowserAddress): HerBrowser => browser = new HerBrowser({ address, workspace: () => { throw new Error('No files here.') }, logins: { noteUse: () => undefined, isPassword: (words: string) => words === 'quiet moon' } as unknown as LoginBook })
+  const connect = (address: BrowserAddress, settings?: SettingsStore): HerBrowser => browser = new HerBrowser({ address, ...(settings === undefined ? {} : { settings: () => settings }), workspace: () => { throw new Error('No files here.') }, logins: { noteUse: () => undefined, isPassword: (words: string) => words === 'quiet moon' } as unknown as LoginBook })
 
   afterEach(async () => {
     browser?.close()
@@ -94,6 +95,35 @@ describe('her browser', () => {
     standin = await startBrowserStandin(door)
     await expect(her.look('one', false)).rejects.toThrow('no page open here')
     expect((await her.open('one', SHOP)).text).toContain('Opened shop.example.')
+  }, 15_000)
+
+  it('keeps its hands off the page that the owner has, and only off that one', async () => {
+    standin = await startBrowserStandin(join(folder, 'door'))
+    const her = connect({ door: join(folder, 'door') })
+    await her.open('one', SHOP)
+    await her.inOwnersHands('one', async () => {
+      await expect(her.look('one', false)).rejects.toThrow('The owner is using this page right now.')
+      // Another chat is not refused. It only has no page yet.
+      await expect(her.look('two', false)).rejects.toThrow('no page open here')
+    })
+    expect((await her.look('one', false)).text).toContain(SHOP)
+  })
+
+  it('finds the page of a chat again after a restart of Nyx, and leaves the other chats without one', async () => {
+    standin = await startBrowserStandin(join(folder, 'door'))
+    const settings = new SettingsStore(join(folder, 'settings.json'))
+    await connect({ door: join(folder, 'door') }, settings).open('one', SHOP)
+    browser?.close()
+    const her = connect({ door: join(folder, 'door') }, new SettingsStore(join(folder, 'settings.json')))
+    expect((await her.look('one', false)).text).toContain(SHOP)
+    await expect(her.look('two', false)).rejects.toThrow('no page open here')
+    // It takes the owner's hand there, as before.
+    expect(await her.inOwnersHands('one', async () => (await her.frame()).url)).toBe(SHOP)
+    browser?.close()
+    // After a restart of the browser too, that page is gone, and nobody gets another one for it.
+    await standin.close()
+    standin = await startBrowserStandin(join(folder, 'door'))
+    await expect(connect({ door: join(folder, 'door') }, new SettingsStore(join(folder, 'settings.json'))).look('one', false)).rejects.toThrow('no page open here')
   }, 15_000)
 
   it('shows no password that a page put into its address', async () => {

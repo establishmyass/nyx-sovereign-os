@@ -149,6 +149,7 @@ export class NyxAgentService extends BaseNyxService {
       address: this.opts.browser ?? { url: secret('NYX_CDP_URL') ?? secret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222' },
       workspace: (): Workspace => this.parts.workspace,
       logins: new LoginBook(() => kernel().require<CredentialsVault>('vault'), () => kernel().require<SettingsStore>('settings')),
+      settings: () => kernel().require<SettingsStore>('settings'),
     })
     return this.browserInstance
   }
