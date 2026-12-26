@@ -6,7 +6,6 @@ export const title = 'A computer connects with six digits, she uses an app on it
 export default async function ({ page, api, answer, until, home }) {
   answer(/make the title bold/, { toolCalls: [{ name: 'computer', arguments: { op: 'open', computer: 'computer-79', apps: ['Notes'], minutes: 10, reason: 'Make the title bold' } }] },
     { toolCalls: [{ name: 'computer', arguments: { op: 'press', target: 'b1', screen: 1 } }] }, { content: 'I started with it.' })
-  answer(/go on with the notes/, { toolCalls: [{ name: 'computer', arguments: { op: 'look' } }] }, { content: 'It is done.' })
   const pairing = { id: 'computer-79', key: '' }
   for (const size of ['phone', 'desktop']) {
     const driver = new StandinDriver()
@@ -44,8 +43,6 @@ export default async function ({ page, api, answer, until, home }) {
       await page.press('Stop her', '.talk')
       await until('The session ends', () => computer.desk.hands === 'none' && driver.listeners === 0)
       await until('The strip is gone', async () => !(await page.text()).includes('are yours.'))
-
-      driver.lacks = 'Install the package at-spi2-core, then sign in again.'
     } finally {
       await computer.close()
     }
