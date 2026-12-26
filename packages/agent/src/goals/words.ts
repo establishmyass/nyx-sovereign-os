@@ -50,6 +50,10 @@ export function turnMessage({ goal, events, cutOff }: TurnWords): string {
   ].filter(Boolean).join('\n\n')
 }
 
+/** What the turn is about, for whoever chooses the model. The limit in dollars and the rules in the message are the same for every goal. */
+export const aboutTurn = ({ goal, events, cutOff }: TurnWords): string =>
+  [goal.title, goal.wish, goal.doneWhen, goal.notes, ...news(events), ...(cutOff ?? []).map(step => step.input)].filter(Boolean).join('\n')
+
 export const NO_REPORT = 'You stopped without goal_update, so nobody knows how it stands. If something small is missing, do it now. Then call goal_update once.'
 
 export const checkMessage = (goal: Goal, claim: string, steps: readonly GoalStep[]): string => [

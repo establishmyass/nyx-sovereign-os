@@ -21,6 +21,7 @@ import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
 import { withOwnParts } from './drivers/provider-parts.ts'
 import { streamResponses } from './drivers/responses.ts'
+import { readLiveModels, type LiveModel } from './live-models.ts'
 import { LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem } from './problems.ts'
 import { movedTo } from './retry.ts'
 import {
@@ -52,6 +53,7 @@ export {
 export { buildAnthropicPayload } from './drivers/anthropic.ts'
 export { sanitizeGeminiSchema } from './drivers/gemini.ts'
 export { readArguments } from './drivers/request.ts'
+export type { LiveModel } from './live-models.ts'
 export { RETRYABLE_HTTP_STATUSES, fetchWithRetry } from './retry.ts'
 export { LASTING_PROBLEMS, LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem, type LlmProblemKind } from './problems.ts'
 export {
@@ -104,6 +106,8 @@ export class NyxLlmService extends BaseNyxService {
   private readonly customDrivers = new Map<string, StreamDriver>()
   private readonly customProviders = new Map<string, CustomProviderRecord>()
   private readonly liveModelsCache = new Map<string, DiscoveredModelsResult>()
+  /** What the providers said about their models, by provider and model. */
+  private readonly told = new Map<string, LiveModel>()
   private readonly verifiedModelAliases = new Map<string, string>()
   private readonly problems = new Map<string, LlmProblem & { readonly at: number }>()
 
@@ -127,12 +131,14 @@ export class NyxLlmService extends BaseNyxService {
 
   upsertCustomProvider(record: CustomProviderRecord): void {
     const id = record.id.trim().toLowerCase()
+    // Another address has other models.
+    if (this.customProviders.get(id)?.baseUrl !== record.baseUrl) this.forgetModels(id)
     this.customProviders.set(id, { ...record, id })
   }
 
   removeCustomProvider(id: string): boolean {
     const key = id.trim().toLowerCase()
-    this.liveModelsCache.delete(key)
+    this.forgetModels(key)
     return this.customProviders.delete(key)
   }
 
@@ -221,6 +227,44 @@ export class NyxLlmService extends BaseNyxService {
     }
   }
 
+  /** The provider as the lists of models know it, whichever of its names a route uses. */
+  providerId(provider: string): string {
+    const key = provider.trim().toLowerCase()
+    return this.customProviders.has(key) ? key : findProviderPreset(key)?.id ?? key
+  }
+
+  /** What a provider said about its models, now or before the last start. It counts before the catalog. */
+  knowModels(provider: string, models: readonly LiveModel[], at: number): DiscoveredModelsResult {
+    const key = this.providerId(provider)
+    this.forgetModels(key)
+    for (const model of models) this.told.set(`${key}/${model.id.toLowerCase()}`, model)
+    const result: DiscoveredModelsResult = { provider: key, source: 'live', fetchedAt: at, models: models.map(model => ({ ...enrichRawModelId(key, model.id), ...model })), told: models }
+    this.liveModelsCache.set(key, result)
+    return result
+  }
+
+  private forgetModels(key: string): void {
+    this.liveModelsCache.delete(key)
+    for (const name of this.told.keys()) if (name.startsWith(`${key}/`)) this.told.delete(name)
+  }
+
+  toldAbout(route: string): LiveModel | undefined {
+    const { provider, model } = splitRoute(route)
+    return this.told.get(`${this.providerId(provider)}/${model.toLowerCase()}`)
+  }
+
+  /** It gave no list. What it said before still counts, and only a provider that never answered shows the catalog. */
+  private gaveNoList(key: string, catalog: readonly CatalogModelSpec[], error: string): DiscoveredModelsResult {
+    const before = this.liveModelsCache.get(key)
+    if (before?.source !== 'live') {
+      const result: DiscoveredModelsResult = { provider: key, source: 'preset', fetchedAt: Date.now(), models: catalog, error }
+      this.liveModelsCache.set(key, result)
+      return result
+    }
+    this.liveModelsCache.set(key, { ...before, error })
+    return { provider: key, source: 'preset', fetchedAt: Date.now(), models: before.models, error }
+  }
+
   /** Fetch live `/models` list for a configured preset or custom provider, falling back to preset catalog specs. */
   async discoverProviderModels(
     providerId: string,
@@ -255,15 +299,7 @@ export class NyxLlmService extends BaseNyxService {
     const token = endpoint.apiKey
     const isLocal = preset?.keyOptional === true || !/^https:\/\//i.test(base)
     if (!token && !isLocal) {
-      const res: DiscoveredModelsResult = {
-        provider: key,
-        source: 'preset',
-        fetchedAt: Date.now(),
-        models: fallbackModels,
-        error: 'Provider credentials not configured yet',
-      }
-      this.liveModelsCache.set(key, res)
-      return res
+      return this.gaveNoList(key, fallbackModels, 'Provider credentials not configured yet')
     }
 
     const fetchFn = options.fetchFn ?? fetch
@@ -272,10 +308,11 @@ export class NyxLlmService extends BaseNyxService {
     if (protocol === 'anthropic') {
       headers['anthropic-version'] = '2023-06-01'
       if (endpoint.apiKey) headers['x-api-key'] = endpoint.apiKey
-      listUrl = base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`
+      // Without a number it sends only the first twenty.
+      listUrl = `${base.endsWith('/v1') ? base : `${base}/v1`}/models?limit=1000`
     } else if (protocol === 'gemini') {
       if (endpoint.apiKey) headers['x-goog-api-key'] = endpoint.apiKey
-      listUrl = `${base}/v1beta/models`
+      listUrl = `${base}/v1beta/models?pageSize=1000`
     } else if (token) {
       headers.authorization = `Bearer ${token}`
     }
@@ -289,61 +326,20 @@ export class NyxLlmService extends BaseNyxService {
       })
       if (!response.ok) {
         const elsewhere = movedTo(listUrl, response)
-        const msg = (elsewhere === undefined ? undefined : explainLlmProblem(new LlmHttpError(key, '', response.status, `moved to ${elsewhere}`))?.words) ?? `HTTP ${response.status}`
-        const res: DiscoveredModelsResult = {
-          provider: key,
-          source: 'preset',
-          fetchedAt: Date.now(),
-          models: fallbackModels,
-          error: msg,
-        }
-        this.liveModelsCache.set(key, res)
-        return res
+        const moved = elsewhere === undefined ? undefined : explainLlmProblem(new LlmHttpError(key, '', response.status, `moved to ${elsewhere}`))?.words
+        return this.gaveNoList(key, fallbackModels, moved ?? `HTTP ${response.status}`)
       }
-      const body = await response.json() as {
-        data?: { id?: string; display_name?: string; name?: string }[]
-        models?: { name?: string; displayName?: string }[]
-      }
-      const discovered: CatalogModelSpec[] = []
-      const seen = new Set<string>()
-      if (Array.isArray(body.data)) {
-        for (const item of body.data) {
-          const id = typeof item.id === 'string' ? item.id.trim() : ''
-          if (!id || seen.has(id)) continue
-          seen.add(id)
-          const label = typeof item.display_name === 'string'
-            ? item.display_name
-            : (typeof item.name === 'string' ? item.name : undefined)
-          discovered.push(enrichRawModelId(key, id, label))
-        }
-      } else if (Array.isArray(body.models)) {
-        for (const item of body.models) {
-          const rawName = typeof item.name === 'string' ? item.name.trim() : ''
-          const id = rawName.startsWith('models/') ? rawName.slice('models/'.length) : rawName
-          if (!id || seen.has(id)) continue
-          seen.add(id)
-          discovered.push(enrichRawModelId(key, id, typeof item.displayName === 'string' ? item.displayName : undefined))
-        }
-      }
-      const result: DiscoveredModelsResult = discovered.length > 0
-        ? { provider: key, source: 'live', fetchedAt: Date.now(), models: discovered }
-        : { provider: key, source: 'preset', fetchedAt: Date.now(), models: fallbackModels, error: 'Empty live model list' }
-      this.liveModelsCache.set(key, result)
+      const models = readLiveModels(await response.json())
+      if (models.length === 0) return this.gaveNoList(key, fallbackModels, 'Empty live model list')
+      const result = this.knowModels(key, models, Date.now())
+      this.kernelRef?.emit<DiscoveredModelsResult>('llm:models', result)
       return result
     } catch (error) {
-      const result: DiscoveredModelsResult = {
-        provider: key,
-        source: 'preset',
-        fetchedAt: Date.now(),
-        models: fallbackModels,
-        error: error instanceof Error ? error.message : String(error),
-      }
-      this.liveModelsCache.set(key, result)
-      return result
+      return this.gaveNoList(key, fallbackModels, error instanceof Error ? error.message : String(error))
     }
   }
 
-  /** Return complete serializable status list across all 29 presets and custom providers. */
+  /** Return complete serializable status list across all presets and custom providers. */
   listProviderStatuses(): ProviderStatusView[] {
     const out: ProviderStatusView[] = PROVIDER_PRESETS.map((preset) => {
       const cached = this.liveModelsCache.get(preset.id)
@@ -424,13 +420,13 @@ export class NyxLlmService extends BaseNyxService {
   /** Whether a model sees pictures. A new one is like its nearest relative, and a name that says nothing gets the benefit of the doubt. */
   seesPictures(route: string): boolean {
     const { provider, model } = splitRoute(route)
-    return seesPictures(provider, model) ?? true
+    return this.toldAbout(route)?.vision ?? seesPictures(provider, model) ?? true
   }
 
   /** How much a model reads at once, in tokens. A model at home that nobody knows usually reads little. */
   contextWindow(route: string): number {
     const { provider, model } = splitRoute(route)
-    return findRelative(provider, model)?.contextWindow ?? (findProviderPreset(provider)?.keyOptional === true ? 32_768 : 128_000)
+    return this.toldAbout(route)?.contextWindow ?? findRelative(provider, model)?.contextWindow ?? (findProviderPreset(provider)?.keyOptional === true ? 32_768 : 128_000)
   }
 
   /** The name of the provider when it needs a key that isn't set. A server of the owner's own may work without one. */

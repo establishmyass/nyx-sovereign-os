@@ -89,9 +89,13 @@ export interface GoalTurn {
   readonly message: string
   /** Everything in the message that somebody else may have written, for the shield. */
   readonly words: string
+  /** Only what this goal is about, without the lines that stand in every message. */
+  readonly about: string
   readonly maxSteps: number
   /** The second look only reads. */
   readonly onlyReads: boolean
+  /** The turn before was refused by the second look or found nothing new, so somebody stronger should try. */
+  readonly isRepair: boolean
   readonly signal: AbortSignal
   readonly onStep: (step: GoalStep) => void
 }
@@ -104,4 +108,8 @@ export interface GoalWorker {
   takeUp(goalId: string, sessionId: string): readonly GoalStep[]
   /** Whether a turn could begin at all, or the money for today is used up. */
   isReady?(): boolean
+  /** What a turn was worth: what the second look said, or whether it found anything new. */
+  judged?(sessionId: string, verdict: GoalVerdict): void
 }
+
+export type GoalVerdict = 'met' | 'not-yet' | 'new' | 'nothing-new'
