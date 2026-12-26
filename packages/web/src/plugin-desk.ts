@@ -4,9 +4,8 @@
  * @module @nyx-os/web/plugin-desk
  */
 
-import { lookup } from 'node:dns/promises'
-import { PluginHttpError, PluginSignIns, SignInProblem, sanitizeMcpSlug, type McpServerConfig, type McpServerRecord, type McpTransportKind, type NyxForgeService } from '@nyx-os/forge'
-import { isBlockedPrivateIp, isLocalHost, lookUpThrough, readWayOut, type CredentialsVault } from '@nyx-os/kernel'
+import { PluginHttpError, PluginSignIns, SignInProblem, changedTools, isAtHome, pinOf, sanitizeMcpSlug, type McpServerConfig, type McpServerRecord, type McpToolDescriptor, type McpTransportKind, type NyxForgeService } from '@nyx-os/forge'
+import type { CredentialsVault } from '@nyx-os/kernel'
 import { RequestError, text, type JsonBody } from './json-route.ts'
 import { PLUGIN_PICKS } from './ready-made.ts'
 
@@ -226,7 +225,7 @@ const firstWords = (about: string): string => {
 export interface PluginView {
   readonly id: string
   readonly name: string
-  readonly state: 'works' | 'off' | 'signed-out' | 'broken'
+  readonly state: 'works' | 'off' | 'signed-out' | 'broken' | 'changed'
   readonly words: string
   readonly where: string
   readonly isProgram: boolean
@@ -237,6 +236,8 @@ export interface PluginView {
   readonly way: 'sign-in' | 'token' | ''
   readonly pick: string
   readonly tools: readonly { readonly name: string, readonly about: string }[]
+  /** What the plugin offers now, beside what the owner accepted. Nothing of it reaches her before they say so. */
+  readonly changes?: { readonly pin: string, readonly tools: readonly { readonly name: string, readonly before: string, readonly now: string }[] }
 }
 
 /** What is still to do before a plugin is there: values that only the owner has, their word for a program, or a sign-in. */
@@ -249,6 +250,10 @@ export interface AddAnswer {
   readonly needsHome?: boolean
   /** A key stands in the command itself, where other programs beside it can read it. */
   readonly showsKey?: boolean
+  /** The keys that the program itself gets. Nobody can say what it does with them. */
+  readonly getsKeys?: readonly string[]
+  /** Nothing keeps it from her memory, her keys and the owner's files, because there is no place apart for it. */
+  readonly runsBeside?: boolean
   readonly signIn?: { readonly url: string, readonly state: string, readonly host: string }
 }
 export interface SignInEnd { readonly plugin?: PluginView, readonly problem?: string }
@@ -267,17 +272,18 @@ export class PluginDesk {
   }
 
   show(plugin: McpServerRecord): PluginView {
-    const { config, enabled, lastError, tools, transport } = plugin
+    const { config, enabled, lastError, tools, transport, waiting } = plugin
     const way = wayInto(plugin)
     const isSignedOut = way === 'sign-in' && isRefused(plugin)
     const address = this.addressOf(plugin)
     return {
       id: plugin.name, name: labelOf(plugin),
-      state: !enabled ? 'off' : lastError === '' ? 'works' : isSignedOut ? 'signed-out' : 'broken',
+      state: !enabled ? 'off' : lastError === '' ? waiting === undefined ? 'works' : 'changed' : isSignedOut ? 'signed-out' : 'broken',
       words: lastError === '' ? '' : isSignedOut ? config.isSignedIn === true ? 'Your sign-in there ran out.' : 'It wants you to sign in there.' : this.forge().staysOutside(plugin, lastError) ? 'It needs something in your home network, and can\'t reach that from her workspace.' : wordsForTrouble(errorFrom(lastError), labelOf(plugin)),
       where: transport === 'http' ? address?.host ?? '' : lineOf(plugin),
       isProgram: transport === 'stdio', place: transport !== 'stdio' || !this.forge().keepsProgramsApart ? '' : config.isBesideHer === true ? 'beside-her' : 'workspace', isSignedIn: config.isSignedIn === true, way, pick: PLUGIN_PICKS.find(item => item.address === config.url)?.id ?? '',
       tools: tools.map(tool => ({ name: tool.name, about: firstWords(tool.description) })),
+      ...(waiting === undefined ? {} : { changes: { pin: pinOf(waiting), tools: changedTools(tools, waiting).map(({ name, before, now }) => ({ name, before: wholeText(before), now: wholeText(now) })) } }),
     }
   }
 
@@ -348,7 +354,8 @@ export class PluginDesk {
     const isKeyIn = (key: string): boolean => isKey(key, env[key] ?? '', given[key] !== undefined)
     // The owner sees all of it before they say yes, but for the keys that they typed just now.
     const needsHome = this.forge().staysOutside({ transport: 'stdio', config: { args: args.map(({ value }) => value), env } })
-    if (isSure !== true) return { ...(needsHome ? { needsHome } : {}), ...(args.some(word => word.isKey) ? { showsKey: true } : {}), sure: [...Object.entries(env).map(([key, value]) => `${key}=${given[key] !== undefined && isKeyIn(key) ? '…' : value}`), pasted.command, ...args.map(({ start, value, isAsked, isKey: hides }) => start + (isAsked && hides ? '…' : value))].join(' '), name: label }
+    const getsKeys = [...Object.keys(env).filter(isKeyIn), ...args.filter(word => word.isKey).map(({ name }) => name)]
+    if (isSure !== true) return { ...(needsHome ? { needsHome } : {}), ...(args.some(word => word.isKey) ? { showsKey: true } : {}), ...(getsKeys.length > 0 ? { getsKeys } : {}), ...(this.forge().keepsProgramsApart ? {} : { runsBeside: true }), sure: [...Object.entries(env).map(([key, value]) => `${key}=${given[key] !== undefined && isKeyIn(key) ? '…' : value}`), pasted.command, ...args.map(({ start, value, isAsked, isKey: hides }) => start + (isAsked && hides ? '…' : value))].join(' '), name: label }
     const line = [pasted.command, ...args.map(({ start, value, isKey: hides }) => start + (hides ? '…' : value))].join(' ')
     const isSame = (plugin: McpServerRecord): boolean => plugin.transport === 'stdio' && lineOf(plugin) === line
     const name = this.freeName(label, isSame)
@@ -459,6 +466,15 @@ export class PluginDesk {
     return this.show(await this.forge().placeMcpServer(this.known(id).name, isBesideHer))
   }
 
+  /** The owner saw the new tools of a plugin and wants them. */
+  accept(id: string, pin: string): PluginView {
+    try {
+      return this.show(this.forge().acceptTools(this.known(id).name, pin))
+    } catch (error) {
+      throw error instanceof RequestError ? error : new RequestError(error instanceof Error ? error.message : String(error), 409)
+    }
+  }
+
   /** Take a plugin out, with every key that only it had. */
   remove(id: string): boolean {
     return this.forge().removeMcpServer(this.known(id).name)
@@ -469,6 +485,8 @@ const labelOf = (plugin: McpServerRecord): string => plugin.config.label ?? plug
 const A_KEY = /\{\{secret:([A-Z0-9_]+)\}\}/g
 /** The command of a program as the owner may see it, without its keys. */
 const lineOf = ({ config }: McpServerRecord): string => [config.command, ...config.args ?? []].join(' ').replace(A_KEY, '…')
+/** Every word of a tool that she would read, because an order can stand in any of them. */
+const wholeText = (tool: McpToolDescriptor | undefined): string => tool === undefined ? '' : [tool.description, ...(Object.keys(tool.inputSchema).length === 0 ? [] : [JSON.stringify(tool.inputSchema, null, 1)])].join('\n\n').trim()
 const isRefused = ({ lastError }: McpServerRecord): boolean => lastError.startsWith('The plugin answered 401 ')
 const isOver = ({ since }: { readonly since: number }): boolean => Date.now() - since > TEN_MINUTES
 
@@ -493,14 +511,6 @@ function keeperFor(plugin: string): ((name: string, value: string) => string) & 
     secrets[key] = own
     return `${scheme}{{secret:${key}}}`
   }, { secrets })
-}
-
-/** An address in the owner's own network, also under a name of its own. There, many services have no https. */
-async function isAtHome(host: string): Promise<boolean> {
-  if (isLocalHost(host)) return true
-  const wayOut = readWayOut()
-  const found = await (wayOut === undefined ? lookup(host, { all: true }).then(all => all.map(item => item.address)) : lookUpThrough(wayOut, host)).catch(() => [])
-  return found.length > 0 && found.every(isBlockedPrivateIp)
 }
 
 function tokenIn(body: JsonBody): string {

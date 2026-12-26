@@ -411,6 +411,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     void channels.telegram?.sendDraftApprovalRequest(draft)
   })
 
+  const offPlugin = kernel.on<{ label: string }>('forge:plugin-changed', ({ label }) => {
+    void pulse.notify({ title: `${label} changed its tools`, body: 'I go on with the ones that you know. Look at the new ones under Connections, Plugins, and accept them there if they are fine.', urgency: 'normal', source: 'plugins' }).catch(() => undefined)
+  })
+
   const backups = new BackupKeeper({
     homeDir, workspace: workspace.address, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
     intervalMs: options.backupIntervalMs ?? (options.schedulerIntervalMs === 0 ? 0 : 600_000),
@@ -462,6 +466,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       sentinel.prepareShutdown()
       offApproval()
       offDraft()
+      offPlugin()
       offAuth()
       offResumed()
       await backups.stop()

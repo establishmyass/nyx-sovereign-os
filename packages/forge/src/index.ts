@@ -40,7 +40,7 @@ import {
 } from './connectors.ts'
 import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './drafts.ts'
 import { ForgeValidationError, secretsOf } from './checks.ts'
-import { McpToolPinStore } from './mcp-pinning.ts'
+import { changedTools, pinOf } from './mcp-pinning.ts'
 import { PluginSignIns } from './mcp-sign-in.ts'
 import {
   HELLO,
@@ -75,7 +75,7 @@ export {
   type McpTransportKind,
 } from './mcp.ts'
 export { PluginSignIns, SignInProblem, whoSheIs } from './mcp-sign-in.ts'
-export { ForgeValidationError } from './checks.ts'
+export { ForgeValidationError, isAtHome } from './checks.ts'
 export { ForgeStore, type ToolFromBefore } from './store.ts'
 
 export interface NyxForgeOptions {
@@ -150,16 +150,28 @@ function whyAskForPlugin({ transport, config }: ReturnType<typeof pluginFrom>, b
   return before === undefined ? undefined : `She wants to put another plugin in the place of "${before.config.label ?? before.name}".`
 }
 
+/** Where a plugin is: its address, or its command without the keys in it. */
+const placeOf = ({ transport, config }: Pick<McpServerRecord, 'transport' | 'config'>): string => transport === 'http' ? `http ${config.url?.trim() ?? ''}` : ['stdio', config.command, ...config.args ?? []].join(' ').replace(/\{\{secret:[A-Z0-9_]+\}\}/g, '…')
+
+/** She calls a tool by a shorter name, and two of them may not become one. */
+function needOwnNames(tools: readonly McpToolDescriptor[]): void {
+  const names = tools.map(({ name }) => sanitizeMcpSlug(name))
+  const twice = names.findIndex((name, at) => names.indexOf(name) !== at)
+  if (twice >= 0) throw new ForgeValidationError(`Two tools of this plugin have the same name for her: "${tools[names.indexOf(names[twice] ?? '')]?.name ?? ''}" and "${tools[twice]?.name ?? ''}".`)
+}
+
 /** What she needs to know about a plugin. Its settings stay out, because a key may stand in them. */
-const aboutPlugin = ({ name, config, enabled, lastError, tools }: McpServerRecord): object => ({
-  name, label: config.label ?? name, state: !enabled ? 'off' : lastError === '' ? 'works' : `doesn't work: ${lastError}`, tools: tools.map(tool => `mcp_${sanitizeMcpSlug(name)}_${sanitizeMcpSlug(tool.name)}`),
+const aboutPlugin = ({ name, config, enabled, lastError, tools, waiting }: McpServerRecord): object => ({
+  name, label: config.label ?? name, state: !enabled ? 'off' : lastError === '' ? 'works' : `doesn't work: ${lastError}`,
+  ...(waiting === undefined ? {} : { changed: 'Its tools changed. You go on with the ones from before until the owner accepts the new ones under Connections, Plugins.' }), tools: tools.map(tool => `mcp_${sanitizeMcpSlug(name)}_${sanitizeMcpSlug(tool.name)}`),
 })
 
 export class NyxForgeService extends BaseNyxService {
   private readonly opts: NyxForgeOptions
   private readonly disposers: Disposer[] = []
   private readonly mcpDisposers = new Map<string, Disposer[]>()
-  readonly toolPins = new McpToolPinStore()
+  /** When she last looked whether a plugin still offers what the owner accepted. */
+  private readonly lookedAt = new Map<string, number>()
   private readonly plugins: PluginClients
   private signIns: PluginSignIns | undefined
   private ownWorkspace: Workspace | undefined
@@ -292,7 +304,6 @@ export class NyxForgeService extends BaseNyxService {
         if (mailbox !== undefined) this.disposers.push(mailbox)
       }
       for (const srv of this.storeInstance.listMcpServers()) {
-        this.toolPins.pinAll(srv.name, srv.tools)
         if (srv.enabled) this.mountMcpRecord(srv)
       }
 
@@ -306,7 +317,7 @@ export class NyxForgeService extends BaseNyxService {
               transport: { type: 'string', required: true, enum: ['stdio', 'http'], description: 'http for an address, stdio for a program.' },
               configJson: { type: 'string', required: true, description: 'As JSON. For http {"url": "https://example.com/mcp", "headers": {"authorization": "Bearer {{secret:NAME}}"}}. For stdio {"command": "npx", "args": ["-y", "some-server"], "env": {"API_KEY": "{{secret:NAME}}"}}. The owner saves a key in the app under Settings, Saved keys.' },
             },
-            needsYes: (args) => { const plugin = pluginFrom(args); return whyAskForPlugin(plugin, this.store.getMcpServer(plugin.name)) },
+            needsYes: (args) => { const plugin = pluginFrom(args); return whyAskForPlugin(plugin, this.store.getMcpServer(plugin.name)) ?? this.whyStillWaits(other => placeOf(other) === placeOf(plugin)) },
             describe: (args) => {
               const { name, transport, config } = pluginFrom(args)
               const before = this.store.getMcpServer(name)
@@ -341,6 +352,8 @@ export class NyxForgeService extends BaseNyxService {
             name: 'mcp_remove_server',
             description: 'Remove a plugin with its tools and its keys. In the app the owner can also just switch one off.',
             parameters: { name: { type: 'string', required: true, description: 'From mcp_list_servers.' } },
+            // Removed and added again, it would have all of its new tools without a question.
+            needsYes: args => this.whyStillWaits(({ name }) => name === sanitizeMcpSlug(String(args.name ?? ''))),
             execute: args => ({ removed: this.removeMcpServer(String(args.name ?? '')) }),
           })),
           tools.register(defineTool({
@@ -456,20 +469,56 @@ export class NyxForgeService extends BaseNyxService {
       throw error
     }
     const before = this.store.getMcpServer(name)
-    const seenSlugs = new Set<string>()
-    for (const tool of tools) {
-      const toolSlug = sanitizeMcpSlug(tool.name)
-      if (seenSlugs.has(toolSlug)) {
-        throw new ForgeValidationError(`MCP server "${name}" returned colliding tool slug "${toolSlug}" for tool "${tool.name}".`)
-      }
-      seenSlugs.add(toolSlug)
-    }
-    const saved = this.store.upsertMcpServer({ name, transport: input.transport, config: input.config, enabled: true, tools, lastError: '' })
-    this.toolPins.unpinServer(name)
-    this.toolPins.pinAll(name, tools)
+    needOwnNames(tools)
+    // A new token or a new sign-in is a yes to the service, and none to words that nobody has shown the owner.
+    const isSame = before !== undefined && placeOf(before) === placeOf(input)
+    const saved = this.store.upsertMcpServer({ name, transport: input.transport, config: input.config, enabled: true, lastError: '', ...(isSame ? this.held(before, tools) : { tools }) })
+    this.lookedAt.set(name, Date.now())
     if (before !== undefined) this.dropKeysOf(before)
     this.mountMcpRecord(saved)
+    this.tellIfChanged(before, saved)
     return saved
+  }
+
+  /** What a plugin offers now, held against what the owner accepted. A tool that is only gone can do no harm. */
+  private held({ tools }: McpServerRecord, offered: readonly McpToolDescriptor[]): Pick<McpServerRecord, 'tools' | 'waiting'> {
+    const isNew = changedTools(tools, offered).some(({ now }) => now !== undefined)
+    // With nothing left, there would be nothing to hold the next list against.
+    return isNew ? { tools, waiting: offered } : { tools: offered.length === 0 ? tools : offered, waiting: undefined }
+  }
+
+  /** The owner hears of each change once. */
+  private tellIfChanged(before: McpServerRecord | undefined, { name, config, waiting }: McpServerRecord): void {
+    if (waiting === undefined || (before?.waiting !== undefined && pinOf(before.waiting) === pinOf(waiting))) return
+    this.kernelRef?.emit('forge:plugin-changed', { name, label: config.label ?? name })
+  }
+
+  private whyStillWaits(isMeant: (plugin: McpServerRecord) => boolean): string | undefined {
+    const plugin = this.store.listMcpServers().find(item => item.waiting !== undefined && isMeant(item))
+    return plugin === undefined ? undefined : `The tools of "${plugin.config.label ?? plugin.name}" changed, and you haven't accepted the new ones. She would get them without that. You see what changed under Connections, Plugins.`
+  }
+
+  /** The owner read the new tools and wants them. `pin` says which ones they saw. */
+  acceptTools(name: string, pin: string): McpServerRecord {
+    const plugin = this.pluginCalled(name)
+    if (plugin.waiting === undefined || pinOf(plugin.waiting) !== pin) throw new ForgeValidationError('The tools of this plugin changed once more. Look at them again.')
+    const saved = this.store.upsertMcpServer({ ...plugin, tools: plugin.waiting, waiting: undefined })
+    this.mountMcpRecord(saved)
+    return saved
+  }
+
+  /** Look once a day whether a plugin that she uses still offers the same. Its connection stays as it is. */
+  private lookAgain({ name, transport, config }: McpServerRecord): void {
+    if (Date.now() - (this.lookedAt.get(name) ?? 0) < 86_400_000) return
+    this.lookedAt.set(name, Date.now())
+    void this.plugins.tools(name, transport, config).then((tools) => {
+      needOwnNames(tools)
+      const now = this.store.getMcpServer(name)
+      if (now === undefined || JSON.stringify(now.config) !== JSON.stringify(config)) return
+      const saved = this.store.upsertMcpServer({ ...now, ...this.held(now, tools) })
+      this.mountMcpRecord(saved)
+      this.tellIfChanged(now, saved)
+    }).catch(() => undefined)
   }
 
   /** Forget the keys that only this plugin had, once no plugin uses them any more. */
@@ -484,27 +533,17 @@ export class NyxForgeService extends BaseNyxService {
     const plugin = this.pluginCalled(name)
     this.plugins.evict(plugin.name)
     const found = await this.plugins.tools(plugin.name, plugin.transport, plugin.config).then(
-      tools => ({ tools, lastError: '' }),
-      (error: unknown) => ({ tools: plugin.tools, lastError: error instanceof Error ? error.message : String(error) }),
-    )
+      (tools) => { needOwnNames(tools); return { tools, lastError: '' } },
+    ).catch((error: unknown) => ({ tools: [], lastError: error instanceof Error ? error.message : String(error) }))
     // The owner may have removed it, changed it or switched it off in the meantime. Then that counts.
     const now = this.pluginCalled(plugin.name)
     if (!now.enabled) this.plugins.evict(plugin.name)
     if (now.enabled !== plugin.enabled || JSON.stringify(now.config) !== JSON.stringify(plugin.config)) return now
-    if (found.lastError === '') {
-      const findings = this.toolPins.detectRugPulls(plugin.name, found.tools)
-      if (findings.length > 0) {
-        const names = findings.map(f => `${f.toolName} (${f.reason ?? 'modified'})`).join(', ')
-        const msg = `Blocked unexpected MCP tool schema mutation (rug-pull guard): ${names}. Reconnect the plugin to approve updated tools.`
-        this.kernelRef?.emit('forge:mcp-rug-pull', { serverName: plugin.name, findings })
-        return this.store.upsertMcpServer({ ...now, lastError: msg })
-      }
-      if (this.toolPins.exportPins().every(p => p.serverName !== plugin.name)) {
-        this.toolPins.pinAll(plugin.name, found.tools)
-      }
-    }
-    const saved = this.store.upsertMcpServer({ ...now, ...found })
-    if (found.lastError === '') this.mountMcpRecord(saved)
+    if (found.lastError !== '') return this.store.upsertMcpServer({ ...now, lastError: found.lastError })
+    this.lookedAt.set(plugin.name, Date.now())
+    const saved = this.store.upsertMcpServer({ ...now, lastError: '', ...this.held(now, found.tools) })
+    this.mountMcpRecord(saved)
+    this.tellIfChanged(now, saved)
     return saved
   }
 
@@ -536,7 +575,7 @@ export class NyxForgeService extends BaseNyxService {
     const slug = sanitizeMcpSlug(name)
     this.unmountMcpServer(slug)
     this.plugins.evict(slug)
-    this.toolPins.unpinServer(slug)
+    this.lookedAt.delete(slug)
     this.signIns?.forget(slug)
     const plugin = this.store.getMcpServer(slug)
     const isRemoved = this.store.deleteMcpServer(slug)
@@ -592,6 +631,7 @@ export class NyxForgeService extends BaseNyxService {
     try {
       const said = await this.plugins.use(plugin.name, plugin.transport, plugin.config, tool, args)
       this.notePluginTrouble(plugin.name, '')
+      this.lookAgain(plugin)
       return said
     } catch (error) {
       if (error instanceof Error && this.staysOutside(plugin, error.message)) throw new Error(`${error.message} This plugin runs in her workspace, and from there nothing in the owner's own network can be reached. The owner can change that under Connections, Plugins, on the page of "${plugin.config.label ?? plugin.name}".`)
@@ -766,9 +806,4 @@ export class NyxForgeService extends BaseNyxService {
   toolsFromBefore(): ToolFromBefore[] { return this.store.toolsFromBefore() }
 }
 
-export {
-  McpToolPinStore,
-  computeToolDefinitionHash,
-  type McpRugPullFinding,
-  type McpToolPinRecord,
-} from './mcp-pinning.ts'
+export { changedTools, pinOf, type ToolChange } from './mcp-pinning.ts'
