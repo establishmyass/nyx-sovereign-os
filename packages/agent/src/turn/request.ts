@@ -133,5 +133,6 @@ function toLlmMessages(rows: readonly StoredMessageRecord[], timeZone: string | 
     ...(row.toolCallId === undefined ? {} : { toolCallId: row.toolCallId }),
     ...(row.toolName === undefined ? {} : { toolName: row.toolName }),
     ...(row.thinking.length > 0 ? { thinking: row.thinking } : {}),
+    ...(row.providerParts === undefined ? {} : { providerParts: row.providerParts }),
   }))
 }

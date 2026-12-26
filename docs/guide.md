@@ -194,7 +194,7 @@ Only the accounts that you list can talk to her, on every chat app. An empty lis
 
 Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work. With **Add an address of your own** she can use a model at home, for example with Ollama or LM Studio, as long as your server reaches that computer.
 
-A model that can't see pictures gives way to one that can.
+A model that can't see pictures gives way to one that can. If your account can't use the model that you chose, she tells you, and the other one of the pair answers until you choose again. Claude Opus 5.6 is only there for accounts at Anthropic that keep their data for 30 days, which is what they do unless you agreed on something else with Anthropic.
 
 A personal plan, such as Claude Max or ChatGPT Pro, is no key. The companies allow it only inside their own programs, so she thinks with an API key. For code there is a way to use your plan:
 

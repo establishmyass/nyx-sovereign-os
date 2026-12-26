@@ -55,6 +55,7 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
     content: text,
     ...(thinking === '' ? {} : { thinking }),
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
+    ...(answer.providerParts === undefined ? {} : { providerParts: answer.providerParts }),
     routeUsed: turn.routeUsed,
   })
   parts.runs.addStep(run.id, calls.length)

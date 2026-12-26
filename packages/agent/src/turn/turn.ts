@@ -11,7 +11,7 @@
  * @module @nyx-os/agent/turn/turn
  */
 
-import type { LlmToolCall } from '@nyx-os/llm'
+import type { LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { LiveRun } from '../live-runs.ts'
 import type { AgentParts, Route } from '../parts.ts'
@@ -80,6 +80,8 @@ export interface Answer {
   readonly thinking: string
   readonly calls: readonly LlmToolCall[]
   readonly stopReason: string
+  /** What the provider wants back with the next step. */
+  readonly providerParts?: ProviderParts
   /** She was stopped, because she repeated the same thing without end. */
   readonly wasStuck?: 'thinking' | 'text' | 'call'
 }

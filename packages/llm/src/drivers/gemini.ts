@@ -1,5 +1,5 @@
 /**
- * Native Google Gemini `streamGenerateContent?alt=sse` driver (Gemini Ultra 5x + AI Studio).
+ * Native Google Gemini `streamGenerateContent?alt=sse` driver.
  * @module @nyx-os/llm/drivers/gemini
  */
 
@@ -12,6 +12,7 @@ import {
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
+import { AnswerOrder, piecesOf, startOfTurn } from './provider-parts.ts'
 import { answerLimit, cutOff, openStream } from './request.ts'
 
 function attachmentToGeminiPart(att: LlmAttachment): Record<string, unknown> {
@@ -46,57 +47,51 @@ export function sanitizeGeminiSchema(schema: Readonly<Record<string, unknown>>):
   return cleaned
 }
 
-export function formatGeminiContents(messages: readonly LlmMessage[]): Record<string, unknown>[] {
+/** Google's own word for a call that another model made. Without any signature it refuses the turn. */
+const NOT_SIGNED = 'skip_thought_signature_validator'
+/** These sign their calls, and take files inside a result. */
+const signsCalls = (model: string): boolean => !/gemini-[12]\b/.test(model)
+/** These take a level of thinking: https://aistudio.google.com/docs/thinking */
+const TAKES_LEVEL = /^gemini-(?:4-|helium|3\.[1-9])/
+
+export function formatGeminiContents(messages: readonly LlmMessage[], model: string = 'gemini-4-neon'): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
-  let lastWasTool = false
-  for (const msg of messages) {
+  const start = startOfTurn(messages)
+  let results: Record<string, unknown>[] | undefined
+  for (const [index, msg] of messages.entries()) {
     if (msg.role === 'system') continue
     if (msg.role === 'tool') {
-      const parts: Record<string, unknown>[] = [{
+      // Beside a result, a picture would count as a new question from the owner.
+      const files = (msg.attachments ?? []).map(attachmentToGeminiPart)
+      const inside = signsCalls(model) ? files.filter(part => part.inlineData !== undefined) : []
+      if (results === undefined) {
+        results = []
+        out.push({ role: 'user', parts: results })
+      }
+      results.push({
         functionResponse: {
+          ...(msg.toolCallId === undefined ? {} : { id: msg.toolCallId }),
           name: msg.toolName ?? 'tool',
           response: { result: msg.content },
+          ...(inside.length === 0 ? {} : { parts: inside }),
         },
-      }]
-      if (msg.attachments !== undefined && msg.attachments.length > 0) {
-        for (const att of msg.attachments) {
-          parts.push(attachmentToGeminiPart(att))
-        }
-      }
-      if (lastWasTool && out.length > 0) {
-        const prev = out[out.length - 1] as { parts?: Record<string, unknown>[] }
-        if (Array.isArray(prev.parts)) {
-          prev.parts.push(...parts)
-          continue
-        }
-      }
-      out.push({ role: 'user', parts })
-      lastWasTool = true
+      }, ...files.filter(part => !inside.includes(part)))
       continue
     }
-    lastWasTool = false
-    if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
-      const parts: Record<string, unknown>[] = []
-      if (msg.content.length > 0) parts.push({ text: msg.content })
-      for (const call of msg.toolCalls) {
-        parts.push({ functionCall: { name: call.name, args: call.arguments } })
-      }
-      out.push({ role: 'model', parts })
+    results = undefined
+    if (msg.role === 'assistant') {
+      const pieces = piecesOf(msg)
+      const first = pieces.find(piece => piece.call !== undefined)
+      const parts = pieces.map(({ text, call, own }) => ({
+        ...(call === undefined ? { text: text ?? '' } : { functionCall: { id: call.id, name: call.name, args: call.arguments } }),
+        ...(call !== undefined && call === first?.call && index >= start && signsCalls(model) ? { thoughtSignature: NOT_SIGNED } : {}),
+        ...own,
+      }))
+      out.push({ role: 'model', parts: parts.length === 0 ? [{ text: '' }] : parts })
       continue
     }
-    const parts: Record<string, unknown>[] = []
-    if (msg.content.length > 0 || msg.attachments === undefined || msg.attachments.length === 0) {
-      parts.push({ text: msg.content })
-    }
-    if (msg.attachments !== undefined) {
-      for (const att of msg.attachments) {
-        parts.push(attachmentToGeminiPart(att))
-      }
-    }
-    out.push({
-      role: msg.role === 'assistant' ? 'model' : 'user',
-      parts,
-    })
+    const files = (msg.attachments ?? []).map(attachmentToGeminiPart)
+    out.push({ role: 'user', parts: [...(msg.content.length > 0 || files.length === 0 ? [{ text: msg.content }] : []), ...files] })
   }
   return out
 }
@@ -121,11 +116,12 @@ export async function* streamGemini(
   ]
   const limit = answerLimit(endpoint, req)
   const payload: Record<string, unknown> = {
-    contents: formatGeminiContents(req.messages),
+    contents: formatGeminiContents(req.messages, endpoint.model),
     ...(sysParts.length > 0 ? { systemInstruction: { parts: [{ text: sysParts.join('\n\n') }] } } : {}),
     generationConfig: {
       ...(limit === undefined ? {} : { maxOutputTokens: limit }),
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+      ...(req.reasoningEffort !== undefined && TAKES_LEVEL.test(endpoint.model) ? { thinkingConfig: { thinkingLevel: req.reasoningEffort === 'max' ? 'high' : req.reasoningEffort } } : {}),
     },
     ...(req.tools !== undefined && req.tools.length > 0 ? {
       tools: [{
@@ -147,6 +143,7 @@ export async function* streamGemini(
   let outputTokens = 0
   let cacheReadTokens = 0
   let stopReason: string | undefined
+  const order = new AnswerOrder()
 
   for await (const raw of answer.lines()) {
     if (raw === '[DONE]') break
@@ -166,26 +163,22 @@ export async function* streamGemini(
     const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : []
     const first = candidates[0] as {
       finishReason?: string
-      content?: { parts?: { text?: string; thought?: boolean; functionCall?: { name?: string; args?: Record<string, unknown> } }[] }
+      content?: { parts?: { text?: string; thought?: boolean; thoughtSignature?: string; functionCall?: { id?: string; name?: string; args?: Record<string, unknown> } }[] }
     } | undefined
     if (typeof first?.finishReason === 'string') stopReason = first.finishReason
     const parts = first?.content?.parts ?? []
     for (const part of parts) {
-      if (typeof part.text === 'string' && part.text.length > 0) {
-        if (part.thought === true) {
-          yield { type: 'thinking-delta', delta: part.text }
-        } else {
-          yield { type: 'text-delta', delta: part.text }
-        }
-      } else if (part.functionCall?.name !== undefined) {
-        yield {
-          type: 'tool-call',
-          call: {
-            id: `gem_${randomUUID().slice(0, 8)}`,
-            name: part.functionCall.name,
-            arguments: part.functionCall.args ?? {},
-          },
-        }
+      const signature = part.thoughtSignature === undefined ? undefined : { thoughtSignature: part.thoughtSignature }
+      if (part.functionCall?.name !== undefined) {
+        const id = part.functionCall.id ?? `gem_${randomUUID().slice(0, 8)}`
+        order.call(id, signature)
+        yield { type: 'tool-call', call: { id, name: part.functionCall.name, arguments: part.functionCall.args ?? {} } }
+      } else if (part.thought === true) {
+        if (part.text) yield { type: 'thinking-delta', delta: part.text }
+      } else {
+        // The signature of an answer in words may come last, with no words in it.
+        order.words(part.text ?? '', signature)
+        if (part.text) yield { type: 'text-delta', delta: part.text }
       }
     }
     const meta = chunk.usageMetadata as {
@@ -204,6 +197,7 @@ export async function* streamGemini(
 
   if (stopReason === undefined) throw cutOff(endpoint)
 
+  yield* order.events(endpoint)
   yield { type: 'usage', usage: { inputTokens: Math.max(0, inputTokens - cacheReadTokens), outputTokens, cacheReadTokens } }
   yield { type: 'done', stopReason, routeUsed: `${endpoint.provider}/${endpoint.model}` }
 }
