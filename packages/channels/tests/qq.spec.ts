@@ -86,6 +86,25 @@ describe('QQ', () => {
     line.stop()
   })
 
+  it('says at once that a message didn\'t go out when the line broke, and leaves the next line alone', async () => {
+    qq = await startOneBotStandin()
+    her = await bootChannels()
+    const line = new OneBotConnection({ address: qq.url, token: ONEBOT_TOKEN, onMessage: () => undefined, firstRetryMs: 10 })
+    qq.fallSilent(true)
+    line.start()
+    // The line stands, but the first question on it never gets an answer.
+    await until(() => qq.calls.length === 1)
+    const sending = line.sendText('10001', false, 'hello')
+    await until(() => qq.calls.length === 2)
+    qq.fallSilent(false)
+    qq.cut()
+    expect(await sending).toEqual({ ok: false, error: 'QQ said no: The connection was lost.' })
+    await until(() => line.state === 'ready')
+    expect(line['calls'].size).toBe(0)
+    expect(qq.lines).toHaveLength(2)
+    line.stop()
+  })
+
   it('reads addresses and old messages as people and servers write them', () => {
     expect(oneBotAddress('192.168.1.5:3001')).toBe('ws://192.168.1.5:3001/')
     expect(oneBotAddress('https://bot.example/ws')).toBe('wss://bot.example/ws')
