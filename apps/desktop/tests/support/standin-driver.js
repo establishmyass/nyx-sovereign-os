@@ -28,7 +28,7 @@ export class StandinDriver {
   /** What a step waits for. @type {(step: any, signal: AbortSignal) => Promise<void>} */
   before = async () => undefined
   /** What a step does to the screen. @type {(step: any) => void} */
-  then = (step) => { this.title += '.'; if (step.do === 'open') this.frontApp = step.app }
+  effect = (step) => { this.title += '.'; if (step.do === 'open') this.frontApp = step.app }
   /** What happens while a picture is taken. */
   meanwhile = () => undefined
 
@@ -55,7 +55,7 @@ export class StandinDriver {
     this.did.push(step)
     if (step.do === 'focus') for (const thing of this.things) { delete thing.hasKeyboard; if (thing.key === step.thing.key) thing.hasKeyboard = true }
     else if (step.do === 'type') for (const thing of this.things) { if (thing.hasKeyboard) thing.value = (thing.value ?? '') + step.text }
-    else this.then(step)
+    else this.effect(step)
   }
   letGo = async () => { this.letGos += 1 }
   close = async () => { this.closed += 1 }

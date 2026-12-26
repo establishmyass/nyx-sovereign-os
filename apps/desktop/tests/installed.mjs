@@ -110,6 +110,12 @@ try {
   await nyx.run('nyxDesktop.notify({ title: "Nyx", body: "A test", url: "/activity" })')
   console.log('ok  the shortcut works, an alert goes out, and the page can\'t reach the computer')
 
+  const { isOn, canBe } = await nyx.run('nyxDesktop.computer.state()')
+  if (isOn !== false || typeof canBe !== 'boolean') throw new Error('She may use this computer, and nobody said so.')
+  const problem = await nyx.run('nyxDesktop.connect("nyx.example.com").then(() => "it did", error => error.message)')
+  if (!problem.includes('This page may not do that')) throw new Error(`A page of the server chose another server: ${problem}`)
+  console.log('ok  she may not use this computer until the owner says so')
+
   const startsWithComputer = () => {
     if (process.platform === 'win32') return execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], { encoding: 'utf8' }).includes('Nyx.exe')
     if (process.platform === 'linux') return readFileSync(join(process.env.XDG_CONFIG_HOME ?? join(process.env.HOME ?? '', '.config'), 'autostart/nyx-desktop.desktop'), 'utf8').includes('--hidden')

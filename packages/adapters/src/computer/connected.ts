@@ -90,7 +90,7 @@ class ConnectedComputer {
     this.isGone = true
     clearInterval(this.pulse)
     for (const { fail } of this.waiting.values()) fail(this.lost())
-    for (const tell of [...this.sessions.values()]) tell('ended')
+    for (const tell of this.sessions.values()) tell('ended')
     this.gone()
   }
 }

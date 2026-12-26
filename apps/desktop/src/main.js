@@ -246,6 +246,8 @@ function registerCalls() {
     }
     const problem = await checkServer(server)
     if (problem !== '') return problem
+    // The key of this computer is for the server that made it.
+    if (server !== settings.get().server) await computer?.disconnect()
     settings.set({ server })
     void openNyx()
     return ''

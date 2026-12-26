@@ -64,7 +64,7 @@ test('gives the screen as things with short names, and does a step on them', asy
 
 test('says what really came of a step', async () => {
   await open()
-  driver.then = () => undefined
+  driver.effect = () => undefined
   assert.deepEqual(await step(press('b1')), { result: 'nothing' })
   assert.deepEqual(await step({ do: 'scroll', by: 1 }), { result: 'unclear' })
   assert.deepEqual(await step({ do: 'open', app: 'Mail' }), { result: 'nothing', note: 'Mail didn\'t come to the front.' })
