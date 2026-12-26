@@ -4,7 +4,7 @@ Nyx runs on any server with Ubuntu or Debian. 2 processors and 4 GB of memory ar
 
 ## 1. One line
 
-Sign in to a server with Ubuntu or Debian, and paste this:
+You need a domain, or a subdomain of one, whose DNS records you can change. Sign in to a server with Ubuntu or Debian, and paste this:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
@@ -13,12 +13,15 @@ curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/mai
 Without `curl`, run `apt-get update && apt-get install -y curl` first. The line works as root, and as a user who may use `sudo`.
 
 1. **It says what it will do, and asks once.** Then it installs Docker from Docker's own packages if it isn't there, gets her code into `/opt/nyx`, and builds her. That takes a few minutes. It also turns on the server's firewall, as below.
-2. **It offers the parts that she can use:** an AI model, web search, a Telegram bot, mail and calendar, and her address. For each it says what it is for and where to get the key, and tries it with a real call. What works is saved at once, encrypted in her own storage and not in `.env`. A key stays invisible while you paste it. Enter leaves a part out.
-3. **It ends with your way in.** With a domain that already leads to the server, that is a link. Without one, it shows the `ssh` command for your own computer and a link to open there.
+2. **It asks for your domain and a password.** It shows the A record that the domain needs, with the address of the server. Then you choose the password, scan a QR code with an authenticator app, and save ten recovery codes. She needs both, so they can't be left out.
+3. **It offers what she can use:** an AI model, web search, how much she may do without asking, mail and calendar, and plugins. It says where to get each key, and tries it with a real call. What works is saved at once, encrypted in her own storage and not in `.env`. A key stays invisible while you paste it. The arrow keys move in a list, Enter takes the marked line, Esc leaves the part out, and the left arrow goes back.
+4. **It ends with her https address,** and a picture of it for the camera of your phone. The first certificate can take a minute.
 
-**Later:** `nyx setup` shows the same list, with what is set up, and she rests while you change something. The app has the same steps under **Settings, What works**.
+**Later:** `nyx setup` goes on where you stopped, or shows what is set up. `nyx setup model` opens a single part: `domain`, `password`, `model`, `search`, `autonomy`, `mail` or `plugins`. She rests while you change something. `nyx link` shows her address again, or says what is still missing.
 
-**Without a domain** nobody on the internet gets to her, not even to the sign-in page. You reach her through SSH, from a computer. **Android needs a domain:** add an A record with the server's IP address where you got the domain, and set it in the app under Settings, Her address. Her web ports then open by themselves. She gets the certificate by herself, without a restart, and only for that domain.
+**Without a domain** nobody on the internet gets to her, not even to the sign-in page. Set one with `nyx setup domain`, and her web ports open. She gets the certificate by herself, and only for that domain.
+
+**Without a terminal,** as in the first script of a new server, set `NYX_DOMAIN=nyx.example.com` before `bash` in the line. She is then built and started, but nobody can sign in yet: it ends with "Not finished yet", and you choose the password with `nyx setup`.
 
 **The same line again**, or `nyx update`, makes a backup, gets her newest version and starts it. Her memory, chats and settings stay, and it asks nothing again. After a restart of the server she comes back by herself.
 
@@ -65,7 +68,7 @@ Then open Settings, Her server in the app on your phone or computer, and type th
 
 **Take her off the server:** `nyx server-care off`, `nyx stop` and `systemctl disable --now nyx-web-ports.path`, then delete `/opt/nyx`, `/usr/local/bin/nyx` and `/etc/systemd/system/nyx-web-ports.*`. The firewall stays on. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data sovereign_workspace sovereign_workspace_state sovereign_browser_profile`, and then it is gone for good.
 
-GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a restart, an update and a domain added later (`scripts/check-one-line`). It also looks from outside at what is open: with SSH on another port, with firewall rules of your own, and after an update from the last version without a firewall. On each of them she also looks after the server: updates, a restart of a service and of the server, and an update of herself, with a yes signed like in the app, and with tries to do it without one. Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
+GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a domain with a test certificate, a password with a code, a restart and an update (`scripts/check-one-line`). It also looks from outside at what is open: with SSH on another port, with firewall rules of your own, and after an update from the last version without a firewall. On each of them she also looks after the server: updates, a restart of a service and of the server, and an update of herself, with a yes signed like in the app, and with tries to do it without one. Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
 
 ### 1a. Server care
 
@@ -122,7 +125,7 @@ cp .env.example .env
 chmod 600 .env
 # Fill in SOVEREIGN_DOMAIN and DEEPSEEK_API_KEY in .env
 ./install.sh --mode docker
-./sovereignctl setup-link   # open this link to set your password and authenticator app
+./sovereignctl setup        # your password with an authenticator app, and what she can use
 ./sovereignctl doctor
 ./sovereignctl status
 ```
@@ -155,8 +158,9 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 
 ```sh
 sudo ./install.sh --mode systemd
-sudo systemctl status sovereign
-sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js auth setup-link
+sudo systemctl stop sovereign    # she rests while you set her up
+sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js setup
+sudo systemctl start sovereign
 ```
 
 It needs Node 24 or newer in `/usr/local/bin` or `/usr/bin`, and pnpm for the build. Nyx then answers on `127.0.0.1:3080`. Put a web server with https in front of it for your phone, and set `NYX_PUBLIC_URL=https://<your-domain>` in `/etc/sovereign/sovereign.env`. The browser container isn't part of this way. Run the same command again to update.
@@ -176,17 +180,16 @@ The earlier view at `/cockpit` is gone. Its address leads into the app, which ha
 
 ### 4a. Sign-in
 
-- **First setup:** open the link from `./sovereignctl setup-link` (or `nyx auth setup-link`). It works for an hour. Choose a password, scan the QR code with an authenticator app, and save the ten recovery codes.
-- **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days. The start-up token opens nothing once you are set up.
-- **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files.
+- **First setup:** `./sovereignctl setup` (or `nyx setup`) in the terminal of the server. Choose a password, scan the QR code with an authenticator app, and save the ten recovery codes. No web page can do this.
+- **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days.- **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files. Afterwards `./sovereignctl setup` asks for a new password.
 - **Guessing is slowed down:** 10 wrong tries per address, or 5 wrong codes with the right password from anywhere, mean a 15 minute wait. Nyx tells you about every new device, and about anyone who has your password but no code.
 - **Behind another proxy than the bundled Caddy:** set `NYX_TRUST_PROXY=true` only if nothing but that proxy can reach port 3080. Otherwise a visitor could fake their address.
 
-**Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working, because they were signed with the start-up token.
+**Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working. `NYX_AUTH_TOKEN` and the setup link are gone, because the password is chosen in the terminal.
 
 ## 5. Models: API keys
 
-Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
+Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. If you set a daily limit in the app or the setup, every call counts against it, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
 
 A personal plan, such as Claude Max or ChatGPT Pro, doesn't work here. The companies allow it only inside their own programs. Settings from an earlier version, such as `NYX_ALLOW_PLAN_SIGN_IN` or `ANTHROPIC_OAUTH_TOKEN`, do nothing any more and can go.
 
@@ -221,7 +224,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ./sovereignctl logs workspace          # what happened in her workspace
 ./sovereignctl logs browser-vault      # why her browser is off, or when it started again
 ./sovereignctl logs sovereign          # tail live logs
-./sovereignctl setup-link              # link to set your password and authenticator app
+./sovereignctl setup                  # her domain, your password, and what she can use
 ./sovereignctl auth status             # devices and recovery codes
 curl -fsS http://127.0.0.1:3080/api/health
 ```

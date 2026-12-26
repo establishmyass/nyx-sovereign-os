@@ -22,41 +22,42 @@ How to install Nyx, and how each part of her works. The short version is in the 
 
 ## Install
 
-**On a server** with Ubuntu or Debian, sign in with SSH and paste this:
+**On a server** with Ubuntu or Debian you need a domain whose DNS records you can change. Sign in with SSH and paste this:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 ```
 
-It builds her, offers the parts below one after the other, and ends with the link for your password. `nyx setup` shows the parts again. The same line updates her. More is in [deploy/vps](../deploy/vps/README.md).
+It builds her, asks for the domain and a password, offers the other parts below one after the other, and ends with her https address. `nyx setup` shows the parts again. The same line updates her. More is in [deploy/vps](../deploy/vps/README.md).
 
 **On your own computer** you need Node 24 or newer, and pnpm (`npm install -g pnpm`). In her folder:
 
 ```bash
 pnpm install
 pnpm run build
+node packages/cli/dist/bin.js setup
 node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 ```
 
-The first start prints a setup link. Open it to choose a password and add your authenticator app.
+There she needs no domain. Then open `http://127.0.0.1:3080` and sign in.
 
-**Setting her up** works the same way in the terminal and in the app. Take what you want, leave out the rest, and come back at any time.
+**Setting her up** happens in the terminal. The domain and the password come first, and on a server she needs both. Take what you want of the rest, and leave with Ctrl-C at any time: what worked stays, and `nyx setup` goes on from there. `nyx setup model` opens a single part. The others are `domain`, `password`, `search`, `autonomy`, `mail` and `plugins`.
 
 | Part | What you need | What she tries |
 | --- | --- | --- |
+| Domain | A name such as nyx.example.com, with an A record that leads to your server | Where the name leads |
+| Password | An authenticator app on your phone | The first code from it |
 | AI model | A key from DeepSeek, Anthropic, OpenAI, Google, xAI or OpenRouter | One real question to the model |
 | Web search | A key from Tavily, Firecrawl, Brave or Exa, or your own SearXNG server | One real search |
-| Telegram | A token from @BotFather, and one press on Start in Telegram | That she hears you and you hear her |
 | Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
-| Skills | Nothing. Pick from the ready ones | |
 | Plugins | An account at the service, and for some a token | That the plugin answers |
-| More that she can do | Nothing. Smart home, your other computers, tools of her own, a model on your own computer and coding agents are off until you want them | |
-| Before she writes to others | Your choice: ask me first, or go ahead | |
-| Your phone | A domain that leads to your server | The way that your phone takes |
+| What she may do | Your choice: ask me first, approve for me, turbo, or full access | |
 
-**Settings, What works** shows the same list at any time: what works, when it was tried, and what she can't do without the rest. When something stops working, such as a key without money, the first screen of the app says so.
+Chat apps such as Telegram are connected in the app, under **Connections**.
 
-**On your phone,** open her address and choose **Settings, Install the app**, or "Install app" in the browser's menu. This needs an address with `https`: set a domain under **Settings, Her address**.
+**Settings, What works** shows in the app what works, when it was tried, and what she can't do without the rest. When something stops working, such as a key without money, the first screen of the app says so.
+
+**On your phone,** open her address and choose **Settings, Install the app**, or "Install app" in the browser's menu. This needs an address with `https`. **Settings, Her address** shows it with a picture to scan.
 
 **As an app file for Android:** [Nyx for Android](../apps/android/README.md) is the same app without Chrome. Its alerts come straight from your server and pass nobody else.
 
@@ -94,7 +95,7 @@ In a conversation with you the question waits for up to a day, also through a re
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
 
-In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you chose "Go ahead". In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name, or takes words from your mail, memory or calendar out to the internet.
+With "Ask me first" from the setup she asks before each command there too, unless it only looks. In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you chose "Go ahead". In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name, or takes words from your mail, memory or calendar out to the internet.
 
 Where she has no container of her own, as on your computer or with `systemd`, she asks before each command and before she changes a file outside her folder. Only commands that show the state of the computer, such as `df -h` or `uptime`, run without a question. The list of them is short and strict.
 
@@ -169,10 +170,10 @@ It needs a server with 4 GB of memory. With less she starts without it, and stil
 
 ## Plugins and skills
 
-Both stand under **Connections**. Nothing there is on before you pick it.
+Both stand under **Connections**. Plugins are off until you pick one. A new Nyx has eight ready skills from the start, and one that you delete stays deleted.
 
 - **Plugins** give her tools of services that you use. With Notion, Todoist and Linear you only sign in there, in your browser, and choose what she may see. GitHub and Zapier give you a token to paste. For any other one, paste what its guide shows: an address, a command, or the block with `mcpServers`. She counts a plugin as added only when it answers. You can look at its tools, switch it off, or remove it, and then its keys are gone too.
-- **Skills** say how a kind of job is done, step by step. Take a ready one, such as planning your day or comparing before you buy, and change it as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide. After a longer job that went well she may offer to keep how she did it, at most once a week, and you read it before you take it. Earlier versions and deleted ones are there as for a memory.
+- **Skills** say how a kind of job is done, step by step. The ready ones are for planning your day, comparing before you buy and other jobs that come up often. Change them as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide. After a longer job that went well she may offer to keep how she did it, at most once a week, and you read it before you take it. Earlier versions and deleted ones are there as for a memory.
 
 A plugin that is a program runs on her server, in her workspace. It sees only the keys that you give it, not hers, and neither your home network nor her memory. If one needs your home network, such as one for the lights, turn that on in the app on its page: it can then also reach her memory and keys. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
 
@@ -193,7 +194,7 @@ Only the accounts that you list can talk to her, on every chat app. An empty lis
 
 ## AI models
 
-Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work.
+Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You can also set a daily limit there. There is none until you do. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work.
 
 A model that can't see pictures gives way to one that can.
 
@@ -215,7 +216,7 @@ For turning speech into text she uses an OpenAI or Gemini key, or a program of y
 
 ## Sign-in and backups
 
-Every device signs in with your password and a code from your authenticator app, and gets a key of its own that you can take away under **Settings, Signed-in devices**. Lost your phone? Use a recovery code, or run `nyx auth reset --yes` on the server. It gives you a new setup link and keeps her memory.
+Every device signs in with your password and a code from your authenticator app, and gets a key of its own that you can take away under **Settings, Signed-in devices**. Lost your phone? Use a recovery code, or run `nyx auth reset --yes` on the server. Then `nyx setup` asks for a new password. Her memory stays.
 
 She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy of everything to keep somewhere else, and `nyx restore <file>` brings it back. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
 
