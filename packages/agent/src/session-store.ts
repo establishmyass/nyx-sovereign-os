@@ -40,6 +40,10 @@ export interface StoredMessageRecord {
   readonly toolCallId?: string
   readonly toolName?: string
   readonly routeUsed?: string
+  /** The lasting helper that wrote it. Without one it is Nyx. */
+  readonly helperId?: string
+  /** The goal or plan that it came from by itself, while nobody had asked in this chat. */
+  readonly fromWork?: string
   readonly createdAt: number
 }
 
@@ -72,6 +76,10 @@ export interface ScheduledTaskRecord {
   readonly enabled: boolean
   readonly lastRunAt?: number
   readonly lastStatus: string
+  /** The helper that made it, who also does it. */
+  readonly helperId?: string
+  /** What whoever made it could use then. The plan gets no more than that. */
+  readonly allowedTools?: readonly string[]
   readonly createdAt: number
 }
 
@@ -170,6 +178,8 @@ function toMessage(row: SqlRow): StoredMessageRecord {
     ...(typeof row.tool_call_id === 'string' ? { toolCallId: row.tool_call_id } : {}),
     ...(typeof row.tool_name === 'string' ? { toolName: row.tool_name } : {}),
     ...(typeof row.route_used === 'string' ? { routeUsed: row.route_used } : {}),
+    ...(asStr(row.helper_id) === '' ? {} : { helperId: asStr(row.helper_id) }),
+    ...(asStr(row.from_work) === '' ? {} : { fromWork: asStr(row.from_work) }),
     createdAt: asNum(row.created_at),
   }
 }
@@ -248,6 +258,9 @@ export class AgentSessionStore {
     if (!msgCols.some(c => c.name === 'context')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT NOT NULL DEFAULT ''")
     }
+    for (const column of ['helper_id', 'from_work']) {
+      if (!msgCols.some(c => c.name === column)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
+    }
     const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[]
     if (!sessionCols.some(c => c.name === 'audience')) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN audience TEXT NOT NULL DEFAULT 'private'")
@@ -267,6 +280,9 @@ export class AgentSessionStore {
     }
     if (!taskNames.has('trigger_json')) {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN trigger_json TEXT NOT NULL DEFAULT ''")
+    }
+    for (const column of ['helper_id', 'allowed_tools_json']) {
+      if (!taskNames.has(column)) this.db.exec(`ALTER TABLE scheduled_tasks ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
     }
     if (!taskNames.has('timezone')) {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
@@ -381,16 +397,17 @@ export class AgentSessionStore {
 
   /**
    * Take the owner's last message and everything after it out of a conversation, so that a new one can stand there.
-   * Returns what it took, or undefined when that message isn't the last one that the owner wrote.
+   * Returns what it took, or undefined when that message isn't the last one that the owner wrote. What came of a goal
+   * or a plan meanwhile was no answer to it, and stays.
    */
   takeBackFrom(sessionId: string, messageId: number): StoredMessageRecord[] | undefined {
     return this.inTransaction(() => {
       const [first, ...others] = this.listMessagesAfter(sessionId, messageId - 1)
       if (first?.id !== messageId || first.role !== 'user' || others.some(message => message.role === 'user')) return undefined
       if ((this.readNotes(sessionId)?.upTo ?? 0) >= messageId) return undefined
-      this.db.prepare('DELETE FROM messages_fts WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
-      this.db.prepare('DELETE FROM messages WHERE session_id = ? AND id >= ?').run(sessionId, messageId)
-      return [first, ...others]
+      this.db.prepare("DELETE FROM messages_fts WHERE session_id = ? AND message_id >= ? AND message_id NOT IN (SELECT id FROM messages WHERE session_id = ? AND from_work <> '')").run(sessionId, messageId, sessionId)
+      this.db.prepare("DELETE FROM messages WHERE session_id = ? AND id >= ? AND from_work = ''").run(sessionId, messageId)
+      return [first, ...others.filter(message => message.fromWork === undefined)]
     })
   }
 
@@ -406,12 +423,12 @@ export class AgentSessionStore {
     `).run(sessionId, upTo, text, Date.now())
   }
 
-  appendMessage(sessionId: string, msg: LlmMessage & { readonly routeUsed?: string, readonly context?: string }): StoredMessageRecord {
+  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'helperId' | 'fromWork'>): StoredMessageRecord {
     const now = Date.now()
     const id = this.inTransaction(() => {
       const info = this.db.prepare(`
-        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, helper_id, from_work, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         sessionId,
         msg.role,
@@ -423,6 +440,8 @@ export class AgentSessionStore {
         msg.toolName ?? null,
         msg.routeUsed ?? null,
         msg.context ?? '',
+        msg.helperId ?? '',
+        msg.fromWork ?? '',
         now,
       )
       const insertedId = Number(info.lastInsertRowid)
@@ -448,6 +467,8 @@ export class AgentSessionStore {
       ...(msg.toolCallId === undefined ? {} : { toolCallId: msg.toolCallId }),
       ...(msg.toolName === undefined ? {} : { toolName: msg.toolName }),
       ...(msg.routeUsed === undefined ? {} : { routeUsed: msg.routeUsed }),
+      ...(msg.helperId ? { helperId: msg.helperId } : {}),
+      ...(msg.fromWork ? { fromWork: msg.fromWork } : {}),
       createdAt: now,
     }
   }
@@ -523,6 +544,8 @@ export class AgentSessionStore {
     readonly runAt?: number
     readonly title?: string
     readonly trigger?: PlanTrigger
+    readonly helperId?: string
+    readonly allowedTools?: readonly string[]
     readonly now?: number
   }): ScheduledTaskRecord {
     const now = input.now ?? Date.now()
@@ -543,9 +566,9 @@ export class AgentSessionStore {
     if (scheduleKind === 'hook') nextRunAt = NEVER
     const title = input.title?.trim().slice(0, 100) ?? ''
     this.db.prepare(`
-      INSERT INTO scheduled_tasks (id, session_id, title, prompt, schedule_kind, cron_expr, trigger_json, timezone, interval_ms, next_run_at, enabled, last_status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)
-    `).run(id, input.sessionId, title, input.prompt, scheduleKind, input.cronExpr ?? null, input.trigger === undefined ? '' : JSON.stringify(input.trigger), timezone, intervalMs, nextRunAt, now)
+      INSERT INTO scheduled_tasks (id, session_id, title, prompt, schedule_kind, cron_expr, trigger_json, timezone, interval_ms, next_run_at, enabled, last_status, helper_id, allowed_tools_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?, ?)
+    `).run(id, input.sessionId, title, input.prompt, scheduleKind, input.cronExpr ?? null, input.trigger === undefined ? '' : JSON.stringify(input.trigger), timezone, intervalMs, nextRunAt, input.helperId ?? '', input.allowedTools === undefined ? '' : JSON.stringify(input.allowedTools), now)
     return {
       id,
       sessionId: input.sessionId,
@@ -559,6 +582,8 @@ export class AgentSessionStore {
       nextRunAt,
       enabled: true,
       lastStatus: 'pending',
+      ...(input.helperId === undefined ? {} : { helperId: input.helperId }),
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
       createdAt: now,
     }
   }
@@ -584,6 +609,8 @@ export class AgentSessionStore {
         enabled: asNum(row.enabled) === 1,
         ...(typeof row.last_run_at === 'number' ? { lastRunAt: row.last_run_at } : {}),
         lastStatus: asStr(row.last_status),
+        ...(asStr(row.helper_id) === '' ? {} : { helperId: asStr(row.helper_id) }),
+        ...(asStr(row.allowed_tools_json) === '' ? {} : { allowedTools: JSON.parse(asStr(row.allowed_tools_json)) as string[] }),
         createdAt: asNum(row.created_at),
       }
     })

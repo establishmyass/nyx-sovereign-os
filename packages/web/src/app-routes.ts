@@ -90,7 +90,7 @@ const isWorthShowing = (run: RunRecord): boolean => run.parentId === '' && !(run
 /** How a finished turn ended, in her own words. */
 function outcomeOf(agent: NyxAgentService, run: RunRecord): string {
   if (run.status !== 'done') return ''
-  const said = agent.listMessages(run.sessionId, 60).findLast(message => message.role === 'assistant' && message.content.trim() !== '' && message.createdAt >= run.createdAt && message.createdAt <= run.endedAt + 1000)
+  const said = agent.listMessages(run.sessionId, 60).findLast(message => message.role === 'assistant' && message.fromWork === undefined && message.content.trim() !== '' && message.createdAt >= run.createdAt && message.createdAt <= run.endedAt + 1000)
   return said === undefined || said.content.trim() === 'NOTHING_TO_TELL' ? '' : said.content.trim().slice(0, 300)
 }
 

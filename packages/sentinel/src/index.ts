@@ -209,7 +209,7 @@ export class NyxSentinelService extends BaseNyxService {
         argsHash,
         durable: req.ctx.durable === true,
         // Work on a goal has the time to wait for a yes. Meanwhile she works on another one.
-        ...(req.ctx.sessionId.startsWith('goal:') ? { waitMs: 86_400_000 } : {}),
+        ...(req.ctx.sessionId.startsWith('goal:') || req.ctx.mayWait === true ? { waitMs: 86_400_000 } : {}),
       })
       : this.waitAgain(earlier)
     const status = await this.waitForDecision(approval, promise, req.ctx.signal)

@@ -59,6 +59,7 @@ const EVENTS = [
   'pulse:notify',
   'agent:run',
   'agent:answer',
+  'agent:news',
   'agent:library',
   'agent:learned',
   'goals:changed',

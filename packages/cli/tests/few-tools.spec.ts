@@ -32,12 +32,12 @@ describe('the few tools that are always there, and the way to the others', () =>
     rmSync(folder, { recursive: true, force: true })
   })
 
-  it('sends twelve tools with a message that needs none, and one line for every other ability', async () => {
+  it('sends thirteen tools with a message that needs none, and one line for every other ability', async () => {
     await boot()
     await say('hello')
     expect(seen(-1)).toEqual(ALWAYS_THERE)
-    expect(ALWAYS_THERE).toHaveLength(12)
-    expect(JSON.stringify(model.requests.at(-1)?.tools).length + prompt().length).toBeLessThan(18_000)
+    expect(ALWAYS_THERE).toHaveLength(13)
+    expect(JSON.stringify(model.requests.at(-1)?.tools).length + prompt().length).toBeLessThan(19_000)
     const lines = [...prompt().matchAll(/^- ([a-z-]+): /gm)].map(([, id]) => id)
     // Every ability that is on and has more to offer stands there, and what is off is only named.
     const more = os.abilities.list().filter(({ id }) => os.abilities.isOn(id) && os.tools.list().some(({ name, behind }) => behind === undefined && !ALWAYS_THERE.includes(name) && os.abilities.ofTool(name)?.id === id)).map(({ id }) => id)
@@ -56,7 +56,7 @@ describe('the few tools that are always there, and the way to the others', () =>
     await boot()
     await say(message)
     expect(seen(-1)).toContain(tool)
-    expect(seen(-1).slice(0, 12)).toEqual(ALWAYS_THERE)
+    expect(seen(-1).slice(0, 13)).toEqual(ALWAYS_THERE)
     expect(seen(-1).length).toBeLessThan(26)
   })
 

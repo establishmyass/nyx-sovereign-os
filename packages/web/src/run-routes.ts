@@ -4,7 +4,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isBareZone, isTimeZone, type AgentChatRequest, type NyxAgentService, type TeammateRecord } from '@nyx-os/agent'
+import { isBareZone, isTimeZone, type AgentChatRequest, type NyxAgentService, type NyxGoalsService, type TeammateRecord } from '@nyx-os/agent'
 import {
   MACHINE_CHATS,
   openSseStream,
@@ -17,7 +17,7 @@ import {
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { LlmAttachment } from '@nyx-os/llm'
 import type { NyxPulseService } from '@nyx-os/pulse'
-import type { ApprovalDecisionAction, NyxSentinelService } from '@nyx-os/sentinel'
+import type { ApprovalDecisionAction, NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const HEARTBEAT_MS = 20_000
@@ -69,6 +69,12 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
   const helperOf = (sessionId: string): TeammateRecord | undefined => {
     const id = /^app-with-(.+)--[^-]+$/.exec(sessionId)?.[1]
     return id === undefined ? undefined : agent().listTeammates().find(helper => helper.id === id)
+  }
+
+  /** What a goal that began in this chat has to ask before a step. The questions of the chat itself come with its run. */
+  const questionsFor = (sessionId: string): PendingImApproval[] => {
+    const begun = (kernel.get<NyxGoalsService>('goals')?.list() ?? []).filter(goal => goal.chat === sessionId).map(({ id }) => `goal:${id}:`)
+    return begun.length === 0 ? [] : sentinel().pendingApprovals().filter(question => begun.some(start => question.sessionId.startsWith(start)))
   }
 
   return [
@@ -177,6 +183,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         })),
         hasMore: messages.length === 100,
         openRuns,
+        questions: questionsFor(sessionId),
         problem,
         learned: (kernel.get<NyxMemoryService>('memory')?.learned.list() ?? []).filter(item => item.sessionId === sessionId && item.kind === 'rule').map(({ id, rule, isOn, updatedAt }) => ({ id, rule, isOn, at: updatedAt })),
         isKeyMissing: await agent().isKeyMissing(),

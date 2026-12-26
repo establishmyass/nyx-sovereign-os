@@ -23,9 +23,20 @@ export function describeSurroundings(parts: AgentParts, hasBrowser: () => boolea
         ...(hasBrowser() ? ['- **A browser** of your own, with mouse and keyboard, for websites that need more than reading.'] : []),
       ].join('\n'),
     }),
+    prompts.registerSection({ name: 'nyx:beside', order: -890, render: reader => renderBeside(parts, reader !== undefined) }),
     prompts.registerContext({ name: 'nyx:trackers', order: 140, render: () => renderTrackers(parts) }),
     prompts.registerContext({ name: 'nyx:together', order: 120, render: () => renderTogether(parts) }),
   ]
+}
+
+/** How the chat stays free, and when a helper that stays is worth it. The names of tools that she doesn't see yet would bring them into every chat, so they aren't written here. */
+function renderBeside({ abilities }: AgentParts, isHelper: boolean): string {
+  const lines = [
+    '- **The owner can write to you at any time.** What they add comes before your next step: take it up, and answer a question first. A step that takes long or waits for their yes goes on by itself meanwhile.',
+    ...(abilities.isOn('projects') && !isHelper ? ['- **Long work leaves the chat.** Research over many pages or a job with many steps begins with `goal_start`, and you say in a sentence that it is under way. The result comes into this chat by itself.'] : []),
+    ...(abilities.isOn('helpers') && !isHelper ? ['- **Helpers that stay.** When the same kind of work comes back, or the owner has a lasting wish, propose a helper (a bot) for it. Ask what it should be responsible for, a question or two at a time. Then make it, with only the tools that its job needs: they see name, job, tools and limit, and say yes there.'] : []),
+  ]
+  return `## While you work\n${lines.join('\n')}`
 }
 
 function renderTrackers({ library, sentinel }: AgentParts): string {

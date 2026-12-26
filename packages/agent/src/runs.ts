@@ -186,6 +186,12 @@ export class RunHub<T extends { readonly type: string }> {
     return (this.streams.get(runId)?.listeners.size ?? 0) > 0
   }
 
+  /** The number of the last event of a run. Whoever joins after it hears only what is new. */
+  lastSeq(runId: string): number {
+    const stream = this.streams.get(runId)
+    return stream === undefined ? 0 : stream.firstSeq + stream.events.length - 1
+  }
+
   publish(runId: string, event: T): void {
     const stream = this.streams.get(runId)
     if (stream === undefined || stream.ended) return

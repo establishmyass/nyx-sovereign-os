@@ -50,6 +50,13 @@ export function turnMessage({ goal, events, cutOff }: TurnWords): string {
   ].filter(Boolean).join('\n\n')
 }
 
+/** What stands in the chat where a goal began. The first line is the program's, in the language that the owner used for it. */
+export function newsInChat({ title, wish, result, why }: Goal, is: 'done' | 'asks'): string {
+  const isChinese = /\p{Script=Han}/u.test(`${title}${wish}`)
+  const head = is === 'done' ? isChinese ? `完成了：${title}` : `Done: ${title}` : isChinese ? `需要你：${title}` : `I need you for this: ${title}`
+  return `**${head}**\n\n${is === 'done' ? result : why}`
+}
+
 export const NO_REPORT = 'You stopped without goal_update, so nobody knows how it stands. If something small is missing, do it now. Then call goal_update once.'
 
 export const checkMessage = (goal: Goal, claim: string, steps: readonly GoalStep[]): string => [

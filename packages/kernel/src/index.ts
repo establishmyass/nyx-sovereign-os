@@ -40,6 +40,7 @@ export {
   type AssembledPrompt,
   type PromptSectionSpec,
   type RenderedPromptPart,
+  type PromptReader,
 } from './prompt.ts'
 export {
   ToolRegistry,
