@@ -816,6 +816,14 @@ export class NyxSentinelService extends BaseNyxService {
     }
   }
 
+  /** The owner decided again what she may do, so a yes from before that counts for no further step. */
+  endTrust(): void {
+    for (const { sessionId, toolName } of this.activeTrustLeases()) {
+      this.recordAudit({ sessionId, toolName, decision: 'trust-ended', actor: 'owner', reason: 'The owner changed what she may do.' })
+    }
+    this.leases.clear()
+  }
+
   /** What was made after reading outside content stays marked, and so does the work on it. */
   private carryMark({ toolName, args, output, ok, ctx }: ToolPostExecuteEvent, texts: ReadonlyMap<string, string>, isFromPrograms: boolean): void {
     if (!ok) return

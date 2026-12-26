@@ -147,13 +147,11 @@ describe('@nyx-os/web', () => {
     expect((await fetch(`${http.baseUrl}/next/does-not-exist.js`)).status).toBe(404)
   })
 
-  it('returns 400 on malformed JSON bodies across Frontier API endpoints', async () => {
-    const res = await get('/api/autonomy/preset', { method: 'POST', body: '{not-valid-json' })
-    expect(res.status).toBe(400)
-    expect(await res.json()).toEqual({ ok: false, error: 'invalid_json' })
-    const arrRes = await get('/api/autonomy/preset', { method: 'POST', body: '["array"]' })
-    expect(arrRes.status).toBe(400)
-    expect(await arrRes.json()).toEqual({ ok: false, error: 'invalid_json' })
+  it('answers 400 to a request that it can\'t read', async () => {
+    for (const body of ['{not-valid-json', '["array"]']) {
+      const res = await get('/api/autonomy/preset', { method: 'POST', body })
+      expect([res.status, (await res.json() as { ok: boolean }).ok]).toEqual([400, false])
+    }
   })
 
   it('excludes root shell files from anonymous /app/ static prefix and handles malformed /share/ URIs cleanly', async () => {

@@ -18,9 +18,9 @@ import type { PendingImApproval } from '@nyx-os/sentinel'
 import { registerAbilityRoutes } from './ability-routes.ts'
 import { registerAppFiles } from './app-files.ts'
 import { registerAppRoutes } from './app-routes.ts'
+import { registerAutonomyRoutes } from './autonomy-routes.ts'
 import { registerBrowserRoutes } from './browser-routes.ts'
 import { registerCrewRoutes } from './crew-routes.ts'
-import { registerFrontierRoutes } from './frontier-routes.ts'
 import { registerHomeRoutes } from './home-routes.ts'
 import { registerCodingRoutes } from './coding-routes.ts'
 import { registerKeyRoutes } from './keys-routes.ts'
@@ -45,7 +45,6 @@ export { PLUGIN_PICKS, SKILL_PICKS, type PluginPick, type SkillPick } from './re
 export { helloOnTelegram } from './setup-routes.ts'
 export { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
 export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } from './web-push.ts'
-export { registerFrontierRoutes } from './frontier-routes.ts'
 
 export interface NyxWebOptions {
   readonly maxBodyBytes?: number
@@ -187,7 +186,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerPlanRoutes(kernel, http),
       ...registerLibraryRoutes(kernel, http),
       ...registerCrewRoutes(kernel, http),
-      ...registerFrontierRoutes(kernel, http, maxBodyBytes),
+      ...registerAutonomyRoutes(kernel, http, maxBodyBytes),
       ...registerPluginRoutes(kernel, http),
       ...registerLearnedRoutes(kernel, http),
       ...registerVersionRoutes(kernel, http),

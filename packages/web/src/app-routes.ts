@@ -218,6 +218,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       if (typeof settings().get('autonomyPreset') === 'string' && settings().get('autonomyPreset') !== '') {
         settings().set('autonomyPreset', '')
       }
+      if (body.choice === 'ask') kernel.get<NyxSentinelService>('sentinel')?.endTrust()
       return {}
     }),
     post('/api/nyx/policy', (body) => {
@@ -228,6 +229,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       if (group === undefined || !(['allow', 'ask', 'deny'].includes(choice) || (choice === '' && group.isOutside === true))) throw new RequestError('Choose always, ask or never for one of the groups.')
       const { [id]: _old, ...others } = readOwnChoices(settings().get('policy'))
       settings().set('policy', choice === '' ? others : { ...others, [id]: choice })
+      if (choice !== 'allow') kernel.get<NyxSentinelService>('sentinel')?.endTrust()
       return {}
     }),
     post('/api/nyx/quiet-hours', (body) => {
