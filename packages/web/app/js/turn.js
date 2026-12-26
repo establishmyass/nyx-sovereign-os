@@ -294,7 +294,7 @@ export function createTurn(options = {}) {
       if (output.startsWith('[Not done yet]')) {
         // It goes on beside the chat. What becomes of it comes as a step further down.
         step.el.dataset.state = 'later'
-        step.el.querySelector('.end').replaceChildren(t('Goes on'))
+        step.el.querySelector('.end').replaceChildren(t('Goes on below'))
         return
       }
       step.el.dataset.state = ok ? 'done' : 'failed'
