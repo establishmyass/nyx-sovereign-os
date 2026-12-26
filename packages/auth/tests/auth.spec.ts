@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CredentialsVault, NyxHttpServer, NyxKernel, openSseStream, writeJson } from '@nyx-os/kernel'
-import { NyxAuthService, encodeQr, totpCode, totpStep, type AuthenticatorOffer, type SignInEvent } from '../src/index.ts'
-import { base32Encode, matchTotpStep } from '../src/totp.ts'
+import { NyxAuthService, encodeQr, qrText, totpCode, totpStep, type AuthenticatorOffer, type SignInEvent } from '../src/index.ts'
+import { base32Encode, matchTotpStep, totpUri } from '../src/totp.ts'
 
 const PASSWORD = 'quiet moon over water'
 
@@ -18,6 +18,11 @@ describe('codes', () => {
       expect(matchTotpStep(key, code, seconds * 1000)).toBe(Math.floor(seconds / 30))
       expect(matchTotpStep(key, code, seconds * 1000 + 90_000)).toBeUndefined()
     }
+  })
+
+  it('keeps the QR code small enough for a terminal with 24 rows', () => {
+    const rows = qrText(totpUri(base32Encode(Buffer.alloc(20, 7)), 'owner')).split('\n')
+    expect(rows.length).toBeLessThanOrEqual(21)
   })
 
   it('draws a QR code with the right size and markers', () => {
@@ -80,43 +85,50 @@ describe('@nyx-os/auth', () => {
     return totpCode(secret, totpStep(clock))
   }
 
-  async function setUp(token = 'startup-token-from-the-log'): Promise<{ cookie: string, recoveryCodes: string[] }> {
-    const offer = await post('setup/start', { token })
-    expect(offer.status).toBe(200)
-    const { draftId, secret: key } = offer.data as unknown as AuthenticatorOffer
-    secret = key
-    const done = await post('setup/finish', { token, draftId, password: PASSWORD, code: newCode() })
-    expect(done.status).toBe(200)
-    return { cookie: done.cookie, recoveryCodes: done.data.recoveryCodes as string[] }
+  /** The owner, as `nyx setup` makes them, and the first device that signs in. */
+  async function setUp(): Promise<{ cookie: string, recoveryCodes: string[] }> {
+    const offer = auth.beginLocalSetup()
+    secret = offer.secret
+    const recoveryCodes = await auth.completeLocalSetup({ draftId: offer.draftId, password: PASSWORD, code: newCode() })
+    const { status, cookie } = await post('sign-in', { password: PASSWORD, code: newCode() })
+    expect(status).toBe(200)
+    events = []
+    return { cookie, recoveryCodes }
   }
 
-  it('needs the start-up token for the first setup, and the token opens nothing afterwards', async () => {
+  it('makes nobody the owner over the web, and shows a visitor where it is done', async () => {
     await boot()
-    expect((await post('setup/start', { token: 'guess' })).status).toBe(403)
+    const visit = await get('/', { accept: 'text/html' })
+    expect(visit.headers.get('location')).toBe('/sign-in?next=%2F')
+    const page = await (await get('/sign-in')).text()
+    expect(page).toContain('nyx setup')
+    expect(page).not.toContain('<form')
     expect((await post('sign-in', { password: PASSWORD, code: '123456' })).status).toBe(409)
-    const visit = await get('/?token=startup-token-from-the-log', { accept: 'text/html' })
-    expect(visit.headers.get('location')).toBe('/setup#token=startup-token-from-the-log')
+    for (const path of ['/setup', '/api/auth/setup/start', '/api/auth/setup/finish']) expect((await fetch(`${http.baseUrl}${path}`, { method: path === '/setup' ? 'GET' : 'POST', body: path === '/setup' ? null : '{}' })).status).toBe(404)
+  })
 
+  it('takes the key of the program that started her only until there is an owner', async () => {
+    await boot()
+    const token = 'startup-token-from-the-log'
+    expect((await get('/api/private', { authorization: `Bearer ${token}` })).status).toBe(200)
+    expect((await get('/api/private', { authorization: 'Bearer guess' })).status).toBe(401)
     const { cookie } = await setUp()
     expect(await (await get('/api/private', { cookie })).json()).toEqual({ who: 'Chrome on Android' })
-
-    const token = 'startup-token-from-the-log'
     expect((await get('/api/private', { authorization: `Bearer ${token}` })).status).toBe(401)
     expect((await get('/api/private', { cookie: `nyx_session=${token}` })).status).toBe(401)
     expect((await get(`/api/private?token=${token}`)).status).toBe(401)
-    expect((await get(`/?token=${token}`, { accept: 'text/html' })).headers.get('location')).toBe('/sign-in?next=%2F')
-    expect((await post('setup/start', { token })).status).toBe(409)
-    expect((await post('setup/finish', { token, password: PASSWORD, code: '1' })).status).toBe(409)
+    expect(() => auth.beginLocalSetup()).toThrow('set up already')
   })
 
   it('refuses a weak password and a wrong first code', async () => {
     await boot()
-    const token = 'startup-token-from-the-log'
-    const offer = (await post('setup/start', { token })).data as unknown as AuthenticatorOffer
-    const finish = (password: string, code: string): ReturnType<typeof post> => post('setup/finish', { token, draftId: offer.draftId, password, code })
+    const offer = auth.beginLocalSetup()
+    const finish = (password: string, code: string): Promise<string[]> => auth.completeLocalSetup({ draftId: offer.draftId, password, code })
     const good = totpCode(offer.secret, totpStep(clock))
-    for (const weak of ['short', 'aaaaaaaaaaaaaaaa', 'password2026!']) expect((await finish(weak, good)).data.error).toBe('weak_password')
-    expect((await finish(PASSWORD, '000000')).data.error).toBe('wrong_code')
+    for (const weak of ['short', 'aaaaaaaaaaaaaaaa', 'password2026!']) await expect(finish(weak, good)).rejects.toMatchObject({ code: 'weak_password' })
+    await expect(finish(PASSWORD, '000000')).rejects.toMatchObject({ code: 'wrong_code' })
+    clock += 21 * 60_000
+    await expect(finish(PASSWORD, totpCode(offer.secret, totpStep(clock)))).rejects.toMatchObject({ code: 'expired' })
     expect(auth.isSetUp).toBe(false)
   })
 
@@ -128,7 +140,7 @@ describe('@nyx-os/auth', () => {
     const answers = [
       await post('sign-in', { password: 'not the password', code }),
       await post('sign-in', { password: PASSWORD, code: '000000' }),
-      // Used during setup, and still inside the allowed time.
+      // Used for the sign-in before, and still inside the allowed time.
       await post('sign-in', { password: PASSWORD, code: usedCode }),
       await post('sign-in', { password: PASSWORD, code: '' }),
       await post('sign-in', {}),
@@ -277,16 +289,11 @@ describe('@nyx-os/auth', () => {
     const other = new NyxKernel()
     other.provide('vault', new CredentialsVault({ homeDir: folder, env: {} }))
     const cli = await other.mount(new NyxAuthService({ dbPath: join(folder, 'state', 'auth.sqlite'), scryptCost: 1024, now: () => clock }))
-    expect(() => cli.createSetupKey()).toThrow('set up already')
     cli.reset()
-    const key = cli.createSetupKey()
     await other.shutdown()
 
     expect((await get('/api/private', { cookie })).status).toBe(401)
-    clock += 61 * 60_000
-    expect((await post('setup/start', { token: key })).status).toBe(403)
-    clock -= 30 * 60_000
-    await setUp(key)
+    await setUp()
     expect(auth.listDevices()).toHaveLength(1)
   })
 
@@ -300,6 +307,6 @@ describe('@nyx-os/auth', () => {
       socket.once('data', (data: Buffer) => { expect(data.toString()).toContain('400'); resolve() })
       socket.once('error', reject)
     })
-    expect((await get('/setup')).status).toBe(200)
+    expect((await get('/sign-in')).status).toBe(200)
   })
 })

@@ -1,7 +1,7 @@
 /**
  * @nyx-os/auth — the owner's sign-in: a password plus an authenticator code, and a key of its own for every device.
  *
- * - The first setup needs the start-up token that the server prints, or a setup link from its command line.
+ * - Only somebody at the server itself becomes the owner, with `nyx setup`. No page and no address does it.
  * - Signing in gives the browser or app a random device key in a cookie. Only its hash is stored.
  * - Removing a device cuts its open streams at once.
  * @module @nyx-os/auth
@@ -25,7 +25,7 @@ import {
   type NyxKernel,
 } from '@nyx-os/kernel'
 import { describePasswordProblem, hashPassword, verifyPassword, DEFAULT_SCRYPT_COST } from './password.ts'
-import { renderSetupPage, renderSignInPage, type AuthPage } from './pages.ts'
+import { renderNoOwnerPage, renderSignInPage } from './pages.ts'
 import { qrSvg } from './qr.ts'
 import { AuthStore, type DeviceRecord } from './store.ts'
 import {
@@ -162,16 +162,16 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
 
   // ── Who is asking ──────────────────────────────────────────────────────────
 
-  /** Whether the owner has set a password. Until then the start-up token is the only key. */
+  /** Whether the owner has set a password. */
   get isSetUp(): boolean {
     return this.store.hasOwner()
   }
 
   authenticate(credentials: { readonly cookie?: string, readonly bearer?: string }, req: IncomingMessage): HttpPrincipal | undefined {
     if (!this.isSetUp) {
-      return credentials.bearer !== undefined && this.isSetupKey(credentials.bearer)
-        ? { id: 'setup', name: 'setup' }
-        : undefined
+      // Only a program that starts her inside of itself knows this key. Otherwise it is random, and shown nowhere.
+      const launch = this.http?.authToken
+      return launch !== undefined && credentials.bearer !== undefined && safeEqualString(credentials.bearer, launch) ? { id: 'setup', name: 'setup' } : undefined
     }
     const key = credentials.bearer ?? credentials.cookie
     if (key === undefined || key.length < 32) return undefined
@@ -191,31 +191,12 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   }
 
   onSignedOutVisit(_req: IncomingMessage, res: ServerResponse, url: URL): boolean {
-    const token = url.searchParams.get('token')
-    // The part after # never leaves the browser, so the key stays out of server logs.
-    const target = this.isSetUp
-      ? `/sign-in?next=${encodeURIComponent(url.pathname)}`
-      : `/setup${token === null ? '' : `#token=${encodeURIComponent(token)}`}`
-    res.writeHead(302, { location: target, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+    res.writeHead(302, { location: `/sign-in?next=${encodeURIComponent(url.pathname)}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
     res.end()
     return true
   }
 
   // ── First setup ────────────────────────────────────────────────────────────
-
-  private isSetupKey(token: string): boolean {
-    const launch = this.http?.authToken
-    if (launch !== undefined && safeEqualString(token, launch)) return true
-    return this.store.hasSetupLink(hashToken(token), this.now())
-  }
-
-  /** A setup key for the next hour. It replaces an earlier one. For the server's command line only. */
-  createSetupKey(): string {
-    if (this.isSetUp) throw new AuthError('already_set_up', 'Nyx is set up already.', 409)
-    const key = randomBytes(32).toString('base64url')
-    this.store.addSetupLink(hashToken(key), this.now() + 60 * MINUTE)
-    return key
-  }
 
   private offerAuthenticator(): AuthenticatorOffer {
     const secret = createTotpSecret()
@@ -238,49 +219,13 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
     return { sealed: this.vault.seal(draft.secret, TOTP_PURPOSE), step }
   }
 
-  private checkSetupKey(req: IncomingMessage, token: string): void {
-    if (this.isSetUp) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
-    const bucket = this.addressBucket(req)
-    this.refuseIfWaiting(bucket, FAILURES_PER_ADDRESS)
-    if (!this.isSetupKey(token)) {
-      this.store.noteFailure(bucket, FAILURE_WINDOW_MS, this.now())
-      throw new AuthError('wrong_setup_key', 'This setup link is no longer valid. Get a new one on the server with "nyx auth setup-link".', 403)
-    }
-  }
-
-  /** Offer the authenticator key for the first setup. */
-  startSetup(req: IncomingMessage, token: string): AuthenticatorOffer {
-    this.checkSetupKey(req, token)
-    return this.offerAuthenticator()
-  }
-
-  /** Create the owner. Returns the recovery codes, which are shown only once. */
-  async finishSetup(req: IncomingMessage, input: { token: string, draftId: string, password: string, code: string }): Promise<string[]> {
-    this.checkSetupKey(req, input.token)
-    const problem = describePasswordProblem(input.password)
-    if (problem !== undefined) throw new AuthError('weak_password', problem)
-    const { sealed, step } = this.acceptAuthenticator(input.draftId, input.code)
-    const passwordHash = await hashPassword(input.password, this.opts.scryptCost ?? DEFAULT_SCRYPT_COST)
-    const codes = Array.from({ length: RECOVERY_CODE_COUNT }, createRecoveryCode)
-    const created = this.store.createOwner({
-      passwordHash,
-      sealedTotpSecret: sealed,
-      totpStep: step,
-      recoveryHashes: codes.map(hashRecoveryCode),
-      now: this.now(),
-    })
-    if (!created) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
-    this.draft = undefined
-    return codes
-  }
-
-  /** Offer an authenticator QR/secret directly from the server's own terminal (`nyx setup`). */
+  /** Offer the key for an authenticator app to somebody in the server's own terminal (`nyx setup`). */
   beginLocalSetup(): AuthenticatorOffer {
     if (this.isSetUp) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
     return this.offerAuthenticator()
   }
 
-  /** Complete owner password + TOTP setup directly from the server's own terminal (`nyx setup`). */
+  /** Create the owner. Gives back the recovery codes, which are shown only once. */
   async completeLocalSetup(input: { draftId: string, password: string, code: string }): Promise<string[]> {
     if (this.isSetUp) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
     const problem = describePasswordProblem(input.password)
@@ -431,27 +376,16 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   }
 
   private registerRoutes(http: NyxHttpServer): void {
-    const page = (path: string, render: () => AuthPage): void => {
-      this.disposers.push(http.register({
-        kind: 'exact',
-        method: 'GET',
-        path,
-        auth: 'anonymous',
-        handler: (_req, res) => {
-          const out = render()
-          writeText(res, 200, 'text/html; charset=utf-8', out.html, {
-            'content-security-policy': out.csp,
-            'x-frame-options': 'DENY',
-          })
-        },
-      }))
-    }
-    const redirect = (to: string): AuthPage => ({
-      html: `<!doctype html><meta http-equiv="refresh" content="0;url=${to}"><a href="${to}">Continue</a>`,
-      csp: 'default-src \'none\'',
-    })
-    page('/setup', () => this.isSetUp ? redirect('/sign-in') : renderSetupPage())
-    page('/sign-in', () => this.isSetUp ? renderSignInPage() : redirect('/setup'))
+    this.disposers.push(http.register({
+      kind: 'exact',
+      method: 'GET',
+      path: '/sign-in',
+      auth: 'anonymous',
+      handler: (_req, res) => {
+        const { html, csp } = this.isSetUp ? renderSignInPage() : renderNoOwnerPage()
+        writeText(res, 200, 'text/html; charset=utf-8', html, { 'content-security-policy': csp, 'x-frame-options': 'DENY' })
+      },
+    }))
 
     const action = (
       path: string,
@@ -486,16 +420,6 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
       }))
     }
 
-    action('setup/start', 'anonymous', (body, req) => this.startSetup(req, text(body.token)))
-    action('setup/finish', 'anonymous', async (body, req, res) => {
-      const recoveryCodes = await this.finishSetup(req, {
-        token: text(body.token),
-        draftId: text(body.draftId),
-        password: text(body.password),
-        code: text(body.code),
-      })
-      return { recoveryCodes, device: this.signInDevice(req, res, body.deviceName) }
-    })
     action('sign-in', 'anonymous', async (body, req, res) => {
       const used = await this.verifyOwner(req, text(body.password), text(body.code))
       const device = this.signInDevice(req, res, body.deviceName)

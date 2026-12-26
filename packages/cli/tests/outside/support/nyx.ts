@@ -8,13 +8,14 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { NyxAuthService, totpCode, totpStep } from '../../../../auth/src/index.ts'
+import { CredentialsVault, NyxKernel } from '../../../../kernel/src/index.ts'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../../../llm/tests/support/deepseek-standin.ts'
 
 export const BIN = process.env.NYX_OUTSIDE_BIN ?? resolve(import.meta.dirname, '../../../dist/bin.js')
-const TOKEN = 'outside-token-0123456789'
 
 export type Reply = StandinReply | undefined
 export type Json = Record<string, any>
@@ -53,6 +54,8 @@ export class Outside {
   private standin: DeepSeekStandin | undefined
   private child: ChildProcess | undefined
   private address = ''
+  /** The key of the owner's device. */
+  private key = ''
 
   get requests(): readonly StandinRequest[] { return this.ai.requests }
   get ai(): DeepSeekStandin {
@@ -63,14 +66,31 @@ export class Outside {
   private environment(): NodeJS.ProcessEnv {
     return {
       PATH: process.env.PATH, HOME: this.folder, LANG: 'C.UTF-8', TZ: 'UTC',
-      NYX_HOME: this.home, NYX_WORKSPACE: this.work, NYX_PORT: '0', NYX_AUTH_TOKEN: TOKEN,
+      NYX_HOME: this.home, NYX_WORKSPACE: this.work, NYX_PORT: '0',
       DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: this.standin?.baseUrl ?? '',
       ...this.env,
     }
   }
 
+  /** An owner with one device, written into her home folder the way `nyx setup` does it. A backup that came back has the owner, but no device. */
+  private async signIn(): Promise<void> {
+    const kernel = new NyxKernel()
+    kernel.provide('vault', new CredentialsVault({ homeDir: this.home, env: {} }))
+    const auth = await kernel.mount(new NyxAuthService({ dbPath: join(this.home, 'state', 'auth.sqlite'), scryptCost: 1024 }))
+    try {
+      if (!auth.isSetUp) {
+        const { draftId, secret } = auth.beginLocalSetup()
+        await auth.completeLocalSetup({ draftId, password: 'quiet moon over water', code: totpCode(secret, totpStep()) })
+      }
+      if (auth.listDevices().length === 0) this.key = auth.addDevice({ name: 'The test' }).key
+    } finally {
+      await kernel.shutdown()
+    }
+  }
+
   async start(): Promise<void> {
     mkdirSync(this.work, { recursive: true })
+    await this.signIn()
     this.standin ??= await startDeepSeekStandin({ replies: async (request, index) => await this.answer(request, index) ?? { content: 'Good.' } })
     const child = spawn(process.execPath, [this.bin, 'up'], { cwd: this.folder, env: this.environment(), stdio: ['ignore', 'pipe', 'pipe'] })
     this.child = child
@@ -106,8 +126,14 @@ export class Outside {
     return { code: status, out: `${stdout}${stderr}` }
   }
 
+  /** Take one setting out of her file, as if it had never been there. */
+  forget(setting: string): void {
+    const path = join(this.home, 'settings.json')
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')) as Json, [setting]: undefined }, null, 2))
+  }
+
   call(path: string, options: RequestInit & { readonly token?: string } = {}): Promise<Response> {
-    const { token = TOKEN, ...init } = options
+    const { token = this.key, ...init } = options
     return fetch(`${this.address}${path}`, { ...init, headers: { ...(token === '' ? {} : { authorization: `Bearer ${token}` }), ...init.headers } })
   }
   async get(path: string): Promise<Json> { return (await this.call(path)).json() as Promise<Json> }

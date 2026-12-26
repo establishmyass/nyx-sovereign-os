@@ -70,7 +70,8 @@ export function matchTotpStep(secret: string, code: string, now: number = Date.n
 }
 
 export function totpUri(secret: string, account: string): string {
-  const query = new URLSearchParams({ secret, issuer: 'Nyx', algorithm: 'SHA1', digits: '6', period: String(TOTP_STEP_SECONDS) })
+  // SHA-1, six digits and 30 seconds are what every app takes without being told. Leaving them out keeps the QR code small.
+  const query = new URLSearchParams({ secret, issuer: 'Nyx' })
   return `otpauth://totp/Nyx:${encodeURIComponent(account)}?${query.toString()}`
 }
 
