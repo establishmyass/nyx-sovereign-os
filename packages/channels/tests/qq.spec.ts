@@ -54,6 +54,15 @@ describe('QQ', () => {
     expect(await her.channels.send({ channel: 'qq', text: 'hi', targetId: '20002' })).toMatchObject({ ok: false, error: 'QQ said no: not your friend' })
   })
 
+  it('puts the pages behind her words below them, because QQ makes no links out of them', async () => {
+    qq = await startOneBotStandin()
+    her = await bootChannels({ answer: async () => 'It rains [s1](https://a.example/x) and blows [s2](https://b.example/) all day [s1](https://a.example/x).' })
+    await her.channels.connectApp('qq', { server: qq.url, token: ONEBOT_TOKEN, accounts: '10001' })
+    qq.write(10_001, text('The weather?'))
+    await until(() => sent().length === 1)
+    expect(sent()).toEqual([['send_private_msg', { user_id: 10_001, message: text('It rains [s1] and blows [s2] all day [s1].\n\n[s1] https://a.example/x\n[s2] https://b.example/') }]])
+  })
+
   it('gets pictures from the internet and voice through the server, and nothing from the owner\'s network', async () => {
     qq = await startOneBotStandin()
     her = await bootChannels()
