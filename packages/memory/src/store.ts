@@ -1238,9 +1238,15 @@ export class PersonalMemoryStore {
     this.ensureOpen()
     const row = this.db.prepare('SELECT * FROM persona_profile WHERE id = ?').get('default') as SqlRow | undefined
     if (row !== undefined) {
+      const rawTitle = asString(row.owner_title)
+      const legacyArchetype = asString(row.archetype).trim().toLowerCase()
+      const legacyTone = asString(row.tone).trim().toLowerCase()
+      const hasLegacyPreset = (legacyArchetype !== '' && legacyArchetype !== 'none')
+        || /^(?:passionate|affectionate|flirty|playful)$/.test(legacyTone)
+      const isLegacyDefaultTitle = /^(?:darling|honey|sweetheart|babe)$/i.test(rawTitle.trim())
       return {
         agentName: asString(row.agent_name, DEFAULT_PERSONA_PROFILE.agentName),
-        ownerTitle: asString(row.owner_title),
+        ownerTitle: hasLegacyPreset && isLegacyDefaultTitle ? '' : rawTitle,
         customCharter: asString(row.custom_charter),
         updatedAt: asNumber(row.updated_at, 0),
       }
