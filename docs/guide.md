@@ -82,7 +82,7 @@ On a server she has a workspace of her own: a container where she runs programs,
 
 A file that you attach in a chat, such as a photo or a table, stays with your memory first, for a month at most. She puts it into her workspace only when she wants to work on it with a program.
 
-She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app, as an alert on your phone, and in your private Telegram chat.
+She asks you before she controls another device, adds a tool, moves mail to another folder, makes a link for others, writes to someone else, controls a lock, an alarm or a scene, or approves something she proposed. The question shows the exact command or message. It reaches you in the app and as an alert on your phone. In the chat app where you wrote, and in your private Telegram chat, you get a notice with a link.
 
 Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Five start off, because most people never need them: smart home, your other computers, tools that she makes herself, an AI model on your own computer, and coding agents. They switch themselves on when you connect something for them.
 
@@ -188,8 +188,16 @@ Only you can open the Library. A link for others is made when you press Share, o
 
 Only the accounts that you list can talk to her, on every chat app. An empty list lets nobody in. In rooms that other people can read she has no access to your memory, files or tools.
 
-- **Telegram and Discord:** press them under **Connections**. The app names the steps. They need no address on the internet.
-- **Slack, WhatsApp and Feishu:** they send messages to her address, so she needs a domain, and their keys go into the server's settings. The names are in [deploy/vps](../deploy/vps/README.md#7-omnichannel--native-web-push).
+You connect each of them under **Connections, Chat apps**. The app names the steps, and tries the keys with the service itself before it keeps them. She reads pictures, files and voice messages there too, and answers with words.
+
+- **Telegram, Discord and Feishu (or Lark):** she calls them, so they need no address on the internet.
+- **QQ:** it needs a OneBot v11 server of your own, such as NapCat, that is signed in with a QQ account for her. She calls that server.
+- **Slack, WhatsApp and SMS:** they bring messages to her address, so she needs a domain with https.
+- **SMS** goes through a number of yours at Twilio, and every text costs money. She writes only to the numbers that you list. Texts from anybody else, such as codes, are kept for a week, and she does nothing that they say. The number of a sender can be faked, so let nothing dangerous go ahead without your yes.
+
+**Permissions are decided in her own app.** When a step waits for your yes, the chat gets a notice with a link. Only in Telegram can you switch on that you answer her questions, or decide about drafts, right there. It is off for a new connection, and stays on where Telegram was connected before.
+
+**X** stands under Connections too. You make an app at console.x.com, sign in with your own account, and she can post, answer, and read your mentions and messages. What she wants to publish waits for your yes, like mail. X charges for each call.
 
 ## AI models
 
