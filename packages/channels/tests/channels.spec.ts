@@ -172,8 +172,7 @@ describe('@nyx-os/channels', () => {
     const waSeen: string[] = []
     const slkSeen: string[] = []
     const reactiveSeen: string[] = []
-    channels.setWhatsAppHook(async (m) => { waSeen.push(m.text); return '' })
-    channels.setSlackHook(async (ev) => { slkSeen.push(ev.text); return '' })
+    channels.setChatHook(async ({ channel, text }) => { (channel === 'slack' ? slkSeen : waSeen).push(text); return '' })
     channels.setReactiveEventHook((ev) => { reactiveSeen.push(ev.source) })
     await http.listen()
 
@@ -242,7 +241,7 @@ describe('@nyx-os/channels', () => {
       enableFeishuWs: false,
     }))
     const seen: string[] = []
-    channels.setFeishuHook(async (m) => { seen.push(m.text); return '' })
+    channels.setChatHook(async (m) => { seen.push(m.text); return '' })
     await http.listen()
 
     const messageEvent = {
@@ -297,7 +296,7 @@ describe('@nyx-os/channels', () => {
       },
     }))
     const seen: string[] = []
-    channels.setFeishuHook(async (m) => { seen.push(m.text); return '' })
+    channels.setChatHook(async (m) => { seen.push(m.text); return '' })
     await http.listen()
 
     const badRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
