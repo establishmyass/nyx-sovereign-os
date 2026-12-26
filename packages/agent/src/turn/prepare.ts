@@ -109,14 +109,14 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
   }
   if (content.includes(DOCUMENT_START)) sentinel?.noteOutside(session.id, 'attached_document', filePart(content))
 
-  const inMind = isPrivate && (isOwners || req.actor === 'scheduler') ? memory?.whatMatters(req.message) ?? [] : []
+  const inMind = isPrivate && (isOwners || req.actor === 'scheduler') ? memory?.whatMatters(req.message, helper?.id) ?? [] : []
   if (isOwners) sentinel?.noteOwnerWords(session.id, req.message)
   if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
   // One that she wrote down from a mail or a page is outside text in this chat too.
   for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
   sentinel?.notePrivateWords(session.id, inMind.map(item => item.content).join('\n'))
 
-  const learned = isPrivate ? memory?.learned.fitting(req.message) ?? [] : []
+  const learned = isPrivate ? memory?.learned.fitting(req.message, helper?.id) ?? [] : []
   const offer = isOwners && helper === undefined ? memory?.learned.openOffers()[0] : undefined
   const used = [...learned, ...(offer === undefined ? [] : [offer])]
   if (used.length > 0) memory?.learned.noteUse(used.map(item => item.id))
@@ -165,7 +165,7 @@ function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: str
 function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, limit: ReadonlySet<string> | undefined): string {
   const fitting = parts.skills.matchSkillsForMessage(req.message, 2)
   const others = parts.skills.listSkills().filter(skill => !fitting.some(({ slug }) => slug === skill.slug)).slice(0, 40)
-  const assembled = parts.prompts?.assemble()
+  const assembled = parts.prompts?.assemble(helper === undefined ? {} : { helper: helper.id })
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
   return [
     assembled?.systemPrompt || 'You are Nyx OS.',

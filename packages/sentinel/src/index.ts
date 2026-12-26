@@ -851,6 +851,7 @@ export class NyxSentinelService extends BaseNyxService {
       if (goal !== '') mark(`project:${goal}`)
     } else if (toolName === 'memory_entity_link') {
       for (const key of relationsIn(output)) mark(key)
+      if (id !== undefined) mark(`item:${id}`)
     } else if (id !== undefined && KEEPS_WORDS.test(toolName) && args.pinned !== true && !(toolName === 'tracker_change' && args.title === undefined && args.columns === undefined)) {
       // A pinned memory was shown to the owner as a whole. What they said themselves is no outside text either.
       if (toolName.startsWith('memory_') && this.isOwnersOwn(ctx.sessionId, String(args.content ?? args.title ?? ''))) return
@@ -1154,7 +1155,9 @@ const relationsIn = (output: string): string[] => [...output.matchAll(/"fromEnti
 /** Everything in the answer of a step that could carry a mark. */
 function keysIn(toolName: string, output: string): string[] {
   const keys = [...output.matchAll(/"id":\s*"([^"]+)"/g)].flatMap(match => [`item:${match[1]}`, `project:${match[1]}`])
-  if (toolName === 'memory_entity_graph') keys.push(...relationsIn(output))
+  // What she knows also stands behind an address, such as nyx://preference/mem_1.
+  keys.push(...[...output.matchAll(/nyx:\/\/[^\s"\\]*\/([a-z]{3}_[\w-]+)/g)].map(match => `item:${match[1]}`))
+  if (/^memory_(?:entity_graph|recall)$/.test(toolName)) keys.push(...relationsIn(output))
   if (/^(?:fs_read|fs_search|data_query)$/.test(toolName)) keys.push(...pathsIn(output).map(path => `file:${path}`))
   return [...new Set(keys)]
 }

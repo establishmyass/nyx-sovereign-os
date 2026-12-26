@@ -19,7 +19,7 @@ import { openWorkspace, type WorkspaceAddress } from '@nyx-os/workspace'
 const FORMAT = 'nyx-backup-v2'
 const TAG_BYTES = 16
 /** These belong together, so a restore never leaves an old one beside new ones. */
-const TOGETHER = ['vault.enc.json', 'state', 'skills', 'artifacts', 'memory-tree']
+const TOGETHER = ['vault.enc.json', 'state', 'memory', 'skills', 'artifacts', 'memory-tree']
 /** Keys from before a restore. Backups and sealed values from back then still open with them. */
 const OLD_KEYS = '.old-keys'
 const WRONG = 'This backup doesn\'t open. The passphrase is wrong, or the file is damaged. Nothing was changed.'
@@ -133,7 +133,9 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
   function* filesIn(folder: string): Generator<string> {
     let names: string[] = []
     try {
-      names = readdirSync(folder)
+      // Backwards, so that in the history of her memory the name of the last change comes before what it is made of.
+      // What is added meanwhile is then only too much, and nothing is missing.
+      names = readdirSync(folder).sort().reverse()
     } catch (error) {
       if (isGone(error)) return
       throw error
@@ -209,7 +211,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     }
     const own = function* (): Generator<string> {
       yield* ['vault.enc.json', 'settings.json', '.env'].map(name => join(homeDir, name)).filter(path => existsSync(path))
-      for (const name of ['state', 'skills', 'artifacts', 'memory-tree']) yield* filesIn(join(homeDir, name))
+      for (const name of ['state', 'memory', 'skills', 'artifacts', 'memory-tree']) yield* filesIn(join(homeDir, name))
     }
     for (const path of own()) {
       if (path.endsWith('.sqlite')) {

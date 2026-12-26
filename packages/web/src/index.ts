@@ -25,6 +25,7 @@ import { registerHomeRoutes } from './home-routes.ts'
 import { registerCodingRoutes } from './coding-routes.ts'
 import { registerKeyRoutes } from './keys-routes.ts'
 import { registerLearnedRoutes } from './learned-routes.ts'
+import { registerMemoryRoutes } from './memory-routes.ts'
 import { registerVersionRoutes } from './version-routes.ts'
 import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerLogRoutes } from './log-routes.ts'
@@ -46,6 +47,7 @@ export { helloOnTelegram } from './setup-routes.ts'
 export { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
 export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } from './web-push.ts'
 export { registerFrontierRoutes } from './frontier-routes.ts'
+export { MEANING_SETTING } from './memory-routes.ts'
 
 export interface NyxWebOptions {
   readonly maxBodyBytes?: number
@@ -190,6 +192,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerFrontierRoutes(kernel, http, maxBodyBytes),
       ...registerPluginRoutes(kernel, http),
       ...registerLearnedRoutes(kernel, http),
+      ...registerMemoryRoutes(kernel, http),
       ...registerVersionRoutes(kernel, http),
       ...registerProviderRoutes(kernel, http),
       ...registerKeyRoutes(kernel, http),
