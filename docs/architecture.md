@@ -99,6 +99,10 @@ Every message goes through the same five phases, each in a file of its own under
 
 `live-runs.ts` stands around them: one turn at a time in each chat, a list of who reads along, and a run that goes on after a restart where it stopped.
 
+**The chat never blocks** (`beside.ts`). What the owner writes while she works begins a run of its own, and the turn at work takes it up before its next request to the model. A step that takes more than a few seconds then, or that waits for a yes, gets the answer "not done yet" and goes on beside the conversation. What becomes of it is written down as a step of its own, so no call is ever without its result. She can look how far such a step is, pass words on to the helper in it, or take it back (`step_change`). An answer can stand while a step is still open: then the run stays, and only the answer is done. After a restart the open steps are found again in the conversation.
+
+**News** that nobody asked for just now, such as the result of a goal, stands in the chat as a message of hers. It is never written between a step and its result, and the model reads it as information from the background and not as the owner's words.
+
 - **A model that is stuck** (`guards.ts`): a call whose arguments repeat one piece without end, a thought that goes round in circles, and the same call with the same result again and again. The answer is stopped where that is seen, the model hears why, and after a few times the owner does.
 - **The time limit** (`clock.ts`) counts only her own work, two hours for one answer. While she waits for a yes, her own or a helper's, the clock stands still.
 - **Keys in what she reads** (`packages/kernel/src/hidden-secrets.ts`): a token in a file or in what a program prints is replaced by a sign before a model, the database or a log sees it. She can write the sign into a command or a file of her workspace. The shield judges the step with the real key, and the owner sees the sign.
@@ -116,12 +120,14 @@ The model does the work, and `packages/agent/src/goals/work.ts` decides in code 
 - **Limits:** each goal has a sum of money and a number of turns, with all that its helpers used. They are checked before a turn and between its steps. When one is reached, the owner is asked, and "go on" gives as much again. While the limit for the day is used up, no turn begins.
 - **Going in circles:** the results of the steps are compared with all earlier ones of this goal. Three turns in a row without anything new, and the owner is asked, whatever she says about them.
 - **Broken off:** after an error the next try comes after one minute and then after five. The third one goes to the owner. When a restart cuts a turn off, the next turn hears which steps it did, and which one may or may not have worked. What the shield knew about their text goes along, also after a power cut.
-- **The owner's word goes first:** what they write while she works begins the next turn, even when this one ends with "done" or "waiting".
-- **A question for a yes** waits up to a day. Meanwhile another goal goes on, three at most.
+- **The owner's word goes first:** what they say reaches the turn at work before its next step. What came too late for that begins the next turn, even when this one ends with "done" or "waiting".
+- **Side by side:** three goals have a turn at the same time. One that waits for a yes, for up to a day, doesn't count.
+- **Home again:** a goal knows the chat where it began. Its result and what it needs from the owner stand there, and what ended in the last day stands in her prompt.
+- **For somebody else:** work that a helper does in the background is a goal too, with the job, the limit and the tools of that helper, and never more tools than whoever sent it has.
 
 Everything that happens to a goal is a line in `goal_events`, and the database refuses to change or delete one. Only a message of the owner can start a goal, answer for them or give it more money, so no page that she reads in the background or in a plan can. What the shield knows about outside text goes with the goal from turn to turn.
 
-Helpers have no roles. What a helper is stands in its job, in words. The only thing to choose from a list is how well it thinks (`packages/agent/src/thinking.ts`), and the owner decides which model that means.
+Helpers have no roles. What a helper is stands in its job, in words. A turn of a helper gets the same prompt parts as one of hers, but each part knows who reads: pinned memories are picked by the job, and what the owner told one helper stays with that one. Who hands work on, and through how many hands it went, is counted along the runs and never taken from what a model says. A plan keeps the tools of whoever made or changed it. The only thing to choose from a list is how well it thinks (`packages/agent/src/thinking.ts`), and the owner decides which model that means.
 
 Projects from an earlier version are taken over as goals, with their steps as notes. Their old file stays as it is, apart from a note that one ended, so going back to that version loses nothing.
 

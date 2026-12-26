@@ -496,8 +496,8 @@ export class NyxMemoryService extends BaseNyxService {
   private renderLearned(reader?: PromptReader): string {
     const room = 3000
     let used = 0
-    const lines = this.learned.always().filter(({ sessionId }) => { const [, helper] = /^app-with-(.+)--[^-]+$/.exec(sessionId) ?? []; return helper === undefined || helper === reader?.id }).map(item => `- [${item.id}] ${showRule(item)}`).filter((line) => { used += Buffer.byteLength(line); return used <= room })
-    const kinds = [...new Set(this.learned.list().filter(item => item.isOn && item.kind === 'rule' && item.fits !== '').map(item => item.fits.slice(0, 60)))]
+    const lines = this.learned.always().filter(item => isRuleFor(item, reader?.id)).map(item => `- [${item.id}] ${showRule(item)}`).filter((line) => { used += Buffer.byteLength(line); return used <= room })
+    const kinds = [...new Set(this.learned.list().filter(item => isRuleFor(item, reader?.id) && item.isOn && item.kind === 'rule' && item.fits !== '').map(item => item.fits.slice(0, 60)))]
     if (kinds.length > 0) lines.push(`- What you learned for certain jobs (${kinds.slice(0, 12).join('; ')}) comes with their message when they bring you such a job. Look at all of it, with memory_learn and list, only when they ask what you learned.`)
     return lines.length === 0 ? '' : `## What you learned about working with the owner\nIt comes from what they said and did. Do it that way without being asked, and don't point it out. The newest stand first and count most.\n${lines.join('\n')}`
   }
@@ -527,6 +527,12 @@ export class NyxMemoryService extends BaseNyxService {
     }
     return lines.join('\n')
   }
+}
+
+/** What the owner said in a helper's own chat counts for that helper. Everything else counts for the whole family. */
+export function isRuleFor({ sessionId }: Pick<LearnedRecord, 'sessionId'>, helperId: string | undefined): boolean {
+  const [, helper] = /^app-with-(.+)--[^-]+$/.exec(sessionId) ?? []
+  return helper === undefined || helper === helperId
 }
 
 /** One rule as she reads it, with the words that taught her, because they say best what was meant. */
