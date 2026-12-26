@@ -97,6 +97,15 @@ describe('the services that read a page', () => {
   })
 })
 
+it('searches and reads with Keenable without a key too', async () => {
+  const sent: RequestInit[] = []
+  const reach = (answer: object): Reach => async (_url, init = {}) => { sent.push(init); return Response.json(answer) }
+  const [maker, reader] = [SEARCH_MAKERS.find(({ id }) => id === 'keenable')!, PAGE_READERS.find(({ id }) => id === 'keenable')!]
+  expect(await maker.search({ query: 'tea', limit: 3, recent: undefined }, { key: '', reach: reach({ results: [{ title: 'Tea', url: 'https://tea.example/', snippet: 'Green tea' }] }) })).toMatchObject([{ title: 'Tea', extract: 'Green tea' }])
+  expect(await reader.read('https://tea.example/', { key: '', reach: reach({ title: 'Tea', markdown: '# Tea' }) })).toEqual({ title: 'Tea', text: '# Tea' })
+  expect(sent.map(({ headers }) => Object.keys(headers ?? {}).filter(name => name.toLowerCase() === 'authorization'))).toEqual([[], []])
+})
+
 it('offers the owner first what is free, and tries a key without anything else answering for it', async () => {
   expect(searchChoices(SEARCH_MAKERS).map(({ name }) => name)).toEqual(['KEENABLE_API_KEY', 'TAVILY_API_KEY', 'FIRECRAWL_API_KEY', 'BRAVE_API_KEY', 'EXA_API_KEY', 'SEARXNG_URL'])
   expect((await trySearchKey(SEARCH_MAKERS, 'SEARXNG_URL', 'http://127.0.0.1:9/')).works).toBe(false)
