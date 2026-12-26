@@ -71,7 +71,7 @@ https:// {
 	import nyx
 }
 
-# The owner's SSH tunnel. Docker opens this port only on the server itself.
+# For sovereignctl, which asks here whether she answers. Docker opens this port only on the server itself.
 http://:3080 {
 	import nyx
 }

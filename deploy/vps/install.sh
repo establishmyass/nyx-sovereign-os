@@ -46,7 +46,7 @@ install_docker_mode() {
     echo "Docker could not start everything. If a port is already in use, 'sudo ss -ltnp' shows which program has 80 or 443. Stop it, then run this again." >&2
     exit 1
   fi
-  echo "Done. Set your password and authenticator app with: $SCRIPT_DIR/sovereignctl setup-link"
+  echo "Nyx runs. Set her up now, with her domain and your password: $SCRIPT_DIR/sovereignctl setup"
 }
 
 install_systemd_mode() {
@@ -84,8 +84,10 @@ install_systemd_mode() {
   systemctl enable sovereign.service
   systemctl restart sovereign.service
   echo "Nyx runs on http://127.0.0.1:3080. Logs: journalctl -u sovereign -f"
-  echo "Set your password and authenticator app with:"
-  echo "  sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js auth setup-link"
+  echo "Set her up while she rests:"
+  echo "  sudo systemctl stop sovereign"
+  echo "  sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js setup"
+  echo "  sudo systemctl start sovereign"
 }
 
 case "$MODE" in
