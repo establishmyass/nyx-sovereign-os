@@ -1,6 +1,6 @@
 /** The app's settings: one small file on this computer. Your sign-in isn't in it. */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { isShortcut, readServerAddress } from './address.js'
 
@@ -14,23 +14,28 @@ export const DEFAULTS = {
   window: { width: 1120, height: 780 },
 }
 
+/** @param {typeof DEFAULTS} state */
+const copy = state => ({ ...state, window: { ...state.window } })
+
 /** @param {string} file */
 export function openSettings(file) {
-  let current = { ...DEFAULTS }
+  let current = copy(DEFAULTS)
   try {
-    current = { ...current, ...clean(JSON.parse(readFileSync(file, 'utf8'))) }
+    current = copy({ ...current, ...clean(JSON.parse(readFileSync(file, 'utf8'))) })
   } catch {
     // The first start, or a broken file.
   }
   return {
-    get: () => ({ ...current }),
+    get: () => copy(current),
     /** @param {Record<string, unknown>} patch */
     set(patch) {
-      current = { ...current, ...clean(patch) }
-      mkdirSync(dirname(file), { recursive: true })
-      writeFileSync(`${file}.new`, JSON.stringify(current, null, 2), { mode: 0o600 })
-      renameSync(`${file}.new`, file)
-      return { ...current }
+      current = copy({ ...current, ...clean(patch) })
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+      const next = `${file}.new`
+      writeFileSync(next, JSON.stringify(current, null, 2), { mode: 0o600 })
+      if (process.platform !== 'win32') chmodSync(next, 0o600)
+      renameSync(next, file)
+      return copy(current)
     },
   }
 }
@@ -46,6 +51,9 @@ function clean(from) {
   if (from.shortcut === '' || isShortcut(from.shortcut)) to.shortcut = from.shortcut
   if (typeof from.openAtLogin === 'boolean') to.openAtLogin = from.openAtLogin
   const { x, y, width, height } = from.window ?? {}
-  if (width >= 380 && height >= 480) to.window = { width, height, ...(Number.isInteger(x) && Number.isInteger(y) ? { x, y } : {}) }
+  if (Number.isInteger(width) && width >= 380 && width <= 16_384 && Number.isInteger(height) && height >= 480 && height <= 16_384) {
+    const validPos = Number.isInteger(x) && Math.abs(x) <= 32_768 && Number.isInteger(y) && Math.abs(y) <= 32_768
+    to.window = { width, height, ...(validPos ? { x, y } : {}) }
+  }
   return to
 }

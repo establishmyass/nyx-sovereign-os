@@ -26,7 +26,9 @@ const folder = mkdtempSync(join(tmpdir(), 'nyx-screens-home-'))
 const wait = ms => new Promise(done => setTimeout(done, ms))
 mkdirSync(pictures, { recursive: true })
 /** Pictures that also stand in the log, for somebody who can read only that. */
-const SHOWN = process.env.NYX_PICTURES_IN_LOG ? new RegExp(process.env.NYX_PICTURES_IN_LOG) : undefined
+const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const shownParts = (process.env.NYX_PICTURES_IN_LOG ?? '').split(',').map(part => part.trim()).filter(Boolean)
+const SHOWN = shownParts.length > 0 ? new RegExp(`^(?:${shownParts.map(escapeRegex).join('|')})`) : undefined
 
 async function until(what, attempt, seconds = 12) {
   let problem

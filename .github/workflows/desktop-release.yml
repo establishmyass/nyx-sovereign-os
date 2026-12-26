@@ -1,10 +1,12 @@
 name: Desktop Release (Tauri 2 Pre-Built Binaries)
 
+permissions:
+  contents: read
+
 on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 jobs:
   build-desktop:
@@ -23,6 +25,8 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           version: 11.28.5
@@ -30,6 +34,14 @@ jobs:
         with:
           node-version: 24
           cache: 'pnpm'
+      - name: Verify release tag matches tauri.conf.json version
+        shell: bash
+        run: |
+          conf_version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "v${conf_version}" ]; then
+            echo "Release tag ${GITHUB_REF_NAME} does not match tauri.conf.json version v${conf_version}" >&2
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux WebKitGTK dependencies
         if: matrix.platform == 'ubuntu-24.04'
@@ -39,7 +51,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - name: Run Tauri Rust unit tests
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

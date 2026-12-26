@@ -12,7 +12,12 @@ form.addEventListener('submit', async (event) => {
   event.preventDefault()
   button.disabled = true
   problem.textContent = ''
-  // On success the app opens Nyx, and this page is gone.
-  problem.textContent = await nyxDesktop.connect(address.value)
-  button.disabled = false
+  try {
+    // On success the app opens Nyx, and this page is gone.
+    problem.textContent = await nyxDesktop.connect(address.value)
+  } catch (error) {
+    problem.textContent = error instanceof Error ? error.message : 'Could not connect to that server.'
+  } finally {
+    button.disabled = false
+  }
 })
