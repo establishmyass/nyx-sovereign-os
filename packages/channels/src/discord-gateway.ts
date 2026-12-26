@@ -48,20 +48,22 @@ export class DiscordGateway extends LiveConnection {
   }
 
   protected async dial(): Promise<WebSocket> {
-    if (this.session !== undefined) return new WebSocket(`${this.session.url}/?v=10&encoding=json`)
+    if (this.session !== undefined && this.session.url !== '') return new WebSocket(`${this.session.url}/?v=10&encoding=json`)
     const res = await this.fetchFn(`${DISCORD_API}/gateway/bot`, { headers: { authorization: `Bot ${this.token}` }, signal: AbortSignal.timeout(15_000) })
     if (res.status === 401) throw new ChatProblem(REFUSED_TOKEN, { isFinal: true })
     if (!res.ok) throw new ChatProblem(`Discord answers with an error right now (${res.status}). She tries again by herself.`)
     const { url, session_start_limit: limit } = await res.json() as { url: string, session_start_limit?: { remaining?: number, reset_after?: number } }
-    if (limit?.remaining === 0) throw new ChatProblem('Discord allows no more sign-ins today. She tries again by herself.', { waitMs: limit.reset_after ?? 3_600_000 })
+    if (this.session === undefined && limit?.remaining === 0) throw new ChatProblem('Discord allows no more sign-ins today. She tries again by herself.', { waitMs: limit.reset_after ?? 3_600_000 })
     return new WebSocket(`${url.replace(/\/+$/, '')}/?v=10&encoding=json`)
   }
 
-  protected override whyClosed(code: number): ChatProblem | undefined {
+  protected override whyClosed(code: number, wasOpen: boolean): ChatProblem | undefined {
     const words = FINAL[code]
     if (words !== undefined) return new ChatProblem(words, { isFinal: true })
     // These say that the old session is over.
     if (code === 4007 || code === 4009) this.session = undefined
+    // The address of a session can go away. Then she asks for one again, and goes on with the session there.
+    else if (!wasOpen && this.session !== undefined) this.session = { ...this.session, url: '' }
     return undefined
   }
 

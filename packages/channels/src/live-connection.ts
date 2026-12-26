@@ -44,6 +44,8 @@ export abstract class LiveConnection {
   protected abstract hear(data: string | Buffer): void
   /** The line is open. */
   protected opened(): void {}
+  /** The line is gone, whoever ended it. */
+  protected lost(): void {}
   /** The other side closed it, or never opened it. */
   protected whyClosed(_code: number, _wasOpen: boolean): ChatProblem | undefined | Promise<ChatProblem | undefined> { return undefined }
 
@@ -153,6 +155,7 @@ export abstract class LiveConnection {
     const socket = this.socket
     this.socket = undefined
     socket?.close()
+    if (socket !== undefined) this.lost()
   }
 
   private again(problem: ChatProblem): void {

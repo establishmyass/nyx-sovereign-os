@@ -49,6 +49,8 @@ export class OneBotConnection extends LiveConnection {
   private readonly openFile: (url: string) => Promise<Response>
   private readonly calls = new Map<string, (answer: Answer) => void>()
   private nextCall = 1
+  /** Counts the lines, so that a late answer about an old one doesn't end the one after it. */
+  private line = 0
 
   constructor({ address, token, onMessage, openFile, firstRetryMs }: {
     readonly address: string, readonly token: string, readonly onMessage: (msg: ChatMessage) => void
@@ -73,13 +75,19 @@ export class OneBotConnection extends LiveConnection {
     return status === 401 || status === 403 ? new ChatProblem(REFUSED, { isFinal: true }) : new ChatProblem('No OneBot server answers at this address. Look whether it runs with its WebSocket server on, and whether your server can reach it.')
   }
 
+  protected override lost(): void {
+    this.line += 1
+    for (const end of this.calls.values()) end({ status: 'failed', wording: 'The connection was lost.' })
+  }
+
   protected override opened(): void {
+    const { line } = this
     this.call('get_login_info').then((data) => {
       const { nickname, user_id: id } = data as { nickname?: string, user_id?: number }
       this.name = nickname ?? String(id ?? '')
       this.ready()
       this.keepAlive(60_000, () => { this.call('get_status').catch(() => undefined) })
-    }).catch(() => { if (this.state !== 'refused') this.drop() })
+    }).catch(() => { if (line === this.line) this.drop() })
   }
 
   protected hear(raw: string | Buffer): void {

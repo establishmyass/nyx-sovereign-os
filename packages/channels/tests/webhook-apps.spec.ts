@@ -163,6 +163,21 @@ describe('while something waits for the owner', () => {
     finish('')
   })
 
+  it.each([
+    ['This took longer than one answer may take, so it was stopped. What was done until then stays done.', 'slack:D1', true],
+    ['The AI model repeated the same piece of text without end, 3 times in a row, so I stopped.', 'slack:D1', true],
+    ['Stopped by the owner.', 'slack:D1', false],
+    ['The owner wrote something new instead.', 'slack:D1', false],
+    // A private chat goes on after the start. A room doesn't.
+    ['Nyx is shutting down.', 'slack:D1', false],
+    ['Nyx is shutting down.', 'room:slack:C1:1.0', true],
+  ])('says that it failed, unless the owner ended it: %s in %s', async (reason, sessionId, isSaid) => {
+    const { fetchFn, sent } = servers()
+    her = await bootChannels({ fetchFn, env: SLACK, answer: async () => { throw new Error(reason) } })
+    await her.channels['talk']({ channel: 'slack', messageId: '1', sessionId, senderIds: ['U012AB3CD'], isPrivate: !sessionId.startsWith('room:'), text: 'Do it', files: [] })
+    expect(sent.map(({ text }) => text)).toEqual(isSaid ? ['Sorry, I could not finish that. Please try again.'] : [])
+  })
+
   it('brings an answer that comes late to the chat that it belongs to, but not to somebody who was taken off the list', async () => {
     const { fetchFn, sent } = servers()
     her = await bootChannels({ fetchFn, env: { ...SLACK, ...WHATSAPP } })

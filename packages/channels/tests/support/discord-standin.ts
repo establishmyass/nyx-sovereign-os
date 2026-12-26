@@ -12,18 +12,22 @@ export async function startDiscordStandin({ intentIsOn = true }: { readonly inte
   let live: Line | undefined
   let seq = 0
   let beatEveryMs = 41_250
+  /** The address of a session, which can go away while the front door still stands. */
+  let sessionUrl: string | undefined
+  let isDumb = false
   const event = (t: string, d: object): void => { seq += 1; live?.send(JSON.stringify({ op: 0, s: seq, t, d })) }
   const gateway = await startSocketStandin({
     opened: (line) => { line.send(JSON.stringify({ op: 10, s: null, t: null, d: { heartbeat_interval: beatEveryMs } })) },
     hear: (data, line) => {
       const { op, d } = JSON.parse(String(data)) as { op: number, d: { token?: string, session_id?: string, intents?: number } }
+      if (isDumb) return
       if (op === 1) { line.send(JSON.stringify({ op: 11 })); return }
       if (op !== 2 && op !== 6) return
       signIns.push(op === 2 ? 'identify' : `resume ${d.session_id}`)
       if (d.token !== DISCORD_TOKEN) { line.close(4004); return }
       if (!intentIsOn) { line.close(4014); return }
       live = line
-      if (op === 2) event('READY', { v: 10, user: { id: '900', username: 'luna', bot: true }, session_id: 's1', resume_gateway_url: gateway.url })
+      if (op === 2) event('READY', { v: 10, user: { id: '900', username: 'luna', bot: true }, session_id: 's1', resume_gateway_url: sessionUrl ?? gateway.url })
       else event('RESUMED', {})
     },
   })
@@ -53,6 +57,9 @@ export async function startDiscordStandin({ intentIsOn = true }: { readonly inte
     /** The line breaks, as when a server at Discord starts again. */
     cut(code = 4000): void { live?.close(code) },
     beatEvery(ms: number): void { beatEveryMs = ms },
+    /** From now on it hears everything and says nothing, like a line whose other end is gone. */
+    fallSilent(is: boolean): void { isDumb = is },
+    sendSessionsTo(url: string): void { sessionUrl = url },
     close: gateway.close,
   }
 }
