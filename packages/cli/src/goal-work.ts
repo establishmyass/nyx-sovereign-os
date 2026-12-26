@@ -18,13 +18,13 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
 
   judged: (sessionId, verdict) => { router.noteVerdict(sessionId, verdict) },
 
-  async turn({ goalId, sessionId, message, words, maxSteps, onlyReads, isRepair, signal, onStep }) {
+  async turn({ goalId, sessionId, message, words, about, maxSteps, onlyReads, isRepair, signal, onStep }) {
     sentinel.startMarked(`project:${goalId}`, sessionId, words)
     const onEvent = (event: AgentChatEvent): void => {
       if (event.type === 'tool-end') onStep({ tool: event.call.name, input: JSON.stringify(event.call.arguments), output: event.output, ok: event.ok })
     }
     try {
-      const { text, saidNothing } = await agent.chat({ sessionId, role: ROLE, work: onlyReads ? 'check' : isRepair ? 'repair' : 'goal', message, actor: 'goal', maxSteps, signal, onEvent, ...(onlyReads ? { allowedTools: ONLY_READ } : {}) })
+      const { text, saidNothing } = await agent.chat({ sessionId, role: ROLE, work: onlyReads ? 'check' : isRepair ? 'repair' : 'goal', about, message, actor: 'goal', maxSteps, signal, onEvent, ...(onlyReads ? { allowedTools: ONLY_READ } : {}) })
       return saidNothing === true ? '' : text
     } finally {
       // What the turn brought back stands in the next ones.

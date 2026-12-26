@@ -70,7 +70,9 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const sessionId = text(body.sessionId)
       const asked = agent().listMessages(sessionId, 2, Number(body.messageId) || undefined).findLast(message => message.role === 'user')
       const about = body.always === true ? '' : (asked?.content.split('\n\n[Attached Document: ')[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 100)
-      kernel.get<NyxRouterService>('router')?.noteVerdict(sessionId, 'corrected')
+      // Only the newest answer. An older one has its verdict already.
+      const isNewest = !agent().listMessages(sessionId, 50).some(({ id, role }) => role === 'user' && id > (Number(body.messageId) || Infinity))
+      if (isNewest) kernel.get<NyxRouterService>('router')?.noteVerdict(sessionId, 'corrected')
       return { item: show(memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId }, OWNER).record) }
     }),
     post('/api/learned/look-back', (body) => {

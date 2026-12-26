@@ -168,7 +168,8 @@ export class RunBook {
   }
 
   private write(id: string, verdict: RunVerdict): void {
-    this.db.prepare('UPDATE run_outcomes SET verdict = ?, is_good = ? WHERE id = ?').run(verdict, IS_GOOD[verdict], id)
+    // Whoever puts a goal aside, or says that it is done, stops its turn too. That says nothing about the model.
+    this.db.prepare("UPDATE run_outcomes SET verdict = ?1, is_good = CASE WHEN ?1 = 'stopped' AND kind <> 'chat' THEN NULL ELSE ?2 END WHERE id = ?3").run(verdict, IS_GOOD[verdict], id)
   }
 
   /** The newest last. */

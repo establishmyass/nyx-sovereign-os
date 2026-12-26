@@ -86,8 +86,8 @@ export type Reason = 'usual' | 'enough' | 'strongest' | 'try'
 export function chooseArm({ usual, strongest, arms, runs, priceOf, mayTry, now, random }: Question): { readonly arm: Arm, readonly reason: Reason } {
   const known = weigh(runs, now)
   const of = (arm: Arm): Known => known.get(armKey(arm)) ?? { good: 0, bad: 0, costUsd: 0 }
-  const total = arms.reduce((sum, arm) => sum + of(arm).good + of(arm).bad, 0)
-  if (total < ENOUGH) return { arm: usual, reason: 'usual' }
+  const keys = new Set(arms.map(armKey))
+  if (runs.filter(run => keys.has(armKey(run))).length < ENOUGH) return { arm: usual, reason: 'usual' }
 
   // What a run costs by the prices is put on the scale of what runs really cost.
   const byPrice = (arm: Arm): number => priceOf(arm) * EFFORT_COST[arm.effort]

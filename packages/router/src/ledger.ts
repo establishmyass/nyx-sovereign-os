@@ -215,6 +215,9 @@ export class ModelUsageLedger {
     return this.db.prepare('SELECT 1 FROM role_routes WHERE by_hand IS NULL').get() !== undefined
   }
 
+  /** What is still open now counts as chosen by hand, and nobody asks again. */
+  settleRoutes(): void { this.db.exec('UPDATE role_routes SET by_hand = 1 WHERE by_hand IS NULL') }
+
   private ensureSavedUsdColumn(): void {
     const columns = this.db.prepare('PRAGMA table_info(usage_ledger)').all() as SqlRow[]
     if (!columns.some(col => asString(col.name) === 'saved_usd')) {

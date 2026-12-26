@@ -334,6 +334,7 @@ export class NyxLlmService extends BaseNyxService {
       const response = await fetchFn(listUrl, {
         method: 'GET',
         headers,
+        redirect: 'manual',
         signal: AbortSignal.timeout(6000),
       })
       if (!response.ok) {

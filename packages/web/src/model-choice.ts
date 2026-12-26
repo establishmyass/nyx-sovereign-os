@@ -104,6 +104,8 @@ export function settleOldRoutes(router: NyxRouterService): void {
     return isSame(pair.fast, pair.best) ? route === routeForChoice(pair, choice, role) : isSame(route, routeForChoice(pair, choice, role))
   }))[0]
   if (fits !== undefined) chooseModels(router, tiersOf(router).find(pair => pair.provider === fits.pair.provider) ?? fits.pair, fits.choice)
+  // Otherwise the next start would take a model that they name later for a part of that choice.
+  router.settleRoutes()
 }
 
 /** The page where the owner makes a key. */
