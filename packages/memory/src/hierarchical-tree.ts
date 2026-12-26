@@ -2,13 +2,13 @@
  * Next-Gen Sovereign Memory Tree (Dec 2026):
  * - Unified `nyx://` namespace (`nyx://owner/`, `nyx://projects/`, `nyx://learned/`, `nyx://bots/`)
  * - Progressive L0 (abstract) / L1 (overview) / L2 (full detail) loading
- * - Human-readable Markdown + Git source of truth with atomic snapshots & rollback
+ * - Human-readable Markdown + pure snapshot history (or injected Git runner from `@nyx-os/workspace`)
  * - Retain / Recall / Reflect conflict-resolution lifecycle
  * - 3-Scope Multi-Bot Memory (`shared` | `private:<botId>` | `team:<botA+botB>`)
  * @module @nyx-os/memory/hierarchical-tree
  */
 
-import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 
@@ -35,14 +35,22 @@ export interface GitSnapshotEntry {
   readonly date: string
 }
 
+/** Injected Git runner supplied by `@nyx-os/workspace` so `@nyx-os/memory` never spawns subprocesses directly. */
+export type MemoryGitRunner = (cwd: string, args: readonly string[]) => string
+
+interface LocalSnapshotRecord extends GitSnapshotEntry {
+  readonly files: Readonly<Record<string, string>>
+}
+
 const VALID_PREFIXES = ['nyx://owner/', 'nyx://projects/', 'nyx://learned/', 'nyx://bots/'] as const
+const SNAPSHOT_DIR = '.nyx-snapshots'
 
 function uriToRelPath(uri: string): string {
   const matched = VALID_PREFIXES.find(p => uri.startsWith(p))
   if (matched === undefined) {
     throw new Error(`Invalid memory URI "${uri}". Must start with one of: ${VALID_PREFIXES.join(', ')}`)
   }
-  const clean = uri.slice('nyx://'.length).replace(/[^a-zA-Z0-9/_-]/g, '-').replace(/\/+/g, '/').replace(/^\/|\/$/g, '')
+  const clean = uri.slice('nyx://'.length).replace(/[^a-zA-Z0-9/_-]/g, '-').replace(/\/+/, '/').replace(/^\/|\/$/g, '')
   if (clean.includes('..') || clean === '') throw new Error(`Unsafe memory URI "${uri}".`)
   return `${clean}.md`
 }
@@ -97,12 +105,14 @@ function parseMarkdown(raw: string): MemoryTreeNode | undefined {
 export class GitMarkdownMemoryTree {
   private readonly rootDir: string
   private readonly enableGit: boolean
+  private readonly gitRunner: MemoryGitRunner | undefined
 
-  constructor(rootDir: string, enableGit = true) {
+  constructor(rootDir: string, enableGit = true, gitRunner?: MemoryGitRunner) {
     this.rootDir = rootDir
     this.enableGit = enableGit
+    this.gitRunner = gitRunner
     mkdirSync(this.rootDir, { recursive: true })
-    if (this.enableGit && !existsSync(join(this.rootDir, '.git'))) {
+    if (this.enableGit && this.gitRunner !== undefined && !existsSync(join(this.rootDir, '.git'))) {
       this.git(['init', '-q'])
       this.git(['config', 'user.name', 'Nyx Memory'])
       this.git(['config', 'user.email', 'memory@nyx.local'])
@@ -110,14 +120,57 @@ export class GitMarkdownMemoryTree {
   }
 
   private git(args: readonly string[]): string {
-    return execFileSync('git', [...args], {
-      cwd: this.rootDir,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim()
+    if (this.gitRunner === undefined) {
+      throw new Error('No external Git runner injected.')
+    }
+    return this.gitRunner(this.rootDir, args).trim()
   }
 
-  /** Retain or Reflect (conflict-resolve) a memory node into the Markdown + Git source of truth. */
+  private readAllMarkdownFiles(): Record<string, string> {
+    const files: Record<string, string> = {}
+    const walk = (dir: string): void => {
+      if (!existsSync(dir)) return
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === '.git' || entry.name === SNAPSHOT_DIR) continue
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) walk(full)
+        else if (entry.name.endsWith('.md')) {
+          files[relative(this.rootDir, full)] = readFileSync(full, 'utf8')
+        }
+      }
+    }
+    walk(this.rootDir)
+    return files
+  }
+
+  private snapshotIndexPath(): string {
+    return join(this.rootDir, SNAPSHOT_DIR, 'history.json')
+  }
+
+  private readLocalSnapshots(): LocalSnapshotRecord[] {
+    const index = this.snapshotIndexPath()
+    if (!existsSync(index)) return []
+    try {
+      const parsed = JSON.parse(readFileSync(index, 'utf8')) as unknown
+      return Array.isArray(parsed) ? parsed as LocalSnapshotRecord[] : []
+    } catch {
+      return []
+    }
+  }
+
+  private recordLocalSnapshot(message: string, now: number): void {
+    const files = this.readAllMarkdownFiles()
+    const history = this.readLocalSnapshots()
+    const latest = history[0]
+    if (latest !== undefined && JSON.stringify(latest.files) === JSON.stringify(files)) return
+    const date = new Date(now).toISOString()
+    const hash = createHash('sha256').update(JSON.stringify({ message, date, files })).digest('hex')
+    mkdirSync(join(this.rootDir, SNAPSHOT_DIR), { recursive: true })
+    const next: LocalSnapshotRecord[] = [{ hash, message, date, files }, ...history]
+    writeFileSync(this.snapshotIndexPath(), JSON.stringify(next, null, 2), 'utf8')
+  }
+
+  /** Retain or Reflect (conflict-resolve) a memory node into the Markdown + snapshot source of truth. */
   retain(node: Omit<MemoryTreeNode, 'updatedAt'>, commitMessage?: string, now = Date.now()): MemoryTreeNode {
     const rel = uriToRelPath(node.uri)
     const full = join(this.rootDir, rel)
@@ -132,10 +185,15 @@ export class GitMarkdownMemoryTree {
     }
     writeFileSync(full, renderMarkdown(next), 'utf8')
     if (this.enableGit) {
-      this.git(['add', rel])
-      const status = this.git(['status', '--porcelain'])
-      if (status !== '') {
-        this.git(['commit', '-q', '-m', commitMessage ?? `retain ${node.uri}`])
+      const message = commitMessage ?? `retain ${node.uri}`
+      if (this.gitRunner !== undefined) {
+        this.git(['add', rel])
+        const status = this.git(['status', '--porcelain'])
+        if (status !== '') {
+          this.git(['commit', '-q', '-m', message])
+        }
+      } else {
+        this.recordLocalSnapshot(message, now)
       }
     }
     return next
@@ -160,7 +218,7 @@ export class GitMarkdownMemoryTree {
     const walk = (dir: string): void => {
       if (!existsSync(dir)) return
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.name === '.git') continue
+        if (entry.name === '.git' || entry.name === SNAPSHOT_DIR) continue
         const p = join(dir, entry.name)
         if (entry.isDirectory()) walk(p)
         else if (entry.name.endsWith('.md')) {
@@ -177,25 +235,39 @@ export class GitMarkdownMemoryTree {
 
   history(limit = 20): GitSnapshotEntry[] {
     if (!this.enableGit) return []
-    try {
-      const raw = this.git(['log', `-n`, String(limit), '--pretty=format:%H%x1f%s%x1f%cI'])
-      if (raw === '') return []
-      return raw.split('\n').map(line => {
-        const [hash = '', message = '', date = ''] = line.split('\x1f')
-        return { hash, message, date }
-      })
-    } catch {
-      return []
+    if (this.gitRunner !== undefined) {
+      try {
+        const raw = this.git(['log', '-n', String(limit), '--pretty=format:%H%x1f%s%x1f%cI'])
+        if (raw === '') return []
+        return raw.split('\n').map(line => {
+          const [hash = '', message = '', date = ''] = line.split('\x1f')
+          return { hash, message, date }
+        })
+      } catch {
+        return []
+      }
     }
+    return this.readLocalSnapshots().slice(0, limit).map(({ hash, message, date }) => ({ hash, message, date }))
   }
 
   rollback(commitHash: string): void {
     if (!this.enableGit) throw new Error('Git snapshots are disabled.')
-    this.git(['checkout', commitHash, '--', '.'])
-    const status = this.git(['status', '--porcelain'])
-    if (status !== '') {
-      this.git(['commit', '-q', '-m', `rollback to ${commitHash.slice(0, 8)}`])
+    if (this.gitRunner !== undefined) {
+      this.git(['checkout', commitHash, '--', '.'])
+      const status = this.git(['status', '--porcelain'])
+      if (status !== '') {
+        this.git(['commit', '-q', '-m', `rollback to ${commitHash.slice(0, 8)}`])
+      }
+      return
     }
+    const target = this.readLocalSnapshots().find(item => item.hash === commitHash || item.hash.startsWith(commitHash))
+    if (target === undefined) throw new Error(`Snapshot "${commitHash}" not found.`)
+    for (const [rel, content] of Object.entries(target.files)) {
+      const full = join(this.rootDir, rel)
+      mkdirSync(dirname(full), { recursive: true })
+      writeFileSync(full, content, 'utf8')
+    }
+    this.recordLocalSnapshot(`rollback to ${commitHash.slice(0, 8)}`, Date.now())
   }
 
   private canAccess(scope: MemoryScope, botId: string): boolean {
