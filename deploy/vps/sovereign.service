@@ -21,7 +21,8 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/sovereign
-ProtectKernelTunables=true
+# Without ProtectKernelTunables, because the walls around her programs need a /proc of their own, and this user can't
+# change the kernel anyway. They also need the package "bubblewrap".
 ProtectControlGroups=true
 RestrictRealtime=true
 

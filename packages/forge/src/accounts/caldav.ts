@@ -3,6 +3,8 @@
  * @module @nyx-os/forge/accounts/caldav
  */
 
+import { isAtHome } from '../checks.ts'
+
 export interface CalDavSignIn {
   readonly url: string
   readonly user: string
@@ -50,6 +52,7 @@ export class CalDav {
       // The password goes only to the owner's own server, and to servers of the same company, as iCloud needs it.
       const isOwn = target.host === home.host || companyOf(target.hostname) === companyOf(home.hostname)
       if (!isOwn || (home.protocol === 'https:' && target.protocol !== 'https:')) throw new Error(`The calendar server points to ${target.host}, which is not yours.`)
+      if (target.protocol !== 'https:' && !await isAtHome(target.hostname)) throw new Error('The address of the calendar server starts with http://, so everybody on the way could read the password. Nothing was sent. Use https://.')
       const response = await this.fetchFn(target, {
         method,
         redirect: 'manual',
