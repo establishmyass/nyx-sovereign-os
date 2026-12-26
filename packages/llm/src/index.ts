@@ -19,6 +19,7 @@ import { streamAnthropic } from './drivers/anthropic.ts'
 import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
 import { LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem } from './problems.ts'
+import { isKnownFamily, profileOf, type ModelProfile } from './profile.ts'
 import {
   LlmHttpError,
   splitRoute,
@@ -47,6 +48,7 @@ export {
 export { buildAnthropicPayload } from './drivers/anthropic.ts'
 export { sanitizeGeminiSchema } from './drivers/gemini.ts'
 export { readArguments } from './drivers/request.ts'
+export { countText, profileOf, type ModelProfile } from './profile.ts'
 export { RETRYABLE_HTTP_STATUSES, fetchWithRetry } from './retry.ts'
 export { LASTING_PROBLEMS, LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem, type LlmProblemKind } from './problems.ts'
 export {
@@ -432,6 +434,13 @@ export class NyxLlmService extends BaseNyxService {
   contextWindow(route: string): number {
     const { provider, model } = splitRoute(route)
     return findCatalogModel(provider, model)?.contextWindow ?? (findProviderPreset(provider)?.keyOptional === true ? 32_768 : 128_000)
+  }
+
+  /** How a model reads. One without a known name, at an address of the owner's own, is taken for a small one. */
+  profile(route: string): ModelProfile {
+    const { provider, model } = splitRoute(route)
+    const isUnknown = this.customProviders.has(provider) && !isKnownFamily(model)
+    return profileOf(model, isUnknown ? Math.min(32_768, this.contextWindow(route)) : this.contextWindow(route))
   }
 
   /** The name of the provider when it needs a key that isn't set. A server of the owner's own may work without one. */
