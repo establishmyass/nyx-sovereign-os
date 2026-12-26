@@ -5,7 +5,6 @@
  */
 
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 
 export type SandboxMode = 'none' | 'ulimit' | 'bwrap' | 'docker'
@@ -33,12 +32,6 @@ const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^\/proc\/(?:self|\d+)\/environ$/i,
   /(?:^|\/)\.ssh\/(?:id_(?:rsa|ed25519|ecdsa|dsa)|authorized_keys)$/i,
 ]
-
-/**
- * Her memory stands in files. She changes it only through her tools for that, which know who of the family may see what,
- * and ask before outside text gets in.
- */
-const herMemory = (): string => join(process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os'), 'memory')
 
 function isOutsideRoot(root: string, target: string): boolean {
   const rel = relative(root, target)
@@ -79,16 +72,21 @@ function resolveRealPath(targetPath: string, depth = 0): string {
   return missingSegments.length > 0 ? join(realBase, ...missingSegments) : realBase
 }
 
+/**
+ * @param memory the folder where her memory stands in files. She changes it only through her tools for that, which know
+ * who of the family may see what, and ask before outside text gets in.
+ */
 export function assertSafeFilePath(
   resolvedPath: string,
   workspaceRoot: string,
   confinementMode: PathConfinementMode = 'open',
+  memory?: string,
 ): string {
   const normalized = resolve(resolvedPath)
   const realTarget = resolveRealPath(normalized)
-  const memory = [resolve(herMemory()), resolveRealPath(herMemory())]
+  const closed = memory === undefined ? [] : [resolve(memory), resolveRealPath(memory)]
   for (const candidate of [normalized, realTarget]) {
-    if (memory.some(folder => !isOutsideRoot(folder, candidate))) throw new Error(`Sandbox guard blocked access to "${normalized}". Your memory is there, and only your memory tools change it.`)
+    if (closed.some(folder => !isOutsideRoot(folder, candidate))) throw new Error(`Sandbox guard blocked access to "${normalized}". Your memory is there, and only your memory tools change it.`)
     const unixCandidate = candidate.replaceAll('\\', '/')
     for (const pat of FORBIDDEN_PATH_PATTERNS) {
       if (pat.test(unixCandidate)) {
