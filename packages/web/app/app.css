@@ -182,7 +182,6 @@ small.waits { color: var(--gold) !important; }
 .now-strip .with-end > .row::before { display: none; }
 .now-strip .with-end::before { content: ""; position: absolute; top: -1px; left: 1.1rem; right: 1.1rem; height: 1px; background: var(--line); }
 .now-strip .with-end > .row { padding-right: .3rem; }
-.now-strip .value.waits { color: var(--gold); }
 .waits-card { max-width: 42rem; margin: 0 auto; padding: 0 1rem; }
 .waits-card:not(:empty) { padding-bottom: 1rem; }
 .home .chats { max-width: 42rem; margin: 0 auto; padding: 0 .5rem 1.5rem; }
