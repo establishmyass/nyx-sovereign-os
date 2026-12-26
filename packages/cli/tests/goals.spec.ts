@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { WebPushHub } from '@nyx-os/web'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
 import { ONLY_READ } from '../src/goal-work.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
@@ -89,10 +90,12 @@ describe('goals among everything else that she does', () => {
     const { id } = os.goals.begin({ title: 'Files', wish: 'Make x', chat: 'talk' })
     answer = request => wordsOf(request).includes('[Goal]') ? steps(request) === 0 ? use('bash_exec', { command: 'touch goal' }) : steps(request) === 1 ? use('goal_update', { state: 'stuck', text: 'Red or blue?' }) : { content: 'Ok.' }
       : steps(request) === 0 ? use('bash_exec', { command: 'touch talk' }) : { content: 'Made.' }
+    const alerts = vi.spyOn((os.web as unknown as { pushHub: WebPushHub }).pushHub, 'broadcast')
     const talk = os.agent.chat({ sessionId: 'talk', message: 'Make a file' })
     await expect.poll(() => asked.length).toBe(1)
     const turn = os.goals.workOnce()
     await expect.poll(() => asked.length).toBe(2)
+    expect(alerts.mock.calls.map(([alert]) => alert.url)).toEqual([`/activity?question=${asked[0]?.code}`, '/?chat=talk'])
     const look = async (chat: string): Promise<{ code: string }[]> => ((await (await fetch(`${os.http.baseUrl}/api/conversation?sessionId=${chat}`, { headers })).json()) as { questions: { code: string }[] }).questions
     expect((await look('talk')).map(({ code }) => code)).toEqual([asked[1]?.code])
     expect(await look('other')).toEqual([])
