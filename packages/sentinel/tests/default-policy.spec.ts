@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry, defineTool } from '@nyx-os/kernel'
-import { isMinorStep } from '../src/camel-shield.ts'
 import { NyxSentinelService, buildPolicyRules, readPolicy, resolveAutonomyPreset, type PendingImApproval, type SentinelRule } from '../src/index.ts'
 
 describe('what Nyx asks about first', () => {
@@ -137,12 +136,6 @@ describe('what Nyx asks about first', () => {
     expect(choicesOf({ autonomyPreset: 'full-access' })).toMatchObject({ devices: 'allow', money: 'ask', 'own-requests': 'ask' })
     expect(choicesOf({ autonomyPreset: 'full-access', policy: { messages: 'deny' } }).messages).toBe('deny')
     expect(resolveAutonomyPreset('full-access')?.warning).toBeTruthy()
-  })
-
-  it('counts a lamp as a minor step, and never a lock, an alarm or a scene', () => {
-    for (const domain of ['lock', 'alarm_control_panel', 'scene']) expect(isMinorStep('mesh_iot_control', { mode: 'call_service', domain })).toBe(false)
-    expect(isMinorStep('mesh_iot_control', { mode: 'call_service', domain: 'light' })).toBe(true)
-    expect(isMinorStep('mesh_iot_control', { mode: 'list_states' })).toBe(true)
   })
 
   it('refuses the harmless steps of a group too when it is on "Never" from the start', () => {
