@@ -1,5 +1,5 @@
-import { execFileSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -181,5 +181,11 @@ describe.skipIf(!canBuild && process.env.NYX_NEEDS_WALLS === undefined)('the wal
     writeFileSync(broken, '#!/bin/sh\necho "bwrap: setting up uid map: Permission denied" >&2\nexit 1\n', { mode: 0o755 })
     await expect(open({ bwrap: broken })).rejects.toThrow('Bubblewrap can\'t build walls here: bwrap: setting up uid map: Permission denied')
     await expect(open({ root: join(base, 'gone') })).rejects.toThrow('no such folder')
+    // Nothing stays of walls that never stood, and neither of those of a program that was cut off.
+    const { pid = 0 } = spawnSync(process.execPath, ['-e', ''])
+    const left = mkdtempSync(join(tmpdir(), `nyx-walls-${pid}-`))
+    await open()
+    expect(existsSync(left)).toBe(false)
+    expect(readdirSync(tmpdir()).filter(name => name.startsWith(`nyx-walls-${process.pid}-`))).toHaveLength(1)
   })
 })

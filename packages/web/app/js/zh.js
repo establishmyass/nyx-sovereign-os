@@ -1160,6 +1160,7 @@ const ZH = {
   'Accept the new tools': '接受新的工具',
   'She has the new tools now.': '她现在有新的工具了。',
   'She goes on with the ones from before until you accept these. She reads such words in every chat, and a plugin could hide orders for her in them. So read them first, and remove the plugin if something is odd.': '在您接受之前，她继续使用原来的工具。她在每次对话中都会读到这些文字，插件可能在里面藏有给她的指令。请先读一遍，如有异常就移除这个插件。',
+  'The address of the calendar server starts with http://, so everybody on the way could read the password. Nothing was sent. Use https://.': '日历服务器的地址以 http:// 开头，途中的任何人都能读到密码。没有发送任何内容。请使用 https://。',
   'The tools of this plugin changed once more. Look at them again.': '这个插件的工具又变了。请重新查看。',
   'I go on with the ones that you know. Look at the new ones under Connections, Plugins, and accept them there if they are fine.': '我会继续使用您认识的工具。请在“连接 > 插件”里查看新的工具，没有问题就在那里接受。',
   'This program gets the key itself:': '这个程序会直接拿到密钥：',

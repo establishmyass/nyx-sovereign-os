@@ -79,7 +79,7 @@ The last two slots are empty for now. Everything around them is there and tested
 
 ## Coding agents
 
-An agent such as Claude Code is the program of its maker. It runs in her workspace like the program of a plugin does, as a user of its own, so it can't get to her files there, her memory or any key but its own (`packages/coding`). She speaks with it over the Agent Client Protocol, with a small client of her own (`packages/adapters/src/coding/acp.ts`).
+An agent such as Claude Code is the program of its maker. It runs in her workspace like the program of a plugin does, as a user of its own, so it can't get to her files there, her memory or any key (`packages/coding`). For its own provider it gets a token and an address in there. The app opened that address from its side (`door/inward.ts`), puts the owner's key in the place of the token, and sends it on to this provider alone (`key-door.ts`). When the job ends, the token counts for nothing. She speaks with it over the Agent Client Protocol, with a small client of her own (`packages/adapters/src/coding/acp.ts`).
 
 - **A copy goes in, a branch comes out** (`parcel.ts`). The project travels as a Git bundle with one commit, which holds the files as they are now and nothing of the history. What Git ignores stays behind, and so do `.env` files and files that hold keys by their name. A project whose own Git settings start programs isn't handed over at all. The result comes back as a bundle too, and becomes the branch `agent/…`. Nothing in the project changes until she or the owner merges it. What a merge would replace without a word, such as an ignored `.env`, isn't in the branch, and a branch that somebody went on with is left alone.
 - **What it wants to do goes past the shield.** Inside its copy it works freely. For a command that reaches others, the owner's rules hold as for hers. When nobody can tell what a step does, the owner is asked, whatever they allowed in general. It is judged by everything that the agent said about it, and what is too long to judge gets a no.
@@ -144,7 +144,7 @@ A tool call passes through `sentinel` before it runs. The rules put it into one 
 
 Changes on the server itself go one step further. `deploy/vps/server-care/helper.py` runs there as root, with a fixed list of steps and one socket that only her container has. It writes the question itself, and checks a signature over it that only a device of the owner can make. `sentinel` just carries both.
 
-Text from mail, web pages, files and other services is marked as information. A plan that starts from an outside call runs without the owner's memory, files and accounts.
+Text from mail, web pages, files and other services is marked as information. A plan that starts from an outside call runs without the owner's memory, files and accounts. Mail that starts a plan is read by a question of its own to a model without tools (`packages/agent/src/mail-reader.ts`). It fills in fixed fields, and only those and the id of the mail reach her. A call from outside isn't read this way: what a service sends has no fixed form, and she has nothing there that it could misuse.
 
 ## Her workspace
 
@@ -157,6 +157,13 @@ On a server her programs run in a container of their own (`deploy/vps/workspace`
 - **What still asks:** `sentinel` reads each command, and the scripts that it runs, for what hands something to others (`way-out.ts`), and for a copy of the owner's private words on its way out (`private-words.ts`). A program can hide that from it. So a file in the workspace, such as an attachment that she saved, is only as safe as the programs that she runs there.
 
 `scripts/break-out.py` tries to get out of it in every pull request.
+
+On a Linux computer without that container, `packages/workspace/src/walls` builds walls with Bubblewrap around the same worker. The app plays the keeper itself and speaks with the worker over the same two sockets, so everything above holds there too.
+
+- **What is there:** the programs of the system, the few files of `/etc` that they need, her folder, a home for what she installs (`programs` beside her memory), and the folders that the owner opened. Everything else isn't forbidden but missing. Keys go to the program that builds the walls through a stream of its own, and stand in no list of programs.
+- **The network** is an empty one. Two addresses on it lead to sockets of the app: a proxy (`net.ts`) that opens the internet and no private address, none of this computer and none of Nyx herself, and the door for keys.
+- **It is tried** at each start (`try-out.ts`). Only then does the app stop asking. A workspace that holds her memory, her program or the owner's whole home gets no walls, because what stands in there runs or counts later outside of them.
+- **Without walls** the groups for commands and files never go above "Ask" (`needsWalls` in `default-policy.ts`), a yes counts for one step only, and no tool opens the place where Nyx keeps her memory and keys.
 
 ## Her way out
 
