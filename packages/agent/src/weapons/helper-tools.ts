@@ -10,7 +10,7 @@ import type { AgentParts } from '../parts.ts'
 import type { TeammateRecord, UpsertTeammateInput } from '../teammates.ts'
 import { THINKS, readThinks, thinksOf, workFor } from '../thinking.ts'
 
-const HOW_WELL = '"strong" for hard work, which costs more. "at home" only when the owner has a model on a computer of their own, and nothing may leave it.'
+const HOW_WELL = '"strong" for hard work, which costs more.'
 
 const show = ({ role, ...helper }: TeammateRecord): object => ({ ...helper, thinks: thinksOf(role) })
 

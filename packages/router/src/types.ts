@@ -60,8 +60,6 @@ export type RoutingPriority =
   | 'quality'
   | 'latency'
   | 'cost'
-  | 'pc-gpu-preferred'
-  | 'sovereign-local'
 
 /** Temporary rolling-window cooldown applied after a 429 or quota error. */
 export interface RouteCooldownEntry {
@@ -79,7 +77,6 @@ export const MODEL_ROLE_IDS = [
   'vision-gui',
   'companion',
   'heartbeat-daemon',
-  'private-local',
 ] as const
 
 export type ModelRoleId = (typeof MODEL_ROLE_IDS)[number]
@@ -100,7 +97,7 @@ export interface RoleRoutePatch {
   readonly priority?: RoutingPriority
 }
 
-/** December-2026 5-Crown + DeepSeek API + zero-VPS-GPU PC bridge default role matrix. */
+/** December-2026 5-Crown + DeepSeek API default role matrix. */
 export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] = [
   {
     role: 'coordinator',
@@ -143,12 +140,6 @@ export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] =
     primaryRoute: 'deepseek/deepseek-flash',
     fallbackRoute: 'google/gemini-3.8-flash',
     priority: 'cost',
-  },
-  {
-    role: 'private-local',
-    primaryRoute: 'pc-gpu/local-model',
-    fallbackRoute: 'pc-gpu/local-model',
-    priority: 'sovereign-local',
   },
 ]
 

@@ -129,7 +129,7 @@ chmod 600 .env
 
 The domain has to lead to your server, and ports 80 and 443 have to be open. Caddy then gets the certificate by itself. Run as root, `start` looks after the firewall as in section 1. With `SOVEREIGN_DOMAIN=localhost` these two ports answer on the server itself only.
 
-GitHub starts this setup for every pull request and uses it: sign-in, her workspace, pages in her browser and ways out of both, a home PC, a crash, an update and a backup (`scripts/check-server.mjs`).
+GitHub starts this setup for every pull request and uses it: sign-in, her workspace, pages in her browser and ways out of both, pairing a computer, a crash, an update and a backup (`scripts/check-server.mjs`).
 
 **Update:** `git pull`, then `./install.sh --mode docker` again. Make a backup first with `./sovereignctl backup`.
 
@@ -145,7 +145,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 - **What keeps it apart:** it holds none of her memory, keys or sign-ins, and has a network of its own. The programs of plugins run there too, each as a user of its own, with only the key that you gave it. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
 - **What she installs** stays through updates and restarts: Debian packages with `apt-get install`, and programs for Python and Node.
 - **What it may use:** a third of the server's memory, at least 700 MB. Set `NYX_WORKSPACE_MEMORY=2g` in `.env` for another amount. When a program needs more, or fills the disk, it is stopped, and Nyx goes on.
-- **Your own server at home:** from her workspace she can't open other computers in your network. Connect them as devices in the app instead.
+- **Your own server at home:** from her workspace she can't open other computers in your network. Give her the address in a chat instead. Where the server's user may sign in over SSH, she adds the computer and runs commands there.
 
 **A program on the server itself**, such as a local model, is `http://host.docker.internal:<port>` for her. The firewall lets her containers reach the ports that `.env` names like this. For another one, run `ufw allow from 172.16.0.0/12 to any port <port> proto tcp`.
 
@@ -190,9 +190,9 @@ Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: every role the
 
 A personal plan, such as Claude Max or ChatGPT Pro, doesn't work here. The companies allow it only inside their own programs. Settings from an earlier version, such as `NYX_ALLOW_PLAN_SIGN_IN` or `ANTHROPIC_OAUTH_TOKEN`, do nothing any more and can go.
 
-## 6. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
+## 6. A model at home
 
-In the app, open **Connections**, press **Connect a computer**, and run the line it shows on your computer. See [`pc-agent/README.md`](pc-agent/README.md), also for Tailscale and an SSH tunnel.
+The server itself runs no models. One on a computer of yours, for example with Ollama or LM Studio, works as soon as the server reaches that computer, for example over Tailscale. In the app, open **Settings, AI model, All providers and models**, and add its address there.
 
 ## 7. Omnichannel & Native Web Push
 

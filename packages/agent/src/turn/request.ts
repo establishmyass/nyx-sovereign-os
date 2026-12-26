@@ -80,7 +80,7 @@ const hasPicture = (rows: readonly StoredMessageRecord[]): boolean => rows.some(
 /** A model that sees pictures: the usual one if it does, otherwise the next best that the owner has a key for. */
 function findSeeingRoute({ llm, router }: AgentParts, { route, fallbackRoute }: Route): string {
   if (llm.seesPictures(route)) return route
-  const vision = route.startsWith('pc-gpu/') ? undefined : router?.resolveRolePlan('vision-gui')
+  const vision = router?.resolveRolePlan('vision-gui')
   return [fallbackRoute, vision?.primaryRoute, vision?.fallbackRoute].find((item): item is string => item !== undefined && llm.seesPictures(item)) ?? route
 }
 
