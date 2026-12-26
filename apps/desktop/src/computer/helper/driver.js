@@ -20,8 +20,9 @@ import { startHelper } from './process.js'
  * @property {(app: { name: string, path?: string }, ask: Ask, signal: AbortSignal) => Promise<void>} open
  */
 
-/** So long a helper may take. The first answer of PowerShell needs some seconds. */
+/** So long a helper may take. PowerShell needs some seconds until it answers at all. */
 const ANSWER_MS = 20_000
+const FIRST_ANSWER_MS = 45_000
 /** The ears say each second that they still hear. */
 const BEAT_MS = 1000
 const MISSED_BEATS = 5
@@ -36,7 +37,7 @@ const asksForCode = (/** @type {{ kind: string, name: string }} */ { kind, name 
 
 /** @param {System} system @returns {Driver} */
 export function helpedDriver(system) {
-  /** @type {{ helper: import('./process.js').Helper, waiting: Map<number, { done: (value: any) => void, fail: (error: Error) => void, timer: ReturnType<typeof setTimeout> }> } | undefined} */
+  /** @type {{ helper: import('./process.js').Helper, isAwake: boolean, waiting: Map<number, { done: (value: any) => void, fail: (error: Error) => void, timer: ReturnType<typeof setTimeout> }> } | undefined} */
   let hands
   let [count, looks, hasAsked] = [0, 0, false]
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -51,7 +52,8 @@ export function helpedDriver(system) {
   function begin() {
     /** @type {NonNullable<typeof hands>['waiting']} */
     const waiting = new Map()
-    const mine = { waiting, helper: startHelper(system.hands, ({ id, ok, error }) => {
+    const mine = { waiting, isAwake: false, helper: startHelper(system.hands, ({ id, ok, error }) => {
+      mine.isAwake = true
       const one = waiting.get(id)
       if (one === undefined) return
       waiting.delete(id)
@@ -78,7 +80,7 @@ export function helpedDriver(system) {
     const mine = hands ??= begin()
     const id = count += 1
     // Whatever hangs there hangs for the next question too.
-    const timer = setTimeout(() => { mine.helper.end('') }, ANSWER_MS)
+    const timer = setTimeout(() => { mine.helper.end('') }, mine.isAwake ? ANSWER_MS : FIRST_ANSWER_MS)
     mine.waiting.set(id, { done, fail, timer })
     mine.helper.say({ ...question, id })
     clearTimeout(idle)
@@ -120,7 +122,7 @@ export function helpedDriver(system) {
       })
       const stop = () => { clearInterval(pulse); helper.stop() }
       // It counts beats and not the time, because this process may have been busy itself.
-      const pulse = setInterval(() => { missed += 1; if (missed > (isReady ? MISSED_BEATS : ANSWER_MS / BEAT_MS)) helper.end('') }, BEAT_MS)
+      const pulse = setInterval(() => { missed += 1; if (missed > (isReady ? MISSED_BEATS : FIRST_ANSWER_MS / BEAT_MS)) helper.end('') }, BEAT_MS)
       pulse.unref()
     }),
     async look(apps, signal) {

@@ -5,8 +5,8 @@ for (const name of ['AppKit', 'ApplicationServices', 'Carbon', 'CoreGraphics', '
 for (const [name, gives, ...takes] of [
   ['AXIsProcessTrustedWithOptions', 'bool', 'id'], ['CGPreflightListenEventAccess', 'bool'], ['CGRequestListenEventAccess', 'bool'],
   ['CGPreflightScreenCaptureAccess', 'bool'], ['CGRequestScreenCaptureAccess', 'bool'], ['IsSecureEventInputEnabled', 'bool'],
-  ['AXUIElementCreateApplication', 'id', 'int'], ['AXUIElementCreateSystemWide', 'id'], ['AXUIElementSetMessagingTimeout', 'int', 'id', 'float'], ['AXUIElementGetPid', 'int', 'id', 'int *'],
-  ['AXUIElementCopyAttributeValue', 'int', 'id', 'id', 'id *'], ['AXUIElementCopyMultipleAttributeValues', 'int', 'id', 'id', 'unsigned int', 'id *'],
+  ['AXUIElementCreateApplication', 'id', 'int'], ['AXUIElementCreateSystemWide', 'id'], ['AXUIElementSetMessagingTimeout', 'int', 'id', 'float'], ['AXUIElementGetPid', 'int', 'id', 'int*'],
+  ['AXUIElementCopyAttributeValue', 'int', 'id', 'id', 'id*'], ['AXUIElementCopyMultipleAttributeValues', 'int', 'id', 'id', 'unsigned int', 'id*'],
   ['AXUIElementSetAttributeValue', 'int', 'id', 'id', 'id'], ['AXUIElementPerformAction', 'int', 'id', 'id'],
   ['CFHash', 'unsigned long', 'id'], ['CFCopyDescription', 'id', 'id'], ['CFMakeCollectable', 'id', 'void *'],
   ['CGEventKeyboardSetUnicodeString', 'void', 'void *', 'unsigned long', 'void *'],
