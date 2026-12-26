@@ -391,9 +391,14 @@ export class NyxSentinelService extends BaseNyxService {
         })
         const ownGroup = tool?.groupOf?.(req.args, { sessionId: req.ctx.sessionId })
         // A tool without a group of its own is held against its name and against all that it says it touches. The strictest counts.
-        const ruleMatch = ownGroup === undefined
-          ? strictest([byName, ...(tool?.groupOf === undefined ? groupsByTouch(tool?.touches) : []).map(group => this.ofGroup(group, req.ctx.sessionId))])
-          : this.ofGroup(ownGroup, req.ctx.sessionId) ?? byName
+        const deviceDeny = req.toolName === 'computer' && String(req.args.op ?? '') !== 'close'
+          ? this.ofGroup({ group: 'devices', site: '' }, req.ctx.sessionId)
+          : undefined
+        const ruleMatch = deviceDeny?.action === 'deny'
+          ? deviceDeny
+          : ownGroup === undefined
+            ? strictest([byName, ...(tool?.groupOf === undefined ? groupsByTouch(tool?.touches) : []).map(group => this.ofGroup(group, req.ctx.sessionId))])
+            : this.ofGroup(ownGroup, req.ctx.sessionId) ?? byName
         if (ruleMatch?.action === 'deny') {
           this.recordAudit({
             sessionId: req.ctx.sessionId,
@@ -413,8 +418,25 @@ export class NyxSentinelService extends BaseNyxService {
         const activeTaint = this.taintTracker.inspectSession(sessionId)
         // Thirty minutes count for the same kind of step on the same site, and not for all that this tool can do.
         // Every payment is about something else, so no yes to one covers the next.
-        const isOnce = ownGroup === undefined ? this.touches(req.toolName, 'money', 'lasting') : ownGroup.isOnce === true
-        const kind = `${ownGroup === undefined ? req.toolName : `${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()}${isOnce ? ONCE : ''}`
+        const highRiskHomeDomain = req.toolName === 'mesh_iot_control'
+          && String(req.args.mode ?? '') !== 'list_states'
+          && String(req.args.mode ?? '') !== 'get_state'
+          && /^(?:lock|alarm_control_panel|scene|script|automation|cover|garage|input_boolean|input_button)$/i.test(String(req.args.domain ?? ''))
+        const highRiskToolChange = req.toolName === 'forge_create_tool'
+          || req.toolName === 'mcp_connect_server'
+          || (req.toolName === 'forge_toggle_tool' && req.args.enabled === true)
+        const isOnce = ownGroup === undefined
+          ? (this.touches(req.toolName, 'money', 'lasting') || highRiskHomeDomain || highRiskToolChange)
+          : ownGroup.isOnce === true
+        const scopedTarget = req.toolName === 'mesh_iot_control'
+          ? `${String(req.args.domain ?? '').trim()}.${String(req.args.service ?? '').trim()}:${String(req.args.entityId ?? '').trim()}`
+          : req.toolName === 'forge_toggle_tool'
+            ? String(req.args.name ?? req.args.toolName ?? req.args.id ?? '').trim()
+            : ''
+        const baseKind = ownGroup === undefined
+          ? (isOnce || scopedTarget === '' ? req.toolName : `${req.toolName}:${scopedTarget}`)
+          : `${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()
+        const kind = `${baseKind}${isOnce ? ONCE : ''}`
         const once = `${req.toolName}${ONCE}`
         const leaseActive = this.hasActiveLease(sessionId, kind) && canTrust(kind)
         const own = tool?.needsYes?.(req.args, { sessionId })
