@@ -63,6 +63,28 @@ describe('one turn', () => {
     expect(requests.length).toBeLessThan(8)
   })
 
+  it('thinks equally hard at every step, and writes down what the owner thought of it', async () => {
+    const { agent, requests, tools } = await boot((_request, index) => index === 0 ? call('look') : say('Done.'))
+    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => 'a tree' }))
+    const router = kernel!.require<NyxRouterService>('router')
+    router.setRoleRoute('coordinator', { primaryRoute: 'anthropic/test', effort: 'high' })
+    await agent.chat({ sessionId: 's', message: 'Look' })
+    expect(requests.map(request => request.reasoningEffort)).toEqual(['high', 'high'])
+    await agent.chat({ sessionId: 's', message: 'And now something else', reasoningEffort: 'low' })
+    expect(requests.at(-1)?.reasoningEffort).toBe('low')
+    expect(router.recentRuns().map(({ kind, route, steps, ended, verdict }) => [kind, route, steps, ended, verdict])).toEqual([['chat', 'anthropic/test', 1, 'done', ''], ['chat', 'anthropic/test', 2, 'done', 'went-on']])
+
+    kernel!.require<NyxLlmService>('llm').setDriver('anthropic', async function* (_endpoint, { signal }) {
+      yield { type: 'text-delta', delta: 'Well' }
+      await new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => { reject(signal.reason as Error) }) })
+    })
+    const long = agent.chat({ sessionId: 's', message: 'Write a book' })
+    await new Promise(end => setTimeout(end, 30))
+    agent.abortSession('s')
+    await expect(long).rejects.toThrow('Stopped by the owner')
+    expect(router.recentRuns(1)).toMatchObject([{ ended: 'stopped', verdict: 'stopped' }])
+  })
+
   it('takes nothing from an answer that was stopped, and asks again with the same request', async () => {
     const { agent, requests } = await boot((_request, index) => index === 0
       ? [...Array.from({ length: 500 }, circle), ...say('Never read.')]
