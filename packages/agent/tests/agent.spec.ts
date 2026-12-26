@@ -6,6 +6,7 @@ import { NyxLlmService } from '@nyx-os/llm'
 import { NyxRouterService } from '@nyx-os/router'
 import { NyxSentinelService } from '@nyx-os/sentinel'
 import { LocalWorkspace } from '@nyx-os/workspace'
+import { SourceBook } from '../src/sources.ts'
 import {
   NyxAgentService,
   assertSafeExternalUrl,
@@ -264,6 +265,7 @@ describe('@nyx-os/agent', () => {
         getSessionStore: () => { throw new Error('unused') },
         ownerTimeZone: () => 'UTC', startPlan: () => false, hasMail: () => false,
         web: { search: new Slot<SearchMaker>({ id: 'search', secret: () => undefined }), reader: new Slot<PageReader>({ id: 'reader', secret: () => undefined }) },
+        sources: new SourceBook(),
         fetchFn: async (input) => {
           const url = String(input)
           if (url.includes('8.8.8.8/start')) {

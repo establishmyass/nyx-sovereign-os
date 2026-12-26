@@ -28,7 +28,7 @@ const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|tool_search|skill_read
 const DEFAULT_STEPS = 30
 const MOST_STEPS = 60
 
-const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was turned from speech into text, so a word may be wrong: go by what makes sense. Your answer is read aloud. Say it in one to three short sentences, the way people talk, without lists, headings, links, code or symbols. If the full answer is longer, say the main point and offer to write the rest in the chat.'
+const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was turned from speech into text, so a word may be wrong: go by what makes sense. Your answer is read aloud. Say it in one to three short sentences, the way people talk, without lists, headings, links, source ids, code or symbols. If the full answer is longer, say the main point and offer to write the rest in the chat.'
 
 export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, resumed: Resumed | undefined): Turn {
   const { parts } = ctx

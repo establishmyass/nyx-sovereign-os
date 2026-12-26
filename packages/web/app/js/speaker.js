@@ -8,6 +8,7 @@ export const SERVER_VOICE = 'server'
 /** @param {string} text Leave out what nobody would read aloud. */
 export const spokenForm = text => text
   .replace(/```[\s\S]*?(```|$)/g, ' ')
+  .replace(/\s?\[s\d+(?:[,;]\s*s\d+)*\](?:\([^)]*\))?/g, '')
   .replace(/!?\[([^\]]+)\]\([^)]+\)/g, '$1')
   .replace(/https?:\/\/\S+/g, ' ')
   .replace(/^\s*([-*+]|#{1,6}|>)\s+/gm, '')

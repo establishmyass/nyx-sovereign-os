@@ -442,6 +442,8 @@ dialog .code pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: 
 .step pre { margin: .35rem 0 .5rem; padding: .75rem 1rem; max-height: 17rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: .82rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--group); border-radius: 1rem; color: var(--text); }
 .steps > .inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; margin: .25rem 0 .25rem .5rem; padding-left: 1.05rem; border-left: 2px solid var(--line); }
 .in-mind { margin: .25rem 0; padding-left: 1.6rem; }
+.source { display: inline-block; min-width: 1.4em; margin-inline-start: .15em; padding: 0 .35em; border-radius: .7em; background: var(--group); color: var(--soft); font-size: .72em; line-height: 1.6; text-align: center; text-decoration: none; vertical-align: .25em; }
+.source:hover, .source:focus-visible { color: var(--text); }
 .pages { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; font-size: .85rem; color: var(--soft); }
 .pages a { padding: .2rem .75rem; border-radius: 1rem; background: var(--group); color: var(--text); text-decoration: none; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .problem { padding: .75rem 1.1rem; border-radius: 1.25rem; background: var(--bad-group); display: flex; flex-wrap: wrap; gap: .4rem .75rem; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }

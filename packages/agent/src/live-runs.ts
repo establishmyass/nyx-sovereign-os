@@ -12,6 +12,7 @@ import { resolveAudience } from './audience.ts'
 import type { AgentParts } from './parts.ts'
 import { RunHub, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
 import type { AgentSessionStore, StoredMessageRecord } from './session-store.ts'
+import { withoutSources } from './sources.ts'
 import { WorkClock } from './turn/clock.ts'
 import type { Resumed, TurnContext } from './turn/turn.ts'
 import { TookTooLongError, storable, type AgentChatEvent, type AgentChatRequest, type AgentChatResult, type FinishedAnswer, type OpenRun, type StoredRequest } from './types.ts'
@@ -233,7 +234,7 @@ export class LiveRuns implements TurnContext {
     const result = before.then(() => this.execute(run, req, resumed)).then((done) => {
       this.setStatus(run, 'done')
       if (run.parentId === '') {
-        this.parts.kernel.emit<FinishedAnswer>('agent:answer', { runId: run.id, sessionId: run.sessionId, actor: req.actor ?? 'owner', text: done.text, watched: this.hub.isWatched(run.id) })
+        this.parts.kernel.emit<FinishedAnswer>('agent:answer', { runId: run.id, sessionId: run.sessionId, actor: req.actor ?? 'owner', text: withoutSources(done.text), watched: this.hub.isWatched(run.id) })
       }
       this.publish(run, req, { type: 'done', sessionId: run.sessionId, text: done.text, routeUsed: done.routeUsed, steps: done.steps })
       return done

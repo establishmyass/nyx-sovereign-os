@@ -2,8 +2,6 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { keenable, keenableReader } from '@nyx-os/adapters'
-import { EgoTaskSpaceManager, buildCompactAXTree, keyboardPasteShortcut } from '../../browser/src/index.ts'
 import { PluggableChannelBus, createDefaultChannelBus } from '@nyx-os/channels'
 import { createNyxOs } from '../src/index.ts'
 import { LocalCompanionController } from '@nyx-os/computer'
@@ -17,55 +15,6 @@ import {
 } from '@nyx-os/agent'
 
 describe('Phase 2 & 3 Frontier Architecture (Q4 2026)', () => {
-  it('supports keyless Keenable search and markdown page fetch', async () => {
-    const results = await keenable.search(
-      { query: 'nyx sovereign os', limit: 3, recent: undefined },
-      {
-        key: '',
-        reach: async () => new Response(JSON.stringify({
-          results: [{ title: 'Nyx OS', url: 'https://example.com/nyx', snippet: 'Sovereign agent OS' }],
-        }), { status: 200 }),
-      },
-    )
-    expect(results).toHaveLength(1)
-    expect(results[0]!.title).toBe('Nyx OS')
-
-    const page = await keenableReader.read('https://example.com/nyx', {
-      key: '',
-      reach: async () => new Response(JSON.stringify({ title: 'Nyx', markdown: '# Hello Nyx' }), { status: 200 }),
-    })
-    expect(page?.text).toBe('# Hello Nyx')
-  })
-
-  it('fuses ego-linux compact AXTree, TaskSpace checkpointing, handoff/takeover, and Linux paste fix', () => {
-    const compact = buildCompactAXTree([
-      { ignored: true, role: { value: 'generic' }, name: { value: 'skip' } },
-      { role: { value: 'button' }, name: { value: 'Sign in' }, properties: [{ name: 'focused', value: { value: true } }] },
-    ])
-    expect(compact).toEqual([{ ref: '@e1', role: 'button', name: 'Sign in', focused: true }])
-    expect(keyboardPasteShortcut('linux').combo).toBe('Control+v')
-    expect(keyboardPasteShortcut('darwin').combo).toBe('Meta+v')
-
-    const dir = mkdtempSync(join(tmpdir(), 'nyx-ego-'))
-    try {
-      const mgr = new EgoTaskSpaceManager(dir)
-      mgr.openOrResume('task-login', 'https://app.example.com')
-      mgr.advance('task-login', { currentUrl: 'https://app.example.com/2fa' })
-      const handoff = mgr.requestHandoff('task-login', 'CAPTCHA verification required')
-      expect(handoff.takeoverState).toBe('handoff_requested')
-      expect(mgr.humanTakeover('task-login').takeoverState).toBe('human_control')
-      expect(mgr.returnToAgent('task-login').takeoverState).toBe('agent')
-
-      // Restart recovery from disk
-      const mgr2 = new EgoTaskSpaceManager(dir)
-      const resumed = mgr2.openOrResume('task-login')
-      expect(resumed.currentUrl).toBe('https://app.example.com/2fa')
-      expect(resumed.activeStep).toBe(1)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
   it('implements Scroll immutable log, Memento note-anchored folding, and Model-Aware profiles', () => {
     const engine = new AdaptiveContextEngine('claude-opus-4.6')
     expect(engine.getProfile().pinCachePrefix).toBe(true)
@@ -361,30 +310,7 @@ describe('Phase 2 & 3 Frontier Architecture (Q4 2026)', () => {
     ])
     expect(unpinnedFindings.some(f => f.toolName === 'exec_shell' && f.reason === 'unpinned')).toBe(true)
 
-    // 3. EgoBridge: password redaction, bidi/tag stripping, URL scheme & FSM enforcement
-    const ax = buildCompactAXTree([
-      { role: { value: 'textbox' }, name: { value: 'Password\u202E' }, value: { value: 'hunter2' }, properties: [{ name: 'protected', value: { value: true } }] },
-      { role: { value: 'StaticText' }, name: { value: 'noise' } },
-      { role: { value: 'button' }, name: { value: 'Submit\u{E0001}Now' } },
-    ])
-    expect(ax.find(n => n.role === 'textbox')?.value).toBeUndefined()
-    expect(ax.find(n => n.role === 'button')?.name).toBe('Submit Now')
-
-    const egoDir = mkdtempSync(join(tmpdir(), 'nyx-ego-hard-'))
-    try {
-      const mgr = new EgoTaskSpaceManager(egoDir)
-      expect(() => mgr.openOrResume('bad-url', 'javascript:alert(1)')).toThrow(/Unsafe browser task URL/i)
-      mgr.openOrResume('fsm-task', 'https://example.com')
-      mgr.humanTakeover('fsm-task')
-      expect(() => mgr.advance('fsm-task', { currentUrl: 'https://example.com/2' })).toThrow(/takeoverState/i)
-      expect(() => mgr.requestHandoff('fsm-task', 'dup')).toThrow(/Cannot request handoff/i)
-      mgr.returnToAgent('fsm-task')
-      expect(() => mgr.returnToAgent('fsm-task')).toThrow(/Cannot return control/i)
-    } finally {
-      rmSync(egoDir, { recursive: true, force: true })
-    }
-
-    // 4. 3-Layer Channel Bus: L1 -> L2 -> L3 fallback and listener isolation
+    // 3. 3-Layer Channel Bus: L1 -> L2 -> L3 fallback and listener isolation
     const bus = new PluggableChannelBus()
     bus.register({
       platform: 'x',

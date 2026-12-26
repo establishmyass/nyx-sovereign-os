@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SettingsStore } from '@nyx-os/kernel'
 import { STANDIN_TOKEN, startTelegramStandin } from '../../channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
@@ -117,6 +117,20 @@ describe('setting her up in the app', () => {
     status = 200
     expect((await post('/api/setup/key', { name: 'SEARXNG_URL', value })).step).toMatchObject({ state: 'works', words: 'It works, with your own search server.', said: 'Weather for tomorrow' })
     expect(await stepOf('search')).toMatchObject({ state: 'works' })
+  })
+
+  it('says on the first screen when the owner\'s search service no longer takes the key, and which one answers instead', async () => {
+    await boot({ DEEPSEEK_API_KEY: 'standin-key', TAVILY_API_KEY: 'an-old-key-of-tavily' })
+    const real = globalThis.fetch
+    vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => String(input).includes('api.tavily.com') ? new Response('no', { status: 401 })
+      : String(input).includes('api.keenable.ai') ? Response.json({ results: [{ title: 'Tea', url: 'https://tea.example/', snippet: 'Green' }] }) : real(input, init))
+    try {
+      expect((await os.tools.invoke('web_search', { query: 'tea' }, { sessionId: 's', actor: 'owner' })).output).toContain('Tavily refused the key.')
+      expect((await get('/api/setup/notice')).notice).toEqual({ step: 'search', kind: 'broken', words: 'Tavily refused the key. She asks Keenable in its place.' })
+      expect((await get('/api/nyx')).search.find((item: { id: string }) => item.id === 'tavily')).toMatchObject({ trouble: 'Tavily refused the key.' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('remembers what the owner chose, and asks a server from before for nothing', async () => {

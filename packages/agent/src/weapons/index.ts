@@ -51,6 +51,7 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
       startPlan: ctx.startPlan,
       hasMail: () => parts.mail?.accounts.list().some(account => account.hasMail) ?? false,
       web: ctx.web,
+      sources: parts.sources,
     }),
     ...(socketPath === '' ? [] : serverCare),
     createBrowserTool(ctx.browser, {

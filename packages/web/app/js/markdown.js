@@ -2,8 +2,12 @@
 
 import { h, icon, toast } from './dom.js'
 
-/** @param {string} source @returns {HTMLElement} */
-export function markdown(source) {
+/** Where the ids of her sources lead, while one text is turned into elements. @type {ReadonlyMap<string, string>} */
+let known = new Map()
+
+/** @param {string} source @param {ReadonlyMap<string, string>} [sources] Addresses of ids such as [s1] that have none behind them yet. @returns {HTMLElement} */
+export function markdown(source, sources = new Map()) {
+  known = sources
   return h('div.md', { dir: 'auto' }, blocks(source.replace(/\r\n?/g, '\n').split('\n')))
 }
 
@@ -116,7 +120,7 @@ function readList(lines, start, depth = 0) {
   return [list, i]
 }
 
-const INLINE = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|(?<![\w*])\*(?!\s)([^*\n]+?)\*(?!\w)|(?<!\w)_(?!\s)([^_\n]+?)_(?!\w)|~~([\s\S]+?)~~|\[([^\]\n]+)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)?)(?:\s+"[^"]*")?\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"*])/g
+const INLINE = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|(?<![\w*])\*(?!\s)([^*\n]+?)\*(?!\w)|(?<!\w)_(?!\s)([^_\n]+?)_(?!\w)|~~([\s\S]+?)~~|\[([^\]\n]+)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)?)(?:\s+"[^"]*")?\)|\[(s\d+(?:\s*[,;]\s*s\d+)*)\]|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"*])/g
 
 /** @param {string} text @param {number} [depth] @param {boolean} [allowLinks] @returns {(Node | string)[]} */
 function inline(text, depth = 0, allowLinks = true) {
@@ -127,11 +131,13 @@ function inline(text, depth = 0, allowLinks = true) {
   for (const match of text.matchAll(INLINE)) {
     out.push(text.slice(last, match.index))
     last = match.index + match[0].length
-    const [whole, , code, bold, bold2, italic, italic2, struck, label, target, bare] = match
+    const [whole, , code, bold, bold2, italic, italic2, struck, label, target, ids, bare] = match
     if (code !== undefined) out.push(h('code', {}, code.trim() || code))
     else if (bold ?? bold2) out.push(h('strong', {}, inline(bold ?? bold2 ?? '', depth + 1, allowLinks)))
     else if (italic ?? italic2) out.push(h('em', {}, inline(italic ?? italic2 ?? '', depth + 1, allowLinks)))
     else if (struck) out.push(h('s', {}, inline(struck, depth + 1, allowLinks)))
+    else if (ids) out.push(...ids.split(/\s*[,;]\s*/).map(id => known.has(id) && allowLinks ? sourceLink(id, known.get(id) ?? '') : `[${id}]`))
+    else if (label !== undefined && target !== undefined && allowLinks && /^s\d+$/.test(label) && /^https?:/i.test(target)) out.push(sourceLink(label, target))
     else if (bare) out.push(allowLinks ? link(bare, [bare]) : bare)
     else if (label !== undefined && target !== undefined) out.push(allowLinks ? (link(target, inline(label, depth + 1, false)) ?? whole) : whole)
     else out.push(whole)
@@ -143,6 +149,14 @@ function inline(text, depth = 0, allowLinks = true) {
 const SAFE_SHARE_TARGET = /^\/share\/[a-zA-Z0-9_-]+(?:\?exp=\d+&sig=[a-zA-Z0-9_-]+)?$/
 const SAFE_LIBRARY_TARGET = /^\/library\?open=\w+$/
 const SAFE_MAILTO_TARGET = /^mailto:[^\s<>()]+$/i
+
+/** The small number behind a claim, which leads to the page that says it. @param {string} id @param {string} address */
+function sourceLink(id, address) {
+  const url = URL.parse(address)
+  if (url === null || !/^https?:$/.test(url.protocol)) return `[${id}]`
+  const site = url.hostname.replace(/^www\./, '')
+  return h('a.source', { href: url.href, target: '_blank', rel: 'noopener noreferrer', title: site, 'aria-label': `Source: ${site}` }, id.slice(1))
+}
 
 /** Only verified web, mail, share, and library addresses become links. @param {string} target @param {(Node | string)[]} label */
 function link(target, label) {
