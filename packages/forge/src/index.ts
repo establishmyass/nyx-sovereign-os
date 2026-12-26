@@ -37,6 +37,7 @@ import {
   STAGED_WRITE_OPS,
   connectedServices,
   runProductivityConnector,
+  type ConnectorExecContext,
   type ProductivityConnectorKind,
 } from './connectors.ts'
 import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './drafts.ts'
@@ -61,6 +62,7 @@ import {
   type Reach,
 } from './mcp.ts'
 import { ForgeStore } from './store.ts'
+import { XAccount } from './x-account.ts'
 import type {
   ForgeHealthAudit,
   ForgedExecutionResult,
@@ -105,6 +107,7 @@ export {
   validateForgedToolInput,
 } from './executor.ts'
 export { ForgeStore } from './store.ts'
+export type { XAccount, XPerson } from './x-account.ts'
 
 export interface NyxForgeOptions {
   readonly dbPath?: string
@@ -176,6 +179,9 @@ function mergeEdits(original: string, edited: string | undefined): Record<string
   return payload
 }
 
+/** How the owner sees these. */
+const X_TITLES: Readonly<Record<string, string>> = { 'x:post_tweet': 'Post on X', 'x:send_message': 'Message on X' }
+
 function readConfig(raw: unknown): McpServerConfig {
   try {
     const config: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw
@@ -218,6 +224,7 @@ export class NyxForgeService extends BaseNyxService {
   readonly toolPins = new McpToolPinStore()
   private readonly plugins: PluginClients
   private signIns: PluginSignIns | undefined
+  private xAccount: XAccount | undefined
   private ownWorkspace: Workspace | undefined
   private storeInstance: ForgeStore | undefined
   private toolsRegistry: ToolRegistry | undefined
@@ -261,6 +268,17 @@ export class NyxForgeService extends BaseNyxService {
   get accounts(): AccountBook {
     if (this.book === undefined) throw new ForgeValidationError('Mail and calendars need a place for passwords.')
     return this.book
+  }
+
+  /** The owner's account at X. */
+  get x(): XAccount {
+    if (this.xAccount === undefined) throw new ForgeValidationError('Signing in needs a place for keys.')
+    return this.xAccount
+  }
+
+  /** What a service needs to do a step. */
+  private connectorContext(): ConnectorExecContext {
+    return { resolveSecret: name => this.resolveSecret(name), fetchFn: this.opts.fetchFn ?? fetch, timeoutMs: this.opts.timeoutMs ?? 15_000, ...(this.xAccount === undefined ? {} : { x: this.xAccount }) }
   }
 
   private resolveSecret(name: string): string | undefined {
@@ -412,6 +430,7 @@ export class NyxForgeService extends BaseNyxService {
     const timeZone = (): string => kernel.get<{ ownerTimeZone?: () => string } & NyxService>('agent')?.ownerTimeZone?.() ?? 'UTC'
     if (vault !== undefined) {
       this.signIns = new PluginSignIns({ vault, reach: (url, init, isSeen) => this.reach(url, init, isSeen) })
+      this.xAccount = new XAccount({ vault, settings, reach: (url, init, isSeen) => this.reach(url, init, isSeen), fetchFn: this.opts.fetchFn ?? ((url, init) => fetch(url, init)) })
       this.book = new AccountBook({
         settings,
         ways,
@@ -561,7 +580,7 @@ export class NyxForgeService extends BaseNyxService {
               target: { type: 'string', required: true, description: 'Who or what it is for, as the owner knows them.' },
               payloadJson: { type: 'string', required: true, description: 'As JSON, with the fields that connector_execute names for this step, or any for a kind of your own.' },
             },
-            execute: (args) => {
+            execute: (args, { sessionId }) => {
               const off = this.offReasonOf(String(args.kind ?? ''))
               if (off !== undefined) throw new ForgeValidationError(off)
               // These come only from tools that check every field, so that the card shows all that happens.
@@ -575,7 +594,7 @@ export class NyxForgeService extends BaseNyxService {
                 title: String(args.title ?? ''),
                 target: String(args.target ?? ''),
                 payload,
-              })
+              }, sessionId)
             },
           })),
           tools.register(defineTool({
@@ -826,9 +845,9 @@ export class NyxForgeService extends BaseNyxService {
     if (plugin !== undefined && plugin.lastError !== lastError) this.store.upsertMcpServer({ ...plugin, lastError })
   }
 
-  stageDraft(input: StageDraftInput): ActionDraftRecord {
+  stageDraft(input: StageDraftInput, sessionId = ''): ActionDraftRecord {
     const draft = this.store.createDraft(input)
-    this.kernelRef?.emit('forge:draft-staged', draft)
+    this.kernelRef?.emit('forge:draft-staged', { ...draft, sessionId })
     return draft
   }
 
@@ -841,12 +860,12 @@ export class NyxForgeService extends BaseNyxService {
       say: `${what} The owner sees it below your answer and can send, change or reject it there. Don't repeat it, and never say that it is done.`,
     })
     // Asking the mail server takes a moment, so it comes only when the answer matters.
-    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input))
+    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input, sessionId))
     sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `The owner lets her do this by herself: ${input.title} (${input.target})`.slice(0, 300) })
     const draft = await this.decideDraft({ id: this.store.createDraft(input).id, decision: 'approve', actor: 'nyx' })
     if (draft.status === 'executed') return { done: true, result: draft.resultOutput, say: 'It is done, because the owner lets you do this by yourself. Tell them in a few words what you did.' }
     if (draft.status === 'failed') throw new ForgeValidationError(`${draft.resultOutput} Look what became of it before you try again.`)
-    this.kernelRef?.emit('forge:draft-staged', draft)
+    this.kernelRef?.emit('forge:draft-staged', { ...draft, sessionId })
     return waits(draft, draft.resultOutput)
   }
 
@@ -899,11 +918,7 @@ export class NyxForgeService extends BaseNyxService {
           parts[0] as ProductivityConnectorKind,
           parts[1],
           params,
-          {
-            resolveSecret: name => this.resolveSecret(name),
-            fetchFn: this.opts.fetchFn ?? fetch,
-            timeoutMs: this.opts.timeoutMs ?? 15_000,
-          },
+          this.connectorContext(),
         )
         const executed = this.store.updateDraftDecision(input.id, {
           status: 'executed',
@@ -960,15 +975,13 @@ export class NyxForgeService extends BaseNyxService {
     const key = `${connector}:${op}`
     // Otherwise the owner says yes to a draft that can't go anywhere.
     if (!connectedServices(name => this.resolveSecret(name)).includes(connector)) throw new ForgeValidationError(HOW_TO_CONNECT[connector] ?? `There is no service "${connector}".`)
+    if (connector === 'x' && this.xAccount?.owner === undefined && op !== 'search_recent') throw new ForgeValidationError(HOW_TO_CONNECT.x)
     if (STAGED_WRITE_OPS.has(key)) {
+      if (connector === 'x') this.x.check(op, params)
       const target = String(params.to ?? params.summary ?? params.text ?? connector)
-      return this.prepare({ kind: key, title: `${connector} ${op}`, target, payload: params }, 'It is ready.', sessionId)
+      return this.prepare({ kind: key, title: X_TITLES[key] ?? `${connector} ${op}`, target, payload: params }, 'It is ready.', sessionId)
     }
-    return runProductivityConnector(connector, op, params, {
-      resolveSecret: name => this.resolveSecret(name),
-      fetchFn: this.opts.fetchFn ?? fetch,
-      timeoutMs: this.opts.timeoutMs ?? 15_000,
-    })
+    return runProductivityConnector(connector, op, params, this.connectorContext())
   }
 
   forgeTool(input: ForgedToolInput): ForgedToolRecord {
