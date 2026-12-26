@@ -575,7 +575,7 @@ export class NyxForgeService extends BaseNyxService {
             name: 'draft_stage',
             description: 'Put a text or a step before the owner, to approve, change or reject. A yes carries it out only for the kinds that `kind` names. For any other kind nothing is sent, and you only learn that they agree. Mail and events have mail_draft, calendar_draft and calendar_remove.',
             parameters: {
-              kind: { type: 'string', required: true, description: `Carried out after a yes: ${[...STAGED_WRITE_OPS].join(', ')}. Otherwise a word of your own.` },
+              kind: { type: 'string', required: true, description: `Carried out after a yes: ${[...STAGED_WRITE_OPS].filter(kind => !kind.startsWith('x:')).join(', ')}. Otherwise a word of your own.` },
               title: { type: 'string', required: true },
               target: { type: 'string', required: true, description: 'Who or what it is for, as the owner knows them.' },
               payloadJson: { type: 'string', required: true, description: 'As JSON, with the fields that connector_execute names for this step, or any for a kind of your own.' },
@@ -584,6 +584,7 @@ export class NyxForgeService extends BaseNyxService {
               const off = this.offReasonOf(String(args.kind ?? ''))
               if (off !== undefined) throw new ForgeValidationError(off)
               // These come only from tools that check every field, so that the card shows all that happens.
+              if (/^\s*x:/i.test(String(args.kind ?? ''))) throw new ForgeValidationError('Use connector_execute for that.')
               if (/^\s*(?:mail|calendar):/i.test(String(args.kind ?? ''))) throw new ForgeValidationError('Use mail_draft, calendar_draft or calendar_remove for that.')
               const payload = parseJsonObject<Record<string, unknown>>(
                 'payloadJson',
@@ -978,8 +979,10 @@ export class NyxForgeService extends BaseNyxService {
     if (connector === 'x' && this.xAccount?.owner === undefined && op !== 'search_recent') throw new ForgeValidationError(HOW_TO_CONNECT.x)
     if (STAGED_WRITE_OPS.has(key)) {
       if (connector === 'x') this.x.check(op, params)
-      const target = String(params.to ?? params.summary ?? params.text ?? connector)
-      return this.prepare({ kind: key, title: X_TITLES[key] ?? `${connector} ${op}`, target, payload: params }, 'It is ready.', sessionId)
+      // A number says nothing to the owner, so the card also names who gets the message.
+      const payload = key === 'x:send_message' ? { ...params, person: await this.x.nameOf(String(params.to)) } : params
+      const target = String(payload.person ?? params.to ?? params.summary ?? params.text ?? connector)
+      return this.prepare({ kind: key, title: X_TITLES[key] ?? `${connector} ${op}`, target, payload }, 'It is ready.', sessionId)
     }
     return runProductivityConnector(connector, op, params, this.connectorContext())
   }

@@ -97,6 +97,13 @@ export class XAccount {
     if (!/^\d{1,19}$/.test(wordIn(params, id)) && !(id === 'replyTo' && wordIn(params, id) === '')) throw new Error(`"${id}" is the number that X gives, as text. It stands in what list_mentions, read_messages and search_recent bring.`)
   }
 
+  /** Who a number belongs to. */
+  async nameOf(id: string): Promise<string> {
+    const { data } = await this.ask(`/users/${id.trim()}`) as { data?: { username?: string } }
+    if (data?.username === undefined) throw new SignInProblem('X knows nobody with this number.')
+    return `@${data.username}`
+  }
+
   /** What she can do there. Undefined for a step that doesn't exist. */
   async run(op: string, params: Readonly<Record<string, unknown>>): Promise<unknown> {
     const word = (name: string): string => wordIn(params, name)
