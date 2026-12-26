@@ -183,9 +183,10 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
         undo()
         throw new RequestError(/^HTTP 40[13]$/.test(found.error ?? '') ? `${name} refused the key.`
           : found.error === undefined || /^HTTP|Empty/.test(found.error) ? 'It doesn\'t say which models it has. Write the name of one.'
+            : found.error.startsWith('The address of ') ? found.error.replaceAll(id, name)
             : 'Your server can\'t reach this address. Check it, and that the other program is running.')
       }
-      const result = await tryModel(id, model, undo, new Set<LlmProblemKind>([...REFUSED, 'unreachable', 'no-model', 'other']))
+      const result = await tryModel(id, model, undo, new Set<LlmProblemKind>([...REFUSED, 'unreachable', 'no-model', 'moved', 'other']))
       // The one that answered stands first.
       save([model, ...list.filter(item => item !== model)])
       return { id, ...result }

@@ -125,7 +125,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       case 'model': {
         if (await agent().isKeyMissing()) return { id, state: 'missing', words: 'Without it she can\'t think or answer.' }
         const route = await answeringRoute()
-        const problem = llm().problemOf(splitRoute(route).provider)
+        const problem = llm().problemOf(route)
         // What went wrong in a chat since the last test counts more than the test.
         if (problem !== undefined && LASTING_PROBLEMS.has(problem.kind) && problem.at > (last?.at ?? 0)) return { id, state: 'broken', words: problem.words, at: problem.at }
         return known(route, `${labelOf(route)} is set, but not tried yet.`)

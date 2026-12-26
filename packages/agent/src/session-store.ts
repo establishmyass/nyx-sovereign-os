@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import type { LlmAttachment, LlmMessage, LlmToolCall } from '@nyx-os/llm'
+import type { LlmAttachment, LlmMessage, LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
 import type { ConversationNotes } from './context.ts'
@@ -41,6 +41,8 @@ export interface StoredMessageRecord {
   readonly toolName?: string
   readonly routeUsed?: string
   readonly createdAt: number
+  /** Only in what goes back to the model: see {@link AgentSessionStore.listMessagesAfter}. */
+  readonly providerParts?: ProviderParts
 }
 
 /** `mail` runs when new mail comes, `hook` when somebody calls the plan's own address. */
@@ -113,6 +115,15 @@ function parseAttachments(raw: string): LlmAttachment[] {
     return Array.isArray(parsed) ? parsed as LlmAttachment[] : []
   } catch {
     return []
+  }
+}
+
+function parseProviderParts(raw: string): { providerParts?: ProviderParts } {
+  if (!raw) return {}
+  try {
+    return { providerParts: JSON.parse(raw) as ProviderParts }
+  } catch {
+    return {}
   }
 }
 
@@ -247,6 +258,9 @@ export class AgentSessionStore {
     }
     if (!msgCols.some(c => c.name === 'context')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT NOT NULL DEFAULT ''")
+    }
+    if (!msgCols.some(c => c.name === 'provider_parts')) {
+      this.db.exec("ALTER TABLE messages ADD COLUMN provider_parts TEXT NOT NULL DEFAULT ''")
     }
     const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[]
     if (!sessionCols.some(c => c.name === 'audience')) {
@@ -410,8 +424,8 @@ export class AgentSessionStore {
     const now = Date.now()
     const id = this.inTransaction(() => {
       const info = this.db.prepare(`
-        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, provider_parts, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         sessionId,
         msg.role,
@@ -423,8 +437,11 @@ export class AgentSessionStore {
         msg.toolName ?? null,
         msg.routeUsed ?? null,
         msg.context ?? '',
+        msg.providerParts === undefined ? '' : JSON.stringify(msg.providerParts),
         now,
       )
+      // A new turn begins. What the provider sealed was only for the one before.
+      if (msg.role === 'user') this.db.prepare("UPDATE messages SET provider_parts = '' WHERE session_id = ? AND provider_parts <> ''").run(sessionId)
       const insertedId = Number(info.lastInsertRowid)
       if (msg.content.trim().length > 0) {
         this.db.prepare('INSERT INTO messages_fts (content, session_id, message_id) VALUES (?, ?, ?)').run(
@@ -460,9 +477,9 @@ export class AgentSessionStore {
     ).all(sessionId, beforeId, clamped) as SqlRow[]).reverse().map(toMessage)
   }
 
-  /** Everything after a message, oldest first. */
+  /** Everything after a message, oldest first, with what the provider wants back. That is for the model alone, so {@link listMessages} leaves it out. */
   listMessagesAfter(sessionId: string, afterId: number): StoredMessageRecord[] {
-    return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC').all(sessionId, afterId) as SqlRow[]).map(toMessage)
+    return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC').all(sessionId, afterId) as SqlRow[]).map(row => ({ ...toMessage(row), ...parseProviderParts(asStr(row.provider_parts)) }))
   }
 
   /** What the owner wrote to her in their own chats, oldest first. Plans, projects, helpers and rooms are left out. */

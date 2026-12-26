@@ -4,12 +4,13 @@
  * @module @nyx-os/llm
  */
 
-import { BaseNyxService, type CredentialsVault } from '@nyx-os/kernel'
+import { BaseNyxService, type CredentialsVault, type NyxToolSchema } from '@nyx-os/kernel'
 import {
-  findCatalogModel,
   PROVIDER_PRESETS,
   enrichRawModelId,
   findProviderPreset,
+  findRelative,
+  seesPictures,
   type CatalogModelSpec,
   type CustomProviderRecord,
   type DiscoveredModelsResult,
@@ -18,7 +19,10 @@ import {
 import { streamAnthropic } from './drivers/anthropic.ts'
 import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
+import { withOwnParts } from './drivers/provider-parts.ts'
+import { streamResponses } from './drivers/responses.ts'
 import { LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem } from './problems.ts'
+import { movedTo } from './retry.ts'
 import {
   LlmHttpError,
   splitRoute,
@@ -36,6 +40,7 @@ export {
   enrichRawModelId,
   findCatalogModel,
   findProviderPreset,
+  plainModelName,
   type CatalogModelSpec,
   type CustomProviderRecord,
   type DiscoveredModelsResult,
@@ -59,49 +64,31 @@ export {
   type LlmToolCall,
   type LlmTurnOutput,
   type LlmUsage,
+  type ProviderParts,
   type ProviderProtocol,
   type ReasoningEffort,
   type ResolvedEndpoint,
 } from './types.ts'
 
-/** Map catalog model identifiers to live production API model IDs when a provider returns 400/404 model-not-found. */
-export function resolveLiveProductionModel(
-  provider: string,
-  requestedModel: string,
-  overrideModel?: string,
-): string | undefined {
-  if (overrideModel !== undefined && overrideModel.trim().length > 0 && overrideModel.trim() !== requestedModel) {
-    return overrideModel.trim()
-  }
-  const p = provider.trim().toLowerCase()
-  let candidate: string | undefined
-  if (p === 'deepseek' || p === 'deepseek-official') {
-    // The current names first, then the old alias for relays that still use it.
-    candidate = /pro|reasoner/i.test(requestedModel) ? 'deepseek-v4-pro' : 'deepseek-flash'
-    if (candidate === requestedModel) candidate = 'deepseek-chat'
-  } else if (p === 'anthropic') {
-    const dashed = requestedModel.replace(/(\d)\.(\d)/g, '$1-$2')
-    if (dashed !== requestedModel) candidate = dashed
-    else candidate = /haiku/i.test(requestedModel) ? 'claude-haiku-5-5' : (/opus/i.test(requestedModel) ? 'claude-opus-5-5' : 'claude-sonnet-5-5')
-  } else if (p === 'openai' || p === 'openai-codex') {
-    if (/6\.3/.test(requestedModel)) candidate = 'gpt-6.2-astra'
-    else if (/mini|luna|fast/i.test(requestedModel)) candidate = 'gpt-6-luna'
-    else if (/terra/i.test(requestedModel)) candidate = 'gpt-6.1-terra'
-    else candidate = /sol|codex/i.test(requestedModel) ? 'gpt-6.2-sol' : 'gpt-6.2-astra'
-  } else if (p === 'google' || p === 'google-ai-ultra') {
-    candidate = /lite/i.test(requestedModel) ? 'gemini-3.5-flash-lite' : (/flash/i.test(requestedModel) ? 'gemini-3.8-flash' : 'gemini-4-neon')
-  } else if (p === 'xai') {
-    candidate = /mini|fast|4\.6/i.test(requestedModel) ? 'grok-4.6' : 'grok-4.7'
-  } else if (p === 'moonshot' || p === 'kimi' || p === 'moonshot-cn' || p === 'kimi-code') {
-    candidate = 'kimi-k3.1-pro'
-  } else if (p === 'zai' || p === 'zhipu' || p === 'glm-coding') {
-    candidate = /flash/i.test(requestedModel) ? 'glm-5.3-flash' : 'glm-5.4'
-  } else if (p === 'minimax' || p === 'minimax-cn') {
-    candidate = 'MiniMax-M3.1-Flash'
-  } else if (p === 'qwen' || p === 'alibaba' || p === 'dashscope' || p === 'qwen-token-plan') {
-    candidate = /flash/i.test(requestedModel) ? 'qwen3.8-flash' : 'qwen4-max'
-  }
-  return candidate !== undefined && candidate !== requestedModel ? candidate : undefined
+/**
+ * How the provider itself writes the name of a model: `claude-opus-5.6` is `claude-opus-5-6` there. It is always the same
+ * model. Another one in its place would answer worse or cost more, and the owner wouldn't know.
+ */
+function correctSpelling(provider: string, model: string): string | undefined {
+  const letters = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  const listed = findProviderPreset(provider)?.models.find(({ id }) => letters(id) === letters(model))?.id
+  const spelled = listed ?? (provider === 'anthropic' ? model.replace(/(\d)\.(\d)/g, '$1-$2') : model)
+  return spelled === model ? undefined : spelled
+}
+
+/** These answer at `/responses`. All others speak only the older way that everybody took over from OpenAI. */
+const SPEAKS_RESPONSES = new Set(['openai', 'openai-codex', 'chatgpt-api', 'xai'])
+
+/** A real question carries tools, and some keys and models work only without them. This one does nothing. */
+const HARMLESS_TOOL: NyxToolSchema = {
+  name: 'note_nothing',
+  description: 'Does nothing. It is only here for a test. Don\'t use it.',
+  inputSchema: { type: 'object', properties: { note: { type: 'string', description: 'Any word.' } }, required: [] },
 }
 
 /** What came out of a real question to a model. */
@@ -297,10 +284,12 @@ export class NyxLlmService extends BaseNyxService {
       const response = await fetchFn(listUrl, {
         method: 'GET',
         headers,
+        redirect: 'manual',
         signal: AbortSignal.timeout(6000),
       })
       if (!response.ok) {
-        const msg = `HTTP ${response.status}`
+        const elsewhere = movedTo(listUrl, response)
+        const msg = (elsewhere === undefined ? undefined : explainLlmProblem(new LlmHttpError(key, '', response.status, `moved to ${elsewhere}`))?.words) ?? `HTTP ${response.status}`
         const res: DiscoveredModelsResult = {
           provider: key,
           source: 'preset',
@@ -419,19 +408,29 @@ export class NyxLlmService extends BaseNyxService {
       yield* streamGemini(endpoint, req)
       return
     }
+    if (SPEAKS_RESPONSES.has(endpoint.provider)) {
+      try {
+        yield* streamResponses(endpoint, req)
+        return
+      } catch (error) {
+        // An address of the owner's own in its place may speak only the older way. It says so before the answer begins.
+        const isElsewhere = !endpoint.baseUrl.startsWith(findProviderPreset(endpoint.provider)?.baseUrl ?? endpoint.baseUrl)
+        if (!isElsewhere || !(error instanceof LlmHttpError) || (error.status !== 404 && error.status !== 405)) throw error
+      }
+    }
     yield* streamOpenAiCompatible(endpoint, req)
   }
 
-  /** Whether a model sees pictures. One that isn't in the catalog gets the benefit of the doubt. */
+  /** Whether a model sees pictures. A new one is like its nearest relative, and a name that says nothing gets the benefit of the doubt. */
   seesPictures(route: string): boolean {
     const { provider, model } = splitRoute(route)
-    return findCatalogModel(provider, model)?.vision ?? true
+    return seesPictures(provider, model) ?? true
   }
 
   /** How much a model reads at once, in tokens. A model at home that nobody knows usually reads little. */
   contextWindow(route: string): number {
     const { provider, model } = splitRoute(route)
-    return findCatalogModel(provider, model)?.contextWindow ?? (findProviderPreset(provider)?.keyOptional === true ? 32_768 : 128_000)
+    return findRelative(provider, model)?.contextWindow ?? (findProviderPreset(provider)?.keyOptional === true ? 32_768 : 128_000)
   }
 
   /** The name of the provider when it needs a key that isn't set. A server of the owner's own may work without one. */
@@ -445,14 +444,14 @@ export class NyxLlmService extends BaseNyxService {
     return isOwnServer ? undefined : preset.shortName
   }
 
-  /** The last thing that went wrong with a provider, until it answers again. */
-  problemOf(provider: string): (LlmProblem & { readonly at: number }) | undefined {
-    return this.problems.get(provider.trim().toLowerCase())
+  /** The last thing that went wrong with a route or its provider, until it answers again. A model that isn't offered says nothing about the others. */
+  problemOf(route: string): (LlmProblem & { readonly at: number }) | undefined {
+    return this.problems.get(route) ?? this.problems.get(splitRoute(route).provider)
   }
 
   /**
    * Ask a model for one short sentence, the way a real question goes. Only an answer shows that the key, the money on
-   * the account and the model are all right.
+   * the account and the model are all right, and that it takes a tool.
    * @param options `apiKey` tries a key before it is saved.
    */
   async tryRoute(route: string, options: { readonly apiKey?: string, readonly words?: string, readonly patienceMs?: number, readonly signal?: AbortSignal } = {}): Promise<ModelTrial> {
@@ -463,13 +462,20 @@ export class NyxLlmService extends BaseNyxService {
       const stream = this.openDriverStream({
         route,
         messages: [{ role: 'user', content: options.words ?? 'Say in one short, friendly sentence that you are ready.' }],
+        tools: [HARMLESS_TOOL],
         maxRetries: 0,
         patienceMs: options.patienceMs ?? 45_000,
         reasoningEffort: 'low',
         purpose: 'auxiliary',
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       }, options.apiKey)
-      for await (const event of stream) if (event.type === 'text-delta') text += event.delta
+      let hasCalled = false
+      for await (const event of stream) {
+        if (event.type === 'text-delta') text += event.delta
+        else if (event.type === 'tool-call') hasCalled = true
+      }
+      // Some can't leave a tool alone. That is an answer too.
+      if (hasCalled && text.trim() === '') text = 'I\'m ready.'
       if (text.trim() === '') throw new LlmAnswerError('empty', `${providerLabel(provider)} sent an empty answer.`)
       return { works: true, provider, model, text: text.trim().slice(0, 300), ms: Date.now() - startedAt }
     } catch (error) {
@@ -480,25 +486,27 @@ export class NyxLlmService extends BaseNyxService {
   }
 
   /** Remember what is wrong with a provider, so that the app can say it before the owner finds out. */
-  private async* watchProblems(provider: string, stream: AsyncIterable<LlmStreamEvent>, isTrial: boolean): AsyncGenerator<LlmStreamEvent, void> {
+  private async* watchProblems(route: string, stream: AsyncIterable<LlmStreamEvent>, isTrial: boolean): AsyncGenerator<LlmStreamEvent, void> {
+    const { provider } = splitRoute(route)
     try {
       yield* stream
-      if (!isTrial) this.problems.delete(provider)
+      if (!isTrial) for (const key of [provider, route]) this.problems.delete(key)
     } catch (error) {
       const problem = explainLlmProblem(error)
-      if (problem !== undefined && !isTrial) this.problems.set(provider, { ...problem, at: Date.now() })
+      if (problem !== undefined && !isTrial) this.problems.set(problem.kind === 'no-model' || problem.kind === 'not-allowed' ? route : provider, { ...problem, at: Date.now() })
       throw error
     }
   }
 
   /** @param triedKey a key that the owner just pasted. It isn't saved yet, so what happens with it says nothing about her. */
   private openDriverStream(req: LlmStreamRequest, triedKey?: string): AsyncGenerator<LlmStreamEvent, void> {
-    return this.watchProblems(splitRoute(req.route).provider, this.runDriver(req, triedKey), triedKey !== undefined)
+    return this.watchProblems(req.route, this.runDriver(req, triedKey), triedKey !== undefined)
   }
 
-  private async* runDriver(req: LlmStreamRequest, triedKey: string | undefined): AsyncGenerator<LlmStreamEvent, void> {
-    const resolved = await this.resolveEndpoint(req.route)
+  private async* runDriver(asked: LlmStreamRequest, triedKey: string | undefined): AsyncGenerator<LlmStreamEvent, void> {
+    const resolved = await this.resolveEndpoint(asked.route)
     const endpoint: ResolvedEndpoint = triedKey === undefined ? resolved : { ...resolved, apiKey: triedKey }
+    const req = { ...asked, messages: withOwnParts(asked.messages, endpoint) }
     const custom = this.customDrivers.get(endpoint.provider)
     if (custom !== undefined) {
       yield* custom(endpoint, req)
@@ -523,13 +531,10 @@ export class NyxLlmService extends BaseNyxService {
         && (error.status === 400 || error.status === 404)
         && /model|not_found|does not exist|not exist/i.test(error.message)
       ) {
-        const providerEnvKey = `${endpoint.provider.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_MODEL`
-        const overrideVar = this.resolveSecret(providerEnvKey)
-          ?? (endpoint.provider === 'google' ? this.resolveSecret('GEMINI_MODEL') : undefined)
-        const fallbackModel = resolveLiveProductionModel(endpoint.provider, activeEndpoint.model, overrideVar)
-        if (fallbackModel !== undefined) {
-          this.verifiedModelAliases.set(`${endpoint.provider}/${requestedModel}`, fallbackModel)
-          yield* this.callNativeDriver({ ...activeEndpoint, model: fallbackModel }, req)
+        const spelled = correctSpelling(endpoint.provider, activeEndpoint.model)
+        if (spelled !== undefined) {
+          this.verifiedModelAliases.set(`${endpoint.provider}/${requestedModel}`, spelled)
+          yield* this.callNativeDriver({ ...activeEndpoint, model: spelled }, req)
           return
         }
       }
