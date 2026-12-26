@@ -7,7 +7,7 @@ import type { LlmAttachment, LlmToolCall, ReasoningEffort } from '@nyx-os/llm'
 import type { BrowserAddress } from '@nyx-os/browser'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { PendingImApproval } from '@nyx-os/sentinel'
-import type { PathConfinementMode, SandboxMode, Workspace } from '@nyx-os/workspace'
+import type { Workspace } from '@nyx-os/workspace'
 import type { ChatAudience } from './audience.ts'
 import type { RunStatus } from './runs.ts'
 
@@ -109,8 +109,6 @@ export interface NyxAgentOptions {
   readonly maxWorkMs?: number
   readonly schedulerIntervalMs?: number
   readonly registerTools?: boolean
-  readonly sandboxMode?: SandboxMode
-  readonly confinementMode?: PathConfinementMode
   readonly toolLoadingMode?: 'all' | 'role-smart'
   readonly shareSecret?: string
   readonly autoCaptureMemory?: boolean

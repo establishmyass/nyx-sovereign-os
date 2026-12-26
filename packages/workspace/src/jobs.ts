@@ -11,15 +11,15 @@ import { Output, endGroup, runCommand } from './commands.ts'
 import { queryData } from './data-query.ts'
 import { extractDocumentText, isBinaryDocument } from './doc-extract.ts'
 import { doGit } from './git-ops.ts'
-import { assertSafeFilePath, buildSanitizedChildEnv, wrapSandboxedCommand, type PathConfinementMode, type SandboxMode } from './sandbox.ts'
+import { assertSafeFilePath, buildLoginShellArgs, buildSanitizedChildEnv } from './sandbox.ts'
 import type { JobName } from './types.ts'
 
 const MOST_TO_READ = 50_000_000
 
 export interface JobOptions {
   readonly root: string
-  readonly sandboxMode?: SandboxMode
-  readonly confinementMode?: PathConfinementMode
+  /** Folders that no tool opens, wherever the workspace lies. */
+  readonly hidden?: readonly string[]
   /** What programs see of the settings of this computer. */
   readonly env?: NodeJS.ProcessEnv
 }
@@ -90,8 +90,11 @@ export class WorkspaceJobs {
   private get env(): NodeJS.ProcessEnv { return this.options.env ?? buildSanitizedChildEnv(process.env) }
 
   private place(value: unknown, otherwise = '.'): string {
-    const path = text(value) || otherwise
-    return assertSafeFilePath(resolve(this.options.root, path), this.options.root, this.options.confinementMode ?? 'open')
+    return this.safe(resolve(this.options.root, text(value) || otherwise))
+  }
+  private safe(path: string): string {
+    const { root, hidden } = this.options
+    return assertSafeFilePath(path, root, hidden === undefined ? {} : { hidden })
   }
 
   async run(job: JobName, args: Args, signal?: AbortSignal): Promise<unknown> {
@@ -104,11 +107,10 @@ export class WorkspaceJobs {
       case 'fs_list': return this.list(args)
       case 'fs_search': {
         const path = this.place(args.path)
-        const confinement = this.options.confinementMode ?? 'open'
         const most = Math.max(1, Math.min(200, Number(args.maxHits ?? 50) || 50))
         return {
           path,
-          hits: searchFolder(path, String(args.query ?? ''), most, candidate => assertSafeFilePath(candidate, this.options.root, confinement)),
+          hits: searchFolder(path, String(args.query ?? ''), most, candidate => this.safe(candidate)),
         }
       }
       case 'git_ops': return doGit(this.place(args.cwd), args, this.env, signal)
@@ -119,8 +121,7 @@ export class WorkspaceJobs {
 
   private command(args: Args, signal?: AbortSignal): Promise<unknown> {
     const cwd = this.place(args.cwd)
-    const { file, args: list } = wrapSandboxedCommand(this.options.sandboxMode ?? 'none', String(args.command ?? ''), this.options.root, { workingDir: cwd })
-    return runCommand(file, list, { cwd, env: this.env, timeoutMs: Math.max(1000, Math.min(600_000, Number(args.timeoutMs ?? 60_000) || 60_000)), ...(signal === undefined ? {} : { signal }) })
+    return runCommand('bash', buildLoginShellArgs(cwd, String(args.command ?? '')), { cwd, env: this.env, timeoutMs: Math.max(1000, Math.min(600_000, Number(args.timeoutMs ?? 60_000) || 60_000)), ...(signal === undefined ? {} : { signal }) })
   }
 
   private program(args: Args): unknown {
@@ -130,8 +131,7 @@ export class WorkspaceJobs {
       if (command === '') throw new Error('Say which command to start.')
       const cwd = this.place(args.cwd)
       const id = `proc_${++this.count}`
-      const { file, args: list } = wrapSandboxedCommand(this.options.sandboxMode ?? 'none', command, this.options.root, { workingDir: cwd })
-      const child = spawn(file, list, { cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+      const child = spawn('bash', buildLoginShellArgs(cwd, command), { cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
       const program: Program = { command, child, startedAt: Date.now(), stdout: new Output(), stderr: new Output(), exitCode: null }
       child.stdout.on('data', (chunk: Buffer) => { program.stdout.add(chunk) })
       child.stderr.on('data', (chunk: Buffer) => { program.stderr.add(chunk) })

@@ -59,6 +59,8 @@ describe('what Nyx asks about first', () => {
       ['fs_write', { path: 'link/a.txt' }],
       ['fs_write', { path: 'dangling/a.txt' }],
       ['fs_edit', { path: '.git/hooks/pre-commit' }],
+      ['fs_read', { path: '/etc/hostname' }],
+      ['fs_read', { path: 'link/a.txt' }],
       ['channel_send', { text: 'hi', to: 'boss@example.com' }],
       ['mcp_connect_server', {}],
       ['draft_decide', { decision: 'approve' }],
@@ -67,7 +69,7 @@ describe('what Nyx asks about first', () => {
     }
     for (const [name, args] of [
       ['process_manage', { op: 'list' }],
-      ['fs_read', { path: '/etc/hostname' }],
+      ['fs_read', { path: '.git/config' }],
       ['fs_write', { path: 'notes/a.txt' }],
       ['fs_write', { path: join(workspace, 'a.txt') }],
       ['channel_send', { text: 'to the owner' }],
@@ -113,7 +115,7 @@ describe('what Nyx asks about first', () => {
     expect((await tools.invoke('careful_step', { key: 'A' }, { sessionId: 's', actor: 'agent' }))).toMatchObject({ ok: false, output: expect.stringContaining('It gets a key.') })
   })
 
-  const choicesOf = (saved: Record<string, unknown>): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }).map(({ id, choice }) => [id, choice]))
+  const choicesOf = (saved: Record<string, unknown>, isSeparate = false): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }, isSeparate).map(({ id, choice }) => [id, choice]))
 
   it('lets one choice stand for every step that reaches other people, and a choice of its own go before it', () => {
     expect(choicesOf({})).toMatchObject({ messages: 'ask', sharing: 'ask', devices: 'ask' })
@@ -132,7 +134,11 @@ describe('what Nyx asks about first', () => {
   })
 
   it('takes every group from the preset, warns about the widest one, and still never lets her say yes to herself', () => {
-    expect(choicesOf({ autonomyPreset: 'turbo' })).toMatchObject({ commands: 'allow', messages: 'allow', money: 'ask', devices: 'ask' })
+    expect(choicesOf({ autonomyPreset: 'turbo' }, true)).toMatchObject({ commands: 'allow', messages: 'allow', money: 'ask', devices: 'ask' })
+    // Where nothing keeps her programs apart, one command could answer every other question for her.
+    for (const autonomyPreset of ['approve-for-me', 'turbo', 'full-access']) expect(choicesOf({ autonomyPreset }), autonomyPreset).toMatchObject({ commands: 'ask', files: 'ask' })
+    expect(choicesOf({ policy: { commands: 'allow', files: 'allow', mailbox: 'allow' } })).toMatchObject({ commands: 'ask', files: 'ask', mailbox: 'allow' })
+    expect(choicesOf({ policy: { commands: 'deny' } }).commands).toBe('deny')
     expect(choicesOf({ autonomyPreset: 'full-access' })).toMatchObject({ devices: 'allow', money: 'ask', 'own-requests': 'ask' })
     expect(choicesOf({ autonomyPreset: 'full-access', policy: { messages: 'deny' } }).messages).toBe('deny')
     expect(resolveAutonomyPreset('full-access')?.warning).toBeTruthy()

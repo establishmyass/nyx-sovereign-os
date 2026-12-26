@@ -21,6 +21,9 @@ import { SetupStopped, runSetup } from './setup.ts'
 import { answerApprovalsInTerminal } from './terminal-approvals.ts'
 import { watchWayOut } from './way-out-watch.ts'
 
+/** Without a container, walls keep her programs apart. An owner who doesn't want them is asked before each command instead. */
+const WALLS = process.env.NYX_WALLS?.trim().toLowerCase() !== 'off'
+
 function readFlag(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag)
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined
@@ -226,6 +229,7 @@ async function main(): Promise<void> {
   if (cmd === 'doctor') {
     const os = await createNyxOs({
       homeDir: resolveHome(argv),
+      walls: WALLS,
       enableTelegramPolling: false,
       enableDiscordGateway: false,
       enableFeishuWs: false,
@@ -255,6 +259,8 @@ async function main(): Promise<void> {
       for (const [label, ok, detail] of checks) {
         console.log(`  ${ok ? '[ok]  ' : '[miss]'} ${label} (${detail})`)
       }
+      const { kind, problem } = os.workspace.describe()
+      console.log(`  ${kind === 'open' || problem !== '' ? '[note]' : '[ok]  '} Her programs: ${kind === 'container' ? 'in a container of their own' : kind === 'walls' ? 'behind walls on this computer' : 'nothing keeps them apart, so she asks before each command'}${problem === '' ? '' : `. ${problem}`}`)
       for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`  [note] ${line}`)
     } finally {
       await os.shutdown()
@@ -281,6 +287,7 @@ async function main(): Promise<void> {
     const canAnswer = approveAll || (process.stdin.isTTY === true && process.stderr.isTTY === true)
     const os = await createNyxOs({
       homeDir: resolveHome(argv),
+      walls: WALLS,
       enableTelegramPolling: false,
       enableDiscordGateway: false,
       enableFeishuWs: false,
@@ -313,6 +320,7 @@ async function main(): Promise<void> {
     const goalsEveryMs = Number(process.env.NYX_GOALS_EVERY_MS ?? '30000')
     const os = await createNyxOs({
       homeDir: resolveHome(argv),
+      walls: WALLS,
       ...(host === undefined ? {} : { host }),
       ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
       ...(Number.isFinite(goalsEveryMs) && goalsEveryMs >= 0 ? { goalsEveryMs } : {}),

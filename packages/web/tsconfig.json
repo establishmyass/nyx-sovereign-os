@@ -17,6 +17,7 @@
     { "path": "../voice" },
     { "path": "../pulse" },
     { "path": "../router" },
-    { "path": "../sentinel" }
+    { "path": "../sentinel" },
+    { "path": "../workspace" }
   ]
 }

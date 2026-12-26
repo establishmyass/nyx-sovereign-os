@@ -76,7 +76,7 @@ export async function doGit(cwd: string, args: Readonly<Record<string, unknown>>
           if (f.startsWith('-')) {
             return { ok: false, op, error: `Refusing unsafe file path "${f}".` }
           }
-          safeFiles.push(assertSafeFilePath(resolve(cwd, f), cwd, 'workspace'))
+          safeFiles.push(assertSafeFilePath(resolve(cwd, f), cwd, { isConfined: true }))
         }
         await git('add', '--', ...safeFiles)
       }

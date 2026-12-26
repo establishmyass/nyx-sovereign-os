@@ -345,6 +345,9 @@ importers:
       '@nyx-os/voice':
         specifier: workspace:*
         version: link:../voice
+      '@nyx-os/workspace':
+        specifier: workspace:*
+        version: link:../workspace
 
   packages/workspace:
     dependencies:
