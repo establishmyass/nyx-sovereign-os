@@ -1,18 +1,15 @@
-/** The menu: her, the places, and the last chats. It stands at the side of a wide screen, and slides in on a phone. */
+/** The menu: her, the 5 streamlined views, and the last chats. Stands at the side of a wide screen, slides in on a phone. */
 
 import { chatRow, home, onHome, searchChats } from './chats.js'
 import { go, h, icon, iconButton } from './dom.js'
 import { face, herName } from './face.js'
 import { t } from './i18n.js'
 
-/** @type {[string, any, string][]} */
+/** Streamlined 4 primary navigation entries + Settings icon in the dock = 5 clean views. @type {[string, any, string][]} */
 export const PLACES = [
   ['/', 'home', 'Home'],
-  ['/activity', 'activity', 'Activity'],
-  ['/plans', 'clock', 'Plans'],
-  ['/memory', 'memory', 'Memory'],
-  ['/library', 'library', 'Library'],
   ['/helpers', 'helpers', 'Helpers'],
+  ['/memory', 'memory', 'Memory'],
   ['/connections', 'plug', 'Connections'],
 ]
 
@@ -21,7 +18,7 @@ const isWide = matchMedia('(min-width: 960px)')
 /** @param {HTMLElement} main what lies under the open menu */
 export function createMenu(main) {
   const badge = h('span.badge', { hidden: true })
-  const links = PLACES.map(([path, image, name]) => h('a.place', { href: path, data: { nav: '1' } }, icon(image), h('span', {}, name), path === '/activity' ? badge : ''))
+  const links = PLACES.map(([path, image, name]) => h('a.place', { href: path, data: { nav: '1' } }, icon(image), h('span', {}, name), path === '/' ? badge : ''))
   const name = h('b')
   const state = h('small')
   const her = h('a.her', { href: '/nyx', data: { nav: '1' }, 'aria-label': 'Her page' }, face(44), h('span.main', {}, name, state))
@@ -82,7 +79,7 @@ export function createMenu(main) {
     mark(path) {
       opener = undefined
       close()
-      const place = path === '/nyx' ? '/activity' : path
+      const place = path === '/nyx' || path === '/activity' || path === '/plans' ? '/' : path === '/library' ? '/memory' : path
       for (const link of links) {
         if (link.pathname === place && !(place === '/' && location.search !== '')) link.setAttribute('aria-current', 'page')
         else link.removeAttribute('aria-current')
