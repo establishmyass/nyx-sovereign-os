@@ -152,3 +152,13 @@ export class NyxComputerService extends BaseNyxService {
     await Promise.all(this.list().map(async guard => guard.close()))
   }
 }
+
+export {
+  LocalCompanionController,
+  type CompanionAction,
+  type CompanionControlState,
+  type CompanionOs,
+  type CompanionSessionSnapshot,
+  type DesktopAXElement,
+  type OverlayAnnotation,
+} from './companion-daemon.ts'
