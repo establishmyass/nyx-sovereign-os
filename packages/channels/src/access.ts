@@ -4,7 +4,7 @@
  * @module @nyx-os/channels/access
  */
 
-export type InboundChatChannel = 'telegram' | 'discord' | 'slack' | 'whatsapp' | 'feishu'
+export type InboundChatChannel = 'telegram' | 'discord' | 'slack' | 'whatsapp' | 'feishu' | 'qq' | 'sms'
 
 export interface ChannelAccessStatus {
   readonly channel: InboundChatChannel
@@ -12,8 +12,15 @@ export interface ChannelAccessStatus {
   readonly connected: boolean
   /** How many of the owner's accounts are on the list. */
   readonly allowedCount: number
+  readonly accounts: readonly string[]
+  /** Other people that she may write to, where that costs money. */
+  readonly people?: readonly string[]
   /** The setting that holds the list. */
   readonly setting: string
+  /** Something came in since it was connected, so that way works too. */
+  readonly hasHeard: boolean
+  /** Why it doesn't work right now, for the owner. */
+  readonly problem?: string
 }
 
 /** An account that wrote and got no answer. Kept in memory only, without what it wrote. */
@@ -50,6 +57,8 @@ export class BlockedSenderLog {
       this.entries.delete(oldest)
     }
   }
+
+  forget(channel: InboundChatChannel, senderId: string): void { this.entries.delete(`${channel}:${senderId}`) }
 
   list(): BlockedSender[] {
     return [...this.entries.values()].reverse()

@@ -1,21 +1,15 @@
 /**
- * Zero-dependency WhatsApp Business Cloud API webhook verifier, parser, and outbound sender.
- * Supports Meta `GET` hub challenge verification, `X-Hub-Signature-256` HMAC-SHA256 validation,
- * owner phone allowlist enforcement, and text/image/audio message extraction.
+ * WhatsApp through Meta's Cloud API: what comes to her address, with its signature checked, its files, and what she sends.
  * @module @nyx-os/channels/whatsapp
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { ChatProblem, fetchFile, kindOf, sessionIn, type ChatMessage } from './chat.ts'
 import { sendPieces } from './pieces.ts'
 
-export interface WhatsAppInboundMessage {
-  readonly from: string
-  readonly messageId: string
-  readonly kind: 'text' | 'image' | 'audio' | 'document'
-  readonly text: string
-  readonly mediaId?: string
-  readonly mimeType?: string
-}
+const GRAPH = 'https://graph.facebook.com/v22.0'
+
+export interface WhatsAppWay { readonly accessToken: string | undefined, readonly fetchFn: typeof fetch }
 
 export function verifyWhatsAppSignature(
   appSecret: string | undefined,
@@ -31,72 +25,50 @@ export function verifyWhatsAppSignature(
   return timingSafeEqual(a, b)
 }
 
-export function parseWhatsAppAllowlist(raw: string | undefined): Set<string> {
-  if (!raw) return new Set()
-  return new Set(
-    raw
-      .split(',')
-      .map(s => s.replace(/[^\d+]/g, '').replace(/^\+/, ''))
-      .filter(Boolean),
-  )
+interface WhatsAppPart { readonly id?: string, readonly mime_type?: string, readonly caption?: string, readonly filename?: string }
+
+/** Every message in a delivery. One can hold several, from several people. */
+export function extractWhatsAppMessages(payload: unknown, way: WhatsAppWay): ChatMessage[] {
+  const list = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null) : []
+  const inside = (value: unknown): Record<string, unknown> => typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
+  return list(inside(payload).entry).flatMap(entry => list(entry.changes)).flatMap(({ value }) => list(inside(value).messages)).flatMap((msg): ChatMessage[] => {
+    const [from, messageId, type] = [String(msg.from ?? '').replace(/^\+/, ''), String(msg.id ?? ''), String(msg.type ?? 'text')]
+    // A heart on an older message is no question.
+    if (from === '' || messageId === '' || type === 'reaction') return []
+    const part = inside(msg[type]) as WhatsAppPart & { body?: string, latitude?: number, longitude?: number, name?: string }
+    const mimeType = (part.mime_type ?? 'application/octet-stream').split(';')[0] ?? ''
+    const { id } = part
+    const text = type === 'text' ? part.body ?? '' : type === 'location' ? `My place: ${part.name ?? ''} ${part.latitude}, ${part.longitude}`.replace('  ', ' ') : part.caption ?? ''
+    return [{
+      channel: 'whatsapp', messageId, sessionId: sessionIn('wa', from, true), senderIds: [from], isPrivate: true, text: text.trim(),
+      files: id === undefined || !['image', 'audio', 'voice', 'document', 'video', 'sticker'].includes(type) ? [] : [{
+        kind: kindOf(mimeType), mimeType, ...(part.filename === undefined ? {} : { filename: part.filename }), load: () => fetchWhatsAppFile(id, way),
+      }],
+    }]
+  })
 }
 
-export function extractWhatsAppMessages(payload: unknown): WhatsAppInboundMessage[] {
-  const root = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {}
-  const entries = Array.isArray(root.entry) ? root.entry : []
-  const out: WhatsAppInboundMessage[] = []
-  for (const entry of entries) {
-    const eObj = typeof entry === 'object' && entry !== null ? entry as Record<string, unknown> : {}
-    const changes = Array.isArray(eObj.changes) ? eObj.changes : []
-    for (const change of changes) {
-      const cObj = typeof change === 'object' && change !== null ? change as Record<string, unknown> : {}
-      const val = typeof cObj.value === 'object' && cObj.value !== null ? cObj.value as Record<string, unknown> : {}
-      const msgs = Array.isArray(val.messages) ? val.messages : []
-      for (const rawMsg of msgs) {
-        if (typeof rawMsg !== 'object' || rawMsg === null) continue
-        const m = rawMsg as Record<string, unknown>
-        const from = typeof m.from === 'string' ? m.from.replace(/^\+/, '') : ''
-        const messageId = typeof m.id === 'string' ? m.id : ''
-        if (!from || !messageId) continue
-        const type = typeof m.type === 'string' ? m.type : 'text'
-        if (type === 'text') {
-          const textObj = typeof m.text === 'object' && m.text !== null ? m.text as { body?: string } : {}
-          out.push({ from, messageId, kind: 'text', text: textObj.body ?? '' })
-        } else if (type === 'image') {
-          const img = typeof m.image === 'object' && m.image !== null ? m.image as { id?: string; mime_type?: string; caption?: string } : {}
-          out.push({
-            from,
-            messageId,
-            kind: 'image',
-            text: img.caption ?? '[Image]',
-            ...(img.id ? { mediaId: img.id } : {}),
-            ...(img.mime_type ? { mimeType: img.mime_type } : {}),
-          })
-        } else if (type === 'audio' || type === 'voice') {
-          const aud = typeof m.audio === 'object' && m.audio !== null ? m.audio as { id?: string; mime_type?: string } : {}
-          out.push({
-            from,
-            messageId,
-            kind: 'audio',
-            text: '[Voice message]',
-            ...(aud.id ? { mediaId: aud.id } : {}),
-            ...(aud.mime_type ? { mimeType: aud.mime_type } : {}),
-          })
-        } else if (type === 'document') {
-          const doc = typeof m.document === 'object' && m.document !== null ? m.document as { id?: string; mime_type?: string; caption?: string; filename?: string } : {}
-          out.push({
-            from,
-            messageId,
-            kind: 'document',
-            text: doc.caption ?? `[Document: ${doc.filename ?? 'file'}]`,
-            ...(doc.id ? { mediaId: doc.id } : {}),
-            ...(doc.mime_type ? { mimeType: doc.mime_type } : {}),
-          })
-        }
-      }
-    }
-  }
-  return out
+/** Meta says where the file is, for five minutes. It gives it only to the owner of the token. */
+async function fetchWhatsAppFile(id: string, { accessToken, fetchFn }: WhatsAppWay): Promise<Buffer> {
+  const headers = { authorization: `Bearer ${accessToken ?? ''}` }
+  const res = await fetchFn(`${GRAPH}/${encodeURIComponent(id)}`, { headers, signal: AbortSignal.timeout(15_000) })
+  const { url = '' } = await res.json().catch(() => ({})) as { url?: string }
+  if (!res.ok) throw new Error(`WhatsApp HTTP ${res.status}`)
+  return fetchFile(url, ['.fbsbx.com', '.facebook.com', '.whatsapp.net', '.fbcdn.net'], { fetchFn, headers })
+}
+
+/** Ask Meta for her number, signed with the app's secret, so that all three are tried at once. */
+export async function whoOnWhatsApp({ phoneNumberId, accessToken, appSecret, fetchFn }: { readonly phoneNumberId: string, readonly accessToken: string, readonly appSecret: string, readonly fetchFn: typeof fetch }): Promise<string> {
+  const proof = createHmac('sha256', appSecret).update(accessToken).digest('hex')
+  const res = await fetchFn(`${GRAPH}/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name&appsecret_proof=${proof}`, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15_000) })
+  const said = await res.json().catch(() => ({})) as { display_phone_number?: string, error?: { message?: string, code?: number } }
+  if (res.ok && said.display_phone_number !== undefined) return said.display_phone_number
+  const reason = said.error?.message ?? ''
+  const words = /proof/i.test(reason) ? 'The app secret doesn\'t belong to this token. Copy it again from the settings of your app at Meta.'
+    : said.error?.code === 190 ? 'Meta doesn\'t know this token, or it ran out. Make a lasting one for a system user.'
+      : /does not exist|cannot be loaded|permission/i.test(reason) ? 'This token doesn\'t open this phone number. Copy the ID of the number, not the number itself.'
+        : `Meta said no: ${reason.slice(0, 160) || `HTTP ${res.status}`}`
+  throw new ChatProblem(words, { isFinal: true })
 }
 
 interface SendWhatsAppTextInput {
@@ -117,7 +89,7 @@ async function sendWhatsAppTextPiece(input: SendWhatsAppTextInput): Promise<{ ok
     return { ok: false, status: 400, message: 'WhatsApp requires WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ACCESS_TOKEN, and target recipient.' }
   }
   const fetchFn = input.fetchFn ?? fetch
-  const url = `https://graph.facebook.com/v22.0/${encodeURIComponent(input.phoneNumberId)}/messages`
+  const url = `${GRAPH}/${encodeURIComponent(input.phoneNumberId)}/messages`
   const res = await fetchFn(url, {
     method: 'POST',
     headers: {

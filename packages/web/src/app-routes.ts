@@ -207,6 +207,8 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         },
         connections: channels?.listAccess() ?? [],
         turnedAway: channels?.listBlockedSenders() ?? [],
+        telegramDecides: channels?.telegramDecides ?? { questions: false, drafts: false },
+        x: kernel.get<NyxForgeService>('forge')?.x.owner?.username ?? '',
         memoryCount: memory().stats().totalMemories,
       }
     }),

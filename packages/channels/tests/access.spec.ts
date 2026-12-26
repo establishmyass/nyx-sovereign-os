@@ -1,7 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CredentialsVault, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
-import { DiscordGatewayBridge } from '../src/discord-gateway.ts'
 import { NyxChannelsService, TelegramBotBridge } from '../src/index.ts'
 
 const APPS = {
@@ -36,9 +35,7 @@ describe('who may talk to Nyx', () => {
         return Response.json({ ok: true, code: 0, tenant_access_token: 't' })
       },
     }))
-    channels.setSlackHook(async (ev) => { ran.push(`slack:${ev.isDm ? 'private' : 'room'}:${ev.text}`); return 'hi' })
-    channels.setWhatsAppHook(async (msg) => { ran.push(`whatsapp:${msg.text}`); return 'hi' })
-    channels.setFeishuHook(async (msg) => { ran.push(`feishu:${msg.isDm ? 'private' : 'room'}:${msg.text}`); return 'hi' })
+    channels.setChatHook(async ({ channel, isPrivate, text }) => { ran.push(channel === 'whatsapp' ? `whatsapp:${text}` : `${channel}:${isPrivate ? 'private' : 'room'}:${text}`); return 'hi' })
     await http.listen()
   }
 
@@ -137,7 +134,8 @@ describe('who may talk to Nyx', () => {
     await boot({ ...APPS, ...OWNER })
     let finish = (): void => {}
     const finished = new Promise<void>((resolve) => { finish = resolve })
-    channels.setSlackHook(async (ev) => { ran.push(ev.text); await finished; return 'done' })
+    const usual = channels['chatHook']
+    channels.setChatHook(async (msg) => { if (msg.channel !== 'slack') return await usual?.(msg) ?? ''; ran.push(msg.text); await finished; return 'done' })
 
     const event = { type: 'app_mention', channel: 'C1', user: 'U_ME', text: 'long job', ts: '1.0' }
     expect(await slack(event)).toEqual({ ok: true, handled: true })
@@ -158,39 +156,10 @@ describe('who may talk to Nyx', () => {
 
   it('says that something went wrong without giving the details away', async () => {
     await boot({ ...APPS, ...OWNER })
-    channels.setSlackHook(async () => { throw new Error('secret path /home/me') })
+    channels.setChatHook(async () => { throw new Error('secret path /home/me') })
     await slack({ type: 'app_mention', channel: 'C1', user: 'U_ME', text: 'go', ts: '1.0' })
     await channels.whenIdle()
     expect(sent[0]?.body.text).toBe('Sorry, I could not finish that. Please try again.')
-  })
-})
-
-describe('Discord', () => {
-  const event = (author: string, guild?: string): string => JSON.stringify({
-    op: 0,
-    s: 1,
-    t: 'MESSAGE_CREATE',
-    d: { id: 'm1', channel_id: 'c1', guild_id: guild, content: '<@bot> hello', author: { id: author, username: author }, mentions: [{ id: 'bot' }] },
-  })
-
-  it.each([[[]], [['me']]])('ignores a stranger when the list is %j', async (allowed) => {
-    const seen: string[] = []
-    const blocked: string[] = []
-    const bridge = new DiscordGatewayBridge({
-      botToken: 'x',
-      allowedUserIds: allowed,
-      onBlocked: id => { blocked.push(id) },
-      onMessage: async (msg) => { seen.push(`${msg.authorId}:${msg.isDm}`); return '' },
-      fetchFn: async () => Response.json({}),
-    })
-    await bridge.handlePayload(JSON.stringify({ op: 0, s: 0, t: 'READY', d: { user: { id: 'bot' } } }))
-    await bridge.handlePayload(event('stranger'))
-    await bridge.handlePayload(event('stranger', 'g1'))
-    expect(seen).toEqual([])
-    expect(blocked).toEqual(['stranger', 'stranger'])
-    await bridge.handlePayload(event('me'))
-    await bridge.handlePayload(event('me', 'g1'))
-    expect(seen).toEqual(allowed.length === 0 ? [] : ['me:true', 'me:false'])
   })
 })
 

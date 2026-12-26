@@ -134,7 +134,7 @@ const STEPS = [
     },
   },
   {
-    id: 'telegram', title: 'Write to her on Telegram', short: 'Telegram', about: 'She answers there like anyone else you write to, and asks you there too when something needs your yes. She answers only you.',
+    id: 'telegram', title: 'Write to her on Telegram', short: 'Telegram', about: 'She answers there like anyone else you write to, and tells you there when something needs your yes. She answers only you.',
     build({ data: { telegram }, step, show, reload, isClosed }) {
       const form = () => telegramForm({ hasToken: telegram.hasToken, isClosed, done: (made) => { show(made); void reload() } })
       const slot = h('div')
@@ -339,7 +339,7 @@ function overview() {
       h('div.buttons', {}, data.isFinished ? '' : h('button.primary', { type: 'button', onclick: () => go(`/what-works?step=${(open ?? STEPS[0])?.id}`) }, open?.id === 'you' ? 'Start' : 'Go on'),
         steps.some(isTriable) ? h('button', { type: 'button', disabled: trying !== '', onclick: () => tryAll() }, 'Try everything now') : ''),
       group('More that she can do', [
-        row({ title: 'Other chat apps', sub: 'Discord, Slack, WhatsApp and Feishu', value: apps.length === 0 ? '' : STATE_WORDS.works, href: '/connections' }),
+        row({ title: 'Other chat apps', sub: 'Discord, Slack, WhatsApp, Feishu, QQ and SMS', value: apps.length === 0 ? '' : STATE_WORDS.works, href: '/connections' }),
         row({ title: 'Voice', sub: nyx === undefined || nyx.voice.canListen ? 'Calls, dictation and reading aloud' : 'Your browser turns speech into text. An OpenAI or Gemini key does it better.', href: '/settings?page=voice' }),
         row({ title: 'Her browser', sub: 'For pages that need a click or a sign-in', href: '/settings?page=browser' }),
         row({ title: 'What she may do alone', sub: 'For each kind of step', href: '/settings?page=permissions' }),

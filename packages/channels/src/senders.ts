@@ -8,9 +8,6 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { sendPieces } from './pieces.ts'
 import type { ChannelSendResult } from './types.ts'
 
-/** Resolve a credential reference name at send time. */
-export type ChannelSecretResolver = (name: string) => Promise<string | undefined>
-
 /** Discord outbound delivery parameters. */
 export interface DiscordSendParams {
   readonly webhookUrl?: string | undefined
@@ -19,6 +16,7 @@ export interface DiscordSendParams {
   readonly text: string
   readonly timeoutMs: number
   readonly signal?: AbortSignal | undefined
+  readonly fetchFn?: typeof fetch | undefined
 }
 
 /** Slack outbound delivery parameters. */
@@ -26,9 +24,11 @@ export interface SlackSendParams {
   readonly webhookUrl?: string | undefined
   readonly botToken?: string | undefined
   readonly channel?: string | undefined
+  readonly threadTs?: string | undefined
   readonly text: string
   readonly timeoutMs: number
   readonly signal?: AbortSignal | undefined
+  readonly fetchFn?: typeof fetch | undefined
 }
 
 /** Resend-compatible Email outbound delivery parameters. */
@@ -41,6 +41,7 @@ export interface EmailSendParams {
   readonly text: string
   readonly timeoutMs: number
   readonly signal?: AbortSignal | undefined
+  readonly fetchFn?: typeof fetch | undefined
 }
 
 async function postJsonWithTimeout(
@@ -49,6 +50,7 @@ async function postJsonWithTimeout(
   payload: object,
   timeoutMs: number,
   externalSignal?: AbortSignal,
+  fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; status: number; bodyText: string }> {
   const controller = new AbortController()
   const timer = setTimeout(() => { controller.abort() }, timeoutMs)
@@ -58,7 +60,7 @@ async function postJsonWithTimeout(
     else externalSignal.addEventListener('abort', onAbort, { once: true })
   }
   try {
-    const response = await fetch(url, {
+    const response = await fetchFn(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -96,6 +98,7 @@ async function sendDiscordPiece(params: DiscordSendParams): Promise<ChannelSendR
         { content: params.text, flags: NO_PREVIEW },
         params.timeoutMs,
         params.signal,
+        params.fetchFn,
       )
       return res.ok
         ? { channel: 'discord', ok: true, status: res.status }
@@ -108,6 +111,7 @@ async function sendDiscordPiece(params: DiscordSendParams): Promise<ChannelSendR
         { content: params.text, flags: NO_PREVIEW },
         params.timeoutMs,
         params.signal,
+        params.fetchFn,
       )
       return res.ok
         ? { channel: 'discord', ok: true, status: res.status }
@@ -135,6 +139,10 @@ async function sendDiscordPiece(params: DiscordSendParams): Promise<ChannelSendR
  * @returns delivery result.
  */
 export async function sendSlack(params: SlackSendParams): Promise<ChannelSendResult> {
+  return sendPieces(params.text, 3900, result => result.ok, text => sendSlackPiece({ ...params, text }))
+}
+
+async function sendSlackPiece(params: SlackSendParams): Promise<ChannelSendResult> {
   try {
     if (params.webhookUrl !== undefined && params.webhookUrl.length > 0) {
       const res = await postJsonWithTimeout(
@@ -143,6 +151,7 @@ export async function sendSlack(params: SlackSendParams): Promise<ChannelSendRes
         { text: params.text, unfurl_links: false, unfurl_media: false },
         params.timeoutMs,
         params.signal,
+        params.fetchFn,
       )
       return res.ok
         ? { channel: 'slack', ok: true, status: res.status }
@@ -152,13 +161,15 @@ export async function sendSlack(params: SlackSendParams): Promise<ChannelSendRes
       const res = await postJsonWithTimeout(
         'https://slack.com/api/chat.postMessage',
         { authorization: `Bearer ${params.botToken}` },
-        { channel: params.channel, text: params.text, unfurl_links: false, unfurl_media: false },
+        { channel: params.channel, text: params.text, unfurl_links: false, unfurl_media: false, ...(params.threadTs === undefined ? {} : { thread_ts: params.threadTs }) },
         params.timeoutMs,
         params.signal,
+        params.fetchFn,
       )
       if (!res.ok) {
         return { channel: 'slack', ok: false, status: res.status, error: res.bodyText.slice(0, 300) }
       }
+      // Slack reports most failures as HTTP 200 with `ok: false`.
       const parsed = JSON.parse(res.bodyText) as { ok?: boolean; error?: string }
       if (parsed.ok === false) {
         return { channel: 'slack', ok: false, status: res.status, error: parsed.error ?? 'slack_api_error' }
@@ -214,6 +225,7 @@ export async function sendEmail(params: EmailSendParams): Promise<ChannelSendRes
       },
       params.timeoutMs,
       params.signal,
+      params.fetchFn,
     )
     return res.ok
       ? { channel: 'email', ok: true, status: res.status }
