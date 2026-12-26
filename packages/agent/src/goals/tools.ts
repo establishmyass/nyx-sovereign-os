@@ -1,6 +1,6 @@
 /**
  * Her tools for goals. How it goes on belongs to her, and whether it goes on belongs to the owner.
- * @module @nyx-os/goals/tools
+ * @module @nyx-os/agent/goals/tools
  */
 
 import { MACHINE_CHATS, defineTool, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'

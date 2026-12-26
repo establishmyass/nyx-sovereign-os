@@ -1,6 +1,6 @@
 /**
  * What she reads at the start of a turn for a goal, and what the second look reads.
- * @module @nyx-os/goals/words
+ * @module @nyx-os/agent/goals/words
  */
 
 import type { Goal, GoalEvent, GoalStep } from './types.ts'

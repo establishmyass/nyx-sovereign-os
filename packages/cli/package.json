@@ -29,7 +29,6 @@
     "@nyx-os/computer": "workspace:*",
     "@nyx-os/voice": "workspace:*",
     "@nyx-os/payments": "workspace:*",
-    "@nyx-os/goals": "workspace:*",
     "@nyx-os/pulse": "workspace:*",
     "@nyx-os/router": "workspace:*",
     "@nyx-os/sentinel": "workspace:*",

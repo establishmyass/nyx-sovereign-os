@@ -1,6 +1,6 @@
 /**
- * @nyx-os/goals — What she works on in the background until it is done.
- * @module @nyx-os/goals
+ * @nyx-os/agent/goals — What she works on in the background until it is done.
+ * @module @nyx-os/agent/goals
  */
 
 import { BaseNyxService, offerAbility, type AbilityRegistry, type Disposer, type NyxKernel, type NyxService, type SystemPromptRegistry, type ToolRegistry } from '@nyx-os/kernel'
