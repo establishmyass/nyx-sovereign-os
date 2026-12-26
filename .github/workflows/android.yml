@@ -1,8 +1,14 @@
 name: Android app
 
 # Builds the app and uses it on virtual phones. The finished file is at the bottom of the page of each run.
-# It also runs when her pages or her sign-in change, because the app shows them.
+# It also runs when her pages or her sign-in change, because the app shows them, and for a release, from release.yml.
 on:
+  workflow_call:
+    secrets:
+      NYX_ANDROID_KEY:
+        required: false
+      NYX_ANDROID_KEY_PASSWORD:
+        required: false
   push:
     branches: [main, 'feat/new-core']
     paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
@@ -35,9 +41,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
-      # The owner's key signs only what is in main. Everything else gets a test key that is thrown away.
+      # The owner's key signs only what is in main, and release.yml releases nothing else. Everything else gets a test
+      # key that is thrown away.
       - name: Take the owner's key
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         env:
           KEY: ${{ secrets.NYX_ANDROID_KEY }}
           PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
@@ -77,11 +84,12 @@ jobs:
           path: pictures/*
           if-no-files-found: ignore
           retention-days: 14
-      # Only what passed. The name says where it comes from, because anybody can open a pull request.
+      # Only what passed. The name says where it comes from, because anybody can open a pull request. A release takes
+      # only the file with the owner's key.
       - uses: actions/upload-artifact@v4
         if: matrix.android == 16
         with:
-          name: ${{ github.ref == 'refs/heads/main' && 'nyx-android' || 'nyx-android-from-a-branch' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && (env.NYX_ANDROID_KEY_FILE != '' && 'nyx-android-release' || 'nyx-android-test-key') || github.ref == 'refs/heads/main' && 'nyx-android' || 'nyx-android-from-a-branch' }}
           path: apps/android/nyx-android.apk
           compression-level: 0
           retention-days: 30

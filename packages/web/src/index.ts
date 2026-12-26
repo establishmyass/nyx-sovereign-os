@@ -213,16 +213,6 @@ export class NyxWebService extends BaseNyxService {
           })
         },
       }),
-      ...['/cockpit', '/sovereign'].map(path => http.register({
-        kind: 'exact',
-        method: 'GET',
-        path,
-        auth: 'anonymous',
-        handler: (_req, res) => {
-          res.writeHead(302, { location: '/' })
-          res.end()
-        },
-      })),
     )
   }
 

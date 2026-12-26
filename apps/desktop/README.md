@@ -9,7 +9,7 @@ Nyx in a window of her own. It shows the same screens as the browser, from your 
 
 ## Install
 
-You get the files from the checks on GitHub: `nyx-desktop-linux` and `nyx-desktop-windows` from a pull request, and `nyx-desktop-mac` from the newest run under Actions, Mac app. You can start that one by hand.
+Every [release on GitHub](https://github.com/establishmyass/nyx-sovereign-os/releases) has the files, and `SHA256SUMS.txt` with their checksums. When there is no release yet, or you want something newer, take them from the checks: `nyx-desktop-linux` and `nyx-desktop-windows` from a run of CI, and `nyx-desktop-mac` from the newest run under Actions, Mac app. You can start that one by hand. Or build the app yourself, as below.
 
 **Windows:** start `nyx-desktop-1.0.0-windows-x64-setup.exe`. It installs for you alone, without administrator rights. Windows warns that it doesn't know the maker, because the app isn't signed: choose "More info", then "Run anyway". The `.zip` runs from any folder without installing.
 
@@ -36,20 +36,6 @@ The first start asks for the address of your server. It has to start with `https
 - **No tray icon in GNOME:** it needs the AppIndicator extension. Without it, the shortcut or starting Nyx again opens the window.
 - **Reading aloud** on Linux uses the voices of `speech-dispatcher`. Without one, choose the voice from your server under Settings, Voice.
 - **Updates:** the screens come from your server, so they are always current. The app itself updates only when you install a newer file.
-
-## Tauri 2 Native Host & Local Companion (`src-tauri/`)
-
-In addition to the Electron wrapper above, `apps/desktop/src-tauri/` provides the native Tauri 2 Rust desktop host with system tray integration, transparent companion overlay window, and the Local Companion Daemon state machine (immediate physical human yield and 600ms double-`Escape` emergency stop).
-
-```bash
-# Run Rust companion unit tests
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
-
-# Build a release binary and native installer (Linux requires libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, librsvg2-dev, patchelf)
-npx @tauri-apps/cli build --bundles deb
-```
-
-Cross-platform release builds are configured in `.github/workflows/desktop-release.yml`.
 
 ## How it stays safe
 
