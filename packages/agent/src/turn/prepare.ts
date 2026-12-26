@@ -53,7 +53,8 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   // Skills that fit stand beside the message, and what they name is needed too.
   const asked = parts.store.listMessages(session.id, 100).findLast(message => message.role === 'user')
   bringTools(parts, session.id, req.message, `${systemPrompt}\n${asked?.context ?? ''}`)
-  const has = (name: string): boolean => isPrivate && parts.tools?.get(name) !== undefined && allowedTools?.has(name) !== false
+  const there = new Set(isPrivate ? parts.tools?.list().map(({ name }) => name).filter(name => allowedTools?.has(name) !== false) : [])
+  const opener = ['memory_recall', 'session_recall'].find(name => there.has('session_recall') && there.has(name))
 
   return {
     run,
@@ -70,8 +71,8 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     maxSteps: Math.max(1, Math.min(MOST_STEPS, req.maxSteps ?? parts.options.maxSteps ?? DEFAULT_STEPS)),
     signal: run.controller.signal,
     repeated: new RepeatedCalls(),
-    opener: ['memory_recall', 'session_recall'].find(name => has('session_recall') && has(name)),
-    canFold: has('context_fold'),
+    opener,
+    canFold: opener !== undefined && there.has('context_fold'),
     reading: new Reading(),
     shownTools: undefined,
     toolsThere: undefined,

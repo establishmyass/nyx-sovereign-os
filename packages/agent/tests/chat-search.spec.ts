@@ -15,9 +15,13 @@ describe('finding what was said', () => {
   it('brings the message that fits best first, and doesn\'t look for filler words', () => {
     const { store, say } = chat()
     for (let i = 0; i < 40; i += 1) say('s', `The weather is nice for the walk number ${i}`)
+    say('s', 'I like it when it is spring')
     const price = say('s', 'The roofer wrote: the price for the new roof is 8,450')
     for (let i = 0; i < 40; i += 1) say('s', `And the dog is in the garden ${i}`)
     expect(store.searchMessages('what was the price for the roof?').map(({ messageId }) => messageId)).toEqual([price])
+    // No message holds all of the words. The one with most of them comes first, and not the oldest one.
+    say('s', 'Spring is here')
+    expect(store.searchMessages('the price of the roof in spring')[0]?.messageId).toBe(price)
     // Only filler words are better than nothing.
     expect(store.searchMessages('is the').length).toBe(15)
     expect(store.searchMessages('?!')).toEqual([])
