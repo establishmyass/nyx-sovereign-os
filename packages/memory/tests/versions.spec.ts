@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry, type Change } from '@nyx-os/kernel'
-import { NyxMemoryService } from '../src/index.ts'
+import { NyxMemoryService, type MeaningService } from '../src/index.ts'
 
 const OWNER: Change = { by: 'owner' }
 
@@ -13,11 +13,12 @@ describe('a memory that can be taken back', () => {
   let kernel: NyxKernel
   let memory: NyxMemoryService
   let tools: ToolRegistry
+  let meaning: MeaningService | undefined
   const start = async (): Promise<void> => {
     kernel = new NyxKernel()
     tools = new ToolRegistry(kernel)
     kernel.provide('tools', tools)
-    memory = await kernel.mount(new NyxMemoryService({ path: join(folder, 'memory.sqlite') }))
+    memory = await kernel.mount(new NyxMemoryService({ path: join(folder, 'memory.sqlite'), meaning: () => meaning }))
   }
   const use = async (name: string, args: Record<string, unknown> = {}): Promise<any> => {
     const { ok, output } = await tools.invoke(name, args, { sessionId: 'c1', actor: 'owner' })
@@ -27,7 +28,7 @@ describe('a memory that can be taken back', () => {
   const textInFile = (): string => readdirSync(folder).map(name => readFileSync(join(folder, name), 'latin1')).join('')
   const known = (): string[] => memory.listRecent().map(item => item.content).sort()
 
-  beforeEach(async () => { folder = mkdtempSync(join(tmpdir(), 'nyx-versions-')); await start() })
+  beforeEach(async () => { meaning = undefined; folder = mkdtempSync(join(tmpdir(), 'nyx-versions-')); await start() })
   afterEach(async () => { await kernel.shutdown(); rmSync(folder, { recursive: true, force: true }) })
 
   it('keeps its place when the owner writes it anew, and what it said before', () => {
@@ -181,13 +182,13 @@ describe('a memory that can be taken back', () => {
 
   it('doesn\'t put a slow vector of the old words to the new ones', async () => {
     let answer = (_vector: Float32Array): void => {}
-    memory.setDenseEmbedder(async text => text.includes('tea') ? new Promise((done) => { answer = done }) : new Float32Array([0, 1]))
+    meaning = { name: 'stand-in', embed: async text => text.includes('tea') ? new Promise((done) => { answer = done }) : new Float32Array([0, 1]) }
+    memory.chooseMeaning()
     const { id } = memory.remember({ content: 'Likes tea', category: 'preference' })
     memory.remember({ id, content: 'Likes coffee', category: 'preference' }, OWNER)
     await new Promise(done => setTimeout(done, 5))
     answer(new Float32Array([1, 0]))
     await new Promise(done => setTimeout(done, 5))
-    memory.setDenseEmbedder(async () => new Float32Array([0, 1]))
     expect((await memory.recallAsync({ query: 'zzz' }))[0]?.semanticScore).toBeGreaterThan(0.9)
   })
 

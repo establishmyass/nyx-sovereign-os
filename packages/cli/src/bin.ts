@@ -6,6 +6,7 @@
 
 import { NyxAuthService, qrText } from '@nyx-os/auth'
 import { CredentialsVault, NyxKernel, SettingsStore, publicAddress, readWayOut, withReasons } from '@nyx-os/kernel'
+import { NyxMemoryService } from '@nyx-os/memory'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -18,6 +19,7 @@ import {
   exportSovereignBackup,
   importSovereignBackup,
 } from './index.ts'
+import { memoryPlaces } from './her-memory.ts'
 import { SetupStopped, runSetup } from './setup.ts'
 import { answerApprovalsInTerminal } from './terminal-approvals.ts'
 import { watchWayOut } from './way-out-watch.ts'
@@ -93,6 +95,27 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
   }
 }
 
+/** Her memory as files: where it is, and making the index anew from what stands in them. It works while she runs, too. */
+async function runMemoryCommand(argv: readonly string[]): Promise<void> {
+  const sub = argv[1] ?? 'status'
+  if (sub !== 'status' && sub !== 'rebuild') {
+    console.error('Usage: nyx memory status | rebuild')
+    process.exitCode = 1
+    return
+  }
+  const kernel = new NyxKernel()
+  const memory = await kernel.mount(new NyxMemoryService(memoryPlaces(resolveHome(argv))))
+  try {
+    if (sub === 'rebuild') console.log(`Read ${memory.rebuild()} things from the files, and made the index from them.`)
+    await memory.settled()
+    const { folder, problems, hasHistory, why } = memory.about()
+    console.log(`Her memory is in ${folder}: ${memory.items().length} files.\n${hasHistory ? 'Git keeps its history there.' : `There is no history of it. ${why}`}`)
+    for (const problem of problems) console.log(`  ${problem.path ?? problem.line ?? problem.id ?? ''}: ${problem.why}`)
+  } finally {
+    await kernel.shutdown()
+  }
+}
+
 /** Where her files are, as the server's setup says it. */
 function workspaceFromEnv(): WorkspaceAddress | undefined {
   const { NYX_WORKSPACE: root, NYX_WORKSPACE_DOOR: door } = process.env
@@ -125,6 +148,7 @@ async function main(): Promise<void> {
       '  nyx auth status | setup-link | devices | remove-device <id> | reset --yes',
       '                                                Your sign-in, and the way back in if you lose your phone',
       '  nyx vault list | set <KEY> <VALUE> | delete <KEY>',
+      '  nyx memory status | rebuild                   Where her memory stands as files, and reading all of them anew',
       '  nyx backup [--out <file.nyxbak>] [--passphrase <pw>]',
       '  nyx restore <file.nyxbak> [--passphrase <pw>]',
       '  nyx version                                   Print Nyx OS version',
@@ -181,6 +205,11 @@ async function main(): Promise<void> {
 
   if (cmd === 'auth') {
     await runAuthCommand(argv)
+    return
+  }
+
+  if (cmd === 'memory') {
+    await runMemoryCommand(argv)
     return
   }
 

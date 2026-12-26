@@ -27,10 +27,11 @@ interface Kept {
   now(id: string): Pick<Shown, 'text' | 'category' | 'pinned'>
   earlier(id: string): readonly Shown[]
   bringBack(id: string, n: number): void
-  forgetVersion(id: string, n: number): void
+  /** Only for what shows its versions. */
+  forgetVersion?(id: string, n: number): void | Promise<void>
   /** A rule is never deleted, only taken back. */
   gone?(): readonly Shown[]
-  forgetForGood?(id: string): void
+  forgetForGood?(id: string): void | Promise<void>
 }
 
 const skillText = (skill: SkillEntry | undefined): string => skill === undefined ? '' : `${skill.name}\n${skill.description}\n\n${skill.stepsMarkdown}`
@@ -46,14 +47,22 @@ export function registerVersionRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     memory: {
       now: id => memoryShown(memory().read(id)),
       earlier: id => memory().earlier(id).map(({ state, ...version }) => ({ ...version, ...memoryShown(state) })),
-      forgetVersion: (id, n) => { memory().forgetVersion(id, n) },
+      forgetVersion: (id, n) => memory().forgetVersion(id, n),
       bringBack: (id, n) => { memory().bringBack(id, n, OWNER); trust(id) },
       gone: () => memory().listGone().map(({ last, ...item }) => ({ ...item, ...memoryShown(last) })),
-      forgetForGood: (id) => { memory().forgetForGood(id) },
+      forgetForGood: id => memory().forgetForGood(id),
+    },
+    // Promises, and how people and things belong together.
+    other: {
+      now: () => ({ text: '' }),
+      earlier: () => [],
+      bringBack: (id, n) => { memory().bringOtherBack(id, n, OWNER) },
+      gone: () => memory().listOthersGone().map(({ line, ...item }) => ({ ...item, text: line })),
+      forgetForGood: id => memory().forgetOtherForGood(id),
     },
     rule: {
       now: id => ({ text: ruleText(memory().learned.get(id)) }),
-      forgetVersion: (id, n) => { memory().learned.forgetVersion(id, n) },
+      forgetVersion: (id, n) => memory().forgetRule(id, n),
       earlier: id => memory().learned.earlier(id).flatMap(({ state, n, at, by }) => state === undefined ? [] : [{ id, n, at, by, text: ruleText(state) }]),
       bringBack: (id, n) => { memory().learned.bringBack(id, n, OWNER) },
     },
@@ -72,12 +81,12 @@ export function registerVersionRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     return kind
   }
   const get = (path: string, look: (url: URL) => object): Disposer => http.register({ kind: 'exact', method: 'GET', path, auth: 'required', handler: async (_req, res, url) => { await sendJson(res, () => look(url)) } })
-  const post = (path: string, run: (body: JsonBody) => void): Disposer => http.register({
+  const post = (path: string, run: (body: JsonBody) => void | Promise<void>): Disposer => http.register({
     kind: 'exact', method: 'POST', path, auth: 'required',
     handler: async (req, res) => {
       await sendJson(res, async () => {
         const body = await readJson(req, 4096)
-        try { run(body) } catch (error) { throw error instanceof RequestError ? error : new RequestError(error instanceof Error ? error.message : String(error)) }
+        try { await run(body) } catch (error) { throw error instanceof RequestError ? error : new RequestError(error instanceof Error ? error.message : String(error)) }
         return {}
       })
     },
@@ -93,11 +102,11 @@ export function registerVersionRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     get('/api/versions/gone', url => ({ gone: kindOf(url.searchParams.get('kind') ?? '').gone?.() ?? [] })),
     post('/api/versions/back', (body) => { kindOf(text(body.kind)).bringBack(text(body.id), Number(body.n)) }),
     // With a number it is about one earlier version, and without about all of what was deleted.
-    post('/api/versions/forget', (body) => {
+    post('/api/versions/forget', async (body) => {
       const [kind, id] = [kindOf(text(body.kind)), text(body.id)]
-      if (typeof body.n === 'number') kind.forgetVersion(id, body.n)
-      else if (kind.forgetForGood === undefined) throw new RequestError('There is no such thing.')
-      else kind.forgetForGood(id)
+      const forget = typeof body.n === 'number' ? kind.forgetVersion?.bind(kind, id, body.n) : kind.forgetForGood?.bind(kind, id)
+      if (forget === undefined) throw new RequestError('There is no such thing.')
+      await forget()
     }),
   ]
 }

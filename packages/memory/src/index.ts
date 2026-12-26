@@ -6,9 +6,9 @@
 import {
   BaseNyxService,
   offerAbility,
-  defineTool,
   type AbilityRegistry,
   type Change,
+  type ChangedBy,
   type Disposer,
   type Gone,
   type NyxKernel,
@@ -16,22 +16,18 @@ import {
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
-import {
-  AVATAR_ACCESSORIES,
-  AVATAR_COLORS,
-  AVATAR_EXPRESSIONS,
-  AVATAR_SHAPES,
-  RETIRED_SEED_KEYS,
-  renderPersonaCharter,
-} from './persona.ts'
+import { MemoryValidationError } from './errors.ts'
+import { hashOf, type FileProblem, type Times } from './files.ts'
+import type { GitRunner, HistoryEntry } from './history.ts'
+import { chosenTitle } from './names.ts'
+import { firstWords, readPage, readTime } from './page.ts'
+import { RETIRED_SEED_KEYS, renderPersonaCharter } from './persona.ts'
 import type { LearnedRecord, LearnedStore } from './learned.ts'
-import { PersonalMemoryStore } from './store.ts'
+import { MAIN_BOT, canSee, type MemoryScope } from './scopes.ts'
+import { PersonalMemoryStore, idOf, type MeaningService } from './store.ts'
+import { memoryTools } from './tools.ts'
 import { pickWhatMatters } from './what-matters.ts'
 import type {
-  AvatarAccessoryId,
-  AvatarColorId,
-  AvatarExpressionId,
-  AvatarShapeId,
   BotAvatarPatch,
   BotAvatarProfile,
   CommitmentInput,
@@ -40,7 +36,6 @@ import type {
   EarlierMemory,
   EntityRecord,
   EntityRelationRecord,
-  MemoryCategory,
   MemoryProfileSnapshot,
   MemoryRecord,
   MemorySearchHit,
@@ -81,10 +76,20 @@ export {
 } from './secret-guard.ts'
 export { LEARNED_FROM, LearnedStore, type LearnInput, type LearnResult, type LearnedFrom, type LearnedRecord } from './learned.ts'
 export { keywords, pickWhatMatters } from './what-matters.ts'
-export { MemoryValidationError, PersonalMemoryStore, computeRecencyWeight } from './store.ts'
+export { MemoryValidationError } from './errors.ts'
+export type { FileProblem } from './files.ts'
+export type { GitRunner } from './history.ts'
+export { MAIN_BOT, membersOf, toScope } from './scopes.ts'
+export { PersonalMemoryStore, computeRecencyWeight, type MeaningService } from './store.ts'
 
 export interface NyxMemoryOptions {
   readonly path?: string
+  /** The folder where her memory stands as files. The database at `path` is an index of them. */
+  readonly folder?: string
+  /** Runs Git for the history of that folder. */
+  readonly git?: (folder: string) => GitRunner
+  /** The service that the owner chose for searching by meaning. None without that choice. */
+  readonly meaning?: () => MeaningService | undefined
   readonly maxPinnedBytes?: number
   readonly maxContentBytes?: number
   readonly registerTools?: boolean
@@ -92,10 +97,33 @@ export interface NyxMemoryOptions {
   readonly initialPersona?: PersonaProfilePatch
 }
 
-const CATEGORIES = ['identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge'] as const
-const TRUST_HINT = '`owner-verified` if the owner told you, `external-untrusted` if it comes from a page, mail or file. Without it, it counts as your own conclusion.'
-const TRUST_TIERS = ['owner-verified', 'agent-inferred', 'external-untrusted'] as const
+/** One thing in the tree of her memory. */
+export interface MemoryItem {
+  readonly id: string
+  readonly address: string
+  readonly folder: string
+  readonly line: string
+  readonly scope: MemoryScope
+  readonly updated: number
+}
 
+/** One step in the history, with what each thing said before and after it. */
+export interface MemoryStep {
+  readonly commit: string
+  readonly at: number
+  readonly by: ChangedBy
+  readonly items: readonly { readonly id: string, readonly before: string, readonly after: string }[]
+}
+
+/** The same things, folder by folder. */
+export function byFolder(items: readonly MemoryItem[]): Map<string, MemoryItem[]> {
+  const folders = new Map<string, MemoryItem[]>()
+  for (const item of items) { const others = folders.get(item.folder); if (others === undefined) folders.set(item.folder, [item]); else others.push(item) }
+  return folders
+}
+
+const SHORT_LOOK = 400
+const MOST_LINES = 60
 export class NyxMemoryService extends BaseNyxService {
   private readonly opts: NyxMemoryOptions
   private readonly disposers: Disposer[] = []
@@ -115,10 +143,8 @@ export class NyxMemoryService extends BaseNyxService {
 
   override start(kernel: NyxKernel): void {
     super.start(kernel)
-    this.storeInstance = new PersonalMemoryStore(
-      this.opts.path ?? ':memory:',
-      this.opts.maxContentBytes ?? 8192,
-    )
+    this.storeInstance = new PersonalMemoryStore(this.opts.path ?? ':memory:', this.opts.maxContentBytes ?? 8192, { folder: this.opts.folder, git: this.opts.git, titleSetting: this.opts.initialPersona?.ownerTitle })
+    this.chooseMeaning()
     for (const item of this.store.listPinned()) {
       if (item.source === 'awakening' && RETIRED_SEED_KEYS.includes(item.key ?? '')) this.store.forget(item.id, { by: 'tidying' })
     }
@@ -136,12 +162,12 @@ export class NyxMemoryService extends BaseNyxService {
           prompts.registerContext({
             name: 'nyx:personal-memory',
             order: 130,
-            render: () => this.renderPinnedContext(),
+            render: ({ helper }) => this.renderPinnedContext(helper),
           }),
           prompts.registerContext({
             name: 'nyx:learned',
             order: 135,
-            render: () => this.renderLearned(),
+            render: ({ helper }) => this.renderLearned(helper),
           }),
           prompts.registerContext({
             name: 'nyx:promises',
@@ -154,288 +180,211 @@ export class NyxMemoryService extends BaseNyxService {
 
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
-      if (tools !== undefined) {
-        this.disposers.push(
-          tools.register(defineTool({
-            name: 'memory_remember',
-            description: 'Remember something for all later conversations: who the owner is, what they like, people, plans, decisions. Write one fact as a full sentence that makes sense alone, in the words that the owner used. It also notes a promise to come back to, and how two people or things belong together. Never store passwords or keys.',
-            parameters: {
-              content: { type: 'string', required: true, description: 'The fact, or what was promised.' },
-              kind: { type: 'string', enum: ['fact', 'promise', 'relation'], description: 'A fact without it. A promise is something to come back to, without an alarm: for that there is schedule_manage. A relation needs from, relation and to.' },
-              category: { type: 'string', enum: CATEGORIES, description: 'For a fact.' },
-              key: { type: 'string', description: 'For a fact: a short name, such as owner.birthday. The same key again replaces what stood there.' },
-              replaces: { type: 'string', description: 'The id or key of a memory that isn\'t true any more, from memory_recall.' },
-              pinned: { type: 'boolean', description: 'Only for what matters in nearly every conversation, such as the owner\'s name.' },
-              trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
-              dueAt: { type: 'integer', description: 'For a promise, in milliseconds since 1970. From 12 hours before, every chat reminds you of it.' },
-              from: { type: 'string', description: 'For a relation, such as Anna.' },
-              relation: { type: 'string', description: 'Such as "sister of".' },
-              to: { type: 'string', description: 'Such as Ben.' },
-            },
-            stepOf: ({ kind, content, replaces, from, relation, to, dueAt, ...rest }) => {
-              if (kind === 'promise') return { name: 'memory_commitment_add', args: { title: content, ...(dueAt === undefined ? {} : { dueAt }) } }
-              if (kind === 'relation' || (from !== undefined && relation !== undefined && to !== undefined)) return { name: 'memory_entity_link', args: { fromName: from, relation, toName: to, ...(typeof content === 'string' ? { note: content } : {}) } }
-              return typeof replaces === 'string' && replaces.trim() !== '' ? { name: 'memory_supersede', args: { ...rest, content, oldIdOrKey: replaces } } : undefined
-            },
-            execute: (args, ctx) => this.remember({
-              ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
-              category: (args.category as MemoryCategory | undefined) ?? 'knowledge',
-              content: String(args.content ?? ''),
-              ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
-              ...(typeof args.importance === 'number' ? { importance: args.importance } : {}),
-              pinned: args.pinned === true,
-              trustTier: this.trustOf(args, ctx.sessionId),
-              source: 'agent',
-            }, { by: 'nyx', chat: ctx.sessionId }),
-          })),
-          tools.register(defineTool({
-            name: 'memory_supersede',
-            behind: 'memory_remember',
-            description: 'Replace a memory that is no longer true with the new fact.',
-            parameters: {
-              oldIdOrKey: { type: 'string', required: true, description: 'From memory_recall.' },
-              category: { type: 'string', required: true, enum: CATEGORIES },
-              content: { type: 'string', required: true },
-              key: { type: 'string' },
-              pinned: { type: 'boolean' },
-              trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
-            },
-            execute: (args, ctx) => this.supersedeMemory(String(args.oldIdOrKey), {
-              ...(typeof args.key === 'string' && args.key.trim().length > 0 ? { key: args.key.trim() } : {}),
-              category: (args.category as MemoryCategory | undefined) ?? 'knowledge',
-              content: String(args.content ?? ''),
-              pinned: args.pinned === true,
-              trustTier: this.trustOf(args, ctx.sessionId),
-              source: 'agent',
-            }, { by: 'nyx', chat: ctx.sessionId }),
-          })),
-          tools.register(defineTool({
-            name: 'memory_recall',
-            description: 'Look in your long-term memory, or in the text of earlier chats. Do it before you ask the owner something that they may have told you already.',
-            parameters: {
-              query: { type: 'string', description: 'A few words. Without it only for promises, pinned and about.' },
-              where: { type: 'string', enum: ['memory', 'chats', 'promises', 'pinned'], description: 'What you noted, without it. `chats` searches the very words of earlier conversations in every app, `promises` lists the open ones, and `pinned` shows what is always in mind.' },
-              about: { type: 'string', description: 'The name of a person or thing, to see all that you know about it and how it belongs to others.' },
-              category: { type: 'string', enum: CATEGORIES },
-              limit: { type: 'integer' },
-              includeSuperseded: { type: 'boolean', description: 'Also what isn\'t true any more.' },
-            },
-            stepOf: ({ query, where, about, limit, includeSuperseded }) => {
-              if (where === 'chats') return { name: 'session_recall', args: { query, ...(limit === undefined ? {} : { limit }) } }
-              if (where === 'promises') return { name: 'memory_commitment_list', args: includeSuperseded === true ? {} : { status: 'open' } }
-              if (where === 'pinned') return { name: 'memory_profile', args: {} }
-              return typeof about === 'string' && about.trim() !== '' ? { name: 'memory_entity_graph', args: { entityName: about, ...(includeSuperseded === true ? { includeHistorical: true } : {}) } } : undefined
-            },
-            execute: args => this.recall({
-              query: String(args.query ?? ''),
-              ...(typeof args.category === 'string' ? { category: args.category as MemoryCategory } : {}),
-              ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
-              ...(typeof args.minTrustTier === 'string' ? { minTrustTier: args.minTrustTier as MemoryTrustTier } : {}),
-              ...(args.includeSuperseded === true ? { includeSuperseded: true } : {}),
-            }),
-          })),
-          tools.register(defineTool({
-            name: 'memory_forget',
-            description: 'Delete a memory, when the owner asks for it or it was wrong. It also takes a promise off the list that is kept, and marks a relation as over.',
-            parameters: {
-              idOrKey: { type: 'string', description: 'Of the memory or the promise, from memory_recall.' },
-              isKeptPromise: { type: 'boolean', description: 'True for a promise that you or the owner kept.' },
-              from: { type: 'string', description: 'For a relation that is over, with relation and to, as memory_recall shows them.' },
-              relation: { type: 'string' },
-              to: { type: 'string' },
-            },
-            stepOf: ({ idOrKey, isKeptPromise, from, relation, to }) => {
-              if (isKeptPromise === true) return { name: 'memory_commitment_done', args: { id: idOrKey } }
-              return from !== undefined && relation !== undefined && to !== undefined ? { name: 'memory_entity_invalidate', args: { fromName: from, relation, toName: to } } : undefined
-            },
-            execute: (args, ctx) => this.forget(String(args.idOrKey), { by: 'nyx', chat: ctx.sessionId })
-              ? { deleted: true, note: 'You don\'t see it any more. The owner can bring it back for 30 days in the app under Memory, or delete it there for good.' }
-              : { deleted: false },
-          })),
-          tools.register(defineTool({
-            name: 'memory_history',
-            description: 'See what you changed lately in your memory and in what you learned, and what it was before, and take a change of yours back when it was wrong. What the owner changed, only they bring back, in the app.',
-            parameters: {
-              id: { type: 'string', description: 'The memory (mem_…) or the rule (lrn_…). Without it, your latest changes.' },
-              version: { type: 'integer', description: 'To take back what you did since then: the version that should count again.' },
-            },
-            describe: ({ id, version }) => {
-              const wanted = version === undefined ? undefined : this.herWayBack(String(id).trim()).find(({ n }) => n === version)
-              return wanted === undefined ? undefined : `Bring this back: ${wanted.text}`
-            },
-            execute: (args, ctx) => this.history(typeof args.id === 'string' ? args.id.trim() : '', typeof args.version === 'number' ? args.version : undefined, ctx.sessionId),
-          })),
-          tools.register(defineTool({
-            name: 'memory_profile',
-            behind: 'memory_recall',
-            description: 'See the memories that are always in mind, open promises and numbers about your memory.',
-            parameters: {},
-            execute: () => this.profileSnapshot(),
-          })),
-          tools.register(defineTool({
-            name: 'memory_commitment_add',
-            behind: 'memory_remember',
-            description: 'Note a promise or something to follow up on, without an alarm. For something that should happen at a time, use schedule_manage.',
-            parameters: { title: { type: 'string', required: true }, note: { type: 'string' }, dueAt: { type: 'integer', description: 'In milliseconds since 1970. From 12 hours before, every chat reminds you of it.' } },
-            execute: args => this.addCommitment({
-              title: String(args.title ?? ''),
-              ...(typeof args.note === 'string' ? { note: args.note } : {}),
-              ...(typeof args.dueAt === 'number' ? { dueAt: args.dueAt } : {}),
-            }),
-          })),
-          tools.register(defineTool({
-            name: 'memory_commitment_done',
-            behind: 'memory_forget',
-            description: 'Mark a promise as kept.',
-            parameters: { id: { type: 'string', required: true, description: 'From memory_recall, with where: promises.' } },
-            execute: args => ({ updated: this.completeCommitment(String(args.id)) }),
-          })),
-          tools.register(defineTool({
-            name: 'memory_commitment_list',
-            behind: 'memory_recall',
-            description: 'List open or kept promises.',
-            parameters: { status: { type: 'string', enum: ['open', 'done'] } },
-            execute: args => this.listCommitments(args.status as CommitmentStatus | undefined),
-          })),
-          tools.register(defineTool({
-            name: 'persona_tune',
-            description: 'Change your name, what you call the owner, or your face, when the owner asks for it or tells you their name. How they want you to work and talk goes into memory_learn.',
-            parameters: {
-              agentName: { type: 'string' },
-              ownerTitle: { type: 'string', description: 'What you call the owner.' },
-              avatarShape: { type: 'string', enum: AVATAR_SHAPES },
-              avatarColor: { type: 'string', enum: AVATAR_COLORS },
-              avatarExpression: { type: 'string', enum: AVATAR_EXPRESSIONS },
-              avatarAccessory: { type: 'string', enum: AVATAR_ACCESSORIES },
-            },
-            execute: (args) => {
-              const persona = this.updatePersona({
-                ...(typeof args.agentName === 'string' ? { agentName: args.agentName } : {}),
-                ...(typeof args.ownerTitle === 'string' ? { ownerTitle: args.ownerTitle } : {}),
-              })
-              const hasAvatarPatch =
-                typeof args.avatarShape === 'string'
-                || typeof args.avatarColor === 'string'
-                || typeof args.avatarExpression === 'string'
-                || typeof args.avatarAccessory === 'string'
-              if (!hasAvatarPatch) return persona
-              const avatar = this.upsertBotAvatar({
-                botId: 'primary',
-                ...(typeof args.avatarShape === 'string' ? { shape: args.avatarShape as AvatarShapeId } : {}),
-                ...(typeof args.avatarColor === 'string' ? { color: args.avatarColor as AvatarColorId } : {}),
-                ...(typeof args.avatarExpression === 'string' ? { expression: args.avatarExpression as AvatarExpressionId } : {}),
-                ...(typeof args.avatarAccessory === 'string' ? { accessory: args.avatarAccessory as AvatarAccessoryId } : {}),
-              })
-              return { ...persona, avatar }
-            },
-          })),
-          tools.register(defineTool({
-            name: 'memory_entity_link',
-            behind: 'memory_remember',
-            description: 'Note how two people or things are related, such as "Anna is the sister of Ben". For any other fact, use memory_remember.',
-            parameters: {
-              fromName: { type: 'string', required: true, description: 'Such as Anna.' },
-              relation: { type: 'string', required: true, description: 'Such as "sister of".' },
-              toName: { type: 'string', required: true, description: 'Such as Ben.' },
-              note: { type: 'string' },
-            },
-            execute: args => this.linkEntities(
-              String(args.fromName),
-              String(args.relation),
-              String(args.toName),
-              typeof args.note === 'string' ? args.note : '',
-            ),
-          })),
-          tools.register(defineTool({
-            name: 'memory_entity_invalidate',
-            behind: 'memory_forget',
-            description: 'Mark a relation between two people or things as over.',
-            parameters: {
-              fromName: { type: 'string', required: true, description: 'As memory_recall shows it.' },
-              relation: { type: 'string', required: true },
-              toName: { type: 'string', required: true },
-            },
-            execute: args => ({
-              invalidated: this.invalidateEntityRelation(
-                String(args.fromName),
-                String(args.relation),
-                String(args.toName),
-              ),
-            }),
-          })),
-          tools.register(defineTool({
-            name: 'memory_entity_graph',
-            behind: 'memory_recall',
-            description: 'See what you know about a person or thing and its relations.',
-            parameters: {
-              entityName: { type: 'string', required: true },
-              includeHistorical: { type: 'boolean', description: 'Also what is over.' },
-            },
-            execute: args => this.getEntityGraph(
-              String(args.entityName),
-              args.includeHistorical === true,
-            ) ?? null,
-          })),
-        )
-      }
+      if (tools !== undefined) for (const tool of memoryTools(this, kernel)) this.disposers.push(tools.register(tool))
     }
   }
 
-  override stop(): void {
+  override async stop(): Promise<void> {
     while (this.disposers.length > 0) this.disposers.pop()?.()
-    this.storeInstance?.close()
+    const store = this.storeInstance
     this.storeInstance = undefined
     super.stop()
+    await store?.close()
   }
 
-  setDenseEmbedder(embedder: import('./embeddings.ts').DenseEmbedder | undefined): void {
-    this.store.setDenseEmbedder(embedder)
+  /** The owner chose a service for searching by meaning, or turned it off. */
+  chooseMeaning(): void {
+    this.store.useMeaning(this.opts.meaning?.())
+    void this.store.fillMeaning()
   }
+
+  /** Ask the service that is chosen now for one word. Throws the reason when it doesn't answer. */
+  async tryMeaning(): Promise<void> {
+    const vector = await this.opts.meaning?.()?.embed('Nyx')
+    if (this.opts.meaning?.() !== undefined && (vector === undefined || vector.length === 0)) throw new Error('This service answered without numbers, so it can\'t search by meaning.')
+  }
+
   /** Without a `change`, it counts as hers. */
   remember(input: MemoryUpsertInput, change?: Change): MemoryRecord { return this.store.remember(input, change) }
-  rememberAsync(input: MemoryUpsertInput, change?: Change): Promise<MemoryRecord> { return this.store.rememberAsync(input, change) }
-  supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput, change?: Change): MemoryRecord {
-    return this.store.supersedeMemory(oldIdOrKey, replacement, change)
-  }
+  supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput, change?: Change, bot?: string): MemoryRecord { return this.store.supersedeMemory(oldIdOrKey, replacement, change, bot) }
   recall(query: MemorySearchQuery): MemorySearchHit[] { return this.store.recall(query) }
+  /** The same with the service for meaning, when the owner chose one. */
   recallAsync(query: MemorySearchQuery): Promise<MemorySearchHit[]> { return this.store.recallAsync(query) }
+  closeTo(memory: MemoryRecord, bot?: string): Promise<MemoryRecord[]> { return this.store.closeTo(memory, bot) }
+  /** Several changes that belong together. They are one step in the history. */
+  together<Result>(work: () => Result): Result { return this.store.together(work) }
   /** One memory, also when another one took its place. */
-  read(id: string): MemoryRecord | undefined { return this.store.read(id) }
-  forget(idOrKey: string, change?: Change): boolean { return this.store.forget(idOrKey, change) }
+  read(id: string): MemoryRecord | undefined { return this.store.get(id) }
+  forget(idOrKey: string, change?: Change, bot?: string): boolean { return this.store.forget(idOrKey, change, bot) }
   earlier(id: string): EarlierMemory[] { return this.store.earlier(id) }
   bringBack(id: string, n: number, change: Change): MemoryRecord { return this.store.bringBack(id, n, change) }
   listGone(): Gone<MemoryState>[] { return this.store.listGone() }
-  forgetForGood(id: string): void { this.store.forgetForGood(id) }
-  forgetVersion(id: string, n: number): void { this.store.forgetVersion(id, n) }
-  listPinned(): MemoryRecord[] { return this.store.listPinned() }
+  /** Each of these is done when nothing of the words is left, also not in the history. */
+  forgetForGood(id: string): Promise<void> { this.store.forgetForGood(id); return this.reallyGone() }
+  forgetVersion(id: string, n: number): Promise<void> { this.store.forgetVersion(id, n); return this.reallyGone() }
+  forgetRule(id: string, n: number): Promise<void> { this.store.forgetRule(id, n); return this.reallyGone() }
+  private async reallyGone(): Promise<void> {
+    await this.store.history?.settled()
+    if (this.store.isWipeOpen) throw new Error('She doesn\'t have it any more, but the history of her memory still does, because Git didn\'t work. She tries again at the next start.')
+  }
+  listPinned(bot?: string): MemoryRecord[] { return this.store.listPinned(bot) }
   listRecent(limit: number = 50): MemoryRecord[] { return this.store.listRecent(limit) }
-  addCommitment(input: CommitmentInput): CommitmentRecord { return this.store.addCommitment(input) }
-  completeCommitment(id: string): boolean { return this.store.completeCommitment(id) }
-  listCommitments(status?: CommitmentStatus): CommitmentRecord[] { return this.store.listCommitments(status) }
-  upsertEntity(name: string, kind: string, summary: string): EntityRecord { return this.store.upsertEntity(name, kind, summary) }
-  linkEntities(
-    fromName: string,
-    relation: string,
-    toName: string,
-    note: string = '',
-    validFrom?: number,
-  ): EntityRelationRecord {
-    return this.store.linkEntities(fromName, relation, toName, note, validFrom)
+  addCommitment(input: CommitmentInput): CommitmentRecord { return this.store.promises.add(input) }
+  completeCommitment(id: string, by?: 'nyx' | 'owner'): boolean { return this.store.promises.keep(id, by) }
+  listCommitments(status?: CommitmentStatus): CommitmentRecord[] { return this.store.promises.list(status) }
+  linkEntities(fromName: string, relation: string, toName: string, note?: string, validFrom?: number): EntityRelationRecord { return this.store.relations.link(fromName, relation, toName, note, validFrom) }
+  invalidateEntityRelation(fromName: string, relation: string, toName: string, endedAt?: number): boolean { return this.store.relations.end(fromName, relation, toName, endedAt) }
+  getEntityGraph(entityName: string, includeHistorical?: boolean): { entity: EntityRecord; relations: EntityRelationRecord[] } | undefined { return this.store.relations.about(entityName, includeHistorical) }
+
+  // ── The tree ───────────────────────────────────────────────────────────────
+
+  /** Everything that a bot knows, or that the owner sees, folder by folder. */
+  items(bot?: string): MemoryItem[] {
+    return this.store.files.all().flatMap(shelf => shelf.ids().flatMap((id): MemoryItem[] => {
+      const now = shelf.now(id)
+      const scope = (now?.state as { readonly scope?: MemoryScope } | undefined)?.scope ?? 'shared'
+      if (now === undefined || !canSee(scope, bot)) return []
+      const { folder } = shelf.page(now.state)
+      return [{ id, folder, address: `nyx://${folder}/${id}`, line: shelf.line(now.state), scope, updated: now.updated }]
+    })).sort((a, b) => a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : b.updated - a.updated)
   }
-  invalidateEntityRelation(fromName: string, relation: string, toName: string, endedAt?: number): boolean {
-    return this.store.invalidateEntityRelation(fromName, relation, toName, endedAt)
+
+  /** One thing on one line, with its address in front. */
+  lineOf(id: string): string {
+    const shelf = this.store.files.shelfOf(id)
+    const now = shelf?.now(id)
+    return shelf === undefined || now === undefined ? '' : `nyx://${shelf.page(now.state).folder}/${id} ${shelf.line(now.state)}`
   }
-  getEntityGraph(
-    entityName: string,
-    includeHistorical: boolean = false,
-  ): { entity: EntityRecord; relations: EntityRelationRecord[] } | undefined {
-    return this.store.getEntityGraph(entityName, includeHistorical)
+
+  /** What stands at an address: a line for each thing in a folder, a short look at one thing, or all of it. */
+  lookAt(address: string, { isFull = false, bot }: { readonly isFull?: boolean, readonly bot?: string } = {}): object {
+    const items = this.items(bot)
+    const item = items.find(({ id }) => id === idOf(address)) ?? items.find(({ id }) => id === this.store.find(address, bot)?.id)
+    if (item !== undefined) return this.showItem(item, isFull)
+    const folder = address.trim().replace(/^nyx:\/\//, '').replace(/^\/+|\/+$/g, '')
+    const inside = items.filter(one => folder === '' || one.folder === folder || one.folder.startsWith(`${folder}/`))
+    if (inside.length === 0) return { note: `There is nothing at ${address.trim().slice(0, 120)}. nyx:// lists the folders.` }
+    if (folder === '') return { folders: [...byFolder(inside)].map(([name, all]) => `nyx://${name} (${all.length})`) }
+    return { found: inside.slice(0, MOST_LINES).map(one => `${one.address} ${one.line}`), ...(inside.length > MOST_LINES ? { note: `These are the newest ${MOST_LINES} of ${inside.length}. Search with a query for the others.` } : {}) }
   }
+
+  private showItem({ id, address, updated }: MemoryItem, isFull: boolean): object {
+    const shelf = this.store.files.shelfOf(id)
+    const now = shelf?.now(id)
+    if (shelf === undefined || now === undefined) return {}
+    // The shield knows an older relation by the two that it is about.
+    const relation = this.store.relations.record(id)
+    if (relation !== undefined) return { address, ...relation }
+    const { head, text } = shelf.page(now.state)
+    const about = Object.fromEntries(Object.entries(head).filter(([, value]) => value !== undefined && value.length > 0))
+    const isCut = !isFull && text.length > SHORT_LOOK
+    const earlier = isFull ? this.store.earlier(id).length : 0
+    return {
+      address, text: isCut ? firstWords(text, SHORT_LOOK) : text, ...(isCut ? { note: `This is the beginning of ${text.length} characters. With full: true you read all of it.` } : {}),
+      ...about, since: new Date(now.created).toISOString(), changed: new Date(updated).toISOString(), ...(earlier > 0 ? { earlierVersions: earlier } : {}),
+    }
+  }
+
+  /** The owner takes a promise or a relation off the list. A memory and a rule have ways of their own. */
+  letGo(id: string, change: Change): boolean {
+    const shelf = [this.store.promises, this.store.relations].find(({ prefix }) => id.startsWith(prefix))
+    if (shelf?.now(id) === undefined) return false
+    shelf.put(id, undefined, change)
+    return true
+  }
+  /** Promises and relations that were deleted. */
+  listOthersGone(): { readonly id: string, readonly at: number, readonly by: ChangedBy, readonly n: number, readonly line: string }[] {
+    return [this.store.promises, this.store.relations].flatMap(shelf => (shelf.gone() as Gone<never>[]).map(({ id, at, by, n, last }) => ({ id, at, by, n, line: shelf.line(last) }))).sort((a, b) => b.at - a.at)
+  }
+  bringOtherBack(id: string, n: number, change: Change): void { this.otherShelf(id).bringBack(id, n, change) }
+  forgetOtherForGood(id: string): Promise<void> { this.store.forgetOther(this.otherShelf(id), id); return this.reallyGone() }
+  private otherShelf(id: string): PersonalMemoryStore['promises'] | PersonalMemoryStore['relations'] { return id.startsWith(this.store.relations.prefix) ? this.store.relations : this.store.promises }
+
+  // ── The files and their history ────────────────────────────────────────────
+
+  /** Where the files are, what is wrong with them, and whether Git keeps their history. */
+  about(): { readonly folder: string, readonly problems: readonly FileProblem[], readonly hasHistory: boolean, readonly why: string } {
+    const { history, files } = this.store
+    return { folder: this.opts.folder ?? '', problems: files.problems, hasHistory: history !== undefined && history.why === '', why: history?.why ?? '' }
+  }
+  /** Everything until now stands in the history. */
+  async settled(): Promise<void> { await this.store.history?.settled() }
+  /** Make the index anew from the files. @returns how many things she knows */
+  rebuild(): number { return this.store.rebuild() }
+
+  /** What changed in the files, the newest first. */
+  async steps(skip: number, limit: number): Promise<MemoryStep[]> {
+    await this.settled()
+    const entries = await this.store.history?.list(skip, limit) ?? []
+    return entries.map(({ files, ...entry }) => ({ ...entry, items: this.itemsIn(files) }))
+  }
+
+  private itemsIn(files: HistoryEntry['files']): MemoryStep['items'] {
+    const items = new Map<string, { id: string, before: string, after: string }>()
+    for (const { path, ...sides } of files) {
+      for (const side of ['before', 'after'] as const) {
+        const raw = sides[side]
+        if (raw === undefined) continue
+        const { id, line } = this.readOld(path, raw)
+        items.set(id, { ...items.get(id) ?? { id, before: '', after: '' }, [side]: line })
+      }
+    }
+    return [...items.values()]
+  }
+
+  /** A file as it was once. */
+  private readOld(path: string, raw: string): { readonly id: string, readonly line: string, readonly state?: object, readonly times: Times } {
+    const { head, text } = readPage(raw)
+    const id = head.id ?? path
+    const shelf = this.store.files.shelfOf(id)
+    const now = Date.now()
+    try {
+      const state = shelf?.read(head, text, path.split('/').slice(0, -1).join('/'), undefined)
+      return { id, line: shelf === undefined || state === undefined ? firstWords(text) : shelf.line(state), ...(state === undefined ? {} : { state }), times: { created: readTime(head.created) ?? now, updated: now } }
+    } catch {
+      return { id, line: firstWords(text), times: { created: now, updated: now } }
+    }
+  }
+
+  /**
+   * The owner takes one step back, or goes back to how everything was right after it. That is a new change like any other,
+   * so it can be taken back too. @returns how many things are different now
+   */
+  async goBack(commit: string, isAll: boolean, change: Change): Promise<number> {
+    const { history, files } = this.store
+    if (history === undefined) throw new MemoryValidationError('There is no history on this computer.')
+    await history.settled()
+    const wanted = new Map<string, ReturnType<NyxMemoryService['readOld']> | undefined>()
+    if (isAll) {
+      for (const { id } of this.items()) wanted.set(id, undefined)
+      for (const [path, raw] of await history.textsAt(commit)) { const old = this.readOld(path, raw); wanted.set(old.id, old) }
+    } else {
+      const { files: changed } = await history.entry(commit)
+      for (const { path, after } of changed) if (after !== undefined) wanted.set(this.readOld(path, after).id, undefined)
+      for (const { path, before } of changed) if (before !== undefined) { const old = this.readOld(path, before); wanted.set(old.id, old) }
+    }
+    return this.store.together(() => {
+      let count = 0
+      // First what goes, so that its name is free. Two that changed names with each other need a second time.
+      const all = [...wanted].filter(([id, old]) => files.shelfOf(id) !== undefined && (old === undefined || old.state !== undefined)).sort(([, a], [, b]) => Number(a !== undefined) - Number(b !== undefined))
+      for (let round = 0; round < 2; round += 1) {
+        for (const [id, old] of all) {
+          const shelf = files.shelfOf(id)
+          const now = shelf?.now(id)
+          if (shelf === undefined || (old?.state === undefined ? now === undefined : now !== undefined && hashOf(now.state) === hashOf(old.state))) continue
+          shelf.put(id, old?.state, change, old === undefined ? undefined : { ...old.times, created: now?.created ?? old.times.created })
+          if (round === 0) count += 1
+        }
+      }
+      return count
+    })
+  }
+
   /** Once a day. It loses nothing that says something of its own. */
   tidy(now?: number): { readonly same: number, readonly gone: number } { return this.store.tidy(now) }
 
   /** Where it comes from. In a chat with text from outside, only what the owner said themselves counts as theirs, whatever she says about it. */
-  private trustOf({ content, trustTier }: { readonly content?: unknown, readonly trustTier?: unknown }, sessionId: string): MemoryTrustTier {
+  trustOf({ content, trustTier }: { readonly content?: unknown, readonly trustTier?: unknown }, sessionId: string): MemoryTrustTier {
     const sentinel = this.kernelRef?.get<NyxService & { hasOutsideText?(id: string): boolean, isOwnersOwn?(id: string, text: string): boolean }>('sentinel')
     const isDoubtful = sentinel?.hasOutsideText?.(sessionId) === true && sentinel.isOwnersOwn?.(sessionId, String(content ?? '')) !== true
     const claimed = (trustTier as MemoryTrustTier | undefined) ?? 'agent-inferred'
@@ -443,10 +392,11 @@ export class NyxMemoryService extends BaseNyxService {
   }
 
   /** What she may take back of one memory or rule: what it was before her own changes, and nothing from before the owner's last one. */
-  private herWayBack(id: string): { readonly id: string, readonly n: number, readonly at: number, readonly text: string }[] {
+  wayBack(id: string, bot?: string): { readonly id: string, readonly n: number, readonly at: number, readonly text: string }[] {
     // What was deleted is only for the owner to see.
-    const [memory, rule] = [this.store.read(id), this.learned.get(id)]
-    if ((memory ?? rule) === undefined) return []
+    const [memory, rule] = [this.store.get(id), this.learned.get(id)]
+    const it = memory ?? rule
+    if (it === undefined || !canSee(it.scope, bot)) return []
     const now = memory?.supersededBy === undefined ? memory?.content ?? rule?.rule : undefined
     return [
       ...this.store.earlier(id).map(({ id: item, n, at, state }) => ({ id: item, n, at, text: state.content, from: this.store })),
@@ -454,30 +404,34 @@ export class NyxMemoryService extends BaseNyxService {
     ].filter(({ id: item, n, text, from }) => text !== now && from.isHersToTakeBack(item, n)).map(({ id: item, n, at, text }) => ({ id: item, n, at, text }))
   }
 
-  private history(id: string, version: number | undefined, chat: string): object {
+  /** What one bot changed lately, and taking one of those changes back. */
+  herHistory(id: string, version: number | undefined, chat: string, bot: string = MAIN_BOT): object {
     const show = ({ id: item, n, at, text }: { readonly id: string, readonly n: number, readonly at: number, readonly text: string }): object => ({ id: item, version: n, at: new Date(at).toISOString(), was: text })
     if (id === '') {
+      const sees = (state: { readonly scope?: MemoryScope } | undefined): boolean => canSee(state?.scope ?? 'shared', bot)
       const changes = [
-        ...this.store.latestChanges(15).map(({ id: item, at, state }) => ({ id: item, at, memory: state?.content })),
-        ...this.learned.latestChanges(15).map(({ id: item, at, state }) => ({ id: item, at, rule: state?.rule })),
+        ...this.store.latestChanges(15).filter(({ state }) => sees(state)).map(({ id: item, at, state }) => ({ id: item, at, memory: state?.content })),
+        ...this.learned.latestChanges(15).filter(({ state }) => sees(state)).map(({ id: item, at, state }) => ({ id: item, at, rule: state?.rule })),
       ]
-      return { yourChanges: changes.sort((a, b) => b.at - a.at).slice(0, 15).map(change => ({ ...change, at: new Date(change.at).toISOString(), before: this.herWayBack(change.id).slice(0, 1).map(show)[0] ?? 'It is new.' })) }
+      return { yourChanges: changes.sort((a, b) => b.at - a.at).slice(0, 15).map(change => ({ ...change, at: new Date(change.at).toISOString(), before: this.wayBack(change.id, bot).slice(0, 1).map(show)[0] ?? 'It is new.' })) }
     }
-    const wayBack = this.herWayBack(id)
+    const wayBack = this.wayBack(id, bot)
     if (version === undefined) return { before: wayBack.map(show), ...(wayBack.length === 0 ? { note: 'There is nothing that you could take back. What the owner changed, only they bring back, in the app under Memory.' } : {}) }
     const wanted = wayBack.find(({ n }) => n === version)
     if (wanted === undefined) throw new Error('The owner changed it since then, or it isn\'t yours. They bring back what they want in the app under Memory.')
     const { id: item, ...now } = (id.startsWith('lrn_') ? this.learned : this.store).bringBack(wanted.id, version, { by: 'nyx', chat })
     return { id: item, takenBack: true, now: 'rule' in now ? now.rule : now.content }
   }
-  profileSnapshot(): MemoryProfileSnapshot {
-    return this.store.profileSnapshot(this.opts.maxPinnedBytes ?? 4096)
+  profileSnapshot(bot?: string): MemoryProfileSnapshot {
+    return this.store.profileSnapshot(this.opts.maxPinnedBytes ?? 4096, bot)
   }
   stats(): { totalMemories: number; pinnedMemories: number; totalEntities: number; openCommitments: number } {
     return this.store.stats()
   }
-  getPersona(): PersonaProfile { return this.store.getPersona(this.opts.initialPersona) }
-  updatePersona(patch: PersonaProfilePatch): PersonaProfile { return this.store.updatePersona(patch, this.opts.initialPersona) }
+  /** What the owner decided. Before that, what the server's settings say, without a pet name that nobody chose. */
+  getPersona(): PersonaProfile { return this.store.getPersona(this.defaults) }
+  updatePersona(patch: PersonaProfilePatch): PersonaProfile { return this.store.updatePersona(patch, this.defaults) }
+  private get defaults(): PersonaProfilePatch { return { ...this.opts.initialPersona, ownerTitle: chosenTitle(this.opts.initialPersona?.ownerTitle) } }
   /** What she learned about working with the owner. */
   get learned(): LearnedStore { return this.store.learned }
   getBotAvatar(botId: string = 'primary'): BotAvatarProfile { return this.store.getBotAvatar(botId) }
@@ -486,16 +440,16 @@ export class NyxMemoryService extends BaseNyxService {
   deleteBotAvatar(botId: string): boolean { return this.store.deleteBotAvatar(botId) }
 
   /** Memories that belong to a message, besides the ones that are always in mind. */
-  whatMatters(message: string, limit?: number): MemoryRecord[] {
-    return pickWhatMatters(message, this.store.listQuiet(), limit)
+  whatMatters(message: string, bot: string = MAIN_BOT): MemoryRecord[] {
+    return pickWhatMatters(message, this.store.listQuiet(bot))
   }
 
   /** Rules that count for everything. The ones for one kind of job come with a message that they fit. */
-  private renderLearned(): string {
+  private renderLearned(bot: string = MAIN_BOT): string {
     const room = 3000
     let used = 0
-    const lines = this.learned.always().map(item => `- [${item.id}] ${showRule(item)}`).filter((line) => { used += Buffer.byteLength(line); return used <= room })
-    const kinds = [...new Set(this.learned.list().filter(item => item.isOn && item.kind === 'rule' && item.fits !== '').map(item => item.fits.slice(0, 60)))]
+    const lines = this.learned.always(bot).map(item => `- [${item.id}] ${showRule(item)}`).filter((line) => { used += Buffer.byteLength(line); return used <= room })
+    const kinds = this.learned.jobs(bot)
     if (kinds.length > 0) lines.push(`- What you learned for certain jobs (${kinds.slice(0, 12).join('; ')}) comes with their message when they bring you such a job. Look at all of it, with memory_learn and list, only when they ask what you learned.`)
     return lines.length === 0 ? '' : `## What you learned about working with the owner\nIt comes from what they said and did. Do it that way without being asked, and don't point it out. The newest stand first and count most.\n${lines.join('\n')}`
   }
@@ -507,8 +461,8 @@ export class NyxMemoryService extends BaseNyxService {
     return due.length === 0 ? '' : `## Promises that are due\nBring one up when it fits, and note it as kept with memory_forget.\n${due.map(item => `- [${item.id}] ${isFromOutside(item.id) ? 'something that you wrote down from a mail or a page, see memory_recall with where: promises' : item.title}: ${(item.dueAt ?? 0) < now ? 'overdue' : 'due within 12 hours'}`).join('\n')}`
   }
 
-  renderPinnedContext(): string {
-    const pinned = this.store.listPinned()
+  renderPinnedContext(bot: string = MAIN_BOT): string {
+    const pinned = this.store.listPinned(bot)
     if (pinned.length === 0) return ''
     const maxBytes = this.opts.maxPinnedBytes ?? 4096
     const lines: string[] = ['## What you always remember about the owner']
