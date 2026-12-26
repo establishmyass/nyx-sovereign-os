@@ -61,6 +61,8 @@ export interface NyxOsBootOptions {
   readonly backupIntervalMs?: number
   /** How often she looks whether a goal can go on. Default: never. */
   readonly goalsEveryMs?: number
+  /** How often she looks whether a provider should be asked for its models, which happens once a day. Default: never. */
+  readonly modelsEveryMs?: number
   /** Work factor of the password hash. Only tests lower it. */
   readonly scryptCost?: number
 }
@@ -193,6 +195,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const router = await kernel.mount(new NyxRouterService({
     dbPath: join(dbDir, 'router.sqlite'),
     dailyBudgetUsd: Number.isFinite(dailyBudgetUsd) ? dailyBudgetUsd : 10,
+    modelsEveryMs: options.modelsEveryMs ?? 0,
   }))
   const goals = await kernel.mount(new NyxGoalsService({
     dbPath: join(dbDir, 'goals.sqlite'),

@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto'
 import type { GoalChange, GoalStore } from './store.ts'
-import type { Goal, GoalQuestion, GoalReport, GoalStep, GoalWorker } from './types.ts'
+import type { Goal, GoalQuestion, GoalReport, GoalStep, GoalVerdict, GoalWorker } from './types.ts'
 import { NO_REPORT, NO_VERDICT, checkMessage, readVerdict, turnMessage, type Verdict } from './words.ts'
 
 /** So many turns in a row may bring nothing new, claims be refused, or tries break off, before the owner is asked. */
@@ -81,6 +81,7 @@ export class GoalWork {
     const events = store.events(goalId, 30)
     const lastBegan = events.findLast(event => event.kind === 'began')
     const isCutOff = lastBegan !== undefined && !events.some(event => event.kind === 'ended' && event.n > lastBegan.n)
+    const isRepair = before.idle > 0 || events.some(event => event.kind === 'refused' && event.n > (lastBegan?.n ?? 0))
     const message = turnMessage({ goal: before, events, cutOff: isCutOff ? worker.takeUp(goalId, lastBegan.text) : undefined })
     const open: OpenTurn = { goalId, sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), report: undefined }
     this.open.set(goalId, open)
@@ -94,7 +95,7 @@ export class GoalWork {
       if (step.ok && !NO_PROGRESS.test(step.tool) && store.isNew(goalId, fingerprint(step))) hasNew = true
       if (open.report === undefined) this.stopWhenOver(goalId)
     }
-    const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, maxSteps, onlyReads: false, signal: open.controller.signal, onStep })
+    const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, maxSteps, onlyReads: false, isRepair, signal: open.controller.signal, onStep })
     try {
       let said = await ask(message, TURN_STEPS)
       if (open.report === undefined) said = await ask(NO_REPORT, 6) || said
@@ -128,10 +129,16 @@ export class GoalWork {
         return 'waits'
       case 'working': {
         const idle = hasNew ? 0 : goal.idle + 1
+        this.judge(goal.id, hasNew ? 'new' : 'nothing-new')
         store.change(goal.id, { idle, failures: 0 }, now)
         return idle < MOST_IN_A_ROW ? 'went-on' : this.ask(goal.id, 'no-progress', `I worked on this ${idle} times in a row and found nothing new. The last time I wrote: ${report.text}`, now)
       }
     }
+  }
+
+  private judge(goalId: string, verdict: GoalVerdict): void {
+    const open = this.open.get(goalId)
+    if (open !== undefined) this.worker?.judged?.(open.sessionId, verdict)
   }
 
   private hasAnswer(goalId: string): boolean {
@@ -147,7 +154,7 @@ export class GoalWork {
     store.note(goal.id, 'claimed', claim)
     const words = checkMessage(goal, claim, steps.slice(-KEPT_STEPS))
     const look = (message: string, maxSteps: number): Promise<string> => this.worker?.turn({
-      goalId: goal.id, sessionId: `goal:${goal.id}:check:${goal.turns}`, message, words, maxSteps, onlyReads: true, signal: open.controller.signal, onStep: () => { this.stopWhenOver(goal.id) },
+      goalId: goal.id, sessionId: `goal:${goal.id}:check:${goal.turns}`, message, words, maxSteps, onlyReads: true, isRepair: false, signal: open.controller.signal, onStep: () => { this.stopWhenOver(goal.id) },
     }) ?? Promise.resolve('')
     let verdict: Verdict | undefined
     try {
@@ -157,6 +164,7 @@ export class GoalWork {
       return this.brokeOff(open, error instanceof Error ? error : new Error(String(error)), false)
     }
     if (this.isStopping) return 'cut-off'
+    if (verdict?.is === 'met' || verdict?.is === 'not-yet') this.judge(goal.id, verdict.is)
     const now = Date.now()
     const { status, refused } = store.need(goal.id)
     if (status !== 'active') return 'let-go'

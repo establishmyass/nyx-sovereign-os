@@ -67,6 +67,20 @@ describe('goals among everything else that she does', () => {
     await turn
   })
 
+  it('gives the turn after a "not yet" to the strong model, and keeps what became of each', async () => {
+    await fetch(`${os.http.baseUrl}/api/nyx/model`, { method: 'POST', headers, body: JSON.stringify({ provider: 'deepseek', choice: 'mixed' }) })
+    os.goals.begin({ title: 'List', wish: 'Make a list' })
+    answer = request => wordsOf(request).includes('NOT YET:') ? { content: 'NOT YET: the list is empty' } : steps(request) === 0 ? use('goal_update', { state: 'done', text: 'The list is there.' }) : { content: 'Ok.' }
+    expect((await os.goals.workOnce()).outcome).toBe('went-on')
+    expect((await os.goals.workOnce()).outcome).toBe('went-on')
+    const runs = os.router.recentRuns().toReversed()
+    expect(runs.map(({ kind, route, effort, verdict }) => [kind, route, effort, verdict])).toEqual([
+      ['goal', 'deepseek/deepseek-flash', 'medium', 'not-yet'], ['check', 'deepseek/deepseek-flash', 'medium', ''],
+      ['repair', 'deepseek/deepseek-v4-pro', 'high', 'not-yet'], ['check', 'deepseek/deepseek-flash', 'medium', ''],
+    ])
+    expect(runs.every(run => run.costUsd > 0 && run.ended === 'done')).toBe(true)
+  })
+
   it('gives a plan that she makes on the way a life of its own', async () => {
     const { id } = os.goals.begin({ title: 'Habit', wish: 'Set up a weekly look at my spending' })
     answer = request => wordsOf(request).includes('[Scheduled Task') ? { content: 'You spent less.' } : steps(request) === 0
