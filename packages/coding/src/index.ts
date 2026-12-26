@@ -11,6 +11,7 @@ import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { CODING_SLOT, type CodingAgent } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import { CodingDesk, programName } from './desk.ts'
+import { KeyDoor } from './key-door.ts'
 import { SignIns } from './sign-in.ts'
 import { CodingStore } from './store.ts'
 import { createCodingTools } from './tools.ts'
@@ -39,7 +40,7 @@ export class NyxCodingService extends BaseNyxService {
   private readonly asking = new Set<string>()
   /** The agent that the last question about a project named. */
   private readonly askedAbout = new Map<string, string>()
-  private kept: { readonly store: CodingStore, readonly desk: CodingDesk } | undefined
+  private kept: { readonly store: CodingStore, readonly desk: CodingDesk, readonly keys: KeyDoor } | undefined
 
   constructor(options: NyxCodingOptions) {
     super('coding')
@@ -60,8 +61,10 @@ export class NyxCodingService extends BaseNyxService {
     const store = new CodingStore(this.options.dbPath ?? ':memory:')
     for (const { id, state } of store.list(200)) if (state === 'working') store.change(id, { state: 'stopped', note: 'Nyx was started again in the middle of it. With op: go_on it goes on from what stands in its copy.', endedAt: Date.now() })
     const tools = kernel.get<ToolRegistry>('tools')
+    const keys = new KeyDoor(this.options.workspace)
     const desk = new CodingDesk({
       store, workspace: this.options.workspace,
+      lend: (agent, key) => keys.open(agent, key),
       keyOf: agent => this.secret(agent.key.name)?.trim() ?? '',
       signedOut: (agent) => { this.noteSignIn(agent, false) },
       ask: async (job, agent, step, callId, signal) => {
@@ -74,7 +77,7 @@ export class NyxCodingService extends BaseNyxService {
       spend: (job, agent, usd) => kernel.get<NyxRouterService>('router')?.noteCost({ provider: agent.company.toLowerCase(), model: agent.id, sessionId: job.sessionId, costUsd: usd }) ?? true,
       ended: (job, wasAwaited) => { this.tell(job, wasAwaited) },
     })
-    this.kept = { store, desk }
+    this.kept = { store, desk, keys }
     const agentKeys = (): CodingAgent['key'][] => this.slot.makers.map(({ key }) => key)
     this.disposers.push(offerAbility(kernel, {
       id: ABILITY, order: 92, name: 'Coding agents', startsOff: true,
@@ -95,6 +98,7 @@ export class NyxCodingService extends BaseNyxService {
     const { kept } = this
     this.kept = undefined
     await kept?.desk.close()
+    kept?.keys.close()
     kept?.store.close()
     while (this.disposers.length > 0) this.disposers.pop()?.()
     await super.stop()

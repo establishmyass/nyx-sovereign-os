@@ -84,7 +84,7 @@ export interface Workspace {
   /** Start a program of somebody else. In a container of her own, hers can't get at its keys and files there. */
   startProgram(program: ProgramToStart): Promise<RunningProgram>
   /** Give the programs in there an address that leads to the app. Only where nothing else of the app can be reached from there. */
-  serveInside?(answer: (line: Duplex) => void): InsideAddress
+  serveInside?(answer: (line: Duplex) => void): InsideAddress | undefined
   /** A plugin was removed, and with it all that its program kept. */
   forgetProgram(name: string): Promise<void>
   /** Put a new file into a folder. It never replaces one, so the path that comes back can have another name. */
@@ -118,4 +118,6 @@ export interface DoorStatus {
   readonly boot: string
   readonly freeBytes: number
   readonly packages: readonly string[]
+  /** Where programs in there find the way to the app. */
+  readonly inward: number
 }

@@ -15,7 +15,6 @@ import { isInsidePath, readFrames, writeFrames } from './door/frames.ts'
 import { END, OUT, readParts, writeWanted, type Wanted } from './door/line.ts'
 import { keepWorkspaceFiles } from './files.ts'
 import type { DoorStatus, InsideAddress, JobName, KeptFile, OpenFile, ProgramToStart, RunningProgram, Workspace, WorkspaceAddress, WorkspaceFile, WorkspaceView } from './types.ts'
-import { INWARD_PORT } from './walls/ports.ts'
 
 const MAX_ANSWER = 8_000_000
 /** How long the app believes what the container said about itself. */
@@ -151,7 +150,7 @@ export class DoorWorkspace implements Workspace {
         const said = JSON.parse((await readAll(await this.ask({ socket: 'keeper', path: '/status', timeoutMs: 5000 }), 1_000_000)).toString('utf8')) as Partial<DoorStatus>
         this.last = {
           at: Date.now(),
-          status: { isSeparate: said.isSeparate === true, problem: String(said.problem ?? '').slice(0, 500), boot: String(said.boot ?? '').slice(0, 100), freeBytes: Number(said.freeBytes) || 0, packages: Array.isArray(said.packages) ? said.packages.slice(0, 2000).map(String) : [] },
+          status: { isSeparate: said.isSeparate === true, problem: String(said.problem ?? '').slice(0, 500), boot: String(said.boot ?? '').slice(0, 100), freeBytes: Number(said.freeBytes) || 0, packages: Array.isArray(said.packages) ? said.packages.slice(0, 2000).map(String) : [], inward: Number(said.inward) || 0 },
         }
       } catch {
         this.last = undefined
@@ -215,7 +214,9 @@ export class DoorWorkspace implements Workspace {
   }
 
   /** The app opens each line itself and leaves it there, because nothing leads from there to here. */
-  serveInside(answer: (line: Duplex) => void): InsideAddress {
+  serveInside(answer: (line: Duplex) => void): InsideAddress | undefined {
+    const port = this.status?.inward ?? 0
+    if (port === 0) return undefined
     let isOver = false
     const open = new Set<Socket>()
     const offer = async (): Promise<void> => {
@@ -235,7 +236,7 @@ export class DoorWorkspace implements Workspace {
       }
     }
     for (let i = 0; i < LINES_IN_WAIT; i += 1) void offer()
-    return { address: `http://127.0.0.1:${INWARD_PORT}`, close: () => { isOver = true; for (const line of open) line.destroy() } }
+    return { address: `http://127.0.0.1:${port}`, close: () => { isOver = true; for (const line of open) line.destroy() } }
   }
 
   private async line(path = '/program'): Promise<Socket> {

@@ -158,11 +158,11 @@ describe.skipIf(!canBuild && process.env.NYX_NEEDS_WALLS === undefined)('the wal
     await open()
     const answers = createServer((req, res) => { res.end(`the app heard ${req.headers['x-key'] ?? 'nothing'}`) })
     const inside = workspace!.serveInside((line) => { answers.emit('connection', line) })
-    await vi.waitFor(async () => { expect(await says(`curl -s -m 5 -H 'x-key: token' ${inside.address}/`)).toBe('the app heard token') }, 10_000)
-    const many = await says(`for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -m 8 -H "x-key: $i" ${inside.address}/ & done; wait`)
+    await vi.waitFor(async () => { expect(await says(`curl -s -m 5 -H 'x-key: token' ${inside?.address}/`)).toBe('the app heard token') }, 10_000)
+    const many = await says(`for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -m 8 -H "x-key: $i" ${inside?.address}/ & done; wait`)
     expect(many.match(/the app heard/g)).toHaveLength(10)
-    inside.close()
-    expect((await run(`curl -s -m 2 ${inside.address}/`)).ok).toBe(false)
+    inside?.close()
+    expect((await run(`curl -s -m 2 ${inside?.address}/`)).ok).toBe(false)
   }, 30_000)
 
   it('stand again when what works behind them ended', async () => {
