@@ -1,3 +1,0 @@
-# Isolated from the root server lockfile so the headless runtime never installs Vite/Solid dev tooling.
-packages:
-  - '.'

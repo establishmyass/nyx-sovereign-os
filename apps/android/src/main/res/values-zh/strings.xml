@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="new_chat">新对话</string>
+    <string name="talk">语音通话</string>
     <string name="settings_title">应用设置</string>
     <string name="connect_title">Nyx 在哪里？</string>
     <string name="connect_about">请输入你的服务器地址，也就是你在浏览器里打开的那个地址。</string>

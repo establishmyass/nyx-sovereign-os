@@ -50,31 +50,33 @@ def render_maskable(src_png: Path, out_path: Path, size: int = 512) -> None:
     canvas.save(out_path, format="PNG")
 
 
-def render_tray_mono(out_path: Path, size: int, color: tuple[int, int, int, int]) -> None:
+def render_one_color(out_path: Path, size: int, color: tuple[int, int, int]) -> None:
+    """Her outline with the eyes as holes, for places that use only the shape: the Mac's menu bar, and alerts on Android."""
     scale = 4
     ss = size * scale
-    img = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
+    shape = Image.new("L", (ss, ss), 0)
+    d = ImageDraw.Draw(shape)
     s = ss / 100.0
-    d.ellipse([14 * s, 18 * s, 86 * s, 86 * s], fill=color)
-    # Cut out twin expressive eye slits for crisp monochrome tray silhouette
-    d.ellipse([34 * s, 42 * s, 47 * s, 59 * s], fill=(0, 0, 0, 0))
-    d.ellipse([55 * s, 41 * s, 68 * s, 58 * s], fill=(0, 0, 0, 0))
-    img.resize((size, size), Image.Resampling.LANCZOS).save(out_path, format="PNG")
+    d.ellipse([14 * s, 18 * s, 86 * s, 86 * s], fill=255)
+    d.ellipse([34 * s, 42 * s, 47 * s, 59 * s], fill=0)
+    d.ellipse([55 * s, 41 * s, 68 * s, 58 * s], fill=0)
+    img = Image.new("RGBA", (size, size), (*color, 0))
+    img.putalpha(shape.resize((size, size), Image.Resampling.LANCZOS))
+    img.save(out_path, format="PNG")
 
 
 def main() -> None:
     shutil.copyfile(SVG_PATH, ROOT / "packages/web/app/icons/icon.svg")
     render_svg_to_png(SVG_PATH, ROOT / "packages/web/app/icons/icon-512.png", 512)
     render_svg_to_png(SVG_PATH, ROOT / "packages/web/app/icons/icon-192.png", 192)
-    render_svg_to_png(SVG_PATH, ROOT / "packages/web/app/icons/badge-96.png", 96)
+    render_one_color(ROOT / "packages/web/app/icons/badge-96.png", 96, (255, 255, 255))
     render_maskable(ROOT / "packages/web/app/icons/icon-512.png", ROOT / "packages/web/app/icons/maskable-512.png", 512)
 
     render_svg_to_png(SVG_PATH, ROOT / "apps/desktop/assets/icon.png", 512)
     render_svg_to_png(SVG_PATH, ROOT / "apps/desktop/assets/icon-mac.png", 512)
     render_svg_to_png(SVG_PATH, ROOT / "apps/desktop/assets/tray.png", 32)
-    render_tray_mono(ROOT / "apps/desktop/assets/trayTemplate.png", 22, (0, 0, 0, 255))
-    render_tray_mono(ROOT / "apps/desktop/assets/trayTemplate@2x.png", 44, (0, 0, 0, 255))
+    render_one_color(ROOT / "apps/desktop/assets/trayTemplate.png", 22, (0, 0, 0))
+    render_one_color(ROOT / "apps/desktop/assets/trayTemplate@2x.png", 44, (0, 0, 0))
 
     base = Image.open(ROOT / "apps/desktop/assets/icon.png").convert("RGBA")
     base.save(ROOT / "apps/desktop/assets/icon.ico", format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])

@@ -59,7 +59,7 @@ describe('the app', { timeout: 15_000 }, () => {
     expect(csp).toContain('script-src \'self\'')
     expect(csp).not.toContain('unsafe')
     expect(await page.text()).not.toMatch(/ style=| on\w+=|<script>/)
-    for (const screen of ['/activity', '/nyx', '/devices']) expect((await fetch(`${baseUrl}${screen}`, { headers })).status).toBe(200)
+    for (const screen of ['/activity', '/nyx', '/library']) expect((await fetch(`${baseUrl}${screen}`, { headers })).status).toBe(200)
 
     // The files hold nothing private, so the service worker can fetch them before the sign-in.
     const worker = await (await fetch(`${baseUrl}/sw.js`)).text()
