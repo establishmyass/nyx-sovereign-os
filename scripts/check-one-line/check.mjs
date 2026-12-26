@@ -179,12 +179,9 @@ try {
     ...(kind === 'older' ? sixQuestions : [
       ['What should she call you? (Enter to skip):', 'Sam'],
       ['Number (Enter to skip):', 'x'], ['or press Enter.', ''],
-      ['2 of 9', () => {}], ['Number (Enter to skip):', ''],
-      ['Token (Enter to skip):', ''],
+      ['[02/06]', () => {}], ['Number (Enter to skip):', ''],
       ['Number (Enter to skip):', ''],
-      ['"all" (Enter to skip):', '2'],
       ['Number (Enter to skip):', ''],
-      ['on or off (Enter to skip):', ''],
       ['leaves it as it is):', ''],
       ['Your domain (Enter to skip):', 'my server'], ['type only the name', ''],
       ['when you are done:', ''],
@@ -245,18 +242,25 @@ try {
   // ── The key, later. Stand-ins take the place of DeepSeek and Telegram here. ──
   const here = `http://${server.replace(/\.\d+$/, '.1')}`
   run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=${here}:4010/v1|' /opt/nyx/deploy/vps/.env && echo TELEGRAM_API_URL=${here}:4011 >> /opt/nyx/deploy/vps/.env && nyx start`)
-  const model1 = [['Number (Enter to skip):', '1'], ['DeepSeek key (Enter to go back):', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day [', '4']]
-  const telegram1 = [['Token (Enter to skip):', STANDIN_TOKEN], ['Waiting for you to press Start…', (screen) => { telegram.write(4242, `/start ${/luna_test_bot\?start=([\w-]+)/.exec(screen)?.[1]}`) }], ['What time is it for you now', '9:40'], ['add AM or PM', '9:40 PM']]
+  const model1 = [['Number (Enter to skip):', '1'], ['DeepSeek key (Enter to go back):', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day (0 = unlimited) [', '4']]
   const second = await talk('nyx setup', kind === 'older'
-    ? [['What should she call you?', ''], ...model1, ['Number (Enter to skip):', ''], ...telegram1, ['Number (Enter to skip):', ''], ['"all" (Enter to skip):', '2'], ['Number (Enter to skip):', ''], ['on or off (Enter to skip):', '3'], ['leaves it as it is):', ''], ['Your domain (Enter to skip):', ''], ['when you are done:', '']]
-    : [['when you are done:', '1'], ...model1, ['when you are done:', '3'], ...telegram1, ['when you are done:', '']], 240)
-  check(second.includes('She says: Hello from her.') && !second.includes(KEY) && !second.includes('wrong-key-123') && !second.includes(STANDIN_TOKEN), 'it tries the key and the bot, and never shows either')
-  check(run(`docker logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
+    ? [['What should she call you?', ''], ...model1, ['Number (Enter to skip):', ''], ['Number (Enter to skip):', ''], ['Number (Enter to skip):', ''], ['leaves it as it is):', ''], ['Your domain (Enter to skip):', ''], ['when you are done:', '']]
+    : [['when you are done:', '1'], ...model1, ['when you are done:', '']], 240)
+  check(second.includes('She says: Hello from her.') && !second.includes(KEY) && !second.includes('wrong-key-123'), 'it tries the key and never shows it')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
+  // Pair Telegram through the app's Connections/Setup flow (removed from streamlined 6-step CLI setup).
+  const paired = await call('/api/setup/telegram', { token: STANDIN_TOKEN })
+  check(paired.status === 200 && typeof paired.data.id === 'string' && typeof paired.data.link === 'string', 'the app starts Telegram pairing', paired.text)
+  const startCode = /start=([\w-]+)/.exec(paired.data.link)?.[1] ?? ''
+  const waitTelegram = call('/api/setup/telegram/wait', { id: paired.data.id })
+  await wait(300)
+  telegram.write(4242, `/start ${startCode}`)
+  const waited = await waitTelegram
+  check(waited.status === 200 && waited.data.step?.state === 'works', 'the app pairs Telegram and greets the owner', waited.text)
+  check(run(`docker logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
   const { data: nyx } = await call('/api/nyx')
   check(nyx.persona.ownerTitle === 'Sam' && nyx.models.dailyLimitUsd === 4 && nyx.outsideSteps === 'ask', 'the app shows the answers', nyx)
-  check((await call('/api/abilities')).data.abilities.find(({ id }) => id === 'home').isOn === (kind === 'older'), 'what the owner switched on in the setup is on, and nothing else')
-  check((await call('/api/crew')).data.playbooks.map(skill => skill.name).join() === 'Go through my mail', 'the skill from the setup is there')
+  check((await call('/api/abilities')).data.abilities.find(({ id }) => id === 'home').isOn === false, 'optional abilities stay off by default')
   for (const id of ['model', 'telegram']) check((await call('/api/setup/check', { id })).data.step?.state === 'works', `the app tries it too: ${id}`)
   telegram.write(4242, 'Are you there?')
   await until('Her answer in Telegram', () => telegram.sent.some(message => message.chatId === '4242' && message.text.includes('Hello from her.')))

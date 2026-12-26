@@ -86,6 +86,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.press('Go on without it')
 
     await page.sees('Give her something to do')
+    await page.sees('A brief every morning at 7:30')
     await page.run('document.querySelector(".setup .switch input").click()')
     await page.sees('She does something by herself already')
     await page.shot('03-first')
