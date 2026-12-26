@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { serveWorkspace } from '../src/door/worker.ts'
 import { DoorWorkspace, LocalWorkspace, type KeptFile, type Workspace } from '../src/index.ts'
 import { startDoorStandin, type DoorStandin } from './support/door-standin.ts'
@@ -171,5 +171,26 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     const file = await (await say(() => ({ head: { 'x-name': encodeURIComponent('../../a\u202Egpj.exe'), 'content-length': '3' }, body: 'abc' }))).open('x')
     expect(file?.name).toBe('.._.._a_gpj.exe')
     file?.content.destroy()
+  })
+})
+
+describe('her memory, seen from her workspace', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('stands behind her tools for it, also through a link', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'nyx-ws-'))
+    vi.stubEnv('NYX_HOME', join(folder, 'home'))
+    mkdirSync(join(folder, 'home', 'memory', 'bots', 'scout'), { recursive: true })
+    mkdirSync(join(folder, 'work'))
+    writeFileSync(join(folder, 'home', 'memory', 'bots', 'scout', 'a.md'), 'for Scout alone')
+    symlinkSync(join(folder, 'home', 'memory'), join(folder, 'work', 'link'))
+    const workspace = new LocalWorkspace({ root: join(folder, 'work') })
+    for (const path of [join(folder, 'home', 'memory', 'bots', 'scout', 'a.md'), 'link/bots/scout/a.md']) {
+      await expect(workspace.run('fs_read', { path })).rejects.toThrow('only your memory tools')
+      await expect(workspace.run('fs_write', { path, content: 'x' })).rejects.toThrow('only your memory tools')
+    }
+    expect(readFileSync(join(folder, 'home', 'memory', 'bots', 'scout', 'a.md'), 'utf8')).toBe('for Scout alone')
+    await workspace.close()
+    rmSync(folder, { recursive: true, force: true })
   })
 })

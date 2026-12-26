@@ -149,6 +149,17 @@ describe('a memory in files', () => {
     expect(memory.listGone()).toEqual([])
   })
 
+  it('starts without the folder when it can\'t be used, and catches up when it can', async () => {
+    const { id } = memory.remember({ content: 'Likes tea', category: 'preference' })
+    await again(() => { rmSync(home(), { recursive: true }); writeFileSync(home(), 'in the way') })
+    expect(memory.about().problems).toMatchObject([{ why: expect.stringContaining('can\'t be used') }])
+    memory.remember({ id, content: 'Likes water', category: 'preference' })
+    expect(known()).toEqual(['Likes water'])
+    await again(() => { rmSync(home()) })
+    expect(memory.about().problems).toEqual([])
+    expect(readFileSync(fileOf(id), 'utf8')).toContain('Likes water')
+  })
+
   it('says which file it can\'t use and leaves it alone', async () => {
     const { id } = memory.remember({ content: 'Likes tea', category: 'preference' })
     const place = fileOf(id)

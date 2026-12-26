@@ -92,7 +92,8 @@ export class MemoryFiles {
   /** Once at the start. The history looks at the files by itself then. */
   open(history: MemoryHistory | undefined): void {
     if (this.root === undefined) return
-    this.look()
+    // She starts without her files rather than not at all. The index has everything, and the owner hears what is wrong.
+    try { this.look() } catch (error) { this.found.push({ why: `The folder of her memory can't be used: ${error instanceof Error ? error.message : String(error)}` }) }
     this.history = history
     history?.begin()
   }

@@ -1953,6 +1953,7 @@ const ZH_PATTERNS = [
   [/^It holds a (.+), so she doesn't read it\. Keys belong under Settings, Saved keys\.$/, what => `里面含有密钥（${what}），所以她不会读取。密钥应保存在“设置 → 已保存的密钥”里。`],
   [/^It holds a (.+), so it stands in no file\. Take that out, and it gets one\.$/, what => `里面含有密钥（${what}），所以没有写成文件。删掉密钥后就会写入。`],
   [/^It is too long for one memory\. There is room for (\d+) bytes\.$/, n => `内容太长，放不进一条记忆，最多 ${n} 字节。`],
+  [/^The folder of her memory can't be used: (.+)$/s, why => `她的记忆文件夹无法使用：${why}`],
   [/^Its file could not be written: (.+)$/s, why => `文件无法写入：${why}`],
   [/^(\d+) of the things that she knows couldn't be written into files yet\. She has them all, and tries again at the next start\.$/, n => `她记得的内容里有 ${n} 条还没能写成文件。内容都在，下次启动时她会再试。`],
   [/^"(.*)" is no time that she can read\. Write it like (.+)\.$/, (time, example) => `她看不懂时间“${time}”。请写成 ${example}。`],

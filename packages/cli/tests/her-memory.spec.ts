@@ -1,8 +1,10 @@
+import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
 
@@ -123,6 +125,17 @@ describe('her memory, from the app and from her tools', () => {
     expect(await isOutside('c', { address: 'nyx://relations' })).toBe(true)
     expect(await isOutside('d', { address: `nyx://relations/${relation.id}` })).toBe(true)
     expect(await isOutside('e', { query: 'nothing like it' })).toBe(false)
+  })
+
+  it('reads the files anew from the command line, also beside her', async () => {
+    await call('/api/memories/save', { content: 'Likes tea', category: 'preference' })
+    const [name = ''] = readdirSync(join(home, 'memory', 'preference'))
+    const place = join(home, 'memory', 'preference', name)
+    writeFileSync(place, readFileSync(place, 'utf8').replace('tea', 'coffee'))
+    const nyx = async (...args: string[]): Promise<string> => (await promisify(execFile)(process.execPath, [join(import.meta.dirname, '..', 'dist', 'bin.js'), 'memory', ...args, '--home', home])).stdout
+    expect(await nyx('rebuild')).toContain('Read 1 things from the files')
+    expect(await nyx()).toContain(`Her memory is in ${join(home, 'memory')}: 1 files.\nGit keeps its history there.`)
+    expect(os.memory.listRecent()).toMatchObject([{ content: 'Likes coffee' }])
   })
 
   it('brings the files and their history back with a backup', async () => {
