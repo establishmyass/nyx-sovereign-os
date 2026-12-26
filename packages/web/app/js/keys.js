@@ -5,21 +5,6 @@ import { ask, chooseFrom, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { group, nothing, row } from './parts.js'
 
-/** Home Assistant, the program that many smart homes run on. @param {{ address: string, isSet: boolean }} home @param {() => unknown} refresh */
-export const homeRow = (home, refresh) => row({ title: 'Home Assistant', sub: 'Lights, heating and everything else at home', value: home.isSet ? 'Saved' : 'Set up', onclick: async () => {
-  const done = await ask({
-    title: 'Home Assistant',
-    about: 'In Home Assistant, open your profile, then Security, and make a long-lived access token. She tries it first. Leave the address empty to stop using it.',
-    fields: [
-      h('div', {}, h('label', { for: 'home-address' }, 'Address'), h('input', { id: 'home-address', type: 'text', name: 'address', inputmode: 'url', autocapitalize: 'none', autocomplete: 'off', placeholder: 'http://192.168.1.20:8123', value: home.address })),
-      h('div', {}, h('label', { for: 'home-token' }, home.isSet ? 'New token, or empty to keep the one from before' : 'Token'), h('input', { id: 'home-token', type: 'password', name: 'token', autocomplete: 'off' })),
-    ],
-    action: 'Save',
-    submit: async form => { toast((await call('/api/keys/home', { address: form.get('address'), token: form.get('token') })).words) },
-  })
-  if (done) await refresh()
-} })
-
 /** @param {() => boolean} isClosed */
 export function keysPage(isClosed) {
   const body = h('div.stack', {}, nothing('Looking…'))
@@ -50,14 +35,13 @@ export function keysPage(isClosed) {
 
   async function refresh() {
     try {
-      const { keys, onServer, hers, home } = await call('/api/keys')
+      const { keys, onServer, hers } = await call('/api/keys')
       if (isClosed()) return
       body.replaceChildren(
         group('', [
           keys.length === 0 ? nothing('No key is saved here yet.') : keys.map((/** @type {any} */ key) => line(key, () => open(key))),
           row({ title: 'Add a key', onclick: () => write() }),
         ], { note: 'They are stored encrypted on your server. Nobody can read them here, not even you.' }),
-        group('Smart home', [homeRow(home, refresh)]),
         onServer.length === 0 ? '' : group('From the settings file on your server', onServer.map((/** @type {any} */ key) => line(key, () => write(key))), { note: 'One that you save here goes before the one in the file.' }),
         hers.length === 0 ? '' : group('Kept for something else', hers.map((/** @type {string} */ label) => row({ title: h('span', { dir: 'auto' }, t(label)) })), { note: 'These go when you remove what they belong to.' }),
       )

@@ -26,7 +26,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
       name: 'tool_search',
       description: `Get more tools: with the name of an ability, such as "mail", all of its tools, and with a few words about what you want to do, the ones that fit best. You can use them from your next step on, unless \`missing\` says what one still needs. Without a query you get everything that you can do, with what is connected and what is missing.`,
       parameters: {
-        query: { type: 'string', description: 'The name of an ability or a tool, or a few English words, such as "turn off a light".' },
+        query: { type: 'string', description: 'The name of an ability or a tool, or a few English words, such as "count my workouts".' },
         limit: { type: 'integer', description: '10 without it, 25 at most.' },
       },
       execute: async (args, callCtx) => {
@@ -67,7 +67,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
       name: 'vault_status',
       description: 'See which keys for AI models, search, chat apps and services are saved, without their values. The owner adds one in the app under Settings, Saved keys. Mailboxes and logins for websites aren\'t among them.',
       parameters: {
-        keys: { type: 'array', items: { type: 'string' }, description: 'Ask for these names, such as the key of a tool that you made. Without it, all that Nyx knows by name.' },
+        keys: { type: 'array', items: { type: 'string' }, description: 'Ask for these names, such as the key of a plugin. Without it, all that Nyx knows by name.' },
       },
       execute: (args) => {
         const targetKeys = Array.isArray(args.keys) && args.keys.length > 0

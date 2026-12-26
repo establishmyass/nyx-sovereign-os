@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/forge",
   "version": "4.1.0",
-  "description": "Live hot-mounted custom_* tool forge with vault secret templating, redaction, latency EMA, and Library Drift auto-quarantine.",
+  "description": "Mail and calendars, plugins (MCP), services with a key, and drafts that wait for a yes.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

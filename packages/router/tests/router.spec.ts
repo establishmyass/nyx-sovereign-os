@@ -183,4 +183,36 @@ describe('@nyx-os/router', () => {
     expect(coord.primaryRoute.startsWith('deepseek/')).toBe(true)
     expect(coord.fallbackRoute.startsWith('deepseek/')).toBe(true)
   })
+
+  it('leads away from a model on the owner\'s computer, also in setups that were saved', async () => {
+    const { ModelUsageLedger } = await import('../src/index.ts')
+    const { DatabaseSync } = await import('node:sqlite')
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const folder = mkdtempSync(`${(await import('node:os')).tmpdir()}/nyx-router-`)
+    const path = `${folder}/router.sqlite`
+    const routes = (ledger: InstanceType<typeof ModelUsageLedger>): Record<string, unknown> => Object.fromEntries(ledger.listRoleRoutes().map(({ role, primaryRoute, fallbackRoute, priority }) => [role, [primaryRoute, fallbackRoute, priority]]))
+    try {
+      new ModelUsageLedger(path).close()
+      const db = new DatabaseSync(path)
+      const set = db.prepare('INSERT OR REPLACE INTO role_routes (role, primary_route, fallback_route, priority, updated_at) VALUES (?, ?, ?, ?, 1)')
+      set.run('coordinator', 'deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro', 'cost')
+      set.run('companion', 'pc-gpu/qwen4-32b', 'pc-gpu/qwen4-32b', 'sovereign-local')
+      set.run('coder', 'pc-gpu/qwen4-32b', 'zai/glm-5.4', 'pc-gpu-preferred')
+      set.run('private-local', 'pc-gpu/qwen4-32b', 'pc-gpu/qwen4-32b', 'sovereign-local')
+      db.prepare("INSERT INTO routing_profiles (id, name, roles_json, updated_at) VALUES ('mine', 'Mine', ?, 1)").run(JSON.stringify({ coordinator: { primaryRoute: 'pc-gpu/a', fallbackRoute: 'xai/grok-4.7', priority: 'pc-gpu-preferred' }, 'private-local': { primaryRoute: 'pc-gpu/a', fallbackRoute: 'pc-gpu/a', priority: 'sovereign-local' } }))
+      db.close()
+      const ledger = new ModelUsageLedger(path)
+      const now = routes(ledger)
+      expect(now.coordinator).toEqual(['deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro', 'cost'])
+      expect(now.companion).toEqual(['deepseek/deepseek-flash', 'anthropic/claude-sonnet-5-5', 'balanced'])
+      expect(now.coder).toEqual(['zai/glm-5.4', 'zai/glm-5.4', 'balanced'])
+      expect(Object.keys(now)).not.toContain('private-local')
+      ledger.applyRoutingProfile('mine')
+      expect(routes(ledger)).toEqual({ ...now, coordinator: ['xai/grok-4.7', 'xai/grok-4.7', 'balanced'] })
+      expect(JSON.stringify(ledger.listRoutingProfiles())).not.toMatch(/pc-gpu|private-local|sovereign-local/)
+      ledger.close()
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
 })

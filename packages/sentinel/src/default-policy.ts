@@ -6,9 +6,6 @@
 
 import type { PolicyChoice, PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
 
-/** Home Assistant domains where a wrong call is harmless and easy to undo. A scene isn't one, because it can open a lock. */
-const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player']
-
 /** Four-tier autonomy preset identifiers aligned with `nyx setup` and Settings UI. */
 export type AutonomyPresetId = 'ask-first' | 'approve-for-me' | 'turbo' | 'full-access'
 
@@ -58,7 +55,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'turbo',
     label: 'Turbo',
-    summary: 'Run commands, edit files, manage tools, and send routine messages autonomously; still ask before spending money or controlling other computers.',
+    summary: 'Run commands, edit files, add plugins, and send routine messages autonomously; still ask before spending money or controlling other computers.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -107,7 +104,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
       // A project's own hooks run with a commit, and with a change of branch.
       { toolPattern: '^git_ops$', argEquals: { op: ['commit'] } },
       { toolPattern: '^git_ops$', argEquals: { op: ['branch'] }, argPresent: ['branch'] },
-      // Any other tool that starts a shell, such as a `custom_*` shell template.
+      // Any other tool that starts a shell.
       { toolPattern: '', runsCommands: true },
     ],
     reason: 'She wants to run a command on the server.',
@@ -123,13 +120,12 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
   {
     id: 'tools',
-    label: 'Add tools and plugins',
+    label: 'Add plugins',
     defaultAction: 'ask',
     rules: [
-      { toolPattern: '^(?:forge_create_tool|mcp_connect_server)$' },
-      { toolPattern: '^forge_toggle_tool$', argEquals: { enabled: [true] } },
+      { toolPattern: '^mcp_connect_server$' },
     ],
-    reason: 'She wants to add a tool or plugin that can act on its own.',
+    reason: 'She wants to add a plugin that can act on its own.',
   },
   {
     id: 'messages',
@@ -177,15 +173,12 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
   {
     id: 'devices',
-    label: 'Control your other computers, and locks and alarms at home',
+    label: 'Control your other computers and devices',
     defaultAction: 'ask',
     rules: [
       { toolPattern: '^(?:ssh_exec|mesh_dispatch|mesh_register_node|mesh_remove_node)$' },
-      { toolPattern: '^mesh_iot_control$', argEquals: { mode: ['list_states', 'get_state'] }, exempt: true },
-      { toolPattern: '^mesh_iot_control$', argEquals: { domain: LOW_RISK_HOME_DOMAINS }, exempt: true },
-      { toolPattern: '^mesh_iot_control$' },
     ],
-    reason: 'She wants to control another computer or a device in your home.',
+    reason: 'She wants to control another computer or device of yours.',
   },
   {
     id: 'own-requests',

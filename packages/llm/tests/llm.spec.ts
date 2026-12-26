@@ -297,9 +297,9 @@ describe('@nyx-os/llm', () => {
     expect(seenModels).toEqual(['deepseek-flash', 'deepseek-chat', 'deepseek-chat'])
   })
 
-  it('knows 27 providers, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {
+  it('knows 26 providers, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {
     const { PROVIDER_PRESETS, findProviderPreset } = await import('../src/index.ts')
-    expect(PROVIDER_PRESETS.length).toBe(27)
+    expect(PROVIDER_PRESETS.length).toBe(26)
     expect(findProviderPreset('zai')?.apiKeyEnvs).toContain('ZAI_API_KEY')
     expect(findProviderPreset('volcengine-coding')?.supportsLiveModels).toBe(false)
 

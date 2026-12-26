@@ -21,7 +21,7 @@ describe('@nyx-os/mesh', () => {
     }
   })
 
-  it('takes a signed sign of life from a computer that runs a model', async () => {
+  it('takes a signed sign of life, and nothing about models from a program of before', async () => {
     kernel = new NyxKernel()
     const vault = new CredentialsVault({ homeDir: '/tmp/nyx-mesh-test-vault-none', env: { SOVEREIGN_MESH_SECRET: 'mesh-secret-42' } })
     http = new NyxHttpServer({ host: '127.0.0.1', port: 0, authToken: 'admin-tok' })
@@ -32,30 +32,21 @@ describe('@nyx-os/mesh', () => {
 
     const mesh = await kernel.mount(new NyxMeshService({ dbPath: ':memory:' }))
     await http.listen()
-    expect(tools.list().length).toBe(5)
+    expect(tools.list().length).toBe(4)
 
-    const unauth = await fetch(`${http.baseUrl}/nyx/mesh/heartbeat`, {
+    const beat = (headers: Record<string, string>): Promise<number> => fetch(`${http?.baseUrl}/nyx/mesh/heartbeat`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: 'home-pc' }),
-    })
-    expect(unauth.status).toBe(401)
-
-    const ok = await fetch(`${http.baseUrl}/nyx/mesh/heartbeat`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer mesh-secret-42' },
-      body: JSON.stringify({
-        id: 'home-pc',
-        name: 'RTX 5090 Rig',
-        platform: 'windows',
-        status: 'online',
-        telemetry: { gpuAvailable: true, llmEndpoint: 'http://127.0.0.1:21434/v1', llmModels: ['qwen3-32b'] },
-      }),
-    })
-    expect(ok.status).toBe(200)
-    expect(mesh.listOnlinePcGpuNodes()).toHaveLength(1)
-    expect(mesh.listOnlinePcGpuNodes()[0]?.models).toEqual(['qwen3-32b'])
-
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ id: 'home-pc', name: 'RTX 5090 Rig', platform: 'windows', status: 'online', telemetry: { gpuAvailable: true, llmEndpoint: 'http://127.0.0.1:21434/v1', llmModels: ['qwen3-32b'] } }),
+    }).then(res => res.status)
+    expect(await beat({})).toBe(401)
+    expect(await beat({ authorization: 'Bearer mesh-secret-42' })).toBe(200)
+    expect(mesh.listNodes()).toMatchObject([{ id: 'home-pc', name: 'RTX 5090 Rig', platform: 'windows', status: 'online', telemetryJson: '{}' }])
+    const { output } = await tools.invoke('mesh_list_nodes', {}, { sessionId: 's', actor: 'owner' })
+    expect(output).toContain('RTX 5090 Rig')
+    expect(output).not.toMatch(/qwen3|telemetry/)
+    // It only paired, so nobody can run a command there.
+    expect((await tools.invoke('mesh_dispatch', { nodeId: 'home-pc', command: 'ls' }, { sessionId: 's', actor: 'owner' })).ok).toBe(false)
   })
 
   it('pairs each PC with a code that works once and a key of its own', async () => {

@@ -1,6 +1,6 @@
 /**
- * Safe SSH remote dispatch, HMAC-signed webhook device dispatch, Home Assistant IoT
- * integration, and constant-time heartbeat verification for Sovereign Mesh.
+ * Safe SSH remote dispatch, HMAC-signed webhook device dispatch, and constant-time
+ * heartbeat verification for Sovereign Mesh.
  * @module @nyx-os/mesh/dispatch
  */
 
@@ -9,12 +9,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { NyxError } from '@nyx-os/kernel'
 import { matchCatastrophicBlock, redactSecrets } from '@nyx-os/sentinel'
-import type {
-  IotControlInput,
-  IotControlResult,
-  MeshDispatchResult,
-  MeshNodeRecord,
-} from './types.ts'
+import type { MeshDispatchResult, MeshNodeRecord } from './types.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -22,11 +17,6 @@ const execFileAsync = promisify(execFile)
  * Strict `[user@]host[:port]` grammar preventing SSH option smuggling (cannot start with `-`).
  */
 export const SSH_ENDPOINT_PATTERN = /^(?:[a-zA-Z0-9_][a-zA-Z0-9._-]*@)?[a-zA-Z0-9][a-zA-Z0-9._-]*(?::(\d{1,5}))?$/
-
-const HA_DOMAIN_PATTERN = /^[a-z][a-z0-9_]{1,40}$/
-const HA_ENTITY_PATTERN = /^[a-z][a-z0-9_]{1,40}\.[a-z0-9_]{1,80}$/
-
-export const NO_HOME = 'Home Assistant isn\'t connected, so there is no way to the smart home. The owner adds its address and a token in the app under Settings, Saved keys, Smart home.'
 
 /** Raised on invalid device IDs, endpoints, protocols, or unsafe dispatch inputs. */
 export class MeshError extends NyxError {
@@ -279,121 +269,5 @@ export async function dispatchWebhookDevice(
       output: scrubSecrets(message, usedSecrets),
       truncated: false,
     }
-  }
-}
-
-/**
- * Query or control a Home Assistant instance through its REST API with token redaction.
- * @param input - requested IoT mode (`list_states`, `get_state`, or `call_service`).
- * @param haUrl - base Home Assistant URL (e.g. `http://homeassistant.local:8123`).
- * @param haToken - long-lived Home Assistant bearer token.
- * @param options - timeout, byte cap, and abort signal.
- * @returns normalized IoT control result.
- */
-export async function executeHomeAssistant(
-  input: IotControlInput,
-  haUrl: string | undefined,
-  haToken: string | undefined,
-  options: Pick<MeshDispatchOptions, 'timeoutMs' | 'maxResponseBytes' | 'signal'>,
-): Promise<IotControlResult> {
-  if (haUrl === undefined || haUrl.trim().length === 0 || haToken === undefined || haToken.trim().length === 0) {
-    return {
-      ok: false,
-      status: 0,
-      output: NO_HOME,
-      truncated: false,
-    }
-  }
-  let base: URL
-  try {
-    base = new URL(haUrl.trim().replace(/\/+$/, ''))
-  } catch (error) {
-    throw new MeshError(`Invalid HOME_ASSISTANT_URL: ${error instanceof Error ? error.message : String(error)}`, 'MESH_INVALID_ENDPOINT')
-  }
-  if (base.protocol !== 'http:' && base.protocol !== 'https:') {
-    throw new MeshError(`Disallowed Home Assistant protocol "${base.protocol}". Only http: and https: are allowed.`, 'MESH_INVALID_ENDPOINT')
-  }
-
-  const headers: Record<string, string> = {
-    authorization: `Bearer ${haToken.trim()}`,
-    'content-type': 'application/json',
-  }
-  const usedSecrets = [haToken.trim()]
-
-  let targetUrl: string
-  let method: 'GET' | 'POST' = 'GET'
-  let body: string | undefined
-
-  if (input.mode === 'list_states') {
-    targetUrl = `${base.toString().replace(/\/+$/, '')}/api/states`
-  } else if (input.mode === 'get_state') {
-    const entityId = input.entityId?.trim() ?? ''
-    if (!HA_ENTITY_PATTERN.test(entityId)) {
-      throw new MeshError(`Invalid Home Assistant entityId "${entityId}". Expected format like light.desk.`, 'MESH_INVALID_INPUT')
-    }
-    targetUrl = `${base.toString().replace(/\/+$/, '')}/api/states/${encodeURIComponent(entityId)}`
-  } else if (input.mode === 'call_service') {
-    const domain = input.domain?.trim() ?? ''
-    const service = input.service?.trim() ?? ''
-    if (!HA_DOMAIN_PATTERN.test(domain) || !HA_DOMAIN_PATTERN.test(service)) {
-      throw new MeshError(`Invalid Home Assistant domain/service "${domain}.${service}".`, 'MESH_INVALID_INPUT')
-    }
-    targetUrl = `${base.toString().replace(/\/+$/, '')}/api/services/${encodeURIComponent(domain)}/${encodeURIComponent(service)}`
-    method = 'POST'
-    const paramEntity = input.entityId?.trim()
-    const dataEntityRaw = input.data && typeof input.data === 'object' ? (input.data as Record<string, unknown>).entity_id : undefined
-    const dataEntity = typeof dataEntityRaw === 'string' ? dataEntityRaw.trim() : undefined
-    if (paramEntity && dataEntity && paramEntity !== dataEntity) {
-      throw new MeshError(`Conflicting Home Assistant entity_id: "${paramEntity}" vs "${dataEntity}".`, 'MESH_INVALID_INPUT')
-    }
-    const effectiveEntity = paramEntity || dataEntity
-    if (effectiveEntity && !HA_ENTITY_PATTERN.test(effectiveEntity)) {
-      throw new MeshError(`Invalid Home Assistant entityId "${effectiveEntity}". Expected format like light.desk.`, 'MESH_INVALID_INPUT')
-    }
-    body = JSON.stringify({
-      ...input.data,
-      ...(effectiveEntity === undefined ? {} : { entity_id: effectiveEntity }),
-    })
-  } else {
-    throw new MeshError(`Unsupported Home Assistant mode "${String(input.mode)}".`, 'MESH_INVALID_INPUT')
-  }
-
-  try {
-    const res = await fetchWithTimeout(
-      targetUrl,
-      { method, headers, ...(body === undefined ? {} : { body }) },
-      options.timeoutMs,
-      options.signal,
-    )
-    const raw = await res.text()
-    let formatted = raw
-    if (res.ok && input.mode === 'list_states') {
-      try {
-        const parsed: unknown = JSON.parse(raw)
-        if (Array.isArray(parsed)) {
-          const domainFilter = input.domain?.trim().toLowerCase()
-          const compact = parsed
-            .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
-            .filter((item) => {
-              if (!domainFilter) return true
-              const id = typeof item.entity_id === 'string' ? item.entity_id : ''
-              return id.toLowerCase().startsWith(`${domainFilter}.`)
-            })
-            .slice(0, 50)
-            .map(item => ({
-              entity_id: typeof item.entity_id === 'string' ? item.entity_id : '',
-              state: typeof item.state === 'string' ? item.state : String(item.state ?? ''),
-            }))
-          formatted = JSON.stringify(compact)
-        }
-      } catch (error) {
-        void error
-      }
-    }
-    const bounded = truncateUtf8Bytes(scrubSecrets(formatted, usedSecrets), options.maxResponseBytes)
-    return { ok: res.ok, status: res.status, output: bounded.text, truncated: bounded.truncated }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    return { ok: false, status: 0, output: scrubSecrets(message, usedSecrets), truncated: false }
   }
 }
