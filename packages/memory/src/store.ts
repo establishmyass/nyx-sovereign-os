@@ -25,8 +25,6 @@ import {
   AVATAR_SHAPES,
   DEFAULT_PERSONA_PROFILE,
   DEFAULT_PRIMARY_AVATAR,
-  EARLIER_CHARACTERS,
-  EARLIER_TITLE,
 } from './persona.ts'
 import { LearnedStore } from './learned.ts'
 import { detectEmbeddedSecret, detectMemoryPoisoning, MemoryPoisoningError, MemorySecretError } from './secret-guard.ts'
@@ -54,7 +52,6 @@ import type {
   MemorySearchQuery,
   MemoryTrustTier,
   MemoryUpsertInput,
-  PersonaArchetype,
   PersonaProfile,
   PersonaProfilePatch,
 } from './types.ts'
@@ -1240,23 +1237,18 @@ export class PersonalMemoryStore {
   getPersona(defaults?: PersonaProfilePatch): PersonaProfile {
     this.ensureOpen()
     const row = this.db.prepare('SELECT * FROM persona_profile WHERE id = ?').get('default') as SqlRow | undefined
-    const earlierOf = (id: string): Pick<PersonaProfile, 'earlier'> => Object.hasOwn(EARLIER_CHARACTERS, id) ? { earlier: EARLIER_CHARACTERS[id as PersonaArchetype] } : {}
-    // That name came with the character. Nobody chose it for themselves.
-    const titleOf = (title: string): string => title === EARLIER_TITLE ? '' : title
     if (row !== undefined) {
       return {
         agentName: asString(row.agent_name, DEFAULT_PERSONA_PROFILE.agentName),
-        ownerTitle: titleOf(asString(row.owner_title)),
+        ownerTitle: asString(row.owner_title),
         customCharter: asString(row.custom_charter),
-        ...earlierOf(asString(row.archetype)),
         updatedAt: asNumber(row.updated_at, 0),
       }
     }
     return {
       agentName: defaults?.agentName?.trim() || DEFAULT_PERSONA_PROFILE.agentName,
-      ownerTitle: titleOf(defaults?.ownerTitle?.trim() ?? ''),
+      ownerTitle: defaults?.ownerTitle?.trim() ?? '',
       customCharter: defaults?.customCharter?.trim() ?? DEFAULT_PERSONA_PROFILE.customCharter,
-      ...earlierOf(defaults?.archetype ?? ''),
       updatedAt: 0,
     }
   }
