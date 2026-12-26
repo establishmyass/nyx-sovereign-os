@@ -81,7 +81,7 @@ describe('her memory, from the app and from her tools', () => {
     await use('memory_remember', { content: 'older', from: 'Anna', relation: 'sister of', to: 'Ben' })
     await call('/api/memories/save', { id: tea.id, content: 'Likes coffee', category: 'preference', scope: `private:${helper}` })
     const { folders, files, family } = await call('/api/memory/tree')
-    expect(folders.map(({ folder: name, onlyFor, count }: any) => [name, onlyFor, count])).toEqual([[`bots/${helper}/knowledge`, ['Scout'], 1], [`bots/${helper}/preference`, ['Scout'], 1], ['relations', [], 1]])
+    expect(folders.map(({ folder: name, onlyFor, count }: any) => [name, onlyFor, count])).toEqual([['relations', [], 1], [`bots/${helper}/knowledge`, ['Scout'], 1], [`bots/${helper}/preference`, ['Scout'], 1]])
     expect(files).toMatchObject({ folder: join(home, 'memory'), problems: [], hasHistory: true })
     expect(family).toEqual([{ id: 'primary', name: 'Nyx' }, { id: helper, name: 'Scout' }])
     const { items } = await call('/api/memory/folder?at=relations')
