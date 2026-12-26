@@ -181,7 +181,8 @@ The earlier view at `/cockpit` is gone. Its address leads into the app, which ha
 ### 4a. Sign-in
 
 - **First setup:** `./sovereignctl setup` (or `nyx setup`) in the terminal of the server. Choose a password, scan the QR code with an authenticator app, and save the ten recovery codes. No web page can do this.
-- **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days.- **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files. Afterwards `./sovereignctl setup` asks for a new password.
+- **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days.
+- **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files. Afterwards `./sovereignctl setup` asks for a new password.
 - **Guessing is slowed down:** 10 wrong tries per address, or 5 wrong codes with the right password from anywhere, mean a 15 minute wait. Nyx tells you about every new device, and about anyone who has your password but no code.
 - **Behind another proxy than the bundled Caddy:** set `NYX_TRUST_PROXY=true` only if nothing but that proxy can reach port 3080. Otherwise a visitor could fake their address.
 
@@ -224,7 +225,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ./sovereignctl logs workspace          # what happened in her workspace
 ./sovereignctl logs browser-vault      # why her browser is off, or when it started again
 ./sovereignctl logs sovereign          # tail live logs
-./sovereignctl setup                  # her domain, your password, and what she can use
+./sovereignctl setup                   # her domain, your password, and what she can use
 ./sovereignctl auth status             # devices and recovery codes
 curl -fsS http://127.0.0.1:3080/api/health
 ```

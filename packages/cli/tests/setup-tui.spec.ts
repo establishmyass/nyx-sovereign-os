@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { AUTONOMY_PRESETS } from '@nyx-os/sentinel'
+import { Questions } from '../src/setup-questions.ts'
 import { GO_BACK, interactiveConfirm, interactiveSelect, readMaskedLine, renderCard, renderSummaryBox, widthOf, wrap } from '../src/setup-tui.ts'
 
 /** What stands in the window after everything that was written, row by row. */
@@ -112,6 +113,15 @@ describe('the setup on a terminal', () => {
       expect(card.split('\n').filter(row => row.startsWith('│')).every(row => widthOf(row) === widthOf(card.split('\n')[1] ?? ''))).toBe(true)
     }
     expect(wrap('1. one two three', 9)).toEqual(['1. one', '   two', '   three'])
+  })
+
+  it('leaves the keyboard alone while she waits for somebody else, so that Ctrl-C ends the setup at once', async () => {
+    const input = new Terminal()
+    const questions = new Questions(input, new Terminal())
+    const domain = questions.ask('Your domain')
+    input.write(`nyx.example.com${ENTER}`)
+    expect(await domain).toBe('nyx.example.com')
+    expect(await questions.spin('Looking…', async () => input.isRaw)).toBe(false)
   })
 
   // While somebody still reads the keyboard, Node doesn't end, and the installer waits forever after "Finish".

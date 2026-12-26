@@ -148,7 +148,11 @@ async function say(text) {
 }
 const remembers = async () => (await call('/api/conversation?sessionId=check')).data.messages?.some(message => message.content === 'Hello from her.')
 
-/** The test certificates, before she starts for the first time. A second Caddy takes the place of the one who gives them out, and the domain leads to the server, as a real one does. */
+/**
+ * The test certificates, before she starts for the first time. A second Caddy takes the place of the one who gives them
+ * out, and the domain leads to the server, as a real one does. Git doesn't look at the changed Caddyfile, because server
+ * care leaves a server alone whose files were changed by hand.
+ */
 async function prepareDomain() {
   run(`cd /opt/nyx/scripts/check-one-line && docker run -d --restart unless-stopped --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${server} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data caddy:2-alpine`)
   root = await until('The test certificates', () => run('docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
@@ -157,6 +161,7 @@ async function prepareDomain() {
     for volume in sovereign_caddy_data sovereign_sovereign_data; do docker run --rm -v "$volume:/to" -v /tmp/root.crt:/root.crt:ro caddy:2-alpine cp /root.crt /to/test-root.crt; done
     echo NODE_EXTRA_CA_CERTS=/data/sovereign/test-root.crt >> /opt/nyx/deploy/vps/.env
     sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/Caddyfile
+    git -C /opt/nyx update-index --skip-worktree deploy/vps/Caddyfile
     cp /tmp/root.crt /usr/local/share/ca-certificates/nyx-check.crt && update-ca-certificates`)
 }
 

@@ -1,5 +1,8 @@
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Outside, type Json } from './outside/support/nyx.ts'
+import { BIN, Outside, type Json } from './outside/support/nyx.ts'
 
 describe('the first start of her program', () => {
   let nyx: Outside
@@ -32,6 +35,27 @@ describe('the first start of her program', () => {
     await nyx.start()
     expect((await nyx.get('/api/nyx')).models.dailyLimitUsd).toBe(0)
     expect(nyx.said).not.toMatch(/token|setup#/)
+  }, 30_000)
+
+  it.skipIf(process.platform === 'win32')('says how to go on when Ctrl-C ends the setup while it waits for the model', async () => {
+    let release = (): void => undefined
+    const model = createServer(() => { release() })
+    await new Promise<void>((done) => { model.listen(0, '127.0.0.1', done) })
+    const child = spawn(process.execPath, [BIN, 'setup', 'model'], { env: { PATH: process.env.PATH, NYX_HOME: nyx.home, DEEPSEEK_BASE_URL: `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1` } })
+    try {
+      let said = ''
+      child.stderr.on('data', (part: Buffer) => { said += part.toString() })
+      const isAsked = new Promise<void>((done) => { release = done })
+      child.stdin.write('1\na-key-that-is-long\n')
+      await isAsked
+      child.kill('SIGINT')
+      expect(await new Promise(done => child.once('close', done))).toBe(130)
+      expect(said).toContain('Go on at any time with: nyx setup')
+    } finally {
+      child.kill('SIGKILL')
+      model.closeAllConnections()
+      model.close()
+    }
   }, 30_000)
 
   it('leads somebody who lost everything back in: reset, and then the setup, but not while she runs', async () => {

@@ -252,7 +252,10 @@ case "$cmd" in
       if [ "$before_start" = no ]; then trap 'trap - EXIT; start_her' EXIT; fi
       compose --progress quiet stop sovereign
     fi
-    compose --progress quiet run --rm --no-deps sovereign node "$NYX_BIN" setup --no-hint "$@"
+    # Docker wants a terminal for the answers as soon as the words go to one, also when nobody can be asked.
+    no_tty=()
+    if [ ! -t 0 ]; then no_tty=(-T); fi
+    compose --progress quiet run --rm --no-deps ${no_tty[@]+"${no_tty[@]}"} sovereign node "$NYX_BIN" setup --no-hint "$@"
     if [ "$before_start" = no ]; then
       trap - EXIT
       start_her
