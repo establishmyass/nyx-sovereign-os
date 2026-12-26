@@ -5,13 +5,13 @@ import { face } from './face.js'
 import { AV_ACCS, AV_EXPRS, AV_PALETTES, AV_SHAPES } from './face-drawing.js'
 
 /** @type {Record<string, string>} */
-export const ANIMALS = { hexagon: 'Hex Vernier', circle: 'Gyroscope', crystal: 'Prism Pendulum', shield: 'Phase Shield', arch: 'Parabolic Arc', capsule: 'Resonator', squircle: 'Dial Plate', droplet: 'Gravity Drop', pebble: 'Eccentric Cam', cloud: 'Field Loop', starblob: 'Astrolabe', neko: 'Dipole Oscillator' }
+export const ANIMALS = { circle: 'Orb', droplet: 'Drop', cloud: 'Puff', squircle: 'Cube', starblob: 'Star', capsule: 'Clover', neko: 'Cub', pebble: 'Mochi', arch: 'Prism', shield: 'Dome', crystal: 'Wave', hexagon: 'Hex' }
 /** @type {Record<string, string>} */
-export const MOONS = { titanium: 'Titanium', arctic: 'Prussian Blue', ink: 'Deep Ink', crimson: 'Crimson', mint: 'Mint Lacquer', jade: 'Jade', porcelain: 'Porcelain', starlight: 'Silver Cyan', 'obsidian-gold': 'Obsidian Gold', sakura: 'Dark Sakura', amber: 'Copper Amber', mocha: 'Walnut' }
+export const MOONS = { porcelain: 'Chalk', amber: 'Nixie', crimson: 'Crimson', starlight: 'Ash Violet', arctic: 'Overcast', mint: 'Slate Cyan', mocha: 'Cocoa', 'obsidian-gold': 'Putty', sakura: 'Dusk', jade: 'Phosphor', titanium: 'Silver', ink: 'Midnight' }
 /** @type {Record<string, string>} */
-const EYES = { focused: 'Locked', cool: 'Static', attentive: 'Calibrated', curious: 'Probe', happy: 'Resonant', proud: 'Full Load', excited: 'Transit', wink: 'Yaw', mischievous: 'Perturb', surprised: 'Pulse', shy: 'Damped', sleepy: 'Idle' }
+const EYES = { attentive: 'Attentive', happy: 'Happy', curious: 'Curious', excited: 'Excited', wink: 'Wink', shy: 'Shy', sleepy: 'Sleepy', proud: 'Proud', surprised: 'Surprised', cool: 'Cool', focused: 'Focused', mischievous: 'Playful' }
 /** @type {Record<string, string>} */
-const EXTRAS = { none: 'Pure', visor: 'Vernier', antenna: 'Polar Axis', crescent: 'Eccentric Arc', halo: 'Precession Ring', headphones: 'Dipole Anchor', crown: 'Tri-Node', sprout: 'Vector Arrow' }
+const EXTRAS = { none: 'Pure', crescent: 'Cross Pin', halo: 'Glow Ring', sprout: 'Tuft', headphones: 'Headphones', visor: 'Glasses', antenna: 'Signal', crown: 'Ear Cap' }
 
 /** A face to begin with that no other helper has yet. @param {any[]} [taken] */
 export function freshLook(taken = []) {

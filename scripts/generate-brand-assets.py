@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate Nyx geometric-mechanical PNG/ICO brand assets from docs/pictures/nyx.svg."""
+"""Regenerate Nyx PNG/ICO brand assets from docs/pictures/nyx.svg."""
 from __future__ import annotations
 
 import shutil
@@ -23,27 +23,27 @@ def render_svg_to_png(svg_path: Path, out_path: Path, size: int) -> None:
         return
     except ImportError:
         pass
-    # Fallback: crisp Pillow geometric-mechanical emblem
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    # Fallback: crisp supersampled Pillow render of the Nyx orb icon
+    scale = 4
+    ss = size * scale
+    img = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    s = size / 100.0
-    d.ellipse([3 * s, 3 * s, 97 * s, 97 * s], fill=(11, 14, 20, 255), outline=(71, 85, 105, 255), width=max(1, int(1.4 * s)))
-    d.ellipse([6 * s, 6 * s, 94 * s, 94 * s], outline=(71, 85, 105, 165), width=max(1, int(0.8 * s)))
-    d.ellipse([17 * s, 17 * s, 83 * s, 83 * s], outline=(71, 85, 105, 140), width=max(1, int(0.8 * s)))
-    hex_pts = [(50 * s, 20 * s), (75 * s, 35 * s), (75 * s, 65 * s), (50 * s, 80 * s), (25 * s, 65 * s), (25 * s, 35 * s)]
-    d.polygon(hex_pts, fill=(22, 32, 50, 200), outline=(203, 213, 225, 255))
-    inner_pts = [(50 * s, 30 * s), (67 * s, 40 * s), (50 * s, 70 * s), (33 * s, 40 * s)]
-    d.polygon(inner_pts, fill=(34, 211, 238, 48), outline=(34, 211, 238, 255))
-    d.line([(19 * s, 50 * s), (31 * s, 50 * s)], fill=(203, 213, 225, 255), width=max(1, int(1.2 * s)))
-    d.line([(69 * s, 50 * s), (81 * s, 50 * s)], fill=(203, 213, 225, 255), width=max(1, int(1.2 * s)))
-    d.ellipse([40.5 * s, 40.5 * s, 59.5 * s, 59.5 * s], outline=(34, 211, 238, 190), width=max(1, int(1.0 * s)))
-    d.ellipse([45.8 * s, 45.8 * s, 54.2 * s, 54.2 * s], fill=(34, 211, 238, 255))
-    img.save(out_path, format="PNG")
+    s = ss / 100.0
+    d.rounded_rectangle([3 * s, 3 * s, 97 * s, 97 * s], radius=24 * s, fill=(22, 24, 32, 255), outline=(46, 49, 61, 255), width=max(1, int(1.5 * s)))
+    # Soft orb body
+    d.ellipse([18 * s, 21 * s, 82 * s, 83 * s], fill=(228, 222, 210, 255), outline=(43, 38, 36, 255), width=max(2, int(3.2 * s)))
+    # Expressive comic white eyes
+    d.ellipse([36 * s, 42 * s, 48 * s, 58 * s], fill=(248, 246, 240, 255), outline=(43, 38, 36, 255), width=max(2, int(2.6 * s)))
+    d.ellipse([54 * s, 41 * s, 66 * s, 57 * s], fill=(248, 246, 240, 255), outline=(43, 38, 36, 255), width=max(2, int(2.6 * s)))
+    # Crimson cross-pin accent
+    d.line([(24 * s, 29 * s), (34 * s, 39 * s)], fill=(196, 91, 97, 255), width=max(2, int(3.2 * s)))
+    d.line([(34 * s, 29 * s), (24 * s, 39 * s)], fill=(196, 91, 97, 255), width=max(2, int(3.2 * s)))
+    img.resize((size, size), Image.Resampling.LANCZOS).save(out_path, format="PNG")
 
 
 def render_maskable(src_png: Path, out_path: Path, size: int = 512) -> None:
-    canvas = Image.new("RGBA", (size, size), (11, 14, 20, 255))
-    inner_size = int(size * 0.72)
+    canvas = Image.new("RGBA", (size, size), (18, 19, 25, 255))
+    inner_size = int(size * 0.74)
     icon = Image.open(src_png).convert("RGBA").resize((inner_size, inner_size), Image.Resampling.LANCZOS)
     offset = (size - inner_size) // 2
     canvas.paste(icon, (offset, offset), icon)
@@ -51,13 +51,16 @@ def render_maskable(src_png: Path, out_path: Path, size: int = 512) -> None:
 
 
 def render_tray_mono(out_path: Path, size: int, color: tuple[int, int, int, int]) -> None:
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    scale = 4
+    ss = size * scale
+    img = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    s = size / 100.0
-    hex_pts = [(50 * s, 16 * s), (80 * s, 33 * s), (80 * s, 67 * s), (50 * s, 84 * s), (20 * s, 67 * s), (20 * s, 33 * s)]
-    d.polygon(hex_pts, outline=color)
-    d.ellipse([41 * s, 41 * s, 59 * s, 59 * s], fill=color)
-    img.save(out_path, format="PNG")
+    s = ss / 100.0
+    d.ellipse([14 * s, 18 * s, 86 * s, 86 * s], fill=color)
+    # Cut out twin expressive eye slits for crisp monochrome tray silhouette
+    d.ellipse([34 * s, 42 * s, 47 * s, 59 * s], fill=(0, 0, 0, 0))
+    d.ellipse([55 * s, 41 * s, 68 * s, 58 * s], fill=(0, 0, 0, 0))
+    img.resize((size, size), Image.Resampling.LANCZOS).save(out_path, format="PNG")
 
 
 def main() -> None:
