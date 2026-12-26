@@ -16,13 +16,13 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
 import { startDeepSeekStandin } from '../../../packages/llm/tests/support/deepseek-standin.ts'
+import { makeOwner } from '../../../scripts/make-owner.mjs'
 
 const [appFile = '', testFile = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-android-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
 /** The virtual phone finds this computer under the number, and gets the name for it. A web view wants a real name. */
 const NUMBER = '10.0.2.2'
 const HOST = 'nyx.example.com'
-const TOKEN = 'a-token-for-this-check-only'
 const PASSWORD = 'quiet moon over water'
 const APP = 'os.nyx.android'
 const folder = mkdtempSync(join(tmpdir(), 'nyx-android-'))
@@ -99,8 +99,10 @@ const model = await startDeepSeekStandin({
   },
 })
 const log = []
-const server = spawn(process.execPath, [join(import.meta.dirname, '../../../packages/cli/dist/bin.js'), 'up', '--port', String(PORT)], {
-  env: { ...process.env, NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, NYX_TRUST_PROXY: 'true', NYX_PUBLIC_URL: `https://${HOST}:8443`, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl },
+const nyx = join(import.meta.dirname, '../../../packages/cli/dist/bin.js')
+const owner = await makeOwner(process.execPath, [nyx, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'home') })
+const server = spawn(process.execPath, [nyx, 'up', '--port', String(PORT)], {
+  env: { ...process.env, NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_TRUST_PROXY: 'true', NYX_PUBLIC_URL: `https://${HOST}:8443`, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl },
 })
 for (const stream of [server.stdout, server.stderr]) stream.on('data', data => { log.push(String(data)) })
 
@@ -110,13 +112,12 @@ const api = async (path, body) => {
   cookie = /nyx_session=[^;]+/.exec(response.headers.get('set-cookie') ?? '')?.[0] ?? cookie
   return response.json()
 }
-let secret = ''
-let usedStep = 0
+let { usedStep } = owner
 /** Each code works once. */
 async function nextCode() {
   while (totpStep() <= usedStep) await wait(300)
   usedStep = totpStep()
-  return totpCode(secret, usedStep)
+  return totpCode(owner.secret, usedStep)
 }
 
 /** What the test on the phone may ask of this computer. */
@@ -197,10 +198,8 @@ const notices = () => shell(`dumpsys notification --noredact | grep -A60 'pkg=${
 
 try {
   await until('The start of the server', async () => (await api('/api/health')).ok)
-  const draft = await api('/api/auth/setup/start', { token: TOKEN })
-  secret = draft.secret
-  usedStep = totpStep()
-  await api('/api/auth/setup/finish', { token: TOKEN, draftId: draft.draftId, password: PASSWORD, code: totpCode(secret, usedStep), deviceName: 'The check' })
+  // This check needs a device of its own, to ask her things from elsewhere.
+  await api('/api/auth/sign-in', { password: PASSWORD, code: await nextCode(), deviceName: 'The check' })
   for (const [each, port] of [[front, 8443], [others[0], 8444], [others[1], 8446]]) await new Promise(done => each.listen(port, '0.0.0.0', done))
 
   await trustOnPhone()
