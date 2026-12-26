@@ -104,19 +104,19 @@ export interface RoleRoutePatch {
 export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] = [
   {
     role: 'coordinator',
-    primaryRoute: 'anthropic/claude-opus-5-5',
+    primaryRoute: 'anthropic/claude-opus-5-6',
     fallbackRoute: 'google/gemini-4-neon',
     priority: 'balanced',
   },
   {
     role: 'architect',
     primaryRoute: 'anthropic/claude-fable-5-2',
-    fallbackRoute: 'openai-codex/gpt-6.2-astra',
+    fallbackRoute: 'openai-codex/gpt-6.3-astra',
     priority: 'quality',
   },
   {
     role: 'coder',
-    primaryRoute: 'anthropic/claude-sonnet-5-5',
+    primaryRoute: 'anthropic/claude-sonnet-5-6',
     fallbackRoute: 'openai-codex/gpt-6.2-sol',
     priority: 'balanced',
   },
@@ -128,20 +128,20 @@ export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] =
   },
   {
     role: 'vision-gui',
-    primaryRoute: 'openai-codex/gpt-6.2-astra',
+    primaryRoute: 'openai-codex/gpt-6.3-astra',
     fallbackRoute: 'google/gemini-4-neon',
     priority: 'balanced',
   },
   {
     role: 'companion',
     primaryRoute: 'google/gemini-4-neon',
-    fallbackRoute: 'anthropic/claude-sonnet-5-5',
+    fallbackRoute: 'anthropic/claude-sonnet-5-6',
     priority: 'balanced',
   },
   {
     role: 'heartbeat-daemon',
     primaryRoute: 'deepseek/deepseek-flash',
-    fallbackRoute: 'google/gemini-3.8-flash',
+    fallbackRoute: 'google/gemini-helium',
     priority: 'cost',
   },
   {
