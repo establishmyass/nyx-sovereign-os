@@ -238,6 +238,7 @@ export function startClaude(replies: (body: Json, index: number) => Reply): Prom
     if (asked.headers['x-api-key'] === undefined) return { status: 401, refusal: 'x-api-key header is required' }
     const refusal = claudeProblem(asked, memory, dropped)
     if (refusal !== undefined) return { refusal }
+    if (reply.events !== undefined) return { events: reply.events }
     const { read, written, rest } = readCache(asked.body, memory)
     const before = (asked.body.messages as Json[]).flatMap(message => message.content as Json[])
     const events: Json[] = [{ type: 'message_start', message: { usage: { input_tokens: rest, cache_read_input_tokens: read, cache_creation_input_tokens: written } } }]
