@@ -50,7 +50,11 @@ func main() {
 		}
 		return
 	}
-	if err := errors.Join(becomeUser(), command(socket, os.Args[1], os.Args[2:])); err != nil {
+	err := becomeUser()
+	if err == nil {
+		err = command(socket, os.Args[1], os.Args[2:])
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -246,7 +250,10 @@ func run(socket string) error {
 	umask := syscall.Umask(0o077)
 	defer syscall.Umask(umask)
 	path := env("NYX_EGRESS_SETTINGS", "/data/egress/settings.json")
-	if err := errors.Join(giveFolders(filepath.Dir(path), filepath.Dir(socket)), becomeUser()); err != nil {
+	if err := giveFolders(filepath.Dir(path), filepath.Dir(socket)); err != nil {
+		return err
+	}
+	if err := becomeUser(); err != nil {
 		return err
 	}
 	doors, names, err := openListeners(env("NYX_EGRESS_DOORS", "app=127.0.0.1:3128, owner=127.0.0.1:3129"))

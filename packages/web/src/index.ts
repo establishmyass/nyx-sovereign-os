@@ -157,7 +157,14 @@ export class NyxWebService extends BaseNyxService {
             writeJson(res, 503, { ok: false, error: 'agent_unavailable' })
             return
           }
-          const id = decodeURIComponent(url.pathname.slice('/share/'.length)).split('/')[0] ?? ''
+          let decoded: string
+          try {
+            decoded = decodeURIComponent(url.pathname.slice('/share/'.length))
+          } catch {
+            writeText(res, 403, 'text/html; charset=utf-8', LINK_IS_OVER, { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" })
+            return
+          }
+          const id = decoded.split('/')[0] ?? ''
           const exp = Number(url.searchParams.get('exp') ?? '0')
           const sig = url.searchParams.get('sig') ?? ''
           const out = agent.verifyAndReadSharedArtifact(id, exp, sig)

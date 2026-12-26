@@ -76,8 +76,9 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
   const manifest = files.get('/manifest.webmanifest')
   if (page === undefined || worker === undefined || manifest === undefined) throw new Error('The app files are missing.')
 
-  const headers = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }
-  const offline = [...files.keys()].filter(path => !['/index.html', '/sw.js', '/manifest.webmanifest'].includes(path)).map(path => `/app${path}`)
+  const headers = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' }
+  const ROOT_ONLY = new Set(['/index.html', '/sw.js', '/manifest.webmanifest'])
+  const offline = [...files.keys()].filter(path => !ROOT_ONLY.has(path)).map(path => `/app${path}`)
   const workerBody = Buffer.from(`const VERSION = '${version}'\nconst FILES = ${JSON.stringify(offline)}\nconst SCREENS = ${JSON.stringify(APP_SCREENS)}\n${worker.body.toString('utf8')}`)
 
   const solidRoutes: Disposer[] = []
@@ -92,7 +93,7 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
           path,
           auth: 'required',
           handler: (_req, res) => {
-            res.writeHead(200, { ...headers, 'content-type': solidIndex.type, 'content-length': solidIndex.body.length, 'cache-control': 'no-cache', 'content-security-policy': APP_CSP, 'x-frame-options': 'DENY' })
+            res.writeHead(200, { ...headers, 'content-type': solidIndex.type, 'content-length': solidIndex.body.length, 'cache-control': 'no-cache', 'content-security-policy': APP_CSP })
             res.end(solidIndex.body)
           },
         }))
@@ -138,7 +139,7 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
       // The page holds nothing private, but a visit without a sign-in should lead to the sign-in.
       auth: 'required',
       handler: (_req, res) => {
-        res.writeHead(200, { ...headers, 'content-type': page.type, 'content-length': page.body.length, 'cache-control': 'no-cache', 'content-security-policy': APP_CSP, 'x-frame-options': 'DENY' })
+        res.writeHead(200, { ...headers, 'content-type': page.type, 'content-length': page.body.length, 'cache-control': 'no-cache', 'content-security-policy': APP_CSP })
         res.end(page.body)
       },
     })),
@@ -159,7 +160,8 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
       auth: 'anonymous',
       handler: (req, res, url) => {
         // Only names from the list that was read at the start can match, so no path leads anywhere else.
-        const file = files.get(url.pathname.slice('/app'.length))
+        const rel = url.pathname.slice('/app'.length)
+        const file = ROOT_ONLY.has(rel) ? undefined : files.get(rel)
         if (file === undefined) {
           res.writeHead(404, headers)
           res.end()

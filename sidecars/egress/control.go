@@ -177,7 +177,7 @@ func (r *router) lookUp(ctx context.Context, name string, isHerOwn bool) []strin
 	if err != nil {
 		return []string{}
 	}
-	if way, err := r.decide(door{name: "owner"}, host); err != nil || way.proxy != nil && !isHerOwn {
+	if way, err := r.decide(door{name: "owner", mayBeInside: true}, host); err != nil || way.proxy != nil && !isHerOwn {
 		return []string{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTime)

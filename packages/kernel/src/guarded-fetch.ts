@@ -43,8 +43,8 @@ export function isBlockedPrivateIp(ip: string): boolean {
   const groups = groupsOf(ip)
   const [a = 0, b = 0] = groups
   const four = (at: number): boolean => inside([groups[at] ?? 0, groups[at + 1] ?? 0].flatMap(group => [group >> 8, group & 255]))
-  // ::1 and ::, and IPv4 written as ::ffff:a.b.c.d or ::a.b.c.d
-  if (groups.slice(0, 5).every(group => group === 0) && (groups[5] === 0 || groups[5] === 0xffff)) return four(6)
+  // ::1 and ::, IPv4 written as ::ffff:a.b.c.d or ::a.b.c.d, and SIIT ::ffff:0:a.b.c.d
+  if (groups.slice(0, 4).every(group => group === 0) && ((groups[4] === 0 && (groups[5] === 0 || groups[5] === 0xffff)) || (groups[4] === 0xffff && groups[5] === 0))) return four(6)
   if (a === 0x64 && b === 0xff9b) return groups[2] !== 0 || four(6)
   if (a === 0x2002) return four(1)
   // Unique local, link local and multicast.
@@ -57,10 +57,31 @@ export function isLocalHost(name: string): boolean {
   return isIP(host) === 0 ? !host.includes('.') || /\.(?:localhost|local|internal|lan|home|intranet|home\.arpa)$/.test(host) : isBlockedPrivateIp(host)
 }
 
+const isHostersOwnV4 = (parts: readonly number[]): boolean => {
+  const [a = 0, b = 0, c = 0, d = 0] = parts
+  return (a === 169 && b === 254)
+    || (a === 168 && b === 63 && c === 129 && d === 16)
+    || (a === 100 && b === 100 && c === 100 && d === 200)
+}
+
 /** Where a hosting company keeps the keys of a server. Nothing of the owner's stands there. */
 export const isHostersOwn = (ip: string): boolean => {
-  const host = ip.toLowerCase()
-  return /^(?:::ffff:)?169\.254\./.test(host) || host.startsWith('::ffff:a9fe:') || host === '168.63.129.16' || host === '100.100.100.200' || host.startsWith('fd00:ec2:')
+  const clean = ip.toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '')
+  if (isIP(clean) === 4) return isHostersOwnV4(clean.split('.').map(Number))
+  if (isIP(clean) !== 6) return false
+  const groups = groupsOf(clean)
+  const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0] = groups
+  const four = (at: number): boolean => isHostersOwnV4([groups[at] ?? 0, groups[at + 1] ?? 0].flatMap(group => [group >> 8, group & 255]))
+  // IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), and SIIT IPv4-translated (::ffff:0:0:0/96)
+  if (a === 0 && b === 0 && c === 0 && d === 0 && ((e === 0 && (f === 0 || f === 0xffff)) || (e === 0xffff && f === 0))) return four(6)
+  // NAT64 well-known prefix (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+  if (a === 0x64 && b === 0xff9b && ((c === 0 && d === 0 && e === 0 && f === 0) || c === 1)) return four(6)
+  // 6to4 (2002::/16)
+  if (a === 0x2002) return four(1)
+  // AWS IPv6 IMDS (fd00:ec2::/32) and Oracle Cloud IPv6 IMDS (fd20:ce::254)
+  if (a === 0xfd00 && b === 0x0ec2) return true
+  if (a === 0xfd20 && b === 0x00ce && c === 0 && d === 0 && e === 0 && f === 0 && g === 0 && h === 0x0254) return true
+  return false
 }
 
 export function guardedLookup(isBlocked: (ip: string) => boolean, ask: typeof lookup = lookup): LookupFunction {
@@ -104,6 +125,7 @@ export interface GuardedRequest {
   readonly headers: Readonly<Record<string, string>>
   readonly body?: string
   readonly signal: AbortSignal
+  readonly redirect?: 'manual'
 }
 
 /** Like `fetch`, but a redirect comes back as it is, because whoever asks has to check where it leads. */
