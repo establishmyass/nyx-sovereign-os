@@ -31,7 +31,6 @@ import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
 import { OWN_SERVER, type NyxVoiceService } from '@nyx-os/voice'
-import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { OWNER } from './version-routes.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
@@ -309,18 +308,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         writeText(res, isAllowed ? 200 : 404, 'text/plain; charset=utf-8', isAllowed ? 'yes' : 'no')
       },
     }),
-
-    get('/api/computers', () => ({
-      computers: (kernel.get<NyxMeshService>('mesh')?.listNodes() ?? []).map(({ id, name, platform, lastSeenAt, telemetryJson }) => {
-        const { gpuAvailable, llmModels } = JSON.parse(telemetryJson || '{}') as { gpuAvailable?: boolean, llmModels?: string[] }
-        return { id, name, platform, lastSeenAt, isOnline: Date.now() - lastSeenAt < 90_000, models: gpuAvailable === true ? llmModels ?? [] : [] }
-      }),
-    })),
-    post('/api/computers/pair', () => {
-      wants(kernel, 'own-models')
-      return { code: kernel.require<NyxMeshService>('mesh').createPairingCode().code }
-    }),
-    post('/api/computers/remove', body => ({ removed: kernel.get<NyxMeshService>('mesh')?.removeNode(text(body.id)) ?? false })),
 
     get('/api/memories', (url) => {
       const query = url.searchParams.get('q')?.trim() ?? ''

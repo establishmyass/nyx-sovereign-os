@@ -1,0 +1,57 @@
+# What a driver has to do
+
+A driver is the part that touches one system. Each one is a file of its own here, and `driver.js` finds it by that name: `linux.js`, `mac.js`, `windows.js`. It exports one function, `openDriver()`, which gives back a `Driver` and starts nothing yet. As long as the file isn't there, the app doesn't show the switch. Helper files go into a folder beside it, such as `linux/`.
+
+`driver.js` holds the types. This file says what they mean. Everything that keeps the owner safe is in `desk.js` and is the same for all systems, so a driver decides nothing. It only has to tell the truth.
+
+| File | What it does |
+| --- | --- |
+| `messages.js` | The protocol. It is written down in `packages/slots/computer-protocol.json`. |
+| `link.js` | The WebSocket to the server: dials out, signs in, dials again |
+| `desk.js` | One session: the owner's hands, Escape twice, the time, the apps, the state of the screen, what came of a step |
+| `picture.js`, `keys.js` | PNG, cutting and comparing. Reading keys. |
+| `computer.js` | All of that put together, without Electron: `pair()` and `connectComputer()` |
+| `app.js`, `overlay.*` | The part in the desktop app: the switch, the key, the menu, the frame around the screen |
+
+## Rules
+
+- Nothing from npm, no compiled add-on, no Electron. Only Node and what the system brings.
+- After `signal` is aborted, not one more press or letter goes out. That is how the owner's hand wins.
+- What can't be read or done is an error with words for the owner or for her. Never make something up, and never say that it worked: `desk.js` looks at the screen before and after, and judges that itself.
+- One name for each app, the same in `apps`, `look`, `front` and `windows`. It is what the owner reads in the question.
+- All places are in one system of points over all screens, with the window managers' own numbers. `press` takes the same numbers that `look` gives.
+
+## The calls
+
+- **`missing()`** says what the owner has to install or allow, in one or two plain sentences, with the name of the package or the page of the settings. Empty when all is there. It is asked often, so it has to be quick. Hearing the owner's hands belongs to it: without that, no session begins.
+- **`apps()`** lists the apps that run with a window, and those that `open` can start.
+- **`listen(ears)`** resolves only once it really hears mouse and keyboard, in every app. Call `hand({ kind: 'move', by })` with the distance in points, `hand({ kind: 'press' })` for buttons and the wheel, and `hand({ kind: 'key', isEscape })` when a key goes down, not when it repeats. What the driver itself sends isn't the owner's hand and must not come here, so tell the two apart by the device, a flag or the sender. When hearing breaks off, call `deaf(why)`. The answer is a function that stops it.
+- **`look(apps, signal)`** describes the window in front. When its app isn't in `apps`, give the name of the app and no things, and best don't read them at all. Otherwise give what can be seen, in reading order: what can be pressed or filled, and short texts. `key` stays the same for the same thing. `takesSecret` marks a field for a password or a code, and its `value` isn't read. `hasKeyboard` marks the one that has the keyboard. At most 400 things are used. Aim for less than half a second.
+- **`windows`** in the answer of `look` is every window that can be seen, the one on top first, with menus, messages and panels too. It decides what a picture may show and which places may be pressed, so a window that is missing here is a leak. The windows of this very process with the title `OVERLAY_TITLE` get `isOverlay`. Where the system doesn't tell, leave `windows` out altogether, and let `shoot` give nothing but the window in front.
+- **`front(signal)`** is asked before each piece of 40 letters: the app that gets the keys now, and whether they would go where a password belongs. When nobody can say, `takesSecret` is true for a field of an unknown kind.
+- **`shoot(signal)`** gives the pixels as RGBA, or a PNG, and the area that they cover. Leave it out when the system has no way.
+- **`act(step, signal)`** does one step and resolves when it was sent. It throws when it didn't get through.
+  - `press` and `scroll` get the `thing`, the `point`, or both. Prefer the thing's own action for a plain press, and the point otherwise. Without a `point` something else lies over it, so then use only the thing's own action, or throw. `scroll` counts in screens, less than 0 for up.
+  - `focus` gives a field the keyboard, with the cursor at its end.
+  - `type` writes where the keyboard is, any letters of any language. A new line is Enter.
+  - `keys` is one key with others held. `keys.js` lists the names.
+  - `drag` goes from one point to the other with the button held, in several small moves.
+  - `open` starts an app or brings its window to the front.
+- **`letGo()`** releases every key and button that the driver holds. It comes after each stop.
+- **`close()`** ends what the driver started.
+
+## Trying it
+
+`tests/support/standin-driver.js` is a whole driver for a system that doesn't exist, and `tests/computer-desk.test.js` shows what `desk.js` does with it. A real driver can stand in its place:
+
+```js
+import { openDesk } from '../src/computer/desk.js'
+import { openDriver } from '../src/computer/linux.js'
+
+const desk = openDesk({ driver: await openDriver(), tell: console.log })
+const never = new AbortController().signal
+await desk.answer({ id: 1, do: 'open', session: 's', apps: ['Text Editor'], forMs: 60_000 }, never)
+console.log((await desk.answer({ id: 2, do: 'look', session: 's', picture: true, whole: false }, never)).ok)
+```
+
+A desktop without the app, such as one in a container, uses `pair()` and `connectComputer()` from `computer.js` in the same way.

@@ -19,6 +19,7 @@ import { registerAbilityRoutes } from './ability-routes.ts'
 import { registerAppFiles } from './app-files.ts'
 import { registerAppRoutes } from './app-routes.ts'
 import { registerBrowserRoutes } from './browser-routes.ts'
+import { registerComputerRoutes } from './computer-routes.ts'
 import { registerCrewRoutes } from './crew-routes.ts'
 import { registerFrontierRoutes } from './frontier-routes.ts'
 import { registerHomeRoutes } from './home-routes.ts'
@@ -65,6 +66,7 @@ const EVENTS = [
   'agent:learned',
   'goals:changed',
   'coding:changed',
+  'computer:changed',
 ]
 
 const LINK_IS_OVER = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>This link is over</title><style>:root{color-scheme:dark light}body{display:grid;place-content:center;min-height:90vh;margin:0;padding:20px;font:16px/1.6 system-ui,sans-serif;text-align:center;background:#0B0E14;color:#E2E8F0}h1{font-size:28px;letter-spacing:-.02em;margin:0 0 4px;color:#22D3EE}p{margin:0;color:#94A3B8}</style><h1>This link is over</h1><p>Ask the person who sent it for a new one.</p></html>'
@@ -186,6 +188,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerSetupRoutes(kernel, http),
       ...registerPlanRoutes(kernel, http),
       ...registerLibraryRoutes(kernel, http),
+      ...registerComputerRoutes(kernel, http),
       ...registerCrewRoutes(kernel, http),
       ...registerFrontierRoutes(kernel, http, maxBodyBytes),
       ...registerPluginRoutes(kernel, http),
