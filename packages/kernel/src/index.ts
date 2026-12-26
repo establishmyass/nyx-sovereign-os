@@ -28,7 +28,7 @@ export { answered } from './answered.ts'
 export { HiddenSecrets, findSecret, hideSecrets } from './hidden-secrets.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
-export { MACHINE_CHATS, isOwnerActor } from './chats.ts'
+export { MACHINE_CHATS, helperOfChat, isOwnerActor } from './chats.ts'
 export { AbilityRegistry, HOW_TO_SWITCH, offerAbility, putFirst, readSlotOrder, type Ability } from './abilities.ts'
 export { Slot, type FirstAnswer, type OwnersKey, type SlotMaker, type SlotOptions } from './slots.ts'
 export { KEPT_MS, VersionLog, atOnce, leaveNothing, type Change, type ChangedBy, type Gone, type Version } from './versions.ts'
@@ -45,6 +45,7 @@ export { DOMAIN_SETTING, chosenDomain, parseDomain, publicAddress } from './addr
 export {
   SystemPromptRegistry,
   type AssembledPrompt,
+  type PromptReader,
   type PromptSectionSpec,
   type RenderedPromptPart,
 } from './prompt.ts'
