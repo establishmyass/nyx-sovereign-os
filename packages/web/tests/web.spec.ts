@@ -121,14 +121,6 @@ describe('@nyx-os/web', () => {
     expect(header).toContain(`, k=${vapid.publicKeyBase64Url}`)
   })
 
-  it('returns 400 on malformed JSON bodies across Frontier API endpoints', async () => {
-    const res = await get('/api/autonomy/preset', { method: 'POST', body: '{not-valid-json' })
-    expect(res.status).toBe(400)
-    expect(await res.json()).toEqual({ ok: false, error: 'invalid_json' })
-    const arrRes = await get('/api/autonomy/preset', { method: 'POST', body: '["array"]' })
-    expect(arrRes.status).toBe(400)
-    expect(await arrRes.json()).toEqual({ ok: false, error: 'invalid_json' })
-
   it('answers 400 to a request that it can\'t read', async () => {
     for (const body of ['{not-valid-json', '["array"]']) {
       const res = await get('/api/autonomy/preset', { method: 'POST', body })
