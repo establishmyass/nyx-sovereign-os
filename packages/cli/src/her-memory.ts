@@ -18,18 +18,24 @@ export const memoryPlaces = (homeDir: string): Required<Pick<NyxMemoryOptions, '
  */
 export function chosenMeaning(settings: SettingsStore, vault: CredentialsVault): MeaningService | undefined {
   const { service, url = '', model = '' } = (settings.get(MEANING_SETTING) ?? {}) as { readonly service?: string, readonly url?: string, readonly model?: string }
-  const key = vault.resolve('OPENAI_API_KEY')
-  if (service === 'openai' && key !== undefined) return embeddings('OpenAI', vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1', 'text-embedding-3-small', key)
+  // The key is looked up each time, so that one that the owner deleted isn't used any more.
+  const key = (): string => {
+    const saved = vault.resolve('OPENAI_API_KEY')
+    if (saved === undefined) throw new Error('There is no key for OpenAI.')
+    return saved
+  }
+  if (service === 'openai') return embeddings('OpenAI', vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1', 'text-embedding-3-small', key)
   // The owner's own server never gets the key for OpenAI.
-  if (service === 'own' && url !== '') return embeddings('Your own server', url, model, '')
+  if (service === 'own' && url !== '') return embeddings('Your own server', url, model, () => '')
   return undefined
 }
 
-function embeddings(name: string, address: string, model: string, key: string): MeaningService {
+function embeddings(name: string, address: string, model: string, keyNow: () => string): MeaningService {
   const base = address.replace(/\/+$/, '')
   return {
     name: `${base} ${model}`,
     embed: async (text) => {
+      const key = keyNow()
       const response = await fetch(`${base}/embeddings`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(key === '' ? {} : { authorization: `Bearer ${key}` }) },

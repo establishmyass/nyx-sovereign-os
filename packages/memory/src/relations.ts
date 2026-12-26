@@ -170,6 +170,11 @@ export class RelationStore extends PlainShelf<RelationState> {
     return [...new Set(names.flatMap(({ name }) => this.about(String(name))?.relations.map(({ fromName, toName }) => (fromName === name ? toName : fromName).trim().toLowerCase()) ?? []).filter(name => name.length >= 2))]
   }
 
+  /** The names that no relation needs any more. A deleted one that comes back brings its own. */
+  dropNames(): void {
+    this.db.exec("DELETE FROM entities WHERE kind = 'entity' AND summary = '' AND id NOT IN (SELECT from_entity_id FROM entity_relations UNION SELECT to_entity_id FROM entity_relations UNION SELECT from_entity_id FROM past_relations UNION SELECT to_entity_id FROM past_relations)")
+  }
+
   record(id: string): EntityRelationRecord | undefined {
     const row = this.db.prepare(`${NAMED} WHERE r.id = ?`).get(id) as Row | undefined
     return row === undefined ? undefined : toRecord(row)

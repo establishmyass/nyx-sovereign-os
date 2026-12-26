@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
@@ -58,6 +59,14 @@ describe('her memory, from the app and from her tools', () => {
     expect(await finds()).toEqual([expect.stringContaining('Takes medication')])
     expect((await call('/api/memories?q=health')).memories).toMatchObject([{ content: 'Takes medication for the heart' }])
     expect(asked.every(({ path, key }) => path === '/openai/embeddings' && key === 'Bearer sk-standin')).toBe(true)
+
+    // The key is the one that counts now, so one that the owner took out isn't used any more.
+    os.vault.setSecret('OPENAI_API_KEY', 'sk-of-the-owner')
+    await finds()
+    expect(asked.at(-1)?.key).toBe('Bearer sk-of-the-owner')
+    os.vault.deleteSecret('OPENAI_API_KEY')
+    await finds()
+    expect(asked.at(-1)?.key).toBe('Bearer sk-standin')
 
     // A server of their own doesn't get the key of another one.
     const own = `http://127.0.0.1:${(service.address() as AddressInfo).port}/v1`
@@ -133,6 +142,13 @@ describe('her memory, from the app and from her tools', () => {
     expect(await isOutside('e', { query: 'nothing like it' })).toBe(false)
   })
 
+  it('keeps her file tools out of the folder, wherever her home is', async () => {
+    await call('/api/memories/save', { content: 'Likes tea', category: 'preference' })
+    const [name = ''] = readdirSync(join(home, 'memory', 'preference'))
+    expect(await use('fs_read', { path: join(home, 'memory', 'preference', name) })).toContain('only your memory tools')
+    expect(JSON.stringify(await use('fs_search', { path: home, query: 'Likes tea' }))).not.toContain(name)
+  })
+
   it('reads the files anew from the command line, also beside her', async () => {
     await call('/api/memories/save', { content: 'Likes tea', category: 'preference' })
     const [name = ''] = readdirSync(join(home, 'memory', 'preference'))
@@ -142,6 +158,11 @@ describe('her memory, from the app and from her tools', () => {
     expect(await nyx('rebuild')).toContain('Read 1 things from the files')
     expect(await nyx()).toContain(`Her memory is in ${join(home, 'memory')}: 1 files.\nGit keeps its history there.`)
     expect(os.memory.listRecent()).toMatchObject([{ content: 'Likes coffee' }])
+    // What can't stand in a file is named there, but not said.
+    const db = new DatabaseSync(join(home, 'state', 'memory.sqlite'))
+    db.exec("INSERT INTO memories (id, category, content, created_at, updated_at) VALUES ('mem_key', 'knowledge', 'The key is sk-1234567890abcdef1234567890abcdef', 1, 1)")
+    db.close()
+    expect(await nyx()).toMatch(/mem_key: It holds a (?!.*sk-1234)/)
   })
 
   it('brings the files and their history back with a backup', async () => {

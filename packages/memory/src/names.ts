@@ -22,6 +22,7 @@ export function settleNames(db: DatabaseSync, files: MemoryFiles, setting: strin
     if (row !== undefined && NOBODY_CHOSE.test(row.title.trim()) && (hasCharacter || row.title.trim() === setting?.trim())) db.exec("UPDATE persona_profile SET owner_title = '' WHERE id = 'default'")
     // Without a character there is nothing left to settle, so a title that is typed from now on is never looked at again.
     db.exec("UPDATE persona_profile SET archetype = 'none'")
-    files.setNote('names', 'settled')
+    // The command line doesn't know the setting, so the question stays open for the next start.
+    if (setting !== undefined) files.setNote('names', 'settled')
   })
 }

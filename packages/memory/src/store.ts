@@ -279,6 +279,10 @@ export interface MemoryStoreOptions {
   readonly titleSetting?: string | undefined
 }
 
+async function doesAnswer(service: MeaningService): Promise<boolean> {
+  try { return ((await service.embed('Nyx'))?.length ?? 0) > 0 } catch { return false }
+}
+
 const fingerprint = (text: string): string => createHash('sha256').update(plain(text)).digest('hex')
 
 /** What she knows: files that people can read, and an index of them for full text, vectors and relations. */
@@ -342,12 +346,15 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     this.files.setNote('meaning', service?.name ?? '')
   }
 
-  /** Let the service read what it hasn't read yet. It ends at the first one that fails, and goes on the next time. */
+  /** Let the service read what it hasn't read yet. It ends when the service doesn't answer, and goes on the next time. */
   async fillMeaning(): Promise<void> {
     const service = this.meaning
-    while (service !== undefined && this.meaning === service && !this.closed) {
-      const row = this.db.prepare('SELECT * FROM memories WHERE dense_embedding IS NULL AND superseded_by IS NULL ORDER BY updated_at DESC LIMIT 1').get() as SqlRow | undefined
-      if (row === undefined || !await this.readMeaning(rowToMemory(row))) return
+    if (service === undefined || this.closed) return
+    for (const { id } of this.db.prepare('SELECT id FROM memories WHERE dense_embedding IS NULL AND superseded_by IS NULL ORDER BY updated_at DESC').all() as SqlRow[]) {
+      const row = this.meaning === service && !this.closed ? this.row(asString(id)) : undefined
+      if (row === undefined || row.dense_embedding !== null) continue
+      // One that is too long for a small model doesn't keep the others from being read.
+      if (!await this.readMeaning(rowToMemory(row)) && !await doesAnswer(service)) return
     }
   }
 
@@ -548,10 +555,11 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
   }
 
   /** What the search reads about one memory. All of it can be made again from the memory itself. */
-  private index(id: string, { key, category, content, tags, supersededBy }: MemoryState): void {
+  private index(id: string, { key, category, content, tags, supersededBy }: MemoryState, isSame = false): void {
     this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
     const tagsText = tags.join(' ')
-    this.db.prepare('UPDATE memories SET embedding = ?, dense_embedding = NULL WHERE id = ?').run(serializeEmbedding(embedText(`${key} ${category} ${content} ${tagsText}`)), id)
+    // What the service for meaning made of the same words stays, because it would have to read all of them again.
+    this.db.prepare(`UPDATE memories SET embedding = ?${isSame ? '' : ', dense_embedding = NULL'} WHERE id = ?`).run(serializeEmbedding(embedText(`${key} ${category} ${content} ${tagsText}`)), id)
     // One that isn't true any more is only found by who asks for those.
     if (supersededBy === '') this.db.prepare('INSERT INTO memories_fts (id, key, category, content, tags) VALUES (?, ?, ?, ?, ?)').run(id, key, category, content, tagsText)
   }
@@ -562,7 +570,7 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     this.files.look({ isRebuild: true })
     this.files.at(() => {
       this.db.exec('DELETE FROM memories_fts')
-      for (const id of this.ids()) this.index(id, stateOf(this.row(id)) as MemoryState)
+      for (const id of this.ids()) this.index(id, stateOf(this.row(id)) as MemoryState, true)
     })
     void this.fillMeaning()
     return this.files.all().reduce((sum, shelf) => sum + shelf.ids().length, 0)
@@ -575,7 +583,7 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
   now(id: string): Standing<MemoryState> | undefined {
     const row = this.row(id)
     const state = stateOf(row)
-    return row === undefined || state === undefined ? undefined : { state: { ...state, content: plain(state.content), importance: normalizeImportance(state.importance) }, created: asNumber(row.created_at), updated: asNumber(row.updated_at) }
+    return row === undefined || state === undefined ? undefined : { state: { ...state, content: plain(state.content), importance: normalizeImportance(state.importance), source: state.source.trim() || 'agent' }, created: asNumber(row.created_at), updated: asNumber(row.updated_at) }
   }
 
   page({ key, category, content, tags, importance, pinned, source, trustTier, supersededBy, scope }: MemoryState): Page {
@@ -974,9 +982,10 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     this.finishWipe()
   }
 
-  /** The same for a promise or a relation that was deleted. */
-  forgetOther(shelf: PromiseStore | RelationStore, id: string): void {
+  /** The same for a promise, a relation or a thing that was deleted. */
+  forgetOther(shelf: PromiseStore | RelationStore | ThingStore, id: string): void {
     shelf.forgetForGood(id)
+    this.relations.dropNames()
     this.wipe(id)
     this.finishWipe()
   }
@@ -1059,7 +1068,7 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     }
     const gone = [this.versions, this.learned, this.promises, this.relations, this.things].flatMap(kind => kind.tidy(now))
     for (const id of gone) this.wipe(id)
-    if (gone.length > 0) this.finishWipe()
+    if (gone.length > 0) { this.relations.dropNames(); this.finishWipe() }
     this.history?.tidy()
     void this.fillMeaning()
     return { same, gone: gone.length }
