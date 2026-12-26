@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences, Tray } from 'electron'
 import { isOnServer, mayOpenOutside, readServerAddress } from './address.js'
 import { setAutostart } from './autostart.js'
+import { openComputer } from './computer/app.js'
 import { openSettings } from './settings.js'
 
 const here = (/** @type {string} */ path) => fileURLToPath(new URL(path, import.meta.url))
@@ -36,6 +37,8 @@ const settings = openSettings(join(app.getPath('userData'), 'settings.json'))
 let win
 /** @type {Tray | undefined} */
 let tray
+/** Lets her use this computer, once the owner wants that. @type {Awaited<ReturnType<typeof openComputer>> | undefined} */
+let computer
 let isQuitting = false
 let shortcutWorks = false
 /** Alerts that show now. Without this list they would be collected, and a click would do nothing. @type {Set<Notification>} */
@@ -247,7 +250,15 @@ function registerCalls() {
     void openNyx()
     return ''
   })
+  // The page only asks for it. Whether she may use this computer, the owner says in a window of the app itself.
+  handle('nyx:computer', isServerPage, async () => await computer?.state() ?? { canBe: false, isOn: false, line: 'away', missing: '' })
+  handle('nyx:computer-connect', isServerPage, async (code) => {
+    try { await computer?.connect(String(code)) } catch (error) { return error instanceof Error ? error.message : String(error) }
+    return ''
+  })
+  handle('nyx:computer-disconnect', isServerPage, async () => await computer?.disconnect() ?? '')
   handle('nyx:disconnect', isServerPage, async () => {
+    await computer?.disconnect()
     settings.set({ server: '' })
     await session.fromPartition(PARTITION).clearStorageData()
     await showConnectPage()
@@ -258,15 +269,20 @@ function createTray() {
   // The menu bar of macOS colors a plain black shape itself.
   tray = new Tray(here(isMac ? '../assets/trayTemplate.png' : '../assets/tray.png'))
   tray.setToolTip('Nyx')
-  tray.setContextMenu(Menu.buildFromTemplate([
+  setTrayMenu()
+  // On macOS a click opens the menu.
+  if (!isMac) tray.on('click', toggle)
+}
+
+function setTrayMenu() {
+  tray?.setContextMenu(Menu.buildFromTemplate([
+    ...(computer?.menu() ?? []),
     { label: 'Open Nyx', click: () => show() },
     { label: 'New chat', click: () => show('/?new=1') },
     { label: 'Activity', click: () => show('/activity') },
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
   ]))
-  // On macOS a click opens the menu.
-  if (!isMac) tray.on('click', toggle)
 }
 
 function createMenu() {
@@ -290,7 +306,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', (_event, argv) => { if (argv.includes('--toggle')) toggle(); else show() })
   app.on('before-quit', () => { isQuitting = true })
-  app.on('will-quit', () => globalShortcut.unregisterAll())
+  app.on('will-quit', () => { globalShortcut.unregisterAll(); void computer?.close() })
   app.on('web-contents-created', (_event, contents) => guard(contents))
   app.on('activate', () => show())
   void app.whenReady().then(() => {
@@ -303,5 +319,6 @@ if (!app.requestSingleInstanceLock()) {
     const isQuiet = process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin)
     if (!isQuiet) window.once('ready-to-show', () => show())
     void openNyx()
+    void openComputer({ settings, window: () => win, changed: setTrayMenu }).then((opened) => { computer = opened }, (error) => { console.error('She can\'t use this computer:', error) })
   })
 }

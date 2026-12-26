@@ -6,6 +6,7 @@ Nyx in a window of her own. It shows the same screens as the browser, from your 
 - a shortcut that opens and hides her from any program: `Ctrl + Alt + N`, which you can change in the settings
 - alerts of your desktop when she needs your answer or has finished one
 - the microphone for dictation and voice calls
+- a switch that lets her use the apps on this computer, if you want that
 
 ## Install
 
@@ -51,6 +52,14 @@ npx @tauri-apps/cli build --bundles deb
 
 Cross-platform release builds are configured in `.github/workflows/desktop-release.yml`.
 
+## Let her use this computer
+
+It is off until you turn it on under Settings and type the six digits that Nyx shows under **Connections, Connect a computer**. The app asks you once more in a window of its own. When something is missing, such as a permission of your system, the switch says what. You see the switch only where the app has a driver for your system.
+
+She asks each time which apps she may use and for how long. While she does, a frame stands around the screen. Move the mouse or press a key to take over, and press Escape twice to stop her. The app itself makes sure of that, whatever the server says: [how it is built](src/computer/README.md). On Wayland no program may stay above the others, so the frame can end up behind a window, and a message of the desktop says it too.
+
+The app opens the line to your server, and nothing on this computer listens. The key for it lies in the settings of the app, sealed by your system where it can do that.
+
 ## How it stays safe
 
-The pages run in a sandbox without access to this computer. They can use only the five calls in `src/preload.cjs`, and the app checks each time that the call comes from your server. Only your server opens in the window. Web and mail links open in your browser, and any other link is ignored. The microphone is allowed for your server alone, the camera and your location for nobody.
+The pages run in a sandbox without access to this computer. They can use only the few calls in `src/preload.cjs`, and the app checks each time that the call comes from your server. Only your server opens in the window. Web and mail links open in your browser, and any other link is ignored. The microphone is allowed for your server alone, the camera and your location for nobody.
