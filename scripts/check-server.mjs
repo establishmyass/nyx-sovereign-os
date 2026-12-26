@@ -11,7 +11,7 @@ import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, sessionOf, setUp, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
+import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, setUp, signIn, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
 
 let bridge
 try {
@@ -22,13 +22,11 @@ try {
   check(plain.status === 308 && plain.headers.get('location') === `${HOME}/`, 'http leads to https', plain.status)
   check((await call('/api/nyx')).status === 401, 'nobody gets in before the setup')
 
-  const { link, secret, finished } = await setUp()
-  check(link.startsWith(`${HOME}/setup#token=`), 'the setup link has the address of the server', link.replace(/token=.*/, 'token=…'))
-  check(finished.status === 200 && finished.data.recoveryCodes?.length === 10, 'the password and the authenticator app are set', finished.text)
-  device.cookie = ''
-  const signedIn = await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(secret) })
-  device.cookie = sessionOf(signedIn)
-  check(device.cookie !== '' && /; ?Secure/i.test(signedIn.headers.get('set-cookie')), 'a second device signs in, and its cookie travels only over https', signedIn.text)
+  const { secret, said: shown } = await setUp()
+  check(shown.match(/[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}/g)?.length === 10 && !shown.includes(PASSWORD), 'the owner is set up in the terminal, with ten recovery codes', shown)
+  check(shown.includes('Not finished yet') && shown.includes('Missing: a domain'), 'and it says that she still needs a domain', shown)
+  const signedIn = await signIn(secret)
+  check(device.cookie !== '' && /; ?Secure/i.test(signedIn.headers.get('set-cookie')), 'a device signs in, and its cookie travels only over https', signedIn.text)
   check((await call('/')).text.includes('<title>Nyx'), 'the app opens')
 
   // ── Her workspace ──
@@ -216,7 +214,7 @@ try {
   sovereignctl('up')
   await until('Her return', async () => (await call('/api/health')).status === 200)
   check((await call('/api/nyx')).status === 401, 'after a copy is brought back, every device signs in again')
-  device.cookie = sessionOf(await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(secret) }))
+  await signIn(secret)
   check(await remembers(), 'a copy from the app brings the chat back')
   docker('exec', '-u', '10003', 'sovereign-workspace', 'test', '-O', '/workspace/hello.txt')
   console.log('ok  and the files')

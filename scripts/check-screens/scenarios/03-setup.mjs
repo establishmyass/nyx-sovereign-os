@@ -17,10 +17,10 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.sees('Finish setting her up')
     await page.shot('03-home')
     await page.press('Finish setting her up')
-    await page.sees('Nine short steps')
+    await page.sees('Five short steps')
     await page.shot('03-overview')
 
-    await page.press('Start')
+    await page.press('You', 'main')
     await page.sees('First, about you')
     await page.fill('What she calls you', 'Sam')
     await page.shot('03-you')
@@ -54,37 +54,6 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.shot('03-accounts')
     await page.press('Go on without it')
 
-    await page.sees('Write to her on Telegram')
-    await page.fill('Token', '123456:AAE-a-token-of-somebody-else')
-    await page.press('Go on')
-    await page.sees('Telegram doesn\'t know this token')
-    await page.fill('Token', STANDIN_TOKEN)
-    await page.press('Go on')
-    await page.sees('Waiting for you to press Start')
-    await page.shot('03-telegram')
-    telegram.write(4242, `/start ${new URL(await page.run('document.querySelector(".setup .scan a").href')).searchParams.get('start')}`)
-    await page.sees('Write to her at @luna_test_bot')
-    if (telegram.sent.at(-1)?.chatId !== '4242') throw new Error('She said nothing in Telegram.')
-    await page.press('Continue')
-
-    await page.sees('Give her more to work with')
-    await page.press('Compare before I buy', 'main')
-    await until('The skill is hers', async () => (await api('/api/crew')).playbooks.length > 0)
-    await page.shot('03-more')
-    await page.press('Continue')
-
-    await page.sees('Before she writes to others')
-    await page.shot('03-asks')
-    await page.press('Go ahead', '[role=radiogroup]')
-    await page.press('Continue')
-    await until('The choice is saved', async () => (await api('/api/nyx')).outsideSteps === 'go')
-    await api('/api/nyx/outside-steps', { choice: 'ask' })
-
-    await page.sees('She needs an address of her own')
-    await page.sees('203.0.113.7')
-    await page.shot('03-phone')
-    await page.press('Go on without it')
-
     await page.sees('Give her something to do')
     await page.sees('A brief every morning at 7:30')
     await page.run('document.querySelector(".setup .switch input").click()')
@@ -93,6 +62,26 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.press('Finish')
     await page.sees('Here for you')
     await lost('Finish setting her up')
+
+    // Telegram has its page under Connections, and her address one in the settings.
+    await page.open('/connections')
+    await page.press('Telegram', 'main')
+    await page.fill('Token', '123456:AAE-a-token-of-somebody-else')
+    await page.press('Go on')
+    await page.sees('Telegram doesn\'t know this token')
+    await page.fill('Token', STANDIN_TOKEN)
+    await page.press('Go on')
+    await page.sees('Waiting for you to press Start')
+    await page.shot('03-telegram')
+    telegram.write(4242, `/start ${new URL(await page.run('document.querySelector(".setup .scan a").href')).searchParams.get('start')}`)
+    await page.sees('1 account')
+    if (telegram.sent.at(-1)?.chatId !== '4242') throw new Error('She said nothing in Telegram.')
+    await api('/api/address', { domain: 'nyx.localhost' })
+    await page.open('/settings?page=address')
+    await page.sees('Scan this with the camera of your phone')
+    await page.shot('03-address')
+    await api('/api/address', { domain: '' })
+
     const { persona } = await api('/api/nyx')
     // The browser notes each key and token that was refused on purpose.
     if (page.problems.every(problem => /\(Bad Request\) .*\/api\/setup\/(?:key|telegram)$/.test(problem))) page.problems.length = 0
@@ -106,7 +95,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
       await page.sees('Tried ')
       await page.shot('04-what-works')
     }
-    for (const step of ['you', 'model', 'search', 'accounts', 'telegram', 'phone', 'first']) {
+    for (const step of ['you', 'model', 'search', 'accounts', 'first']) {
       await page.open(`/what-works?step=${step}`)
       await page.sees(step === 'first' ? 'Finish' : /Continue|Go on without it/)
       await page.shot(`04-${step}`)
