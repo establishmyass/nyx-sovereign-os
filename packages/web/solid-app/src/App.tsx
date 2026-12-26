@@ -1,6 +1,13 @@
-import { createSignal, For, onMount, Show } from 'solid-js'
+import { createEffect, createSignal, For, Show } from 'solid-js'
+import { LivingAvatar, type AvatarSpec, type RuntimeAvatarState } from './LivingAvatar'
 
 type NavView = 'home' | 'family' | 'memory' | 'connections' | 'settings'
+
+interface ChatMessage {
+  readonly role: string
+  readonly content: string
+  readonly createdAt?: number
+}
 
 interface WorkerCard {
   readonly id: string
@@ -21,6 +28,13 @@ interface MemoryNode {
   readonly uri: string
   readonly scope: string
   readonly l0Abstract: string
+  readonly l1Overview?: string
+}
+
+interface MemoryCommit {
+  readonly hash: string
+  readonly message: string
+  readonly timestamp?: string
 }
 
 interface ChannelAdapterInfo {
@@ -36,6 +50,12 @@ interface AutonomyPresetInfo {
   readonly warning?: string
 }
 
+interface CompanionSnapshot {
+  readonly state: string
+  readonly os?: string
+  readonly lastYieldReason?: string
+}
+
 const NAV_ITEMS: readonly { readonly id: NavView; readonly label: string; readonly code: string }[] = [
   { id: 'home', label: '对话 & 工作台', code: '01' },
   { id: 'family', label: '家庭成员', code: '02' },
@@ -44,87 +64,198 @@ const NAV_ITEMS: readonly { readonly id: NavView; readonly label: string; readon
   { id: 'settings', label: '安全 & 设置', code: '05' },
 ]
 
+async function safeJson<T>(url: string, init?: RequestInit): Promise<T | null> {
+  try {
+    const res = await fetch(url, { credentials: 'same-origin', ...init })
+    if (!res.ok) return null
+    return (await res.json()) as T
+  } catch {
+    return null
+  }
+}
+
 export function App() {
   const [view, setView] = createSignal<NavView>('home')
-  const [silentMotion, setSilentMotion] = createSignal(false)
-  const [steerInput, setSteerInput] = createSignal('')
+  const [agentName, setAgentName] = createSignal('Nyx')
+  const [avatarLook, setAvatarLook] = createSignal<AvatarSpec | undefined>(undefined)
+  const [avatarState, setAvatarState] = createSignal<RuntimeAvatarState>('idle')
+  const [sessionId] = createSignal('solid-main')
+  const [messages, setMessages] = createSignal<ChatMessage[]>([])
+  const [chatInput, setChatInput] = createSignal('')
+  const [sendingChat, setSendingChat] = createSignal(false)
+  const [steerInputs, setSteerInputs] = createSignal<Record<string, string>>({})
   const [workers, setWorkers] = createSignal<WorkerCard[]>([])
   const [bots, setBots] = createSignal<SubBotCard[]>([])
   const [memoryNodes, setMemoryNodes] = createSignal<MemoryNode[]>([])
+  const [memoryHistory, setMemoryHistory] = createSignal<MemoryCommit[]>([])
+  const [newMemUri, setNewMemUri] = createSignal('nyx://notes/')
+  const [newMemAbstract, setNewMemAbstract] = createSignal('')
+  const [newMemDetail, setNewMemDetail] = createSignal('')
   const [adapters, setAdapters] = createSignal<ChannelAdapterInfo[]>([])
   const [presets, setPresets] = createSignal<AutonomyPresetInfo[]>([])
   const [activePreset, setActivePreset] = createSignal('ask-first')
-  const [companionState, setCompanionState] = createSignal<string>('idle')
+  const [companion, setCompanion] = createSignal<CompanionSnapshot>({ state: 'idle' })
+  const [statusNote, setStatusNote] = createSignal('')
 
   const refreshAll = async () => {
-    const safeJson = async <T,>(url: string): Promise<T | null> => {
-      try {
-        const res = await fetch(url, { credentials: 'same-origin' })
-        if (!res.ok) return null
-        return (await res.json()) as T
-      } catch {
-        return null
-      }
-    }
-
-    const [w, f, m, c, p, comp] = await Promise.all([
+    const [nyxInfo, homeData, conv, w, f, m, c, p, comp] = await Promise.all([
+      safeJson<{ avatar?: AvatarSpec; persona?: { agentName?: string } }>('/api/nyx'),
+      safeJson<{ waiting?: number; chats?: { isBusy?: boolean }[] }>('/api/home'),
+      safeJson<{ messages?: ChatMessage[]; openRuns?: unknown[] }>(`/api/conversation?sessionId=${encodeURIComponent(sessionId())}`),
       safeJson<{ workers: WorkerCard[] }>('/api/workers'),
       safeJson<{ bots: SubBotCard[] }>('/api/family/bots'),
-      safeJson<{ nodes: MemoryNode[] }>('/api/memory-tree'),
+      safeJson<{ nodes: MemoryNode[]; history?: MemoryCommit[] }>('/api/memory-tree'),
       safeJson<{ adapters: ChannelAdapterInfo[] }>('/api/channels/bus'),
       safeJson<{ active: string; presets: AutonomyPresetInfo[] }>('/api/autonomy/presets'),
-      safeJson<{ companion: { state: string } | null }>('/api/companion/status'),
+      safeJson<{ companion: CompanionSnapshot | null }>('/api/companion/status'),
     ])
+    if (nyxInfo?.persona?.agentName) setAgentName(nyxInfo.persona.agentName)
+    if (nyxInfo?.avatar) setAvatarLook(nyxInfo.avatar)
+    if (conv?.messages) setMessages(conv.messages)
     if (w?.workers) setWorkers(w.workers)
     if (f?.bots) setBots(f.bots)
     if (m?.nodes) setMemoryNodes(m.nodes)
+    if (m?.history) setMemoryHistory(m.history)
     if (c?.adapters) setAdapters(c.adapters)
     if (p?.presets) {
       setPresets(p.presets)
       setActivePreset(p.active)
     }
-    if (comp?.companion?.state) setCompanionState(comp.companion.state)
+    if (comp?.companion) setCompanion(comp.companion)
+
+    const waiting = (homeData?.waiting ?? 0) > 0
+    const runningWorkers = (w?.workers ?? []).some(item => item.status === 'running')
+    const busyChat = (conv?.openRuns?.length ?? 0) > 0 || Boolean(homeData?.chats?.some(chat => chat.isBusy))
+    setAvatarState(waiting ? 'attention' : runningWorkers ? 'working' : busyChat ? 'thinking' : 'idle')
   }
 
-  onMount(() => {
-    void refreshAll()
-  })
+  // Initial load + live Server-Sent Events subscription to keep runtime state synchronized.
+  createEffect(
+    () => sessionId(),
+    () => {
+      void refreshAll()
+      if (typeof EventSource === 'undefined') return
+      const source = new EventSource('/api/events/stream')
+      const onEvent = () => { void refreshAll() }
+      for (const name of ['agent:run', 'agent:answer', 'sentinel:approval-requested', 'sentinel:approval-resolved', 'goals:changed']) {
+        source.addEventListener(name, onEvent)
+      }
+      return () => { source.close() }
+    },
+  )
 
-  const sendSteer = async (workerId: string) => {
-    const instruction = steerInput().trim()
-    if (!instruction) return
-    setSteerInput('')
+  const sendMessage = async (event: SubmitEvent) => {
+    event.preventDefault()
+    const text = chatInput().trim()
+    if (!text || sendingChat()) return
+    setSendingChat(true)
+    setChatInput('')
+    setAvatarState('thinking')
     try {
-      const res = await fetch('/api/workers/steer', {
+      const res = await safeJson<{ ok?: boolean; error?: string }>('/api/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ workerId, instruction }),
+        body: JSON.stringify({ sessionId: sessionId(), text }),
       })
-      if (res.ok) await refreshAll()
-    } catch {
-      // Offline preview fallback
+      if (res?.ok === false) setStatusNote(res.error ?? 'Message failed')
+      await refreshAll()
+    } finally {
+      setSendingChat(false)
+    }
+  }
+
+  const sendSteer = async (workerId: string) => {
+    const instruction = (steerInputs()[workerId] ?? '').trim()
+    if (!instruction) return
+    setSteerInputs(prev => ({ ...prev, [workerId]: '' }))
+    const res = await safeJson<{ ok?: boolean }>('/api/workers/steer', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workerId, instruction }),
+    })
+    if (res?.ok) {
+      setStatusNote(`已发送纠偏指令至 ${workerId}`)
+      await refreshAll()
+    }
+  }
+
+  const cancelWorker = async (workerId: string) => {
+    const res = await safeJson<{ ok?: boolean }>('/api/workers/cancel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workerId }),
+    })
+    if (res?.ok) {
+      setStatusNote(`已取消任务 ${workerId}`)
+      await refreshAll()
+    }
+  }
+
+  const retainMemory = async (event: SubmitEvent) => {
+    event.preventDefault()
+    const uri = newMemUri().trim()
+    const l0Abstract = newMemAbstract().trim()
+    if (!uri || !l0Abstract) return
+    const res = await safeJson<{ ok?: boolean }>('/api/memory-tree/retain', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        uri,
+        scope: 'shared',
+        l0Abstract,
+        l1Overview: l0Abstract,
+        l2Detail: newMemDetail().trim() || l0Abstract,
+      }),
+    })
+    if (res?.ok) {
+      setNewMemAbstract('')
+      setNewMemDetail('')
+      setStatusNote(`已写入记忆节点 ${uri}`)
+      await refreshAll()
+    }
+  }
+
+  const rollbackMemory = async (hash: string) => {
+    const res = await safeJson<{ ok?: boolean }>('/api/memory-tree/rollback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hash }),
+    })
+    if (res?.ok) {
+      setStatusNote(`记忆树已回滚至 ${hash.slice(0, 7)}`)
+      await refreshAll()
+    }
+  }
+
+  const triggerCompanionStop = async () => {
+    const res = await safeJson<{ ok?: boolean; companion?: CompanionSnapshot }>('/api/companion/stop', {
+      method: 'POST',
+    })
+    if (res?.companion) {
+      setCompanion(res.companion)
+      setStatusNote('本地伴侣已触发急停 (Esc x2)')
     }
   }
 
   const selectPreset = async (id: string) => {
     setActivePreset(id)
-    try {
-      await fetch('/api/autonomy/preset', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id }),
-      })
-    } catch {
-      // Offline preview fallback
-    }
+    const res = await safeJson<{ ok?: boolean }>('/api/autonomy/preset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id }),
+    })
+    if (res?.ok) setStatusNote(`权限档位已切换为 ${id}`)
   }
 
   return (
-    <div class="nyx-shell" data-motion={silentMotion() ? 'silent' : 'kinetic'}>
+    <div class="nyx-shell">
       <aside class="nyx-rail">
-        <div class="nyx-brand">
-          <span class="nyx-dot" />
-          <span class="nyx-title">NYX // OS</span>
+        <div class="nyx-brand-block">
+          <LivingAvatar state={avatarState} look={avatarLook} size={84} />
+          <div class="nyx-brand">
+            <span class="nyx-dot" />
+            <span class="nyx-title">{agentName().toUpperCase()} // OS</span>
+          </div>
         </div>
         <nav class="nyx-nav">
           <For each={NAV_ITEMS}>
@@ -140,17 +271,45 @@ export function App() {
             )}
           </For>
         </nav>
-        <button
-          type="button"
-          class="nyx-silent-toggle"
-          onClick={() => setSilentMotion(v => !v)}
-        >
-          {silentMotion() ? '静默模式: ON' : '物理微动效: ON'}
-        </button>
+        <a class="nyx-classic-link" href="/">返回经典视图</a>
       </aside>
 
       <main class="nyx-main">
+        <Show when={statusNote() !== ''}>
+          <div class="nyx-status-bar" role="status">{statusNote()}</div>
+        </Show>
+
         <Show when={view() === 'home'}>
+          <section class="nyx-panel nyx-chat-panel">
+            <header class="nyx-strip-hdr">NON-BLOCKING CONVERSATION</header>
+            <div class="nyx-chat-log">
+              <Show
+                when={messages().length > 0}
+                fallback={<p class="nyx-muted">发送消息开始对话，后台 Workers 运行时主对话保持完全非阻塞。</p>}
+              >
+                <For each={messages()}>
+                  {(msg) => (
+                    <div class={`nyx-msg ${msg.role === 'user' ? 'mine' : 'hers'}`}>
+                      <span class="nyx-msg-role">{msg.role === 'user' ? 'YOU' : agentName().toUpperCase()}</span>
+                      <p>{msg.content}</p>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </div>
+            <form class="nyx-steer-row" onSubmit={(e) => void sendMessage(e)}>
+              <input
+                type="text"
+                placeholder={`给 ${agentName()} 发消息...`}
+                value={chatInput()}
+                onInput={e => setChatInput(e.currentTarget.value)}
+              />
+              <button type="submit" disabled={sendingChat()}>
+                {sendingChat() ? 'Sending...' : 'Send'}
+              </button>
+            </form>
+          </section>
+
           <section class="nyx-workers-strip">
             <header class="nyx-strip-hdr">ACTIVE WORKERS // NON-BLOCKING</header>
             <Show
@@ -169,11 +328,14 @@ export function App() {
                       <input
                         type="text"
                         placeholder="中途纠偏指令 (Mid-run steering)..."
-                        value={steerInput()}
-                        onInput={e => setSteerInput(e.currentTarget.value)}
+                        value={steerInputs()[w.id] ?? ''}
+                        onInput={e => setSteerInputs(prev => ({ ...prev, [w.id]: e.currentTarget.value }))}
                       />
                       <button type="button" onClick={() => void sendSteer(w.id)}>
                         Steering
+                      </button>
+                      <button type="button" class="danger" onClick={() => void cancelWorker(w.id)}>
+                        Cancel
                       </button>
                     </div>
                   </article>
@@ -186,20 +348,46 @@ export function App() {
         <Show when={view() === 'family'}>
           <section class="nyx-panel">
             <h2>家庭成员 // Family Shared-Home Sub-Bots</h2>
-            <For each={bots()}>
-              {(b) => (
-                <div class="nyx-worker-card">
-                  <strong>{b.name}</strong>
-                  <p class="nyx-muted">{b.role} · scope: {b.memoryScope}</p>
-                </div>
-              )}
-            </For>
+            <Show when={bots().length > 0} fallback={<p class="nyx-muted">暂无独立子 Bot，可在主应用中创建协作助手。</p>}>
+              <For each={bots()}>
+                {(b) => (
+                  <div class="nyx-worker-card">
+                    <strong>{b.name}</strong>
+                    <p class="nyx-muted">{b.role} · scope: {b.memoryScope}</p>
+                  </div>
+                )}
+              </For>
+            </Show>
           </section>
         </Show>
 
         <Show when={view() === 'memory'}>
           <section class="nyx-panel">
             <h2>记忆树 // Git + Markdown L0/L1/L2</h2>
+            <form class="nyx-stack" onSubmit={(e) => void retainMemory(e)}>
+              <div class="nyx-steer-row">
+                <input
+                  type="text"
+                  placeholder="nyx://notes/topic"
+                  value={newMemUri()}
+                  onInput={e => setNewMemUri(e.currentTarget.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="L0 摘要..."
+                  value={newMemAbstract()}
+                  onInput={e => setNewMemAbstract(e.currentTarget.value)}
+                />
+                <button type="submit">Retain</button>
+              </div>
+              <input
+                class="nyx-input"
+                type="text"
+                placeholder="L2 详情（可选）"
+                value={newMemDetail()}
+                onInput={e => setNewMemDetail(e.currentTarget.value)}
+              />
+            </form>
             <For each={memoryNodes()}>
               {(n) => (
                 <div class="nyx-worker-card">
@@ -208,15 +396,36 @@ export function App() {
                 </div>
               )}
             </For>
+            <Show when={memoryHistory().length > 0}>
+              <h3>快照历史</h3>
+              <For each={memoryHistory()}>
+                {(c) => (
+                  <div class="nyx-worker-meta nyx-commit-row">
+                    <span><code>{c.hash.slice(0, 7)}</code> {c.message}</span>
+                    <button type="button" class="nyx-mini-btn" onClick={() => void rollbackMemory(c.hash)}>
+                      Rollback
+                    </button>
+                  </div>
+                )}
+              </For>
+            </Show>
           </section>
         </Show>
 
         <Show when={view() === 'connections'}>
           <section class="nyx-panel">
-            <h2>3 层消息总线 &amp; 本地伴侣 ({companionState()})</h2>
+            <div class="nyx-worker-meta">
+              <h2>3 层消息总线 &amp; 本地伴侣 ({companion().state})</h2>
+              <button type="button" class="nyx-danger-btn" onClick={() => void triggerCompanionStop()}>
+                急停 (Esc x2)
+              </button>
+            </div>
+            <Show when={companion().lastYieldReason}>
+              <p class="nyx-muted">{companion().lastYieldReason}</p>
+            </Show>
             <For each={adapters()}>
               {(a) => (
-                <div class="nyx-worker-card">
+                <div class="nyx-worker-card nyx-worker-meta">
                   <strong>{a.platform}</strong>
                   <span class="nyx-pill">{a.layer} · {a.configured ? 'ready' : 'idle'}</span>
                 </div>
@@ -228,18 +437,23 @@ export function App() {
         <Show when={view() === 'settings'}>
           <section class="nyx-panel">
             <h2>4 档自主权限矩阵 (Sentinel)</h2>
-            <For each={presets()}>
-              {(p) => (
-                <button
-                  type="button"
-                  class={activePreset() === p.id ? 'nyx-nav-btn active' : 'nyx-nav-btn'}
-                  onClick={() => void selectPreset(p.id)}
-                >
-                  <strong>{p.label}</strong>
-                  <span>{p.summary}</span>
-                </button>
-              )}
-            </For>
+            <div class="nyx-stack">
+              <For each={presets()}>
+                {(p) => (
+                  <button
+                    type="button"
+                    class={activePreset() === p.id ? 'nyx-preset-btn active' : 'nyx-preset-btn'}
+                    onClick={() => void selectPreset(p.id)}
+                  >
+                    <strong>{p.label}</strong>
+                    <span>{p.summary}</span>
+                    <Show when={p.warning}>
+                      <em class="nyx-warning">{p.warning}</em>
+                    </Show>
+                  </button>
+                )}
+              </For>
+            </div>
           </section>
         </Show>
       </main>

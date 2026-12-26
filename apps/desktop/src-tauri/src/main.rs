@@ -2,67 +2,180 @@
 
 mod companion;
 
-use serde::{Deserialize, Serialize};
+use companion::{now_ms, CompanionMachine, CompanionStatus, OverlayReticle};
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, State, WindowEvent,
+};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CompanionControlState {
-    Idle,
-    AgentActive,
-    HumanYielded,
-    EmergencyStopped,
+struct CompanionGuard(Mutex<CompanionMachine>);
+
+fn sync_overlay_window(app: &AppHandle, status: &CompanionStatus) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        if status.active_reticles.is_empty() {
+            let _ = overlay.hide();
+        } else {
+            let _ = overlay.show();
+        }
+    }
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompanionStatus {
-    pub state: CompanionControlState,
-    pub os: String,
-    pub reason: Option<String>,
-}
-
-struct CompanionGuard(Mutex<CompanionStatus>);
 
 #[tauri::command]
 fn companion_status(guard: State<'_, CompanionGuard>) -> CompanionStatus {
-    guard.0.lock().unwrap().clone()
+    guard.0.lock().unwrap().snapshot(now_ms())
 }
 
 #[tauri::command]
-fn companion_set_active(guard: State<'_, CompanionGuard>, active: bool) -> CompanionStatus {
-    let mut st = guard.0.lock().unwrap();
-    if active {
-        st.state = CompanionControlState::AgentActive;
-        st.reason = None;
-    } else {
-        st.state = CompanionControlState::Idle;
-        st.reason = Some("Paused by owner".into());
+fn companion_set_active(
+    app: AppHandle,
+    guard: State<'_, CompanionGuard>,
+    active: bool,
+) -> CompanionStatus {
+    let status = guard.0.lock().unwrap().set_active(active, now_ms());
+    sync_overlay_window(&app, &status);
+    status
+}
+
+#[tauri::command]
+fn companion_human_yield(
+    app: AppHandle,
+    guard: State<'_, CompanionGuard>,
+    source: String,
+) -> CompanionStatus {
+    let status = guard
+        .0
+        .lock()
+        .unwrap()
+        .on_physical_human_input(&source, now_ms());
+    sync_overlay_window(&app, &status);
+    status
+}
+
+#[tauri::command]
+fn companion_on_escape(
+    app: AppHandle,
+    guard: State<'_, CompanionGuard>,
+    timestamp_ms: Option<u64>,
+) -> CompanionStatus {
+    let status = guard
+        .0
+        .lock()
+        .unwrap()
+        .on_escape_key(timestamp_ms.unwrap_or_else(now_ms));
+    sync_overlay_window(&app, &status);
+    status
+}
+
+#[tauri::command]
+fn companion_emergency_stop(
+    app: AppHandle,
+    guard: State<'_, CompanionGuard>,
+) -> CompanionStatus {
+    let status = guard
+        .0
+        .lock()
+        .unwrap()
+        .emergency_stop("Emergency stop (Esc x2)", now_ms());
+    sync_overlay_window(&app, &status);
+    status
+}
+
+#[tauri::command]
+fn companion_set_reticles(
+    app: AppHandle,
+    guard: State<'_, CompanionGuard>,
+    reticles: Vec<OverlayReticle>,
+) -> CompanionStatus {
+    let status = guard.0.lock().unwrap().set_reticles(reticles, now_ms());
+    sync_overlay_window(&app, &status);
+    status
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let visible = window.is_visible().unwrap_or(false);
+        let focused = window.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = window.hide();
+        } else {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
     }
-    st.clone()
-}
-
-#[tauri::command]
-fn companion_emergency_stop(guard: State<'_, CompanionGuard>) -> CompanionStatus {
-    let mut st = guard.0.lock().unwrap();
-    st.state = CompanionControlState::EmergencyStopped;
-    st.reason = Some("Emergency stop (Esc x2)".into());
-    st.clone()
 }
 
 fn main() {
-    let initial = CompanionStatus {
-        state: CompanionControlState::Idle,
-        os: std::env::consts::OS.to_string(),
-        reason: None,
-    };
-
     tauri::Builder::default()
-        .manage(CompanionGuard(Mutex::new(initial)))
+        .manage(CompanionGuard(Mutex::new(CompanionMachine::new(
+            std::env::consts::OS,
+        ))))
+        .setup(|app| {
+            let show_item = MenuItem::with_id(app, "show", "Show / Hide Nyx", true, None::<&str>)?;
+            let stop_item = MenuItem::with_id(
+                app,
+                "stop_companion",
+                "Emergency Stop Companion",
+                true,
+                None::<&str>,
+            )?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit Nyx", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &stop_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("nyx-tray")
+                .menu(&menu)
+                .tooltip("Nyx Sovereign OS")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => toggle_main_window(app),
+                    "stop_companion" => {
+                        let guard = app.state::<CompanionGuard>();
+                        let status = guard
+                            .0
+                            .lock()
+                            .unwrap()
+                            .emergency_stop("Emergency stop from tray", now_ms());
+                        sync_overlay_window(app, &status);
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        toggle_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app);
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                let win_handle = main_win.clone();
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = win_handle.hide();
+                    }
+                });
+            }
+
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             companion_status,
             companion_set_active,
+            companion_human_yield,
+            companion_on_escape,
             companion_emergency_stop,
+            companion_set_reticles,
             companion::capture_focused_ax_tree,
             companion::send_native_imessage
         ])

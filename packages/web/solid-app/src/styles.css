@@ -25,7 +25,7 @@ html, body {
 
 .nyx-shell {
   display: grid;
-  grid-template-columns: 236px 1fr;
+  grid-template-columns: 244px 1fr;
   min-height: 100vh;
 }
 
@@ -38,12 +38,62 @@ html, body {
   gap: 16px;
 }
 
+.nyx-brand-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.nyx-solid-face {
+  position: relative;
+  display: inline-block;
+  width: 84px;
+  height: 84px;
+}
+
+.nyx-solid-face svg,
+.nyx-solid-face img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.face.interactive { cursor: grab; user-select: none; touch-action: none; }
+.face.interactive:active { cursor: grabbing; }
+.face .nyx-head-grp { transform-origin: 50px 78px; animation: nyx-mochi-breathe 3.8s ease-in-out infinite; transition: transform .18s ease-out; }
+.face[data-state=thinking] .nyx-head-grp { animation: nyx-mochi-think 2s ease-in-out infinite; }
+.face[data-state=working] .nyx-head-grp { animation: nyx-mochi-work 1.2s ease-in-out infinite; }
+.face.fx-press .nyx-head-grp { animation: none !important; transform: scale(1.22, .76) translateY(7px) !important; }
+.face.fx-squish .nyx-head-grp { animation: nyx-mochi-squish .58s cubic-bezier(.34, 1.56, .64, 1) !important; }
+.face.fx-jump .nyx-head-grp { animation: nyx-mochi-jump .78s cubic-bezier(.28, .84, .42, 1) !important; }
+.face.fx-dizzy .nyx-head-grp { animation: nyx-mochi-dizzy .72s ease-in-out !important; }
+.face.fx-ambient-think .nyx-head-grp { animation: nyx-mochi-think 2.2s ease-in-out infinite; }
+.face.fx-ambient-sleep .nyx-head-grp { animation: nyx-mochi-sleep 4.6s ease-in-out infinite; }
+.face .nyx-eyes-blink { transform-origin: 50px 52px; animation: nyx-blink 4.5s ease-in-out infinite; }
+.face .nyx-eyes-gaze { transition: transform .18s ease-out; }
+.face .nyx-ahoge-wiggle { transform-origin: 50px 22px; animation: nyx-wiggle 2.5s ease-in-out infinite; }
+.face .nyx-float-acc { transform-origin: 50px 18px; animation: nyx-float 3s ease-in-out infinite; }
+@keyframes nyx-mochi-breathe { 0%, 100% { transform: scale(1.02, .98) rotate(-1.1deg); } 45% { transform: scale(.97, 1.035) translateY(-2.8px) rotate(1.4deg); } 75% { transform: scale(1.025, .975) translateY(.5px) rotate(-.5deg); } }
+@keyframes nyx-mochi-think { 0%, 100% { transform: scale(1, 1) rotate(-5deg); } 50% { transform: scale(.955, 1.045) translateY(-3.5px) rotate(5.5deg); } }
+@keyframes nyx-mochi-sleep { 0%, 100% { transform: scale(1.06, .93) translateY(2px) rotate(-2deg); } 50% { transform: scale(1.01, .98) translateY(0) rotate(1deg); } }
+@keyframes nyx-mochi-work { 0%, 100% { transform: scale(1.03, .97) rotate(3deg) translateX(2px); } 50% { transform: scale(.97, 1.03) rotate(5deg) translateY(-3px) translateX(4px); } }
+@keyframes nyx-mochi-squish { 0% { transform: scale(1, 1); } 22% { transform: scale(1.24, .76) translateY(6px); } 54% { transform: scale(.87, 1.15) translateY(-9px); } 78% { transform: scale(1.06, .95) translateY(1px); } 100% { transform: scale(1, 1); } }
+@keyframes nyx-mochi-jump { 0% { transform: scale(1.16, .82) translateY(5px); } 32% { transform: scale(.88, 1.14) translateY(-24px) rotate(-14deg); } 58% { transform: scale(.94, 1.08) translateY(-18px) rotate(12deg); } 82% { transform: scale(1.18, .84) translateY(4px) rotate(0deg); } 100% { transform: scale(1, 1) translateY(0); } }
+@keyframes nyx-mochi-dizzy { 0%, 100% { transform: rotate(0deg) scale(1, 1); } 20% { transform: rotate(-14deg) scale(1.08, .92); } 45% { transform: rotate(15deg) scale(.94, 1.06); } 70% { transform: rotate(-9deg) scale(1.05, .95); } 88% { transform: rotate(6deg) scale(.98, 1.02); } }
+@keyframes nyx-blink { 0%, 44%, 48%, 92%, 96%, 100% { transform: scaleY(1); } 46%, 94% { transform: scaleY(.08); } }
+@keyframes nyx-wiggle { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(7deg); } }
+@keyframes nyx-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+
 .nyx-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: 12px;
   letter-spacing: 0.14em;
   color: var(--cyan);
 }
@@ -88,17 +138,32 @@ html, body {
 .nyx-nav-btn.active .nyx-code { color: var(--cyan); }
 .nyx-code { font-family: var(--mono); font-size: 11px; opacity: 0.7; }
 
-.nyx-silent-toggle {
+.nyx-classic-link {
+  display: block;
   padding: 8px 10px;
   font-family: var(--mono);
   font-size: 11px;
-  background: var(--bg);
   color: var(--muted);
   border: 1px solid var(--border);
-  cursor: pointer;
+  text-decoration: none;
+  text-align: center;
+}
+
+.nyx-classic-link:hover {
+  color: var(--text);
+  border-color: var(--cyan);
 }
 
 .nyx-main { padding: 24px 28px; display: flex; flex-direction: column; gap: 20px; }
+
+.nyx-status-bar {
+  padding: 8px 12px;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  background: rgba(34, 211, 238, 0.08);
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--cyan);
+}
 
 .nyx-strip-hdr {
   font-family: var(--mono);
@@ -115,6 +180,8 @@ html, body {
   position: relative;
 }
 
+.nyx-worker-card + .nyx-worker-card { margin-top: 10px; }
+
 .nyx-worker-card::before, .nyx-panel::before {
   content: '';
   position: absolute;
@@ -126,12 +193,42 @@ html, body {
   border-left: 2px solid var(--cyan);
 }
 
-.nyx-worker-meta { display: flex; justify-content: space-between; align-items: center; }
+.nyx-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 44vh;
+  overflow: auto;
+  margin-bottom: 12px;
+}
+
+.nyx-msg {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.nyx-msg.mine { border-left: 2px solid var(--cyan); }
+.nyx-msg.hers { border-left: 2px solid var(--mint); }
+.nyx-msg-role { font-family: var(--mono); font-size: 10px; color: var(--muted); display: block; margin-bottom: 4px; }
+.nyx-msg p { margin: 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+
+.nyx-stack { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.nyx-input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.nyx-worker-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .nyx-pill { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border: 1px solid var(--border); }
 .nyx-pill.running { color: var(--mint); border-color: rgba(52, 211, 153, 0.35); }
 .nyx-pill.paused_for_human { color: var(--crimson); border-color: rgba(244, 63, 94, 0.45); }
-.nyx-worker-goal { margin: 8px 0 4px; font-size: 14px; }
-.nyx-worker-progress, .nyx-muted { margin: 0 0 12px; font-size: 12px; color: var(--muted); }
+.nyx-worker-goal { margin: 8px 0 10px; font-size: 14px; }
+.nyx-muted { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
 
 .nyx-steer-row { display: flex; gap: 8px; }
 .nyx-steer-row input {
@@ -142,7 +239,8 @@ html, body {
   padding: 8px 10px;
   font-size: 13px;
 }
-.nyx-steer-row button {
+.nyx-steer-row button,
+.nyx-mini-btn {
   background: rgba(34, 211, 238, 0.14);
   color: var(--cyan);
   border: 1px solid rgba(34, 211, 238, 0.4);
@@ -151,10 +249,42 @@ html, body {
   font-size: 12px;
   cursor: pointer;
 }
+.nyx-steer-row button.danger,
+.nyx-danger-btn {
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--crimson);
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  padding: 8px 14px;
+  font-family: var(--mono);
+  font-size: 12px;
+  cursor: pointer;
+}
 
-[data-motion="silent"] *,
-[data-motion="silent"] *::before,
-[data-motion="silent"] *::after {
-  animation: none !important;
-  transition: none !important;
+.nyx-commit-row {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.nyx-preset-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.nyx-preset-btn.active { border-color: var(--cyan); background: var(--surface-2); }
+.nyx-preset-btn span { font-size: 12px; color: var(--muted); }
+.nyx-warning { font-style: normal; font-size: 11px; color: var(--crimson); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

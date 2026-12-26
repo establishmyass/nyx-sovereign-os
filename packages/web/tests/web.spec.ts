@@ -123,4 +123,26 @@ describe('@nyx-os/web', () => {
     expect(header).toMatch(/^vapid t=/)
     expect(header).toContain(`, k=${vapid.publicKeyBase64Url}`)
   })
+
+  it('serves the built Solid 2.0 shell at /next behind auth and strict CSP when present', async () => {
+    const { existsSync } = await import('node:fs')
+    const { fileURLToPath } = await import('node:url')
+    const built = existsSync(fileURLToPath(new URL('../solid-app/dist/index.html', import.meta.url)))
+    if (!built) {
+      expect((await get('/next')).status).toBe(404)
+      return
+    }
+    expect((await fetch(`${http.baseUrl}/next`)).status).toBe(401)
+    const res = await get('/next')
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-security-policy')).toContain("style-src 'self'")
+    const html = await res.text()
+    expect(html).toContain('id="root"')
+    const scriptMatch = /src="(\/next\/assets\/[^"]+)"/.exec(html)
+    expect(scriptMatch?.[1]).toBeTruthy()
+    const asset = await fetch(`${http.baseUrl}${scriptMatch![1]}`)
+    expect(asset.status).toBe(200)
+    expect(asset.headers.get('content-type')).toContain('text/javascript')
+    expect((await fetch(`${http.baseUrl}/next/does-not-exist.js`)).status).toBe(404)
+  })
 })
