@@ -55,7 +55,7 @@ describe('what she learned, and who she is', () => {
 
   it('starts with no role, no closeness and no name for the owner', () => {
     const charter = renderPersonaCharter(store.getPersona())
-    expect(charter).toContain('You start without a role')
+    expect(charter).toContain('You start clean without a canned persona')
     expect(charter).toContain('You don\'t know yet what to call them')
     expect(charter).not.toMatch(/darling|girlfriend|intima|romantic|lover|chief of staff|companion|devot/i)
     store.updatePersona({ ownerTitle: 'Sam' })
@@ -63,18 +63,17 @@ describe('what she learned, and who she is', () => {
     expect(store.updatePersona({ ownerTitle: '' }).ownerTitle).toBe('')
   })
 
-  it('doesn\'t bring back a character of an earlier version by itself, but keeps names and wishes, and tells about it', () => {
+  it('ignores legacy persona presets from earlier versions while preserving names and custom wishes', () => {
     store.close()
     const db = new DatabaseSync(join(folder, 'memory.sqlite'))
-    db.prepare("INSERT INTO persona_profile VALUES ('default', 'Luna', 'darling', 'hacker-girlfriend', 'passionate', 5, 'Answer in English.', 1)").run()
+    db.prepare("INSERT INTO persona_profile VALUES ('default', 'Luna', '', 'hacker-girlfriend', 'passionate', 5, 'Answer in English.', 1)").run()
     db.close()
     store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192)
     const persona = store.getPersona()
-    expect(persona).toMatchObject({ agentName: 'Luna', ownerTitle: '', customCharter: 'Answer in English.', earlier: { label: 'Clever partner' } })
+    expect(persona).toMatchObject({ agentName: 'Luna', ownerTitle: '', customCharter: 'Answer in English.' })
+    expect(persona.earlier).toBeUndefined()
     expect(renderPersonaCharter(persona)).not.toMatch(/partner|playful|darling|girlfriend/i)
-    // Another change leaves the question open. Only an answer to it ends it.
-    expect(store.updatePersona({ agentName: 'Nyx' }).earlier).toBeDefined()
-    expect(store.updatePersona({ archetype: 'none' })).toMatchObject({ agentName: 'Nyx', customCharter: 'Answer in English.' })
+    expect(store.updatePersona({ agentName: 'Nyx', archetype: 'none' })).toMatchObject({ agentName: 'Nyx', customCharter: 'Answer in English.' })
     expect(store.getPersona().earlier).toBeUndefined()
   })
 })

@@ -101,7 +101,7 @@ describe('@nyx-os/memory', () => {
     const initial = memory.listBotAvatars()
     expect(initial.length).toBe(1)
     expect(initial[0]?.botId).toBe('primary')
-    expect(initial[0]?.shape).toBe('neko')
+    expect(initial[0]?.shape).toBe('hexagon')
 
     const saved = memory.upsertBotAvatar({
       botId: 'researcher-1',
