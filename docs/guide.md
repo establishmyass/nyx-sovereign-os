@@ -192,7 +192,7 @@ Only the accounts that you list can talk to her, on every chat app. An empty lis
 
 ## AI models
 
-Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work. With **Add an address of your own** she can use a model at home, for example with Ollama or LM Studio, as long as your server reaches that computer.
+Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You also set the daily limit there. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work, with how long it should think. Once a day she asks each provider which models it has, so fast and best mean the newest version of a model that your key can use. A model that you chose by name stays. The same page shows which model did her last pieces of work, and why. After some forty judged turns on goals she may use a cheaper model or shorter thinking there, or a stronger model when the usual one falls short. You can switch that off. With **Add an address of your own** she can use a model at home, for example with Ollama or LM Studio, as long as your server reaches that computer.
 
 A model that can't see pictures gives way to one that can.
 
