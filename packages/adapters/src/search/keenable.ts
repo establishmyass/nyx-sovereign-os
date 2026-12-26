@@ -1,65 +1,53 @@
-/**
- * Keenable AI-native web search & clean page fetch (`/v1/search`, `/v1/fetch`).
- * Works keyless by default (public tier) and unlocks 100k free/mo with `KEENABLE_API_KEY`.
- * @module @nyx-os/adapters/search/keenable
- */
+/** Keenable, with an index of its own. It searches and reads pages, also without a key, and with a free one there is more of it. */
 
-import { readAnswer, type PageReader, type SearchMaker } from '@nyx-os/slots'
+import { Refusal } from '@nyx-os/kernel'
+import { readAnswer, type PageReader, type Recent, type SearchMaker } from '@nyx-os/slots'
 
-const needs = {
-  name: 'KEENABLE_API_KEY',
-  label: 'Keenable',
-  isFree: true,
-  page: 'https://keenable.ai/pricing',
-  about: 'Keyless public default; optional free key unlocks 100,000 searches/month.',
-}
+const needs = { name: 'KEENABLE_API_KEY', label: 'Keenable', isFree: true, isOptional: true, page: 'https://app.keenable.ai', about: 'Works without a key. With a free one she gets 100,000 searches a month.' }
 
-const headersFor = (key: string): Record<string, string> => ({
-  'content-type': 'application/json',
-  ...(key.trim() !== '' ? { authorization: `Bearer ${key.trim()}` } : {}),
-})
+/** Without a key it wants to know what kind of program asks. This says nothing about the owner or the server. */
+const TITLE = 'Personal assistant'
+const SINCE: Readonly<Record<Recent, string>> = { day: '1d', week: '7d', month: '1mo', year: '1y' }
+
+const ask = (what: 'search' | 'fetch', key: string, body: object): [string, RequestInit] => [
+  `https://api.keenable.ai/v1/${what}${key === '' ? '/public' : ''}`,
+  { method: 'POST', headers: { 'content-type': 'application/json', ...(key === '' ? { 'x-keenable-title': TITLE } : { 'x-api-key': key }) }, body: JSON.stringify(body) },
+]
 
 export const keenable: SearchMaker = {
   id: 'keenable',
   name: 'Keenable',
   needs,
   async search({ query, limit, recent }, { key, reach }) {
-    const body = {
-      query,
-      max_results: limit,
-      ...(recent === undefined ? {} : { recency: recent }),
-    }
-    const data = await readAnswer(
-      await reach('https://api.keenable.ai/v1/search', {
-        method: 'POST',
-        headers: headersFor(key),
-        body: JSON.stringify(body),
-      }),
-      'Keenable',
-    ) as { results?: { title?: string, url?: string, snippet?: string, content?: string, published_at?: string }[] }
-    return (data.results ?? []).slice(0, limit).map(item => ({
-      title: item.title ?? '',
-      url: item.url ?? '',
-      extract: item.content ?? item.snippet ?? '',
-      ...(item.published_at ? { date: item.published_at } : {}),
-    }))
+    // It would mix in cards that it writes itself, and those are no source.
+    const body = { query, max_results: limit, snippet_max_length: 600, disable_cards: true, ...(recent === undefined ? {} : { published_after: SINCE[recent] }) }
+    const data = await readAnswer(await reach(...ask('search', key, body)), 'Keenable', key !== '') as { results?: { title?: string, url?: string, snippet?: string, published_at?: string }[] }
+    return (data.results ?? []).slice(0, limit).map(item => ({ title: item.title ?? '', url: item.url ?? '', extract: item.snippet ?? '', ...(item.published_at ? { date: item.published_at.slice(0, 10) } : {}) }))
   },
 }
+
+/** What it says about the page, and not about the one who asks. */
+const ABOUT_THE_PAGE = /^(?:target_|page_not_found|content_not_|private_url_|public_domain_requires_|invalid_parameter)/
 
 export const keenableReader: PageReader = {
   id: 'keenable',
   name: 'Keenable',
   needs,
   async read(url, { key, reach }) {
-    const data = await readAnswer(
-      await reach('https://api.keenable.ai/v1/fetch', {
-        method: 'POST',
-        headers: headersFor(key),
-        body: JSON.stringify({ url, format: 'markdown' }),
-      }),
-      'Keenable',
-    ) as { title?: string, markdown?: string, content?: string }
-    const text = (data.markdown ?? data.content ?? '').trim()
-    return text === '' ? undefined : { title: data.title ?? '', text }
+    const response = await reach(...ask('fetch', key, { urls: [url], content: { max_chars: 400_000 } }))
+    const said = await response.text()
+    if (!response.ok) {
+      const { code = '' } = asObject(said)
+      // With one address, a page that can't be read looks like a refusal of the key.
+      if (ABOUT_THE_PAGE.test(code)) return undefined
+      if (response.status === 429) throw new Refusal('Keenable read too many pages for now.', { waitMs: 1000 * (Number(response.headers.get('retry-after')) || 0) })
+    }
+    const data = await readAnswer(new Response(said, { status: response.status }), 'Keenable', key !== '') as { results?: { status?: string, title?: string, content?: string }[] }
+    const [page] = data.results ?? []
+    return page?.status !== undefined && page.status !== 'ok' || !page?.content?.trim() ? undefined : { title: page.title ?? '', text: page.content }
   },
+}
+
+function asObject(text: string): { readonly code?: string } {
+  try { return JSON.parse(text) as { code?: string } } catch { return {} }
 }

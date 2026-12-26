@@ -11,6 +11,7 @@ import { buildSanitizedChildEnv, type Workspace } from '@nyx-os/workspace'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
 import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
 import type { WebSlots } from '../own-abilities.ts'
+import type { SourceBook } from '../sources.ts'
 import { createWebTools } from './web.ts'
 
 const execFileAsync = promisify(execFile)
@@ -31,6 +32,7 @@ export interface CoreWeaponsContext {
   readonly startPlan: (id: string) => boolean
   readonly hasMail: () => boolean
   readonly web: WebSlots
+  readonly sources: SourceBook
   readonly fetchFn?: typeof fetch
 }
 
@@ -145,7 +147,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
       execute: (args, { signal }) => ctx.workspace.run('data_query', args, signal),
     }),
 
-    ...createWebTools({ ...ctx.web, ...(ctx.fetchFn === undefined ? {} : { fetchFn: ctx.fetchFn }) }),
+    ...createWebTools({ ...ctx.web, sources: ctx.sources, ...(ctx.fetchFn === undefined ? {} : { fetchFn: ctx.fetchFn }) }),
 
     defineTool({
       name: 'ssh_exec',

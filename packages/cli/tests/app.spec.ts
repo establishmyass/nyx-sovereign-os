@@ -168,7 +168,7 @@ describe('the app', { timeout: 15_000 }, () => {
       const address = `http://127.0.0.1:${(searx.address() as AddressInfo).port}`
       expect((await post('/api/nyx/key', { name: 'SEARXNG_URL', value: 'my-server' })).ok).toBe(false)
       expect(await post('/api/nyx/key', { name: 'SEARXNG_URL', value: address })).toMatchObject({ configured: true })
-      expect((await get('/api/nyx')).search.find((item: { id: string }) => item.id === 'searxng')).toEqual({ id: 'searxng', name: 'SEARXNG_URL', label: 'Your own SearXNG server', about: expect.stringContaining('private'), configured: true })
+      expect((await get('/api/nyx')).search.find((item: { id: string }) => item.id === 'searxng')).toEqual({ id: 'searxng', name: 'SEARXNG_URL', label: 'Your own SearXNG server', about: expect.stringContaining('private'), configured: true, isOptional: false, trouble: '' })
       expect(await post('/api/nyx/test-search')).toMatchObject({ works: true, with: 'your own search server' })
 
       const ctx = { sessionId: 's', actor: 'owner' as const }
@@ -183,6 +183,20 @@ describe('the app', { timeout: 15_000 }, () => {
       const opened = await os.tools.invoke('web_fetch', { url: 'https://orchids.example/care?mother=Lan' }, ctx)
       expect(opened.ok).toBe(false)
       expect(codes).toEqual([expect.stringContaining('An address can carry data away')])
+    } finally {
+      searx.close()
+    }
+  })
+
+  it('leads from a claim to the page that says it', async () => {
+    const searx = createServer((_request, response) => { response.end(JSON.stringify({ results: [{ title: 'Orchids', url: 'https://orchids.example/care', content: 'Water them once a week.' }] })) })
+    await new Promise<void>(resolve => searx.listen(0, '127.0.0.1', resolve))
+    try {
+      await boot([{ toolCalls: [{ name: 'web_search', arguments: { query: 'orchids' } }] }, { content: 'Once a week [s1].' }], { SEARXNG_URL: `http://127.0.0.1:${(searx.address() as AddressInfo).port}` })
+      expect((await os.agent.chat({ message: 'How often do orchids need water?', sessionId: 'app-1' })).text).toBe('Once a week [s1](https://orchids.example/care).')
+      const { messages } = await get('/api/conversation?sessionId=app-1')
+      expect(messages.at(-1).content).toBe('Once a week [s1](https://orchids.example/care).')
+      expect(messages.at(-2).content).toMatch(/"source":\s*"s1",\s*"url":\s*"https:\/\/orchids\.example\/care"/)
     } finally {
       searx.close()
     }

@@ -119,7 +119,8 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   })
 
   const accounts = (): AccountBook | undefined => kernel.get<NyxForgeService>('forge')?.accounts
-  const searchMakers = (): SearchMaker[] => kernel.get<AbilityRegistry>('abilities')?.slot<SearchMaker>(SEARCH_SLOT)?.makers ?? []
+  const searchSlot = () => kernel.get<AbilityRegistry>('abilities')?.slot<SearchMaker>(SEARCH_SLOT)
+  const searchMakers = (): SearchMaker[] => searchSlot()?.makers ?? []
   const needAccounts = (): AccountBook => {
     const book = accounts()
     if (book === undefined) throw new RequestError('Accounts are not available here.')
@@ -200,7 +201,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
         accounts: accounts()?.list() ?? [],
-        search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name) }]),
+        search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name), isOptional: maker.needs.isOptional === true, trouble: searchSlot()?.troubleOf(maker)?.words ?? '' }]),
         voice: {
           canListen: kernel.get<NyxVoiceService>('voice')?.canHear() ?? false,
           canSpeak: kernel.get<NyxVoiceService>('voice')?.canSpeak() ?? false,

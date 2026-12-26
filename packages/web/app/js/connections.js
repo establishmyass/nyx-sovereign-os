@@ -77,9 +77,9 @@ function appsPart() {
   ] })
 
   /** @param {any} key */
-  const openSearch = key => !key.configured ? editKey(key, refresh) : chooseFrom({ title: key.label, options: [
+  const openSearch = key => !key.configured && !key.isOptional ? editKey(key, refresh) : chooseFrom({ title: key.label, options: [
     ['arrow', 'Ask this one first', async () => { await call('/api/slots/first', { slot: 'search', maker: key.id }); await refresh() }],
-    ['edit', 'Change the key or remove it', () => editKey(key, refresh)],
+    ['edit', key.configured ? 'Change the key or remove it' : 'Add a free key', () => editKey(key, refresh)],
   ] })
 
   /** @param {any} data */
@@ -97,7 +97,6 @@ function appsPart() {
       }
       button.disabled = false
     }
-    const isSet = data.search.some((/** @type {any} */ key) => key.configured)
     const apps = [...data.connections].sort((a, b) => Object.keys(APPS).indexOf(a.channel) - Object.keys(APPS).indexOf(b.channel))
     body.replaceChildren(
       accountsGroup(data, refresh),
@@ -109,9 +108,9 @@ function appsPart() {
       })), { note: 'There she answers only the accounts that you allow.' }),
       data.turnedAway.length === 0 ? '' : group('Got no answer', data.turnedAway.slice(0, 5).map((/** @type {any} */ item) => row({ title: item.senderName || item.senderId, sub: `Wrote on ${APPS[item.channel] ?? item.channel}. Account ${item.senderId}` })), { note: 'If one of these is you, allow the account above.' }),
       group('Web search', [
-        ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.configured ? '' : key.about, value: key.configured ? [dot('.good'), 'On'] : 'Set up', onclick: () => openSearch(key) })),
+        ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.trouble !== '' ? h('small.bad', {}, key.trouble) : key.configured ? '' : key.about, value: key.configured || key.isOptional ? [dot(key.trouble === '' ? '.good' : '.bad'), 'On'] : 'Set up', onclick: () => openSearch(key) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
-      ], { note: isSet ? 'She uses the first of these that is set up, and the next one when it fails.' : 'Without one of these she asks DuckDuckGo, which often turns away servers.' }),
+      ], { note: 'She asks the first of these that is on, and the next one when it fails. At the end she tries DuckDuckGo.' }),
       h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your computers')), computers, h('p.note', {}, 'For an AI model that runs at home.')),
     )
   }

@@ -59,8 +59,8 @@ For some things the best service changes every few months. Each of them has a sl
 
 | Slot | What a maker does | Makers now |
 | --- | --- | --- |
-| `search` | Finds pages for a question | SearXNG, Brave, Tavily, Exa, Firecrawl, and DuckDuckGo when nothing else is there |
-| `reader` | Reads a page that a plain request can't, because a program in it writes the text or the site turns servers away | Firecrawl, Tavily |
+| `search` | Finds pages for a question | Keenable (also without a key), SearXNG, Brave, Tavily, Exa, Firecrawl, and DuckDuckGo when nothing else answers |
+| `reader` | Reads a page that a plain request can't, because a program in it writes the text or the site turns servers away | Keenable (also without a key), Firecrawl, Tavily |
 | `mail-ways` | Opens mailboxes and hands mails over | IMAP with SMTP |
 | `model-hosts` | Runs an AI model on a computer of the owner | The paired computers |
 | `coding-agents` | Works on a task in a project, over the Agent Client Protocol | Claude Code, Codex, Gemini CLI |

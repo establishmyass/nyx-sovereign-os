@@ -147,7 +147,7 @@ You open the account, because it means agreeing to the provider's terms. It take
 
 **Without a new account** she can sign up with your own address and a plus sign, such as you+nyx@gmail.com. The code comes into your mailbox, where she finds it. She can't write as herself that way, and some websites refuse such an address.
 
-She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect Tavily, Firecrawl, Brave, Exa or your own [SearXNG](https://docs.searxng.org) server under **Connections**. With several you choose which one she asks first, and the next one helps out when it fails. Firecrawl and Tavily also read pages for her that turn servers away. Without any of them she asks DuckDuckGo, which often turns servers away.
+She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. A small number behind a claim leads to the page that says it. This works from the start, with [Keenable](https://keenable.ai) and without a key: it gets the words of the search, the addresses of pages that turned her away, and your server's address. A free key gives her more searches. Or connect Tavily, Firecrawl, Brave, Exa or your own [SearXNG](https://docs.searxng.org) server under **Connections**. What you connect is asked before Keenable without a key, and with several you choose which one is first. The next one helps out when it fails, and the app tells you when yours keeps failing. Keenable, Firecrawl and Tavily also read pages for her that turn servers away. DuckDuckGo comes last, because it often turns servers away.
 
 ## Her browser
 
