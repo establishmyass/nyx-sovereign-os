@@ -119,6 +119,9 @@ describe('Keenable', () => {
 
   it('doesn\'t take a page that can\'t be read for a refused key, and passes on how long it wants to rest', async () => {
     expect(await by('fetch', 'a-key', () => Response.json({ code: 'target_blocked' }, { status: 403 })).work).toBeUndefined()
+    // Also when she searches for an address, which it then tries to read.
+    expect(await by('search', 'a-key', () => Response.json({ code: 'target_blocked' }, { status: 403 })).work).toEqual([])
+    await expect(by('search', 'a-key', () => Response.json({ code: 'invalid_api_key' }, { status: 401 })).work).rejects.toMatchObject({ isForOwner: true })
     await expect(by('fetch', 'a-key', () => Response.json({ code: 'invalid_api_key' }, { status: 401 })).work).rejects.toMatchObject({ message: 'Keenable refused the key.', isForOwner: true })
     await expect(by('search', '', () => Response.json({ code: 'public_rate_limit_hourly' }, { status: 429, headers: { 'retry-after': '1800' } })).work).rejects.toMatchObject({ waitMs: 1_800_000, isForOwner: false })
   })

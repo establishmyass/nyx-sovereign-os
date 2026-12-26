@@ -120,19 +120,24 @@ export class Slot<M extends SlotMaker = SlotMaker> {
     return trouble?.key === this.keyOf(maker) ? trouble : undefined
   }
 
+  /** Trouble that the owner should hear about. One bad minute is none, also of a maker that is seldom asked again. */
+  lastingTroubleOf(maker: M): Trouble | undefined {
+    const trouble = this.troubleOf(maker)
+    return trouble !== undefined && (trouble.isForOwner || (trouble.count >= FAILS_OFTEN && trouble.at - trouble.since >= FAILS_LONG_MS)) ? trouble : undefined
+  }
+
   /** The maker that should answer first, when it keeps failing and others answer in its place. */
   get failing(): { readonly maker: M, readonly trouble: Trouble } | undefined {
     const [maker] = this.ready
-    const trouble = maker === undefined || maker.isLastResort === true ? undefined : this.troubleOf(maker)
-    if (maker === undefined || trouble === undefined) return undefined
-    return trouble.isForOwner || (trouble.count >= FAILS_OFTEN && trouble.at - trouble.since >= FAILS_LONG_MS) ? { maker, trouble } : undefined
+    const trouble = maker === undefined || maker.isLastResort === true ? undefined : this.lastingTroubleOf(maker)
+    return maker === undefined || trouble === undefined ? undefined : { maker, trouble }
   }
 
   private noteTrouble(maker: M, key: string, words: string, error: unknown): void {
     const [now, before, refusal] = [Date.now(), this.troubleOf(maker), error instanceof Refusal ? error : undefined]
     const isForOwner = refusal?.isForOwner === true
     const waitMs = Math.min(LONGEST_WAIT_MS, isForOwner ? LOOK_AGAIN_MS : refusal?.waitMs ?? 0)
-    this.troubles.set(maker.id, { key, words, since: before?.since ?? now, at: now, count: (before?.count ?? 0) + 1, until: now + waitMs, isForOwner })
+    this.troubles.set(maker.id, { key, words, since: before?.since ?? now, at: now, count: (before?.count ?? 0) + 1, until: Math.max(before?.until ?? 0, now + waitMs), isForOwner })
   }
 
   get ready(): M[] {
