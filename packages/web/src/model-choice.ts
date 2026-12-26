@@ -29,7 +29,7 @@ export interface ProviderTierPair {
 
 /** The prices and the pages behind them stand in packages/llm/src/catalog.ts. */
 export const PROVIDER_TIERS: readonly ProviderTierPair[] = [
-  { provider: 'deepseek', label: 'DeepSeek', fast: 'deepseek/deepseek-flash', best: 'deepseek/deepseek-v4-pro', key: 'DEEPSEEK_API_KEY', about: 'Capable for little money. It reads and writes only text.', pay: 'Under Top up, add a few dollars. Without them the key doesn\'t work.' },
+  { provider: 'deepseek', label: 'DeepSeek', fast: 'deepseek/deepseek-flash', best: 'deepseek/deepseek-v4-pro', key: 'DEEPSEEK_API_KEY', about: 'Capable for little money. Only its fast model sees pictures.', pay: 'Under Top up, add a few dollars. Without them the key doesn\'t work.' },
   { provider: 'anthropic', label: 'Anthropic', fast: 'anthropic/claude-sonnet-5-6', best: 'anthropic/claude-opus-5-6', key: 'ANTHROPIC_API_KEY', about: 'Careful with long work. Sees pictures.', pay: 'Under Billing, buy some credits. A Claude plan doesn\'t count for this.', before: { fast: 'anthropic/claude-sonnet-5-5', best: 'anthropic/claude-opus-5-5' } },
   { provider: 'openai', label: 'OpenAI', fast: 'openai/gpt-6-luna', best: 'openai/gpt-6.3-astra', key: 'OPENAI_API_KEY', about: 'Sees pictures, and the same key understands voice messages.', pay: 'Under Billing, add some credit. A ChatGPT plan doesn\'t count for this.', before: { fast: 'openai/gpt-6-luna', best: 'openai/gpt-6.2-astra' } },
   { provider: 'google', label: 'Google Gemini', fast: 'google/gemini-helium', best: 'google/gemini-4-neon', key: 'GEMINI_API_KEY', about: 'Sees pictures, and the same key understands voice messages.', before: { fast: 'google/gemini-3.8-flash', best: 'google/gemini-4-neon' } },
