@@ -27,6 +27,7 @@ import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './
 import { runTurn } from './turn/index.ts'
 import type { AgentChatEvent, AgentChatRequest, AgentChatResult, NyxAgentOptions, OpenRun } from './types.ts'
 import { createOwnTools } from './weapons/index.ts'
+import { noteOutcome } from './work-kind.ts'
 
 const NOT_STARTED = 'NyxAgentService has not been started.'
 /** At the end the runs get this long to write down where they are. */
@@ -82,7 +83,7 @@ export class NyxAgentService extends BaseNyxService {
     })
     const chat = async (req: AgentChatRequest): Promise<AgentChatResult> => this.chat(req)
     const helpers = new Helpers(parts, chat)
-    const live = new LiveRuns(parts, (ctx, run, req, resumed) => helpers.countSpending(run.sessionId, req.teammateId, () => runTurn(ctx, run, req, resumed)))
+    const live = new LiveRuns(parts, (ctx, run, req, resumed) => helpers.countSpending(run.sessionId, req.teammateId, () => noteOutcome(parts, run, () => runTurn(ctx, run, req, resumed))))
     const plans = new Plans(parts, live, chat)
     const idle = new IdleWork(parts, live)
     this.running = { parts, live, helpers, plans, idle }

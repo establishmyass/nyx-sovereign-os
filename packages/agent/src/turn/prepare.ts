@@ -17,6 +17,7 @@ import type { SessionRecord } from '../session-store.ts'
 import type { TeammateRecord } from '../teammates.ts'
 import { listAbilities, toolsForMessage, toolsNamedIn } from '../tool-router.ts'
 import { storable, type AgentChatRequest } from '../types.ts'
+import { chooseModel } from '../work-kind.ts'
 import { newsOfDrafts } from './drafts.ts'
 import { DOCUMENT_START, filePart, keepFiles, readFiles } from './files.ts'
 import { RepeatedCalls } from './guards.ts'
@@ -36,7 +37,7 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   const session = parts.store.getSession(run.sessionId)
   if (session === undefined) throw new Error('This conversation was deleted.')
   const role: ModelRoleId = req.role ?? helper?.role ?? session.role
-  const route = parts.routeFor(role, req.routeOverride ?? session.routeOverride)
+  const route = chooseModel(parts, run, req, session, role)
   const actor = req.actor ?? (helper === undefined ? 'owner' : `teammate:${helper.id}`)
   const isPrivate = session.audience === 'private'
   // Channels only let the owner's own accounts through, so in a private chat their messages are the owner's words.

@@ -67,6 +67,40 @@ describe('goals among everything else that she does', () => {
     await turn
   })
 
+  it('gives the turn after a "not yet" to the strong model, and keeps what became of each', async () => {
+    await fetch(`${os.http.baseUrl}/api/nyx/model`, { method: 'POST', headers, body: JSON.stringify({ provider: 'deepseek', choice: 'mixed' }) })
+    os.goals.begin({ title: 'List', wish: 'Make a list' })
+    answer = request => wordsOf(request).includes('NOT YET:') ? { content: 'NOT YET: the list is empty' } : steps(request) === 0 ? use('goal_update', { state: 'done', text: 'The list is there.' }) : { content: 'Ok.' }
+    expect((await os.goals.workOnce()).outcome).toBe('went-on')
+    expect((await os.goals.workOnce()).outcome).toBe('went-on')
+    const runs = os.router.recentRuns().toReversed()
+    expect(runs.map(({ kind, route, effort, verdict }) => [kind, route, effort, verdict])).toEqual([
+      ['goal', 'deepseek/deepseek-flash', 'medium', 'not-yet'], ['check', 'deepseek/deepseek-flash', 'medium', ''],
+      ['repair', 'deepseek/deepseek-v4-pro', 'high', 'not-yet'], ['check', 'deepseek/deepseek-flash', 'medium', ''],
+    ])
+    expect(runs.every(run => run.costUsd > 0 && run.ended === 'done')).toBe(true)
+  })
+
+  it('tries a shorter thought for a real goal once enough went well, but not for one about money', async () => {
+    await fetch(`${os.http.baseUrl}/api/nyx/model`, { method: 'POST', headers, body: JSON.stringify({ provider: 'deepseek', choice: 'mixed' }) })
+    for (let i = 0; i < 45; i += 1) {
+      const sessionId = `goal:old:turn:${i}`
+      os.router.chooseFor({ kind: 'goal', role: 'coder', runId: sessionId, sessionId, words: 'Pay' })
+      os.router.noteCost({ provider: 'deepseek', model: 'deepseek-flash', sessionId, costUsd: 0.1 })
+      os.router.noteEnd(sessionId, { ended: 'done', steps: 1, ms: 1 })
+      os.router.noteVerdict(sessionId, 'met')
+    }
+    ;(os.router as unknown as { opts: { random: () => number } }).opts.random = () => 0
+    answer = request => steps(request) === 0 ? use('goal_update', { state: 'stuck', text: 'Which ones?' }) : { content: 'Ok.' }
+    os.goals.begin({ title: 'Notes', wish: 'Tidy up my notes' })
+    await os.goals.workOnce()
+    expect(os.router.recentRuns(1)).toMatchObject([{ kind: 'goal', effort: 'low', why: 'A rare try, to learn whether this one is enough.' }])
+    expect(model.requests.at(-1)?.reasoning_effort).toBe('low')
+    os.goals.begin({ title: 'Bill', wish: 'Pay the bill for the garden' })
+    await os.goals.workOnce()
+    expect(os.router.recentRuns(1)).toMatchObject([{ kind: 'goal', effort: 'medium', why: 'The usual one for this work.' }])
+  })
+
   it('gives a plan that she makes on the way a life of its own', async () => {
     const { id } = os.goals.begin({ title: 'Habit', wish: 'Set up a weekly look at my spending' })
     answer = request => wordsOf(request).includes('[Scheduled Task') ? { content: 'You spent less.' } : steps(request) === 0

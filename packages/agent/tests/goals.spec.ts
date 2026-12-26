@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { AbilityRegistry, NyxKernel, SettingsStore, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
 import { NyxPulseService } from '@nyx-os/pulse'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NyxGoalsService, type GoalStep, type GoalTurn, type NyxGoalsOptions } from '../src/goals/index.ts'
+import { NyxGoalsService, type GoalStep, type GoalTurn, type GoalWorker, type NyxGoalsOptions } from '../src/goals/index.ts'
 import { readVerdict } from '../src/goals/words.ts'
 
 type Play = (turn: GoalTurn, update: (args: object) => Promise<string>) => Promise<string> | string
@@ -99,6 +99,23 @@ describe('goals', () => {
     // The owner knows better, and needs no look for that.
     goals.finish(id)
     expect(goals.need(id)).toMatchObject({ status: 'done' })
+  })
+
+  it('asks for somebody stronger after a turn that fell short, and says what each turn was worth', async () => {
+    begin()
+    const worth: string[] = []
+    const { worker } = (goals as unknown as { on: { work: { worker: GoalWorker } } }).on.work
+    worker.judged = (sessionId, verdict) => { worth.push(`${sessionId.split(':').slice(2).join(':')} ${verdict}`) }
+    const reports = [{ state: 'working', text: 'Looked.' }, { state: 'working', text: 'Looked again.' }, { state: 'done', text: 'Ready.' }, { state: 'working', text: 'Fixed.' }, { state: 'working', text: 'More.' }]
+    // The second turn finds only what the first did.
+    const found = ['a', 'a', 'b', 'c', 'd']
+    let count = 0
+    work = async ({ onStep }, update) => { onStep(step(found[count] ?? '')); await update(reports[count] ?? {}); count += 1; return '' }
+    check = () => 'NOT YET: the list is empty'
+    for (const _report of reports) await goals.workOnce()
+    expect(turns.filter(turn => !turn.onlyReads).map(turn => turn.isRepair)).toEqual([false, false, true, true, false])
+    expect(turns.find(turn => turn.onlyReads)?.isRepair).toBe(false)
+    expect(worth).toEqual(['turn:1 new', 'turn:2 nothing-new', 'turn:3 not-yet', 'turn:4 new', 'turn:5 new'])
   })
 
   it('counts an unreadable second look as a no, and an impossible goal as a question', async () => {

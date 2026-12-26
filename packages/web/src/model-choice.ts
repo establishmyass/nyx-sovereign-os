@@ -4,7 +4,7 @@
  */
 
 import { findProviderPreset, splitRoute, type NyxLlmService } from '@nyx-os/llm'
-import { estimateUsageCostUsd, resolveModelPricing, type ModelRoleId, type NyxRouterService } from '@nyx-os/router'
+import { estimateUsageCostUsd, familyOf, resolveModelPricing, type ModelRoleId, type NyxRouterService } from '@nyx-os/router'
 
 /** The roles that talk with the owner or work for them. Background jobs always use the cheapest model. */
 export const WORKING_ROLES: readonly ModelRoleId[] = ['coordinator', 'architect', 'coder', 'researcher', 'companion']
@@ -23,7 +23,7 @@ export interface ProviderTierPair {
   readonly about?: string
   /** Where the money goes in before a key works. */
   readonly pay?: string
-  /** The two that stood here before. Whoever chose them keeps them until they choose again. */
+  /** The two that stood here before. Whoever chose them keeps them, in their newest versions, until they choose again. */
   readonly before?: { readonly fast: string, readonly best: string }
 }
 
@@ -36,6 +36,18 @@ export const PROVIDER_TIERS: readonly ProviderTierPair[] = [
   { provider: 'xai', label: 'xAI', fast: 'xai/grok-4.3', best: 'xai/grok-4.7', key: 'XAI_API_KEY', about: 'Grok, from the company behind X.', pay: 'Add some credit under Billing.' },
   { provider: 'openrouter', label: 'OpenRouter', fast: 'openrouter/deepseek/deepseek-v4.1-flash-1214', best: 'openrouter/anthropic/claude-opus-5.6', key: 'OPENROUTER_API_KEY', about: 'One key for the models of many companies.', pay: 'Add some credits there first.', before: { fast: 'openrouter/deepseek/deepseek-v4.1-flash-1017', best: 'openrouter/anthropic/claude-opus-5.5' } },
 ]
+
+/** The same providers with the newest versions of these models that each one offers. */
+export const tiersOf = (router: NyxRouterService): ProviderTierPair[] => PROVIDER_TIERS.map(pair => withNewest(router, pair))
+
+const PAIRS_EVER: readonly ProviderTierPair[] = PROVIDER_TIERS.flatMap(pair => pair.before === undefined ? [pair] : [pair, { ...pair, ...pair.before }])
+/** Also those that stood here before, for reading what an owner chose then. */
+export const everyPair = (router: NyxRouterService): ProviderTierPair[] => PAIRS_EVER.map(pair => withNewest(router, pair))
+
+function withNewest(router: NyxRouterService, pair: ProviderTierPair): ProviderTierPair {
+  const [fast, best] = router.newestPair(pair.fast, pair.best)
+  return { ...pair, fast, best }
+}
 
 export function normalizeTierProvider(provider: string): string {
   const lower = provider.trim().toLowerCase()
@@ -63,15 +75,16 @@ export function thinksWith(router: NyxRouterService, llm: NyxLlmService | undefi
 /** The provider that answers the owner now, or the first one that could. */
 export function activePair(router: NyxRouterService, llm: NyxLlmService | undefined): ProviderTierPair {
   const { provider } = splitRoute(router.resolveRolePlan('coordinator').primaryRoute)
-  const current = PROVIDER_TIERS.find(entry => entry.provider === normalizeTierProvider(provider))
+  const tiers = tiersOf(router)
+  const current = tiers.find(entry => entry.provider === normalizeTierProvider(provider))
   if (current !== undefined && llm?.isProviderConfigured(current.provider) === true) return current
-  return PROVIDER_TIERS.find(entry => llm?.isProviderConfigured(entry.provider) === true) ?? (PROVIDER_TIERS[0] as ProviderTierPair)
+  return tiers.find(entry => llm?.isProviderConfigured(entry.provider) === true) ?? (tiers[0] as ProviderTierPair)
 }
 
 /** Which of the three choices fits what really answers, or `custom` when none does. */
 export function readModelChoice(router: NyxRouterService): ModelChoiceId | 'custom' {
   const routes = WORKING_ROLES.map(role => [role, router.resolveRolePlan(role).primaryRoute] as const)
-  for (const pair of PROVIDER_TIERS.flatMap(({ before, ...now }) => before === undefined ? [now] : [now, before])) {
+  for (const pair of everyPair(router)) {
     for (const choice of CHOICE_IDS) {
       if (routes.every(([role, route]) => route === routeForChoice(pair, choice, role))) return choice
     }
@@ -82,8 +95,28 @@ export function readModelChoice(router: NyxRouterService): ModelChoiceId | 'cust
 export function chooseModels(router: NyxRouterService, pair: ProviderTierPair, choice: ModelChoiceId): void {
   for (const role of WORKING_ROLES) {
     const primaryRoute = routeForChoice(pair, choice, role)
-    router.setRoleRoute(role, { primaryRoute, fallbackRoute: primaryRoute === pair.fast ? pair.best : pair.fast })
+    router.setRoleRoute(role, { primaryRoute, fallbackRoute: primaryRoute === pair.fast ? pair.best : pair.fast, isByHand: false })
   }
+}
+
+/**
+ * In a home from before nobody wrote down who chose a model. When all of them together are Fast, Mixed or Best, maybe
+ * with older versions of the models, it was that choice. Otherwise they count as chosen one by one, and stay.
+ */
+export function settleOldRoutes(router: NyxRouterService): void {
+  if (!router.hasUnsettledRoutes()) return
+  const routes = new Map(router.listRoleRoutes().map(item => [item.role, item.primaryRoute]))
+  const isSame = (a: string, b: string): boolean => a === b || (familyOf(a) !== undefined && familyOf(a)?.name === familyOf(b)?.name)
+  const choices = PAIRS_EVER.flatMap(pair => CHOICE_IDS.map(choice => ({ pair, choice })))
+  const find = (isIt: (route: string, wanted: string) => boolean) => choices.find(({ pair, choice }) => WORKING_ROLES.every((role) => {
+    const [route, wanted] = [routes.get(role) ?? '', routeForChoice(pair, choice, role)]
+    // Where fast and best are two versions of one model, only the exact one tells them apart.
+    return route === wanted || (!isSame(pair.fast, pair.best) && isIt(route, wanted))
+  }))
+  const fits = find(() => false) ?? find(isSame)
+  if (fits !== undefined) chooseModels(router, withNewest(router, fits.pair), fits.choice)
+  // Otherwise the next start would take a model that they name later for a part of that choice.
+  router.settleRoutes()
 }
 
 /** The page where the owner makes a key. */
