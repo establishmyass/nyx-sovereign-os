@@ -146,7 +146,7 @@ You open the account, because it means agreeing to the provider's terms. It take
 
 **Without a new account** she can sign up with your own address and a plus sign, such as you+nyx@gmail.com. The code comes into your mailbox, where she finds it. She can't write as herself that way, and some websites refuse such an address.
 
-She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. Connect Tavily, Firecrawl, Brave, Exa or your own [SearXNG](https://docs.searxng.org) server under **Connections**. With several you choose which one she asks first, and the next one helps out when it fails. Firecrawl and Tavily also read pages for her that turn servers away. Without any of them she asks DuckDuckGo, which often turns servers away.
+She searches the web, reads the pages she needs in full, and shows under her answer which ones she really read. A small number behind a claim leads to the page that says it. This works from the start, with [Keenable](https://keenable.ai) and without a key: it gets the words of the search, the addresses of pages that turned her away, and your server's address, and it [keeps them](https://docs.keenable.ai/data-privacy.md). A free key gives her more searches. Or connect Tavily, Firecrawl, Brave, Exa or your own [SearXNG](https://docs.searxng.org) server under **Connections**. What you connect is asked before Keenable without a key, and with several you choose which one is first. The next one helps out when it fails, and the app tells you when yours keeps failing. Keenable, Firecrawl and Tavily also read pages for her that turn servers away. DuckDuckGo comes last, because it often turns servers away.
 
 ## Her browser
 
@@ -162,7 +162,7 @@ It needs a server with 4 GB of memory. With less she starts without it, and stil
 
 1. Press **Open the page**. It fits your phone. Tap, scroll and type as usual. **Drag** holds what your finger touches, for sliders and puzzles.
 2. What you type goes only to the page, and not into the chat. The eye beside the field hides it on your screen.
-3. Press **Done, go on**, or **I won't do this**. She waits for 20 minutes.
+3. Press **Done, go on**, or **I won't do this**. She waits for 20 minutes, also through a restart of Nyx. Her other chats go on with their own pages meanwhile.
 
 **Settings, Her browser** shows at any time what she has open, and you can use it there too. What stands on a site that you used there, or saved a sign-in for, counts as private: she asks before she writes it into another site. The sites keep you signed in as in any browser, until you or the site end that.
 

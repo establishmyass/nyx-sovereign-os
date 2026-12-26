@@ -3,7 +3,7 @@
  * @module @nyx-os/slots/search
  */
 
-import { Slot, type FirstAnswer, type OwnersKey, type SlotMaker } from '@nyx-os/kernel'
+import { Refusal, Slot, type FirstAnswer, type OwnersKey, type SlotMaker } from '@nyx-os/kernel'
 
 export const SEARCH_SLOT = 'search'
 export const READER_SLOT = 'reader'
@@ -61,20 +61,44 @@ export interface PageReader extends SlotMaker {
 }
 
 /** One service after the other, until one of them finds something. */
-export async function searchWith(slot: Slot<SearchMaker>, question: SearchQuestion, reach: Reach, signal?: AbortSignal): Promise<FirstAnswer<SearchMaker, FoundPage[]>> {
+export async function searchWith(slot: Slot<SearchMaker>, question: SearchQuestion, reach: Reach, signal?: AbortSignal, isTrial = false): Promise<FirstAnswer<SearchMaker, FoundPage[]>> {
   return slot.firstOf(async (maker, key) => {
     const pages = (await maker.search(question, { key, reach })).filter(page => /^https?:\/\//.test(page.url))
     return pages.length === 0 ? undefined : pages
-  }, signal)
+  }, signal, isTrial)
+}
+
+/** One page has one address, however a service writes it. */
+const samePage = (url: string): string => url.replace(/#.*$/, '').replace(/^https?:\/\/(?:www\.)?/i, '').replace(/\/$/, '')
+
+/**
+ * What several searches found, as one list without doubles. Each list keeps the order in which its service trusts the
+ * pages, and a page that more than one of them found moves up.
+ */
+export function mergeFound(lists: readonly (readonly FoundPage[])[]): FoundPage[] {
+  const all = new Map<string, { page: FoundPage, score: number }>()
+  for (const pages of lists) {
+    const seen = new Set<string>()
+    for (const [place, page] of pages.entries()) {
+      const id = samePage(page.url)
+      if (seen.has(id)) continue
+      seen.add(id)
+      const known = all.get(id)
+      // Usual weights for this: the first places count a little more, and being found twice counts a lot.
+      const score = (known?.score ?? 0) + 1 / (60 + place)
+      all.set(id, { page: known === undefined || page.extract.length > known.page.extract.length ? page : known.page, score })
+    }
+  }
+  return [...all.values()].toSorted((a, b) => b.score - a.score).map(({ page }) => page)
 }
 
 /** Read the answer of a service, or say in plain words why there is none. */
-export async function readAnswer(response: Response, name: string): Promise<unknown> {
+export async function readAnswer(response: Response, name: string, hasKey = true): Promise<unknown> {
   if (response.ok) return response.json()
   await response.body?.cancel()
-  throw new Error(response.status === 401 || response.status === 403 ? `${name} refused the key.`
-    : response.status === 402 ? `${name} has no credit left.`
-      : response.status === 429 ? `${name} got too many searches for now.` : `${name} answered with ${response.status}.`)
+  if (/^40[123]$/.test(String(response.status))) throw new Refusal(!hasKey ? `${name} wants a key for this.` : response.status === 402 ? `${name} has no credit left.` : `${name} refused the key.`, { isForOwner: true })
+  if (response.status === 429) throw new Refusal(`${name} got too many searches for now.`, { waitMs: 1000 * (Number(response.headers.get('retry-after')) || 0) })
+  throw new Error(`${name} answered with ${response.status}.`)
 }
 
 export interface SearchTrial {
@@ -88,7 +112,7 @@ export interface SearchTrial {
 
 /** Search for real, to see whether it works. */
 export async function trySearch(slot: Slot<SearchMaker>, reach: Reach = reachBy((...args) => fetch(...args), 12_000)): Promise<SearchTrial> {
-  const { maker, answer, problems } = await searchWith(slot, { query: 'weather forecast', limit: 3, recent: undefined }, reach)
+  const { maker, answer, problems } = await searchWith(slot, { query: 'weather forecast', limit: 3, recent: undefined }, reach, undefined, true)
   return { works: answer !== undefined, with: maker?.name ?? '', found: answer?.[0]?.title ?? '', problems }
 }
 

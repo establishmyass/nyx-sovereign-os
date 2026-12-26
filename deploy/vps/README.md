@@ -139,6 +139,8 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 - **What it needs:** about 2 GB of memory, so a server with 4 GB, and user namespaces to lock every website in. Most servers have them. Where something is missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
 - **How you see it:** in the app, under Settings, Her browser. The page at `/browser-live` and its password are gone. `VNC_PASSWORD` and `BROWSER_RESOLUTION` in an older `.env` do nothing any more. Where she was signed in, she stays signed in.
 - **Another size of its screen:** `BROWSER_SIZE=1600x900` in `.env`.
+- **Its language and time zone:** `NYX_BROWSER_LOCALE=de_DE` and `NYX_BROWSER_TIMEZONE=Europe/Berlin` in `.env`. Without them it speaks English, and has the time zone in `TZ`.
+- **Through a proxy:** `NYX_BROWSER_PROXY=socks5://host:port` in `.env`, for one without a password. Pages don't learn the server's address past it. When a proxy needs a password, or nothing may go out without it, use `nyx egress on` instead (section 1b).
 
 **Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
 

@@ -106,7 +106,7 @@ const STEPS = [
     },
   },
   {
-    id: 'search', title: 'Let her search the web', short: 'Web search', about: 'For news, prices, opening hours and everything else that changes. One of these services makes it reliable.',
+    id: 'search', title: 'Let her search the web', short: 'Web search', about: 'For news, prices, opening hours and everything else that changes. It works right away, and with a key of one of these services she can search more.',
     build({ data: { search }, show, reload }) {
       const slot = h('div')
       const choose = (/** @type {string} */ key) => {
@@ -120,7 +120,7 @@ const STEPS = [
           done: (made) => { show(made); void reload() },
         }))
       }
-      return [group('', [choices('Services', search.map((/** @type {any} */ item) => ({ id: item.key, title: item.label, about: item.about, value: item.configured ? 'Saved' : '' })), '', choose)], { note: 'You need only one. She also looks at pages that you send her without any of them.' }), slot]
+      return [group('', [choices('Services', search.map((/** @type {any} */ item) => ({ id: item.key, title: item.label, about: item.about, value: item.configured ? 'Saved' : '' })), '', choose)], { note: 'You need none of them to begin with, and only one if you want more.' }), slot]
     },
   },
   {
