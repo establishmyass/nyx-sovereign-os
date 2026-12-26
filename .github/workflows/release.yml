@@ -1,0 +1,61 @@
+name: Release
+
+# A tag such as v4.1.0 on a commit of main builds the apps for Linux, Windows, macOS and Android, tries them as every
+# change is tried, and puts them into a release on GitHub. Nothing is released when one of them fails.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  # The owner's Android key signs what comes out of this, so it has to be what is in main.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag has the version of package.json and is in main
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          [ "$GITHUB_REF_NAME" = "$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME, and package.json says $version."; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo '::error::This commit is not in main.'; exit 1; }
+
+  desktop:
+    needs: check
+    uses: ./.github/workflows/desktop.yml
+
+  mac:
+    needs: check
+    uses: ./.github/workflows/mac.yml
+
+  android:
+    needs: check
+    uses: ./.github/workflows/android.yml
+    secrets:
+      NYX_ANDROID_KEY: ${{ secrets.NYX_ANDROID_KEY }}
+      NYX_ANDROID_KEY_PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
+
+  release:
+    needs: [desktop, mac, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nyx-desktop-*
+          path: files
+          merge-multiple: true
+      # There is none without the owner's key, and that is no mistake.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nyx-android-release
+          path: files
+          merge-multiple: true
+      - run: scripts/release.sh files
+        env:
+          GH_TOKEN: ${{ github.token }}
