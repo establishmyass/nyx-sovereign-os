@@ -1,0 +1,85 @@
+/**
+ * Finds what was said in earlier chats, the best match first, and says which conversations may be looked at from where.
+ * @module @nyx-os/agent/chat-search
+ */
+
+import type { DatabaseSync } from 'node:sqlite'
+
+export interface ChatHit {
+  readonly sessionId: string
+  readonly messageId: number
+  readonly snippet: string
+}
+
+/** What a conversation may look at. */
+export interface Reach {
+  /** The conversations that belong to the same work: these, and everything that began in them. */
+  readonly work: readonly string[]
+  /** The chats with the owner too. Not where only some tools are allowed. */
+  readonly chats: boolean
+  /** The message that is being answered. It holds the words that are looked for, and says nothing new. */
+  readonly asked?: number
+}
+
+const HERS = ['tm', 'grp', 'mission', 'goal', 'event', 'job']
+/** Not one of those where she works by herself. */
+export const IN_A_CHAT = [...HERS.map(start => `${start}:*`), '*:sub:*'].map(start => `session_id NOT GLOB '${start}'`).join(' AND ')
+const isChat = (sessionId: string): boolean => !HERS.some(start => sessionId.startsWith(`${start}:`)) && !sessionId.includes(':sub:')
+
+export const reaches = ({ work, chats }: Pick<Reach, 'work' | 'chats'>, sessionId: string): boolean =>
+  (chats && isChat(sessionId)) || work.some(root => sessionId === root || sessionId.startsWith(`${root}:`))
+
+/** The work that a conversation is a part of: all turns of a goal, or the chat that a helper works for. */
+export function workOf(sessionId: string): string {
+  const own = sessionId.replace(/:sub:.*$/s, '')
+  return /^goal:[^:]+/.exec(own)?.[0] ?? own
+}
+
+/** Words that stand in nearly every message, so they say nothing about what is looked for. */
+const FILLERS = new Set('a an the this that these those and or but of to in on at for from with by about as is are was were be been am do does did have has had can could will would shall should may might i me my you your we us our he him his she her it its they them their what which who when where why how there here then than so if not no yes just please tell say said'.split(' '))
+const MOST_WORDS = 16
+/** Chinese, Japanese and Korean are written without spaces, so the index holds whole sentences as one word. */
+const SIGNS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu
+
+export function searchChats(db: DatabaseSync, query: string, limit: number, { work, chats, asked = 0 }: Reach): ChatHit[] {
+  const most = Math.max(1, Math.min(50, limit))
+  const places = [...(chats ? [`(${IN_A_CHAT})`] : []), ...work.map(() => '(session_id = ? OR substr(session_id, 1, length(?) + 1) = ? || \':\')')]
+  if (places.length === 0) return []
+  // What an earlier search brought is only a copy.
+  const where = `(${places.join(' OR ')}) AND message_id <> ? AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = message_id AND tool_name IN ('memory_recall', 'session_recall'))`
+  const about = [...work.flatMap(root => [root, root, root]), asked]
+  const found = [...searchSigns(db, query, most, where, about), ...searchWords(db, query, most, where, about)]
+  return found.filter((hit, index) => found.findIndex(({ messageId }) => messageId === hit.messageId) === index).slice(0, most)
+}
+
+/** First what holds all of the words, then what holds some, each with the best match first. */
+function searchWords(db: DatabaseSync, query: string, most: number, where: string, about: readonly (string | number)[]): ChatHit[] {
+  const all = [...new Set(query.replace(SIGNS, ' ').toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])]
+  const telling = all.filter(word => !FILLERS.has(word))
+  const words = (telling.length > 0 ? telling : all).slice(0, MOST_WORDS)
+  if (words.length === 0) return []
+  const search = db.prepare(`
+    SELECT session_id AS sessionId, message_id AS messageId, snippet(messages_fts, 0, '[', ']', '...', 18) AS snippet
+    FROM messages_fts WHERE messages_fts MATCH ? AND ${where} ORDER BY rank, message_id DESC LIMIT ?
+  `)
+  return (words.length === 1 ? [' OR '] : [' AND ', ' OR '])
+    .flatMap(joined => search.all(words.map(word => `"${word}"`).join(joined), ...about, most).map(row => ({ ...row }) as unknown as ChatHit))
+}
+
+/** The message that holds the most pairs of signs comes first. */
+function searchSigns(db: DatabaseSync, query: string, most: number, where: string, about: readonly (string | number)[]): ChatHit[] {
+  const pairs = [...new Set((query.match(SIGNS) ?? []).flatMap((run) => {
+    const signs = [...run]
+    return signs.length === 1 ? signs : signs.slice(1).map((sign, index) => `${signs[index]}${sign}`)
+  }))].slice(0, MOST_WORDS)
+  if (pairs.length === 0) return []
+  const rows = db.prepare(`
+    SELECT session_id AS sessionId, message_id AS messageId, content, ${pairs.map(() => '(instr(content, ?) > 0)').join(' + ')} AS fit
+    FROM messages_fts WHERE fit > 0 AND ${where} ORDER BY fit DESC, message_id DESC LIMIT ?
+  `).all(...pairs, ...about, most) as unknown as { sessionId: string, messageId: number, content: string }[]
+  return rows.map(({ sessionId, messageId, content }) => {
+    const pair = pairs.find(item => content.includes(item)) ?? ''
+    const at = content.indexOf(pair)
+    return { sessionId, messageId, snippet: `${at > 20 ? '...' : ''}${content.slice(Math.max(0, at - 20), at)}[${pair}]${content.slice(at + pair.length, at + 50)}${content.length > at + 50 ? '...' : ''}` }
+  })
+}

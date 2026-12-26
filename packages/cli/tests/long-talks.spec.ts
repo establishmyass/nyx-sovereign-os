@@ -52,7 +52,7 @@ describe('long conversations', () => {
     expect(notes).toHaveLength(1)
     expect(wordsOf(notes[0])).toContain('Part 0')
     const last = standin.requests.at(-1)
-    expect(String(last?.messages[1]?.content)).toMatch(/^\[Your own notes on the earlier part.*\]\nThe code word is marigold\.$/s)
+    expect(String(last?.messages[1]?.content)).toMatch(/^\[Your own notes on the messages #1 to #\d+ of this conversation\..* memory_recall opens a message by its number.*\]\nThe code word is marigold\.$/s)
     expect(wordsOf(last)).not.toContain('Part 0')
     expect(wordsOf(last)).toContain('Part 4')
 
@@ -67,10 +67,39 @@ describe('long conversations', () => {
     expect(wordsOf(standin.requests.at(-1))).not.toContain('marigold')
   })
 
+  it('opens a message by its number: whole, in parts, with its picture, or how each one of many begins', async () => {
+    await boot((_, index) => index === 1 ? { toolCalls: [{ name: 'fs_write', arguments: { path: 'long.txt', content: `${'x'.repeat(13_000)} the end` } }] } : { content: 'Seen.' })
+    await say('What is this?', [PICTURE])
+    await say('Write it down')
+    const [asked, , , wrote, saved] = os.agent.listMessages('s').map(({ id }) => id)
+    const open = async (args: object): Promise<any> => { const { raw, output } = await os.tools.invoke('memory_recall', { ...args }, { sessionId: 's', actor: 'owner' }); return raw ?? output }
+    expect(await open({ number: `#${asked}` })).toMatchObject({ hits: [{ messageId: asked, role: 'user', from: 'owner', text: 'What is this?', after: (asked ?? 0) + 1 }], __nyxAttachments: [PICTURE] })
+    const first = await open({ number: wrote })
+    expect(first.hits[0]).toMatchObject({ part: 1, parts: 2, before: (wrote ?? 0) - 1, after: saved, text: expect.stringMatching(/^You called fs_write: \{"path":"long\.txt","content":"x+$/) })
+    expect((await open({ number: wrote, part: 2 })).hits[0].text).toMatch(/x the end"\}$/)
+    expect((await open({ number: asked, to: saved })).hits.map((hit: any) => [hit.messageId, hit.begins.length <= 200])).toEqual([asked, (asked ?? 0) + 1, (asked ?? 0) + 2, wrote, saved].map(id => [id, true]))
+    expect(await open({ number: 9999 })).toEqual({ hits: [], note: 'There is no message #9999 that you can open from here.' })
+    // A wrong number brings nothing from outside into the chat.
+    expect(os.sentinel.hasOutsideText('s')).toBe(false)
+  })
+
+  it('looks into the work on a goal from the chat where it began, and from no other', async () => {
+    let goal = false
+    await boot((_, index) => index === 0 ? { toolCalls: [{ name: 'goal_start', arguments: { title: 'Roof', wish: 'Find a roofer' } }] } : { content: goal ? 'The roofer Lindqvist takes 8,450.' : 'It runs.' })
+    await say('Find me a roofer')
+    goal = true
+    await os.goals.workOnce()
+    const find = async (sessionId: string): Promise<string> => (await os.tools.invoke('memory_recall', { where: 'chats', query: 'Lindqvist' }, { sessionId, actor: 'owner' })).output
+    const number = Number(/\\?"messageId\\?":(\d+)/.exec(await find('s'))?.[1])
+    expect((await os.tools.invoke('memory_recall', { number }, { sessionId: 's', actor: 'owner' })).output).toContain('The roofer Lindqvist takes 8,450.')
+    expect(await find('t')).not.toContain('messageId')
+    expect((await os.tools.invoke('memory_recall', { number }, { sessionId: 't', actor: 'owner' })).output).toContain('There is no message')
+  })
+
   it('goes on with rough notes when the model can\'t write them', async () => {
     await boot(req => String(req.messages[0]?.content).startsWith('You are taking notes') ? { status: 400, errorMessage: 'No.' } : { content: 'Fine.' })
     for (let i = 0; i < 5; i += 1) await say(`Part ${i} ${'lorem ipsum '.repeat(8000)}`)
-    expect(wordsOf(standin.requests.at(-1))).toContain('- Owner: Part 0 lorem')
+    expect(wordsOf(standin.requests.at(-1))).toContain('- #1 Owner: Part 0 lorem')
   })
 
   it('thinks of what belongs to a message, and lets the shield know that private things are in the chat', async () => {

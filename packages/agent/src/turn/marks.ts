@@ -9,6 +9,8 @@ import { DOCUMENT_START, filePart, ownPart } from './files.ts'
 
 /** How the message of a plan begins. In old conversations the id of the plan follows, so the bracket isn't closed here. */
 export const PLAN_START = '[Scheduled Task'
+/** Where the skills begin in what stands beside a message. */
+export const SKILLS_START = '## Skills that may fit this message'
 
 export function recallMarks({ sentinel, store, tools }: AgentParts, sessionId: string, isOwners: boolean): void {
   if (sentinel === undefined) return
@@ -22,7 +24,9 @@ export function recallMarks({ sentinel, store, tools }: AgentParts, sessionId: s
   for (const { role, content, context } of store.listMessagesAfter(sessionId, 0)) {
     if (role !== 'user') continue
     if (content.includes(DOCUMENT_START)) sentinel.noteOutside(sessionId, 'attached_document', filePart(content))
-    if (context) sentinel.startMarked(sessionId, sessionId, context)
+    // The addresses in a skill were never given in this chat.
+    const known = context?.split(SKILLS_START)[0] ?? ''
+    if (known.trim() !== '') sentinel.startMarked(sessionId, sessionId, known)
     // The words of a plan may have come from outside, and the mail that woke her did.
     if (!content.startsWith(PLAN_START)) {
       if (isOwners) sentinel.noteOwnerWords(sessionId, ownPart(content))
