@@ -45,16 +45,18 @@ export class SourceBook {
     const urls = new Map(this.db.prepare('SELECT number, url FROM sources WHERE session_id = ?').all(sessionId).map(({ number, url }) => [`s${number}`, String(url).replaceAll('(', '%28').replaceAll(')', '%29')]))
     return text.split(CODE).map((part, index) => index % 2 === 1 ? part : part.replace(MARK, (whole: string, ids: string) => {
       const all = ids.split(/\s*[,;]\s*/)
-      // An id that nobody gave out leads nowhere, so it stays as it is.
-      return all.some(id => urls.has(id)) ? all.map(id => urls.has(id) ? `[${id}](${urls.get(id)})` : `[${id}]`).join(' ') : whole
+      // An id that nobody gave out leads nowhere, also when she or a page wrote an address behind it.
+      return all.some(id => urls.has(id)) ? all.map(id => urls.has(id) ? `[${id}](${urls.get(id)})` : `[${id}]`).join(' ') : whole.replace(/\([^()]*\)$/, '')
     })).join('')
   }
 
   /** What a helper reported, with the ids of the conversation that it worked for. */
   takeOver(sessionId: string, reply: string): { readonly reply: string, readonly sources?: readonly { readonly source: string, readonly url: string }[] } {
     const found = new Map<string, string>()
-    const words = reply.replace(LINKED, (_whole, url: string) => {
-      const source = this.idOf(sessionId, url)
+    const words = reply.replace(LINKED, (_whole, linked: string) => {
+      // As the page is known there, before the brackets in its address were written in another way for a link.
+      const url = linked.replaceAll('%28', '(').replaceAll('%29', ')')
+      const source = this.idOf(sessionId, url, linked)
       found.set(source, url)
       return `[${source}]`
     })

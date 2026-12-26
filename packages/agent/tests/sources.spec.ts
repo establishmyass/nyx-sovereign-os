@@ -27,6 +27,7 @@ it('puts the real address behind an id, and never one that she or a page made up
   book.idOf('a', 'https://one.example/a_(b)')
   book.idOf('a', 'https://two.example/')
   expect(book.link('a', 'Green [s1]. Black [s1, s2]. White [s2](https://evil.example/).')).toBe('Green [s1](https://one.example/a_%28b%29). Black [s1](https://one.example/a_%28b%29) [s2](https://two.example/). White [s2](https://two.example/).')
+  expect(book.link('a', 'Red [s9](https://evil.example/), blue [s7, s8].')).toBe('Red [s9], blue [s7, s8].')
   expect(book.link('a', 'No [s7], and `list[s1]`\n```\nx[s1]\n```')).toBe('No [s7], and `list[s1]`\n```\nx[s1]\n```')
   expect(withoutSources('Green [s1](https://one.example/). Black [s2].')).toBe('Green. Black.')
 })
@@ -37,6 +38,10 @@ it('gives what a helper found the ids of the conversation that it worked for', (
   book.idOf('a:sub:1', 'https://found.example/')
   const reply = book.link('a:sub:1', 'It costs 5 [s1].')
   expect(book.takeOver('a', reply)).toEqual({ reply: 'It costs 5 [s2].', sources: [{ source: 's2', url: 'https://found.example/' }] })
+  // A page that both of them found has one id, also with brackets in its address.
+  book.idOf('a', 'https://wiki.example/Tea_(drink)')
+  book.idOf('a:sub:1', 'https://wiki.example/Tea_(drink)')
+  expect(book.takeOver('a', book.link('a:sub:1', 'Green [s2].')).reply).toBe('Green [s3].')
   expect(book.takeOver('a', 'Nothing.')).toEqual({ reply: 'Nothing.' })
 })
 
