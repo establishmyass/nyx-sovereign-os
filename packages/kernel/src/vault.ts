@@ -66,7 +66,8 @@ export function openVault(path: string, keys: readonly Buffer[]): Record<string,
  * Resolution priority: encrypted vault -> `.env` file -> `process.env`.
  */
 export class CredentialsVault {
-  private readonly homeDir: string
+  /** Where Nyx keeps everything of hers. */
+  readonly homeDir: string
   private readonly vaultPath: string
   private readonly keyPath: string
   private readonly envValues: Record<string, string>

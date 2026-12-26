@@ -48,6 +48,7 @@ import {
   describeAction,
   evaluatePolicyRules,
   matchCatastrophicBlock,
+  reachesHerHome,
   redactSecrets,
   serializeArgs,
   type CompiledSentinelRule,
@@ -121,6 +122,10 @@ export interface NyxSentinelOptions {
   readonly workspaceRoot?: string
   /** Where she keeps files and runs programs. */
   readonly workspace?: Workspace
+  /** Where Nyx keeps her memory, her keys and the owner's sign-in. */
+  readonly homeDir?: string
+  /** The hosts under which the app itself answers, with their ports. */
+  readonly ownHosts?: () => readonly string[]
   readonly approvalsDbPath?: string
   readonly approvalTimeoutMs?: number
   /** How long a question waits when its run can go on after a restart. One day unless set. */
@@ -370,10 +375,16 @@ export class NyxSentinelService extends BaseNyxService {
 
         const tool = kernel.get<ToolRegistry>('tools')?.get(req.toolName)
         const workspaceRoot = this.opts.workspaceRoot ?? this.opts.workspace?.root
+        const isOwnPlace = this.isNyxHerself(req, tool?.runsCommands === true, workspaceRoot)
+        if (isOwnPlace !== undefined) {
+          this.recordAudit({ sessionId: req.ctx.sessionId, toolName: req.toolName, decision: 'deny', actor: req.ctx.actor, reason: isOwnPlace })
+          return { allow: false, reason: `Sentinel denied: ${isOwnPlace}`, args: req.args }
+        }
         const byName = evaluatePolicyRules(this.currentRules(), req.toolName, argsText, {
           args: req.args,
           runsCommands: tool?.runsCommands === true,
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+          ...(this.opts.workspace === undefined ? {} : { isSeparate: this.isWorkspaceSeparate() }),
         })
         const ownGroup = tool?.groupOf?.(req.args, { sessionId: req.ctx.sessionId })
         // A tool without a group of its own is held against its name and against all that it says it touches. The strictest counts.
@@ -402,10 +413,12 @@ export class NyxSentinelService extends BaseNyxService {
 
         const { sessionId } = req.ctx
         const activeTaint = this.taintTracker.inspectSession(sessionId)
+        // Without walls, one command could give her every other right for good. So a yes counts for the one that the owner saw.
+        const isBare = this.opts.workspace !== undefined && !this.isWorkspaceSeparate() && (tool?.runsCommands === true || /^(?:bash_exec|process_manage|git_ops|fs_\w+|data_query)$/.test(req.toolName))
         // Thirty minutes count for the same kind of step on the same site, and not for all that this tool can do.
         // Every payment is about something else, so no yes to one covers the next.
         const isOnce = ownGroup === undefined
-          ? (this.touches(req.toolName, 'money', 'lasting') || req.toolName === 'mcp_connect_server')
+          ? (this.touches(req.toolName, 'money', 'lasting') || req.toolName === 'mcp_connect_server' || isBare)
           : ownGroup.isOnce === true
         const baseKind = ownGroup === undefined
           ? req.toolName
@@ -471,7 +484,8 @@ export class NyxSentinelService extends BaseNyxService {
         }
 
         if (own !== undefined || (ruleMatch?.action === 'ask' && !leaseActive)) {
-          return this.handleAskHold(req, 'ask', own ?? ruleMatch?.reason ?? '', next, kind)
+          const reason = own ?? ruleMatch?.reason ?? ''
+          return this.handleAskHold(req, 'ask', isBare && tool?.runsCommands === true ? `${reason} ${NOTHING_KEEPS_IT}` : reason, next, kind)
         }
 
         this.recordAudit({
@@ -636,6 +650,15 @@ export class NyxSentinelService extends BaseNyxService {
     if (typed.before.size > 50) typed.before.delete(typed.before.keys().next().value ?? '')
   }
   private allowSite(sessionId: string, site: string): void { this.approvedSites.set(sessionId, new Set([...this.approvedSites.get(sessionId) ?? [], site])) }
+
+  /** Why a step may not go there at all: Nyx keeps her keys and the owner's sign-in there, or she would answer her own questions. */
+  private isNyxHerself({ toolName, args }: ToolPreExecuteRequest, runsCommands: boolean, workspaceRoot: string | undefined): string | undefined {
+    const { homeDir, ownHosts } = this.opts
+    if (homeDir !== undefined && runsCommands && !this.isWorkspaceSeparate() && reachesHerHome(collectArgumentText(args), [homeDir], workspaceRoot)) return 'This goes to where Nyx keeps her memory, her keys and the owner\'s sign-in. Only the owner goes there.'
+    const opens = toolName === 'browser' && args.op === 'open' ? tidy(String(args.url ?? '')) : undefined
+    if (opens !== undefined && ownHosts?.().includes(opens.host) === true) return 'This is the app itself. Only the owner uses it, and answers there.'
+    return undefined
+  }
 
   /** Whether programs in her workspace can reach nothing of Nyx herself and nothing of the owner's network. */
   isWorkspaceSeparate(): boolean { return this.opts.workspace?.isSeparate() === true }
@@ -1105,6 +1128,7 @@ export class NyxSentinelService extends BaseNyxService {
   }
 }
 
+const NOTHING_KEEPS_IT = 'Nothing here keeps it from your files or from her own keys, so read it first.'
 const UNCLEAR_AFTER_RESTART = 'Nyx restarted while this step was running. It may or may not have finished, and it was not started again. Check the result before you try it once more.'
 
 function explainRefusal(status: ApprovalStatus, reason: string): string {
@@ -1176,9 +1200,11 @@ const groupsByTouch = (touches: readonly ToolTouch[] = []): readonly { readonly 
   ...(touches.includes('others') ? [{ group: 'messages', site: '' }] : []),
 ]
 type RuleMatch = { readonly action: 'allow' | 'ask' | 'deny', readonly reason: string }
-/** The first of the strictest ones. */
-const strictest = (rules: readonly (RuleMatch | undefined)[]): RuleMatch | undefined =>
-  (['deny', 'ask', 'allow'] as const).map(action => rules.find(rule => rule?.action === action)).find(rule => rule !== undefined)
+/** What the strictest ones say, with every reason, because one answer counts for all of them. */
+const strictest = (rules: readonly (RuleMatch | undefined)[]): RuleMatch | undefined => {
+  const action = (['deny', 'ask', 'allow'] as const).find(one => rules.some(rule => rule?.action === one))
+  return action === undefined ? undefined : { action, reason: [...new Set(rules.flatMap(rule => rule?.action === action ? [rule.reason] : []))].join(' ') }
+}
 
 const kernelTool = (kernel: NyxKernel | undefined, name: string): NyxTool<Record<string, unknown>, unknown> | undefined => kernel?.get<ToolRegistry>('tools')?.get(name)
 
