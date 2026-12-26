@@ -95,6 +95,13 @@ export async function fetchFile(address: string, hosts: readonly string[], { fet
   return readFileFrom(response)
 }
 
+/** Only Telegram and Discord make a link out of words with an address behind them. Elsewhere the pages stand below the answer, each once. */
+export function sourcesBelow(text: string): string {
+  const pages = new Map<string, string>()
+  const words = text.replace(/\[(s\d+)\]\((https?:[^()\s]+)\)/g, (_whole, id: string, url: string) => { pages.set(id, url); return `[${id}]` })
+  return pages.size === 0 ? text : `${words}\n\n${[...pages].map(([id, url]) => `[${id}] ${url}`).join('\n')}`
+}
+
 const SESSION = /^(room:)?(wa|slack|feishu|discord|qq|sms|tg):([^:]+)(?::(\d+\.\d+))?$/
 const NAMES = { wa: 'whatsapp', slack: 'slack', feishu: 'feishu', discord: 'discord', qq: 'qq', sms: 'sms', tg: 'telegram' } as const
 

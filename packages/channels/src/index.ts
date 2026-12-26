@@ -34,7 +34,7 @@ import {
   type InboundChatChannel,
 } from './access.ts'
 import { CHAT_APPS, readAccounts } from './chat-apps.ts'
-import { CANT_READ, ChatProblem, FAILED, needsNoWord, placeOf, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
+import { CANT_READ, ChatProblem, FAILED, needsNoWord, placeOf, sourcesBelow, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
 import { DISCORD_API, DiscordGateway, whoOnDiscord } from './discord-gateway.ts'
 import { FeishuConnection } from './feishu-connection.ts'
 import { FEISHU_API, feishuToken, handleFeishuWebhookPayload, sendFeishu, type FeishuWay } from './feishu.ts'
@@ -1083,7 +1083,8 @@ export class NyxChannelsService extends BaseNyxService {
   }
 
   /** Send words to one place, as the bot that belongs to her. */
-  private async sendTo({ channel, id, isRoom, thread }: ChatPlace, text: string): Promise<ChannelSendResult> {
+  private async sendTo({ channel, id, isRoom, thread }: ChatPlace, words: string): Promise<ChannelSendResult> {
+    const text = channel === 'telegram' || channel === 'discord' ? words : sourcesBelow(words)
     const timeoutMs = this.opts.timeoutMs ?? 15_000
     const { fetchFn } = this
     switch (channel) {
