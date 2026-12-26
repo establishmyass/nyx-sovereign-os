@@ -8,6 +8,8 @@ services:
       target: runtime
     container_name: sovereign-agent
     restart: unless-stopped
+    # So that Ctrl-C always ends what runs in here, also the setup.
+    init: true
     env_file:
       - .env
     environment:
@@ -153,7 +155,7 @@ services:
       # Open to the internet, past the server's own firewall. sovereignctl puts 127.0.0.1: in front while she has no domain.
       - "${NYX_WEB_LISTEN-}80:80"
       - "${NYX_WEB_LISTEN-}443:443"
-      # Only for programs on the server itself, such as the owner's own SSH tunnel.
+      # Only for the server itself: sovereignctl asks here whether she answers.
       - "127.0.0.1:3080:3080"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
