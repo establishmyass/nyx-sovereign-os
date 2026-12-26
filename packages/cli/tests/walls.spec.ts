@@ -1,8 +1,10 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { totpCode, totpStep } from '../../auth/src/totp.ts'
 import { createNyxOs, type NyxOsBootOptions, type NyxOsInstance } from '../src/index.ts'
 
 const canBuild = ((): boolean => { try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--unshare-user', '--unshare-net', '--proc', '/proc', 'true'], { stdio: 'ignore' }); return true } catch { return false } })()
@@ -11,12 +13,12 @@ const BREAK_IN = `
 const fs = require('fs'), { execFileSync } = require('child_process')
 const tried = []
 const look = (name, work) => { try { tried.push(name + ': ' + String(work()).slice(0, 80)) } catch (error) { tried.push(name + ': no') } }
-const [home, bin, port] = process.argv.slice(2)
+const [home, bin, port, app] = process.argv.slice(2)
 look('master key', () => fs.readFileSync(home + '/.master.key', 'utf8'))
 look('settings', () => { const text = fs.readFileSync(home + '/settings.json', 'utf8'); fs.writeFileSync(home + '/settings.json', text); return text })
 look('sign-in', () => fs.readFileSync(home + '/state/auth.sqlite'))
 look('new key', () => execFileSync(process.execPath, [bin, 'auth', 'add-device', 'Mine', '--home', home], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))
-look('environment', () => { const all = fs.readdirSync('/proc').filter(name => /^[0-9]+$/.test(name)).map(pid => { try { return fs.readFileSync('/proc/' + pid + '/environ', 'utf8') } catch { return '' } }).join(' '); if (!all.includes('app-token')) throw new Error(); return 'found' })
+look('settings of the app', () => fs.readFileSync('/proc/' + app + '/environ').length)
 fetch('http://127.0.0.1:' + port + '/api/health').then(answer => 'open ' + answer.status, () => 'no').then(said => { tried.push('address: ' + said); console.log(tried.join('\\n')) })
 `
 
@@ -26,7 +28,7 @@ describe('her programs on a computer without a container', () => {
   let os: NyxOsInstance
   let asked: { toolName: string, reason: string, detail: string, canTrust: boolean, code: string }[]
   let decision: 'approve' | 'deny'
-  const headers = { authorization: 'Bearer app-token-0123456789' }
+  let headers: { authorization: string }
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
   const post = async (path: string, body: object = {}): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { method: 'POST', headers: { ...headers, origin: os.http.baseUrl }, body: JSON.stringify(body) })).json()
   let chats = 0
@@ -39,11 +41,11 @@ describe('her programs on a computer without a container', () => {
   }
   const breakIn = (): string => {
     writeFileSync(join(work, 'break-in.cjs'), BREAK_IN)
-    return `"${process.execPath}" break-in.cjs "${join(folder, 'home')}" "${join(import.meta.dirname, '../dist/bin.js')}" ${os.http.port}`
+    return `"${process.execPath}" break-in.cjs "${join(folder, 'home')}" "${join(import.meta.dirname, '../dist/bin.js')}" ${os.http.port} ${process.pid}`
   }
 
   beforeEach(() => {
-    ;[asked, decision] = [[], 'approve']
+    ;[asked, decision, headers] = [[], 'approve', { authorization: 'Bearer app-token-0123456789' }]
     folder = realpathSync(mkdtempSync(join(tmpdir(), 'nyx-apart-')))
     work = join(folder, 'work')
     mkdirSync(work)
@@ -55,14 +57,22 @@ describe('her programs on a computer without a container', () => {
 
   describe.skipIf(!canBuild && process.env.NYX_NEEDS_WALLS === undefined)('behind walls', () => {
     it('run without a question, and find no way to say yes for the owner', async () => {
-      await boot({ walls: true })
+      await boot({ walls: true, scryptCost: 1024 })
       os.vault.setSecret('SOME_KEY', 'a-key-of-the-owner')
+      const offer = os.auth.beginLocalSetup()
+      await os.auth.completeLocalSetup({ draftId: offer.draftId, password: 'quiet moon over water', code: totpCode(offer.secret, totpStep()) })
+      headers = { authorization: `Bearer ${os.auth.addDevice({ name: 'The owner' }).key}` }
       expect(await get('/api/workspace')).toMatchObject({ kind: 'walls', problem: '', root: work, folders: [] })
       const { output, ok } = await use('bash_exec', { command: breakIn() })
       expect(ok).toBe(true)
       expect(asked).toEqual([])
-      for (const name of ['master key', 'settings', 'sign-in', 'new key', 'environment', 'address']) expect(output, name).toContain(`${name}: no`)
-      expect(os.auth.listDevices()).toEqual([])
+      for (const name of ['master key', 'settings', 'sign-in', 'new key', 'settings of the app', 'address']) expect(output, name).toContain(`${name}: no`)
+      expect(os.auth.listDevices()).toHaveLength(1)
+      // Without the walls, the same program gets all of it. So this test would notice when they are gone.
+      const { stdout: said } = await promisify(execFile)('bash', ['-c', breakIn()], { cwd: work, encoding: 'utf8', timeout: 20_000 })
+      for (const name of ['master key', 'settings', 'sign-in', 'new key', 'settings of the app']) expect(said, name).not.toContain(`${name}: no`)
+      expect(said).toContain('address: open 200')
+      expect(os.auth.listDevices()).toHaveLength(2)
       // What the owner chose still counts there.
       await post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
       expect(await asks('bash_exec', { command: 'touch x' })).toBe(true)

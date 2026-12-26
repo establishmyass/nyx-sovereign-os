@@ -9,7 +9,7 @@ import { group, row } from './parts.js'
 
 /** @param {() => boolean} isClosed */
 export function workspacePart(isClosed) {
-  const place = h('div')
+  const place = h('div.stack')
   /** @param {View} view */
   function show({ kind, problem, root, folders }) {
     if (kind === 'container' && problem === '') {

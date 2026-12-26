@@ -1303,7 +1303,7 @@ const ZH = {
   'In a container of their own': '在它们自己的容器里',
   'From there they reach the internet, and nothing of yours: no file, no key, not your network and not Nyx herself.': '它们从那里只能访问互联网，接触不到您的任何东西：文件、密钥、您的网络和 Nyx 自身都不行。',
   'Nothing keeps them apart here': '这里没有什么把它们隔开',
-  'A program could read your files and her keys. So she asks before each command, and before she looks at or changes anything outside her folder. "Always" doesn\'t count for these two.': '程序可能读到您的文件和她的密钥。所以每条命令之前、以及查看或修改她文件夹之外的内容之前，她都会先问您。对这两项，“总是”不起作用。',
+  'A program could read your files and her keys. So she asks before each command, and before she looks at or changes anything outside her folder. "Always" doesn\'t count for these two.': '程序可能读到您的文件和她的密钥。所以每条命令之前、以及查看或修改她文件夹之外的内容之前，她都会先问您。对这两项，“总是允许”不起作用。',
   'Behind walls on this computer': '在这台电脑上，隔在墙后',
   'They reach the internet, and nothing of yours: no file, no key, not your network and not Nyx herself.': '它们能访问互联网，但接触不到您的任何东西：文件、密钥、您的网络和 Nyx 自身都不行。',
   'Her folder': '她的文件夹',
