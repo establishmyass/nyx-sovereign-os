@@ -185,11 +185,10 @@ nyx_main() {
   if [ -f "$NYX_DIR/deploy/vps/.env" ]; then is_new=false; fi
 
   if [ "$is_new" = true ]; then
-    nyx_say "Nyx, your own assistant, on your own server. You do three things:"
-    nyx_say "  1. Say yes here. Then wait a few minutes while it builds her."
-    nyx_say "  2. Pick what she can use: an AI model, web search, Telegram, mail and calendar, skills, plugins, an address for your phone."
-    nyx_say "     It says where you get each of them and tries it for real. Enter leaves out what you don't need now."
-    nyx_say "  3. Open the link that comes at the end, and choose a password."
+    nyx_say "Nyx Sovereign OS — self-hosted setup in three steps:"
+    nyx_say "  1. Confirm below and wait a few minutes for Docker to build Nyx."
+    nyx_say "  2. Complete the interactive setup wizard: bind your domain, set your owner password + TOTP QR, and connect an AI provider."
+    nyx_say "  3. Open https://<your-domain> directly on desktop or scan the QR code on your phone."
     nyx_say ""
     nyx_say "What changes on this server:"
     nyx_say "  - Docker, if it isn't here yet"
@@ -246,24 +245,24 @@ nyx_main() {
 
   if ! "$control" is-configured; then
     if nyx_has_terminal; then
-      nyx_step "Now pick what she can use"
-      "$control" setup --before-start </dev/tty || nyx_say "She starts with what you have so far. Go on later in the app, or with: nyx setup"
+      nyx_step "Interactive setup (domain, owner security, and AI provider)"
+      "$control" setup --before-start </dev/tty || nyx_say "Starting with saved settings. Re-run anytime with: nyx setup"
     else
-      nyx_say "No terminal to ask in, so she starts without an AI model. Set her up in the app, or with: nyx setup"
+      nyx_say "No interactive terminal detected. Run 'nyx setup' after install to configure domain, password, and AI provider."
     fi
   fi
 
-  nyx_step "Starting her"
+  nyx_step "Starting Nyx"
   if [ "$is_new" = true ] || [ "${NYX_YES:-}" = 1 ]; then export NYX_FIREWALL_AGREED=1; fi
   if ! NYX_YES="${NYX_YES:-}" "$control" start; then
     if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
       nyx_rollback "$control" "$prev_commit" "$backup_file" yes
     fi
-    nyx_stop "She did not start. Look at 'nyx logs' for why."
+    nyx_stop "Nyx did not start. Inspect with: nyx logs"
   fi
   "$control" link
   nyx_say ""
-  nyx_say "Later on this server: 'nyx link' for a new link, 'nyx firewall' for what is open, 'nyx update', and 'nyx help' for the rest."
+  nyx_say "Commands: 'nyx setup' · 'nyx link' · 'nyx firewall' · 'nyx update' · 'nyx help'"
 }
 
 nyx_main
