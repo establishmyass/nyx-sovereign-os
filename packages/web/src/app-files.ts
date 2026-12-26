@@ -103,7 +103,8 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
         path: '/next/',
         auth: 'anonymous',
         handler: (req, res, url) => {
-          const file = solid.files.get(url.pathname.slice('/next'.length))
+          const rel = url.pathname.slice('/next'.length)
+          const file = rel === '/index.html' ? undefined : solid.files.get(rel)
           if (file === undefined) {
             res.writeHead(404, headers)
             res.end()

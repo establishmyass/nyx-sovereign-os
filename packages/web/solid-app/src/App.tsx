@@ -88,7 +88,7 @@ export function App() {
   const [bots, setBots] = createSignal<SubBotCard[]>([])
   const [memoryNodes, setMemoryNodes] = createSignal<MemoryNode[]>([])
   const [memoryHistory, setMemoryHistory] = createSignal<MemoryCommit[]>([])
-  const [newMemUri, setNewMemUri] = createSignal('nyx://notes/')
+  const [newMemUri, setNewMemUri] = createSignal('nyx://owner/')
   const [newMemAbstract, setNewMemAbstract] = createSignal('')
   const [newMemDetail, setNewMemDetail] = createSignal('')
   const [adapters, setAdapters] = createSignal<ChannelAdapterInfo[]>([])
@@ -368,7 +368,7 @@ export function App() {
               <div class="nyx-steer-row">
                 <input
                   type="text"
-                  placeholder="nyx://notes/topic"
+                  placeholder="nyx://owner/topic"
                   value={newMemUri()}
                   onInput={e => setNewMemUri(e.currentTarget.value)}
                 />

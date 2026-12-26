@@ -133,6 +133,7 @@ describe('@nyx-os/web', () => {
       return
     }
     expect((await fetch(`${http.baseUrl}/next`)).status).toBe(401)
+    expect((await fetch(`${http.baseUrl}/next/index.html`)).status).toBe(404)
     const res = await get('/next')
     expect(res.status).toBe(200)
     expect(res.headers.get('content-security-policy')).toContain("style-src 'self'")
@@ -144,5 +145,14 @@ describe('@nyx-os/web', () => {
     expect(asset.status).toBe(200)
     expect(asset.headers.get('content-type')).toContain('text/javascript')
     expect((await fetch(`${http.baseUrl}/next/does-not-exist.js`)).status).toBe(404)
+  })
+
+  it('returns 400 on malformed JSON bodies across Frontier API endpoints', async () => {
+    const res = await get('/api/autonomy/preset', { method: 'POST', body: '{not-valid-json' })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ ok: false, error: 'invalid_json' })
+    const arrRes = await get('/api/autonomy/preset', { method: 'POST', body: '["array"]' })
+    expect(arrRes.status).toBe(400)
+    expect(await arrRes.json()).toEqual({ ok: false, error: 'invalid_json' })
   })
 })

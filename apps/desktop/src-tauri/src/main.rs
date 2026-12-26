@@ -12,6 +12,12 @@ use tauri::{
 
 struct CompanionGuard(Mutex<CompanionMachine>);
 
+impl CompanionGuard {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CompanionMachine> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 fn sync_overlay_window(app: &AppHandle, status: &CompanionStatus) {
     if let Some(overlay) = app.get_webview_window("overlay") {
         if status.active_reticles.is_empty() {
@@ -24,7 +30,7 @@ fn sync_overlay_window(app: &AppHandle, status: &CompanionStatus) {
 
 #[tauri::command]
 fn companion_status(guard: State<'_, CompanionGuard>) -> CompanionStatus {
-    guard.0.lock().unwrap().snapshot(now_ms())
+    guard.lock().snapshot(now_ms())
 }
 
 #[tauri::command]
@@ -33,7 +39,7 @@ fn companion_set_active(
     guard: State<'_, CompanionGuard>,
     active: bool,
 ) -> CompanionStatus {
-    let status = guard.0.lock().unwrap().set_active(active, now_ms());
+    let status = guard.lock().set_active(active, now_ms());
     sync_overlay_window(&app, &status);
     status
 }
@@ -44,11 +50,7 @@ fn companion_human_yield(
     guard: State<'_, CompanionGuard>,
     source: String,
 ) -> CompanionStatus {
-    let status = guard
-        .0
-        .lock()
-        .unwrap()
-        .on_physical_human_input(&source, now_ms());
+    let status = guard.lock().on_physical_human_input(&source, now_ms());
     sync_overlay_window(&app, &status);
     status
 }
@@ -60,9 +62,7 @@ fn companion_on_escape(
     timestamp_ms: Option<u64>,
 ) -> CompanionStatus {
     let status = guard
-        .0
         .lock()
-        .unwrap()
         .on_escape_key(timestamp_ms.unwrap_or_else(now_ms));
     sync_overlay_window(&app, &status);
     status
@@ -74,9 +74,7 @@ fn companion_emergency_stop(
     guard: State<'_, CompanionGuard>,
 ) -> CompanionStatus {
     let status = guard
-        .0
         .lock()
-        .unwrap()
         .emergency_stop("Emergency stop (Esc x2)", now_ms());
     sync_overlay_window(&app, &status);
     status
@@ -88,7 +86,7 @@ fn companion_set_reticles(
     guard: State<'_, CompanionGuard>,
     reticles: Vec<OverlayReticle>,
 ) -> CompanionStatus {
-    let status = guard.0.lock().unwrap().set_reticles(reticles, now_ms());
+    let status = guard.lock().set_reticles(reticles, now_ms());
     sync_overlay_window(&app, &status);
     status
 }
@@ -132,9 +130,7 @@ fn main() {
                     "stop_companion" => {
                         let guard = app.state::<CompanionGuard>();
                         let status = guard
-                            .0
                             .lock()
-                            .unwrap()
                             .emergency_stop("Emergency stop from tray", now_ms());
                         sync_overlay_window(app, &status);
                     }
