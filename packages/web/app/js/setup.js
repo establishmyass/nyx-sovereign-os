@@ -10,6 +10,7 @@ import { t } from './i18n.js'
 import { bar, group, page, row, selectRow, switchRow } from './parts.js'
 import { IDEAS } from './plans.js'
 import { pluginsPart } from './plugins.js'
+import { MEANING } from './presets.js'
 import { skillsPart } from './skills.js'
 import { telegramForm } from './telegram.js'
 
@@ -150,12 +151,12 @@ const STEPS = [
     },
   },
   {
-    id: 'asks', title: 'Before she writes to others', short: 'Writing to others', about: 'This counts for mail, messages, posts and links. You can change it at any time under Settings, Permissions.',
+    id: 'asks', title: 'What she does by herself', short: 'Permissions', about: 'You can change it at any time under Settings, Permissions.',
     build({ data: { asks } }) {
       wantsFirst = asks.choice
-      return [group('', [choices('Before she writes to others', asks.choices.map((/** @type {any} */ item) => ({ id: item.id, title: item.label, about: item.about })), asks.choice, (id) => { wantsFirst = id })])]
+      return [group('', [choices('What she does by herself', asks.presets.map((/** @type {any} */ item) => ({ id: item.id, title: item.label, about: MEANING[item.id] ?? item.summary })), asks.choice, (id) => { wantsFirst = id })])]
     },
-    next: async () => { await call('/api/nyx/outside-steps', { choice: wantsFirst }); await call('/api/setup/pass', { id: 'asks' }) },
+    next: async () => { if (wantsFirst !== '') await call('/api/autonomy/preset', { id: wantsFirst }); await call('/api/setup/pass', { id: 'asks' }) },
   },
   {
     id: 'phone', title: 'Bring her to your phone', short: 'Your phone', about: 'The app opens like any other, and tells you when something needs you.',
@@ -201,7 +202,7 @@ const STEPS = [
 ]
 
 /** What the owner chose, until they go on. */
-let wantsFirst = 'ask'
+let wantsFirst = ''
 const finish = () => call('/api/setup/finish', {}).catch(() => undefined)
 /** Try one step for real. @type {(id: string, options?: { patient?: boolean }) => Promise<Step>} */
 let tryStep = async () => { throw new Error('Nothing is open.') }

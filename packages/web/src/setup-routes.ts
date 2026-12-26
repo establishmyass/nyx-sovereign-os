@@ -14,11 +14,13 @@ import { Slot, chosenDomain, publicAddress, type AbilityRegistry, type Credentia
 import { LASTING_PROBLEMS, splitRoute, type NyxLlmService } from '@nyx-os/llm'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxRouterService } from '@nyx-os/router'
+import { AUTONOMY_PRESETS, type AutonomyPreset, type NyxSentinelService } from '@nyx-os/sentinel'
 import { SEARCH_SLOT, searchChoices, trySearch, trySearchKey, type SearchMaker, type SearchTrial } from '@nyx-os/slots'
 import { testDomain } from './app-routes.ts'
+import { activePreset } from './autonomy-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, type ModelChoiceId } from './model-choice.ts'
-import { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
+import { STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
 
 /** `untried`: it is set, and nobody has tried it. `missing`: it isn't set up. */
 type StepState = CheckResult['state'] | 'untried' | 'missing'
@@ -115,6 +117,8 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     async first() { return view('first') },
   }
 
+  const preset = (): AutonomyPreset | undefined => activePreset(settings(), kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true)
+
   // ── What is known without a call ─────────────────────────────────────────
   async function view(id: StepId): Promise<StepView> {
     const last = record.read().checks?.[id]
@@ -154,8 +158,8 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         return have.length === 0 ? { id, state: 'missing', words: 'Tools of other services that you use, and ready ways to do a job.' } : { id, state: 'works', words: `She has ${have.join(' and ')}.` }
       }
       case 'asks': {
-        const chosen = OUTSIDE_CHOICES.find(item => item.id === settings().get(OUTSIDE_SETTING))
-        return chosen === undefined ? { id, state: 'untried', words: 'Whether she asks you before she writes to others.' } : { id, state: 'works', words: chosen.words }
+        const chosen = preset()
+        return chosen === undefined ? { id, state: 'untried', words: 'What she does by herself, and what she asks you first.' } : { id, state: 'works', words: chosen.label }
       }
       case 'you': return isIntroduced() ? { id, state: 'works', words: memory().getPersona().ownerTitle === '' ? 'She calls you by no name yet.' : `She calls you ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'What she calls you.' }
       case 'first': return agent().listScheduledTasks().some(task => task.enabled && task.scheduleKind !== 'once') ? { id, state: 'works', words: 'She does something for you by herself.' } : { id, state: 'missing', words: 'Nothing comes by itself yet, like a brief in the morning.' }
@@ -182,7 +186,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       },
       search: searchChoices(searchSlot().makers).map(({ name, label, about = '', page = '' }) => ({ key: name, label, about, page, configured: vault().has(name) })),
       accounts: ownersAccounts(accounts()),
-      asks: { choice: settings().get(OUTSIDE_SETTING) === 'go' ? 'go' : 'ask', choices: OUTSIDE_CHOICES.map(({ id, label, about }) => ({ id, label, about })) },
+      asks: { choice: preset()?.id ?? '', presets: AUTONOMY_PRESETS },
       telegram: { hasToken: vault().has('TELEGRAM_BOT_TOKEN'), accounts: telegramUsers().length },
       phone: { canChange: vault().resolve('NYX_DOMAIN_IN_APP') === 'true', domain: chosenDomain(settings()) ?? '', url, serverAddress: readServerAddress(vault().resolve('NYX_SERVER_ADDRESS')), qr: url.startsWith('https:') ? qrSvg(`${url}/`, 'QR code with her address') : '' },
     }

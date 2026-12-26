@@ -63,9 +63,10 @@ The first start prints a setup link. Open it to choose a password and add your a
 
 ## The app
 
-- **Home:** Nyx, what waits for you, and your chats with her and her helpers.
-- **Menu:** Activity, Plans, Memory, Library, Helpers and Connections, all your chats, and the settings.
-- **Her page:** press her face. It shows what she did, day by day, what she plans, and what she remembers.
+- **Home:** Nyx, what she works on right now, what waits for you, and your chats with her and her helpers. A press beside her work stops it, and a goal takes a few words from you there.
+- **Menu:** Home, Helpers, Memory and Connections, all your chats, and the settings.
+- **Her page:** press her name. It shows what she did, day by day, what she plans, and what she remembers. Under **Memory** you also find the **Library**, with the pages, trackers and files that she made.
+- **Her face** shows how it goes: she thinks, works, waits for you or is done, and at night she gets sleepy. Poke her, press her for longer, press twice, or stroke her head.
 - **Connections:** everything that she can use, in one place: the apps that she reaches, her plugins and her skills.
 - **Settings:** the look, language and text size of the app, alerts, who she is, her AI model, what she may do, voice, quiet hours, connections, security and backups.
 
@@ -85,15 +86,15 @@ She asks you before she controls another device, adds a tool, moves mail to anot
 
 Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Two start off, because most people never need them: your other computers and coding agents. They switch themselves on when you connect something for them.
 
-Under **Settings, Permissions** you set each kind of step to always, ask or never. When you set one to ask or never, everything that you allowed for 30 minutes ends too. A few dangerous commands stay blocked either way.
+Under **Settings, Permissions** you choose how much she does by herself: "Ask me first", "Approve for me", "Turbo" or "Full access". The app says what each one means. Below, you can set each kind of step to always, ask or never yourself, and that stays when you take another preset. When you take a preset, or set a step to ask or never, everything that you allowed for 30 minutes ends too. A few dangerous commands stay blocked either way.
 
-One choice there stands for everything that reaches other people: mail, messages, posts and links. It is "Ask me first" until you change it. With "Go ahead" she writes by herself to people whom you named in the chat or wrote to before. When she read a mail or a page in the same chat and wants to write to somebody new, she still asks, because that text may have named them.
+With "Turbo" and "Full access" she also writes by herself to people whom you named in the chat or wrote to before. When she read a mail or a page in the same chat and wants to write to somebody new, she still asks, because that text may have named them.
 
 In a conversation with you the question waits for up to a day, also through a restart, and a yes runs the step exactly once. For a goal that she works on in the background it waits up to a day too. In a plan, no answer within 5 minutes means no. You can also write yes or no. That counts only for a single question that you can see.
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
 
-In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you chose "Go ahead". In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name, or takes words from your mail, memory or calendar out to the internet.
+In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you allowed her to send things in your name. In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name, or takes words from your mail, memory or calendar out to the internet.
 
 Where she has no container of her own, as on your computer or with `systemd`, she asks before each command and before she changes a file outside her folder. Only commands that show the state of the computer, such as `df -h` or `uptime`, run without a question. The list of them is short and strict.
 
@@ -132,7 +133,7 @@ She knows when each message was sent, in the time zone of the device you used la
 
 Under **Connections** you connect Gmail, Outlook, iCloud, Yahoo, Fastmail or any provider with IMAP and CalDAV, or add a calendar by its private link. She finds and reads mail, sees where events overlap, and prepares answers and events. Each one shows as a card in the chat, where you send it, change it or say no. Passwords stay encrypted on your server and never reach the AI model. What she reads does go to the model.
 
-**A mailbox of her own.** Under **Connections, Give her a mailbox of her own** she gets an address beside yours. She can then sign up to websites, wait for the code that they send, and write to people as herself. She writes under her own name (**Settings, Who she is**, or another one in the form), and her first mail to somebody new says that she is your AI assistant. An answer goes out from the mailbox where the mail came in. A new mail comes from yours, unless you want it from hers. Your choice between "Ask me first" and "Go ahead" counts for both.
+**A mailbox of her own.** Under **Connections, Give her a mailbox of her own** she gets an address beside yours. She can then sign up to websites, wait for the code that they send, and write to people as herself. She writes under her own name (**Settings, Who she is**, or another one in the form), and her first mail to somebody new says that she is your AI assistant. An answer goes out from the mailbox where the mail came in. A new mail comes from yours, unless you want it from hers. What you chose under **Settings, Permissions** counts for both.
 
 You open the account, because it means agreeing to the provider's terms. It takes a few minutes. These fit, looked up on December 25, 2026:
 
@@ -154,7 +155,7 @@ For forms, shops, bookings and everything behind a sign-in she has a browser of 
 
 It needs a server with 4 GB of memory. With less she starts without it, and still searches and reads the web. [deploy/vps](../deploy/vps/README.md#2-by-hand-docker-compose) says how to turn it on or off.
 
-**What she asks:** looking around needs no question. She asks before she presses something that sends or posts, opens an account or signs in, or costs money. The question shows the button and the site, and what the page says that it costs. "Go ahead" and "Allow for 30 minutes" never count for money, so she asks each time. She always asks too on a page that gives an app or a device access to an account, such as "Continue" at Google, and for a button like "Confirm" that doesn't say what comes of it. "Next", "Add to cart" and links to other pages need no question. She goes by the words on the page and may misjudge one, so don't leave her alone with a shop that keeps your card.
+**What she asks:** looking around needs no question. She asks before she presses something that sends or posts, opens an account or signs in, or costs money. The question shows the button and the site, and what the page says that it costs. No preset and no "Allow for 30 minutes" counts for money, so she asks each time. She always asks too on a page that gives an app or a device access to an account, such as "Continue" at Google, and for a button like "Confirm" that doesn't say what comes of it. "Next", "Add to cart" and links to other pages need no question. She goes by the words on the page and may misjudge one, so don't leave her alone with a shop that keeps your card.
 
 **Website sign-ins:** under **Settings, Website sign-ins** you save the user name and password for a site, and if you like the key of its authenticator app. She fills them in for you and never sees them. They go only to the site that you saved them for. When a site signs in at another address, she asks you once and names both. For a new account she makes a password herself and saves it there too. She opens one only when you want one.
 
