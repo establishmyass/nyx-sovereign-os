@@ -8,7 +8,6 @@ import { call, load } from './api.js'
 import { ask, chooseFrom, go, h, icon, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { editKey } from './models.js'
-import { toolsGroup } from './own-tools.js'
 import { group, nothing, page, row } from './parts.js'
 import { pluginScreen, pluginsPart } from './plugins.js'
 import { skillsPart } from './skills.js'
@@ -25,7 +24,7 @@ const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 /** @type {Record<string, [any, string, string, () => { el: HTMLElement, close: () => void }]>} */
 const PARTS = {
   apps: ['plug', 'Apps', 'What she can reach. You decide what she may do there.', appsPart],
-  plugins: ['plugin', 'Plugins', 'More tools for her, from services that you use.', () => { const part = pluginsPart(); return { ...part, el: h('div.stack', {}, part.el, toolsGroup()) } }],
+  plugins: ['plugin', 'Plugins', 'More tools for her, from services that you use.', pluginsPart],
   skills: ['book', 'Skills', 'How a kind of job is done, step by step.', skillsPart],
 }
 
@@ -45,7 +44,7 @@ export function connectionsScreen() {
 function appsPart() {
   let closed = false
   const body = h('div.stack')
-  const computers = h('div.card')
+  const computers = h('div')
 
   /** @param {any} app */
   async function connectApp(app) {
@@ -112,33 +111,21 @@ function appsPart() {
         ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.configured ? '' : key.about, value: key.configured ? [dot('.good'), 'On'] : 'Set up', onclick: () => openSearch(key) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
       ], { note: isSet ? 'She uses the first of these that is set up, and the next one when it fails.' : 'Without one of these she asks DuckDuckGo, which often turns away servers.' }),
-      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your computers')), computers, h('p.note', {}, 'For an AI model that runs at home.')),
+      computers,
     )
   }
 
   async function showComputers() {
     const { computers: all } = await call('/api/computers').catch(() => ({ computers: [] }))
     if (closed) return
-    computers.replaceChildren(...all.map((/** @type {any} */ pc) => row({
+    computers.replaceChildren(all.length === 0 ? '' : group('Your computers', all.map((/** @type {any} */ pc) => row({
       title: pc.name, lead: 'devices', value: pc.isOnline ? [dot('.good'), 'On'] : '',
-      sub: [pc.isOnline ? '' : t(`Last seen ${when(pc.lastSeenAt)}`), pc.models.length > 0 ? t(`runs ${pc.models.slice(0, 2).join(', ')}`) : ''].filter(Boolean).join(' · '),
+      sub: pc.isOnline ? '' : t(`Last seen ${when(pc.lastSeenAt)}`),
       label: `More about ${pc.name}`,
       onclick: () => chooseFrom({ title: pc.name, options: [['trash', 'Remove', async () => {
         if (await ask({ title: `Remove ${pc.name}?`, about: 'Nyx forgets its key at once. To use it again, connect it again.', action: 'Remove', danger: true, submit: () => call('/api/computers/remove', { id: pc.id }) })) await showComputers()
       }, { danger: true }]] }),
-    })), row({ title: 'Connect a computer', onclick: connectComputer }))
-  }
-  async function connectComputer() {
-    try {
-      const { code } = await call('/api/computers/pair', {})
-      await ask({
-        title: 'Connect a computer',
-        about: 'Then she can use an AI model that runs there. Run this on that computer within 10 minutes, in the folder with her code. It then says how to go on.',
-        fields: [h('div.code', {}, h('pre', {}, h('code', {}, `pnpm nyx pair ${location.origin} ${code}`)))],
-        action: 'Done', cancel: null, submit: () => undefined,
-      })
-      await showComputers()
-    } catch (error) { say(error) }
+    }))))
   }
 
   async function refresh() {

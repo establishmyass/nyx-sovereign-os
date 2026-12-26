@@ -252,6 +252,8 @@ export class AgentSessionStore {
     if (!sessionCols.some(c => c.name === 'audience')) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN audience TEXT NOT NULL DEFAULT 'private'")
     }
+    // Chats from when a model could run on the owner's computer. They go on with the usual one.
+    this.db.exec("UPDATE sessions SET role = 'companion' WHERE role = 'private-local'; UPDATE sessions SET route_override = NULL WHERE route_override LIKE 'pc-gpu/%'")
     const taskCols = this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as { name?: string }[]
     const taskNames = new Set(taskCols.map(c => c.name ?? ''))
     if (!taskNames.has('schedule_kind')) {

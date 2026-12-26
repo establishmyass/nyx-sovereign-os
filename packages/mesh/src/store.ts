@@ -19,7 +19,7 @@ import type {
 /** Valid device node identifier grammar. */
 export const MESH_NODE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{1,47}$/
 
-/** A computer that only tells that it is on, and which AI model runs there. Nothing listens for commands. */
+/** A computer that only tells that it is on. Nothing there listens for commands. */
 export const ONLY_TELLS = 'https://device.local/heartbeat'
 const VALID_KINDS = new Set<MeshNodeKind>(['ssh', 'webhook-device', 'tailscale-peer', 'iot-hub'])
 const VALID_PLATFORMS = new Set<MeshPlatform>(['linux', 'macos', 'windows', 'ios', 'android', 'iot'])

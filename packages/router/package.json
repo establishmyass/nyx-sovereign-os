@@ -10,7 +10,6 @@
   "dependencies": {
     "@nyx-os/kernel": "workspace:*",
     "@nyx-os/llm": "workspace:*",
-    "@nyx-os/mesh": "workspace:*",
     "@nyx-os/pulse": "workspace:*"
   }
 }

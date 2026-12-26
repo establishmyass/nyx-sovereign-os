@@ -1,19 +1,19 @@
 /**
  * Check the running server setup from deploy/vps the way the owner uses it: through Caddy, with sovereignctl, and
- * with the program for a home PC. GitHub's checks run it on a fresh machine. It sets a password, restarts everything
+ * from another computer that pairs with it. GitHub's checks run it on a fresh machine. It sets a password, restarts everything
  * and puts back a backup, so never run it against a server that you use.
  *
  *   NODE_EXTRA_CA_CERTS=<Caddy's root.crt> node scripts/check-server.mjs
  */
 
-import { execFile, execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { createHmac } from 'node:crypto'
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, sessionOf, setUp, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
 
-let bridge
 try {
   // ── The front door ──
   await until('The health check', async () => (await call('/api/health')).status === 200)
@@ -87,18 +87,17 @@ try {
   check(!full.includes('20000000000') && (await call('/api/nyx')).status === 200, 'a program that wants all of the memory ends, and she stays', full)
   check((await runs('echo alive')).includes('alive'), 'and the workspace too')
 
-  // ── A PC at home ──
+  // ── Another computer of the owner ──
   check((await call('/nyx/mesh/pair', { code: '000000', nodeId: 'stranger' })).status === 401, 'a wrong pairing code opens nothing')
   const { data: pairing } = await call('/api/computers/pair', {})
-  const said = []
-  bridge = spawn(process.execPath, [join(VPS, 'pc-agent/sovereign-pc-bridge.mjs'), '--vps-url', HOME, '--pair-code', pairing.code, '--name', 'Home PC'], {
-    env: { ...process.env, NYX_HOME: mkdtempSync(join(tmpdir(), 'nyx-pc-')) },
-  })
-  for (const stream of [bridge.stdout, bridge.stderr]) stream.on('data', data => { said.push(String(data)) })
-  await until('The first sign of life of the PC', () => said.join('').includes('Heartbeat ok'), 20).catch((error) => { throw new Error(`${error.message}\n${said.join('')}`) })
-  const pcs = (await call('/api/computers')).text
-  check(pcs.includes('Home PC'), 'a PC pairs with six digits and shows up')
-  bridge.kill()
+  const { data: pc } = await call('/nyx/mesh/pair', { code: pairing.code, nodeId: 'home-pc', name: 'Home PC', platform: 'linux' })
+  const beat = async () => {
+    const body = JSON.stringify({ id: pc.nodeId })
+    return (await fetch(`${HOME}/nyx/mesh/heartbeat`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-nyx-node': pc.nodeId, 'x-nyx-signature': `sha256=${createHmac('sha256', pc.meshSecret).update(body).digest('hex')}` } })).status
+  }
+  check(await beat() === 200 && (await call('/api/computers')).text.includes('Home PC'), 'a computer pairs with six digits, signs with its own key and shows up')
+  await call('/api/computers/remove', { id: pc.nodeId })
+  check(await beat() === 401, 'and after the owner removes it, its key opens nothing')
 
   // ── Her browser ──
   await untilBrowser()
@@ -233,7 +232,6 @@ try {
   check(model.refusals.length === 0, 'every request to the model was right', model.refusals)
   console.log('\nThe server setup works.')
 } finally {
-  bridge?.kill()
   await model.close()
 }
 process.exit(0)

@@ -35,7 +35,6 @@ export const BUILTIN_ROUTING_PROFILES: readonly Omit<RoutingProfileRecord, 'upda
       'vision-gui': { primaryRoute: 'openai-codex/gpt-6.2-astra', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
       companion: { primaryRoute: 'google/gemini-4-neon', fallbackRoute: 'anthropic/claude-sonnet-5-5', priority: 'balanced' },
       'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'google/gemini-3.8-flash', priority: 'cost' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
     },
   },
   {
@@ -51,7 +50,6 @@ export const BUILTIN_ROUTING_PROFILES: readonly Omit<RoutingProfileRecord, 'upda
       'vision-gui': { primaryRoute: 'deepseek/deepseek-v4-flash-vision-exp', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
       companion: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'balanced' },
       'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
     },
   },
   {
@@ -67,28 +65,32 @@ export const BUILTIN_ROUTING_PROFILES: readonly Omit<RoutingProfileRecord, 'upda
       'vision-gui': { primaryRoute: 'glm-coding/glm-5.4', fallbackRoute: 'qwen-token-plan/qwen4-max', priority: 'balanced' },
       companion: { primaryRoute: 'kimi-code/kimi-k3.1-pro', fallbackRoute: 'glm-coding/glm-5.3-flash', priority: 'balanced' },
       'heartbeat-daemon': { primaryRoute: 'glm-coding/glm-5.3-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-    },
-  },
-  {
-    id: 'pc-gpu-zero-egress',
-    name: 'PC GPU Zero-Egress',
-    description: 'Prefer tunneled home PC GPU (Gemma 4 / Qwen 3.8) across all roles with strict private lock',
-    builtIn: true,
-    roles: {
-      coordinator: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'deepseek/deepseek-flash', priority: 'pc-gpu-preferred' },
-      architect: { primaryRoute: 'pc-gpu/gemma-4-31b-it', fallbackRoute: 'pc-gpu/local-model', priority: 'pc-gpu-preferred' },
-      coder: { primaryRoute: 'pc-gpu/qwen3.8-flash', fallbackRoute: 'pc-gpu/local-model', priority: 'pc-gpu-preferred' },
-      researcher: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-      'vision-gui': { primaryRoute: 'pc-gpu/gemma-4-31b-it', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-      companion: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-      'heartbeat-daemon': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'deepseek/deepseek-flash', priority: 'pc-gpu-preferred' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
     },
   },
 ]
 
 type SqlRow = Record<string, SQLOutputValue>
+type RoleRoute = RoleRouteMap[ModelRoleId]
+
+/** A model on the owner's computer, from when she could use one there. */
+const isAtHome = (route: string): boolean => route.startsWith('pc-gpu/')
+
+/** Routes from before. What pointed to the owner's computer goes to the model that talks with them, or else to the usual one for its work. */
+export function withoutHomeModels(roles: Partial<RoleRouteMap>): RoleRouteMap {
+  const { coordinator } = roles
+  const talks = coordinator === undefined ? undefined : [coordinator.primaryRoute, coordinator.fallbackRoute].find(route => !isAtHome(route))
+  return Object.fromEntries(DEFAULT_ROLE_ROUTES.flatMap(({ role, ...usual }): [ModelRoleId, RoleRoute][] => {
+    const saved = roles[role]
+    if (saved === undefined) return []
+    const { primaryRoute, fallbackRoute, priority } = saved
+    const first = [primaryRoute, fallbackRoute].find(route => !isAtHome(route)) ?? talks ?? usual.primaryRoute
+    return [[role, {
+      primaryRoute: first,
+      fallbackRoute: isAtHome(fallbackRoute) ? first === usual.fallbackRoute ? usual.primaryRoute : usual.fallbackRoute : fallbackRoute,
+      priority: /^(?:pc-gpu-preferred|sovereign-local)$/.test(priority) ? usual.priority : priority,
+    }]]
+  })) as RoleRouteMap
+}
 
 function asString(value: SQLOutputValue | undefined): string {
   return typeof value === 'string' ? value : ''
@@ -174,6 +176,15 @@ export class ModelUsageLedger {
     `)
     this.ensureSavedUsdColumn()
     this.seedDefaultRoleRoutes()
+    this.leaveHomeModels()
+  }
+
+  private leaveHomeModels(): void {
+    const saved = Object.fromEntries(this.listRoleRoutes().map(entry => [entry.role, entry]))
+    for (const [role, route] of Object.entries(withoutHomeModels(saved)) as [ModelRoleId, RoleRoute][]) {
+      const { primaryRoute, fallbackRoute, priority } = saved[role] ?? route
+      if (primaryRoute !== route.primaryRoute || fallbackRoute !== route.fallbackRoute || priority !== route.priority) this.upsertRoleRoute(role, route)
+    }
   }
 
   private seedDefaultRoleRoutes(): void {
@@ -343,7 +354,7 @@ export class ModelUsageLedger {
     const custom: RoutingProfileRecord[] = []
     for (const row of rows) {
       try {
-        const roles = JSON.parse(asString(row.roles_json)) as RoleRouteMap
+        const roles = withoutHomeModels(JSON.parse(asString(row.roles_json)) as Partial<RoleRouteMap>)
         custom.push({
           id: asString(row.id),
           name: asString(row.name),

@@ -188,6 +188,17 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     }
   }
 
+  // ── What an update took away, told once ──────────────────────────────────
+  const toldAbout = (): readonly unknown[] => { const saved = settings().get('toldAbout'); return Array.isArray(saved) ? saved : [] }
+  /** They were called `custom_morning_train`, and shown as "Morning train". */
+  const plainName = (name: string): string => name.replace(/^custom_(.)/, (_all, first: string) => first.toUpperCase()).replaceAll('_', ' ')
+  const untold = (): object | undefined => {
+    const tools = toldAbout().includes('stopped-tools') ? [] : (kernel.get<NyxForgeService>('forge')?.toolsFromBefore() ?? []).map(tool => ({ ...tool, name: plainName(tool.name) }))
+    if (tools.length > 0) return { step: '', kind: 'stopped-tools', words: tools.map(({ name }) => name).join(', '), tools }
+    const helpers = settings().get('helpersFromHome')
+    return toldAbout().includes('moved-helpers') || !Array.isArray(helpers) || helpers.length === 0 ? undefined : { step: '', kind: 'moved-helpers', words: helpers.join(', ') }
+  }
+
   const get = (path: string, read: () => Promise<object>): Disposer => http.register({ kind: 'exact', method: 'GET', path, auth: 'required', handler: async (_req, res) => { await sendJson(res, read) } })
   const post = (path: string, run: (body: JsonBody) => object | Promise<object>): Disposer => http.register({
     kind: 'exact', method: 'POST', path, auth: 'required',
@@ -204,6 +215,8 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       const steps = await Promise.all((['model', 'accounts', 'telegram'] as const).map(view))
       const broken = steps.find(step => step.state === 'broken' || step.id === 'model' && step.state === 'missing')
       if (broken !== undefined) return { notice: { step: broken.id, kind: broken.state, words: broken.words } }
+      const change = untold()
+      if (change !== undefined) return { notice: change }
       if (saved.isFinished === true || saved.isHidden === true) return { notice: null }
       return { notice: { step: '', kind: record.isOlder ? 'look' : 'open', words: '' } }
     }),
@@ -255,7 +268,12 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       return {}
     }),
     post('/api/setup/finish', () => { record.save({ isFinished: true }); return {} }),
-    post('/api/setup/hide', () => { record.save({ isHidden: true }); return {} }),
+    post('/api/setup/hide', (body) => {
+      const kind = text(body.kind)
+      if (kind === 'stopped-tools' || kind === 'moved-helpers') settings().set('toldAbout', [...new Set([...toldAbout(), kind])])
+      else record.save({ isHidden: true })
+      return {}
+    }),
 
     /** Look whose token it is, and give the link that shows her which account belongs to the owner. */
     post('/api/setup/telegram', async (body) => {

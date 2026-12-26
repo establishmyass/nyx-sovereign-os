@@ -124,7 +124,7 @@ export class NyxLlmService extends BaseNyxService {
     super('llm')
   }
 
-  /** Register a dynamic endpoint resolver (used by Mesh/Router for tunneled home PC GPU). */
+  /** Register a dynamic endpoint resolver (for a provider whose address isn't fixed). */
   setDynamicEndpointResolver(provider: string, resolver: DynamicEndpointResolver): void {
     this.endpointOverrides.set(provider.trim().toLowerCase(), resolver)
   }
@@ -175,8 +175,6 @@ export class NyxLlmService extends BaseNyxService {
     }
     const preset = findProviderPreset(p)
     if (preset !== undefined) {
-      // A computer at home needs its address. The settings of every server name a key for it, also where there is none.
-      if (preset.id === 'pc-gpu' && preset.baseUrlEnv !== undefined) return Boolean(this.resolveSecret(preset.baseUrlEnv)?.trim())
       if (this.firstConfiguredSecret(preset.apiKeyEnvs) !== undefined) return true
       if (preset.keyOptional === true && preset.baseUrlEnv !== undefined) {
         return Boolean(this.resolveSecret(preset.baseUrlEnv)?.trim())
@@ -213,7 +211,7 @@ export class NyxLlmService extends BaseNyxService {
     }
     const preset = findProviderPreset(provider)
     if (preset !== undefined) {
-      const apiKey = this.firstConfiguredSecret(preset.apiKeyEnvs) ?? preset.defaultApiKey
+      const apiKey = this.firstConfiguredSecret(preset.apiKeyEnvs)
       const envBaseUrl = preset.baseUrlEnv !== undefined ? this.resolveSecret(preset.baseUrlEnv)?.trim() : undefined
       const baseUrl = envBaseUrl && envBaseUrl.length > 0 ? envBaseUrl : preset.baseUrl
       const normalizedProvider = provider === 'deepseek-official' ? 'deepseek' : provider
@@ -268,7 +266,7 @@ export class NyxLlmService extends BaseNyxService {
       ?? (key === 'anthropic' ? 'anthropic' : (key === 'google' || key === 'google-ai-ultra' ? 'gemini' : 'openai'))
     const base = endpoint.baseUrl.replace(/\/+$/, '')
     const token = endpoint.apiKey
-    const isLocal = key === 'pc-gpu' || key === 'ollama' || key === 'lmstudio' || !/^https:\/\//i.test(base)
+    const isLocal = preset?.keyOptional === true || !/^https:\/\//i.test(base)
     if (!token && !isLocal) {
       const res: DiscoveredModelsResult = {
         provider: key,
@@ -391,7 +389,7 @@ export class NyxLlmService extends BaseNyxService {
         id: custom.id,
         name: custom.name,
         shortName: custom.name.slice(0, 14),
-        category: 'cloud-relay',
+        category: 'own-address',
         protocol: custom.protocol,
         baseUrl: custom.baseUrl,
         apiKeyEnvs: custom.apiKeyEnv ? [custom.apiKeyEnv] : [],
@@ -433,7 +431,7 @@ export class NyxLlmService extends BaseNyxService {
   /** How much a model reads at once, in tokens. A model at home that nobody knows usually reads little. */
   contextWindow(route: string): number {
     const { provider, model } = splitRoute(route)
-    return findCatalogModel(provider, model)?.contextWindow ?? (provider === 'pc-gpu' ? 32_768 : 128_000)
+    return findCatalogModel(provider, model)?.contextWindow ?? (findProviderPreset(provider)?.keyOptional === true ? 32_768 : 128_000)
   }
 
   /** The name of the provider when it needs a key that isn't set. A server of the owner's own may work without one. */

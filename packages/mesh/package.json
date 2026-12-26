@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/mesh",
   "version": "4.1.0",
-  "description": "The owner's other computers and devices: pairing, commands over SSH, models that run at home, and Home Assistant.",
+  "description": "The owner's other computers and devices: pairing, and commands over SSH.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -15,7 +15,5 @@
   "dependencies": {
     "@nyx-os/kernel": "workspace:*",
     "@nyx-os/memory": "workspace:*",
-    "@nyx-os/sentinel": "workspace:*",
-    "@nyx-os/slots": "workspace:*"
-  }
+    "@nyx-os/sentinel": "workspace:*"  }
 }

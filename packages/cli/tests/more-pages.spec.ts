@@ -1,18 +1,15 @@
 import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
-describe('the pages for more providers, saved keys, the log and her own tools', () => {
+describe('the pages for more providers, saved keys and the log', () => {
   let folder: string
   let standin: DeepSeekStandin
   let os: NyxOsInstance
   let replies: StandinReply[]
-  const servers: Server[] = []
 
   const headers = { authorization: 'Bearer app-token-0123456789' }
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
@@ -35,7 +32,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
   afterEach(async () => {
     await os.shutdown()
     await standin.close()
-    for (const server of servers.splice(0)) server.close()
     rmSync(folder, { recursive: true, force: true })
   })
 
@@ -104,31 +100,19 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     expect((await post('/api/keys/save', { name: 'WEATHER_KEY', value: 'sunny-1234' })).ok).toBe(true)
     expect(os.vault.resolve('WEATHER_KEY')).toBe('sunny-1234')
     const list = await get('/api/keys')
-    expect(list).toMatchObject({ keys: [{ name: 'WEATHER_KEY', label: 'WEATHER_KEY' }], hers: ['Links to things that you shared'], home: { isSet: false } })
+    expect(list).toMatchObject({ keys: [{ name: 'WEATHER_KEY', label: 'WEATHER_KEY' }], hers: ['Links to things that you shared'] })
     expect(list.onServer).toContainEqual({ name: 'DEEPSEEK_API_KEY', label: 'DeepSeek' })
     expect(JSON.stringify(list)).not.toMatch(/sunny-1234|standin-key|made-by-her/)
     expect((await post('/api/keys/remove', { name: 'DEEPSEEK_API_KEY' })).error).toContain('settings file')
     expect((await post('/api/keys/remove', { name: 'WEATHER_KEY' })).removed).toBe(true)
   })
 
-  it('asks Home Assistant before it keeps the token', async () => {
-    const home = createServer((request, response) => {
-      const isRight = request.headers.authorization === 'Bearer right-token'
-      response.writeHead(isRight ? 200 : 401)
-      response.end(JSON.stringify([{ entity_id: 'light.desk', state: 'on' }]))
-    })
-    servers.push(home)
-    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve))
-    const address = `http://127.0.0.1:${(home.address() as AddressInfo).port}`
-    expect((await post('/api/keys/home', { address, token: 'wrong-token' })).error).toContain('refused the token')
-    expect(os.vault.has('HOME_ASSISTANT_TOKEN')).toBe(false)
-    expect((await post('/api/keys/home', { address, token: 'right-token' })).words).toContain('It works')
-    expect((await get('/api/keys')).home).toEqual({ address, isSet: true })
-    // A mistake later leaves the old one in place.
-    expect((await post('/api/keys/home', { address, token: 'wrong-token' })).ok).toBe(false)
-    expect(os.vault.resolve('HOME_ASSISTANT_TOKEN')).toBe('right-token')
-    await post('/api/keys/home', { address: '' })
-    expect((await get('/api/keys')).home.isSet).toBe(false)
+  it('keeps the token of a smart home from before, and lists it nowhere', async () => {
+    os.vault.setSecret('HOME_ASSISTANT_URL', 'http://192.168.1.4:8123')
+    os.vault.setSecret('HOME_ASSISTANT_TOKEN', 'a-token-123')
+    expect(JSON.stringify(await get('/api/keys'))).not.toContain('HOME_ASSISTANT')
+    expect((await os.tools.invoke('vault_status', {}, { sessionId: 's', actor: 'owner' })).output).not.toContain('HOME_ASSISTANT')
+    expect(os.vault.resolve('HOME_ASSISTANT_TOKEN')).toBe('a-token-123')
   })
 
   it('tells what she did and whether she was allowed to, and takes a permission back', async () => {
@@ -162,19 +146,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     const after = await get('/api/log')
     expect(after.outside).toEqual([])
     expect(after.chain.ok).toBe(true)
-  })
-
-  it('shows the tools that she made, and turns them off', async () => {
-    os.forge.forgeTool({ name: 'custom_morning_train', description: 'When the next train leaves', kind: 'http-json', parameters: {}, spec: { method: 'GET', url: 'https://trains.example/next', headers: { authorization: 'Bearer {{secret:TRAIN_KEY}}' } } })
-    os.forge.forgeTool({ name: 'custom_disk_space', description: 'How full the disk is', kind: 'shell-template', parameters: {}, spec: { command: 'df -h' } })
-    const { tools } = await get('/api/own-tools')
-    expect(tools).toContainEqual({ name: 'custom_morning_train', about: 'When the next train leaves', runsCommand: false, does: 'GET https://trains.example/next', isOn: true, used: 0, failed: 0, problem: '' })
-    expect(tools).toContainEqual(expect.objectContaining({ name: 'custom_disk_space', runsCommand: true, does: 'df -h' }))
-    expect(os.tools.get('custom_disk_space')).toBeDefined()
-    expect((await post('/api/own-tools/switch', { name: 'custom_disk_space', on: false })).isOn).toBe(false)
-    expect(os.tools.get('custom_disk_space')).toBeUndefined()
-    expect((await post('/api/own-tools/delete', { name: 'custom_disk_space' })).removed).toBe(true)
-    expect((await post('/api/own-tools/delete', { name: 'custom_disk_space' })).error).toBe('This tool is gone.')
   })
 
   it('pairs a computer and keeps her look without the old address', async () => {

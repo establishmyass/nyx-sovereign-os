@@ -13,7 +13,7 @@ export interface AbsentTool {
 }
 
 type AnyTool = Pick<NyxTool, 'name' | 'missing' | 'worksWith'>
-/** So many names of one ability are shown. With many tools of her own the rest would push out everything else. */
+/** So many names of one ability are shown. With many plugins the rest would push out everything else. */
 const MOST_NAMES = 30
 const LONGEST_NOTE = 400
 

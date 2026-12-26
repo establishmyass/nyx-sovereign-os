@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Standalone Nyx OS v4.1 CLI binary (`nyx up|setup|ask|pair|doctor|vault|backup|restore|version`).
+ * Standalone Nyx OS v4.1 CLI binary (`nyx up|setup|ask|doctor|vault|backup|restore|version`).
  * @module @nyx-os/cli/bin
  */
 
@@ -8,8 +8,7 @@ import { NyxAuthService, qrText } from '@nyx-os/auth'
 import { CredentialsVault, NyxKernel, SettingsStore, publicAddress, readWayOut, withReasons } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
-import { hostname, homedir } from 'node:os'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   NYX_OS_VERSION,
@@ -119,7 +118,6 @@ async function main(): Promise<void> {
       '  nyx setup                                     Pick what she can use: AI model, web search, Telegram, mail, address',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
-      '  nyx pair <vps-url> <6-digit-code>             Pair this PC with a Nyx OS VPS (saves 0600 cache)',
       '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
       '  nyx address                                   Print where a browser reaches her',
       '  nyx auth status | setup-link | devices | remove-device <id> | reset --yes',
@@ -131,51 +129,6 @@ async function main(): Promise<void> {
       '',
       'With --home <folder> a command works with the Nyx whose memory and keys are in that folder, and not with ~/.nyx-os.',
     ].join('\n'))
-    return
-  }
-
-  if (cmd === 'pair') {
-    const vpsUrl = (argv[1] ?? '').replace(/\/+$/, '')
-    const code = (argv[2] ?? '').trim()
-    if (!vpsUrl || !/^\d{6}$/.test(code)) {
-      console.error('Usage: nyx pair <vps-url> <6-digit-code> [--node-id id] [--name name]')
-      process.exit(1)
-    }
-    const homeDir = resolveHome(argv)
-    const nodeId = readFlag(argv, '--node-id') ?? process.env.PC_NODE_ID ?? 'home-pc'
-    const name = readFlag(argv, '--name') ?? process.env.PC_NODE_NAME ?? hostname()
-    const platform = process.platform === 'darwin' ? 'macos' : (process.platform === 'win32' ? 'windows' : 'linux')
-    const res = await fetch(`${vpsUrl}/nyx/mesh/pair`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, nodeId, name, platform }),
-      signal: AbortSignal.timeout(15_000),
-    })
-    const data = await res.json().catch(() => ({})) as {
-      ok?: boolean
-      nodeId?: string
-      meshSecret?: string
-      heartbeatPath?: string
-      error?: string
-    }
-    if (!res.ok || data.ok !== true || !data.meshSecret) {
-      console.error(`Pairing failed (HTTP ${res.status}): ${data.error ?? 'unknown_error'}`)
-      process.exit(1)
-    }
-    mkdirSync(homeDir, { recursive: true })
-    const cachePath = join(homeDir, 'pc-pair.json')
-    writeFileSync(cachePath, JSON.stringify({
-      vpsUrl,
-      nodeId: data.nodeId ?? nodeId,
-      name,
-      platform,
-      meshSecret: data.meshSecret,
-      heartbeatPath: data.heartbeatPath ?? '/nyx/mesh/heartbeat',
-      pairedAt: Date.now(),
-    }, null, 2), { mode: 0o600 })
-    try { chmodSync(cachePath, 0o600) } catch {}
-    console.log(`Paired node "${data.nodeId ?? nodeId}" with ${vpsUrl}. Credentials cached at ${cachePath} (0600).`)
-    console.log('Now start: node deploy/vps/pc-agent/sovereign-pc-bridge.mjs')
     return
   }
 

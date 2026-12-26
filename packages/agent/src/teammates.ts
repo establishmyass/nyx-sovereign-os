@@ -67,6 +67,8 @@ function sanitizeSlug(raw: string): string {
 export class TeammateStore {
   private readonly db: DatabaseSync
   private closed = false
+  /** The names of the helpers that thought on the owner's computer until this start. The owner hears about it, because their words go to the usual AI model now. */
+  readonly movedFromHome: readonly string[]
 
   constructor(dbPath: string = ':memory:') {
     if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
@@ -88,6 +90,8 @@ export class TeammateStore {
         created_at INTEGER NOT NULL
       );
     `)
+    this.movedFromHome = (this.db.prepare("SELECT name FROM teammates WHERE role = 'private-local' ORDER BY created_at ASC").all() as SqlRow[]).map(row => asStr(row.name))
+    this.db.exec("UPDATE teammates SET role = 'companion' WHERE role = 'private-local'")
   }
 
   private rowToRecord(row: SqlRow): TeammateRecord {

@@ -45,7 +45,6 @@ export class LlmAnswerError extends Error {
 
 /** The name of a provider, as the owner knows it. */
 export function providerLabel(provider: string): string {
-  if (provider === 'pc-gpu') return 'The model on your computer'
   return findProviderPreset(provider)?.shortName ?? provider
 }
 
