@@ -91,6 +91,7 @@ interface Tab {
   isLeaving?: boolean
   chooser: { readonly session: string, readonly node: number, readonly takesMany: boolean, readonly host: string } | undefined
   pointer: { x: number, y: number }
+  lastStealthUrl?: string
   readonly news: string[]
 }
 
@@ -447,11 +448,14 @@ export class HerBrowser {
 
   private async viewOf(tab: Tab, isScreen: boolean, from = 0, withPicture = false): Promise<View> {
     const { text, view, showsSecret } = await this.read(tab, isScreen)
-    const host = hostOf(tab.url)
-    if (host !== '') {
-      const challenge = detectBotChallenge(tab.title, text)
-      if (challenge !== undefined) this.stealthRouter.record(host, 'challenged', challenge.vendor)
-      else this.stealthRouter.record(host, 'ok')
+    if (this.stealthProfile !== undefined) {
+      const host = hostOf(tab.url)
+      if (host !== '' && tab.lastStealthUrl !== tab.url) {
+        tab.lastStealthUrl = tab.url
+        const challenge = detectBotChallenge(tab.title, text)
+        if (challenge !== undefined) this.stealthRouter.record(host, 'challenged', challenge.vendor)
+        else this.stealthRouter.record(host, 'ok')
+      }
     }
     const tabs = this.tabsOf(tab.owner)
     const most = isScreen ? MOST_TEXT : 9000
@@ -546,7 +550,8 @@ export class HerBrowser {
   }
 
   private shouldHumanize(tab: Tab): boolean {
-    return this.stealthProfile?.humanize === true || this.stealthRouter.shouldHumanize(hostOf(tab.url))
+    if (this.stealthProfile === undefined) return false
+    return this.stealthProfile.humanize || this.stealthRouter.shouldHumanize(hostOf(tab.url))
   }
 
   /** Move there as a hand would, because menus open along the way. */
@@ -1154,7 +1159,7 @@ export class HerBrowser {
       case 'move': await this.mouse(tab, 'mouseMoved', at, { button: 'left', buttons: 1 }); break
       case 'up': await this.act(tab, () => this.mouse(tab, 'mouseReleased', at, { button: 'left', buttons: 0, clickCount: 1 })); break
       case 'wheel': await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: Number(input.deltaX) || 0, deltaY: Number(input.deltaY) || 0 }, tab.session); break
-      case 'text': await this.act(tab, () => this.typeText(tab, String(input.text ?? '').slice(0, 5000))); await this.guard(tab); break
+      case 'text': await this.act(tab, (isOver) => this.typeText(tab, String(input.text ?? '').slice(0, 5000), false, isOver)); await this.guard(tab); break
       case 'key': await this.act(tab, () => this.keys(tab, String(input.key ?? 'Enter'))); break
       case 'navigate': {
         if (input.navAction === 'reload') { await this.send('Page.reload', {}, tab.session); break }
