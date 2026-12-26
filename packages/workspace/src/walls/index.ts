@@ -17,6 +17,7 @@ import { DoorWorkspace } from '../remote.ts'
 import type { AllowedFolder, DoorStatus, WorkspaceView } from '../types.ts'
 import { SOCKETS, envFor, fileOf, wallsAround, whyNotFolder, type Sight } from './bwrap.ts'
 import { openNet, type NetOptions } from './net.ts'
+import { INWARD_PORT } from './ports.ts'
 
 export { whyNotFolder } from './bwrap.ts'
 
@@ -91,7 +92,7 @@ export class WalledWorkspace extends DoorWorkspace {
     writeFileSync(join(this.sockets, 'etc', 'hosts'), '127.0.0.1 localhost nyx\n::1 localhost\n')
 
     const inward = new Inward()
-    await this.listen(openNet(this.options), 'net.sock')
+    await this.listen(openNet({ ...this.options, inward: join(this.sockets, 'inward.sock') }), 'net.sock')
     await this.listen(listenPlain((near) => { inward.take(near) }), 'inward.sock')
     await this.tryOut()
     await this.listen(createServer((req, res) => {
@@ -132,7 +133,7 @@ export class WalledWorkspace extends DoorWorkspace {
 
   private now(): DoorStatus {
     const { bavail, bsize } = statfsSync(this.root)
-    return { isSeparate: this.problem === '' && this.worker !== undefined, problem: this.problem, boot: this.boot, freeBytes: bavail * bsize, packages: [] }
+    return { isSeparate: this.problem === '' && this.worker !== undefined, problem: this.problem, boot: this.boot, freeBytes: bavail * bsize, packages: [], inward: INWARD_PORT }
   }
 
   /** What her own programs see: their workspace, their home, and the folders that the owner allowed. */

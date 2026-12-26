@@ -8,6 +8,7 @@ import { createServer, request, type IncomingMessage, type Server, type ServerRe
 import { connect, isIP, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import type { Duplex } from 'node:stream'
+import { INWARD_PORT } from './ports.ts'
 import { WayOutError, guardedLookup, isBlockedPrivateIp, openLine, readWayOut } from '@nyx-os/kernel'
 
 const TO_CONNECT_MS = 30_000
@@ -17,6 +18,8 @@ const ONLY_HERE = new Set(['connection', 'proxy-connection', 'keep-alive', 'prox
 export interface NetOptions {
   /** Names of Nyx herself, such as the owner's domain. */
   readonly ownHosts?: (() => readonly string[]) | undefined
+  /** The socket of the door for keys. Some programs ask a proxy even for their own computer. */
+  readonly inward?: string | undefined
   /** Only tests change it. */
   readonly isBlocked?: ((ip: string) => boolean) | undefined
 }
@@ -33,10 +36,11 @@ function readGoal(goal: string, usual: number): { readonly host: string, readonl
   return host === '' ? undefined : { host, port: Number(port ?? usual) }
 }
 
-export function openNet({ ownHosts, isBlocked = ip => isBlockedPrivateIp(ip) || isThisComputer(ip) }: NetOptions = {}): Server {
+export function openNet({ ownHosts, inward, isBlocked = ip => isBlockedPrivateIp(ip) || isThisComputer(ip) }: NetOptions = {}): Server {
   const lineTo = async (goal: { readonly host: string, readonly port: number } | undefined): Promise<Socket> => {
     if (goal === undefined || goal.port < 1 || goal.port > 65_535) throw new NotThereError('This is no address that can be opened.')
     const { host, port } = goal
+    if (inward !== undefined && port === INWARD_PORT && ['127.0.0.1', 'localhost'].includes(host)) return connect(inward)
     const isOwn = ownHosts?.().some(own => host === own || host.endsWith(`.${own}`)) === true
     if (isOwn || host === 'localhost' || host.endsWith('.localhost') || (isIP(host) !== 0 && isBlocked(host))) throw new NotThereError(`From her workspace, ${host} can't be reached: it is Nyx herself, this computer or something in the owner's own network.`)
     const wayOut = readWayOut()

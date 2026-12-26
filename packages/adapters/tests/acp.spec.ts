@@ -44,7 +44,7 @@ describe('the Agent Client Protocol', () => {
   }
   const open = (standin: object = {}, options: Partial<AcpOptions> = {}, key = ''): Promise<AgentAtWork> => openAcp(
     { command: process.execPath, args: [STANDIN], env: { STANDIN: JSON.stringify(standin), ...(key === '' ? {} : { KEY: key }) }, ...options },
-    { folder, key, usd: 5, start, heard: (event) => { heard.push(event) }, mayI: (step) => { steps.push(step); return answer(step) } },
+    { folder, key, keyAddress: '', usd: 5, start, heard: (event) => { heard.push(event) }, mayI: (step) => { steps.push(step); return answer(step) } },
   )
   const said = (): string => heard.map(event => event.is === 'says' ? event.text : '').join('')
   const never = new AbortController().signal
@@ -188,17 +188,22 @@ describe('the Agent Client Protocol', () => {
   })
 
   it('starts each real agent as its maker says, with its own key and nothing else', async () => {
-    for (const { id, key, open: openAgent, signIn } of CODING_AGENTS) {
+    for (const { id, key, open: openAgent, signIn, provider } of CODING_AGENTS) {
       calls = []
       const started = async (call: ProgramCall): Promise<ProgramLine> => { calls.push(call); throw new Error('not here') }
-      await expect(openAgent({ folder, key: 'the-key', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
+      await expect(openAgent({ folder, key: 'the-key', keyAddress: '', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
       expect(calls[0]?.command).toBe('npx')
       // An exact version, so that nobody can slip in another program.
       expect(calls[0]?.args[1]).toMatch(/^@[\w-]+\/[\w-]+@\d+\.\d+\.\d+$/)
       expect(Object.values(calls[0]?.env ?? {}).filter(value => value === 'the-key')).toHaveLength(1)
       expect(key.name).toMatch(/^CODING_/)
+      // Each of them takes another address for its provider, so none needs the key itself.
+      expect(provider?.origin, id).toMatch(/^https:\/\/[\w.]+$/)
+      await expect(openAgent({ folder, key: 'a-token', keyAddress: 'http://127.0.0.1:3129', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
+      const [lent] = calls.splice(1, 1)
+      expect(Object.values(lent?.env ?? {}).filter(value => value.includes('http://127.0.0.1:3129')), id).toHaveLength(1)
       if (signIn !== undefined) {
-        await expect(openAgent({ folder, key: '', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
+        await expect(openAgent({ folder, key: '', keyAddress: '', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
         expect(JSON.stringify(calls[1]?.env)).not.toContain('KEY')
         expect(signIn.sites.length, id).toBeGreaterThan(0)
       }
