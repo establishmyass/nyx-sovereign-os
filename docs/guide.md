@@ -163,7 +163,7 @@ It needs a server with 4 GB of memory. With less she starts without it, and stil
 
 1. Press **Open the page**. It fits your phone. Tap, scroll and type as usual. **Drag** holds what your finger touches, for sliders and puzzles.
 2. What you type goes only to the page, and not into the chat. The eye beside the field hides it on your screen.
-3. Press **Done, go on**, or **I won't do this**. She waits for 20 minutes.
+3. Press **Done, go on**, or **I won't do this**. She waits for 20 minutes, also through a restart of Nyx. Her other chats go on with their own pages meanwhile.
 
 **Settings, Her browser** shows at any time what she has open, and you can use it there too. What stands on a site that you used there, or saved a sign-in for, counts as private: she asks before she writes it into another site. The sites keep you signed in as in any browser, until you or the site end that.
 
