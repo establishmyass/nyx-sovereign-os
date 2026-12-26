@@ -168,7 +168,7 @@ describe('the app', () => {
       const address = `http://127.0.0.1:${(searx.address() as AddressInfo).port}`
       expect((await post('/api/nyx/key', { name: 'SEARXNG_URL', value: 'my-server' })).ok).toBe(false)
       expect(await post('/api/nyx/key', { name: 'SEARXNG_URL', value: address })).toMatchObject({ configured: true })
-      expect((await get('/api/nyx')).search[0]).toEqual({ id: 'searxng', name: 'SEARXNG_URL', label: 'Your own SearXNG server', about: expect.stringContaining('private'), configured: true })
+      expect((await get('/api/nyx')).search.find((item: { id: string }) => item.id === 'searxng')).toEqual({ id: 'searxng', name: 'SEARXNG_URL', label: 'Your own SearXNG server', about: expect.stringContaining('private'), configured: true })
       expect(await post('/api/nyx/test-search')).toMatchObject({ works: true, with: 'your own search server' })
 
       const ctx = { sessionId: 's', actor: 'owner' as const }
