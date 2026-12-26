@@ -1,8 +1,9 @@
 /** Connecting a Telegram bot: the token, then one press on Start in Telegram. Nobody has to look up a number. */
 
 import { call, callPatiently } from './api.js'
-import { h } from './dom.js'
+import { go, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
+import { page } from './parts.js'
 
 const link = (/** @type {string} */ href, /** @type {string} */ words) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, words)
 
@@ -10,7 +11,7 @@ const link = (/** @type {string} */ href, /** @type {string} */ words) => h('a',
  * @param {{ hasToken: boolean, isClosed: () => boolean, done: (step: any) => void }} options `hasToken`: a bot is
  * saved already, and one more account can use it.
  */
-export function telegramForm({ hasToken, isClosed, done }) {
+function telegramForm({ hasToken, isClosed, done }) {
   const input = h('input', { type: 'password', name: 'token', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'Paste the token here', 'aria-label': 'Token' })
   const button = h('button.primary', { type: 'submit' }, 'Go on')
   const words = h('p.trying', { role: 'status' })
@@ -52,4 +53,16 @@ export function telegramForm({ hasToken, isClosed, done }) {
   }
   showForm()
   return el
+}
+
+export function telegramScreen() {
+  let closed = false
+  const body = h('div.setup')
+  const view = page({ title: 'Telegram', back: '/connections', about: 'She answers there like anyone else you write to, and asks you there too when something needs your yes. She answers only you.' }, body)
+  void call('/api/nyx').then(({ connections }) => {
+    if (closed) return
+    const hasToken = connections.some((/** @type {any} */ app) => app.channel === 'telegram' && app.connected)
+    body.append(telegramForm({ hasToken, isClosed: () => closed, done: (step) => { toast(step.words); go('/connections') } }))
+  }).catch(say)
+  return { el: view.el, close() { closed = true } }
 }
