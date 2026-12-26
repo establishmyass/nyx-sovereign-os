@@ -12,10 +12,12 @@ const KINDS = {
   'gmail:send_email': ['Mail', 'Send', 'Sent.'],
   'calendar:add': ['New event', 'Add it', 'It is in your calendar.'],
   'google_calendar:create_event': ['New event', 'Add it', 'It is in your calendar.'],
+  'x:post_tweet': ['Post on X', 'Post it', 'Posted.'],
+  'x:send_message': ['Message on X', 'Send', 'Sent.'],
   'calendar:remove': ['Remove an event', 'Remove it', 'Removed.'],
 }
 /** @type {Record<string, string>} */
-const LABELS = { from: 'From', to: 'To', cc: 'Cc', bcc: 'Hidden copy', subject: 'Subject', body: 'Text', when: 'When', location: 'Where', notes: 'Notes', repeat: 'Repeats', calendar: 'Calendar', event: 'Event', careful: 'Careful', title: 'Title' }
+const LABELS = { from: 'From', to: 'To', cc: 'Cc', bcc: 'Hidden copy', subject: 'Subject', body: 'Text', when: 'When', location: 'Where', notes: 'Notes', repeat: 'Repeats', calendar: 'Calendar', event: 'Event', careful: 'Careful', title: 'Title', replyTo: 'Answer to', person: 'Person' }
 /** What the owner can change here. */
 const EDITABLE = ['to', 'cc', 'bcc', 'subject', 'title', 'location', 'notes', 'text']
 const OWN_HIDDEN = new Set(['technical', 'inReplyTo', 'references', 'text', 'files'])

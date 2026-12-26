@@ -5,6 +5,8 @@
  */
 
 import type { ApprovalDecisionAction, PendingImApproval } from '@nyx-os/sentinel'
+import { CANT_READ, needsNoWord, type ChatMedia } from './chat.ts'
+import { Backoff } from './live-connection.ts'
 import { splitMessage } from './pieces.ts'
 import type { TelegramPairing } from './telegram-pairing.ts'
 import { toTelegramHtml } from './telegram-html.ts'
@@ -22,12 +24,7 @@ function describePayload(payloadJson: string): string[] {
   return whole.length <= 3000 ? [whole] : [whole.slice(0, 3000), '', 'This is only the start. Read the whole text in the app, under Activity, before you decide.']
 }
 
-export interface TelegramMediaItem {
-  readonly kind: 'image' | 'audio' | 'document'
-  readonly mimeType: string
-  readonly dataBase64: string
-  readonly filename?: string
-}
+export type TelegramMediaItem = ChatMedia
 
 export interface TelegramUpdate {
   readonly update_id: number
@@ -77,10 +74,14 @@ export interface TelegramBridgeOptions {
   readonly allowedUserIds: readonly string[]
   readonly apiBaseUrl?: string
   readonly pollTimeoutSec?: number
-  /** How long to wait after a poll that failed. */
+  /** How long to wait after the first poll that failed. Each further one takes longer. */
   readonly retryDelayMs?: number
   readonly fetchFn?: typeof fetch
   readonly hooks?: TelegramBridgeHooks
+  /** Which questions the owner may answer here. The others only bring a notice. Without it, all of them. */
+  readonly decides?: () => { readonly questions: boolean, readonly drafts: boolean }
+  /** The words with the way to the app. */
+  readonly appLink?: () => string
 }
 
 /** Parse comma-separated numeric/string Telegram user IDs into a clean array. */
@@ -104,7 +105,11 @@ export class TelegramBotBridge {
   private readonly allowedUsers: Set<string>
   private readonly apiBase: string
   private readonly pollTimeoutSec: number
-  private readonly retryDelayMs: number
+  private readonly backoff: Backoff
+  private readonly decides: () => { readonly questions: boolean, readonly drafts: boolean }
+  private readonly appLink: () => string
+  /** Why nothing comes in right now, for the owner. */
+  problem = ''
   private readonly fetchImpl: typeof fetch
   private hooks: TelegramBridgeHooks
   private readonly knownChatIds = new Set<string>()
@@ -120,7 +125,9 @@ export class TelegramBotBridge {
     this.allowedUsers = new Set(options.allowedUserIds.map(id => id.trim()).filter(Boolean))
     this.apiBase = (options.apiBaseUrl ?? 'https://api.telegram.org').replace(/\/+$/, '')
     this.pollTimeoutSec = options.pollTimeoutSec ?? 25
-    this.retryDelayMs = options.retryDelayMs ?? 5000
+    this.backoff = new Backoff(options.retryDelayMs)
+    this.decides = options.decides ?? (() => ({ questions: true, drafts: true }))
+    this.appLink = options.appLink ?? (() => 'Decide it in the app.')
     this.fetchImpl = options.fetchFn ?? fetch
     this.hooks = options.hooks ?? {}
     for (const id of this.allowedUsers) {
@@ -258,6 +265,7 @@ export class TelegramBotBridge {
 
   /** Broadcast a Sentinel pending approval card with inline Approve / Trust 30m / Deny buttons. */
   async sendApprovalRequest(approval: PendingImApproval): Promise<number> {
+    if (!this.decides().questions) return this.broadcast(`Nyx needs your yes. ${approval.reason}\n${this.appLink()}`)
     const detail = approval.detail
     const text = [
       `Nyx needs your approval [${approval.code}]`,
@@ -294,6 +302,7 @@ export class TelegramBotBridge {
     readonly target: string
     readonly payloadJson: string
   }): Promise<number> {
+    if (!this.decides().drafts) return this.broadcast(`Nyx prepared something that waits for your yes.\n${this.appLink()}`)
     const text = [
       `Draft approval required [${draft.id}]`,
       `Action: ${draft.kind} — ${draft.title}`,
@@ -326,6 +335,11 @@ export class TelegramBotBridge {
         return
       }
       const data = cb.data ?? ''
+      // Buttons from before stay in the chat, also after the owner switched this off.
+      if (data.startsWith('sentinel:') && !this.decides().questions || data.startsWith('draft:') && !this.decides().drafts) {
+        await this.callApi('answerCallbackQuery', { callback_query_id: cb.id, text: this.appLink().slice(0, 190) }).catch(() => {})
+        return
+      }
       const sentinelMatch = /^sentinel:(approve|trust|deny):([A-Z0-9]+)$/.exec(data)
       if (sentinelMatch !== null) {
         const action = sentinelMatch[1] as ApprovalDecisionAction
@@ -397,6 +411,10 @@ export class TelegramBotBridge {
           await this.sendMessage(chatId, 'Decide this in our private chat.')
           return
         }
+        if (['approve', 'trust', 'deny'].includes(command) && !this.decides().questions) {
+          await this.sendMessage(chatId, this.appLink())
+          return
+        }
         if ((command === 'approve' || command === 'trust' || command === 'deny') && arg.length > 0) {
           const actor = msg.from?.username ? `telegram:${msg.from.username}` : `telegram:${userId}`
           const resolved = this.hooks.onApprovalDecision?.(arg.toUpperCase(), command, actor) ?? false
@@ -453,7 +471,12 @@ export class TelegramBotBridge {
       }
     }
 
-    if (rawText.length === 0 && media.length === 0) return
+    const missing = [msg.voice, msg.audio, msg.photo?.at(-1), msg.document].filter(item => item !== undefined).length - media.length
+    if (rawText.length === 0 && media.length === 0) {
+      // Somebody joined, or a message was pinned. In a group that isn't for her.
+      if (isPrivate) await this.sendMessage(chatId, CANT_READ)
+      return
+    }
 
     if (this.hooks.onMessage !== undefined) {
       let placeholderId: number | undefined
@@ -480,14 +503,13 @@ export class TelegramBotBridge {
           chatId,
           userId,
           isPrivate,
-          text: rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]'),
+          text: `${rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]')}${missing > 0 ? `\n[${missing} of the files in this message couldn't be fetched.]` : ''}`,
           media,
           onProgressDelta,
         })
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        // The owner stopped it, or wrote something new instead.
-        if (/stopped|something new/i.test(reason)) return
+        if (needsNoWord(error, isPrivate)) return
         await this.sendMessage(chatId, isPrivate ? `I couldn't finish this. ${reason.slice(0, 300)}` : 'I couldn\'t finish this. Please try again later.')
         return
       }
@@ -509,18 +531,32 @@ export class TelegramBotBridge {
           signal,
         )
         if (res.ok && Array.isArray(res.result)) {
+          this.problem = ''
+          this.backoff.reset()
           for (const raw of res.result) {
             // Don't wait for the answer. Her question to the owner is answered by a later update.
             void this.handleUpdate(raw as TelegramUpdate).catch(() => undefined)
           }
         } else {
           // Telegram refuses at once, for example while a second copy of Nyx asks too. Don't ask again right away.
-          await new Promise<void>(resolve => setTimeout(resolve, this.retryDelayMs))
+          this.problem = `Telegram said no: ${(res.description ?? 'without a reason').slice(0, 160)}`
+          await this.rest(signal)
         }
       } catch {
         if (!this.running || signal.aborted) break
-        await new Promise<void>(resolve => setTimeout(resolve, this.retryDelayMs))
+        this.problem = 'Your server can\'t reach Telegram right now. She tries again by herself.'
+        await this.rest(signal)
       }
     }
+  }
+
+  /** Wait before the next try, unless she is ended meanwhile. */
+  private rest(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve()
+    return new Promise((resolve) => {
+      const timer = setTimeout(done, this.backoff.next())
+      function done(): void { clearTimeout(timer); signal.removeEventListener('abort', done); resolve() }
+      signal.addEventListener('abort', done)
+    })
   }
 }

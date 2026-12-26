@@ -303,6 +303,8 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       if (owner === undefined) return { step: null }
       pairings.delete(text(body.id))
       const isSame = token === vault().resolve('TELEGRAM_BOT_TOKEN')
+      // Another bot is a new connection, and there the owner decides in the app until they choose otherwise.
+      if (!isSame) kernel.require<NyxChannelsService>('channels').setTelegramDecides({ questions: false, drafts: false })
       vault().setSecret('TELEGRAM_BOT_TOKEN', token)
       vault().setSecret('TELEGRAM_ALLOWED_USER_IDS', [...new Set([...(isSame ? telegramUsers() : []), owner.id])].join(','))
       await kernel.require<NyxChannelsService>('channels').reconnect('telegram')

@@ -1,11 +1,11 @@
 /**
- * @nyx-os/channels — Discord, Slack, Email, native Telegram Bot bridge,
- * HMAC inbound webhooks (`/nyx/webhooks/inbound`, `/sovereign/webhooks/inbound`),
- * and GitHub HMAC-SHA256 webhook receiver (`/webhooks/github`).
+ * @nyx-os/channels — The chat apps through which the owner writes to her: Telegram, Discord, Slack, WhatsApp, Feishu, QQ
+ * and SMS. Also mail through a service, signed webhooks (`/nyx/webhooks/inbound`, `/webhooks/github`), and her inbox.
  * @module @nyx-os/channels
  */
 
-import { mkdirSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -13,13 +13,16 @@ import {
   BaseNyxService,
   offerAbility,
   defineTool,
+  publicAddress,
   readBoundedBody,
   verifyHmacOrBearer,
   writeJson,
+  writeText,
   type CredentialsVault,
   type Disposer,
   type NyxHttpServer,
   type NyxKernel,
+  type SettingsStore,
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
@@ -30,33 +33,18 @@ import {
   type ChannelAccessStatus,
   type InboundChatChannel,
 } from './access.ts'
-import {
-  DiscordGatewayBridge,
-  type DiscordInboundMessage,
-} from './discord-gateway.ts'
-import {
-  FeishuWsBridge,
-  handleFeishuWebhookPayload,
-  sendFeishu,
-  type FeishuInboundMessage,
-  type FeishuWebhookOutcome,
-} from './feishu.ts'
+import { CHAT_APPS, readAccounts } from './chat-apps.ts'
+import { CANT_READ, ChatProblem, FAILED, needsNoWord, placeOf, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
+import { DISCORD_API, DiscordGateway, whoOnDiscord } from './discord-gateway.ts'
+import { FeishuConnection } from './feishu-connection.ts'
+import { FEISHU_API, feishuToken, handleFeishuWebhookPayload, sendFeishu, type FeishuWay } from './feishu.ts'
+import { OneBotConnection } from './onebot.ts'
 import { sendDiscord, sendEmail, sendSlack, verifyInboundAuth } from './senders.ts'
-import {
-  parseSlackInboundEvent,
-  postSlackThreadReply,
-  verifySlackSignature,
-  type SlackInboundEvent,
-} from './slack-events.ts'
+import { parseSlackInboundEvent, verifySlackSignature, whoOnSlack } from './slack-events.ts'
 import { TelegramBotBridge, parseTelegramAllowlist, type TelegramBridgeHooks } from './telegram.ts'
-import { TelegramPairing } from './telegram-pairing.ts'
-import {
-  extractWhatsAppMessages,
-  parseWhatsAppAllowlist,
-  sendWhatsAppText,
-  verifyWhatsAppSignature,
-  type WhatsAppInboundMessage,
-} from './whatsapp.ts'
+import { TelegramPairing, TelegramProblem } from './telegram-pairing.ts'
+import { claimNumber, digitsOf, readTwilioMessage, sendSms, verifyTwilioSignature, type TwilioWay } from './twilio.ts'
+import { extractWhatsAppMessages, sendWhatsAppText, verifyWhatsAppSignature, whoOnWhatsApp } from './whatsapp.ts'
 import type {
   ChannelSendInput,
   ChannelSendResult,
@@ -67,28 +55,9 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
-export {
-  parseAllowlist,
-  type BlockedSender,
-  type ChannelAccessStatus,
-  type InboundChatChannel,
-} from './access.ts'
-export { DiscordGatewayBridge, type DiscordInboundMessage } from './discord-gateway.ts'
-export {
-  FeishuWsBridge,
-  computeFeishuSignature,
-  handleFeishuWebhookPayload,
-  sendFeishu,
-  type FeishuInboundMessage,
-  type FeishuWebhookOutcome,
-} from './feishu.ts'
-export { computeWebhookSignature, sendDiscord, sendEmail, sendSlack, verifyInboundAuth } from './senders.ts'
-export {
-  parseSlackInboundEvent,
-  postSlackThreadReply,
-  verifySlackSignature,
-  type SlackInboundEvent,
-} from './slack-events.ts'
+export { parseAllowlist, type BlockedSender, type ChannelAccessStatus, type InboundChatChannel } from './access.ts'
+export { ChatProblem, sessionIn, type ChatMedia, type HeardMessage } from './chat.ts'
+export { computeFeishuSignature } from './feishu.ts'
 export {
   TelegramBotBridge,
   parseTelegramAllowlist,
@@ -98,18 +67,9 @@ export {
   type TelegramUpdate,
 } from './telegram.ts'
 export { TelegramPairing, TelegramProblem, looksLikeTelegramToken, type TelegramOwner } from './telegram-pairing.ts'
-export {
-  extractWhatsAppMessages,
-  parseWhatsAppAllowlist,
-  sendWhatsAppText,
-  verifyWhatsAppSignature,
-  type WhatsAppInboundMessage,
-} from './whatsapp.ts'
 
-export type WhatsAppMessageHook = (msg: WhatsAppInboundMessage) => Promise<string>
-export type SlackMessageHook = (ev: SlackInboundEvent) => Promise<string>
-export type FeishuMessageHook = (msg: FeishuInboundMessage) => Promise<string>
-export type DiscordMessageHook = (msg: DiscordInboundMessage) => Promise<string>
+/** Somebody that the owner allows wrote to her. What it gives back is her answer. */
+export type ChatHook = (msg: HeardMessage) => Promise<string>
 export type ReactiveEventHook = (ev: {
   readonly source: string
   readonly title: string
@@ -138,18 +98,19 @@ function readInboxRow(raw: object): InboundInboxRecord {
   }
 }
 
-/** How the owner connects each app. Without it she makes up a way that doesn't exist. */
-const HOW_TO_CONNECT: Readonly<Record<OutboundChannelKind, string>> = {
-  telegram: 'Telegram isn\'t connected. The owner connects it in the app under Connections, Chat apps.',
-  discord: 'Discord isn\'t connected. The owner connects it in the app under Connections, Chat apps.',
-  slack: 'Slack isn\'t connected. The owner sets it up on the server, as the guide says under Chat apps.',
-  whatsapp: 'WhatsApp isn\'t connected. The owner sets it up on the server, as the guide says under Chat apps.',
-  feishu: 'Feishu isn\'t connected. The owner sets it up on the server, as the guide says under Chat apps.',
-  email: 'No service that sends mail is set up on the server. For the mailboxes under Connections there is mail_draft.',
-}
-const NO_CHAT_APP = 'No chat app is connected. The owner connects Telegram or Discord in the app under Connections, Chat apps. Slack, WhatsApp and Feishu they set up on the server, as the guide says. What you answer here reaches the owner anyway.'
+const IN_THE_APP = 'The owner connects it in the app under Connections, Chat apps.'
+const NO_CHAT_APP = `No chat app is connected. The owner connects one in the app under Connections, Chat apps: Telegram, Discord, Slack, WhatsApp, Feishu, QQ or SMS. What you answer here reaches the owner anyway.`
 const NO_INBOX = 'No inbox service is set up on the server for this. For the mailboxes that the owner connects in the app under Connections there is mail_search.'
-const APPS: Readonly<Record<OutboundChannelKind, string>> = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu', email: 'a service that sends mail' }
+const APPS: Readonly<Record<OutboundChannelKind, string>> = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu', qq: 'QQ', sms: 'SMS', email: 'a service that sends mail' }
+/** How the owner connects each app. Without it she makes up a way that doesn't exist. */
+const howToConnect = (app: OutboundChannelKind): string => app === 'email' ? 'No service that sends mail is set up on the server. For the mailboxes under Connections there is mail_draft.' : `${APPS[app]} isn't connected. ${IN_THE_APP}`
+/** Where the settings of the chat apps stand that are no keys. */
+const CHAT_SETTINGS = 'chatApps'
+/** Whether the owner answers her questions and drafts in Telegram too. */
+const TELEGRAM_DECIDES = 'telegramDecides'
+/** Texts of strangers, such as codes. */
+const FROM_STRANGERS = 'sms-other'
+const WEEK_MS = 7 * 86_400_000
 
 function firstHeader(value: string | readonly string[] | undefined): string | undefined {
   if (typeof value === 'string') return value
@@ -159,27 +120,8 @@ function firstHeader(value: string | readonly string[] | undefined): string | un
 
 export interface NyxChannelsOptions {
   readonly dbPath?: string
-  readonly inboundSecretRef?: string
-  readonly githubWebhookSecretRef?: string
-  readonly telegramTokenRef?: string
-  readonly telegramAllowedUsersRef?: string
-  readonly discordWebhookRef?: string
-  readonly discordBotTokenRef?: string
   readonly discordDefaultChannelId?: string
-  readonly discordAllowedUsersRef?: string
-  readonly slackWebhookRef?: string
-  readonly slackBotTokenRef?: string
   readonly slackDefaultChannel?: string
-  readonly slackAllowedUsersRef?: string
-  readonly feishuWebhookRef?: string
-  readonly feishuWebhookSecretRef?: string
-  readonly feishuAppIdRef?: string
-  readonly feishuAppSecretRef?: string
-  readonly feishuVerifyTokenRef?: string
-  readonly feishuDefaultChatId?: string
-  readonly feishuAllowedUsersRef?: string
-  readonly emailApiUrlRef?: string
-  readonly emailApiKeyRef?: string
   readonly emailFromAddress?: string
   readonly emailDefaultTo?: string
   readonly maxBodyBytes?: number
@@ -188,6 +130,7 @@ export interface NyxChannelsOptions {
   readonly enableTelegramPolling?: boolean
   readonly enableDiscordGateway?: boolean
   readonly enableFeishuWs?: boolean
+  readonly enableQq?: boolean
   readonly fetchFn?: typeof fetch
 }
 
@@ -196,15 +139,15 @@ export class NyxChannelsService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private readonly blocked = new BlockedSenderLog()
   private readonly inFlight = new Set<Promise<void>>()
+  /** The conversations in which she works on an answer right now, with how many. */
+  private readonly busy = new Map<string, number>()
   private dbInstance: DatabaseSync | undefined
   private telegramBridge: TelegramBotBridge | undefined
-  private discordGateway: DiscordGatewayBridge | undefined
-  private feishuWs: FeishuWsBridge | undefined
+  private discord: DiscordGateway | undefined
+  private feishu: FeishuConnection | undefined
+  private qq: OneBotConnection | undefined
   private telegramHooks: TelegramBridgeHooks = {}
-  private whatsappHook: WhatsAppMessageHook | undefined
-  private slackHook: SlackMessageHook | undefined
-  private feishuHook: FeishuMessageHook | undefined
-  private discordHook: DiscordMessageHook | undefined
+  private chatHook: ChatHook | undefined
   private reactiveEventHook: ReactiveEventHook | undefined
 
   constructor(options: NyxChannelsOptions = {}) {
@@ -221,20 +164,9 @@ export class NyxChannelsService extends BaseNyxService {
     this.telegramBridge?.setHooks(this.telegramHooks)
   }
 
-  setWhatsAppHook(fn: WhatsAppMessageHook | undefined): void {
-    this.whatsappHook = fn
-  }
-
-  setSlackHook(fn: SlackMessageHook | undefined): void {
-    this.slackHook = fn
-  }
-
-  setFeishuHook(fn: FeishuMessageHook | undefined): void {
-    this.feishuHook = fn
-  }
-
-  setDiscordHook(fn: DiscordMessageHook | undefined): void {
-    this.discordHook = fn
+  /** Who answers in every chat app but Telegram, which can do more and has hooks of its own. */
+  setChatHook(fn: ChatHook | undefined): void {
+    this.chatHook = fn
   }
 
   setReactiveEventHook(fn: ReactiveEventHook | undefined): void {
@@ -248,15 +180,39 @@ export class NyxChannelsService extends BaseNyxService {
     return this.dbInstance
   }
 
-  private resolveSecret(refName: string): string | undefined {
+  private get fetchFn(): typeof fetch { return this.opts.fetchFn ?? fetch }
+  private get settings(): SettingsStore | undefined { return this.kernelRef?.get<SettingsStore>('settings') }
+
+  /** What the owner chose in the form, which are no keys: her number, or the accounts on a list. */
+  private chosen(): Readonly<Record<string, unknown>> {
+    const kept = this.settings?.get(CHAT_SETTINGS)
+    return typeof kept === 'object' && kept !== null ? kept as Record<string, unknown> : {}
+  }
+
+  private resolveSecret(name: string): string | undefined {
+    const chosen = this.chosen()[name]
+    if (typeof chosen === 'string') return chosen
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
-    return vault !== undefined ? vault.resolve(refName) : process.env[refName]
+    return vault !== undefined ? vault.resolve(name) : process.env[name]
+  }
+
+  private has(...names: string[]): boolean { return names.every(name => Boolean(this.resolveSecret(name)?.trim())) }
+
+  /** Where the owner opens her from outside, if there is such a place. */
+  private address(): string | undefined { return publicAddress(this.settings, this.resolveSecret('NYX_PUBLIC_URL')) }
+
+  private get feishuWay(): FeishuWay {
+    return { api: this.resolveSecret('FEISHU_API_URL')?.replace(/\/+$/, '') ?? FEISHU_API, appId: this.resolveSecret('FEISHU_APP_ID') ?? '', appSecret: this.resolveSecret('FEISHU_APP_SECRET') ?? '', fetchFn: this.fetchFn }
+  }
+
+  private get twilioWay(): TwilioWay {
+    return { sid: this.resolveSecret('TWILIO_ACCOUNT_SID') ?? '', token: this.resolveSecret('TWILIO_AUTH_TOKEN') ?? '', number: this.resolveSecret('TWILIO_FROM_NUMBER') ?? '', fetchFn: this.fetchFn }
   }
 
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.disposers.push(offerAbility(kernel, {
-      id: 'messages', order: 50, name: 'Messages and alerts', about: 'Writes to you, and to others through your chat apps. Keeps drafts until you say yes.', tools: /^(?:channel_|pulse_notify$|draft_)/, isFixed: true, words: /\b(?:telegram|discord|slack|whatsapp|feishu|messages?|drafts?|notify|alerts?|(?:tell|write|text|send|let) (?!me\b|you\b)\w+)\b|消息|草稿|通知|告诉|发给|微信|飞书/,
+      id: 'messages', order: 50, name: 'Messages and alerts', about: 'Writes to you, and to others through your chat apps. Keeps drafts until you say yes.', tools: /^(?:channel_|pulse_notify$|draft_)/, isFixed: true, words: /\b(?:telegram|discord|slack|whatsapp|feishu|lark|qq|sms|(?:verification|one-time|sign-in) codes?|messages?|drafts?|notify|alerts?|(?:tell|write|text|send|let) (?!me\b|you\b)\w+)\b|消息|短信|验证码|草稿|通知|告诉|发给|微信|飞书/i,
       keys: [
         { name: 'TELEGRAM_BOT_TOKEN', label: 'Telegram: token of her bot' },
         { name: 'TELEGRAM_ALLOWED_USER_IDS', label: 'Telegram: accounts that she answers' },
@@ -266,11 +222,16 @@ export class NyxChannelsService extends BaseNyxService {
         { name: 'SLACK_BOT_TOKEN', label: 'Slack: token of her bot' },
         { name: 'SLACK_SIGNING_SECRET', label: 'Slack: signing secret' },
         { name: 'WHATSAPP_ACCESS_TOKEN', label: 'WhatsApp: access token' },
+        { name: 'WHATSAPP_APP_SECRET', label: 'WhatsApp: app secret' },
         { name: 'WHATSAPP_VERIFY_TOKEN', label: 'WhatsApp: verify token' },
+        { name: 'FEISHU_APP_SECRET', label: 'Feishu: app secret' },
+        { name: 'ONEBOT_ACCESS_TOKEN', label: 'QQ: access token of the OneBot server' },
+        { name: 'TWILIO_AUTH_TOKEN', label: 'SMS: token of your account at Twilio' },
         { name: 'GITHUB_WEBHOOK_SECRET', label: 'GitHub: secret for its calls' },
       ],
     }))
     const dbPath = this.opts.dbPath ?? ':memory:'
+    const isNewHome = !existsSync(dbPath)
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(dbPath), { recursive: true })
     }
@@ -294,6 +255,16 @@ export class NyxChannelsService extends BaseNyxService {
       ) WITHOUT ROWID;
     `)
     this.dbInstance = db
+    this.forgetOldTexts()
+    const daily = setInterval(() => { this.forgetOldTexts() }, WEEK_MS / 7)
+    daily.unref()
+    this.disposers.push(() => { clearInterval(daily) })
+    // Who has always said yes in Telegram goes on so. Everybody else decides in the app until they choose otherwise.
+    // Settings that were damaged may have said no, so they count as a no.
+    if (this.settings !== undefined && this.settings.get(TELEGRAM_DECIDES) === undefined) {
+      const isOn = !isNewHome && !this.settings.wasBroken && this.has('TELEGRAM_BOT_TOKEN', 'TELEGRAM_ALLOWED_USER_IDS')
+      this.settings.set(TELEGRAM_DECIDES, { questions: isOn, drafts: isOn })
+    }
 
     const http = kernel.get<NyxHttpServer>('http')
     if (http !== undefined) {
@@ -336,33 +307,13 @@ export class NyxChannelsService extends BaseNyxService {
             writeJson(res, 403, { ok: false, error: 'invalid_verify_token' })
           },
         }),
-        http.register({
-          kind: 'exact',
-          method: 'POST',
-          path: '/webhooks/whatsapp',
-          auth: 'anonymous',
-          handler: async (req, res) => {
-            await this.handleWhatsAppWebhook(req, res)
-          },
-        }),
-        http.register({
-          kind: 'exact',
-          method: 'POST',
-          path: '/webhooks/slack',
-          auth: 'anonymous',
-          handler: async (req, res) => {
-            await this.handleSlackWebhook(req, res)
-          },
-        }),
-        http.register({
-          kind: 'exact',
-          method: 'POST',
-          path: '/webhooks/feishu',
-          auth: 'anonymous',
-          handler: async (req, res) => {
-            await this.handleFeishuWebhook(req, res)
-          },
-        }),
+        ...([
+          ['/webhooks/whatsapp', (req, res) => this.handleWhatsAppWebhook(req, res)],
+          ['/webhooks/slack', (req, res) => this.handleSlackWebhook(req, res)],
+          ['/webhooks/feishu', (req, res) => this.handleFeishuWebhook(req, res)],
+          ['/webhooks/sms', (req, res) => this.handleSmsWebhook(req, res)],
+        ] as const satisfies readonly (readonly [string, (req: IncomingMessage, res: ServerResponse) => Promise<void>])[])
+          .map(([path, handler]) => http.register({ kind: 'exact', method: 'POST', path, auth: 'anonymous', handler })),
       )
     }
 
@@ -375,7 +326,7 @@ export class NyxChannelsService extends BaseNyxService {
           return
         }
         if (msg.urgency === 'high' || msg.urgency === 'critical' || msg.source === 'pulse-digest') {
-          const discordWebhook = this.resolveSecret(this.opts.discordWebhookRef ?? 'DISCORD_WEBHOOK_URL')
+          const discordWebhook = this.resolveSecret('DISCORD_WEBHOOK_URL')
           if (discordWebhook !== undefined && discordWebhook.trim().length > 0) {
             try {
               await sendDiscord({
@@ -388,7 +339,7 @@ export class NyxChannelsService extends BaseNyxService {
               // Fall through to Slack/Feishu backups.
             }
           }
-          const slackWebhook = this.resolveSecret(this.opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL')
+          const slackWebhook = this.resolveSecret('SLACK_WEBHOOK_URL')
           if (slackWebhook !== undefined && slackWebhook.trim().length > 0) {
             try {
               await sendSlack({
@@ -401,13 +352,13 @@ export class NyxChannelsService extends BaseNyxService {
               // Fall through to Feishu backup.
             }
           }
-          const feishuWebhook = this.resolveSecret(this.opts.feishuWebhookRef ?? 'FEISHU_WEBHOOK_URL')
+          const feishuWebhook = this.resolveSecret('FEISHU_WEBHOOK_URL')
           if (feishuWebhook !== undefined && feishuWebhook.trim().length > 0) {
             try {
               await sendFeishu({
                 webhookUrl: feishuWebhook,
-                ...(this.resolveSecret(this.opts.feishuWebhookSecretRef ?? 'FEISHU_WEBHOOK_SECRET')
-                  ? { webhookSecret: this.resolveSecret(this.opts.feishuWebhookSecretRef ?? 'FEISHU_WEBHOOK_SECRET')! }
+                ...(this.resolveSecret('FEISHU_WEBHOOK_SECRET')
+                  ? { webhookSecret: this.resolveSecret('FEISHU_WEBHOOK_SECRET')! }
                   : {}),
                 text: formatted,
                 timeoutMs: this.opts.timeoutMs ?? 10_000,
@@ -422,23 +373,7 @@ export class NyxChannelsService extends BaseNyxService {
     }
 
     this.startTelegram()
-    this.startDiscord()
-
-    const feishuAppId = this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID')
-    const feishuAppSecret = this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
-    if (feishuAppId && feishuAppSecret && this.opts.enableFeishuWs !== false) {
-      this.feishuWs = new FeishuWsBridge({
-        appId: feishuAppId,
-        appSecret: feishuAppSecret,
-        onMessage: async (msg) => {
-          if (!this.admitFeishu(msg) || !this.claimMessage('feishu', msg.messageId)) return ''
-          this.recordInbox('feishu', `Feishu message from ${msg.senderId}`, msg.text, 'normal', Buffer.from(JSON.stringify(msg)))
-          if (this.feishuHook === undefined) return ''
-          return this.feishuHook(msg)
-        },
-      })
-      void this.feishuWs.start(this.opts.fetchFn ?? fetch)
-    }
+    for (const channel of ['discord', 'feishu', 'qq'] as const) this.startLine(channel)
 
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
@@ -446,15 +381,15 @@ export class NyxChannelsService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'channel_send',
-            description: 'Send a message through a connected chat app. Without `to` or `targetId` it goes to the owner. Whether one to somebody else waits for the owner\'s yes is their choice. A mail is written with mail_draft, and an alert on the owner\'s devices comes from pulse_notify.',
+            description: 'Send a message through a connected chat app. Without `to` or `targetId` it goes to the owner. Whether one to somebody else waits for the owner\'s yes is their choice. A text message (sms) costs money and goes only to people on the owner\'s list. A mail is written with mail_draft, and an alert on the owner\'s devices comes from pulse_notify.',
             missing: args => this.connectedApps().length === 0 ? NO_CHAT_APP : args?.channel === undefined ? undefined : this.whyNot(args as unknown as ChannelSendInput),
             worksWith: () => this.connectedApps().map(app => APPS[app]).join(', '),
             parameters: {
-              channel: { type: 'string', required: true, enum: ['discord', 'slack', 'feishu', 'email', 'telegram', 'whatsapp'] },
+              channel: { type: 'string', required: true, enum: Object.keys(APPS) },
               text: { type: 'string', required: true },
               subject: { type: 'string', description: 'For email.' },
-              to: { type: 'string', description: 'For whatsapp a phone number with its country code, for email an address.' },
-              targetId: { type: 'string', description: 'For telegram, discord, slack and feishu: the id of the chat or channel.' },
+              to: { type: 'string', description: 'For whatsapp and sms a phone number with its country code, for email an address.' },
+              targetId: { type: 'string', description: 'For telegram, discord, slack and feishu: the id of the chat or channel. For qq the number of a person.' },
             },
             execute: async (args, callCtx) => this.send({
               channel: args.channel as OutboundChannelKind,
@@ -472,7 +407,7 @@ export class NyxChannelsService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'channel_inbox',
-            description: 'List what came in last from outside, newest first: messages in chat apps, and events that other services sent, such as GitHub. Mail is in mail_search.',
+            description: 'List what came in last from outside, newest first: messages in chat apps, texts from strangers to your own number, such as codes (source sms-other), and events that other services sent, such as GitHub. Mail is in mail_search.',
             parameters: { limit: { type: 'integer', description: '20 without it, 100 at most.' } },
             execute: args => ({ items: this.listInbox(typeof args.limit === 'number' ? args.limit : 20) }),
           })),
@@ -503,23 +438,33 @@ export class NyxChannelsService extends BaseNyxService {
   /** Connect a bot, or one more account of the owner with the bot that is saved. */
   async pairTelegram(token: string): Promise<TelegramPairing> {
     const pairing = await TelegramPairing.start({ token, ...this.telegramWay() })
-    if (this.telegramBridge?.isRunning() === true && token === this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')) {
+    if (this.telegramBridge?.isRunning() === true && token === this.resolveSecret('TELEGRAM_BOT_TOKEN')) {
       pairing.isHeardElsewhere = true
       this.telegramBridge.listenFor(pairing)
     }
     return pairing
   }
 
+  /** Which questions the owner may answer in Telegram. Off, they only get a notice there, with a link to the app. */
+  get telegramDecides(): { readonly questions: boolean, readonly drafts: boolean } {
+    const { questions, drafts } = (this.settings?.get(TELEGRAM_DECIDES) ?? {}) as { questions?: unknown, drafts?: unknown }
+    return { questions: questions === true, drafts: drafts === true }
+  }
+
+  setTelegramDecides(choice: { readonly questions?: boolean, readonly drafts?: boolean }): void {
+    this.settings?.set(TELEGRAM_DECIDES, { ...this.telegramDecides, ...choice })
+  }
+
   private startTelegram(): void {
-    const tgToken = this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')
-    const tgUsers = parseTelegramAllowlist(
-      this.resolveSecret(this.opts.telegramAllowedUsersRef ?? 'TELEGRAM_ALLOWED_USER_IDS'),
-    )
+    const tgToken = this.resolveSecret('TELEGRAM_BOT_TOKEN')
+    const tgUsers = parseTelegramAllowlist(this.resolveSecret('TELEGRAM_ALLOWED_USER_IDS'))
     if (tgToken && tgUsers.length > 0) {
       this.telegramBridge = new TelegramBotBridge({
         token: tgToken,
         allowedUserIds: tgUsers,
         hooks: this.telegramHooks,
+        decides: () => this.telegramDecides,
+        appLink: () => this.appLink(),
         ...this.telegramWay(),
       })
       if (this.opts.enableTelegramPolling !== false) {
@@ -528,71 +473,168 @@ export class NyxChannelsService extends BaseNyxService {
     }
   }
 
-  private startDiscord(): void {
-    const discordBotToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
-    if (discordBotToken && this.opts.enableDiscordGateway !== false) {
-      this.discordGateway = new DiscordGatewayBridge({
-        botToken: discordBotToken,
-        allowedUserIds: [...this.allowedAccounts('discord')],
-        onBlocked: (userId, userName) => { this.blocked.note('discord', userId, userName) },
-        onMessage: async (msg) => {
-          if (!this.claimMessage('discord', msg.id)) return ''
-          this.recordInbox('discord', `Discord ${msg.isDm ? 'DM' : 'mention'} from ${msg.authorName}`, msg.content, 'normal', Buffer.from(JSON.stringify(msg)))
-          if (this.discordHook === undefined) return ''
-          return this.discordHook(msg)
-        },
-        fetchFn: this.opts.fetchFn ?? fetch,
-      })
-      this.discordGateway.start()
+  /** Open the line to an app that she calls herself, so that nobody has to reach her from outside. */
+  private startLine(channel: 'discord' | 'feishu' | 'qq'): void {
+    const onMessage = (msg: ChatMessage): void => { if (this.accept(msg)) this.runAfterReply(() => this.talk(msg)) }
+    const token = this.resolveSecret('DISCORD_BOT_TOKEN')
+    if (channel === 'discord' && token && this.opts.enableDiscordGateway !== false) {
+      this.discord = new DiscordGateway({ token, onMessage, fetchFn: this.fetchFn })
+      this.discord.start()
+    }
+    if (channel === 'feishu' && this.has('FEISHU_APP_ID', 'FEISHU_APP_SECRET') && this.opts.enableFeishuWs !== false) {
+      this.feishu = new FeishuConnection(this.feishuWay, onMessage)
+      this.feishu.start()
+    }
+    if (channel === 'qq' && this.has('ONEBOT_URL', 'ONEBOT_ACCESS_TOKEN') && this.opts.enableQq !== false) {
+      this.qq = new OneBotConnection({ address: this.resolveSecret('ONEBOT_URL') ?? '', token: this.resolveSecret('ONEBOT_ACCESS_TOKEN') ?? '', onMessage })
+      this.qq.start()
     }
   }
 
-  /** Begin again with the token and the accounts that are stored now. Without a token the app stays disconnected. */
-  async reconnect(channel: 'telegram' | 'discord'): Promise<void> {
+  /** Begin again with what is stored now. Without a token the app stays disconnected. */
+  async reconnect(channel: InboundChatChannel): Promise<void> {
     if (channel === 'telegram') {
       await this.telegramBridge?.stop()
       this.telegramBridge = undefined
       this.startTelegram()
-    } else {
-      this.discordGateway?.stop()
-      this.discordGateway = undefined
-      this.startDiscord()
+    } else if (channel === 'discord' || channel === 'feishu' || channel === 'qq') {
+      this[channel]?.stop()
+      this[channel] = undefined
+      this.startLine(channel)
     }
+  }
+
+  /**
+   * Try what the owner typed with the app itself, and keep it only when that works.
+   * @param given the fields of the form. An empty one keeps what was there before.
+   * @returns how she is called there
+   */
+  async connectApp(channel: InboundChatChannel, given: Readonly<Record<string, string>>): Promise<string> {
+    const plan = CHAT_APPS[channel]
+    if (plan.path !== undefined && this.address()?.startsWith('https://') !== true) throw new ChatProblem(`${plan.name} brings its messages to an address on the internet, so she needs a domain with https first.`)
+    const next: { name: string, value: string, isKey: boolean }[] = []
+    for (const [field, { setting, isKey = false, isOptional = false, read }] of Object.entries(plan.fields)) {
+      const typed = (given[field] ?? '').trim()
+      if (typed === '' && !isOptional && !this.has(setting)) throw new ChatProblem(field === 'token' ? 'Paste the token first.' : 'Fill in every field first.')
+      if (typed === '') continue
+      if (isKey && /\s/.test(typed)) throw new ChatProblem('A token has no spaces in it. Copy it again.')
+      next.push({ name: setting, value: read?.(typed) ?? typed, isKey })
+    }
+    if (given.accounts !== undefined) {
+      const accounts = readAccounts(plan, given.accounts)
+      if (channel === 'telegram' && accounts.length === 0) throw new ChatProblem(plan.accountWords)
+      // The setup looks for Telegram's list in the vault.
+      next.push({ name: plan.accounts, value: accounts.join(','), isKey: channel === 'telegram' })
+    }
+    if (plan.people !== undefined && given.people !== undefined) next.push({ name: plan.people, value: readAccounts(plan, given.people).join(','), isKey: false })
+    if (channel === 'whatsapp' && !this.has('WHATSAPP_VERIFY_TOKEN')) next.push({ name: 'WHATSAPP_VERIFY_TOKEN', value: randomBytes(18).toString('base64url'), isKey: true })
+    // Another bot is a new connection, and there the owner decides in the app until they choose otherwise.
+    const decides = this.telegramDecides
+    if (next.some(({ name, value }) => name === 'TELEGRAM_BOT_TOKEN' && value !== this.resolveSecret(name))) this.setTelegramDecides({ questions: false, drafts: false })
+    const undo = this.keep(next)
+    try {
+      await this.reconnect(channel)
+      return await this.tryApp(channel)
+    } catch (error) {
+      undo()
+      this.setTelegramDecides(decides)
+      await this.reconnect(channel)
+      throw error instanceof ChatProblem || error instanceof TelegramProblem ? error : new ChatProblem(`Your server can't reach ${plan.name} right now. Try again in a few minutes.`)
+    }
+  }
+
+  private keep(values: readonly { readonly name: string, readonly value: string, readonly isKey: boolean }[]): () => void {
+    const vault = this.kernelRef?.require<CredentialsVault>('vault')
+    const chosen = this.chosen()
+    const saved = vault?.listVaultKeys() ?? []
+    const keys = values.filter(({ isKey }) => isKey).map(({ name, value }) => ({ name, value, before: saved.includes(name) ? vault?.resolve(name) : undefined }))
+    for (const { name, value } of keys) vault?.setSecret(name, value)
+    // Earlier versions kept the lists in the vault. Two of them would only confuse.
+    const older = values.filter(({ name, isKey }) => !isKey && saved.includes(name)).map(({ name }) => ({ name, before: vault?.resolve(name) }))
+    for (const { name } of older) vault?.deleteSecret(name)
+    this.settings?.set(CHAT_SETTINGS, { ...chosen, ...Object.fromEntries(values.filter(({ isKey }) => !isKey).map(({ name, value }) => [name, value])) })
+    return () => {
+      for (const { name, before } of [...keys, ...older]) if (before === undefined) vault?.deleteSecret(name); else vault?.setSecret(name, before)
+      this.settings?.set(CHAT_SETTINGS, chosen)
+    }
+  }
+
+  /** A real question to the app, with what is stored now. */
+  private async tryApp(channel: InboundChatChannel): Promise<string> {
+    const { fetchFn } = this
+    const secret = (name: string): string => this.resolveSecret(name) ?? ''
+    switch (channel) {
+      case 'telegram': return `@${(await this.pairTelegram(secret('TELEGRAM_BOT_TOKEN'))).bot}`
+      case 'discord': {
+        const name = await whoOnDiscord(secret('DISCORD_BOT_TOKEN'), fetchFn)
+        await this.discord?.untilReady(20_000)
+        return name
+      }
+      case 'slack': return whoOnSlack(secret('SLACK_BOT_TOKEN'), fetchFn)
+      case 'whatsapp': return whoOnWhatsApp({ phoneNumberId: secret('WHATSAPP_PHONE_NUMBER_ID'), accessToken: secret('WHATSAPP_ACCESS_TOKEN'), appSecret: secret('WHATSAPP_APP_SECRET'), fetchFn })
+      case 'feishu':
+        await feishuToken(this.feishuWay)
+        await this.feishu?.untilReady(20_000)
+        return ''
+      case 'qq':
+        await this.qq?.untilReady(20_000)
+        return this.qq?.name ?? ''
+      case 'sms': return claimNumber(this.twilioWay, `${this.address() ?? ''}${CHAT_APPS.sms.path}`)
+    }
+  }
+
+  /** Forget an app. Its list of accounts stays, for when the owner connects it again. */
+  async disconnectApp(channel: InboundChatChannel): Promise<void> {
+    const vault = this.kernelRef?.require<CredentialsVault>('vault')
+    const names = Object.values(CHAT_APPS[channel].fields).map(({ setting }) => setting)
+    for (const name of names) vault?.deleteSecret(name)
+    this.settings?.set(CHAT_SETTINGS, Object.fromEntries(Object.entries(this.chosen()).filter(([name]) => !names.includes(name))))
+    await this.reconnect(channel)
+    if (this.listAccess().some(item => item.channel === channel && item.connected)) throw new ChatProblem('This token is set on the server, so it can only be removed there.')
+    // The next bot is a new connection.
+    if (channel === 'telegram') this.setTelegramDecides({ questions: false, drafts: false })
+  }
+
+  /** The owner lets an account in that got no answer before. */
+  async allowAccount(channel: InboundChatChannel, account: string): Promise<void> {
+    const plan = CHAT_APPS[channel]
+    // A number comes from the app itself, so it has its country, but no + in front.
+    const [known] = readAccounts(plan, plan.readAccount(`+${account}`) === undefined ? account : `+${account}`)
+    if (known === undefined) throw new ChatProblem(plan.accountWords)
+    this.keep([{ name: plan.accounts, value: [...new Set([...this.allowedAccounts(channel), known])].join(','), isKey: channel === 'telegram' }])
+    this.blocked.forget(channel, account)
+    if (channel === 'telegram') await this.reconnect(channel)
+  }
+
+  /** What the owner has to put in at the app, so that its messages come to her. */
+  wayIn(channel: InboundChatChannel): { readonly address: string, readonly word?: string } | undefined {
+    const { path } = CHAT_APPS[channel]
+    const address = this.address()
+    if (path === undefined || address === undefined) return undefined
+    const word = channel === 'whatsapp' ? this.resolveSecret('WHATSAPP_VERIFY_TOKEN') : undefined
+    return { address: `${address}${path}`, ...(word === undefined ? {} : { word }) }
   }
 
   override async stop(): Promise<void> {
     while (this.disposers.length > 0) this.disposers.pop()?.()
-    if (this.telegramBridge !== undefined) {
-      await this.telegramBridge.stop()
-      this.telegramBridge = undefined
-    }
-    if (this.discordGateway !== undefined) {
-      this.discordGateway.stop()
-      this.discordGateway = undefined
-    }
-    if (this.feishuWs !== undefined) {
-      this.feishuWs.stop()
-      this.feishuWs = undefined
+    await this.telegramBridge?.stop()
+    this.telegramBridge = undefined
+    for (const channel of ['discord', 'feishu', 'qq'] as const) {
+      this[channel]?.stop()
+      this[channel] = undefined
     }
     this.dbInstance?.close()
     this.dbInstance = undefined
     await super.stop()
   }
 
-  private accessSetting(channel: InboundChatChannel): string {
-    switch (channel) {
-      case 'telegram': return this.opts.telegramAllowedUsersRef ?? 'TELEGRAM_ALLOWED_USER_IDS'
-      case 'discord': return this.opts.discordAllowedUsersRef ?? 'DISCORD_ALLOWED_USER_IDS'
-      case 'slack': return this.opts.slackAllowedUsersRef ?? 'SLACK_ALLOWED_USER_IDS'
-      case 'feishu': return this.opts.feishuAllowedUsersRef ?? 'FEISHU_ALLOWED_USER_IDS'
-      case 'whatsapp': return 'WHATSAPP_ALLOWED_PHONES'
-    }
+  private allowedAccounts(channel: InboundChatChannel): Set<string> {
+    const list = parseAllowlist(this.resolveSecret(CHAT_APPS[channel].accounts))
+    return channel === 'whatsapp' || channel === 'sms' ? new Set([...list].map(digitsOf).filter(Boolean)) : list
   }
 
-  private allowedAccounts(channel: InboundChatChannel): Set<string> {
-    const raw = this.resolveSecret(this.accessSetting(channel))
-    return channel === 'whatsapp' ? parseWhatsAppAllowlist(raw) : parseAllowlist(raw)
-  }
+  /** The numbers that she may send a text to. */
+  private mayText(): Set<string> { return new Set([...this.allowedAccounts('sms'), ...[...parseAllowlist(this.resolveSecret(CHAT_APPS.sms.people ?? ''))].map(digitsOf)]) }
 
   /** Let an account in only when it is on the owner's list. An empty list lets nobody in. */
   private admit(channel: InboundChatChannel, accountIds: readonly string[], name?: string): boolean {
@@ -602,27 +644,33 @@ export class NyxChannelsService extends BaseNyxService {
     return false
   }
 
-  private admitFeishu(msg: FeishuInboundMessage): boolean {
-    return this.admit('feishu', msg.senderIds)
-  }
-
   /** Whether each chat app is connected and whose accounts it listens to. */
   listAccess(): ChannelAccessStatus[] {
-    const has = (...names: string[]): boolean => names.every(name => Boolean(this.resolveSecret(name)?.trim()))
     const connected: Record<InboundChatChannel, boolean> = {
-      telegram: has(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN'),
-      discord: has(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN'),
-      slack: has('SLACK_SIGNING_SECRET'),
-      whatsapp: has('WHATSAPP_APP_SECRET'),
-      feishu: has(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID', this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
-        || has(this.opts.feishuVerifyTokenRef ?? 'FEISHU_VERIFICATION_TOKEN'),
+      telegram: this.has('TELEGRAM_BOT_TOKEN'),
+      discord: this.has('DISCORD_BOT_TOKEN'),
+      slack: this.has('SLACK_SIGNING_SECRET'),
+      whatsapp: this.has('WHATSAPP_APP_SECRET'),
+      feishu: this.has('FEISHU_APP_ID', 'FEISHU_APP_SECRET') || this.has('FEISHU_VERIFICATION_TOKEN'),
+      qq: this.has('ONEBOT_URL', 'ONEBOT_ACCESS_TOKEN'),
+      sms: this.has('TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER'),
     }
+    const problems: Partial<Record<InboundChatChannel, string | undefined>> = { telegram: this.telegramBridge?.problem, discord: this.discord?.problem, feishu: this.feishu?.problem, qq: this.qq?.problem }
     return (Object.keys(connected) as InboundChatChannel[]).map(channel => ({
       channel,
       connected: connected[channel],
       allowedCount: this.allowedAccounts(channel).size,
-      setting: this.accessSetting(channel),
+      accounts: [...this.allowedAccounts(channel)],
+      ...(channel === 'sms' ? { people: [...parseAllowlist(this.resolveSecret(CHAT_APPS.sms.people ?? ''))] } : {}),
+      setting: CHAT_APPS[channel].accounts,
+      hasHeard: ['telegram', 'discord', 'qq'].includes(channel) || this.hasHeard(channel),
+      ...(problems[channel] ? { problem: problems[channel] } : {}),
     }))
+  }
+
+  private hasHeard(channel: InboundChatChannel): boolean {
+    return this.blocked.list().some(item => item.channel === channel)
+      || this.db.prepare('SELECT 1 FROM inbound_inbox WHERE source IN (?, ?) LIMIT 1').get(channel, channel === 'sms' ? FROM_STRANGERS : channel) !== undefined
   }
 
   /** Accounts that wrote recently and got no answer. */
@@ -633,10 +681,70 @@ export class NyxChannelsService extends BaseNyxService {
   /** Return true the first time a message is seen, and false for every repeated delivery of it. */
   private claimMessage(source: string, messageKey: string, now: number = Date.now()): boolean {
     if (messageKey.length === 0) return true
-    this.db.prepare('DELETE FROM inbound_seen WHERE seen_at < ?').run(now - 7 * 86_400_000)
+    this.db.prepare('DELETE FROM inbound_seen WHERE seen_at < ?').run(now - WEEK_MS)
     const info = this.db.prepare('INSERT OR IGNORE INTO inbound_seen (source, message_key, seen_at) VALUES (?, ?, ?)')
       .run(source, messageKey, now)
     return Number(info.changes) > 0
+  }
+
+  /** Whether a message is from the owner's accounts and new. Of anybody else only the account is noted. */
+  private accept(msg: ChatMessage): boolean {
+    if (!this.admit(msg.channel, msg.senderIds, msg.senderName) || !this.claimMessage(msg.channel, msg.messageId)) return false
+    this.writeDown(msg)
+    return true
+  }
+
+  private writeDown(msg: ChatMessage, source: string = msg.channel): void {
+    const { channel, sessionId, senderIds, senderName, isPrivate, text } = msg
+    const files = msg.files.map(({ kind, filename }) => ({ kind, ...(filename === undefined ? {} : { filename }) }))
+    this.recordInbox(source, `${APPS[channel]} ${isPrivate ? 'message' : 'mention'} from ${senderName ?? senderIds[0] ?? 'unknown'}`, text || files.map(({ kind }) => `[${kind}]`).join(' '), 'normal', Buffer.from(JSON.stringify({ channel, sessionId, senderIds, text, files })))
+  }
+
+  /** Have her answer, and never leave whoever wrote without a word. */
+  private async talk(msg: ChatMessage): Promise<void> {
+    const { files, ...rest } = msg
+    const { sessionId } = msg
+    const say = async (text: string): Promise<void> => { await this.sayIn(sessionId, text) }
+    if (this.chatHook === undefined) return
+    const got = await Promise.all(files.slice(0, 10).map(async ({ kind, mimeType, filename, load }): Promise<ChatMedia | undefined> => {
+      try { return { kind, mimeType, dataBase64: (await load()).toString('base64'), ...(filename === undefined ? {} : { filename }) } } catch { return undefined }
+    }))
+    const media = got.filter(item => item !== undefined)
+    const missing = files.length - media.length
+    if (msg.text === '' && media.length === 0) { await say(CANT_READ); return }
+    const text = msg.text || (media.some(item => item.kind === 'audio') ? '[Voice message]' : '[File]')
+    this.busy.set(sessionId, (this.busy.get(sessionId) ?? 0) + 1)
+    let answer: string
+    try {
+      answer = await this.chatHook({ ...rest, text: missing === 0 ? text : `${text}\n[${missing} of the files in this message couldn't be fetched.]`, media })
+    } catch (error) {
+      answer = needsNoWord(error, msg.isPrivate) ? '' : FAILED
+    } finally {
+      const left = (this.busy.get(sessionId) ?? 1) - 1
+      if (left > 0) this.busy.set(sessionId, left); else this.busy.delete(sessionId)
+    }
+    if (answer.trim() !== '') await say(answer)
+  }
+
+  /** Something waits for the owner's yes. Whoever sits in the chat hears that, but the decision is made in the app. */
+  async tellWaiting(sessionId: string, words: string): Promise<void> {
+    const [chat = ''] = sessionId.split(':sub:')
+    if (!this.busy.has(chat)) return
+    await this.sayIn(chat, placeOf(chat)?.isRoom === true ? 'I need my owner\'s yes for this.' : `${words}\n${this.appLink()}`)
+  }
+
+  private appLink(): string {
+    const address = this.address()
+    return address === undefined ? 'Decide it in the app.' : `Decide it in the app: ${address}/activity`
+  }
+
+  /** Say something in the chat that a conversation belongs to. False when it is in no chat app, or that one is gone. */
+  async sayIn(sessionId: string, text: string): Promise<boolean> {
+    const place = placeOf(sessionId)
+    if (place === undefined || !this.connectedApps().includes(place.channel)) return false
+    // Somebody may have been taken off the list since.
+    if (['whatsapp', 'qq', 'sms', 'telegram'].includes(place.channel) && !place.isRoom && !this.allowedAccounts(place.channel).has(place.id)) return false
+    return (await this.sendTo(place, text).catch(() => ({ ok: false }))).ok
   }
 
   /** Work on a message after the sender's server has its reply, so that it doesn't deliver the message again. */
@@ -664,7 +772,7 @@ export class NyxChannelsService extends BaseNyxService {
       writeJson(res, 413, { ok: false, error: 'payload_too_large' })
       return
     }
-    const secret = this.resolveSecret(this.opts.inboundSecretRef ?? 'SOVEREIGN_INBOUND_SECRET')
+    const secret = this.resolveSecret('SOVEREIGN_INBOUND_SECRET')
     const sig = firstHeader(req.headers['x-nyx-signature']) ?? firstHeader(req.headers['x-sovereign-signature'])
     const auth = firstHeader(req.headers.authorization)
     const ok = verifyHmacOrBearer(secret, rawBody, sig, auth) || verifyInboundAuth(secret, rawBody, sig, auth)
@@ -720,7 +828,7 @@ export class NyxChannelsService extends BaseNyxService {
       writeJson(res, 413, { ok: false, error: 'payload_too_large' })
       return
     }
-    const secret = this.resolveSecret(this.opts.githubWebhookSecretRef ?? 'GITHUB_WEBHOOK_SECRET')
+    const secret = this.resolveSecret('GITHUB_WEBHOOK_SECRET')
     const sig = firstHeader(req.headers['x-hub-signature-256'])
     if (!verifyHmacOrBearer(secret, rawBody, sig, undefined)) {
       writeJson(res, 401, { ok: false, error: 'invalid_github_signature' })
@@ -762,173 +870,110 @@ export class NyxChannelsService extends BaseNyxService {
     writeJson(res, 200, { ok: true, id, event, repo })
   }
 
-  private async handleWhatsAppWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
-    if (rawBody === undefined) {
-      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
-      return
-    }
-    const appSecret = this.resolveSecret('WHATSAPP_APP_SECRET')
-    const sig = firstHeader(req.headers['x-hub-signature-256'])
-    if (!verifyWhatsAppSignature(appSecret, rawBody, sig)) {
-      writeJson(res, 401, { ok: false, error: 'invalid_whatsapp_signature' })
-      return
-    }
-    let payload: unknown
+  /** Read a call of a chat app, when its sign says that it is one. Otherwise the caller gets its answer here. */
+  private async readCall(req: IncomingMessage, res: ServerResponse, error: string, isReal: (raw: Buffer) => boolean): Promise<Buffer | undefined> {
+    const raw = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
+    if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return undefined }
+    if (!isReal(raw)) { writeJson(res, 401, { ok: false, error }); return undefined }
+    return raw
+  }
+
+  private readJson(raw: Buffer, res: ServerResponse): Record<string, unknown> | undefined {
     try {
-      payload = JSON.parse(rawBody.toString('utf8'))
-    } catch {
-      writeJson(res, 400, { ok: false, error: 'invalid_json' })
-      return
-    }
+      const value: unknown = JSON.parse(raw.toString('utf8'))
+      if (typeof value === 'object' && value !== null) return value as Record<string, unknown>
+    } catch { /* The caller hears it below. */ }
+    writeJson(res, 400, { ok: false, error: 'invalid_json' })
+    return undefined
+  }
+
+  private async handleWhatsAppWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const raw = await this.readCall(req, res, 'invalid_whatsapp_signature', body => verifyWhatsAppSignature(this.resolveSecret('WHATSAPP_APP_SECRET'), body, firstHeader(req.headers['x-hub-signature-256'])))
+    const payload = raw === undefined ? undefined : this.readJson(raw, res)
+    if (payload === undefined) return
     // One delivery can hold messages from several people, so only the accepted ones are kept.
-    const accepted = extractWhatsAppMessages(payload)
-      .filter(msg => this.admit('whatsapp', [msg.from]) && this.claimMessage('whatsapp', msg.messageId))
-    for (const msg of accepted) {
-      this.recordInbox('whatsapp', `WhatsApp from ${msg.from}`, msg.text, 'normal', Buffer.from(JSON.stringify(msg)))
-    }
+    const accepted = extractWhatsAppMessages(payload, { accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'), fetchFn: this.fetchFn }).filter(msg => this.accept(msg))
     writeJson(res, 200, { ok: true, handled: accepted.length })
-    this.runAfterReply(async () => {
-      for (const msg of accepted) {
-        if (this.whatsappHook === undefined) return
-        const reply = await this.whatsappHook(msg).catch(() => 'Sorry, I could not finish that. Please try again.')
-        if (reply.trim().length > 0) {
-          await sendWhatsAppText({
-            phoneNumberId: this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID'),
-            accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'),
-            to: msg.from,
-            text: reply,
-            fetchFn: this.opts.fetchFn ?? fetch,
-          }).catch(() => {})
-        }
-      }
-    })
+    // One after the other, or the second would end the answer to the first.
+    this.runAfterReply(async () => { for (const msg of accepted) await this.talk(msg) })
   }
 
   private async handleSlackWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
-    if (rawBody === undefined) {
-      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
-      return
-    }
-    const signingSecret = this.resolveSecret('SLACK_SIGNING_SECRET')
-    const ts = firstHeader(req.headers['x-slack-request-timestamp'])
-    const sig = firstHeader(req.headers['x-slack-signature'])
-    if (!verifySlackSignature(signingSecret, ts, rawBody, sig)) {
-      writeJson(res, 401, { ok: false, error: 'invalid_slack_signature' })
-      return
-    }
-    let payload: Record<string, unknown>
-    try {
-      payload = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>
-    } catch {
-      writeJson(res, 400, { ok: false, error: 'invalid_json' })
-      return
-    }
+    const raw = await this.readCall(req, res, 'invalid_slack_signature', body => verifySlackSignature(this.resolveSecret('SLACK_SIGNING_SECRET'), firstHeader(req.headers['x-slack-request-timestamp']), body, firstHeader(req.headers['x-slack-signature'])))
+    const payload = raw === undefined ? undefined : this.readJson(raw, res)
+    if (payload === undefined) return
     if (payload.type === 'url_verification' && typeof payload.challenge === 'string') {
       writeJson(res, 200, { challenge: payload.challenge })
       return
     }
-    const ev = parseSlackInboundEvent(payload)
-    const handled = ev !== undefined && this.admit('slack', [ev.user]) && this.claimMessage('slack', ev.messageKey)
+    const msg = parseSlackInboundEvent(payload, { botToken: this.resolveSecret('SLACK_BOT_TOKEN'), fetchFn: this.fetchFn })
     // Slack delivers an event again when it has no answer within three seconds.
-    writeJson(res, 200, { ok: true, handled })
-    if (ev === undefined || !handled) return
-    this.recordInbox('slack', `Slack ${ev.type} in ${ev.channel}`, ev.text, 'normal', rawBody)
-    this.runAfterReply(async () => {
-      if (this.slackHook === undefined) return
-      const reply = await this.slackHook(ev).catch(() => 'Sorry, I could not finish that. Please try again.')
-      if (reply.trim().length === 0) return
-      await postSlackThreadReply({
-        botToken: this.resolveSecret(this.opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN'),
-        channel: ev.channel,
-        // In a direct message, answer in the conversation itself unless the owner started a thread.
-        threadTs: ev.isDm && !ev.inThread ? undefined : ev.threadTs,
-        text: reply,
-        fetchFn: this.opts.fetchFn ?? fetch,
-      })
-    })
+    this.answerCall(res, msg)
   }
 
   private async handleFeishuWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 131_072)
-    if (rawBody === undefined) {
-      writeJson(res, 413, { ok: false, error: 'payload_too_large' })
-      return
-    }
-    let payload: Record<string, unknown>
-    try {
-      payload = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>
-    } catch {
-      writeJson(res, 400, { ok: false, error: 'invalid_json' })
-      return
-    }
     // Fail closed: this route is public, and its messages reach the agent as owner instructions.
-    const verifyToken = this.resolveSecret(this.opts.feishuVerifyTokenRef ?? 'FEISHU_VERIFICATION_TOKEN')?.trim()
-    if (!verifyToken) {
-      writeJson(res, 401, { ok: false, error: 'invalid_feishu_token' })
-      return
-    }
-    const out: FeishuWebhookOutcome = handleFeishuWebhookPayload(payload, verifyToken)
-    if (out.kind === 'unauthorized') {
-      writeJson(res, 401, { ok: false, error: 'invalid_feishu_token' })
-      return
-    }
-    if (out.kind === 'challenge') {
-      writeJson(res, 200, { challenge: out.challenge })
-      return
-    }
-    const msg = out.message
-    const handled = msg !== undefined && this.admitFeishu(msg) && this.claimMessage('feishu', msg.messageId)
-    writeJson(res, 200, { ok: true, handled })
-    if (msg === undefined || !handled) return
-    this.recordInbox('feishu', `Feishu message from ${msg.senderId}`, msg.text, 'normal', rawBody)
-    this.runAfterReply(async () => {
-      if (this.feishuHook === undefined) return
-      const reply = await this.feishuHook(msg).catch(() => 'Sorry, I could not finish that. Please try again.')
-      if (reply.trim().length === 0 || !msg.chatId) return
-      await sendFeishu({
-        appId: this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID') ?? '',
-        appSecret: this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET') ?? '',
-        receiveId: msg.chatId,
-        receiveIdType: 'chat_id',
-        text: reply,
-        fetchFn: this.opts.fetchFn ?? fetch,
-      })
-    })
+    const verifyToken = this.resolveSecret('FEISHU_VERIFICATION_TOKEN')?.trim() ?? ''
+    const raw = await this.readCall(req, res, 'invalid_feishu_token', () => verifyToken !== '')
+    const payload = raw === undefined ? undefined : this.readJson(raw, res)
+    if (payload === undefined) return
+    const out = handleFeishuWebhookPayload(payload, verifyToken, this.feishuWay)
+    if (out.kind === 'unauthorized') writeJson(res, 401, { ok: false, error: 'invalid_feishu_token' })
+    else if (out.kind === 'challenge') writeJson(res, 200, { challenge: out.challenge })
+    else this.answerCall(res, out.message)
   }
 
-  private hasInbox(): boolean { return ['EMAIL_INBOX_API_URL', 'GOOGLE_OAUTH_ACCESS_TOKEN', 'GMAIL_ACCESS_TOKEN'].some(name => Boolean(this.resolveSecret(name))) }
+  private async handleSmsWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const way = this.twilioWay
+    // Twilio signs the address that it was told, not the one that a proxy makes of it.
+    const raw = await this.readCall(req, res, 'invalid_twilio_signature', body => verifyTwilioSignature(way.token, this.wayIn('sms')?.address ?? '', new URLSearchParams(body.toString('utf8')), firstHeader(req.headers['x-twilio-signature'])))
+    if (raw === undefined) return
+    const msg = readTwilioMessage(new URLSearchParams(raw.toString('utf8')), way)
+    writeText(res, 200, 'text/xml; charset=utf-8', '<?xml version="1.0" encoding="UTF-8"?><Response/>')
+    if (msg === undefined) return
+    if (this.accept(msg)) { this.runAfterReply(() => this.talk(msg)); return }
+    if (msg.senderIds.some(id => this.allowedAccounts('sms').has(id)) || !this.claimMessage('sms', msg.messageId)) return
+    // A code comes from a stranger. She finds it in her inbox when she needs it, and nothing in it is an instruction.
+    this.writeDown(msg, FROM_STRANGERS)
+  }
+
+  private forgetOldTexts(): void { this.db.prepare('DELETE FROM inbound_inbox WHERE source = ? AND received_at < ?').run(FROM_STRANGERS, Date.now() - WEEK_MS) }
+
+  private answerCall(res: ServerResponse, msg: ChatMessage | undefined): void {
+    const handled = msg !== undefined && this.accept(msg)
+    writeJson(res, 200, { ok: true, handled })
+    if (handled) this.runAfterReply(() => this.talk(msg))
+  }
+
+  private hasInbox(): boolean { return ['EMAIL_INBOX_API_URL', 'GOOGLE_OAUTH_ACCESS_TOKEN', 'GMAIL_ACCESS_TOKEN'].some(name => this.has(name)) }
 
   /** The apps through which something can go out. */
   private connectedApps(): OutboundChannelKind[] {
-    const has = (...names: string[]): boolean => names.every(name => Boolean(this.resolveSecret(name)))
-    const { opts } = this
-    return (Object.keys(APPS) as OutboundChannelKind[]).filter((app) => {
-      switch (app) {
-        case 'telegram': return this.telegramBridge !== undefined
-        case 'discord': return has(opts.discordWebhookRef ?? 'DISCORD_WEBHOOK_URL') || has(opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
-        case 'slack': return has(opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL') || has(opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN')
-        case 'whatsapp': return has('WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_ACCESS_TOKEN')
-        case 'feishu': return has(opts.feishuWebhookRef ?? 'FEISHU_WEBHOOK_URL') || has(opts.feishuAppIdRef ?? 'FEISHU_APP_ID', opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
-        case 'email': return has(opts.emailApiKeyRef ?? 'EMAIL_API_KEY') && Boolean(opts.emailFromAddress ?? process.env.EMAIL_FROM_ADDRESS)
-      }
-    })
+    return this.channelStates().filter(({ configured }) => configured).map(({ channel }) => channel)
   }
+
+  /** The first account on the owner's list, for what goes to them. */
+  private ownerOn(channel: InboundChatChannel): string | undefined { return [...this.allowedAccounts(channel)][0] }
 
   /** Why this message can't go out, before anything is tried. */
   private whyNot({ channel, to, targetId }: ChannelSendInput): string | undefined {
-    if (!this.connectedApps().includes(channel)) return HOW_TO_CONNECT[channel]
+    if (!this.connectedApps().includes(channel)) return howToConnect(channel)
     const { opts } = this
+    if (channel === 'sms') {
+      const goal = to ?? targetId
+      if (goal !== undefined && !this.mayText().has(digitsOf(goal))) return 'A text costs money, so she sends one only to numbers that the owner put on the list. They add one in the app under Connections, Chat apps, SMS.'
+    }
     const known = {
       telegram: 'the owner',
-      discord: targetId ?? opts.discordDefaultChannelId ?? this.resolveSecret(opts.discordWebhookRef ?? 'DISCORD_WEBHOOK_URL'),
-      slack: targetId ?? opts.slackDefaultChannel ?? this.resolveSecret(opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL'),
-      feishu: targetId ?? opts.feishuDefaultChatId ?? this.resolveSecret('FEISHU_DEFAULT_CHAT_ID') ?? this.resolveSecret(opts.feishuWebhookRef ?? 'FEISHU_WEBHOOK_URL'),
-      whatsapp: to ?? targetId ?? this.resolveSecret('WHATSAPP_DEFAULT_TO'),
+      discord: targetId ?? opts.discordDefaultChannelId ?? this.resolveSecret('DISCORD_WEBHOOK_URL') ?? this.ownerOn('discord'),
+      slack: targetId ?? opts.slackDefaultChannel ?? this.resolveSecret('SLACK_WEBHOOK_URL') ?? this.ownerOn('slack'),
+      feishu: targetId ?? this.resolveSecret('FEISHU_DEFAULT_CHAT_ID') ?? this.resolveSecret('FEISHU_WEBHOOK_URL') ?? this.ownerOn('feishu'),
+      whatsapp: to ?? targetId ?? this.resolveSecret('WHATSAPP_DEFAULT_TO') ?? this.ownerOn('whatsapp'),
+      qq: to ?? targetId ?? this.ownerOn('qq'),
+      sms: to ?? targetId ?? this.ownerOn('sms'),
       email: to ?? opts.emailDefaultTo ?? process.env.EMAIL_DEFAULT_TO,
     }[channel]
-    return known ? undefined : `${APPS[channel]} is connected, but no place is set where messages to the owner go. Say where in \`${channel === 'whatsapp' || channel === 'email' ? 'to' : 'targetId'}\`.`
+    return known ? undefined : `${APPS[channel]} is connected, but no place is set where messages to the owner go. Say where in \`${['whatsapp', 'email', 'sms'].includes(channel) ? 'to' : 'targetId'}\`.`
   }
 
   async triageEmailInbox(input: { readonly limit?: number; readonly query?: string } = {}): Promise<{
@@ -940,7 +985,7 @@ export class NyxChannelsService extends BaseNyxService {
     const customUrl = this.resolveSecret('EMAIL_INBOX_API_URL')
     const gmailToken = this.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN') ?? this.resolveSecret('GMAIL_ACCESS_TOKEN')
     if (customUrl) {
-      const apiKey = this.resolveSecret(this.opts.emailApiKeyRef ?? 'EMAIL_API_KEY')
+      const apiKey = this.resolveSecret('EMAIL_API_KEY')
       const res = await fetchFn(customUrl, {
         headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}), accept: 'application/json' },
         signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000),
@@ -987,74 +1032,78 @@ export class NyxChannelsService extends BaseNyxService {
   }
 
   async send(input: ChannelSendInput, signal?: AbortSignal): Promise<ChannelSendResult> {
+    const { channel, text } = input
     const timeoutMs = this.opts.timeoutMs ?? 15_000
     const problem = this.whyNot(input)
-    if (problem !== undefined) return { channel: input.channel, ok: false, status: 0, error: problem }
-    if (input.channel === 'discord') {
-      return sendDiscord({
-        webhookUrl: this.resolveSecret(this.opts.discordWebhookRef ?? 'DISCORD_WEBHOOK_URL'),
-        botToken: this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN'),
-        channelId: input.targetId ?? this.opts.discordDefaultChannelId,
-        text: input.text,
-        timeoutMs,
-        signal,
-      })
+    if (problem !== undefined) return { channel, ok: false, status: 0, error: problem }
+    const target = input.targetId ?? input.to
+    switch (channel) {
+      case 'email':
+        return sendEmail({
+          apiUrl: this.resolveSecret('EMAIL_API_URL'), apiKey: this.resolveSecret('EMAIL_API_KEY'),
+          fromAddress: this.opts.emailFromAddress ?? process.env.EMAIL_FROM_ADDRESS, to: input.to ?? this.opts.emailDefaultTo ?? process.env.EMAIL_DEFAULT_TO,
+          subject: input.subject ?? 'Nyx OS Notification', text, timeoutMs, signal,
+        })
+      case 'telegram': {
+        if (target !== undefined) return this.sendTo({ channel, id: target, isRoom: false }, text)
+        const ok = (await this.telegramBridge?.broadcast(text) ?? 0) > 0
+        return { channel, ok, status: ok ? 200 : 502 }
+      }
+      case 'discord': {
+        const webhookUrl = this.resolveSecret('DISCORD_WEBHOOK_URL')
+        if (target === undefined && webhookUrl) return sendDiscord({ webhookUrl, text, timeoutMs, signal, fetchFn: this.fetchFn })
+        const id = target ?? this.opts.discordDefaultChannelId ?? await this.ownersDiscordChat()
+        return this.sendTo({ channel, id, isRoom: false }, text)
+      }
+      case 'slack': {
+        const webhookUrl = this.resolveSecret('SLACK_WEBHOOK_URL')
+        if (target === undefined && webhookUrl) return sendSlack({ webhookUrl, text, timeoutMs, signal, fetchFn: this.fetchFn })
+        return this.sendTo({ channel, id: target ?? this.opts.slackDefaultChannel ?? this.ownerOn(channel) ?? '', isRoom: false }, text)
+      }
+      case 'feishu': {
+        const webhookUrl = this.resolveSecret('FEISHU_WEBHOOK_URL')
+        const webhookSecret = this.resolveSecret('FEISHU_WEBHOOK_SECRET')
+        const id = target ?? this.resolveSecret('FEISHU_DEFAULT_CHAT_ID')
+        if (id === undefined && webhookUrl) return { channel, ...await sendFeishu({ text, webhookUrl, ...(webhookSecret ? { webhookSecret } : {}), timeoutMs, fetchFn: this.fetchFn }) }
+        return this.sendTo({ channel, id: id ?? this.ownerOn(channel) ?? '', isRoom: false }, text)
+      }
+      case 'whatsapp': return this.sendTo({ channel, id: input.to ?? target ?? this.resolveSecret('WHATSAPP_DEFAULT_TO') ?? this.ownerOn(channel) ?? '', isRoom: false }, text)
+      case 'qq':
+      case 'sms': return this.sendTo({ channel, id: input.to ?? target ?? this.ownerOn(channel) ?? '', isRoom: false }, text)
     }
-    if (input.channel === 'slack') {
-      return sendSlack({
-        webhookUrl: this.resolveSecret(this.opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL'),
-        botToken: this.resolveSecret(this.opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN'),
-        channel: input.targetId ?? this.opts.slackDefaultChannel,
-        text: input.text,
-        timeoutMs,
-        signal,
-      })
-    }
-    if (input.channel === 'feishu') {
-      const webhookUrl = this.resolveSecret(this.opts.feishuWebhookRef ?? 'FEISHU_WEBHOOK_URL')
-      const webhookSecret = this.resolveSecret(this.opts.feishuWebhookSecretRef ?? 'FEISHU_WEBHOOK_SECRET')
-      const appId = this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID')
-      const appSecret = this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
-      const receiveId = input.targetId ?? this.opts.feishuDefaultChatId ?? this.resolveSecret('FEISHU_DEFAULT_CHAT_ID')
-      const out = await sendFeishu({
-        text: input.text,
-        ...(webhookUrl ? { webhookUrl } : {}),
-        ...(webhookSecret ? { webhookSecret } : {}),
-        ...(appId ? { appId } : {}),
-        ...(appSecret ? { appSecret } : {}),
-        ...(receiveId ? { receiveId } : {}),
-        timeoutMs,
-        fetchFn: this.opts.fetchFn ?? fetch,
-      })
-      return { channel: 'feishu', ok: out.ok, status: out.status, ...(out.error ? { error: out.error } : {}) }
-    }
-    if (input.channel === 'telegram') {
-      const ok = input.targetId !== undefined
-        ? await this.telegramBridge?.sendMessage(input.targetId, input.text) === true
-        : (await this.telegramBridge?.broadcast(input.text) ?? 0) > 0
-      return { channel: 'telegram', ok, status: ok ? 200 : 502 }
-    }
-    if (input.channel === 'whatsapp') {
-      const wa = await sendWhatsAppText({
-        phoneNumberId: this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID'),
-        accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'),
-        to: input.to ?? input.targetId ?? this.resolveSecret('WHATSAPP_DEFAULT_TO'),
-        text: input.text,
-        fetchFn: this.opts.fetchFn ?? fetch,
-        timeoutMs,
-      })
-      return { channel: 'whatsapp', ok: wa.ok, status: wa.status, ...(wa.ok ? {} : { error: wa.message }) }
-    }
-    return sendEmail({
-      apiUrl: this.resolveSecret(this.opts.emailApiUrlRef ?? 'EMAIL_API_URL'),
-      apiKey: this.resolveSecret(this.opts.emailApiKeyRef ?? 'EMAIL_API_KEY'),
-      fromAddress: this.opts.emailFromAddress ?? process.env.EMAIL_FROM_ADDRESS,
-      to: input.to ?? this.opts.emailDefaultTo ?? process.env.EMAIL_DEFAULT_TO,
-      subject: input.subject ?? 'Nyx OS Notification',
-      text: input.text,
-      timeoutMs,
-      signal,
+  }
+
+  /** Discord wants a chat, not a person, so she asks for the one with the owner. */
+  private async ownersDiscordChat(): Promise<string> {
+    const res = await this.fetchFn(`${DISCORD_API}/users/@me/channels`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bot ${this.resolveSecret('DISCORD_BOT_TOKEN') ?? ''}` },
+      body: JSON.stringify({ recipient_id: this.ownerOn('discord') }), signal: AbortSignal.timeout(15_000),
     })
+    return (await res.json().catch(() => ({})) as { id?: string }).id ?? ''
+  }
+
+  /** Send words to one place, as the bot that belongs to her. */
+  private async sendTo({ channel, id, isRoom, thread }: ChatPlace, text: string): Promise<ChannelSendResult> {
+    const timeoutMs = this.opts.timeoutMs ?? 15_000
+    const { fetchFn } = this
+    switch (channel) {
+      case 'telegram': {
+        const ok = await this.telegramBridge?.sendMessage(id, text) === true
+        return { channel, ok, status: ok ? 200 : 502 }
+      }
+      case 'discord': return sendDiscord({ botToken: this.resolveSecret('DISCORD_BOT_TOKEN'), channelId: id, text, timeoutMs, fetchFn })
+      case 'slack': return sendSlack({ botToken: this.resolveSecret('SLACK_BOT_TOKEN'), channel: id, threadTs: thread, text, timeoutMs, fetchFn })
+      case 'feishu': return { channel, ...await sendFeishu({ ...this.feishuWay, receiveId: id, text, timeoutMs, fetchFn }) }
+      case 'whatsapp': {
+        const { ok, status, message } = await sendWhatsAppText({ phoneNumberId: this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID'), accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'), to: id, text, fetchFn, timeoutMs })
+        return { channel, ok, status, ...(ok ? {} : { error: message }) }
+      }
+      case 'qq': {
+        const { ok, error } = await this.qq?.sendText(id, isRoom, text) ?? { ok: false, error: 'QQ isn\'t connected right now.' }
+        return { channel, ok, status: ok ? 200 : 502, ...(error === undefined ? {} : { error }) }
+      }
+      case 'sms': return { channel, ...await sendSms(this.twilioWay, id, text) }
+    }
   }
 
   async listChannels(): Promise<ChannelStatusItem[]> {
@@ -1062,49 +1111,21 @@ export class NyxChannelsService extends BaseNyxService {
   }
 
   private channelStates(): ChannelStatusItem[] {
-    const discordHook = this.resolveSecret(this.opts.discordWebhookRef ?? 'DISCORD_WEBHOOK_URL')
-    const discordToken = this.resolveSecret(this.opts.discordBotTokenRef ?? 'DISCORD_BOT_TOKEN')
-    const slackHook = this.resolveSecret(this.opts.slackWebhookRef ?? 'SLACK_WEBHOOK_URL')
-    const slackToken = this.resolveSecret(this.opts.slackBotTokenRef ?? 'SLACK_BOT_TOKEN')
-    const feishuHook = this.resolveSecret(this.opts.feishuWebhookRef ?? 'FEISHU_WEBHOOK_URL')
-    const feishuAppId = this.resolveSecret(this.opts.feishuAppIdRef ?? 'FEISHU_APP_ID')
-    const feishuAppSecret = this.resolveSecret(this.opts.feishuAppSecretRef ?? 'FEISHU_APP_SECRET')
-    const emailKey = this.resolveSecret(this.opts.emailApiKeyRef ?? 'EMAIL_API_KEY')
-    const emailFrom = this.opts.emailFromAddress ?? process.env.EMAIL_FROM_ADDRESS
-    const tgToken = this.resolveSecret(this.opts.telegramTokenRef ?? 'TELEGRAM_BOT_TOKEN')
-    const waToken = this.resolveSecret('WHATSAPP_ACCESS_TOKEN')
-    const waPhoneId = this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID')
+    const state = (channel: OutboundChannelKind, ways: readonly (readonly [string, boolean])[]): ChannelStatusItem => {
+      const mode = ways.find(([, isSet]) => isSet)?.[0]
+      return { channel, configured: mode !== undefined, mode: mode ?? 'unconfigured' }
+    }
+    const number = this.resolveSecret('TWILIO_FROM_NUMBER')
     return [
-      {
-        channel: 'discord',
-        configured: Boolean(discordHook || discordToken),
-        mode: discordToken ? 'gateway-ws' : (discordHook ? 'webhook' : 'unconfigured'),
-      },
-      {
-        channel: 'slack',
-        configured: Boolean(slackHook || (slackToken && this.opts.slackDefaultChannel)),
-        mode: slackHook ? 'webhook' : (slackToken ? 'bot-api' : 'unconfigured'),
-      },
-      {
-        channel: 'feishu',
-        configured: Boolean(feishuHook || (feishuAppId && feishuAppSecret)),
-        mode: feishuAppId && feishuAppSecret ? 'ws-openapi' : (feishuHook ? 'webhook' : 'unconfigured'),
-      },
-      {
-        channel: 'email',
-        configured: Boolean(emailKey && emailFrom),
-        mode: emailKey ? 'resend-api' : 'unconfigured',
-      },
-      {
-        channel: 'telegram',
-        configured: Boolean(tgToken),
-        mode: tgToken ? 'long-polling-bot' : 'unconfigured',
-      },
-      {
-        channel: 'whatsapp',
-        configured: Boolean(waToken && waPhoneId),
-        mode: waToken && waPhoneId ? 'cloud-webhook' : 'unconfigured',
-      },
+      state('discord', [['gateway-ws', this.has('DISCORD_BOT_TOKEN')], ['webhook', this.has('DISCORD_WEBHOOK_URL')]]),
+      state('slack', [['webhook', this.has('SLACK_WEBHOOK_URL')], ['bot-api', this.has('SLACK_BOT_TOKEN')]]),
+      state('feishu', [['ws-openapi', this.has('FEISHU_APP_ID', 'FEISHU_APP_SECRET')], ['webhook', this.has('FEISHU_WEBHOOK_URL')]]),
+      state('email', [['resend-api', this.has('EMAIL_API_KEY') && Boolean(this.opts.emailFromAddress ?? process.env.EMAIL_FROM_ADDRESS)]]),
+      state('telegram', [['long-polling-bot', this.telegramBridge !== undefined]]),
+      state('whatsapp', [['cloud-webhook', this.has('WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID')]]),
+      state('qq', [['onebot-ws', this.has('ONEBOT_URL', 'ONEBOT_ACCESS_TOKEN')]]),
+      // She needs to know her number, for a page that sends a code to it.
+      { ...state('sms', [['twilio', this.has('TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER')]]), ...(number === undefined ? {} : { number }) },
     ]
   }
 
