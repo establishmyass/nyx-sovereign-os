@@ -4,13 +4,14 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeText, type Disposer, type NyxHttpServer } from '@nyx-os/kernel'
 
 // The same place from `src` and from `dist`.
 const APP_DIR = fileURLToPath(new URL('../app', import.meta.url))
+const SOLID_DIST_DIR = fileURLToPath(new URL('../solid-app/dist', import.meta.url))
 
 const TYPES: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -79,6 +80,48 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
   const offline = [...files.keys()].filter(path => !['/index.html', '/sw.js', '/manifest.webmanifest'].includes(path)).map(path => `/app${path}`)
   const workerBody = Buffer.from(`const VERSION = '${version}'\nconst FILES = ${JSON.stringify(offline)}\nconst SCREENS = ${JSON.stringify(APP_SCREENS)}\n${worker.body.toString('utf8')}`)
 
+  const solidRoutes: Disposer[] = []
+  if (existsSync(join(SOLID_DIST_DIR, 'index.html'))) {
+    const solid = loadAppFiles(SOLID_DIST_DIR)
+    const solidIndex = solid.files.get('/index.html')
+    if (solidIndex !== undefined) {
+      for (const path of ['/next', '/next/'] as const) {
+        solidRoutes.push(http.register({
+          kind: 'exact',
+          method: 'GET',
+          path,
+          auth: 'required',
+          handler: (_req, res) => {
+            res.writeHead(200, { ...headers, 'content-type': solidIndex.type, 'content-length': solidIndex.body.length, 'cache-control': 'no-cache', 'content-security-policy': APP_CSP, 'x-frame-options': 'DENY' })
+            res.end(solidIndex.body)
+          },
+        }))
+      }
+      solidRoutes.push(http.register({
+        kind: 'prefix',
+        method: 'GET',
+        path: '/next/',
+        auth: 'anonymous',
+        handler: (req, res, url) => {
+          const file = solid.files.get(url.pathname.slice('/next'.length))
+          if (file === undefined) {
+            res.writeHead(404, headers)
+            res.end()
+            return
+          }
+          const common = { ...headers, etag: file.etag, 'cache-control': 'no-cache' }
+          if (req.headers['if-none-match'] === file.etag) {
+            res.writeHead(304, common)
+            res.end()
+            return
+          }
+          res.writeHead(200, { ...common, 'content-type': file.type, 'content-length': file.body.length })
+          res.end(file.body)
+        },
+      }))
+    }
+  }
+
   return [
     http.register({
       kind: 'exact',
@@ -131,5 +174,6 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
         res.end(file.body)
       },
     }),
+    ...solidRoutes,
   ]
 }

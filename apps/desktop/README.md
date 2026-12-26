@@ -37,6 +37,20 @@ The first start asks for the address of your server. It has to start with `https
 - **Reading aloud** on Linux uses the voices of `speech-dispatcher`. Without one, choose the voice from your server under Settings, Voice.
 - **Updates:** the screens come from your server, so they are always current. The app itself updates only when you install a newer file.
 
+## Tauri 2 Native Host & Local Companion (`src-tauri/`)
+
+In addition to the Electron wrapper above, `apps/desktop/src-tauri/` provides the native Tauri 2 Rust desktop host with system tray integration, transparent companion overlay window, and the Local Companion Daemon state machine (immediate physical human yield and 600ms double-`Escape` emergency stop).
+
+```bash
+# Run Rust companion unit tests
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+# Build a release binary and native installer (Linux requires libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, librsvg2-dev, patchelf)
+npx @tauri-apps/cli build --bundles deb
+```
+
+Cross-platform release builds are configured in `.github/workflows/desktop-release.yml`.
+
 ## How it stays safe
 
 The pages run in a sandbox without access to this computer. They can use only the five calls in `src/preload.cjs`, and the app checks each time that the call comes from your server. Only your server opens in the window. Web and mail links open in your browser, and any other link is ignored. The microphone is allowed for your server alone, the camera and your location for nobody.

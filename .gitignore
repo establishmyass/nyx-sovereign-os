@@ -10,3 +10,5 @@ deploy/vps/backups/
 .nyx-skills/
 *.nyxbak
 apps/desktop/out/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
