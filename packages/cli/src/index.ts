@@ -6,14 +6,14 @@
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
-import { NyxAgentService, type ChatAudience } from '@nyx-os/agent'
+import { FamilyWorkerOrchestrator, NyxAgentService, type ChatAudience } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
-import { NyxChannelsService, type ChannelAccessStatus } from '@nyx-os/channels'
+import { NyxChannelsService, createDefaultChannelBus, type ChannelAccessStatus, type PluggableChannelBus } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import { NyxGoalsService } from '@nyx-os/goals'
 import { CODING_AGENTS, COMPUTER_DRIVERS, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
 import { NyxCodingService } from '@nyx-os/coding'
-import { NyxComputerService } from '@nyx-os/computer'
+import { LocalCompanionController, NyxComputerService } from '@nyx-os/computer'
 import {
   AbilityRegistry,
   CredentialsVault,
@@ -25,7 +25,7 @@ import {
   type SlotMaker,
 } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
-import { EARLIER_CHARACTERS, NyxMemoryService, type PersonaArchetype } from '@nyx-os/memory'
+import { GitMarkdownMemoryTree, NyxMemoryService } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxPaymentsService } from '@nyx-os/payments'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
@@ -92,6 +92,10 @@ export interface NyxOsInstance {
   readonly channels: NyxChannelsService
   readonly agent: NyxAgentService
   readonly web: NyxWebService
+  readonly workers: FamilyWorkerOrchestrator
+  readonly memoryTree: GitMarkdownMemoryTree
+  readonly channelBus: PluggableChannelBus
+  readonly companion: LocalCompanionController
   listen(): Promise<void>
   shutdown(): Promise<void>
 }
@@ -153,13 +157,11 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
   }))
 
-  // What the owner chose in the app or the setup goes before the environment.
-  const dailyBudgetUsd = Number(settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD') ?? '10')
+  // Daily budget cap is strictly opt-in (0 / unset means unlimited).
+  const rawBudget = settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD')
+  const dailyBudgetUsd = rawBudget !== undefined && rawBudget !== '' ? Number(rawBudget) : Number.POSITIVE_INFINITY
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
-  // Every earlier settings file came with the first character in it, so only another one was chosen.
-  const character = vault.resolve('SOVEREIGN_PERSONA_ARCHETYPE') ?? ''
-  const isChosen = character !== 'hacker-girlfriend' && Object.hasOwn(EARLIER_CHARACTERS, character)
 
   const llm = await kernel.mount(new NyxLlmService())
   const memory = await kernel.mount(new NyxMemoryService({
@@ -167,7 +169,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
-      ...(isChosen ? { archetype: character as PersonaArchetype } : {}),
     },
   }))
   const sentinel = await kernel.mount(new NyxSentinelService({
@@ -236,6 +237,14 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const payments = await kernel.mount(new NyxPaymentsService({ dbPath: join(dbDir, 'payments.sqlite') }))
   const voice = await kernel.mount(new NyxVoiceService())
   const computer = await kernel.mount(new NyxComputerService())
+  const workers = new FamilyWorkerOrchestrator()
+  const memoryTree = new GitMarkdownMemoryTree(join(homeDir, 'memory-tree'))
+  const channelBus = createDefaultChannelBus({ resolveSecret: name => vault.resolve(name) })
+  const companion = new LocalCompanionController('local-companion', process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux')
+  kernel.provide('workers', workers)
+  kernel.provide('memoryTree', memoryTree)
+  kernel.provide('channelBus', channelBus)
+  kernel.provide('companion', companion)
   const web = await kernel.mount(new NyxWebService({}))
 
   // What fills the slots. Everything before this line works without knowing any of them.
@@ -254,13 +263,9 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
   if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
 
-  // A model on a computer of the owner's. Then nothing that she thinks with leaves their house.
+  // Local PC GPU hosting has been retired; use cloud or user-configured OpenAI-compatible endpoints.
   const modelHost = (): ModelHost | undefined => abilities.isOn('own-models') ? abilities.slot<ModelHosts>(MODELS_SLOT)?.ready.flatMap(maker => maker.hosts())[0] : undefined
   const modelHostKey = (): string => vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc'
-  llm.setDynamicEndpointResolver('pc-gpu', (model) => {
-    const host = modelHost()
-    return host === undefined ? undefined : { provider: 'pc-gpu', model: model || host.models[0] || 'local-model', baseUrl: host.baseUrl, apiKey: modelHostKey() }
-  })
 
   // Searching her memory by meaning takes a small model too: the one at home, or OpenAI's. Without either she searches by words.
   memory.setDenseEmbedder(async (text) => {
@@ -463,6 +468,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     channels,
     agent,
     web,
+    workers,
+    memoryTree,
+    channelBus,
+    companion,
     listen: async () => {
       // Nobody may put a backup in place under her feet. Where a disk knows no locks, she goes on without.
       try { release = holdHome(homeDir) } catch { release = () => undefined }
