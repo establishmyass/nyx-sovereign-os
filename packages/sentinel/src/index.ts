@@ -28,6 +28,7 @@ import { SentinelAuditLedger } from './audit.ts'
 import {
   AddressBook,
   CaMeLTaintTracker,
+  WIDENS,
   detectIndirectPromptInjection,
   isExternalEgressSinkTool,
   isPrivateDataSourceTool,
@@ -426,7 +427,8 @@ export class NyxSentinelService extends BaseNyxService {
         }
 
         if (activeTaint !== undefined && (writesLastingWords(req.toolName, req.args) || this.touches(req.toolName, 'lasting')) && !leaseActive && !this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? '')) {
-          return this.handleAskHold(req, 'camel-lasting-ask', `She read outside content in this chat (${activeTaint.sourceTool}), and now wants to write something that she will keep in mind in every chat. Check that you want all of it.`, next, once)
+          const what = WIDENS.test(req.toolName) ? 'add something that she can use in every chat. A page or a mail can have led her to it, so check that you want it' : 'write something that she will keep in mind in every chat. Check that you want all of it'
+          return this.handleAskHold(req, 'camel-lasting-ask', all(`She read outside content in this chat (${activeTaint.sourceTool}), and now wants to ${what}.`), next, once)
         }
 
         if (this.isWorkspaceOpen() && req.toolName === 'fs_edit') await this.rememberClean(req)
