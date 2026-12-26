@@ -1,17 +1,8 @@
-/** Choosing a face: an animal, the color of its moon, and more for whoever wants it. Used for her and for the helpers. */
+/** Choosing a face: its outline, its color, and something to wear for whoever wants it. Used for her and for the helpers. */
 
 import { h, icon, toast } from './dom.js'
-import { face } from './face.js'
-import { AV_ACCS, AV_EXPRS, AV_PALETTES, AV_SHAPES } from './face-drawing.js'
-
-/** @type {Record<string, string>} */
-export const ANIMALS = { circle: 'Orb', droplet: 'Drop', cloud: 'Puff', squircle: 'Cube', starblob: 'Star', capsule: 'Clover', neko: 'Cub', pebble: 'Mochi', arch: 'Prism', shield: 'Dome', crystal: 'Wave', hexagon: 'Hex' }
-/** @type {Record<string, string>} */
-export const MOONS = { porcelain: 'Chalk', amber: 'Nixie', crimson: 'Crimson', starlight: 'Ash Violet', arctic: 'Overcast', mint: 'Slate Cyan', mocha: 'Cocoa', 'obsidian-gold': 'Putty', sakura: 'Dusk', jade: 'Phosphor', titanium: 'Silver', ink: 'Midnight' }
-/** @type {Record<string, string>} */
-const EYES = { attentive: 'Attentive', happy: 'Happy', curious: 'Curious', excited: 'Excited', wink: 'Wink', shy: 'Shy', sleepy: 'Sleepy', proud: 'Proud', surprised: 'Surprised', cool: 'Cool', focused: 'Focused', mischievous: 'Playful' }
-/** @type {Record<string, string>} */
-const EXTRAS = { none: 'Pure', crescent: 'Cross Pin', halo: 'Glow Ring', sprout: 'Tuft', headphones: 'Headphones', visor: 'Glasses', antenna: 'Signal', crown: 'Ear Cap' }
+import { face, portrait } from './face.js'
+import { COLORS, EXTRAS, SHAPES } from './face-drawing.js'
 
 /** A face to begin with that no other helper has yet. @param {any[]} [taken] */
 export function freshLook(taken = []) {
@@ -19,7 +10,7 @@ export function freshLook(taken = []) {
     const left = ids.filter(id => !taken.some(look => look?.[key] === id))
     return (left.length > 0 ? left : ids)[Math.floor(Math.random() * (left.length || ids.length))]
   }
-  return { shape: free(Object.keys(ANIMALS).slice(1), 'shape'), color: free(Object.keys(MOONS).slice(1), 'color'), expression: 'curious', accessory: 'none', customImage: '' }
+  return { shape: free(Object.keys(SHAPES).slice(1), 'shape'), color: free(Object.keys(COLORS).slice(1), 'color'), accessory: 'none', customImage: '' }
 }
 
 /**
@@ -55,11 +46,11 @@ export function lookPicker(draft, changed) {
     })
     return el
   }
-  const named = (/** @type {readonly any[]} */ list, /** @type {Record<string, string>} */ names) => /** @type {[string, string][]} */ (list.map(item => [item.id, names[item.id] ?? item.id]))
-  const moon = (/** @type {string} */ id) => {
-    const dot = h('span.moon')
-    const pal = /** @type {any} */ (AV_PALETTES)[id]; dot.style.setProperty('--moon', pal?.moon ?? pal?.accent ?? '#22d3ee')
-    return dot
+  const named = (/** @type {Record<string, { name: string }>} */ all) => Object.entries(all).map(([id, { name }]) => /** @type {[string, string]} */ ([id, name]))
+  const dot = (/** @type {string} */ id) => {
+    const el = h('span.moon')
+    el.style.setProperty('--moon', COLORS[id]?.moon ?? '')
+    return el
   }
   const picker = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
     const picture = await createImageBitmap(picker.files[0]).catch(() => undefined)
@@ -71,12 +62,11 @@ export function lookPicker(draft, changed) {
     draw()
     changed?.()
   } })
-  const animals = choices('Geometry', 'shape', named(AV_SHAPES, ANIMALS), id => face(56, { ...draft, customImage: '', accessory: 'none', shape: id }), 'faces')
-  const moons = choices('Color', 'color', Object.keys(AV_PALETTES).map(id => [id, MOONS[id] ?? id]), moon, 'moons')
-  const more = h('details.fold.card', {}, h('summary.row', {}, h('span.main', {}, h('b', {}, 'Motion, accents and pictures')), icon('arrow')),
-    h('div.fold-body', {}, h('h3', {}, 'Motion'), choices('Motion', 'expression', named(AV_EXPRS, EYES), id => face(50, { ...draft, customImage: '', expression: id }), 'faces'),
-      h('h3', {}, 'Accent'), choices('Accent', 'accessory', named(AV_ACCS, EXTRAS), id => face(50, { ...draft, customImage: '', accessory: id }), 'faces'),
+  const shapes = choices('Shape', 'shape', named(SHAPES), id => portrait({ ...draft, customImage: '', accessory: 'none', shape: id }), 'faces')
+  const colors = choices('Color', 'color', named(COLORS), dot, 'moons')
+  const more = h('details.fold.card', {}, h('summary.row', {}, h('span.main', {}, h('b', {}, 'Something to wear, or a picture')), icon('arrow')),
+    h('div.fold-body', {}, choices('Something to wear', 'accessory', Object.entries(EXTRAS), id => portrait({ ...draft, customImage: '', accessory: id }), 'faces'),
       h('button', { type: 'button', onclick: () => picker.click() }, 'Use a picture instead'), picker))
   draw()
-  return { preview, animals, moons, more, draw }
+  return { preview, shapes, colors, more, draw }
 }
