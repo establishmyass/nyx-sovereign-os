@@ -1,4 +1,4 @@
-import { createEffect, createSignal } from 'solid-js'
+import { createEffect, createSignal, onCleanup } from 'solid-js'
 import { DEFAULT_NYX_AVATAR, renderBotFaceSvg } from '../../app/js/face-drawing.js'
 
 export type RuntimeAvatarState = 'idle' | 'thinking' | 'working' | 'attention' | 'done'
@@ -32,6 +32,12 @@ export function LivingAvatar(props: LivingAvatarProps) {
   let comboCount = 0
   let isLongPressing = false
   let lastInteractAt = Date.now()
+
+  onCleanup(() => {
+    if (reactionTimer !== undefined) clearTimeout(reactionTimer)
+    if (pressTimer !== undefined) clearTimeout(pressTimer)
+    if (comboResetTimer !== undefined) clearTimeout(comboResetTimer)
+  })
 
   const triggerReaction = (fx: string, expr: string | undefined, durationMs = 740) => {
     lastInteractAt = Date.now()

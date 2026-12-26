@@ -58,7 +58,8 @@ export function filterRoleConditionedContext(
   bot: FamilySubBotProfile,
   maxChars = 12_000,
 ): { readonly id: string; readonly text: string }[] {
-  const kw = bot.contextKeywords.map(k => k.toLowerCase())
+  const budget = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 12_000
+  const kw = bot.contextKeywords.map(k => k.trim().toLowerCase()).filter(Boolean)
   const scored = chunks.map(chunk => {
     const lower = chunk.text.toLowerCase()
     const hits = kw.reduce((acc, word) => acc + (lower.includes(word) ? 1 : 0), 0)
@@ -68,12 +69,18 @@ export function filterRoleConditionedContext(
   const out: { readonly id: string; readonly text: string }[] = []
   let used = 0
   for (const { chunk, score } of scored) {
-    if (score === 0 && out.length > 0) continue
-    if (used + chunk.text.length > maxChars) continue
+    if (score === 0 && (kw.length > 0 || out.length > 0)) continue
+    if (used + chunk.text.length > budget) continue
     out.push({ id: chunk.id, text: chunk.text })
     used += chunk.text.length
   }
   return out
+}
+
+const MAX_RETAINED_WORKERS = 200
+
+function isTerminalStatus(status: WorkerStatus): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled'
 }
 
 export class FamilyWorkerOrchestrator {
@@ -99,9 +106,29 @@ export class FamilyWorkerOrchestrator {
     return () => { this.listeners.delete(listener) }
   }
 
+  private pruneTerminalWorkers(): void {
+    if (this.workers.size <= MAX_RETAINED_WORKERS) return
+    const terminal = [...this.workers.values()]
+      .filter(w => isTerminalStatus(w.status))
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+    for (const old of terminal) {
+      if (this.workers.size <= MAX_RETAINED_WORKERS) break
+      this.workers.delete(old.workerId)
+      this.steeringQueues.delete(old.workerId)
+      this.controllers.delete(old.workerId)
+    }
+  }
+
   private emit(state: BackgroundWorkerState): void {
     this.workers.set(state.workerId, state)
-    for (const fn of this.listeners) fn(state)
+    this.pruneTerminalWorkers()
+    for (const fn of Array.from(this.listeners)) {
+      try {
+        fn(state)
+      } catch {
+        // Isolate listener failures so worker lifecycle updates never abort.
+      }
+    }
   }
 
   /**
@@ -113,7 +140,7 @@ export class FamilyWorkerOrchestrator {
     if (bot === undefined) {
       throw new Error(`Family sub-bot "${botId}" is not registered.`)
     }
-    const workerId = `wrk_${randomUUID().slice(0, 8)}`
+    const workerId = `wrk_${randomUUID()}`
     const queue: string[] = []
     this.steeringQueues.set(workerId, queue)
     const controller = new AbortController()
@@ -137,9 +164,14 @@ export class FamilyWorkerOrchestrator {
         bot,
         goal,
         drainSteering: () => {
-          const items = queue.splice(0, queue.length)
           const cur = this.workers.get(workerId)
-          if (cur !== undefined) this.emit({ ...cur, steeringQueue: [], updatedAt: Date.now() })
+          if (cur === undefined || (cur.status !== 'running' && cur.status !== 'paused_for_human')) {
+            return []
+          }
+          const items = queue.splice(0, queue.length)
+          if (items.length > 0 || cur.steeringQueue.length > 0) {
+            this.emit({ ...cur, steeringQueue: [], updatedAt: Date.now() })
+          }
           return items
         },
         updateProgress: (note: string) => {
@@ -152,19 +184,20 @@ export class FamilyWorkerOrchestrator {
       }))
       .then((summary) => {
         const cur = this.workers.get(workerId)
-        if (cur !== undefined && cur.status !== 'cancelled') {
-          this.emit({ ...cur, status: 'completed', progressNote: 'Done', resultSummary: summary, updatedAt: Date.now() })
+        if (cur !== undefined && !isTerminalStatus(cur.status)) {
+          this.emit({ ...cur, status: 'completed', progressNote: 'Done', resultSummary: summary, steeringQueue: [], updatedAt: Date.now() })
         }
       })
       .catch((err: unknown) => {
         const cur = this.workers.get(workerId)
-        if (cur !== undefined && cur.status !== 'cancelled') {
+        if (cur !== undefined && !isTerminalStatus(cur.status)) {
           const message = err instanceof Error ? err.message : String(err)
-          this.emit({ ...cur, status: 'failed', error: message, updatedAt: Date.now() })
+          this.emit({ ...cur, status: 'failed', error: message, steeringQueue: [], updatedAt: Date.now() })
         }
       })
       .finally(() => {
         this.controllers.delete(workerId)
+        this.steeringQueues.delete(workerId)
       })
 
     return initial
@@ -189,13 +222,30 @@ export class FamilyWorkerOrchestrator {
     return next
   }
 
-  cancelWorker(workerId: string, now = Date.now()): BackgroundWorkerState {
+  cancelWorker(workerId: string, now = Date.now(), reason = 'Cancelled by owner'): BackgroundWorkerState {
     const cur = this.workers.get(workerId)
     if (cur === undefined) throw new Error(`Worker "${workerId}" not found.`)
+    if (isTerminalStatus(cur.status)) {
+      throw new Error(`Worker "${workerId}" is already ${cur.status} and cannot be cancelled.`)
+    }
     this.controllers.get(workerId)?.abort()
-    const next: BackgroundWorkerState = { ...cur, status: 'cancelled', progressNote: 'Cancelled by owner', updatedAt: now }
+    this.controllers.delete(workerId)
+    this.steeringQueues.delete(workerId)
+    const next: BackgroundWorkerState = { ...cur, status: 'cancelled', progressNote: reason, steeringQueue: [], updatedAt: now }
     this.emit(next)
     return next
+  }
+
+  /** Abort all non-terminal background workers (e.g. during emergency stop or shutdown). */
+  cancelAllActive(reason = 'Cancelled by owner', now = Date.now()): number {
+    let count = 0
+    for (const worker of Array.from(this.workers.values())) {
+      if (!isTerminalStatus(worker.status)) {
+        this.cancelWorker(worker.workerId, now, reason)
+        count += 1
+      }
+    }
+    return count
   }
 
   getWorker(workerId: string): BackgroundWorkerState | undefined {
