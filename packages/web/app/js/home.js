@@ -9,7 +9,7 @@ import * as live from './live.js'
 import { bar } from './parts.js'
 
 /** @type {Record<string, string>} */
-const BROKEN = { model: 'Her AI model doesn\'t work', search: 'Her web search doesn\'t answer', accounts: 'She can\'t read your mail or calendar', telegram: 'Telegram doesn\'t work' }
+const BROKEN = { model: 'Her AI model doesn\'t work', search: 'Your search service doesn\'t answer', accounts: 'She can\'t read your mail or calendar', telegram: 'Telegram doesn\'t work' }
 const STARTERS = [
   'What can you do for me?',
   'Every weekday at 8, tell me what I planned for the day',

@@ -1397,7 +1397,7 @@ const ZH = {
   'For pages that need a click or a sign-in': '用于需要点击或登录的网页',
   'What she may do alone': '她可以自行做的事',
   'Her AI model doesn\'t work': '她的 AI 模型无法使用',
-  'Her web search doesn\'t answer': '她的网页搜索没有回应',
+  'Your search service doesn\'t answer': '你的搜索服务没有回应',
   'She can\'t read your mail or calendar': '她无法读取你的邮件或日历',
   'She needs an AI model first': '她需要先有一个 AI 模型',
   'It takes a few minutes, one step at a time.': '只需几分钟，一步一步来。',
