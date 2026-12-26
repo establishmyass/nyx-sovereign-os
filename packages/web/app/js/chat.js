@@ -2,6 +2,7 @@
 
 import { OfflineError, SignedOutError, call, db, load, newKey, timeZone } from './api.js'
 import { helperOf, home, loadHome, manageChat, onHome, placeOf } from './chats.js'
+import { computerStrip } from './computers.js'
 import { buzz, h, icon, iconButton, say, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { currentLang, t } from './i18n.js'
@@ -87,11 +88,13 @@ export function chatScreen() {
   const box = h('div.box', {}, editRow, fileRow, h('div.line', {}, iconButton('plus', 'Add a file', () => picker.click()), input, mic, sendButton))
   /** In place of the field in a chat where she works alone. */
   const alone = h('p.note.center', {}, h('a', { href: '/activity', data: { nav: '1' } }, 'This is work of her own. What she needs from you stands under Activity.'))
+  const computer = computerStrip(sessionId)
   const el = h('div.talk', {
     ondragover: (/** @type {DragEvent} */ event) => event.preventDefault(),
     ondrop: (/** @type {DragEvent} */ event) => { event.preventDefault(); void addFiles([...event.dataTransfer?.files ?? []]) },
   },
   top, scroller,
+  computer.el,
   h('div.composer', {}, down, box, picker))
 
   // ── Following the conversation ───────────────────────────────────────────
@@ -553,7 +556,7 @@ export function chatScreen() {
     }),
   )
   input.value = sessionStorage.getItem(`nyx.draft.${sessionId}`) ?? ''
-  offs.push(onHome(showName))
+  offs.push(onHome(showName), () => computer.close())
   void refresh()
   requestAnimationFrame(resize)
   if (sessionStorage.getItem('nyx.send') === sessionId) {

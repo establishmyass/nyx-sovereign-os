@@ -11,6 +11,8 @@ import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { connectComputer, pair } from '../apps/desktop/src/computer/computer.js'
+import { StandinDriver } from '../apps/desktop/tests/support/standin-driver.js'
 import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, sessionOf, setUp, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
 
 let bridge
@@ -167,6 +169,17 @@ try {
   check(isSignedIn(), 'a sign-in stays when her browser starts again, also one from just before')
   check((await browses({ op: 'open', url: 'https://example.com' })).includes('Example Domain'), 'and she goes on in it')
   console.log(`    Her browser uses ${docker('stats', '--no-stream', '--format', '{{.MemUsage}}', VAULT).trim()} of memory with one page.`)
+
+  // ── A computer of the owner ──
+  const { data: digits } = await call('/api/computers/pair', {})
+  const computer = connectComputer({ driver: new StandinDriver(), server: HOME, ...await pair(HOME, digits.code, 'check-computer') })
+  const isThere = async () => (await call('/api/computers')).data.computers.find(({ id }) => id === 'check-computer')?.isOnline === true
+  await until('The line of the computer', isThere, 20)
+  check(computer.state === 'connected', 'a computer connects with six digits, over a line through the front door that stays open')
+  check((await call('/nyx/computer')).status === 401, 'and nobody without a key gets one')
+  await call('/api/computers/remove', { id: 'check-computer' })
+  await until('The end of the line', () => computer.state === 'removed', 20)
+  await computer.close()
 
   // ── Restart, update, backup ──
   const compose = (...args) => execFileSync('docker', ['compose', '-f', join(VPS, 'docker-compose.yml'), ...args], { stdio: ['ignore', 'ignore', 'inherit'] })
