@@ -7,7 +7,7 @@ Nyx as an app of her own on your phone. It shows the same screens as the browser
 You need a server with a **domain** and https, as in the [setup guide](../../deploy/vps/README.md). If you can open Nyx in your phone's browser at `https://…`, the app works too.
 
 1. Run `nyx update` on your server once, so that it can send alerts to the app.
-2. Download `nyx-android.apk` to your phone. It is in the file `nyx-android` on the page of the newest green run of [Android app on `main`](https://github.com/establishmyass/nyx-sovereign-os/actions/workflows/android.yml?query=branch%3Amain+event%3Apush). Never take one from a pull request that isn't yours: anybody can open one.
+2. Download `nyx-android.apk` to your phone, from the newest [release](https://github.com/establishmyass/nyx-sovereign-os/releases). When there is none, or it has no Android app, it is in the file `nyx-android` on the page of the newest green run of [Android app on `main`](https://github.com/establishmyass/nyx-sovereign-os/actions/workflows/android.yml?query=branch%3Amain+event%3Apush). Never take one from a pull request that isn't yours: anybody can open one.
 3. Open it. Android asks once whether your browser or file app may install apps. Allow it, and press Install. Play Protect may say that it doesn't know the app. That is true, because it isn't from the Play Store.
 4. Open Nyx, type the address of your server, and sign in with your password and a code.
 
@@ -18,7 +18,7 @@ It needs Android 10 or newer, and a current "Android System WebView" from the Pl
 ## What it adds
 
 - **Alerts that need nobody else.** Your phone keeps a quiet line to your server and shows her questions on the lock screen, with Approve and Deny. Approve asks you to unlock the phone first.
-- **Voice:** dictation, calls and reading aloud, also with the phone's own voice and speech service.
+- **Voice:** dictation, calls and reading aloud, also with the phone's own voice and speech service. Hold the Nyx icon on your home screen and press **Talk** to call her at once.
 - **Files:** photos, camera and documents into a message, and everything she makes saved where you want it.
 - **Share to Nyx** from other apps. Nothing is sent before you press send.
 - **App settings:** hold the Nyx icon on your home screen. There you turn alerts on or off, send a test, or change the server.
@@ -58,7 +58,7 @@ gradle assembleRelease testReleaseUnitTest lintRelease
 
 Android knows an app by the key that signed it, and lets a newer file replace it only when the key is the same.
 
-**The files from GitHub are signed with a test key.** Each build makes a new one and throws it away. So a newer test file doesn't install over an older one: uninstall Nyx first, then install and sign in again. Your chats are on the server, so nothing is lost.
+**Without a key of yours, the files from GitHub are signed with a test key.** Each build makes a new one and throws it away, and a release leaves the Android app out. So a newer test file doesn't install over an older one: uninstall Nyx first, then install and sign in again. Your chats are on the server, so nothing is lost.
 
 With a key of your own, updates install over the old app. Make it once, on your own computer:
 
@@ -77,9 +77,19 @@ read -rs NYX_ANDROID_KEY_PASSWORD && export NYX_ANDROID_KEY_PASSWORD
 gradle assembleRelease        # build/outputs/apk/release/
 ```
 
-or let GitHub sign what is in `main`. In the settings of the repository, under Secrets and variables, Actions, add:
+or let GitHub sign what is in `main`, and the app in each release. In the settings of the repository, under Secrets and variables, Actions, add:
 
 - `NYX_ANDROID_KEY`: what `base64 -w0 nyx-release.p12` prints
 - `NYX_ANDROID_KEY_PASSWORD`: its password
 
-Pull requests never get the key. Before each release, raise `versionCode` in `build.gradle`.
+Pull requests never get the key.
+
+## Make a release
+
+Raise `version` in the `package.json` of the repository, and `versionCode` in `build.gradle`, or phones won't take the new file as newer. When that is in `main`, tag it with the same version:
+
+```bash
+git tag v4.2.0 && git push origin v4.2.0
+```
+
+`.github/workflows/release.yml` then builds the apps for Linux, Windows, macOS and Android, tries them, and puts them into a release. When one of them fails, there is no release.

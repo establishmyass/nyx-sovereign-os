@@ -12,6 +12,17 @@
         </intent>
     </shortcut>
     <shortcut
+        android:shortcutId="talk"
+        android:icon="@drawable/phone"
+        android:shortcutShortLabel="@string/talk">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="os.nyx.android.MainActivity"
+            android:targetPackage="os.nyx.android">
+            <extra android:name="open" android:value="/?new=1&amp;call=1" />
+        </intent>
+    </shortcut>
+    <shortcut
         android:shortcutId="settings"
         android:icon="@drawable/gear"
         android:shortcutShortLabel="@string/settings_title">
