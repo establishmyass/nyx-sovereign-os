@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto'
 import type { GoalChange, GoalStore } from './store.ts'
 import type { Goal, GoalQuestion, GoalReport, GoalStep, GoalVerdict, GoalWorker } from './types.ts'
-import { NO_REPORT, NO_VERDICT, checkMessage, readVerdict, turnMessage, type Verdict } from './words.ts'
+import { NO_REPORT, NO_VERDICT, aboutTurn, checkMessage, readVerdict, turnMessage, type Verdict } from './words.ts'
 
 /** So many turns in a row may bring nothing new, claims be refused, or tries break off, before the owner is asked. */
 const MOST_IN_A_ROW = 3
@@ -82,7 +82,9 @@ export class GoalWork {
     const lastBegan = events.findLast(event => event.kind === 'began')
     const isCutOff = lastBegan !== undefined && !events.some(event => event.kind === 'ended' && event.n > lastBegan.n)
     const isRepair = before.idle > 0 || events.some(event => event.kind === 'refused' && event.n > (lastBegan?.n ?? 0))
-    const message = turnMessage({ goal: before, events, cutOff: isCutOff ? worker.takeUp(goalId, lastBegan.text) : undefined })
+    const known = { goal: before, events, cutOff: isCutOff ? worker.takeUp(goalId, lastBegan.text) : undefined }
+    const message = turnMessage(known)
+    const about = aboutTurn(known)
     const open: OpenTurn = { goalId, sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), report: undefined }
     this.open.set(goalId, open)
     store.note(goalId, 'began', open.sessionId, now)
@@ -95,7 +97,7 @@ export class GoalWork {
       if (step.ok && !NO_PROGRESS.test(step.tool) && store.isNew(goalId, fingerprint(step))) hasNew = true
       if (open.report === undefined) this.stopWhenOver(goalId)
     }
-    const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, maxSteps, onlyReads: false, isRepair, signal: open.controller.signal, onStep })
+    const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, about, maxSteps, onlyReads: false, isRepair, signal: open.controller.signal, onStep })
     try {
       let said = await ask(message, TURN_STEPS)
       if (open.report === undefined) said = await ask(NO_REPORT, 6) || said
@@ -154,7 +156,7 @@ export class GoalWork {
     store.note(goal.id, 'claimed', claim)
     const words = checkMessage(goal, claim, steps.slice(-KEPT_STEPS))
     const look = (message: string, maxSteps: number): Promise<string> => this.worker?.turn({
-      goalId: goal.id, sessionId: `goal:${goal.id}:check:${goal.turns}`, message, words, maxSteps, onlyReads: true, isRepair: false, signal: open.controller.signal, onStep: () => { this.stopWhenOver(goal.id) },
+      goalId: goal.id, sessionId: `goal:${goal.id}:check:${goal.turns}`, message, words, about: goal.wish, maxSteps, onlyReads: true, isRepair: false, signal: open.controller.signal, onStep: () => { this.stopWhenOver(goal.id) },
     }) ?? Promise.resolve('')
     let verdict: Verdict | undefined
     try {

@@ -26,6 +26,19 @@ afterEach(async () => {
 })
 
 describe('@nyx-os/llm', () => {
+  it('doesn\'t carry a key along when the list of models has moved to another address', async () => {
+    const seen: string[] = []
+    const other = createServer((req, res) => { seen.push(String(req.headers['x-api-key'])); res.end(JSON.stringify({ data: [{ id: 'm' }] })) })
+    await new Promise<void>((done) => { other.listen(0, '127.0.0.1', done) })
+    const first = createServer((_req, res) => { res.writeHead(302, { location: `http://localhost:${(other.address() as { port: number }).port}/v1/models` }); res.end() })
+    await new Promise<void>((done) => { first.listen(0, '127.0.0.1', done) })
+    servers.push(other, first)
+    const llm = new NyxLlmService()
+    llm.setDynamicEndpointResolver('anthropic', model => ({ provider: 'anthropic', model, baseUrl: `http://127.0.0.1:${(first.address() as { port: number }).port}`, apiKey: 'a-key', protocol: 'anthropic' }))
+    expect(await llm.discoverProviderModels('anthropic', { force: true })).toMatchObject({ source: 'preset', error: 'HTTP 302' })
+    expect(seen).toEqual([])
+  })
+
   it('streams Anthropic text, thinking, and tool calls natively', async () => {
     const mock = await startMockServer(() => ({
       status: 200,

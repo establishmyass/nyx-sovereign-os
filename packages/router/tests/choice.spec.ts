@@ -255,6 +255,71 @@ describe('the choice of a model', () => {
     expect(choose()).toMatchObject({ route: 'anthropic/claude-sonnet-5-5', effort: 'medium', why: 'You chose it for this work.' })
   })
 
+  it('starts to learn after forty judged runs, and counts none that the owner broke off', async () => {
+    mixed()
+    await kernel.shutdown()
+    await boot({ random: () => 0 })
+    work(39, () => true)
+    // Who puts a goal aside, or says that it is done, says nothing about the model.
+    for (let i = 0; i < 10; i += 1) router.noteEnd(choose().sessionId, { ended: 'stopped', steps: 1, ms: 1, verdict: 'stopped' })
+    expect(router.recentRuns(1)[0]?.verdict).toBe('stopped')
+    expect(choose().why).toBe('The usual one for this work.')
+    work(1, () => true)
+    expect(choose()).toMatchObject({ effort: 'low', why: 'A rare try, to learn whether this one is enough.' })
+  })
+
+  it('ends a try in a chat as soon as it is about money', async () => {
+    mixed()
+    await kernel.shutdown()
+    let luck = 0.99
+    await boot({ random: () => luck })
+    const say = (words: string, sessionId = 'talk') => {
+      const choice = choose({ kind: 'chat', role: 'coordinator', sessionId, words })
+      // The line broke each time, so none of these says anything about the model.
+      router.noteEnd(sessionId, { ended: 'failed', steps: 1, ms: 1 })
+      return choice
+    }
+    // The usual one gets worse until the strong one takes over. That costs more, so now and then the usual one gets another try.
+    let isUsual = true
+    for (let i = 0; isUsual && i < 100; i += 1) {
+      const sessionId = `old:${i}`
+      isUsual = choose({ kind: 'chat', role: 'coordinator', sessionId, words: 'Pay it' }).route === 'anthropic/claude-sonnet-5-5'
+      router.noteCost({ provider: 'anthropic', model: 'x', sessionId, costUsd: 0.1 })
+      router.noteEnd(sessionId, { ended: 'done', steps: 1, ms: 1 })
+      if (isUsual) router.noteVerdict(sessionId, i < 40 ? 'went-on' : 'corrected')
+    }
+    expect(isUsual).toBe(false)
+    luck = 0
+    expect(say('Tell me a story')).toMatchObject({ route: 'anthropic/claude-sonnet-5-5', why: 'A rare try, to learn whether this one is enough.' })
+    luck = 0.99
+    expect(say('And another one').route).toBe('anthropic/claude-sonnet-5-5')
+    expect(say('Now pay the invoice').route).toBe('anthropic/claude-opus-5-5')
+  })
+
+  it('asks again when another key takes the place of one, and forgets what an old address said', async () => {
+    lists['api.anthropic.com'] = { data: [{ id: 'claude-sonnet-5-5' }] }
+    lists['one.example.test'] = { data: [{ id: 'm', context_length: 9000 }] }
+    const own = { id: 'relay', name: 'Relay', protocol: 'openai' as const, models: ['m'] }
+    router.upsertCustomProvider({ ...own, baseUrl: 'https://one.example.test/v1', apiKeyEnv: 'ANTHROPIC_API_KEY' })
+    const now = Date.now()
+    await router.askForModels(now)
+    expect(asked).toHaveLength(2)
+    vault.setSecret('ANTHROPIC_API_KEY', 'another-key')
+    await router.askForModels(now + 60_000)
+    expect(asked).toHaveLength(4)
+    await router.askForModels(now + 120_000)
+    expect(asked).toHaveLength(4)
+    expect(llm.contextWindow('relay/m')).toBe(9000)
+
+    router.upsertCustomProvider({ ...own, baseUrl: 'https://two.example.test/v1', apiKeyEnv: 'ANTHROPIC_API_KEY' })
+    expect(llm.contextWindow('relay/m')).toBe(128_000)
+    await kernel.shutdown()
+    await boot()
+    expect(llm.contextWindow('relay/m')).toBe(128_000)
+    await router.askForModels(now + 180_000)
+    expect(asked.at(-1)).toBe('https://two.example.test/v1/models')
+  })
+
   it('takes over the routes of an earlier version as chosen by hand, except those of the first day', async () => {
     await kernel.shutdown()
     const path = join(folder, 'router.sqlite')

@@ -86,6 +86,11 @@ describe('the pages for more providers, saved keys and the log', () => {
     expect((await get('/api/models')).lately).toMatchObject([{ work: 'Talking with you', effort: 'high', why: 'The usual one for this work.' }])
     await post('/api/learned/correct', { rule: 'Shorter, please', sessionId: 's' })
     expect(os.router.recentRuns(1)[0]?.verdict).toBe('corrected')
+    // What they say under an older answer isn't about the newest one.
+    const old = os.agent.listMessages('s').at(-1)?.id
+    await os.agent.chat({ message: 'And now?', sessionId: 's' })
+    await post('/api/learned/correct', { rule: 'Friendlier, please', sessionId: 's', messageId: old })
+    expect(os.router.recentRuns(1)[0]?.verdict).toBe('')
     expect(await post('/api/models/learns', { on: false })).toMatchObject({ learns: false })
     expect((await get('/api/models')).learns).toBe(false)
   })
@@ -115,6 +120,10 @@ describe('the pages for more providers, saved keys and the log', () => {
     const mixed = { coordinator: 'anthropic/claude-sonnet-5-5', companion: 'anthropic/claude-sonnet-5-5', coder: 'anthropic/claude-sonnet-5-5', architect: 'anthropic/claude-opus-5-5', researcher: 'anthropic/claude-opus-5-5' }
     expect(settle(mixed)).toEqual([false, false, false, false, false])
     expect(settle({ ...mixed, coder: 'zai/glm-5.4' })).toEqual([true, true, true, true, true])
+    // Once is enough. A model that they name after that isn't taken for a part of a choice at the next start.
+    for (const [role, primaryRoute] of Object.entries({ ...mixed, architect: 'anthropic/claude-opus-5-4' })) os.router.setRoleRoute(role as 'coder', { primaryRoute })
+    settleOldRoutes(os.router)
+    expect(os.router.listRoleRoutes().find(entry => entry.role === 'architect')).toMatchObject({ primaryRoute: 'anthropic/claude-opus-5-4', isByHand: true })
   })
 
   it('takes a key for a provider that she knows, and lets a tired one work again', async () => {

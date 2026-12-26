@@ -89,6 +89,8 @@ export interface GoalTurn {
   readonly message: string
   /** Everything in the message that somebody else may have written, for the shield. */
   readonly words: string
+  /** Only what this goal is about, without the lines that stand in every message. */
+  readonly about: string
   readonly maxSteps: number
   /** The second look only reads. */
   readonly onlyReads: boolean

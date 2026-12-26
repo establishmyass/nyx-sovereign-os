@@ -152,6 +152,8 @@ export class NyxRouterService extends BaseNyxService {
   private kept: { readonly live: LiveModels, readonly book: RunBook } | undefined
   /** When a provider was last asked in vain. */
   private readonly askedInVain = new Map<string, number>()
+  /** The address and the key that each provider was last looked at with. Only in memory. */
+  private readonly askedWith = new Map<string, string>()
   private readonly warnedDays = new Set<string>()
   private readonly cooldowns = new Map<string, RouteCooldownEntry>()
   private readonly disposers: Disposer[] = []
@@ -203,7 +205,7 @@ export class NyxRouterService extends BaseNyxService {
     this.kept = { live, book: new RunBook(this.opts.dbPath) }
     for (const { provider, models, at } of live.all()) llm?.knowModels(provider, models, at)
     if (this.opts.modelsEveryMs > 0) {
-      const timer = setInterval(() => { void this.askForModels() }, this.opts.modelsEveryMs)
+      const timer = setInterval(() => { void this.askForModels().catch(() => undefined) }, this.opts.modelsEveryMs)
       timer.unref()
       this.disposers.push(() => { clearInterval(timer) })
     }
@@ -506,6 +508,7 @@ export class NyxRouterService extends BaseNyxService {
 
   /** Routes from an earlier version, of which nobody knows yet whether the owner chose them one by one. */
   hasUnsettledRoutes(): boolean { return this.ledger.hasUnsettledRoutes() }
+  settleRoutes(): void { this.ledger.settleRoutes() }
 
   /** Ask every provider with a key which models it has: once a day, and soon after a key was added. */
   async askForModels(now: number = Date.now()): Promise<void> {
@@ -519,7 +522,13 @@ export class NyxRouterService extends BaseNyxService {
         if (last !== undefined && last.at > 0) kept.live.keep({ ...last, at: 0 })
         return
       }
-      if (!supportsLiveModels || now - kept.live.at(id) < ONCE_A_DAY_MS || now - (this.askedInVain.get(id) ?? 0) < ASK_AGAIN_MS) return
+      if (!supportsLiveModels) return
+      const { baseUrl, apiKey = '' } = await llm.resolveEndpoint(`${id}/_list`)
+      const access = `${baseUrl} ${apiKey}`
+      // A key that was put in the place of another one can use other models.
+      const isOther = (this.askedWith.get(id) ?? access) !== access
+      this.askedWith.set(id, access)
+      if (!isOther && (now - kept.live.at(id) < ONCE_A_DAY_MS || now - (this.askedInVain.get(id) ?? 0) < ASK_AGAIN_MS)) return
       this.askedInVain.set(id, now)
       const { source } = await llm.discoverProviderModels(id, { force: true })
       if (source === 'live') this.askedInVain.delete(id)
@@ -543,7 +552,9 @@ export class NyxRouterService extends BaseNyxService {
     const { kind, sessionId } = work
     const usual = this.usualFor(work)
     const begun = book.begunWith(sessionId, kind, now)
-    const isStill = begun !== undefined && work.route === undefined && begun.usualRoute === usual.route && !usual.hasOwnEffort && !this.isRouteCooling(begun.route) && (begun.route === usual.route || this.learns)
+    // What was only tried ends where the talk turns to money, messages or a deadline.
+    const isRisky = begun?.why === WHY.try && !mayTryOut(work.words)
+    const isStill = begun !== undefined && !isRisky && work.route === undefined && begun.usualRoute === usual.route && !usual.hasOwnEffort && !this.isRouteCooling(begun.route) && (begun.route === usual.route || this.learns)
     const arm: Arm & { readonly why: string } = isStill ? begun : this.learnedFor(work, usual, now) ?? usual
     const effort = work.effort ?? (isStill || usual.hasOwnEffort ? arm.effort : book.effortIn(sessionId, arm.route, now) ?? arm.effort)
     const { why } = arm
@@ -791,8 +802,14 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   upsertCustomProvider(input: Omit<CustomProviderRecord, 'updatedAt'>): CustomProviderRecord {
+    const before = this.ledger.listCustomProviders()
     const saved = this.ledger.upsertCustomProvider(input)
-    this.kernelRef?.get<NyxLlmService>('llm')?.upsertCustomProvider(saved)
+    // Another address has other models, also after the next start.
+    if (before.some(({ id, baseUrl }) => id === saved.id && baseUrl !== saved.baseUrl)) {
+      this.kept?.live.forget(saved.id)
+      this.askedInVain.delete(saved.id)
+    }
+    this.llm?.upsertCustomProvider(saved)
     return saved
   }
 
