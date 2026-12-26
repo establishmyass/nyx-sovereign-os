@@ -106,6 +106,30 @@ describe('her browser and the owner', () => {
     expect(browser.size()).toEqual({ width: 1280, height: 800 })
   })
 
+  it('goes on waiting for the owner on the same page after a restart of Nyx', async () => {
+    browser = await startBrowserStandin(join(folder, 'door'))
+    await boot([
+      { toolCalls: [{ name: 'browser', arguments: { op: 'open', url: 'https://shop.example/check' } }] },
+      { toolCalls: [{ name: 'browser', arguments: { op: 'hand_over', reason: 'Please show the shop that you are a human.' } }] },
+      { content: 'Thanks, I am in.' },
+    ])
+    const { runId } = await post('/api/messages', { text: 'Look at the shop', sessionId: 's' })
+    await until('she hands the page over', () => os.sentinel.pendingApprovals().length === 1)
+    const [question] = os.sentinel.pendingApprovals()
+    expect((question?.expiresAt ?? 0) - Date.now()).toBeLessThanOrEqual(20 * 60_000)
+    await os.shutdown()
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: standin.baseUrl, NYX_BROWSER_DOOR: join(folder, 'door') }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
+    await os.listen()
+    await until('she waits again', () => os.agent.getRun(runId)?.status === 'waiting')
+    // The same question, and the page that belongs to it, in the size of the phone.
+    expect(os.sentinel.pendingApprovals()).toEqual([question])
+    expect(await get('/api/browser/frame?width=390&height=560')).toMatchObject({ width: 390, url: 'https://shop.example/check' })
+    expect(await post('/api/approvals/decide', { code: question?.code, decision: 'approve' })).toMatchObject({ decided: true })
+    await until('she goes on', () => os.agent.getRun(runId)?.status === 'done')
+    expect(os.agent.listMessages('s').findLast(message => message.role === 'tool')?.content).toContain('The owner did it and gave the page back.')
+    expect(standin.requests).toHaveLength(3)
+  }, 20_000)
+
   it('takes the owner\'s hand on the page: back, reload, keys and addresses, and nothing from a stranger', async () => {
     browser = await startBrowserStandin(join(folder, 'door'))
     await boot()

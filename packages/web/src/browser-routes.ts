@@ -29,7 +29,7 @@ export function registerBrowserRoutes(kernel: NyxKernel, http: NyxHttpServer, ma
       kind: 'exact', method: 'GET', path: '/api/browser/frame', auth: 'required',
       handler: async (_req, res, url) => {
         const [width = 0, height = 0] = ['width', 'height'].map(name => Number(url.searchParams.get(name)))
-        await sendJson(res, () => trying(200, () => browser().frame(width > 0 && height > 0 ? { width, height } : undefined)))
+        await sendJson(res, () => trying(200, () => browser().frame(width > 0 && height > 0 ? { width, height } : undefined, url.searchParams.get('chat') ?? undefined)))
       },
     }),
     post('/api/browser/input', async (body) => {
