@@ -135,6 +135,17 @@ describe('@nyx-os/router', () => {
     router.setRoleRoute('architect', {
       primaryRoute: 'anthropic/claude-opus-5-5',
       fallbackRoute: 'google/gemini-4-neon',
+    expect(resolveModelPricing('anthropic', 'claude-opus-5-6')).toMatchObject({ inputPerMillion: 4, outputPerMillion: 20 })
+    // One that nobody knows costs as much as the most expensive of its provider. Variants and dates are the same model.
+    expect(resolveModelPricing('anthropic', 'claude-opus-5-7')).toMatchObject({ inputPerMillion: 8, outputPerMillion: 40 })
+    expect(resolveModelPricing('openrouter', 'anthropic/claude-sonnet-5.6')).toMatchObject({ inputPerMillion: 2 })
+    expect(resolveModelPricing('openrouter', 'deepseek/deepseek-v4.1-flash-1301')).toMatchObject({ inputPerMillion: 0.15 })
+    expect(resolveModelPricing('moonshot', 'kimi-k3.2-flash')).toMatchObject({ inputPerMillion: 4 })
+    expect(resolveModelPricing('openai', 'gpt-6-cyber')).toMatchObject({ inputPerMillion: 20 })
+    expect(resolveModelPricing('openrouter', 'some/model:free').inputPerMillion).toBe(0)
+    expect(resolveModelPricing('stepfun', 'step-9').inputPerMillion).toBe(0)
+    expect(resolveModelPricing('my-own-server', 'my-model')).toMatchObject({ inputPerMillion: 1, outputPerMillion: 3 })
+
     })
     router.markRouteCooldown('anthropic', 60_000, '429')
     router.markRouteCooldown('google', 60_000, '429')
