@@ -24,7 +24,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77
 | `voice` | Turns speech into text and back, with a provider or a program of the owner. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
 | `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, other connectors, and tools that she makes herself. |
-| `channels` | Telegram, Discord, Slack, WhatsApp, Feishu and mail, and signed calls from GitHub and other services. |
+| `channels` | Telegram, Discord, Slack, WhatsApp, Feishu, QQ (through a OneBot server), SMS (through Twilio) and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
 | `goals` | What she works on by herself until it is there, with a limit for each. |
 | `mesh` | The owner's other computers: pairing, models that run there, and Home Assistant. |
@@ -142,7 +142,7 @@ A skill is a folder with a `SKILL.md`. She sees the name and the description of 
 
 ## How a step gets its yes
 
-A tool call passes through `sentinel` before it runs. The rules put it into one of the groups that stand under Settings, Permissions. For "ask", the run stops and is saved. The question goes to the app, as an alert and to Telegram, and any of them can answer. The step runs only if what the owner saw is exactly what would run, and only once.
+A tool call passes through `sentinel` before it runs. The rules put it into one of the groups that stand under Settings, Permissions. For "ask", the run stops and is saved. The question goes to the app and as an alert. The chat app where the owner wrote, and Telegram, get a notice with a link; Telegram can answer only where the owner switched that on. The step runs only if what the owner saw is exactly what would run, and only once.
 
 Changes on the server itself go one step further. `deploy/vps/server-care/helper.py` runs there as root, with a fixed list of steps and one socket that only her container has. It writes the question itself, and checks a signature over it that only a device of the owner can make. `sentinel` just carries both.
 
