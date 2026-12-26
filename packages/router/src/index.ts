@@ -665,3 +665,11 @@ export class NyxRouterService extends BaseNyxService {
     return removed
   }
 }
+
+export {
+  AdaptivePhaseRouter,
+  type AgentExecutionPhase,
+  type ModelArm,
+  type PhaseRouteDecision,
+  type ReasoningEffortTier,
+} from './adaptive-router.ts'
