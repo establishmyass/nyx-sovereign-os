@@ -39,6 +39,8 @@ describe('what went wrong with a model', () => {
     expect(kindOf('openai', 404, '{"error":{"message":"The model `gpt-9` does not exist or you do not have access to it."}}')).toBe('no-model')
     expect(kindOf('deepseek', 400, '{"error":{"message":"Model Not Exist"}}')).toBe('no-model')
     expect(kindOf('openai', 403, '{"error":{"message":"Country, region, or territory not supported"}}')).toBe('not-allowed')
+    expect(kindOf('anthropic', 400, '{"type":"error","error":{"type":"invalid_request_error","message":"This model requires 30-day data retention."}}')).toBe('not-allowed')
+    expect(kindOf('openai', 307, 'moved to https://elsewhere.test')).toBe('moved')
     expect(explainLlmProblem(new Error('Something else'))).toBeUndefined()
   })
 

@@ -21,6 +21,7 @@ import { streamOpenAiCompatible } from './drivers/openai.ts'
 import { LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem } from './problems.ts'
 import {
   LlmHttpError,
+import { movedTo } from './retry.ts'
   splitRoute,
   type LlmStreamEvent,
   type LlmStreamRequest,
@@ -284,6 +285,7 @@ export class NyxLlmService extends BaseNyxService {
 
     const fetchFn = options.fetchFn ?? fetch
     const headers: Record<string, string> = { ...endpoint.extraHeaders }
+        redirect: 'manual',
     let listUrl = `${base}/models`
     if (protocol === 'anthropic') {
       headers['anthropic-version'] = '2023-06-01'
@@ -303,7 +305,8 @@ export class NyxLlmService extends BaseNyxService {
         signal: AbortSignal.timeout(6000),
       })
       if (!response.ok) {
-        const msg = `HTTP ${response.status}`
+        const elsewhere = movedTo(listUrl, response)
+        const msg = (elsewhere === undefined ? undefined : explainLlmProblem(new LlmHttpError(key, '', response.status, `moved to ${elsewhere}`))?.words) ?? `HTTP ${response.status}`
         const res: DiscoveredModelsResult = {
           provider: key,
           source: 'preset',
