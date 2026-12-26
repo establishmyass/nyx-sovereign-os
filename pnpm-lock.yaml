@@ -120,9 +120,6 @@ importers:
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
-      '@nyx-os/goals':
-        specifier: workspace:*
-        version: link:../goals
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -217,15 +214,6 @@ importers:
       '@nyx-os/adapters':
         specifier: workspace:*
         version: link:../adapters
-
-  packages/goals:
-    dependencies:
-      '@nyx-os/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@nyx-os/pulse':
-        specifier: workspace:*
-        version: link:../pulse
 
   packages/kernel: {}
 
@@ -336,9 +324,6 @@ importers:
       '@nyx-os/forge':
         specifier: workspace:*
         version: link:../forge
-      '@nyx-os/goals':
-        specifier: workspace:*
-        version: link:../goals
       '@nyx-os/kernel':
         specifier: workspace:*
         version: link:../kernel

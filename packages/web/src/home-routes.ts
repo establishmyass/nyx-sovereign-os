@@ -3,10 +3,9 @@
  * @module @nyx-os/web/home-routes
  */
 
-import { extractDocumentText, isBinaryDocument, type NyxAgentService, type RunRecord, type SessionRecord } from '@nyx-os/agent'
+import { extractDocumentText, isBinaryDocument, type NyxAgentService, type NyxGoalsService, type RunRecord, type SessionRecord } from '@nyx-os/agent'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { NyxForgeService } from '@nyx-os/forge'
-import type { NyxGoalsService } from '@nyx-os/goals'
 import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
