@@ -61,12 +61,9 @@ describe('@nyx-os/web', () => {
     expect(await icon.text()).toContain('<svg')
   })
 
-  it('leads bookmarks of the earlier view into the app', async () => {
-    for (const path of ['/cockpit', '/sovereign']) {
-      const answer = await get(path, { redirect: 'manual' })
-      expect([answer.status, answer.headers.get('location')]).toEqual([302, '/'])
-    }
-    for (const path of ['/api/overview', '/cockpit/api/overview']) expect((await get(path)).status).toBe(404)
+  it('answers no address of the earlier apps', async () => {
+    for (const path of ['/cockpit', '/sovereign', '/playbooks', '/devices', '/next', '/next/', '/api/overview', '/cockpit/api/overview']) expect([path, (await get(path)).status]).toEqual([path, 404])
+    for (const path of ['/activity', '/plans', '/library']) expect([path, (await get(path)).status]).toEqual([path, 200])
     expect((await get('/api/action', { method: 'POST', body: '{}' })).status).toBe(404)
   })
 
@@ -122,29 +119,6 @@ describe('@nyx-os/web', () => {
     const header = createVapidAuthHeader('https://fcm.googleapis.com/fcm/send/abc', vapid)
     expect(header).toMatch(/^vapid t=/)
     expect(header).toContain(`, k=${vapid.publicKeyBase64Url}`)
-  })
-
-  it('serves the built Solid 2.0 shell at /next behind auth and strict CSP when present', async () => {
-    const { existsSync } = await import('node:fs')
-    const { fileURLToPath } = await import('node:url')
-    const built = existsSync(fileURLToPath(new URL('../solid-app/dist/index.html', import.meta.url)))
-    if (!built) {
-      expect((await get('/next')).status).toBe(404)
-      return
-    }
-    expect((await fetch(`${http.baseUrl}/next`)).status).toBe(401)
-    expect((await fetch(`${http.baseUrl}/next/index.html`)).status).toBe(404)
-    const res = await get('/next')
-    expect(res.status).toBe(200)
-    expect(res.headers.get('content-security-policy')).toContain("style-src 'self'")
-    const html = await res.text()
-    expect(html).toContain('id="root"')
-    const scriptMatch = /src="(\/next\/assets\/[^"]+)"/.exec(html)
-    expect(scriptMatch?.[1]).toBeTruthy()
-    const asset = await fetch(`${http.baseUrl}${scriptMatch![1]}`)
-    expect(asset.status).toBe(200)
-    expect(asset.headers.get('content-type')).toContain('text/javascript')
-    expect((await fetch(`${http.baseUrl}/next/does-not-exist.js`)).status).toBe(404)
   })
 
   it('returns 400 on malformed JSON bodies across Frontier API endpoints', async () => {
