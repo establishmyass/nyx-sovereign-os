@@ -57,10 +57,13 @@ export function roomFor({ window, history }: Pick<ModelProfile, 'window' | 'hist
   return Math.max(LEAST_ROOM, Math.floor(Math.min(history, window - around - Math.min(ANSWER_TOKENS, window * 0.15))))
 }
 
-/** @param id the message that still has all of it, where she can open one */
+/**
+ * A cut can go through the middle of an emoji. Half of one is no text, and providers refuse the whole request for it.
+ * @param id the message that still has all of it, where she can open one
+ */
 function cut(text: string, { head, tail }: { readonly head: number, readonly tail: number }, id?: number): string {
   if (text.length <= head + tail + 100) return text
-  return `${text.slice(0, head)}\n[… ${text.length - head - tail} characters left out${id === undefined ? '' : `. #${id} has all of it`} …]\n${tail === 0 ? '' : text.slice(-tail)}`
+  return `${text.slice(0, head)}\n[… ${text.length - head - tail} characters left out${id === undefined ? '' : `. #${id} has all of it`} …]\n${tail === 0 ? '' : text.slice(-tail)}`.toWellFormed()
 }
 
 /** The long texts in the arguments of a call. A list keeps its first items. */
@@ -275,7 +278,7 @@ export const notesPrompt = (words: number, { isFromNotes = false, canOpen }: { r
 function renderRow(row: ContextRow, timeOf: (at: number) => string): string {
   if (row.role === 'user') return `#${row.id} OWNER (${timeOf(row.createdAt)}): ${cut(row.content, { head: 9000, tail: 2000 })}`
   if (row.role === 'tool') return `#${row.id} RESULT of ${row.toolName ?? 'a tool'}: ${cut(row.content, { head: 1500, tail: 300 })}`
-  const calls = row.toolCalls.map(call => `#${row.id} YOU used ${call.name}: ${JSON.stringify(call.arguments).slice(0, 400)}`)
+  const calls = row.toolCalls.map(call => `#${row.id} YOU used ${call.name}: ${JSON.stringify(call.arguments).slice(0, 400).toWellFormed()}`)
   return [...(row.content.trim() === '' ? [] : [`#${row.id} YOU: ${cut(row.content, { head: 9000, tail: 2000 })}`]), ...calls].join('\n\n')
 }
 
@@ -292,7 +295,7 @@ export const renderOldNotes = (notes: readonly ContextNote[]): string => notes.m
 /** Notes without a model, for when it can't be reached: how each message began. */
 export function roughNotes(part: readonly ContextRow[]): string {
   return part.filter(row => row.role !== 'tool' && row.content.trim() !== '').slice(-60)
-    .map(row => `- #${row.id} ${row.role === 'user' ? 'Owner' : 'You'}: ${row.content.replace(/\s+/g, ' ').trim().slice(0, 240)}`).join('\n')
+    .map(row => `- #${row.id} ${row.role === 'user' ? 'Owner' : 'You'}: ${row.content.replace(/\s+/g, ' ').trim().slice(0, 240).toWellFormed()}`).join('\n')
 }
 
 function presentNote({ parts, text }: ContextNote, opener: string | undefined): string {

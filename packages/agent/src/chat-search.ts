@@ -80,6 +80,6 @@ function searchSigns(db: DatabaseSync, query: string, most: number, where: strin
   return rows.map(({ sessionId, messageId, content }) => {
     const pair = pairs.find(item => content.includes(item)) ?? ''
     const at = content.indexOf(pair)
-    return { sessionId, messageId, snippet: `${at > 20 ? '...' : ''}${content.slice(Math.max(0, at - 20), at)}[${pair}]${content.slice(at + pair.length, at + 50)}${content.length > at + 50 ? '...' : ''}` }
+    return { sessionId, messageId, snippet: `${at > 20 ? '...' : ''}${content.slice(Math.max(0, at - 20), at)}[${pair}]${content.slice(at + pair.length, at + 50)}${content.length > at + 50 ? '...' : ''}`.toWellFormed() }
   })
 }

@@ -2,7 +2,7 @@
 
 Nyx is one Node.js program in TypeScript, made of 21 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 78 tools, of which 12 are off until the owner wants them. Thirteen are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
+Data lives in SQLite files in her home folder, through `node:sqlite`. She has 83 tools, of which 7 are off until the owner wants them. Thirteen are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
 
 ## The packages
 

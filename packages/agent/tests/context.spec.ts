@@ -10,6 +10,7 @@ const usual = profileOf('', 128_000)
 const step = (id: number, chars = 10_000): StoredMessageRecord[] => [
   row(id, 'assistant', '', { toolCalls: [{ id: `c${id}`, name: 'look', arguments: {} }] }), row(id + 1, 'tool', `${id} ${'x'.repeat(chars)}`, { toolCallId: `c${id}`, toolName: 'look' }),
 ]
+const HALF = /\p{Surrogate}/u
 const idsOf = (rows: readonly ContextRow[]): number[] => rows.map(({ id }) => id)
 
 describe('what the model reads of a conversation', () => {
@@ -98,6 +99,12 @@ describe('what the model reads of a conversation', () => {
     expect(() => choosePart(rows, [400, 500], 'Read.', usual)).toThrow(/It goes from #1 to #31/)
     expect(() => choosePart(rows, [30, 31], 'Read.', usual)).toThrow(/Take a larger part/)
     expect(() => choosePart([row(1, 'user', 'a'.repeat(4000)), row(3, 'user', 'go'), ...step(10, 40_000)], [1, 1], 'Read.', usual)).toThrow(/read again for the full price/)
+  })
+
+  it('leaves no half of an emoji where it cuts, because providers refuse a request with one', () => {
+    const rows = ['', 'x', 'xy'].map((start, index) => row(index + 1, 'tool', `${start}${'🌷'.repeat(20_000)}`))
+    for (const item of [...trimOldTurns([...rows, row(9, 'user', 'go')], true), ...rows.map(one => cap(one, 200, true))]) expect(item.content).not.toMatch(HALF)
+    expect(renderForNotes(rows, undefined, String)).not.toMatch(HALF)
   })
 
   it('cuts even a single message when nothing else helps', () => {

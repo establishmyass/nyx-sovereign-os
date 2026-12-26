@@ -54,6 +54,19 @@ describe('finding what was said', () => {
     expect(reaches(helper, 'app-1')).toBe(false)
     expect(reaches(store.reachOf('app-1:sub:abc', false), 'app-1')).toBe(true)
   })
+
+  it('knows a plan that she made for a goal by its chat, and takes none from a list for her own', () => {
+    const { store, say } = chat()
+    const goal = 'goal_0a1b2c3d-0000-4000-8000-000000000001'
+    const mine = store.scheduleTask({ sessionId: 'job:0a1b2c3d', prompt: 'Look at the orchids' })
+    const other = store.scheduleTask({ sessionId: 'job:ffffffff', prompt: 'Read the mail' })
+    say(`goal:${goal}:turn:1`, 'Go on')
+    const bring = (content: object): void => { store.appendMessage(`goal:${goal}:turn:1`, { role: 'tool', toolCallId: 'c', toolName: 'schedule_manage', content: JSON.stringify(content) }) }
+    bring({ id: mine.id, title: '', prompt: 'Look at the orchids' })
+    bring({ plans: [{ id: mine.id }, { id: other.id }] })
+    const reach = store.reachOf(`goal:${goal}:check:1`, true)
+    expect(['job:0a1b2c3d', `job:${mine.id}`, 'job:ffffffff', `job:${other.id}`].map(id => reaches(reach, id))).toEqual([true, true, false, false])
+  })
 })
 
 describe('notes on parts of a conversation', () => {
