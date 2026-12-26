@@ -4,11 +4,15 @@ import { OfflineError, call, load } from './api.js'
 import { ask, chooseFrom, h, icon, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { learnedGroup } from './learned.js'
+import { memoryFiles } from './memory-files.js'
 import { nothing } from './parts.js'
 import { earlierButton, goneRow } from './versions.js'
 
 /** @type {Record<string, string>} */
 const KINDS = { identity: 'About you', preference: 'What you like', goal: 'Goal', relationship: 'People', project: 'Project', routine: 'Routine', episodic: 'What happened', knowledge: 'Good to know' }
+
+/** The other folders of the tree. @type {Record<string, string>} */
+const FOLDERS = { promises: 'Promised', 'promises/kept': 'Promises that were kept', relations: 'Who belongs to whom', things: 'People and things' }
 
 /** What stands under one: its kind, and whether it is always in mind. @param {{ category?: string, pinned?: boolean }} memory */
 const about = ({ category = '', pinned }) => [t(KINDS[category] ?? category), pinned ? t('Always in mind') : ''].filter(Boolean).join(' · ')
@@ -70,38 +74,68 @@ export async function importMemories(done) {
   if (saved) await done?.()
 }
 
+/** What stands above a part of the tree: its kind, and for whom it is. @param {{ kind: string, onlyFor: string[] }} folder */
+const titleOf = ({ kind, onlyFor }) => [t(FOLDERS[kind] ?? KINDS[kind] ?? kind), onlyFor.length === 0 ? '' : t(`Only ${onlyFor.join(', ')}`)].filter(Boolean).join(' · ')
+
 export function memorySide() {
   let closed = false
   let count = 0
-  let shown = 12
-  /** @type {any[]} */
-  let memories = []
-  const list = h('div.card')
+  /** @type {any} */
+  let tree = { folders: [], family: [] }
+  const list = h('div.stack')
   const search = h('input', { type: 'search', placeholder: 'Search her memory', 'aria-label': 'Search her memory' })
   const field = h('label.search', { hidden: true }, icon('search'), search)
 
-  const draw = () => {
-    if (search.value === '') field.hidden = memories.length <= 8
-    list.replaceChildren(...memories.slice(0, shown).map(memory => h('button.row', { type: 'button', onclick: () => { void open(memory) } },
-      h('span.main', {}, h('b', { dir: 'auto' }, memory.content), h('small', {}, about(memory))), icon('arrow'))))
-    if (memories.length === 0) list.append(nothing(search.value === '' ? 'She doesn\'t know anything about you yet.' : 'Nothing found.'))
-    if (memories.length > shown) list.append(h('button.row.more', { type: 'button', onclick: () => { shown += 40; draw() } }, 'Show more'))
+  /** @param {any} item @param {string} [small] */
+  const line = ({ id, line: words, address, memory }, small = memory?.pinned === true ? t('Always in mind') : '') => h('button.row', { type: 'button', onclick: () => { void (memory === undefined ? letGo({ id, words, address }) : open(memory, address)) } },
+    h('span.main', {}, h('b', { dir: 'auto' }, memory?.content ?? words), small === '' ? '' : h('small', {}, small)), icon('arrow'))
+
+  /** One folder of the tree. @param {any} folder */
+  const part = (folder) => {
+    const rows = h('div.card')
+    /** @param {any[]} items */
+    const draw = (items) => {
+      rows.replaceChildren(...items.map(item => line(item)))
+      if (folder.count > items.length) rows.append(items.length > folder.items.length ? h('p.none', {}, 'These are the newest. Search for the others.') : h('button.row.more', { type: 'button', onclick: async () => {
+        try { draw((await call(`/api/memory/folder?at=${encodeURIComponent(folder.folder)}`)).items) } catch (error) { say(error) }
+      } }, `Show all ${folder.count}`))
+    }
+    draw(folder.items)
+    return h('section.group', {}, h('div.label', {}, h('h3', {}, titleOf(folder)), h('small', {}, String(folder.count))), rows)
   }
   const read = async () => {
     const mine = count += 1
+    const words = search.value.trim()
     try {
-      await load(`/api/memories?q=${encodeURIComponent(search.value.trim())}`, (next) => {
+      if (words !== '') {
+        const { memories } = await call(`/api/memories?q=${encodeURIComponent(words)}`)
         if (closed || mine !== count) return
-        memories = next.memories
-        draw()
+        list.replaceChildren(h('div.card', {}, memories.map((/** @type {any} */ memory) => line({ id: memory.id, memory }, about(memory))), memories.length === 0 ? nothing('Nothing found.') : ''))
+        return
+      }
+      await load('/api/memory/tree', (next) => {
+        if (closed || mine !== count) return
+        tree = next
+        field.hidden = tree.folders.reduce((/** @type {number} */ sum, /** @type {any} */ folder) => sum + folder.count, 0) <= 8
+        list.replaceChildren(...tree.folders.length === 0 ? [h('div.card', {}, nothing('She doesn\'t know anything about you yet.'))] : tree.folders.map(part))
+        files.draw(tree)
       })
     } catch (error) {
-      if (error instanceof OfflineError) { if (memories.length === 0) list.replaceChildren(nothing('Her memory needs a connection the first time.')) }
+      if (error instanceof OfflineError) { if (list.childElementCount === 0) list.replaceChildren(h('div.card', {}, nothing('Her memory needs a connection the first time.'))) }
       else say(error)
     }
   }
-  /** @param {any} [memory] */
-  const open = async (memory) => {
+  const again = async () => { await read(); await gone.refresh(); await othersGone.refresh() }
+
+  /** Who knows it, when there are helpers to choose from. @param {any} memory */
+  const whoKnows = (memory) => {
+    const scope = memory?.scope ?? 'shared'
+    const options = [['shared', t('Everybody')], ...tree.family.map((/** @type {any} */ { id, name }) => [`private:${id}`, t(`Only ${name}`)])]
+    if (!options.some(([id]) => id === scope)) options.push([scope, t(`Only ${scope.replace(/^\w+:/, '').split('+').map((/** @type {string} */ id) => tree.family.find((/** @type {any} */ one) => one.id === id)?.name ?? id).join(', ')}`)])
+    return tree.family.length < 2 && scope === 'shared' ? '' : h('select', { name: 'scope', 'aria-label': 'Who knows it' }, options.map(([id, label]) => h('option', { value: id, selected: id === scope }, label)))
+  }
+  /** @param {any} [memory] @param {string} [address] */
+  const open = async (memory, address) => {
     /** @type {(() => Promise<boolean>) | undefined} */
     let next
     const done = await ask({
@@ -109,39 +143,48 @@ export function memorySide() {
       fields: [
         h('textarea', { name: 'content', rows: 4, maxlength: 2000, required: true, 'aria-label': 'What she should remember', value: memory?.content ?? '' }),
         h('select', { name: 'category', 'aria-label': 'Kind' }, Object.entries(KINDS).map(([id, label]) => h('option', { value: id, selected: id === (memory?.category ?? 'preference') }, label))),
+        whoKnows(memory),
         h('label.check', {}, h('input', { type: 'checkbox', name: 'pinned', checked: memory?.pinned === true }), h('span', {}, 'Always keep it in mind')),
-        memory === undefined ? '' : earlierButton('memory', memory.id, read, about),
+        address === undefined ? '' : h('p.note', { dir: 'auto' }, address),
+        memory === undefined ? '' : earlierButton('memory', memory.id, again, about),
         memory === undefined ? '' : h('button.plain.danger', { type: 'button', onclick: (/** @type {any} */ event) => {
           next = () => ask({ title: 'Forget this?', about: h('p', {}, h('q', { dir: 'auto' }, memory.content), ' ', 'You can bring it back for 30 days.'), action: 'Forget', danger: true, submit: () => call('/api/memories/forget', { id: memory.id }) })
           event.target.closest('dialog').close()
         } }, 'Forget this'),
       ],
       action: 'Save',
-      submit: form => call('/api/memories/save', { id: memory?.id, content: form.get('content'), category: form.get('category'), pinned: form.get('pinned') === 'on' }),
+      submit: form => call('/api/memories/save', { id: memory?.id, content: form.get('content'), category: form.get('category'), pinned: form.get('pinned') === 'on', scope: form.get('scope') ?? undefined }),
     })
-    if (done || await next?.()) { await read(); await gone.refresh() }
+    if (done || await next?.()) await again()
+  }
+  /** A promise, or how two people belong together. She writes these herself, so here they can only go. @param {{ id: string, words: string, address: string }} item */
+  const letGo = async ({ id, words, address }) => {
+    const done = await ask({ title: 'Forget this?', about: h('p', {}, h('q', { dir: 'auto' }, words), ' ', 'You can bring it back for 30 days.'), fields: [h('p.note', { dir: 'auto' }, address)], action: 'Forget', danger: true, submit: () => call('/api/memory/let-go', { id }) })
+    if (done) await again()
   }
   const add = () => chooseFrom({
     title: 'Teach her something',
     options: [
       ['edit', 'Write it down', () => open(), { sub: 'One thing that she should know' }],
-      ['save', 'Import memories', () => importMemories(read), { sub: 'From another assistant, or from a document' }],
+      ['save', 'Import memories', () => importMemories(again), { sub: 'From another assistant, or from a document' }],
     ],
   })
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
   search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(read, 200) })
   const learned = learnedGroup()
-  const gone = goneRow('memory', read, about)
+  const gone = goneRow('memory', again, about)
+  const othersGone = goneRow('other', again)
+  const files = memoryFiles(async () => { await again(); await learned.refresh() })
   void read()
   const wanted = new URLSearchParams(location.search)
   if (wanted.has('new') || wanted.has('import')) {
     history.replaceState(history.state, '', '/memory')
-    void (wanted.has('new') ? open() : importMemories(read))
+    void (wanted.has('new') ? open() : importMemories(again))
   }
   return {
     el: h('div.stack', {}, learned.el, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she remembers'), h('button.small', { type: 'button', onclick: add }, 'New memory')), field, list,
-      h('p.note', {}, 'She thinks of what fits before every answer. Press one to change it, or to let her forget it.')), gone.el),
+      h('p.note', {}, 'She thinks of what fits before every answer. Press one to change it, or to let her forget it.')), gone.el, othersGone.el, files.el),
     close() { closed = true; clearTimeout(timer); learned.close() },
   }
 }
