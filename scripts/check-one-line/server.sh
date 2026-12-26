@@ -5,7 +5,7 @@
 #
 # The last word says what kind of server it is: "new", "other-ssh-port" (2222), "own-rules" (its firewall is already on)
 # or "older" (it first gets a version of Nyx from before the firewall). On each one another program listens on port 9000.
-# It listens on 10.77.0.2 and fd77::2. It may do everything with this machine, so use it only on one that is thrown away.
+# It listens on 10.77.0.2 and fd77::2, and knows itself as nyx.test.example. It may do everything with this machine, so use it only on one that is thrown away.
 set -euo pipefail
 
 system="$1" user="$2" key="$3" kind="$4"
@@ -19,7 +19,8 @@ CMD ["/sbin/init"]
 EOF
 docker network inspect nyx-check >/dev/null 2>&1 || docker network create --ipv6 --subnet 10.77.0.0/24 --subnet fd77::/64 nyx-check
 docker run -d --name nyx-check-server --hostname my-server --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
-  -v /var/lib/docker -v /var/lib/containerd --network nyx-check --ip 10.77.0.2 --ip6 fd77::2 nyx-check-server
+  -v /var/lib/docker -v /var/lib/containerd --network nyx-check --ip 10.77.0.2 --ip6 fd77::2 \
+  --add-host nyx.test.example:10.77.0.2 nyx-check-server
 
 docker exec -i -e "NEW_USER=$user" nyx-check-server sh -c '
   if [ "$NEW_USER" != root ]; then
