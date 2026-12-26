@@ -52,6 +52,7 @@ const pause = ms => { $.usleep(ms * 1000) }
 
 /** A plain value, or nothing: an error of a single part comes as an object of the system. */
 function plain(value) {
+  if (value === undefined) return undefined
   const found = ObjC.unwrap(value)
   return ['string', 'number', 'boolean'].includes(typeof found) ? found : undefined
 }
