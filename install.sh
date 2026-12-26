@@ -117,10 +117,10 @@ nyx_rollback() {
   nyx_step "The new version didn't start, so going back to the previous one"
   git -C "$NYX_DIR" reset -q --hard "$prev_commit" || nyx_stop "Could not go back to the previous code in $NYX_DIR."
   if [ "$restore_data" = yes ] && [ -n "$backup_file" ] && [ -f "$backup_file" ]; then
-    "$control" restore "$backup_file" || nyx_stop "Could not restore the backup from $backup_file."
+    bash "$control" restore "$backup_file" || nyx_stop "Could not restore the backup from $backup_file."
   fi
-  "$control" build || nyx_stop "Could not rebuild the previous version."
-  NYX_YES="${NYX_YES:-}" "$control" start || nyx_stop "The previous version did not start either. Look at 'nyx logs'."
+  bash "$control" build || nyx_stop "Could not rebuild the previous version."
+  NYX_YES="${NYX_YES:-}" bash "$control" start || nyx_stop "The previous version did not start either. Look at 'nyx logs'."
   nyx_stop "The update failed, so Nyx went back to her previous version. Look at 'nyx logs' for why."
 }
 
@@ -221,6 +221,7 @@ nyx_main() {
   nyx_check_ports
 
   # ── Her ──
+  # Always run with bash: a lost file mode once locked servers out of their own update.
   local control="$NYX_DIR/deploy/vps/sovereignctl"
   local prev_commit='' backup_file='' backup_out=''
   if [ "$is_new" = false ] && [ -d "$NYX_DIR/.git" ]; then
@@ -228,7 +229,7 @@ nyx_main() {
   fi
   if [ "$is_new" = false ] && docker ps --format '{{.Names}}' | grep -qx sovereign-agent; then
     nyx_step "Making a backup first"
-    backup_out="$("$control" backup)"
+    backup_out="$(bash "$control" backup)"
     printf '%s\n' "$backup_out"
     backup_file="$(printf '%s\n' "$backup_out" | sed -n 's/^Backup created: //p' | tail -n 1)"
   fi
@@ -236,17 +237,17 @@ nyx_main() {
   nyx_make_env
   nyx_make_command
   nyx_step "Building her. This is the longest step, about 2 to 10 minutes"
-  if ! "$control" build; then
+  if ! bash "$control" build; then
     if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
       nyx_rollback "$control" "$prev_commit" "$backup_file" no
     fi
     nyx_stop "The build failed."
   fi
 
-  if ! "$control" is-configured; then
+  if ! bash "$control" is-configured; then
     if nyx_has_terminal; then
       nyx_step "Interactive setup (domain, owner security, and AI provider)"
-      "$control" setup --before-start </dev/tty || nyx_say "Starting with saved settings. Re-run anytime with: nyx setup"
+      bash "$control" setup --before-start </dev/tty || nyx_say "Starting with saved settings. Re-run anytime with: nyx setup"
     else
       nyx_say "No interactive terminal detected. Run 'nyx setup' after install to configure domain, password, and AI provider."
     fi
@@ -254,13 +255,13 @@ nyx_main() {
 
   nyx_step "Starting Nyx"
   if [ "$is_new" = true ] || [ "${NYX_YES:-}" = 1 ]; then export NYX_FIREWALL_AGREED=1; fi
-  if ! NYX_YES="${NYX_YES:-}" "$control" start; then
+  if ! NYX_YES="${NYX_YES:-}" bash "$control" start; then
     if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
       nyx_rollback "$control" "$prev_commit" "$backup_file" yes
     fi
     nyx_stop "Nyx did not start. Inspect with: nyx logs"
   fi
-  "$control" link
+  bash "$control" link
   nyx_say ""
   nyx_say "Commands: 'nyx setup' · 'nyx link' · 'nyx firewall' · 'nyx update' · 'nyx help'"
 }
