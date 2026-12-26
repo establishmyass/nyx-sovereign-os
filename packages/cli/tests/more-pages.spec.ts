@@ -1,6 +1,4 @@
 import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -12,7 +10,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
   let standin: DeepSeekStandin
   let os: NyxOsInstance
   let replies: StandinReply[]
-  const servers: Server[] = []
 
   const headers = { authorization: 'Bearer app-token-0123456789' }
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
@@ -35,7 +32,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
   afterEach(async () => {
     await os.shutdown()
     await standin.close()
-    for (const server of servers.splice(0)) server.close()
     rmSync(folder, { recursive: true, force: true })
   })
 
@@ -104,31 +100,19 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     expect((await post('/api/keys/save', { name: 'WEATHER_KEY', value: 'sunny-1234' })).ok).toBe(true)
     expect(os.vault.resolve('WEATHER_KEY')).toBe('sunny-1234')
     const list = await get('/api/keys')
-    expect(list).toMatchObject({ keys: [{ name: 'WEATHER_KEY', label: 'WEATHER_KEY' }], hers: ['Links to things that you shared'], home: { isSet: false } })
+    expect(list).toMatchObject({ keys: [{ name: 'WEATHER_KEY', label: 'WEATHER_KEY' }], hers: ['Links to things that you shared'] })
     expect(list.onServer).toContainEqual({ name: 'DEEPSEEK_API_KEY', label: 'DeepSeek' })
     expect(JSON.stringify(list)).not.toMatch(/sunny-1234|standin-key|made-by-her/)
     expect((await post('/api/keys/remove', { name: 'DEEPSEEK_API_KEY' })).error).toContain('settings file')
     expect((await post('/api/keys/remove', { name: 'WEATHER_KEY' })).removed).toBe(true)
   })
 
-  it('asks Home Assistant before it keeps the token', async () => {
-    const home = createServer((request, response) => {
-      const isRight = request.headers.authorization === 'Bearer right-token'
-      response.writeHead(isRight ? 200 : 401)
-      response.end(JSON.stringify([{ entity_id: 'light.desk', state: 'on' }]))
-    })
-    servers.push(home)
-    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve))
-    const address = `http://127.0.0.1:${(home.address() as AddressInfo).port}`
-    expect((await post('/api/keys/home', { address, token: 'wrong-token' })).error).toContain('refused the token')
-    expect(os.vault.has('HOME_ASSISTANT_TOKEN')).toBe(false)
-    expect((await post('/api/keys/home', { address, token: 'right-token' })).words).toContain('It works')
-    expect((await get('/api/keys')).home).toEqual({ address, isSet: true })
-    // A mistake later leaves the old one in place.
-    expect((await post('/api/keys/home', { address, token: 'wrong-token' })).ok).toBe(false)
-    expect(os.vault.resolve('HOME_ASSISTANT_TOKEN')).toBe('right-token')
-    await post('/api/keys/home', { address: '' })
-    expect((await get('/api/keys')).home.isSet).toBe(false)
+  it('keeps the token of a smart home from before, and lists it nowhere', async () => {
+    os.vault.setSecret('HOME_ASSISTANT_URL', 'http://192.168.1.4:8123')
+    os.vault.setSecret('HOME_ASSISTANT_TOKEN', 'a-token-123')
+    expect(JSON.stringify(await get('/api/keys'))).not.toContain('HOME_ASSISTANT')
+    expect((await os.tools.invoke('vault_status', {}, { sessionId: 's', actor: 'owner' })).output).not.toContain('HOME_ASSISTANT')
+    expect(os.vault.resolve('HOME_ASSISTANT_TOKEN')).toBe('a-token-123')
   })
 
   it('tells what she did and whether she was allowed to, and takes a permission back', async () => {

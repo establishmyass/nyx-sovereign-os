@@ -93,13 +93,13 @@ describe('what she knows about her own tools', () => {
       if (why === undefined) continue
       missing.set(tool.name, why)
       expect(why, tool.name).toMatch(/^[A-Z].*\.$|: nyx server-care on$/)
-      expect(await use(tool.name, { op: 'sign_in', to: 'a@example.com', channel: 'telegram', nodeId: 'x', command: 'x', mode: 'call_service', domain: 'lock', connector: 'x', action: 'trash', ids: ['1'] }), tool.name).toEqual({ ok: false, output: why })
+      expect(await use(tool.name, { op: 'sign_in', to: 'a@example.com', channel: 'telegram', nodeId: 'x', command: 'x', connector: 'x', action: 'trash', ids: ['1'] }), tool.name).toEqual({ ok: false, output: why })
       expect(everything).toContain(why)
       expect((await search(tool.name)).find(hit => hit.name === tool.name)?.missing, tool.name).toBe(why)
     }
     expect(asked).toEqual([])
     expect([...missing.keys()].sort()).toEqual([
-      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'mesh_iot_control', 'server_change', 'server_look',
+      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'server_change', 'server_look',
     ])
     expect(missing.get('browser')).toContain('--remote-debugging-port')
     expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toContain('only DuckDuckGo')
@@ -114,7 +114,7 @@ describe('what she knows about her own tools', () => {
     expect(text.length).toBeLessThan(6000)
     expect(text).toMatch(/Missing for server_look, server_change: .*set up on a server with Docker/)
     expect(await search('restart the server')).toContainEqual(expect.objectContaining({ name: 'server_change', missing: expect.stringContaining('on a server with Docker') }))
-    expect((await search('turn the lights off'))[0]).toMatchObject({ name: 'mesh_iot_control', missing: expect.stringContaining('Settings, Saved keys') })
+    expect(await search('run a command on another computer')).toContainEqual(expect.objectContaining({ name: 'mesh_dispatch', missing: expect.stringContaining('mesh_register_node adds one') }))
     expect((await search('git commit'))[0]?.name).toBe('git_ops')
 
     // A helper hears only of what it may use.
@@ -173,25 +173,23 @@ describe('what she knows about her own tools', () => {
   it('starts without what most people never need, tells her that it exists, and switches it on by itself when it is connected', async () => {
     await boot()
     const isOn = (): string[] => os.abilities.list().filter(({ id }) => os.abilities.isOn(id)).map(({ id }) => id)
-    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'own-tools', 'computers', 'home', 'own-models'])
-    expect(isOn()).not.toEqual(expect.arrayContaining(['home']))
+    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'own-tools', 'computers', 'own-models'])
+    expect(isOn()).not.toContain('computers')
     const names = all().map(tool => tool.name)
     expect(names.filter(name => /^(?:forge_|ssh_|mesh_|custom_)/.test(name))).toEqual([])
     const text = (await use('tool_search')).output
-    expect(text).toMatch(/## Switched off\n(?:- .*\n)*- Smart home: Sees and changes lights/)
+    expect(text).toMatch(/## Switched off\n(?:- .*\n)*- Your other computers: Runs commands/)
     expect(text).toContain('under Settings, What she can do')
     // A tool of it that she still knows by name doesn't run, and nobody is asked.
-    expect(await use('mesh_iot_control', { mode: 'call_service', domain: 'lock' })).toEqual({ ok: false, output: '"Smart home" is switched off. The owner can switch it on in the app under Settings, What she can do.' })
+    expect(await use('ssh_exec', { host: 'lan@192.168.1.4', command: 'touch x' })).toEqual({ ok: false, output: '"Your other computers" is switched off. The owner can switch it on in the app under Settings, What she can do.' })
     expect(asked).toEqual([])
 
-    os.vault.setSecret('HOME_ASSISTANT_URL', 'http://192.168.1.4:8123')
-    os.vault.setSecret('HOME_ASSISTANT_TOKEN', 'a-token-123')
     os.mesh.registerNode({ id: 'home-pc', name: 'Home PC', kind: 'ssh', platform: 'linux', endpoint: 'lan@192.168.1.4' })
-    expect(isOn()).toEqual(expect.arrayContaining(['home', 'computers']))
-    expect(all().map(tool => tool.name)).toEqual(expect.arrayContaining(['mesh_iot_control', 'ssh_exec']))
+    expect(isOn()).toContain('computers')
+    expect(all().map(tool => tool.name)).toEqual(expect.arrayContaining(['mesh_dispatch', 'ssh_exec']))
     // The owner's own choice goes before that.
-    os.abilities.turn('home', false)
-    expect(all().map(tool => tool.name)).not.toContain('mesh_iot_control')
+    os.abilities.turn('computers', false)
+    expect(all().map(tool => tool.name)).not.toContain('mesh_dispatch')
   })
 
   it('keeps what an owner used before this version, once, and only that', async () => {

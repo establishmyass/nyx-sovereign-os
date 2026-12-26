@@ -13,7 +13,6 @@ import {
   verifyCapabilityToken,
   verifyProvenance,
 } from '../src/index.ts'
-import { isMinorStep } from '../src/camel-shield.ts'
 import { CredentialsVault, EgressSecretsProxy } from '@nyx-os/kernel'
 import { LocalWorkspace, assertSafeFilePath, buildSanitizedChildEnv, wrapSandboxedCommand } from '@nyx-os/workspace'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -243,13 +242,7 @@ describe('Phase 1 Security Hardening (Q4 2026)', () => {
     }
   })
 
-  it('restricts high-risk IoT domains in isMinorStep and respects defaultAction deny in buildPolicyRules', () => {
-    expect(isMinorStep('mesh_iot_control', { mode: 'call_service', domain: 'lock' })).toBe(false)
-    expect(isMinorStep('mesh_iot_control', { mode: 'call_service', domain: 'alarm_control_panel' })).toBe(false)
-    expect(isMinorStep('mesh_iot_control', { mode: 'call_service', domain: 'scene' })).toBe(false)
-    expect(isMinorStep('mesh_iot_control', { mode: 'call_service', domain: 'light' })).toBe(true)
-    expect(isMinorStep('mesh_iot_control', { mode: 'list_states' })).toBe(true)
-
+  it('respects defaultAction deny in buildPolicyRules', () => {
     const rules = buildPolicyRules({}, [{
       id: 'strict-group',
       label: 'Strict',

@@ -6,9 +6,6 @@
 
 import type { PolicyChoice, PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
 
-/** Home Assistant domains where a wrong call is harmless and easy to undo. A scene isn't one, because it can open a lock. */
-const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player']
-
 /** Four-tier autonomy preset identifiers aligned with `nyx setup` and Settings UI. */
 export type AutonomyPresetId = 'ask-first' | 'approve-for-me' | 'turbo' | 'full-access'
 
@@ -177,15 +174,12 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
   {
     id: 'devices',
-    label: 'Control your other computers, and locks and alarms at home',
+    label: 'Control your other computers and devices',
     defaultAction: 'ask',
     rules: [
       { toolPattern: '^(?:ssh_exec|mesh_dispatch|mesh_register_node|mesh_remove_node)$' },
-      { toolPattern: '^mesh_iot_control$', argEquals: { mode: ['list_states', 'get_state'] }, exempt: true },
-      { toolPattern: '^mesh_iot_control$', argEquals: { domain: LOW_RISK_HOME_DOMAINS }, exempt: true },
-      { toolPattern: '^mesh_iot_control$' },
     ],
-    reason: 'She wants to control another computer or a device in your home.',
+    reason: 'She wants to control another computer or device of yours.',
   },
   {
     id: 'own-requests',

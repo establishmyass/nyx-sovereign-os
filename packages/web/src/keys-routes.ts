@@ -1,13 +1,11 @@
 /**
- * The keys that are saved on the server: their names, never their values. Also the two that her smart home needs.
+ * The keys that are saved on the server: their names, never their values.
  * @module @nyx-os/web/keys-routes
  */
 
 import type { NyxForgeService } from '@nyx-os/forge'
 import type { AbilityRegistry, CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
-import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxRouterService } from '@nyx-os/router'
-import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 /** From when she could use a personal plan. Nothing reads these any more, and the owner can remove them. */
@@ -21,6 +19,8 @@ const HERS: readonly (readonly [RegExp, string])[] = [
   [/^NYX_SHARE_SECRET$/, 'Links to things that you shared'],
   [/^(?:NYX_AUTH_TOKEN|SOVEREIGN_AUTH_TOKEN|SOVEREIGN_MESH_SECRET|NYX_MASTER_KEY)$/, 'How your devices reach her'],
 ]
+/** From when she could switch things at home. They stay in the vault for a way back, and nothing here uses them. */
+const LEFT_OVER: ReadonlySet<string> = new Set(['HOME_ASSISTANT_URL', 'HOME_ASSISTANT_TOKEN'])
 const ON_SERVER = 'This key stands in the settings file on your server, so it can only be removed there.'
 const herOwn = (name: string): string | undefined => HERS.find(([pattern]) => pattern.test(name))?.[1]
 
@@ -39,7 +39,7 @@ export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     return account === undefined ? 'A mail or calendar account' : account.address || account.label
   }
   const read = (): object => {
-    const saved = vault().listVaultKeys()
+    const saved = vault().listVaultKeys().filter(name => !LEFT_OVER.has(name))
     const onServer = vault().listSecretStatus([...names().keys()])
       .filter(item => item.configured && item.source !== 'vault' && herOwn(item.key) === undefined).map(item => item.key)
     const show = (name: string): object => ({ name, label: labelOf(name) })
@@ -47,7 +47,6 @@ export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       keys: saved.filter(name => herOwn(name) === undefined).map(show),
       onServer: onServer.map(show),
       hers: [...new Set(saved.filter(name => herOwn(name) !== undefined).map(labelOf))],
-      home: { address: vault().resolve('HOME_ASSISTANT_URL') ?? '', isSet: vault().has('HOME_ASSISTANT_URL') && vault().has('HOME_ASSISTANT_TOKEN') },
     }
   }
   const post = (path: string, run: (body: JsonBody) => object | Promise<object>): Disposer => http.register({
@@ -77,27 +76,6 @@ export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const removed = vault().deleteSecret(name)
       if (!removed && vault().has(name)) throw new RequestError(ON_SERVER)
       return { removed }
-    }),
-
-    /** Home Assistant is asked for its devices first. What it refuses isn't kept. */
-    post('/api/keys/home', async (body) => {
-      const names = ['HOME_ASSISTANT_URL', 'HOME_ASSISTANT_TOKEN'] as const
-      const wanted = [text(body.address).replace(/\/+$/, ''), text(body.token)]
-      if (wanted[0] === '') {
-        for (const name of names) vault().deleteSecret(name)
-        if (names.every(name => vault().has(name))) throw new RequestError(ON_SERVER)
-        return { words: 'She no longer reaches your home.' }
-      }
-      if (!/^https?:\/\/[^\s/]+/.test(wanted[0] ?? '')) throw new RequestError('An address starts with http:// or https://.')
-      if (wanted[1] === '' && !vault().has(names[1])) throw new RequestError('Paste the token first.')
-      const before = names.map(name => vault().listVaultKeys().includes(name) ? vault().resolve(name) : undefined)
-      names.forEach((name, i) => { if (wanted[i]) vault().setSecret(name, wanted[i]) })
-      const answer = await kernel.require<NyxMeshService>('mesh').controlIot({ mode: 'list_states' })
-        .catch((error: unknown) => ({ ok: false, status: 0, output: error instanceof Error ? error.message : String(error) })) as { ok: boolean, status: number }
-      if (answer.ok) wants(kernel, 'home')
-      if (answer.ok) return { words: 'It works. She sees your home now.' }
-      names.forEach((name, i) => { const old = before[i]; if (old === undefined) vault().deleteSecret(name); else vault().setSecret(name, old) })
-      throw new RequestError(answer.status === 401 || answer.status === 403 ? 'Home Assistant refused the token. Make a new one there and copy it whole.' : 'Your server can\'t reach Home Assistant at this address.')
     }),
   ]
 }
