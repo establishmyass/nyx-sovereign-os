@@ -115,6 +115,12 @@ describe('her memory, from the app and from her tools', () => {
     expect((await call('/api/learned')).rules.map(({ rule, onlyFor }: any) => [rule, onlyFor])).toEqual([['Short answers.', []], ['Sign with my full name.', ['Editor']], ['Write very formally.', ['Editor']]])
   })
 
+  it('keeps the name of a memory with the one that has it already, when another one comes to the same place', async () => {
+    const [mine, all] = [os.memory.remember({ content: 'Tea at five', category: 'routine', key: 'tea', scope: 'private:primary' }), os.memory.remember({ content: 'Tea is in the box', category: 'knowledge', key: 'tea' })]
+    expect(await call('/api/memories/save', { id: mine.id, content: 'Tea at four', category: 'routine', scope: 'shared' })).toMatchObject({ ok: true, memory: { content: 'Tea at four', scope: 'shared' } })
+    expect([os.memory.read(mine.id)?.key, os.memory.read(all.id)?.key]).toEqual([undefined, 'tea'])
+  })
+
   it('carries what is known about outside text along with an address', async () => {
     os.sentinel.noteOutside('mail', 'mail_read', 'The shop closes at six.')
     const { id } = await use('memory_remember', { content: 'The shop closes at six', category: 'knowledge' }, undefined, 'mail')
