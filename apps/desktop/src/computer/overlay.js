@@ -9,6 +9,8 @@ import { OVERLAY_TITLE } from './driver.js'
 
 const here = (/** @type {string} */ path) => fileURLToPath(new URL(path, import.meta.url))
 const isLinux = process.platform === 'linux'
+/** Newer versions of macOS show it in a picture of the screen, whatever a window asks for. Linux knows no such wish. */
+const isInPictures = process.platform !== 'win32'
 const TO_VANISH_MS = 80
 /** A step is over quickly. Its words stay long enough to be read. */
 const TO_READ_MS = 1400
@@ -64,7 +66,7 @@ export function openOverlay() {
     window.setIgnoreMouseEvents(true)
     window.setAlwaysOnTop(true, 'screen-saver')
     if (process.platform !== 'win32') window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
-    // Windows and macOS then leave it out of every picture of the screen, also out of hers.
+    // Windows then leaves it out of every picture of the screen, also out of hers, and so does an older macOS.
     window.setContentProtection(true)
     window.webContents.once('did-finish-load', () => { tell(); if (!window.isDestroyed()) window.showInactive() })
     void window.loadFile(here('overlay.html')).catch(() => undefined)
@@ -98,7 +100,7 @@ export function openOverlay() {
     },
     /** Where the system can't leave it out of a picture, it is gone for that moment. @template T @param {() => Promise<T>} work @returns {Promise<T>} */
     async unseen(work) {
-      if (!isLinux || windows.length === 0) return work()
+      if (!isInPictures || windows.length === 0) return work()
       isHidden = true
       tell()
       await new Promise((done) => { setTimeout(done, TO_VANISH_MS) })
