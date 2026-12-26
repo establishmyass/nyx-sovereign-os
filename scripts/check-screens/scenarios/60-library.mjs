@@ -65,7 +65,9 @@ export default async function ({ page, api, answer, until }) {
     await page.sees('Your link')
     await page.shot('67-link')
     await page.press('Done')
-    await page.open('/library')
+    // The way there is on the Memory page.
+    await page.open('/memory')
+    await page.press('Library', 'main')
     await page.sees('Shared')
     await page.shot('68-library')
   }
