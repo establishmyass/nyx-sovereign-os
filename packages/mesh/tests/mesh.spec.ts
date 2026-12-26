@@ -32,7 +32,7 @@ describe('@nyx-os/mesh', () => {
 
     const mesh = await kernel.mount(new NyxMeshService({ dbPath: ':memory:' }))
     await http.listen()
-    expect(tools.list().length).toBe(5)
+    expect(tools.list().length).toBe(4)
 
     const unauth = await fetch(`${http.baseUrl}/nyx/mesh/heartbeat`, {
       method: 'POST',

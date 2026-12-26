@@ -418,21 +418,13 @@ export class NyxSentinelService extends BaseNyxService {
         const activeTaint = this.taintTracker.inspectSession(sessionId)
         // Thirty minutes count for the same kind of step on the same site, and not for all that this tool can do.
         // Every payment is about something else, so no yes to one covers the next.
-        const highRiskHomeDomain = req.toolName === 'mesh_iot_control'
-          && String(req.args.mode ?? '') !== 'list_states'
-          && String(req.args.mode ?? '') !== 'get_state'
-          && /^(?:lock|alarm_control_panel|scene|script|automation|cover|garage|input_boolean|input_button)$/i.test(String(req.args.domain ?? ''))
         const highRiskToolChange = req.toolName === 'forge_create_tool'
           || req.toolName === 'mcp_connect_server'
           || (req.toolName === 'forge_toggle_tool' && req.args.enabled === true)
         const isOnce = ownGroup === undefined
-          ? (this.touches(req.toolName, 'money', 'lasting') || highRiskHomeDomain || highRiskToolChange)
+          ? (this.touches(req.toolName, 'money', 'lasting') || highRiskToolChange)
           : ownGroup.isOnce === true
-        const scopedTarget = req.toolName === 'mesh_iot_control'
-          ? `${String(req.args.domain ?? '').trim()}.${String(req.args.service ?? '').trim()}:${String(req.args.entityId ?? '').trim()}`
-          : req.toolName === 'forge_toggle_tool'
-            ? String(req.args.name ?? req.args.toolName ?? req.args.id ?? '').trim()
-            : ''
+        const scopedTarget = req.toolName === 'forge_toggle_tool' ? String(req.args.name ?? req.args.toolName ?? req.args.id ?? '').trim() : ''
         const baseKind = ownGroup === undefined
           ? (isOnce || scopedTarget === '' ? req.toolName : `${req.toolName}:${scopedTarget}`)
           : `${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()
@@ -469,7 +461,7 @@ export class NyxSentinelService extends BaseNyxService {
           }
         } else if (activeTaint !== undefined && this.taintTracker.hasPrivateAccess(sessionId)) {
           if (!leaseActive && (isExternalEgressSinkTool(req.toolName, req.args) || this.touches(req.toolName, 'others', 'money', 'devices')) && !isMinor) {
-            const what = req.toolName === 'mesh_iot_control' ? 'change something at home. Check that you want it' : this.touches(req.toolName, 'devices') ? 'do something on another device. Check that you want it, and that it holds nothing private' : 'send something out. Check that it holds nothing private'
+            const what = this.touches(req.toolName, 'devices') ? 'do something on another device. Check that you want it, and that it holds nothing private' : 'send something out. Check that it holds nothing private'
             return this.handleAskHold(req, 'camel-trifecta-ask', all(`She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${what}.`), next, isOnce ? once : req.toolName)
           }
           const others = tool?.seenByOthers?.(req.args)

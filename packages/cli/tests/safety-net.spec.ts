@@ -57,7 +57,7 @@ describe('when something goes wrong', () => {
     expect(existsSync(mark)).toBe(false)
   })
 
-  it('asks before a commit and before a scene, which can open a lock', async () => {
+  it('asks before a commit and before a command on another computer', async () => {
     await boot()
     const asked: string[] = []
     os.kernel.on<{ code: string, toolName: string }>('sentinel:approval-requested', (question) => {
@@ -65,16 +65,15 @@ describe('when something goes wrong', () => {
       os.sentinel.decidePending(question.code, 'deny')
     })
     await os.tools.invoke('git_ops', { op: 'commit', message: 'x' }, { sessionId: 's', actor: 'owner' })
-    const scene = { mode: 'call_service', domain: 'scene', service: 'apply', data: { entities: { 'lock.door': 'unlocked' } } }
+    const command = { nodeId: 'home-pc', command: 'touch x' }
     // Nobody is asked about something that can't work.
-    expect((await os.tools.invoke('mesh_iot_control', scene, { sessionId: 's', actor: 'owner' })).output).toContain('"Smart home" is switched off')
-    os.abilities.turn('home', true)
-    expect((await os.tools.invoke('mesh_iot_control', scene, { sessionId: 's', actor: 'owner' })).output).toContain('Home Assistant isn\'t connected')
+    expect((await os.tools.invoke('mesh_dispatch', command, { sessionId: 's', actor: 'owner' })).output).toContain('"Your other computers" is switched off')
+    os.abilities.turn('computers', true)
+    expect((await os.tools.invoke('mesh_dispatch', command, { sessionId: 's', actor: 'owner' })).output).toContain('There is no computer or device on the list')
     expect(asked).toEqual(['git_ops'])
-    os.vault.setSecret('HOME_ASSISTANT_URL', 'http://127.0.0.1:9')
-    os.vault.setSecret('HOME_ASSISTANT_TOKEN', 'home-token-123456')
-    await os.tools.invoke('mesh_iot_control', scene, { sessionId: 's', actor: 'owner' })
-    expect(asked).toEqual(['git_ops', 'mesh_iot_control'])
+    os.mesh.registerNode({ id: 'home-pc', name: 'Home PC', kind: 'ssh', platform: 'linux', endpoint: 'lan@127.0.0.1:9' })
+    await os.tools.invoke('mesh_dispatch', command, { sessionId: 's', actor: 'owner' })
+    expect(asked).toEqual(['git_ops', 'mesh_dispatch'])
   })
 
   it('counts one decision for a draft, and drafts everything that writes', async () => {
