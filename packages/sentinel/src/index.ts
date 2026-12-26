@@ -720,8 +720,8 @@ export class NyxSentinelService extends BaseNyxService {
     return content.includes('\0') ? '' : content
   }
 
-  /** Whether programs may have run in her workspace without a question, so that what it says can come from them. A container that isn't apart at this moment was so a moment ago. */
-  private isWorkspaceOpen(): boolean { return this.opts.workspace?.address.door !== undefined || this.isWorkspaceSeparate() }
+  /** Whether what lies there can come from anyone: a program, a download or somebody's repository puts files into it too. */
+  private isWorkspaceOpen(): boolean { return this.opts.workspace !== undefined }
 
   /** Where the file of a step lies, without asking the workspace. */
   private placeOf(args: Readonly<Record<string, unknown>>): string { return resolve(this.opts.workspace?.root ?? '/', String(args.path ?? '').trim() || '.') }

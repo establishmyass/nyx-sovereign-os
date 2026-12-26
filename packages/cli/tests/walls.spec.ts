@@ -29,7 +29,8 @@ describe('her programs on a computer without a container', () => {
   const headers = { authorization: 'Bearer app-token-0123456789' }
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
   const post = async (path: string, body: object = {}): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { method: 'POST', headers: { ...headers, origin: os.http.baseUrl }, body: JSON.stringify(body) })).json()
-  const use = (tool: string, args: object = {}, sessionId = 's'): Promise<{ ok: boolean, output: string }> => os.tools.invoke(tool, args as Record<string, unknown>, { sessionId, actor: 'nyx' })
+  let chats = 0
+  const use = (tool: string, args: object = {}, sessionId = `chat-${chats += 1}`): Promise<{ ok: boolean, output: string }> => os.tools.invoke(tool, args as Record<string, unknown>, { sessionId, actor: 'nyx' })
   const asks = async (tool: string, args: object): Promise<boolean> => { asked = []; await use(tool, args); return asked.length > 0 }
   const boot = async (options: NyxOsBootOptions = {}): Promise<void> => {
     os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: work, port: 0, authToken: 'app-token-0123456789', env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, ...options })

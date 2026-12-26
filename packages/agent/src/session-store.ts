@@ -65,6 +65,8 @@ export interface ScheduledTaskRecord {
   readonly prompt: string
   readonly scheduleKind: ScheduleKind
   readonly trigger?: PlanTrigger
+  /** All that she may use when it runs, because whoever planned it could use no more. */
+  readonly onlyTools?: readonly string[]
   readonly cronExpr?: string
   readonly timezone: string
   readonly intervalMs: number
@@ -270,6 +272,9 @@ export class AgentSessionStore {
     }
     if (!taskNames.has('timezone')) {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
+    }
+    if (!taskNames.has('only_tools')) {
+      this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN only_tools TEXT NOT NULL DEFAULT ''")
     }
   }
 
@@ -523,6 +528,7 @@ export class AgentSessionStore {
     readonly runAt?: number
     readonly title?: string
     readonly trigger?: PlanTrigger
+    readonly onlyTools?: readonly string[]
     readonly now?: number
   }): ScheduledTaskRecord {
     const now = input.now ?? Date.now()
@@ -543,14 +549,15 @@ export class AgentSessionStore {
     if (scheduleKind === 'hook') nextRunAt = NEVER
     const title = input.title?.trim().slice(0, 100) ?? ''
     this.db.prepare(`
-      INSERT INTO scheduled_tasks (id, session_id, title, prompt, schedule_kind, cron_expr, trigger_json, timezone, interval_ms, next_run_at, enabled, last_status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)
-    `).run(id, input.sessionId, title, input.prompt, scheduleKind, input.cronExpr ?? null, input.trigger === undefined ? '' : JSON.stringify(input.trigger), timezone, intervalMs, nextRunAt, now)
+      INSERT INTO scheduled_tasks (id, session_id, title, prompt, schedule_kind, cron_expr, trigger_json, timezone, interval_ms, next_run_at, enabled, last_status, created_at, only_tools)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?)
+    `).run(id, input.sessionId, title, input.prompt, scheduleKind, input.cronExpr ?? null, input.trigger === undefined ? '' : JSON.stringify(input.trigger), timezone, intervalMs, nextRunAt, now, input.onlyTools === undefined ? '' : JSON.stringify(input.onlyTools))
     return {
       id,
       sessionId: input.sessionId,
       title,
       ...(input.trigger === undefined ? {} : { trigger: input.trigger }),
+      ...(input.onlyTools === undefined ? {} : { onlyTools: input.onlyTools }),
       prompt: input.prompt,
       scheduleKind,
       ...(input.cronExpr === undefined ? {} : { cronExpr: input.cronExpr }),
@@ -570,6 +577,7 @@ export class AgentSessionStore {
       const rawKind = asStr(row.schedule_kind)
       const scheduleKind: ScheduleKind = rawKind === 'cron' || rawKind === 'once' || rawKind === 'mail' || rawKind === 'hook' ? rawKind : 'interval'
       const trigger = asStr(row.trigger_json)
+      const onlyTools = asStr(row.only_tools)
       return {
         id: asStr(row.id),
         sessionId: asStr(row.session_id),
@@ -577,6 +585,7 @@ export class AgentSessionStore {
         prompt: asStr(row.prompt),
         scheduleKind,
         ...(trigger === '' ? {} : { trigger: JSON.parse(trigger) as PlanTrigger }),
+        ...(onlyTools === '' ? {} : { onlyTools: JSON.parse(onlyTools) as string[] }),
         ...(cronExpr === undefined ? {} : { cronExpr }),
         timezone: asStr(row.timezone) || 'UTC',
         intervalMs: asNum(row.interval_ms),
