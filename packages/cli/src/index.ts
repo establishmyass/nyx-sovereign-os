@@ -6,14 +6,14 @@
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
-import { FamilyWorkerOrchestrator, NyxAgentService, type ChatAudience } from '@nyx-os/agent'
+import { NyxAgentService, type ChatAudience } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
-import { NyxChannelsService, createDefaultChannelBus, type ChannelAccessStatus, type PluggableChannelBus } from '@nyx-os/channels'
+import { NyxChannelsService, type ChannelAccessStatus } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import { NyxGoalsService } from '@nyx-os/goals'
 import { CODING_AGENTS, COMPUTER_DRIVERS, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
 import { NyxCodingService } from '@nyx-os/coding'
-import { LocalCompanionController, NyxComputerService } from '@nyx-os/computer'
+import { NyxComputerService } from '@nyx-os/computer'
 import {
   AbilityRegistry,
   CredentialsVault,
@@ -25,7 +25,7 @@ import {
   type SlotMaker,
 } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
-import { GitMarkdownMemoryTree, NyxMemoryService } from '@nyx-os/memory'
+import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxPaymentsService } from '@nyx-os/payments'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
@@ -92,10 +92,6 @@ export interface NyxOsInstance {
   readonly channels: NyxChannelsService
   readonly agent: NyxAgentService
   readonly web: NyxWebService
-  readonly workers: FamilyWorkerOrchestrator
-  readonly memoryTree: GitMarkdownMemoryTree
-  readonly channelBus: PluggableChannelBus
-  readonly companion: LocalCompanionController
   listen(): Promise<void>
   shutdown(): Promise<void>
 }
@@ -237,14 +233,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const payments = await kernel.mount(new NyxPaymentsService({ dbPath: join(dbDir, 'payments.sqlite') }))
   const voice = await kernel.mount(new NyxVoiceService())
   const computer = await kernel.mount(new NyxComputerService())
-  const workers = new FamilyWorkerOrchestrator()
-  const memoryTree = new GitMarkdownMemoryTree(join(homeDir, 'memory-tree'))
-  const channelBus = createDefaultChannelBus({ resolveSecret: name => vault.resolve(name) })
-  const companion = new LocalCompanionController('local-companion', process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux')
-  kernel.provide('workers', workers)
-  kernel.provide('memoryTree', memoryTree)
-  kernel.provide('channelBus', channelBus)
-  kernel.provide('companion', companion)
   const web = await kernel.mount(new NyxWebService({}))
 
   // What fills the slots. Everything before this line works without knowing any of them.
@@ -468,10 +456,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     channels,
     agent,
     web,
-    workers,
-    memoryTree,
-    channelBus,
-    companion,
     listen: async () => {
       // Nobody may put a backup in place under her feet. Where a disk knows no locks, she goes on without.
       try { release = holdHome(homeDir) } catch { release = () => undefined }
@@ -488,7 +472,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     },
     shutdown: async () => {
       sentinel.prepareShutdown()
-      workers.cancelAllActive('System shutting down')
       offApproval()
       offDraft()
       offAuth()

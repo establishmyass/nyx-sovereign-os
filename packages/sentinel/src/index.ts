@@ -89,26 +89,11 @@ export {
   type AutonomyPresetId,
 } from './default-policy.ts'
 export {
-  propagateProvenance,
   quarantineUntrustedContent,
-  stampProvenance,
-  verifyProvenance,
-  type ProvenanceEnvelope,
-  type ProvenanceTrustLevel,
   type QuarantineFieldSpec,
   type QuarantineModelInvoker,
   type QuarantineSchema,
 } from './quarantine.ts'
-export {
-  attenuateCapabilityToken,
-  isCapabilityTokenSignatureValid,
-  mintCapabilityToken,
-  verifyCapabilityToken,
-  type CapabilityCheckRequest,
-  type CapabilityCheckResult,
-  type CapabilityScope,
-  type CapabilityToken,
-} from './agentcap.ts'
 export { sendsOut } from './way-out.ts'
 export {
   RateCircuitBreaker,

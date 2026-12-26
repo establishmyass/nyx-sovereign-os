@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -68,6 +68,16 @@ describe('@nyx-os/kernel', () => {
       const out = await tools.invoke('echo_secret', { text: 'token=sk-nyx-secret-9988776655' }, { sessionId: 's1', actor: 'test' })
       expect(out.ok).toBe(true)
       expect(out.output).toBe('token=[REDACTED]')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('hides the key of its own file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nyx-vault-key-'))
+    try {
+      const vault = new CredentialsVault({ homeDir: dir })
+      expect(vault.redact(`leaked=${readFileSync(join(dir, '.master.key'), 'utf8').trim()}`)).toBe('leaked=[REDACTED]')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
