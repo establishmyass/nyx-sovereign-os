@@ -3,3 +3,13 @@ export { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './
 export { LOOKING_OPS, createBrowserTool, type BrowserToolHooks } from './tool.ts'
 export { effectOf, namesPrice, stricter, type Effect } from './effects.ts'
 export { BrowserAwayError, type BrowserAddress } from './wire.ts'
+
+export {
+  EgoTaskSpaceManager,
+  buildCompactAXTree,
+  keyboardPasteShortcut,
+  type CompactAXNode,
+  type RawCdpAXNode,
+  type TakeoverState,
+  type TaskSpaceCheckpoint,
+} from './ego-bridge.ts'
