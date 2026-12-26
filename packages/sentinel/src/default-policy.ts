@@ -26,7 +26,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'ask-first',
     label: 'Ask me first',
-    summary: 'Confirm before running commands, changing files, sending messages, or touching money/devices.',
+    summary: 'She asks before she runs commands, changes files, sends messages, or touches money and devices.',
     policy: {
       commands: 'ask',
       files: 'ask',
@@ -42,7 +42,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'approve-for-me',
     label: 'Approve for me',
-    summary: 'Auto-approve safe local commands, workspace edits, and mailbox sorting; ask before external sends, logins, or money.',
+    summary: 'She works in her own workspace and sorts your mail by herself. She asks before commands on the computer itself, messages, sign-ins, new tools and money.',
     policy: {
       commands: 'allow',
       files: 'ask',
@@ -58,7 +58,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'turbo',
     label: 'Turbo',
-    summary: 'Run commands, edit files, manage tools, and send routine messages autonomously; still ask before spending money or controlling other computers.',
+    summary: 'She runs commands, changes files, adds tools and sends messages by herself. She asks before money, sign-ins and your other computers.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -74,8 +74,8 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'full-access',
     label: 'Full access',
-    summary: 'Maximum autonomy across commands, files, messages, accounts, and linked computers (catastrophic guardrails & self-approval lock still hold).',
-    warning: 'Full access allows autonomous external messaging, logins, and computer control. Only enable on trusted setups.',
+    summary: 'She does nearly everything by herself, also sign-ins and your other computers. She asks before money, and a few dangerous commands stay blocked.',
+    warning: 'She can then write to others, sign in for you and control your computers without a question.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -230,7 +230,9 @@ export function readPolicy(settings: { get(name: string): unknown }, isSeparate:
   return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside, isHidden, whenSeparate }) => {
     const hers = isSeparate ? whenSeparate : undefined
     const isOpen = hers !== undefined || (isOutside === true && mayGo)
-    const presetChoice = isHidden === true ? undefined : preset?.policy[id]
+    const presetChoice = isHidden === true ? undefined
+      // Without a container around them, commands reach everything that is the owner's.
+      : preset?.id === 'approve-for-me' && id === 'commands' && !isSeparate ? 'ask' : preset?.policy[id]
     return {
       id,
       label: typeof hers === 'object' ? hers.label : label,
