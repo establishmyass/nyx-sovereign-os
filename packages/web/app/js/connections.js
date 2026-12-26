@@ -12,6 +12,7 @@ import { toolsGroup } from './own-tools.js'
 import { group, nothing, page, row } from './parts.js'
 import { pluginScreen, pluginsPart } from './plugins.js'
 import { skillsPart } from './skills.js'
+import { telegramScreen } from './telegram.js'
 
 /** @type {Record<string, string>} */
 const APPS = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu' }
@@ -34,6 +35,7 @@ export function connectionsScreen() {
   const id = params.get('id')
   if (id !== null) return pluginScreen(id)
   const chosen = params.get('part') ?? 'apps'
+  if (chosen === 'telegram') return telegramScreen()
   const [, , about, open] = PARTS[Object.hasOwn(PARTS, chosen) ? chosen : 'apps'] ?? []
   const part = /** @type {() => { el: HTMLElement, close: () => void }} */ (open)()
   const { el } = page({ title: 'Connections', back: '/', ...(about === undefined ? {} : { about }) },
@@ -69,7 +71,7 @@ function appsPart() {
   }
 
   /** @param {any} app */
-  const openApp = app => app.channel === 'telegram' && (!app.connected || app.allowedCount === 0) ? go('/what-works?step=telegram') : !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
+  const openApp = app => app.channel === 'telegram' && (!app.connected || app.allowedCount === 0) ? go('/connections?part=telegram') : !app.connected || STEPS[app.channel] === undefined ? connectApp(app) : chooseFrom({ title: APPS[app.channel] ?? '', options: [
     ['edit', 'Change the token or the accounts', () => connectApp(app)],
     ['trash', 'Disconnect', async () => {
       if (await ask({ title: `Disconnect ${APPS[app.channel]}?`, about: 'She forgets the token and no longer answers there. Your chats stay.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/chat-app', { channel: app.channel, remove: true }) })) await refresh()
