@@ -994,3 +994,10 @@ export class NyxForgeService extends BaseNyxService {
     return this.store.delete(name)
   }
 }
+
+export {
+  McpToolPinStore,
+  computeToolDefinitionHash,
+  type McpRugPullFinding,
+  type McpToolPinRecord,
+} from './mcp-pinning.ts'
