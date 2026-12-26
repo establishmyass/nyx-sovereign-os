@@ -17,7 +17,7 @@ import type { NyxRouterService } from '@nyx-os/router'
 import { SEARCH_SLOT, searchChoices, trySearch, trySearchKey, type SearchMaker, type SearchTrial } from '@nyx-os/slots'
 import { testDomain } from './app-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, type ModelChoiceId } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, tiersOf, type ModelChoiceId } from './model-choice.ts'
 import { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
 
 /** `untried`: it is set, and nobody has tried it. `missing`: it isn't set up. */
@@ -239,7 +239,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     post('/api/setup/key', async (body) => {
       const name = text(body.name)
       const value = text(body.value)
-      const pair = PROVIDER_TIERS.find(item => item.key === name)
+      const pair = tiersOf(router()).find(item => item.key === name)
       if (pair === undefined && !searchChoices(searchSlot().makers).some(item => item.name === name)) throw new RequestError('That key can\'t be set here.')
       if (value === '') throw new RequestError(name.endsWith('_URL') ? 'Write the address first.' : 'Paste the key first.')
       if (/\s/.test(value)) throw new RequestError('A key has no spaces in it. Copy it again.')

@@ -6,6 +6,7 @@
 import type { NyxAgentService } from '@nyx-os/agent'
 import type { Disposer, NyxHttpServer, NyxKernel, SettingsStore } from '@nyx-os/kernel'
 import type { LearnedRecord, NyxMemoryService, PersonaProfilePatch } from '@nyx-os/memory'
+import type { NyxRouterService } from '@nyx-os/router'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { OWNER } from './version-routes.ts'
 
@@ -69,6 +70,7 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const sessionId = text(body.sessionId)
       const asked = agent().listMessages(sessionId, 2, Number(body.messageId) || undefined).findLast(message => message.role === 'user')
       const about = body.always === true ? '' : (asked?.content.split('\n\n[Attached Document: ')[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 100)
+      kernel.get<NyxRouterService>('router')?.noteVerdict(sessionId, 'corrected')
       return { item: show(memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId }, OWNER).record) }
     }),
     post('/api/learned/look-back', (body) => {

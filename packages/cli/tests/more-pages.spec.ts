@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
+import { settleOldRoutes } from '../../web/src/model-choice.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 describe('the pages for more providers, saved keys and the log', () => {
@@ -71,6 +73,48 @@ describe('the pages for more providers, saved keys and the log', () => {
     expect(await post('/api/models/remove', { id: 'own-at-home' })).toMatchObject({ ok: true, changed: 5 })
     expect(os.vault.listVaultKeys()).toEqual([])
     expect((await get('/api/nyx')).models).toMatchObject({ choice: 'mixed', thinksWith: 'DeepSeek' })
+  })
+
+  it('says which model did her last work and why, how long she thinks, and whether she learns', async () => {
+    expect(await get('/api/models')).toMatchObject({ learns: true, lately: [] })
+    expect((await post('/api/models/effort', { id: 'coordinator', effort: 'endless' })).ok).toBe(false)
+    expect((await post('/api/models/effort', { id: 'nobody', effort: 'low' })).ok).toBe(false)
+    await post('/api/models/effort', { id: 'coordinator', effort: 'high' })
+    expect(await workOf('coordinator')).toMatchObject({ effort: 'high', isUsual: true })
+    expect((await get('/api/nyx')).models.choice).toBe('mixed')
+    await os.agent.chat({ message: 'Hi', sessionId: 's' })
+    expect((await get('/api/models')).lately).toMatchObject([{ work: 'Talking with you', effort: 'high', why: 'The usual one for this work.' }])
+    await post('/api/learned/correct', { rule: 'Shorter, please', sessionId: 's' })
+    expect(os.router.recentRuns(1)[0]?.verdict).toBe('corrected')
+    expect(await post('/api/models/learns', { on: false })).toMatchObject({ learns: false })
+    expect((await get('/api/models')).learns).toBe(false)
+  })
+
+  it('follows the newest version of a model that a choice stands for, and leaves one alone that was named', async () => {
+    os.vault.setSecret('ANTHROPIC_API_KEY', 'ant-test-key')
+    await post('/api/nyx/model', { provider: 'anthropic', choice: 'mixed' })
+    os.router.setRoleRoute('coder', { primaryRoute: 'anthropic/claude-opus-5-5' })
+    os.kernel.emit('llm:models', os.llm.knowModels('anthropic', [{ id: 'claude-opus-7', name: 'Claude Opus 7' }, { id: 'claude-opus-5-5' }], Date.now()))
+    expect(await workOf('architect')).toMatchObject({ route: 'anthropic/claude-opus-7', model: 'Claude Opus 7', isUsual: true })
+    expect(await workOf('coder')).toMatchObject({ route: 'anthropic/claude-opus-5-5', isUsual: false })
+    await post('/api/models/work', { id: 'coder', route: '' })
+    expect((await get('/api/nyx')).models.choice).toBe('mixed')
+    await post('/api/nyx/model', { choice: 'best' })
+    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-opus-7')
+  })
+
+  it('knows the choice of a home from before, and leaves models alone that were chosen one by one', () => {
+    const settle = (routes: Record<string, string>): boolean[] => {
+      for (const [role, primaryRoute] of Object.entries(routes)) os.router.setRoleRoute(role as 'coder', { primaryRoute })
+      const db = new DatabaseSync(join(folder, 'home', 'state', 'router.sqlite'))
+      db.exec('UPDATE role_routes SET by_hand = NULL')
+      db.close()
+      settleOldRoutes(os.router)
+      return Object.keys(routes).map(role => os.router.listRoleRoutes().find(entry => entry.role === role)?.isByHand ?? true)
+    }
+    const mixed = { coordinator: 'anthropic/claude-sonnet-5-5', companion: 'anthropic/claude-sonnet-5-5', coder: 'anthropic/claude-sonnet-5-5', architect: 'anthropic/claude-opus-5-5', researcher: 'anthropic/claude-opus-5-5' }
+    expect(settle(mixed)).toEqual([false, false, false, false, false])
+    expect(settle({ ...mixed, coder: 'zai/glm-5.4' })).toEqual([true, true, true, true, true])
   })
 
   it('takes a key for a provider that she knows, and lets a tired one work again', async () => {
