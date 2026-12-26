@@ -11,7 +11,7 @@ import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 /** They make a draft or ask from inside, so no rule names them. */
 const ASKS_BY_ITSELF = ['calendar_draft', 'calendar_remove', 'draft_stage', 'mail_draft']
 const ONLY_LOOKS = [
-  'channel_list', 'data_query', 'draft_list', 'forge_health_audit', 'forge_list_tools', 'fs_list', 'fs_search', 'goal_list', 'memory_commitment_list', 'mesh_list_nodes',
+  'channel_list', 'data_query', 'draft_list', 'fs_list', 'fs_search', 'goal_list', 'memory_commitment_list', 'mesh_list_nodes',
   'pulse_status', 'router_fleet_status', 'router_status', 'sentinel_status', 'skill_list', 'skill_read', 'tool_search', 'vault_status',
 ]
 /** What they change is hers or the owner's own, and stays here. What a helper, a plan or a goal does then has the rules of each step. */
@@ -49,7 +49,7 @@ describe('what she knows about her own tools', () => {
     await boot(env)
     switchAllOn()
     const names = new Set(all().map(tool => tool.name))
-    const isKnown = (name: string): boolean => names.has(name) || name.startsWith('custom_')
+    const isKnown = (name: string): boolean => names.has(name)
     /** Every word that is written like a tool: its beginning is one of theirs. */
     const strangers = (text: string): string[] => (text.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []).filter(word => areaOf(word) !== undefined && !isKnown(word))
     for (const tool of all()) {
@@ -152,19 +152,16 @@ describe('what she knows about her own tools', () => {
     expect(os.forge.listDrafts()).toEqual([])
   })
 
-  it('can use a tool that she made in her very next step', async () => {
-    const model = await startDeepSeekStandin({ replies: [
-      { toolCalls: [{ name: 'forge_create_tool', arguments: { name: 'custom_count_lines', description: 'Counts the lines of a file.', kind: 'shell-template', parametersJson: '{"file":{"type":"string","required":true}}', specJson: '{"command":"wc -l {{file}}"}' } }] },
-      { content: 'Made.' },
-    ] })
+  it('can use what her last step brought, such as a plugin, in her very next one', async () => {
+    const model = await startDeepSeekStandin({ replies: [{ toolCalls: [{ name: 'bring_more', arguments: {} }] }, { content: 'Added.' }] })
     try {
       await boot({ DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl })
-      switchAllOn()
-      os.kernel.require<SettingsStore>('settings').set('policy', { tools: 'allow' })
-      await os.agent.chat({ sessionId: 's', message: 'Make yourself a tool that counts lines' })
+      const bring = (name: string, execute: () => string): void => { os.tools.register(defineTool({ name, description: 'Counts what a shop has.', parameters: {}, execute })) }
+      bring('bring_more', () => { bring('mcp_shop_count', () => '3'); return 'Added.' })
+      await os.agent.chat({ sessionId: 's', message: 'Add the shop' })
       const names = (index: number): string[] => (model.requests[index]?.tools ?? []).map(tool => tool.function.name)
-      expect(names(0)).not.toContain('custom_count_lines')
-      expect(names(1)).toContain('custom_count_lines')
+      expect(names(0)).not.toContain('mcp_shop_count')
+      expect(names(1)).toContain('mcp_shop_count')
     } finally {
       await model.close()
     }
@@ -173,10 +170,10 @@ describe('what she knows about her own tools', () => {
   it('starts without what most people never need, tells her that it exists, and switches it on by itself when it is connected', async () => {
     await boot()
     const isOn = (): string[] => os.abilities.list().filter(({ id }) => os.abilities.isOn(id)).map(({ id }) => id)
-    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'own-tools', 'computers'])
+    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'computers'])
     expect(isOn()).not.toContain('computers')
     const names = all().map(tool => tool.name)
-    expect(names.filter(name => /^(?:forge_|ssh_|mesh_|custom_)/.test(name))).toEqual([])
+    expect(names.filter(name => /^(?:ssh_|mesh_)/.test(name))).toEqual([])
     const text = (await use('tool_search')).output
     expect(text).toMatch(/## Switched off\n(?:- .*\n)*- Your other computers: Runs commands/)
     expect(text).toContain('under Settings, What she can do')
@@ -195,14 +192,14 @@ describe('what she knows about her own tools', () => {
   it('keeps what an owner used before this version, once, and only that', async () => {
     await boot()
     os.sentinel.recordAudit({ sessionId: 's', toolName: 'ssh_exec', decision: 'approval-approve', reason: 'x' })
-    os.sentinel.recordAudit({ sessionId: 's', toolName: 'forge_create_tool', decision: 'approval-deny', reason: 'x' })
-    os.sentinel.recordAudit({ sessionId: 's', toolName: 'forge_list_tools', decision: 'allow', reason: 'x' })
+    os.sentinel.recordAudit({ sessionId: 's', toolName: 'coding_agent', decision: 'approval-deny', reason: 'x' })
+    os.sentinel.recordAudit({ sessionId: 's', toolName: 'coding_agent_status', decision: 'allow', reason: 'x' })
     // As a home from before looks: the setting isn't there yet.
     os.kernel.require<SettingsStore>('settings').set('abilitiesSeen', undefined)
     await os.shutdown()
     await boot()
     expect(os.abilities.isOn('computers')).toBe(true)
-    expect(os.abilities.isOn('own-tools')).toBe(false)
+    expect(os.abilities.isOn('coding-agents')).toBe(false)
     os.abilities.turn('computers', false)
     await os.shutdown()
     await boot()

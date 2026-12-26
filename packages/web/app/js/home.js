@@ -2,7 +2,7 @@
 
 import { call, newKey } from './api.js'
 import { chatRow, helperRow, home, isLoaded, loadHome, onHome, searchChats } from './chats.js'
-import { chooseFrom, go, h, icon, iconButton } from './dom.js'
+import { ask, chooseFrom, go, h, icon, iconButton } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
@@ -35,6 +35,28 @@ export const createSomething = () => chooseFrom({
     ['memory', 'Memory', () => go('/memory?new=1'), { sub: 'Something that she should know about you' }],
   ],
 })
+
+/**
+ * What an update took away. It stands there until the owner closes it.
+ * @param {{ kind: string, words: string, tools?: { name: string, about: string, does: string }[] }} item @param {() => unknown} refresh
+ */
+function changeCard({ kind, words, tools = [] }, refresh) {
+  const told = () => call('/api/setup/hide', { kind })
+  const names = h('small', { dir: 'auto' }, words)
+  const showTools = async () => {
+    const wantsSkill = await ask({
+      title: 'Tools she made have stopped',
+      about: h('div.stack', {}, h('p', {}, 'She no longer runs tools made from a template. A skill, or a script in her workspace, does the same. This is what they did:'),
+        tools.map(({ name, about, does }) => h('div', { dir: 'auto' }, h('b', {}, name), h('p', {}, about), h('div.code', {}, h('pre', {}, h('code', {}, does)))))),
+      action: 'Ask her for a skill', submit: told,
+    })
+    if (wantsSkill) startChat(`${t('Write a skill for each of these, or a script in your workspace:')}\n${tools.map(({ name, about, does }) => `- ${name}: ${about}\n  ${does.replaceAll('\n', '\n  ')}`).join('\n')}`)
+  }
+  const line = kind === 'stopped-tools'
+    ? h('button.row', { type: 'button', onclick: showTools }, h('span.dotted.busy'), h('span.main', {}, h('b', {}, 'Tools she made have stopped'), names, h('small', {}, 'A skill, or a script in her workspace, does the same.')))
+    : h('a.row', { href: '/helpers', data: { nav: '1' } }, h('span.dotted.busy'), h('span.main', {}, h('b', {}, 'Helpers think with the usual AI model now'), names, h('small', {}, 'Until now that was the one on your own computer.')))
+  return h('div.card.with-end', {}, line, iconButton('close', 'Leave this out', () => { void told().catch(() => undefined).then(refresh) }))
+}
 
 export function homeScreen() {
   const herFace = face(132)
@@ -90,6 +112,7 @@ export function homeScreen() {
   async function showNotice() {
     const { notice: item } = await call('/api/setup/notice').catch(() => ({ notice: null }))
     if (item === null || !el.isConnected) { notice.replaceChildren(); return }
+    if (item.kind === 'stopped-tools' || item.kind === 'moved-helpers') { notice.replaceChildren(changeCard(item, showNotice)); return }
     const [title, words] = item.kind === 'broken' ? [BROKEN[item.step] ?? 'What works', item.words]
       : item.kind === 'missing' ? ['She needs an AI model first', 'It takes a few minutes, one step at a time.']
       : item.kind === 'look' ? ['See what works', 'New: she tries every connection for real, and shows what is missing.'] : ['Finish setting her up', 'See what works, and what she still needs.']
