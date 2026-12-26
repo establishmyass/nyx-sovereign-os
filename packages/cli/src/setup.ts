@@ -424,6 +424,13 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     if (selected.warning) {
       say(`! Warning: ${selected.warning}`)
     }
+    if (chosen !== undefined && chosen.id !== currentPreset) {
+      const existing = typeof settings.get('policy') === 'object' && settings.get('policy') !== null
+        ? settings.get('policy') as Record<string, unknown>
+        : {}
+      const preserved = existing['own-requests'] === 'deny' ? { 'own-requests': 'deny' } : {}
+      settings.set('policy', preserved)
+    }
     settings.set('autonomyPreset', selected.id)
     settings.set(OUTSIDE_SETTING, selected.id === 'turbo' || selected.id === 'full-access' ? 'go' : 'ask')
     record.pass('asks')

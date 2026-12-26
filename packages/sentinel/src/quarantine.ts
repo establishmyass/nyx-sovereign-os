@@ -39,6 +39,52 @@ export type QuarantineModelInvoker = (prompt: {
   readonly user: string
 }) => Promise<string>
 
+const HEX_SHA256 = /^[0-9a-f]{64}$/
+
+const TRUST_RANK: Readonly<Record<ProvenanceTrustLevel, number>> = {
+  'owner': 2,
+  'verified-internal': 1,
+  'untrusted-external': 0,
+}
+
+function isValidTrustLevel(value: unknown): value is ProvenanceTrustLevel {
+  return typeof value === 'string' && Object.hasOwn(TRUST_RANK, value)
+}
+
+function assertSigningSecret(signingSecret: string): void {
+  if (typeof signingSecret !== 'string' || signingSecret.trim().length === 0) {
+    throw new Error('Provenance signing secret must be a non-empty string.')
+  }
+}
+
+function canonicalJson(value: unknown, seen = new WeakSet<object>()): string {
+  if (value === null || value === undefined) return 'null'
+  if (typeof value !== 'object') {
+    const encoded = JSON.stringify(value)
+    return encoded === undefined ? 'null' : encoded
+  }
+  if (seen.has(value)) {
+    throw new Error('Cannot canonicalize circular provenance payload.')
+  }
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map(item => (item === undefined || typeof item === 'function' || typeof item === 'symbol' ? 'null' : canonicalJson(item, seen))).join(',')}]`
+    }
+    const rec = value as Record<string, unknown>
+    const keys = Object.keys(rec).sort()
+    const entries: string[] = []
+    for (const k of keys) {
+      const v = rec[k]
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue
+      entries.push(`${JSON.stringify(k)}:${canonicalJson(v, seen)}`)
+    }
+    return `{${entries.join(',')}}`
+  } finally {
+    seen.delete(value)
+  }
+}
+
 function canonicalDigestInput(parts: {
   readonly payload: unknown
   readonly trustLevel: ProvenanceTrustLevel
@@ -47,7 +93,7 @@ function canonicalDigestInput(parts: {
   readonly taintChain: readonly string[]
   readonly issuedAt: number
 }): string {
-  return JSON.stringify([
+  return canonicalJson([
     parts.trustLevel,
     parts.originBotId,
     parts.originTool,
@@ -76,7 +122,14 @@ export function stampProvenance<T>(
   },
   signingSecret: string,
 ): ProvenanceEnvelope<T> {
+  assertSigningSecret(signingSecret)
+  if (!isValidTrustLevel(meta.trustLevel)) {
+    throw new Error(`Invalid provenance trustLevel "${String(meta.trustLevel)}".`)
+  }
   const issuedAt = meta.now ?? Date.now()
+  if (typeof issuedAt !== 'number' || !Number.isFinite(issuedAt)) {
+    throw new Error('Provenance issuedAt timestamp must be a finite number.')
+  }
   const taintChain = [...(meta.taintChain ?? []), `${meta.originBotId}:${meta.originTool}`]
   const signature = signEnvelope(
     signingSecret,
@@ -102,31 +155,37 @@ export function stampProvenance<T>(
 
 /** Verify that a ProvenanceEnvelope has not been altered or stripped in transit. */
 export function verifyProvenance<T>(envelope: ProvenanceEnvelope<T>, signingSecret: string): boolean {
-  const expected = signEnvelope(
-    signingSecret,
-    canonicalDigestInput({
+  if (typeof signingSecret !== 'string' || signingSecret.trim().length === 0) return false
+  if (typeof envelope !== 'object' || envelope === null) return false
+  if (typeof envelope.signature !== 'string' || !HEX_SHA256.test(envelope.signature)) return false
+  if (!isValidTrustLevel(envelope.trustLevel)) return false
+  if (typeof envelope.originBotId !== 'string' || typeof envelope.originTool !== 'string') return false
+  if (!Array.isArray(envelope.taintChain) || !envelope.taintChain.every(item => typeof item === 'string')) return false
+  if (typeof envelope.issuedAt !== 'number' || !Number.isFinite(envelope.issuedAt)) return false
+
+  let digestInput: string
+  try {
+    digestInput = canonicalDigestInput({
       payload: envelope.payload,
       trustLevel: envelope.trustLevel,
       originBotId: envelope.originBotId,
       originTool: envelope.originTool,
       taintChain: envelope.taintChain,
       issuedAt: envelope.issuedAt,
-    }),
-  )
+    })
+  } catch {
+    return false
+  }
+  const expected = signEnvelope(signingSecret, digestInput)
   const a = Buffer.from(envelope.signature, 'hex')
   const b = Buffer.from(expected, 'hex')
-  return a.length === b.length && a.length > 0 && timingSafeEqual(a, b)
-}
-
-const TRUST_RANK: Readonly<Record<ProvenanceTrustLevel, number>> = {
-  'owner': 2,
-  'verified-internal': 1,
-  'untrusted-external': 0,
+  return a.length === 32 && b.length === 32 && timingSafeEqual(a, b)
 }
 
 /**
  * Propagate provenance across a sub-bot boundary: the resulting trust level is
  * strictly the minimum (most untrusted) of all input envelopes, and taint chains merge.
+ * Passing zero input envelopes fails closed to `'untrusted-external'`.
  */
 export function propagateProvenance<T>(
   derivedPayload: T,
@@ -134,8 +193,9 @@ export function propagateProvenance<T>(
   relay: { readonly botId: string; readonly toolName: string; readonly now?: number },
   signingSecret: string,
 ): ProvenanceEnvelope<T> {
-  let lowest: ProvenanceTrustLevel = 'verified-internal'
-  const mergedChain: string[] = []
+  assertSigningSecret(signingSecret)
+  let lowest: ProvenanceTrustLevel = inputs.length === 0 ? 'untrusted-external' : 'verified-internal'
+  const mergedChain: string[] = inputs.length === 0 ? ['empty-provenance-inputs'] : []
   for (const env of inputs) {
     if (!verifyProvenance(env, signingSecret)) {
       lowest = 'untrusted-external'
@@ -195,14 +255,15 @@ export async function quarantineUntrustedContent(
   const rec = parsed as Record<string, unknown>
   const validated: Record<string, string | number | boolean> = {}
   for (const [key, spec] of Object.entries(schema.fields)) {
-    const val = rec[key]
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    const val = Object.hasOwn(rec, key) ? rec[key] : undefined
     if (val === undefined || val === null) {
       if (spec.required === true) {
         throw new Error(`Quarantine schema "${schema.name}" missing required field "${key}".`)
       }
       continue
     }
-    if (typeof val !== spec.type) {
+    if (typeof val !== spec.type || (spec.type === 'number' && !Number.isFinite(val as number))) {
       throw new Error(`Quarantine schema "${schema.name}" field "${key}" expected ${spec.type}, got ${typeof val}.`)
     }
     if (typeof val === 'string' && spec.maxLength !== undefined && val.length > spec.maxLength) {

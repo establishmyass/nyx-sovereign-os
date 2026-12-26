@@ -237,10 +237,16 @@ export function isExternalEgressSinkTool(toolName: string, args?: Readonly<Recor
   return EXTERNAL_EGRESS_SINK_PATTERN.test(toolName)
 }
 
+const LOW_RISK_IOT_DOMAINS = new Set(['light', 'fan', 'media_player'])
+
 /** Steps that hardly carry anything away. They need a question only while outside text is fresh, and only when she also read something private. */
 export function isMinorStep(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
-  return toolName === 'mesh_iot_control'
-    || (toolName === 'bash_exec' && isLookOnlyCommand(args.command))
+  if (toolName === 'mesh_iot_control') {
+    const mode = String(args.mode ?? '')
+    if (mode === 'list_states' || mode === 'get_state') return true
+    return LOW_RISK_IOT_DOMAINS.has(String(args.domain ?? '').toLowerCase())
+  }
+  return (toolName === 'bash_exec' && isLookOnlyCommand(args.command))
     || (toolName === 'process_manage' && (args.op === 'list' || args.op === 'logs'))
     || (toolName === 'channel_send' && !args.to && !args.targetId)
 }
