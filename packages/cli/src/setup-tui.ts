@@ -232,6 +232,7 @@ export async function interactiveSelect<T extends string>(
     const cleanup = (): void => {
       readStream.off('keypress', onKey)
       readStream.setRawMode(Boolean(wasRaw))
+      readStream.pause()
     }
     const onKey = (_str: string, key: Key): void => {
       if (key.ctrl && key.name === 'c') {
@@ -287,6 +288,7 @@ export async function interactiveConfirm(
     const cleanup = (): void => {
       readStream.off('keypress', onKey)
       readStream.setRawMode(Boolean(wasRaw))
+      readStream.pause()
       output.write('\n')
     }
     const onKey = (str: string, key: Key): void => {
@@ -339,6 +341,7 @@ export async function readMaskedLine(
     const cleanup = (): void => {
       readStream.off('keypress', onKey)
       readStream.setRawMode(Boolean(wasRaw))
+      readStream.pause()
       output.write('\n')
     }
     const onKey = (str: string, key: Key): void => {

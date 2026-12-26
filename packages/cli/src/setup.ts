@@ -408,11 +408,12 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         say(style('  ✓ Owner password and authenticator are active.', 'mint', questions.color))
         const pairs: string[] = []
         for (let i = 0; i < recoveryCodes.length; i += 2) {
-          const left = (recoveryCodes[i] ?? '').padEnd(18)
+          const left = (recoveryCodes[i] ?? '').padEnd(22)
           const right = recoveryCodes[i + 1] ?? ''
           pairs.push(`  ${left}${right}`)
         }
         say(renderCard('Recovery Codes — Save Now (Shown Once)', pairs, 'amber', questions.color))
+        if (questions.isTerminal) await questions.ask('Press Enter once you have saved them')
         return
       } catch (error) {
         say(style(`! ${reasonOf(error)}`, 'crimson', questions.color))
