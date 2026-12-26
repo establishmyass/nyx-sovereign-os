@@ -6,7 +6,7 @@ import { home, loadHome, onHome } from './chats.js'
 import { connectionsScreen } from './connections.js'
 import { startDesktopAlerts } from './desktop.js'
 import { h } from './dom.js'
-import { herName, setLook } from './face.js'
+import { herName, setLook, showEnd } from './face.js'
 import { helpersScreen } from './helpers.js'
 import { herScreen } from './her.js'
 import { homeScreen } from './home.js'
@@ -98,6 +98,7 @@ void navigator.storage?.persist?.()
 
 depth = history.state?.depth ?? 0
 startDesktopAlerts()
+live.on('agent:run', showEnd)
 show()
 live.connect()
 void loadHome()
