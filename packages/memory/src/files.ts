@@ -39,7 +39,15 @@ export interface Shelf<State extends object = object> {
 export interface FileProblem { readonly path?: string, readonly id?: string, readonly line?: string, readonly why: string }
 
 interface Known { readonly path: string, readonly hash: string }
-interface OnDisk { readonly id: string | undefined, readonly path: string, readonly hash: string, readonly stamp: string, readonly why?: string }
+interface OnDisk {
+  readonly id: string | undefined
+  readonly path: string
+  readonly hash: string
+  readonly stamp: string
+  readonly why?: string
+  /** Somebody took its id out. It gets one again, because the history and a deletion for good go by that. */
+  readonly hasNoId?: boolean
+}
 export type FileChange = readonly [path: string, text: string | undefined]
 
 const LONGEST = 200_000
@@ -65,6 +73,8 @@ export class MemoryFiles {
   private timer: NodeJS.Timeout | undefined
   private found: FileProblem[] = []
   private readonly unwritten = new Map<string, FileProblem>()
+  /** Those of them that can never stand in a file as they are now. */
+  private readonly refused = new Set<string>()
 
   constructor(db: DatabaseSync, root: string | undefined) {
     this.db = db
@@ -112,6 +122,8 @@ export class MemoryFiles {
     const known = this.root === undefined ? undefined : this.known(id)
     if (known === undefined || !this.counts || this.stampOf(known.path) === (this.seen.get(known.path)?.stamp ?? '')) return
     const file = this.readFile(known.path, id)
+    // Words that she can't use are still the owner's, so nothing is written over them.
+    if (file?.why !== undefined && !this.blocked.has(id)) { this.blocked.add(id); this.found.push({ path: file.path, why: file.why }) }
     if (file === undefined || file.why !== undefined || file.id !== id || file.hash === known.hash) return
     this.takeIn(id, file)
   }
@@ -194,7 +206,8 @@ export class MemoryFiles {
         else strays.push(other)
       }
       if (file !== undefined && file.hash === rowHash) {
-        if (last?.hash !== file.hash || last.path !== file.path) changes.push(...this.remember(id, file), ...moved(last, file))
+        if (file.hasNoId === true) this.touched.set(id, FOUND)
+        else if (last?.hash !== file.hash || last.path !== file.path) changes.push(...this.remember(id, file), ...moved(last, file))
         continue
       }
       const [fileChanged, rowChanged] = [file?.hash !== last?.hash, rowHash !== last?.hash]
@@ -235,7 +248,8 @@ export class MemoryFiles {
     const { head, text } = this.parse(file.path)
     const times = before === undefined ? this.timesOf(head, file.path) : { created: before.created, updated: Date.now() }
     shelf.put(id, shelf.read(head, text, folderOf(file.path), before?.state), FOUND, times)
-    return [...this.remember(id, file), ...moved(last, file)]
+    const written = this.remember(id, file)
+    return [...(file.hasNoId === true ? [] : written), ...moved(last, file)]
   }
 
   /** A file that somebody put there, without an id of its own. It becomes one of hers. */
@@ -281,6 +295,7 @@ export class MemoryFiles {
     const now = shelf.now(id)
     const last = this.known(id)
     this.unwritten.delete(id)
+    this.refused.delete(id)
     try {
       if (now === undefined) {
         if (last === undefined) return []
@@ -289,13 +304,16 @@ export class MemoryFiles {
         return [gone]
       }
       const hash = hashOf(now.state)
-      if (last?.hash === hash && existsSync(this.place(last.path))) return []
+      if (last?.hash === hash && this.seen.get(last.path)?.hasNoId !== true && existsSync(this.place(last.path))) return []
       const { folder, name, head, text } = shelf.page(now.state)
       const full = writePage({ id, ...head, created: showTime(now.created), updated: showTime(now.updated) }, text)
-      const secret = detectEmbeddedSecret(full)
-      if (secret !== undefined) {
-        this.unwritten.set(id, { id, line: shelf.line(now.state), why: `${HOLDS} ${secret}, so it stands in no file. Take that out, and it gets one.` })
-        return []
+      const why = this.whyNot(shelf, full, folder, hash)
+      if (why !== '') {
+        this.unwritten.set(id, { id, line: shelf.line(now.state), why })
+        this.refused.add(id)
+        if (last === undefined) return []
+        this.db.prepare('DELETE FROM memory_files WHERE id = ?').run(id)
+        return [this.remove(last.path)]
       }
       const path = `${folder}/${[fileName(name), id].filter(Boolean).join('.')}.md`
       this.writeFile(path, full)
@@ -306,6 +324,18 @@ export class MemoryFiles {
       // The index has it, and the next change or the next start tries again.
       this.unwritten.set(id, { id, why: `Its file could not be written: ${error instanceof Error ? error.message : String(error)}` })
       return []
+    }
+  }
+
+  /** Why something can't stand in a file. One that she couldn't read again would be worth nothing. */
+  private whyNot(shelf: Shelf, full: string, folder: string, hash: string): string {
+    const secret = detectEmbeddedSecret(full)
+    if (secret !== undefined) return `${HOLDS} ${secret}, so it stands in no file. Take that out, and it gets one.`
+    try {
+      const { head, text } = readPage(full)
+      return hashOf(shelf.read(head, text, folder, undefined)) === hash ? '' : 'It can\'t be written into a file as it is. Save it anew, and it gets one.'
+    } catch (error) {
+      return `It can't stand in a file. ${error instanceof Error ? error.message : String(error)}`
     }
   }
 
@@ -351,7 +381,7 @@ export class MemoryFiles {
       if (secret !== undefined) return bad(`${HOLDS} ${secret}, so she doesn't read it. Keys belong under Settings, Saved keys.`)
       const shelf = this.shelfOf(id) ?? this.shelfFor(folderOf(path))
       if (shelf === undefined) return bad('She doesn\'t know this folder.')
-      return { id, path, stamp, hash: hashOf(shelf.read(head, text, folderOf(path), id === undefined ? undefined : shelf.now(id)?.state)) }
+      return { id, path, stamp, ...(id !== undefined && head.id !== id ? { hasNoId: true } : {}), hash: hashOf(shelf.read(head, text, folderOf(path), id === undefined ? undefined : shelf.now(id)?.state)) }
     } catch (error) {
       return bad(error instanceof Error ? error.message : String(error))
     }
@@ -384,7 +414,7 @@ export class MemoryFiles {
   private isAllWritten(): boolean {
     const missing = this.shelves.flatMap(shelf => shelf.ids().filter((id) => {
       const now = shelf.now(id)
-      if (now === undefined || this.unwritten.get(id)?.why.startsWith(HOLDS) === true) return false
+      if (now === undefined || this.refused.has(id)) return false
       const path = this.known(id)?.path
       return path === undefined || this.readFile(path, id)?.hash !== hashOf(now.state)
     }))
@@ -396,11 +426,16 @@ export class MemoryFiles {
   /** What stands in the files now, for the history, and which ones it leaves alone. */
   current(): { readonly texts: ReadonlyMap<string, string>, readonly left: ReadonlySet<string> } {
     const texts = new Map<string, string>()
-    const paths = (this.db.prepare('SELECT path FROM memory_files').all() as unknown as Known[]).map(({ path }) => path)
+    const known = this.db.prepare('SELECT id, path FROM memory_files').all() as unknown as (Known & { id: string })[]
     const left = new Set(this.found.flatMap(({ path }) => path === undefined ? [] : [path]))
-    for (const path of paths) {
+    for (const { id, path } of known) {
       if (left.has(path)) continue
-      try { texts.set(path, readFileSync(this.place(path), 'utf8')) } catch { /* It went a moment ago, and the next look sees that. */ }
+      try {
+        const text = readFileSync(this.place(path), 'utf8')
+        // Without its id nobody could find it there again to take it out. The next look puts it back.
+        if (readPage(text).head.id === id) texts.set(path, text)
+        else left.add(path)
+      } catch { /* It went a moment ago, and the next look sees that. */ }
     }
     return { texts, left }
   }

@@ -106,6 +106,39 @@ describe('the history of her memory', () => {
     expect(allTexts()).not.toContain('Paris')
   })
 
+  it('has nothing left of what somebody wrote into a file without its lines at the top, and no empty steps', async () => {
+    const { id } = memory.remember({ content: 'Likes tea', category: 'preference' })
+    memory.remember({ content: 'Rides a bike', category: 'routine' })
+    await memory.settled()
+    await again(() => { const [name = ''] = readdirSync(join(home(), 'preference')); writeFileSync(join(home(), 'preference', name), 'The alarm word is zebrastripe') })
+    expect(await memory.steps(0, 1)).toMatchObject([{ by: 'found', items: [{ id, before: 'Likes tea', after: 'The alarm word is zebrastripe' }] }])
+    memory.forget(id, OWNER)
+    await memory.forgetForGood(id)
+    expect(allTexts()).not.toContain('zebrastripe')
+    expect((await memory.steps(0, 10)).map(({ items }) => items.map(({ after }) => after))).toEqual([['Rides a bike']])
+  })
+
+  it.each(['the name of the last commit', 'the commits'])('deletes for good also when %s got lost, and begins a new history', async (what) => {
+    const { id } = memory.remember({ content: 'The alarm word is zebrastripe', category: 'knowledge' })
+    memory.remember({ content: 'Rides a bike', category: 'routine' })
+    memory.forget(id, OWNER)
+    await memory.settled()
+    if (what === 'the commits') for (const name of readdirSync(join(home(), '.git', 'objects')).filter(part => part !== 'pack')) rmSync(join(home(), '.git', 'objects', name), { recursive: true })
+    else writeFileSync(join(home(), '.git', 'refs', 'heads', 'main'), '')
+    await memory.forgetForGood(id)
+    expect(allTexts()).not.toContain('zebrastripe')
+    expect(await memory.steps(0, 5)).toMatchObject([{ items: [{ after: 'Rides a bike' }] }])
+    expect(readdirSync(home()).filter(name => name.startsWith('.git'))).toEqual(['.git'])
+  })
+
+  it('counts only what is different after going back', async () => {
+    memory.remember({ content: 'Likes tea', category: 'preference' })
+    const [then] = await memory.steps(0, 1)
+    memory.learned.keep({ rule: 'Short answers.', from: 'said', quote: 'short' })
+    expect(await memory.goBack(then!.commit, true, OWNER)).toBe(1)
+    expect(await memory.goBack(then!.commit, true, OWNER)).toBe(0)
+  })
+
   it('finishes a deletion that was cut off', async () => {
     const { id } = memory.remember({ content: 'The alarm word is zebrastripe', category: 'knowledge' })
     memory.forget(id, OWNER)
@@ -131,6 +164,11 @@ describe('the history of her memory', () => {
     await again(() => { rmSync(join(home(), '.git', 'objects'), { recursive: true }); mkdirSync(join(home(), '.git', 'objects')) })
     expect(await memory.steps(0, 5)).toMatchObject([{ items: [{ after: 'Likes coffee' }] }])
     expect(memory.about().hasHistory).toBe(true)
+    // The owner hears where the old one is, and when the name of the last commit is what broke, it is the same.
+    expect(memory.about().problems).toMatchObject([{ path: expect.stringContaining('.git-damaged-') }])
+    await again(() => { writeFileSync(join(home(), '.git', 'refs', 'heads', 'main'), '') })
+    memory.remember({ content: 'Rides a bike', category: 'routine' })
+    expect((await memory.steps(0, 5)).flatMap(({ items }) => items.map(({ after }) => after))).toEqual(['Rides a bike', 'Likes coffee'])
   })
 
   it('works without Git, and says so', async () => {

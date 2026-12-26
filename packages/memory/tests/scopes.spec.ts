@@ -61,6 +61,16 @@ describe('who of the family knows what', () => {
     expect(await use('scout', 'memory_recall', { address: 'spring', full: true })).toMatchObject({ text: 'The secret spring lies behind the old mill in Hue' })
   })
 
+  it('doesn\'t show one what it was before, when that was for fewer', async () => {
+    const { id } = await use(undefined, 'memory_remember', { content: 'The present is a red kite', category: 'episodic', onlyFor: 'me' })
+    const next = await use(undefined, 'memory_supersede', { oldIdOrKey: id, category: 'episodic', content: 'There is a present for Friday', onlyFor: 'me, scout' })
+    for (const args of [{}, { id: next.id }]) {
+      expect(JSON.stringify(await use(undefined, 'memory_history', args))).toContain('red kite')
+      expect(JSON.stringify(await use('scout', 'memory_history', args))).not.toContain('red kite')
+    }
+    expect(await use('scout', 'memory_history', { id: next.id, version: memory.earlier(next.id)[0]!.n })).toContain('isn\'t yours')
+  })
+
   it('names nobody that there isn\'t', async () => {
     expect(await use(undefined, 'memory_remember', { content: 'x y z', onlyFor: 'Bob' })).toContain('There is no helper "Bob"')
   })

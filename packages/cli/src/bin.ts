@@ -110,7 +110,7 @@ async function runMemoryCommand(argv: readonly string[]): Promise<void> {
     await memory.settled()
     const { folder, problems, hasHistory, why } = memory.about()
     console.log(`Her memory is in ${folder}: ${memory.items().length} files.\n${hasHistory ? 'Git keeps its history there.' : `There is no history of it. ${why}`}`)
-    for (const problem of problems) console.log(`  ${problem.path ?? problem.line ?? problem.id ?? ''}: ${problem.why}`)
+    for (const problem of problems) console.log(`  ${problem.path ?? problem.id ?? 'All of them'}: ${problem.why}`)
   } finally {
     await kernel.shutdown()
   }

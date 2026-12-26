@@ -84,15 +84,19 @@ describe('what she learned, and who she is', () => {
   })
 
   it('takes away the pet name that came from the settings of the server, once, and keeps a title beside an old character', () => {
-    const row = (title: string, character: string): void => {
+    const row = (title: string, character: string, isCommandLineFirst = false): void => {
       store.close()
       const db = new DatabaseSync(join(folder, 'memory.sqlite'))
       db.exec("DELETE FROM persona_profile; DELETE FROM memory_notes WHERE name = 'names'")
       db.prepare("INSERT INTO persona_profile VALUES ('default', 'Nyx', ?, ?, 'warm', 5, '', 1)").run(title, character)
       db.close()
+      // It doesn't know the setting, so it can't answer the question.
+      if (isCommandLineFirst) new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192).close()
       store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192, { titleSetting: '亲爱的' })
     }
     row('亲爱的', 'none')
+    expect(store.getPersona().ownerTitle).toBe('')
+    row('亲爱的', 'none', true)
     expect(store.getPersona().ownerTitle).toBe('')
     row('亲爱的', 'warm-companion')
     expect(store.getPersona().ownerTitle).toBe('')
