@@ -165,14 +165,12 @@ The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --p
 
 ## 4. The app
 
-Open `https://<your-domain>/` and sign in (see section 4a). The app has four screens: Chat, Activity, Nyx and Devices.
+Open `https://<your-domain>/` and sign in (see section 4a). The app has four screens: Home, Helpers, Memory and Connections. The gear opens the settings.
 
-- **On Android:** open it in Chrome, go to Devices, and press Install. Then turn on alerts there, so that she can ask you on the lock screen. A short question can be answered on the alert itself. A long one opens the app, because you should see the whole step first.
+- **On Android:** open it in Chrome, go to Settings, and press Install the app. Then turn on alerts there, so that she can ask you on the lock screen. A short question can be answered on the alert itself. A long one opens the app, because you should see the whole step first.
 - **Without a connection:** the chats you opened last stay readable on the device. Messages you write are kept and sent later. Signing out, or removing the device, deletes that copy the next time the app reaches the server.
 - **Share to Nyx:** once installed, she appears in Android's share menu for text, pictures and documents.
 - **For developers:** the app is plain HTML, CSS and JavaScript in `packages/web/app`, with no build step. The server allows no code from anywhere else, and a changed file makes every phone load the new version.
-
-The earlier view at `/cockpit` is gone. Its address leads into the app, which has everything from it that people use.
 
 ### 4a. Sign-in
 

@@ -4,14 +4,13 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeText, type Disposer, type NyxHttpServer } from '@nyx-os/kernel'
 
 // The same place from `src` and from `dist`.
 const APP_DIR = fileURLToPath(new URL('../app', import.meta.url))
-const SOLID_DIST_DIR = fileURLToPath(new URL('../solid-app/dist', import.meta.url))
 
 const TYPES: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -43,7 +42,7 @@ const APP_CSP = [
 ].join('; ')
 
 /** The addresses of the app's own screens. All of them open the same page. */
-export const APP_SCREENS = ['/', '/activity', '/plans', '/memory', '/playbooks', '/library', '/helpers', '/connections', '/settings', '/what-works', '/nyx', '/devices'] as const
+export const APP_SCREENS = ['/', '/activity', '/plans', '/memory', '/library', '/helpers', '/connections', '/settings', '/what-works', '/nyx'] as const
 
 interface AppFile {
   readonly type: string
@@ -80,49 +79,6 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
   const ROOT_ONLY = new Set(['/index.html', '/sw.js', '/manifest.webmanifest'])
   const offline = [...files.keys()].filter(path => !ROOT_ONLY.has(path)).map(path => `/app${path}`)
   const workerBody = Buffer.from(`const VERSION = '${version}'\nconst FILES = ${JSON.stringify(offline)}\nconst SCREENS = ${JSON.stringify(APP_SCREENS)}\n${worker.body.toString('utf8')}`)
-
-  const solidRoutes: Disposer[] = []
-  if (existsSync(join(SOLID_DIST_DIR, 'index.html'))) {
-    const solid = loadAppFiles(SOLID_DIST_DIR)
-    const solidIndex = solid.files.get('/index.html')
-    if (solidIndex !== undefined) {
-      for (const path of ['/next', '/next/'] as const) {
-        solidRoutes.push(http.register({
-          kind: 'exact',
-          method: 'GET',
-          path,
-          auth: 'required',
-          handler: (_req, res) => {
-            res.writeHead(200, { ...headers, 'content-type': solidIndex.type, 'content-length': solidIndex.body.length, 'cache-control': 'no-cache', 'content-security-policy': APP_CSP })
-            res.end(solidIndex.body)
-          },
-        }))
-      }
-      solidRoutes.push(http.register({
-        kind: 'prefix',
-        method: 'GET',
-        path: '/next/',
-        auth: 'anonymous',
-        handler: (req, res, url) => {
-          const rel = url.pathname.slice('/next'.length)
-          const file = rel === '/index.html' ? undefined : solid.files.get(rel)
-          if (file === undefined) {
-            res.writeHead(404, headers)
-            res.end()
-            return
-          }
-          const common = { ...headers, etag: file.etag, 'cache-control': 'no-cache' }
-          if (req.headers['if-none-match'] === file.etag) {
-            res.writeHead(304, common)
-            res.end()
-            return
-          }
-          res.writeHead(200, { ...common, 'content-type': file.type, 'content-length': file.body.length })
-          res.end(file.body)
-        },
-      }))
-    }
-  }
 
   return [
     http.register({
@@ -177,6 +133,5 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
         res.end(file.body)
       },
     }),
-    ...solidRoutes,
   ]
 }
