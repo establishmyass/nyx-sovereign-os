@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
 import { startDeepSeekStandin } from '../../../packages/llm/tests/support/deepseek-standin.ts'
+import { endedByPlayServices } from './play-services.mjs'
 
 const [appFile = '', testFile = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-android-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
@@ -163,8 +164,9 @@ const page = (req, res) => { res.writeHead(200, { 'content-type': 'text/html' })
 const others = [createServer(keysOf('stranger'), page), createServer(keysOf('trusted'), page)]
 
 const TEST = `${APP}.test/androidx.test.runner.AndroidJUnitRunner`
-/** Run a part of the test on the phone, and pass on what it says. */
-async function onPhone(name) {
+/** Run a part of the test on the phone, and pass on what it says. @returns {Promise<boolean>} false when it has to begin again */
+async function onPhone(name, mayBeginAgain = false) {
+  const since = shell("date '+%m-%d %H:%M:%S.000'").trim()
   const run = spawn('adb', ['shell', 'am', 'instrument', '-w', '-r', '-e', 'class', `${APP}.${name}`, TEST])
   let said = ''
   let test = ''
@@ -188,10 +190,27 @@ async function onPhone(name) {
   await new Promise(done => run.on('close', done))
   clearTimeout(tooLong)
   if (failed > 0 || !wasOk) {
+    // Only when no test failed before the end: a real problem is one also when Play Services die after it.
+    const why = mayBeginAgain && failed === 0 ? endedByPlayServices(adb('logcat', '-b', 'main,system,crash', '-d', '-T', since), APP) : undefined
+    if (why !== undefined) {
+      console.log(`Play Services died on the virtual phone, and Android ended the app with them: ${why}`)
+      return false
+    }
     // When the app itself went down, only the phone's own log says why.
     console.log(shell('logcat -b crash -d -t 80 || true'))
     throw new Error(`${name} didn't pass on the phone.`)
   }
+  return true
+}
+
+/** The app as it is on a phone that never had it, and a server that never saw the phone. */
+async function beginAgain() {
+  adb('uninstall', APP)
+  for (const { code } of (await api('/api/activity')).approvals ?? []) await api('/api/approvals/decide', { code, decision: 'deny' })
+  for (const { id, name } of (await api('/api/auth/devices')).devices) if (name !== 'The check') await api('/api/auth/devices/remove', { id })
+  asked.length = 0
+  isOld = false
+  adb('install', '-r', resolve(appFile))
 }
 const notices = () => shell(`dumpsys notification --noredact | grep -A60 'pkg=${APP}' || true`)
 
@@ -216,7 +235,11 @@ try {
   adb('install', '-r', resolve(testFile))
   console.log(`Android ${shell('getprop ro.build.version.release').trim()}, web view ${/versionName=(\S+)/.exec(shell('dumpsys package com.google.android.webview'))?.[1]}`)
 
-  await onPhone('EverydayTest')
+  if (!await onPhone('EverydayTest', true)) {
+    console.log('Once more from the beginning.')
+    await beginAgain()
+    await onPhone('EverydayTest')
+  }
 
   // Android ends the app, as it does when it needs the memory. The line has to come back without the owner.
   const pid = () => shell(`pidof ${APP} || true`).trim()

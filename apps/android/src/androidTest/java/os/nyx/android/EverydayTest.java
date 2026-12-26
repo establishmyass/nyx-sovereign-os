@@ -331,6 +331,18 @@ public final class EverydayTest {
     }
 
     @Test
+    public void n_talksFromTheIcon() throws Exception {
+        // What a press on "Talk" sends, from the list that Android read out of the app.
+        Intent talk = phone.app.getSystemService(android.content.pm.ShortcutManager.class).getManifestShortcuts().stream()
+            .filter(shortcut -> "talk".equals(shortcut.getId())).findFirst().orElseThrow().getIntent();
+        phone.app.startActivity(new Intent(talk).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        // This server has no speech service. A phone without one of its own says so instead.
+        phone.untilPage("The call", "location.search.startsWith('?chat=app-') && (document.querySelector('dialog.call[open]') !== null || document.body.innerText.includes('A call needs a way'))");
+        phone.picture("15-talk");
+        phone.js("document.querySelector('dialog.call .hang-up')?.click()");
+    }
+
+    @Test
     public void o_opensOtherSitesInTheBrowser() throws Exception {
         Instrumentation.ActivityMonitor browser = answer(Intent.ACTION_VIEW, null);
         for (String[] link : new String[][] {{"https://example.com/page", "https://example.com/page"}, {"/share/x?exp=1&sig=y", Phone.SERVER + "/share/x?exp=1&sig=y"}}) {
