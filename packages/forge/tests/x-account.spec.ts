@@ -32,6 +32,8 @@ function startX() {
     if (headers.get('authorization') !== `Bearer ${access}`) return Response.json({ title: 'Unauthorized', type: 'about:blank', status: 401, detail: 'Unauthorized' }, { status: 401 })
     if (!state.hasCredit) return Response.json({ title: 'CreditsDepleted', detail: 'Your enrolled account does not have any credits to fulfill this request.' }, { status: 402 })
     if (url.pathname === '/2/users/me') return Response.json({ data: { id: '42', name: 'Sam', username: 'sam' } })
+    if (url.pathname === '/2/users/9') return Response.json({ data: { id: '9', name: 'Ada', username: 'ada' } })
+    if (url.pathname.startsWith('/2/users/') && !url.pathname.endsWith('/mentions')) return Response.json({ errors: [{ title: 'Not Found Error', detail: 'Could not find user.' }] })
     if (state.refuses > 0) { state.refuses -= 1; return Response.json({ title: 'Forbidden', detail: 'You are not allowed to create a Tweet with duplicate content.', status: 403 }, { status: 403 }) }
     calls.push({ method: init?.method ?? 'GET', path: url.pathname.replace('/2', ''), body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) })
     return Response.json(url.pathname.endsWith('/mentions') ? { data: [{ id: '7001', text: '@sam are you open?', author_id: '9' }] } : { data: { id: '8001' } })
@@ -111,6 +113,10 @@ describe('the owner\'s account at X', () => {
     await forge.executeConnector('x', 'post_tweet', { text: 'Yes, until 6.', replyTo: '7001' }, 's')
     await forge.executeConnector('x', 'send_message', { to: '9', text: 'Hello' }, 's')
     expect(x.calls).toEqual([])
+    // The owner sees a person, and not only a number.
+    expect(JSON.parse(forge.getDraft(drafts[2]?.id ?? '')?.payloadJson ?? '')).toEqual({ to: '9', person: '@ada', text: 'Hello' })
+    await expect(forge.executeConnector('x', 'send_message', { to: '10', person: '@ada', text: 'Hello' }, 's')).rejects.toThrow('X knows nobody with this number')
+    expect(await kernel.require<ToolRegistry>('tools').invoke('draft_stage', { kind: 'x:send_message', title: 'To Ada', target: '@ada', payloadJson: '{"to":"10","text":"Hello"}' }, { sessionId: 's', actor: 'agent' })).toMatchObject({ ok: false, output: expect.stringContaining('connector_execute') })
     expect(drafts.map(({ sessionId }) => sessionId)).toEqual(['discord:1', 's', 's'])
     await expect(forge.executeConnector('x', 'send_message', { to: '@ada', text: 'Hello' }, 's')).rejects.toThrow('the number that X gives')
     for (const { id } of drafts) expect(await forge.decideDraft({ id, decision: 'approve' })).toMatchObject({ status: 'executed' })

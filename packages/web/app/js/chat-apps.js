@@ -46,6 +46,8 @@ const PLANS = {
     people: 'Other people that she may write to. She answers them only when you ask her to.',
   },
 }
+/** Numbers of phones need the + of their country. @param {any} app @param {string[] | undefined} list */
+const shown = (app, list) => (list ?? []).map(item => ['whatsapp', 'sms'].includes(app.channel) ? `+${item.replace(/\D/g, '')}` : item).join(', ')
 const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 const code = (/** @type {string} */ words) => h('div.code', {}, h('pre', {}, h('code', {}, words)))
 const steps = (/** @type {string[]} */ words) => h('ol.steps', {}, words.map(step => h('li', {}, step)))
@@ -73,8 +75,8 @@ async function connect(app, refresh) {
       ...plan.fields.map(field => h('div', {}, h('label', { for: `app-${field.name}` }, field.label), field.options === undefined
         ? h('input', { id: `app-${field.name}`, name: field.name, type: field.isKey === true ? 'password' : 'text', placeholder: app.connected ? t('Empty keeps the one from before') : field.example, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: !app.connected })
         : h('select', { id: `app-${field.name}`, name: field.name }, [...(app.connected ? [['', 'As before']] : []), ...field.options].map(([id, words]) => h('option', { value: id }, words))))),
-      h('div', {}, h('label', { for: 'app-accounts' }, plan.accounts), h('input', { id: 'app-accounts', name: 'accounts', type: 'text', placeholder: plan.example, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: app.channel !== 'feishu', value: (app.accounts ?? []).join(', ') })),
-      plan.people === undefined ? '' : h('div', {}, h('label', { for: 'app-people' }, plan.people), h('input', { id: 'app-people', name: 'people', type: 'text', placeholder: plan.example, autocomplete: 'off', value: (app.people ?? []).join(', ') })),
+      h('div', {}, h('label', { for: 'app-accounts' }, plan.accounts), h('input', { id: 'app-accounts', name: 'accounts', type: 'text', placeholder: plan.example, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: app.channel !== 'feishu', value: shown(app, app.accounts) })),
+      plan.people === undefined ? '' : h('div', {}, h('label', { for: 'app-people' }, plan.people), h('input', { id: 'app-people', name: 'people', type: 'text', placeholder: plan.example, autocomplete: 'off', value: shown(app, app.people) })),
     ],
     action: 'Connect',
     submit: async (form) => { said = await call('/api/nyx/chat-app', { channel: app.channel, ...Object.fromEntries(form) }) },
@@ -168,6 +170,7 @@ export function chatAppGroups(data, refresh) {
       if (await ask({ title: `Allow ${item.senderName || item.senderId}?`, about: 'She then does what this account asks for, like for you. Allow only yourself, or somebody that you trust with everything that she knows.', action: 'Allow', submit: () => call('/api/nyx/chat-app/allow', { channel: item.channel, account: item.senderId }) })) await refresh()
     } })), { note: 'If one of these is you, press it to allow the account.' }),
     group('Your account at X', [row({ title: 'X', sub: 'Posts, answers, mentions and messages, with your own account.', value: data.x === '' ? 'Connect' : [dot('.good'), `@${data.x}`], onclick: () => data.x === '' ? connectX(refresh) : chooseFrom({ title: `@${data.x}`, options: [
+      ['edit', 'Sign in again', () => connectX(refresh)],
       ['trash', 'Disconnect', async () => { if (await ask({ title: 'Disconnect X?', about: 'She forgets your sign-in. What was posted stays.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/x/remove', {}) })) await refresh() }, { danger: true }],
     ] }) })]),
   ]
