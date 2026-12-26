@@ -182,6 +182,8 @@ describe('@nyx-os/router', () => {
     expect(coord.cooledDownFallback).toBe(true)
     expect(coord.primaryRoute.startsWith('deepseek/')).toBe(true)
     expect(coord.fallbackRoute.startsWith('deepseek/')).toBe(true)
+    // Hard work gets the stronger of the two, or the turn after one that fell short would run on the same model again.
+    expect(router.resolveRolePlan('architect').primaryRoute).toBe('deepseek/deepseek-v4-pro')
   })
 
   it('leads away from a model on the owner\'s computer, also in setups that were saved', async () => {

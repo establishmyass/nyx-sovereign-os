@@ -620,7 +620,7 @@ export class NyxRouterService extends BaseNyxService {
     if (!isPrimaryUsable) {
       const promotedPrimary = this.isRouteUsable(fallbackDefault, configured)
         ? fallbackDefault
-        : this.pickHealthyBackupRoute(primaryDefault, configured)
+        : this.pickHealthyBackupRoute(primaryDefault, configured, isHard(role))
       const secondaryFallback = this.pickHealthyBackupRoute(promotedPrimary, configured)
       return {
         role,
@@ -678,11 +678,10 @@ export class NyxRouterService extends BaseNyxService {
     return this.getCooldownFor(provider) !== undefined || this.getCooldownFor(route) !== undefined
   }
 
-  private pickHealthyBackupRoute(excludeRoute: string, configured: ReadonlySet<string>): string {
+  private pickHealthyBackupRoute(excludeRoute: string, configured: ReadonlySet<string>, needsStrong: boolean = false): string {
     if (configured.size > 0) {
       const configuredCandidates = [
-        this.opts.tiers.fast,
-        this.opts.tiers.deep,
+        ...(needsStrong ? [this.opts.tiers.deep, this.opts.tiers.fast] : [this.opts.tiers.fast, this.opts.tiers.deep]),
         'openai/gpt-6.2-sol',
         'anthropic/claude-sonnet-5-5',
         'google/gemini-4-neon',
