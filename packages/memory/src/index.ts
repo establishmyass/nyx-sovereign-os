@@ -529,11 +529,3 @@ export function showRule({ rule, from, quote }: LearnedRecord): string {
   const why = quote === '' || quote.includes(rule) ? '' : from === 'mistake' ? ` (After this went wrong: ${quote.slice(0, 160)})` : from === 'turned_down' ? ` (They turned down: ${quote.slice(0, 160)})` : ` (They said: "${quote.slice(0, 160)}")`
   return `${rule}${why}`
 }
-
-export {
-  GitMarkdownMemoryTree,
-  type GitSnapshotEntry,
-  type MemoryLoadDepth,
-  type MemoryScope,
-  type MemoryTreeNode,
-} from './hierarchical-tree.ts'

@@ -57,16 +57,6 @@ import {
   verifyWhatsAppSignature,
   type WhatsAppInboundMessage,
 } from './whatsapp.ts'
-export {
-  WhatsAppCloudAdapter,
-  XApiAdapter,
-  SmsTwilioAdapter,
-  QqOneBotAdapter,
-  MacOsIMessageCompanionAdapter,
-  GenericWebhookAdapter,
-  WeChatVisualAdapter,
-  createDefaultChannelBus,
-} from './business-adapters.ts'
 import type {
   ChannelSendInput,
   ChannelSendResult,
@@ -1124,13 +1114,3 @@ export class NyxChannelsService extends BaseNyxService {
     return rows.map(readInboxRow)
   }
 }
-
-export {
-  PluggableChannelBus,
-  type ChannelBusAdapter,
-  type ChannelInboundMessage,
-  type ChannelLayer,
-  type ChannelOutboundRequest,
-  type ChannelPlatform,
-  type ChannelSendResult,
-} from './channel-bus.ts'

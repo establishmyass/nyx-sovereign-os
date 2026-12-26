@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry, defineTool } from '@nyx-os/kernel'
-import { NyxSentinelService, buildPolicyRules, readPolicy, type PendingImApproval, type SentinelRule } from '../src/index.ts'
+import { isMinorStep } from '../src/camel-shield.ts'
+import { NyxSentinelService, buildPolicyRules, readPolicy, resolveAutonomyPreset, type PendingImApproval, type SentinelRule } from '../src/index.ts'
 
 describe('what Nyx asks about first', () => {
   let kernel: NyxKernel
@@ -131,5 +132,23 @@ describe('what Nyx asks about first', () => {
     expect(choicesOf({ policy: { remote: 'deny', devices: 'allow' } }).devices).toBe('allow')
     expect(choicesOf({ policy: { 'own-requests': 'allow' } })['own-requests']).toBe('ask')
     expect(choicesOf({ policy: { 'own-requests': 'deny' } })['own-requests']).toBe('deny')
+  })
+
+  it('takes every group from the preset, warns about the widest one, and still never lets her say yes to herself', () => {
+    expect(choicesOf({ autonomyPreset: 'turbo' })).toMatchObject({ commands: 'allow', messages: 'allow', money: 'ask', devices: 'ask' })
+    expect(choicesOf({ autonomyPreset: 'full-access' })).toMatchObject({ devices: 'allow', money: 'ask', 'own-requests': 'ask' })
+    expect(choicesOf({ autonomyPreset: 'full-access', policy: { messages: 'deny' } }).messages).toBe('deny')
+    expect(resolveAutonomyPreset('full-access')?.warning).toBeTruthy()
+  })
+
+  it('counts a lamp as a minor step, and never a lock, an alarm or a scene', () => {
+    for (const domain of ['lock', 'alarm_control_panel', 'scene']) expect(isMinorStep('mesh_iot_control', { mode: 'call_service', domain })).toBe(false)
+    expect(isMinorStep('mesh_iot_control', { mode: 'call_service', domain: 'light' })).toBe(true)
+    expect(isMinorStep('mesh_iot_control', { mode: 'list_states' })).toBe(true)
+  })
+
+  it('refuses the harmless steps of a group too when it is on "Never" from the start', () => {
+    const group = { id: 'strict', label: 'Strict', defaultAction: 'deny' as const, reason: 'No.', rules: [{ toolPattern: '^safe_read$', exempt: true as const }, { toolPattern: '^danger_op$' }] }
+    expect(buildPolicyRules({}, [group]).map(rule => rule.toolPattern)).toEqual(['^danger_op$'])
   })
 })

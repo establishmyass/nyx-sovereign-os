@@ -89,26 +89,11 @@ export {
   type AutonomyPresetId,
 } from './default-policy.ts'
 export {
-  propagateProvenance,
   quarantineUntrustedContent,
-  stampProvenance,
-  verifyProvenance,
-  type ProvenanceEnvelope,
-  type ProvenanceTrustLevel,
   type QuarantineFieldSpec,
   type QuarantineModelInvoker,
   type QuarantineSchema,
 } from './quarantine.ts'
-export {
-  attenuateCapabilityToken,
-  isCapabilityTokenSignatureValid,
-  mintCapabilityToken,
-  verifyCapabilityToken,
-  type CapabilityCheckRequest,
-  type CapabilityCheckResult,
-  type CapabilityScope,
-  type CapabilityToken,
-} from './agentcap.ts'
 export { sendsOut } from './way-out.ts'
 export {
   RateCircuitBreaker,
@@ -814,6 +799,14 @@ export class NyxSentinelService extends BaseNyxService {
     for (const [k, lease] of this.leases.entries()) {
       if (lease.sessionId === sessionId) this.leases.delete(k)
     }
+  }
+
+  /** The owner decided again what she may do, so a yes from before that counts for no further step. */
+  endTrust(): void {
+    for (const { sessionId, toolName } of this.activeTrustLeases()) {
+      this.recordAudit({ sessionId, toolName, decision: 'trust-ended', actor: 'owner', reason: 'The owner changed what she may do.' })
+    }
+    this.leases.clear()
   }
 
   /** What was made after reading outside content stays marked, and so does the work on it. */
