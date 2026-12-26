@@ -9,7 +9,7 @@ Nyx in a window of her own. It shows the same screens as the browser, from your 
 
 ## Install
 
-You get the files from the checks on GitHub: `nyx-desktop-linux` and `nyx-desktop-windows` from a pull request, and `nyx-desktop-mac` from the newest run under Actions, Mac app. You can start that one by hand.
+Every [release on GitHub](https://github.com/establishmyass/nyx-sovereign-os/releases) has the files, and `SHA256SUMS.txt` with their checksums. When there is no release yet, or you want something newer, take them from the checks: `nyx-desktop-linux` and `nyx-desktop-windows` from a run of CI, and `nyx-desktop-mac` from the newest run under Actions, Mac app. You can start that one by hand. Or build the app yourself, as below.
 
 **Windows:** start `nyx-desktop-1.0.0-windows-x64-setup.exe`. It installs for you alone, without administrator rights. Windows warns that it doesn't know the maker, because the app isn't signed: choose "More info", then "Run anyway". The `.zip` runs from any folder without installing.
 
