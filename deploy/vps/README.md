@@ -197,19 +197,22 @@ In the app, open **Connections**, press **Connect a computer**, and run the line
 ## 7. Omnichannel & Native Web Push
 
 **Nyx answers only you.** Every chat app has a list of your own account ids, and an empty list lets nobody in:
-`TELEGRAM_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_USER_IDS`, `SLACK_ALLOWED_USER_IDS`, `FEISHU_ALLOWED_USER_IDS`, `WHATSAPP_ALLOWED_PHONES`.
+`TELEGRAM_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_USER_IDS`, `SLACK_ALLOWED_USER_IDS`, `FEISHU_ALLOWED_USER_IDS`, `WHATSAPP_ALLOWED_PHONES`, `QQ_ALLOWED_USER_IDS`, `SMS_ALLOWED_PHONES`.
+The app does all of this under **Connections, Chat apps**, and what you choose there goes before the settings here.
 If you don't know your id, write to her once and open **Connections** in the app, which shows who got no answer.
-What a stranger writes is not saved.
+What a stranger writes is not saved, apart from texts to her phone number, which are kept for a week because codes come that way.
 
 **Rooms are different from private chats.** In a group, channel or thread that other people can read, Nyx has none of your
 memory, files or accounts, saves nothing, and can only search and read the web. Approvals are never sent to a group.
 
-- **Telegram**: Set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ALLOWED_USER_IDS` for multimodal long-polling + inline approval buttons.
-- **Feishu (Lark)**: Set `FEISHU_WEBHOOK_URL` (+ optional `FEISHU_WEBHOOK_SECRET`), or `FEISHU_APP_ID` + `FEISHU_APP_SECRET` (+ `/webhooks/feishu` or zero-public-IP WS).
+- **Telegram**: Set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ALLOWED_USER_IDS` for multimodal long-polling. Approval buttons there are a switch under Connections, off for new connections.
+- **Feishu (Lark)**: Set `FEISHU_WEBHOOK_URL` (+ optional `FEISHU_WEBHOOK_SECRET`), or `FEISHU_APP_ID` + `FEISHU_APP_SECRET` (+ `/webhooks/feishu`, or the long connection, which needs no public address: choose "receive events through persistent connection" in the developer console). For Lark, set `FEISHU_API_URL=https://open.larksuite.com`.
   - `/webhooks/feishu` is reachable from the internet and its messages reach the agent, so it **requires** `FEISHU_VERIFICATION_TOKEN`. Without it, every request gets HTTP 401. Copy the Verification Token from your app's event subscription settings in the Feishu developer console, restart Nyx OS, and then save the request URL in the console, because its challenge is checked with the same token.
   - Leave the console's Encrypt Key empty. Encrypted event payloads are not supported.
 - **Discord Gateway**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS` for zero-public-IP WebSocket DM/`@mention` replies, or `DISCORD_WEBHOOK_URL` for outbound alerts.
 - **Slack Events & WhatsApp Cloud**: `/webhooks/slack` (`v0=` HMAC) and `/webhooks/whatsapp` (challenge + HMAC).
+- **QQ**: Set `ONEBOT_URL` (such as `ws://napcat:3001`), `ONEBOT_ACCESS_TOKEN` and `QQ_ALLOWED_USER_IDS`. She opens the WebSocket of your OneBot v11 server.
+- **SMS (Twilio)**: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` and `SMS_ALLOWED_PHONES`, and in `SMS_PEOPLE` others that she may text. `/webhooks/sms` checks Twilio's signature against `NYX_PUBLIC_URL` or your domain. The form in the app also tells Twilio the address; here you do that yourself.
 - **Web Push**: Switch on **Alerts on this device** in the settings (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
 - **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.
 
