@@ -29,11 +29,18 @@ export default async function ({ page, api, answer }) {
       answer(/water my orchid/,
         { toolCalls: [{ name: 'web_search', arguments: { query: 'moth orchid watering' } }] },
         { toolCalls: [{ name: 'web_fetch', arguments: { url: 'https://example.com/' } }] },
-        { content: 'About **once a week**, a little less in winter. Let the roots turn silver before you water again.' })
+        { content: 'About **once a week**, a little less in winter. Let the roots turn silver before you water again [s1]. The next show is in May [s1, s2].' })
       await page.open('/?new=1')
       await page.write('How often should I water my orchid?')
       await page.sees('About once a week')
       await page.sees('She read')
+      // Each claim leads to its page, first by what the steps said, and then as it is saved.
+      const links = () => page.run('[...document.querySelectorAll("a.source")].map(link => link.innerText + " " + link.href).join(", ")')
+      const wanted = '1 https://example.com/, 1 https://example.com/, 2 https://example.org/'
+      if (await links() !== wanted) throw new Error(`The claims lead to: ${await links()}`)
+      await page.open(await page.run('location.pathname + location.search'))
+      await page.sees('About once a week')
+      if (await links() !== wanted) throw new Error(`After loading again the claims lead to: ${await links()}`)
       await page.shot('22-search-answer')
     }
   } finally {
