@@ -933,6 +933,12 @@ export class NyxSentinelService extends BaseNyxService {
   /** Text that anyone may have written came into a conversation without a tool, such as a file or a call from outside. */
   noteOutside(sessionId: string, source: string, text: string): void { this.recallSession(sessionId, [{ toolName: source, output: text }]) }
 
+  /** Whoever read a text apart from her says that it tries to give her orders. */
+  noteOrders(sessionId: string, source: string): void {
+    this.taintTracker.markTainted({ sessionId, sourceTool: source, suspicious: true, matchedRule: 'it speaks to an assistant' })
+    this.invalidateSessionLeases(sessionId)
+  }
+
   /** Whether the shield has looked at this conversation since the start of the program. */
   knows(sessionId: string): boolean { return this.addresses.knows(sessionId) }
 

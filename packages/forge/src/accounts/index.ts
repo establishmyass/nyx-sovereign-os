@@ -635,7 +635,7 @@ export class AccountBook {
   }
 
   /** What came since the last look. Without a mark it only sets one. */
-  async newMail(accountId: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: (FoundMail & { readonly address: string })[] }> {
+  async newMail(accountId: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: (FoundMail & { readonly address: string, readonly text: string })[] }> {
     const account = this.mailAccount(accountId)
     return this.withMailbox(account, async (imap) => {
       await imap.select('INBOX')
@@ -649,7 +649,8 @@ export class AccountBook {
       const now = uids.slice(-MOST_NEW)
       const mails = (await imap.fetch(now, 24_000)).map((mail) => {
         const read = parseMail(mail.content)
-        return { id: `${account.id}:INBOX:${mail.uid}`, from: read.from.map(showAddress).join(', '), address: read.from[0]?.address ?? '', subject: read.subject || '(No subject)', when: showTime(mail.receivedAt ?? 0, zone), unread: !mail.flags.includes('\\Seen'), starts: readableText(read).replace(/\s+/g, ' ').slice(0, 220), account: this.whose(account) }
+        const text = readableText(read)
+        return { id: `${account.id}:INBOX:${mail.uid}`, from: read.from.map(showAddress).join(', '), address: read.from[0]?.address ?? '', subject: read.subject || '(No subject)', when: showTime(mail.receivedAt ?? 0, zone), unread: !mail.flags.includes('\\Seen'), starts: text.replace(/\s+/g, ' ').slice(0, 220), text: text.slice(0, 12_000), account: this.whose(account) }
       })
       return { mark: `${imap.uidValidity}/${uids.length > now.length ? now[0] ?? last : Math.max(uids[0] ?? 0, imap.uidNext - 1)}`, mails }
     })
