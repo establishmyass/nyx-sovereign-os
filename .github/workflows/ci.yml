@@ -281,8 +281,9 @@ jobs:
         if: matrix.name == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ./apps/desktop/out/*.deb xvfb openbox > /dev/null
-          xvfb-run -a -s '-screen 0 1280x900x24' sh -c 'openbox & exec node apps/desktop/tests/installed.mjs /usr/bin/nyx-desktop pictures'
+          sudo apt-get install -y ./apps/desktop/out/*.deb xvfb openbox dbus at-spi2-core xdotool python3-gi gir1.2-gtk-3.0 > /dev/null
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/linux-desktop.mjs'
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/installed.mjs /usr/bin/nyx-desktop pictures'
       - name: Install it and use it (Windows)
         if: matrix.name == 'windows'
         shell: pwsh
