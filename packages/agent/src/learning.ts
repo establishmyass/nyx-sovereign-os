@@ -64,6 +64,12 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
       takeBack: { type: 'boolean', description: 'True to drop the rule with this id, when they don\'t want it any more.' },
       list: { type: 'boolean', description: 'True to see everything that you learned, with nothing else. For when they ask what you learned about them.' },
     },
+    // What the owner taught her goes, or gets other words. A page or a mail in this chat could want exactly that.
+    needsYes: (args, about) => {
+      const old = args.list === true || typeof args.id !== 'string' ? undefined : learned().get(args.id.trim())
+      return old === undefined || !hasOutsideText(about?.sessionId ?? '') ? undefined
+        : `She read outside content in this chat, and now wants to ${args.takeBack === true ? 'drop' : 'change'} something that she learned from you: "${old.rule}"`
+    },
     execute: (args, { sessionId, helperId: helper }) => {
       const text = (name: string): string => typeof args[name] === 'string' ? (args[name] as string).trim() : ''
       const store = learned()

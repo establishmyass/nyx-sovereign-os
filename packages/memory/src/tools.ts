@@ -94,6 +94,8 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         if (kind === 'relation' || (from !== undefined && relation !== undefined && to !== undefined)) return { name: 'memory_entity_link', args: { fromName: from, relation, toName: to, ...(typeof content === 'string' ? { note: content } : {}) } }
         return typeof replaces === 'string' && replaces.trim() !== '' ? { name: 'memory_supersede', args: { ...rest, content, oldIdOrKey: replaces } } : undefined
       },
+      // The same key again takes the place of what stood there.
+      needsYes: (args, about) => memory.whyAskToLose(words(args.key), String(args.content ?? ''), about?.sessionId ?? ''),
       execute: async (args, ctx) => saved(memory.remember(inputOf(args, ctx), { by: 'nyx', chat: ctx.sessionId }), botOf(ctx)),
     }),
     defineTool({
@@ -109,6 +111,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         onlyFor: { type: 'string', description: ONLY_FOR },
         trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
       },
+      needsYes: (args, about) => memory.whyAskToLose(words(args.oldIdOrKey), String(args.content ?? ''), about?.sessionId ?? '') ?? memory.whyAskToLose(words(args.key), String(args.content ?? ''), about?.sessionId ?? ''),
       execute: (args, ctx) => memory.supersedeMemory(String(args.oldIdOrKey), inputOf(args, ctx), { by: 'nyx', chat: ctx.sessionId }, botOf(ctx)),
     }),
     defineTool({
@@ -160,6 +163,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         if (isKeptPromise === true) return { name: 'memory_commitment_done', args: { id: idOrKey } }
         return from !== undefined && relation !== undefined && to !== undefined ? { name: 'memory_entity_invalidate', args: { fromName: from, relation, toName: to } } : undefined
       },
+      needsYes: (args, about) => memory.whyAskToLose(words(args.idOrKey), undefined, about?.sessionId ?? ''),
       execute: (args, ctx) => memory.forget(String(args.idOrKey), { by: 'nyx', chat: ctx.sessionId }, botOf(ctx))
         ? { deleted: true, note: 'You don\'t see it any more. The owner can bring it back for 30 days in the app under Memory, or delete it there for good.' }
         : { deleted: false },
