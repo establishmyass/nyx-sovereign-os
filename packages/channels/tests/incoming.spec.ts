@@ -125,6 +125,21 @@ describe('a message between its arrival and her', () => {
     await expect.poll(() => heard).toEqual(['hello', 'more'])
   })
 
+  it('takes half an answer back that a power cut left in Telegram', async () => {
+    await boot(() => '')
+    channels.setTelegramHooks({ onMessage: async ({ onProgressDelta }) => { await onProgressDelta?.('The answer is'); return new Promise(() => undefined) } })
+    telegram.write(7, 'explain')
+    await expect.poll(() => telegram.sent.length).toBe(1)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    // The old service is just gone, and doesn't get to say anything.
+    const old = kernel
+    await http.close()
+    await boot(() => 'The answer is 42.')
+    await expect.poll(() => telegram.sent.at(-1)?.text).toBe('The answer is 42.')
+    expect(telegram.removed).toEqual([1])
+    await old.shutdown()
+  })
+
   it('leaves no half answer in Telegram when she shuts down, and takes the message up again', async () => {
     await boot(() => '')
     let letGo = (): void => undefined

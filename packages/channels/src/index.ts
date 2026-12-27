@@ -443,7 +443,7 @@ export class NyxChannelsService extends BaseNyxService {
     this.isOpen = true
     const { telegramBridge: bridge } = this
     if (bridge !== undefined) {
-      for (const { message } of this.incoming.left(bridge.source)) bridge.take(message as TelegramUpdate, true)
+      for (const { message, half } of this.incoming.left(bridge.source)) bridge.take(message as TelegramUpdate, { half })
       if (this.opts.enableTelegramPolling !== false) bridge.start()
     }
     for (const channel of ['discord', 'feishu', 'qq'] as const) this.startLine(channel)
