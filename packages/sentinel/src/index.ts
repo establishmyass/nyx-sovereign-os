@@ -656,7 +656,10 @@ export class NyxSentinelService extends BaseNyxService {
     const { homeDir, ownHosts } = this.opts
     if (homeDir !== undefined && runsCommands && !this.isWorkspaceSeparate() && reachesHerHome(collectArgumentText(args), [homeDir], workspaceRoot)) return 'This goes to where Nyx keeps her memory, her keys and the owner\'s sign-in. Only the owner goes there.'
     const opens = toolName === 'browser' && args.op === 'open' ? tidy(String(args.url ?? '')) : undefined
-    if (opens !== undefined && ownHosts?.().includes(opens.host) === true) return 'This is the app itself. Only the owner uses it, and answers there.'
+    // This computer has many names, such as 0.0.0.0 and every address that starts with 127.
+    const isHere = opens !== undefined && /^(?:127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|\[::ffff:7f[\da-f]{2}:[\da-f]+\]|(?:.+\.)?localhost)\.?$/.test(opens.hostname)
+    const place = opens === undefined ? '' : isHere ? `localhost:${opens.port || (opens.protocol === 'https:' ? '443' : '80')}` : opens.host
+    if (opens !== undefined && ownHosts?.().includes(place) === true) return 'This is the app itself. Only the owner uses it, and answers there.'
     return undefined
   }
 
