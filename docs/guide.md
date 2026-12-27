@@ -225,6 +225,12 @@ You connect each of them under **Connections, Chat apps**. The app names the ste
 
 When you forward her a message from somebody else, in Telegram or WhatsApp, its words count as that person's. She reads them, and takes no orders from them.
 
+If you use the optional **Feishu or Lark public callback** at `/webhooks/feishu`, set both `FEISHU_VERIFICATION_TOKEN` and `FEISHU_ENCRYPT_KEY` from the app's event settings before updating. A verification token alone no longer works. Keep the server clock accurate. Nyx checks the signature on the original request body, accepts timestamps within five minutes and ignores repeated event nonces. The custom bot's outgoing `FEISHU_WEBHOOK_SECRET` serves a different purpose. The usual long connection needs no callback or new keys.
+
+For **GitHub and custom incoming webhooks**, Nyx records an identical request body only once in seven days. Give distinct events a unique ID inside the signed body even if their text is the same. If you send a signature header it must verify, even when you also send a bearer token.
+
+For plugin or X sign-in, use your configured public HTTPS address or open Nyx on this computer at its actual local HTTP port. Web Push needs a public HTTPS push service. The Android app can still receive alerts directly from your own server.
+
 **Permissions are decided in her own app.** When a step waits for your yes, the chat gets a notice with a link. Only in Telegram can you switch on that you answer her questions, or decide about drafts, right there. It is off for a new connection, and stays on where Telegram was connected before.
 
 **X** stands under Connections too. You make an app at console.x.com, sign in with your own account, and she can post, answer, and read your mentions and messages. What she wants to publish waits for your yes, like mail. X charges for each call.
@@ -261,7 +267,20 @@ For turning speech into text she uses an OpenAI or Gemini key, or a program of y
 
 Every device signs in with your password and a code from your authenticator app, and gets a key of its own that you can take away under **Settings, Signed-in devices**. Lost your phone? Use your password and a recovery code. If you have no codes left, run `nyx auth reset --yes` in a private server terminal. This signs out all devices. Then use `nyx setup password` there. Her memory stays and first sign-in links remain disabled.
 
-She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy to keep somewhere else, and `nyx restore <file>` brings it back. It holds her chats, memory, keys, plans, pages and the files in her workspace. When you gave her a folder of yours on this computer, its files are not in it. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
+She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy to keep somewhere else, and `nyx restore <file>` brings it back. It holds her chats, memory, keys, plans, pages and the files in her workspace. When you gave her a folder of yours on this computer, its files are not in it. On the one-line VPS installation, `nyx backup` instead creates an [encrypted server archive](../deploy/vps/README.md#server-recovery). Back up its recovery key separately.
+
+For a manual source install, use a private terminal for a portable copy. This keeps the passphrase out of shell history and command arguments.
+
+```bash
+(
+  read -rs -p 'Backup passphrase: ' NYX_BACKUP_PASSPHRASE && printf '\n'
+  test -n "$NYX_BACKUP_PASSPHRASE" || exit 1
+  export NYX_BACKUP_PASSPHRASE
+  node packages/cli/dist/bin.js backup --out nyx-state.nyxbak
+)
+```
+
+**Before upgrading**, keep a verified copy made with the previous version. Vault v2 reads v1 and upgrades on the next change. When you supply `NYX_MASTER_KEY`, keep the original value and the installation's `.master.salt` together with your recovery materials. With automatic keys, preserve `.master.key`. Keep `.old-keys` if it exists. Never publish these files. For a downgrade, restore the pre-upgrade backup with the corresponding software. The older reader cannot open new vaults or new v3 backups.
 
 Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in her folder.
 
@@ -284,6 +303,16 @@ On a server, everything that she opens goes out with the server's address. With 
 **Commands on another computer.** First switch on **Your other computers** under **Settings, What she can do**. She signs in over SSH as the user that she runs as, so the other computer has to let the key of that user in. Then tell her its address and the user name in a chat. She adds it after your yes, and asks before each command there, unless you chose "Full access" or set that step to always.
 
 ## For developers
+
+### External API versions
+
+The following settings can go in Nyx's `.env` file. Restart Nyx after changing them.
+
+- The direct Notion connector uses `2026-03-11` so searches still include page properties. Set `NOTION_API_VERSION=2026-12-01` for [title-only search results](https://developers.notion.com/reference/post-search), then use `read_page` for details. You can also pin `2022-06-28` or `2025-09-03` for an existing integration while the provider accepts it. Recent versions return data sources in search results. The Notion MCP plugin has its own version policy.
+- WhatsApp uses Graph `v26.0` for checking the phone number, sending messages and looking up media. Set `WHATSAPP_GRAPH_VERSION` to `v22.0`, `v23.0`, `v24.0`, `v25.0` or `v26.0` if your app needs a specific version. Check [Meta's support dates](https://developers.facebook.com/docs/graph-api/changelog/versions/) before pinning an earlier one.
+- MCP plugins negotiate the [2025-11-25 handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) or an earlier revision. Use a server that supports `initialize`. Servers that only speak the [2026-07-28 protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) require a different client.
+
+### Local development
 
 ```bash
 pnpm install

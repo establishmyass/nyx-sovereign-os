@@ -12,7 +12,7 @@ import {
   type ResolvedEndpoint,
 } from '../types.ts'
 import { AnswerOrder, piecesOf } from './provider-parts.ts'
-import { answerLimit, cutOff, openStream, readArguments } from './request.ts'
+import { answerLimit, cutOff, openStream, readArguments, versionedBase } from './request.ts'
 
 type Block = Record<string, unknown>
 interface Message { readonly role: string, readonly content: Block[] }
@@ -170,7 +170,7 @@ export async function* streamAnthropic(
 
   const payload = buildAnthropicPayload(endpoint, req)
   if (payload.thinking !== undefined) headers['anthropic-beta'] = [headers['anthropic-beta'], THINKING_BETA].filter(Boolean).join(',')
-  const url = `${endpoint.baseUrl.replace(/\/+$/, '')}/v1/messages`
+  const url = `${versionedBase(endpoint.baseUrl, 'v1')}/messages`
   const answer = await openStream(endpoint, req, url, headers, payload)
 
   let inputTokens = 0

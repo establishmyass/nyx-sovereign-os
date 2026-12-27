@@ -37,7 +37,7 @@ public final class SettingsActivity extends Activity {
         findViewById(R.id.background).setOnClickListener(view -> Alerts.askForBackground(this));
         findViewById(R.id.test).setOnClickListener(view -> test());
         findViewById(R.id.server).setOnClickListener(view -> changeServer());
-        ((TextView) findViewById(R.id.version)).setText(getString(R.string.version, BuildConfig.VERSION_NAME) + "\n" + getString(R.string.version_about));
+        ((TextView) findViewById(R.id.version)).setText(getString(R.string.version, BuildConfig.VERSION_NAME, getString(R.string.version_about)));
         ((TextView) findViewById(R.id.test_about)).setText(R.string.test_about);
     }
 

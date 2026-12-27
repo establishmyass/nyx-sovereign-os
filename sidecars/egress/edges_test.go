@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -56,7 +57,7 @@ func TestNoOtherSpellingLeadsToTheProxy(t *testing.T) {
 		code, _, conn, reader := w.line("workspace", one[1]+":"+port)
 		if code == http.StatusOK {
 			// The way to a bare number opens only after the first words.
-			io.WriteString(conn, "CONNECT who.example:443 HTTP/1.1\r\nHost: who.example:443\r\n\r\n")
+			io.WriteString(conn, "GET / HTTP/1.1\r\nHost: who.example\r\n\r\n")
 			_, err := reader.ReadByte()
 			code = map[bool]int{true: http.StatusOK, false: http.StatusForbidden}[err == nil]
 		}
@@ -341,5 +342,17 @@ func TestIPv6HostersOwnAndFailClosedInspection(t *testing.T) {
 	conn.Close()
 	if visits.Load() != 0 {
 		t.Errorf("expected 0 visits on unnamed bare-IP webPort connection, got %d", visits.Load())
+	}
+}
+
+func TestOneFramedMessageAndPrivateTranslation(t *testing.T) {
+	if !isInside(netip.MustParseAddr("64:ff9b:1::c000:201")) {
+		t.Fatal("local translation prefixes stay local")
+	}
+	var out bytes.Buffer
+	err := forwardOneRequest([]byte("POST / HTTP/1.1\r\nHost: one.example\r\nContent-Length: 4\r\n\r\nbo"),
+		strings.NewReader("dyGET / HTTP/1.1\r\nHost: two.example\r\n\r\n"), &out)
+	if err != nil || strings.Contains(out.String(), "two.example") || !strings.HasSuffix(out.String(), "body") || !strings.Contains(out.String(), "Connection: close") {
+		t.Fatalf("wrong request framing: %v %q", err, out.String())
 	}
 }

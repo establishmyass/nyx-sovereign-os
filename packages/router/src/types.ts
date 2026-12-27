@@ -3,7 +3,7 @@
  * @module @nyx-os/router/types
  */
 
-import type { ReasoningEffort } from '@nyx-os/llm'
+import type { CatalogModelSpec, ReasoningEffort } from '@nyx-os/llm'
 
 /** Per-1M-token USD pricing rates for one model matcher. */
 export interface ModelPricingRule {
@@ -12,6 +12,8 @@ export interface ModelPricingRule {
   inputPerMillion: number
   outputPerMillion: number
   cacheReadPerMillion: number
+  cacheWritePerMillion?: number
+  longContext?: NonNullable<CatalogModelSpec['longContext']>
 }
 
 /** Configured model route names mapped to each workload tier. */

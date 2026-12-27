@@ -57,9 +57,10 @@ var insideNetworks = func() (networks []netip.Prefix) {
 
 // isInside knows the addresses of the server itself, of a home or company network, and of a hosting company's own services.
 func isInside(ip netip.Addr) bool {
+	original := ip.WithZone("")
 	ip = meantBy(ip)
 	for _, network := range insideNetworks {
-		if network.Contains(ip) {
+		if network.Contains(ip) || network.Contains(original) {
 			return true
 		}
 	}

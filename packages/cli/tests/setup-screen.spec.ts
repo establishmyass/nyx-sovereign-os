@@ -45,6 +45,10 @@ describe('setting her up in the app', () => {
     await boot()
     const { providers, first } = await get('/api/setup/models')
     expect(first).toBe(true)
+    const openai = providers.find((provider: { id: string }) => provider.id === 'openai')
+    expect(openai.models.find((model: { id: string }) => model.id === 'gpt-6.3-astra')).toMatchObject({
+      input: 8, output: 40, longContext: { fromInputTokens: 272_001, input: 16, output: 60 },
+    })
     const { recipient } = providers.find((provider: { id: string }) => provider.id === 'deepseek')
     const choice = { provider: 'deepseek', model: 'deepseek-flash', key: 'standin-key', recipient }
     expect((await post('/api/setup/connect', { ...choice, recipient: 'https://elsewhere.example' })).ok).toBe(false)

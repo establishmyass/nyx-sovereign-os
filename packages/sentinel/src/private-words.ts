@@ -81,7 +81,7 @@ function keep<T>(all: Map<T, string>, item: T, site: string): void {
   all.set(item, old === undefined || old === site ? site : '')
 }
 
-const isFrom = (senders: ReadonlySet<string>, site: string): boolean => site !== '' && [...senders].some(sender => site === sender || site.endsWith(`.${sender}`) || sender.endsWith(`.${site}`))
+const isFrom = (senders: ReadonlySet<string>, site: string): boolean => site !== '' && senders.has(site)
 const bareCode = (code: string): string => code.replace(/[ -]/g, '').toUpperCase()
 /** The words for a code in a mail, in the languages that the app speaks and some others. */
 const CODE = /(?:\b(?:codes?|pin|otp|tan|passcode|password|kod|c[oó]digo|codice)\b|code\b|passwort|kennwort|mã|验证码|驗證碼|代码|代碼|校验码|動態密碼|动态密码)/i

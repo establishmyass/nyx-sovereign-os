@@ -10,3 +10,6 @@ export * from './mail.ts'
 export * from './payments.ts'
 export * from './search.ts'
 export * from './voice.ts'
+
+/** Product version shared by the server and the protocol handshakes. */
+export const NYX_VERSION = '4.1.0'

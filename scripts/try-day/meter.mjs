@@ -34,11 +34,11 @@ if (key === '') {
 const clean = words => words.replaceAll(key, '[key]').replaceAll(/sk-[\w-]{8,}/g, '[key]')
 /** @param {string} body */
 const ask = body => fetch(`${PROVIDER}/chat/completions`, {
-  method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(600_000),
+  method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(600_000),
 })
 
 if (mode === '--try') {
-  const response = await ask(JSON.stringify({ model: 'deepseek-flash', max_tokens: 200, messages: [{ role: 'user', content: 'Answer with one word: ready' }] }))
+  const response = await ask(JSON.stringify({ model: 'deepseek-flash', reasoning_effort: 'max', thinking: { type: 'enabled' }, max_tokens: 200, messages: [{ role: 'user', content: 'Answer with one word: ready' }] }))
   const text = await response.text()
   let words = text
   try {
@@ -64,19 +64,31 @@ note()
 const server = createServer({ key: readFileSync(join(folder, 'tls.key')), cert: readFileSync(join(folder, 'tls.crt')) }, (request, response) => {
   /** @type {Buffer[]} */
   const chunks = []
-  request.on('data', (chunk) => { chunks.push(chunk) })
+  let bytes = 0
+  request.on('data', (chunk) => {
+    bytes += chunk.length
+    if (bytes > 4 * 1024 ** 2) { if (!response.headersSent) response.writeHead(413).end(); return }
+    chunks.push(chunk)
+  })
   request.on('end', async () => {
+    if (response.headersSent) return
     const refuse = (/** @type {number} */ status, /** @type {string} */ message) => { response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message } })) }
     if (request.headers.authorization !== `Bearer ${PASS}`) { refuse(401, 'Authentication Fails'); return }
-    if (request.method !== 'POST' || !request.url?.endsWith('/chat/completions')) { refuse(404, 'Only answers of the model come through here.'); return }
+    if (request.method !== 'POST' || !['/chat/completions', '/v1/chat/completions'].includes(request.url ?? '')) { refuse(404, 'Only answers of the model come through here.'); return }
     if (spentUsd >= limitUsd || count >= MOST_REQUESTS) { refuse(402, `Insufficient Balance. The limit of this trial day is reached: ${spentUsd.toFixed(3)} dollars, ${count} requests.`); return }
     count += 1
     const number = String(count).padStart(3, '0')
-    const body = Buffer.concat(chunks).toString('utf8')
+    let input
+    try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { refuse(400, 'Invalid request.'); return }
+    if (input?.model !== 'deepseek-flash') { refuse(400, 'Only DeepSeek Flash may run in a trial.'); return }
+    const model = input.model
+    const max = Number(input.max_tokens ?? 8192)
+    if (!Number.isSafeInteger(max) || max < 1 || max > 65536 || (input.n ?? 1) !== 1 || input.max_completion_tokens !== undefined) { refuse(400, 'Invalid output limit.'); return }
+    const body = JSON.stringify({ ...input, max_tokens: max, reasoning_effort: 'max', thinking: { type: 'enabled' } })
     writeFileSync(join(folder, `${number}-asked.json`), clean(body))
-    const { model = '' } = JSON.parse(body)
     // Until the provider says what it was, a request counts as if nothing of it had been read before.
-    const guess = costOf(model, { prompt_tokens: Math.ceil(body.length / 3), completion_tokens: 2000 })
+    const guess = costOf(model, { prompt_tokens: Buffer.byteLength(body), completion_tokens: max })
+    if (!Number.isFinite(guess) || guess <= 0 || spentUsd + guess > limitUsd) { refuse(402, 'Not enough trial budget.'); return }
     spentUsd += guess
     const startedAt = Date.now()
     const reader = new TextDecoder()

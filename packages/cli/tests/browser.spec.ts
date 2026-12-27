@@ -206,11 +206,11 @@ describe('her browser and the owner', () => {
     }, 20_000)
 
     it('gives a code from a mail only to the site that sent it', async () => {
-      const mails = [{ id: 'a', from: 'PayPal <service@paypal.example>', subject: 'Your code', starts: 'Your code is 483 920. Tell nobody.' }, { id: 'b', from: 'Shop <hello@mail.shop.example>', subject: 'Welcome', starts: 'Type the code KX42-77B9 to go on.' }]
+      const mails = [{ id: 'a', from: 'PayPal <service@paypal.example>', subject: 'Your code', starts: 'Your code is 483 920. Tell nobody.' }, { id: 'b', from: 'Shop <hello@shop.example>', subject: 'Welcome', starts: 'Type the code KX42-77B9 to go on.' }, { id: 'c', from: 'Service <notice@mail.shop.example>', subject: 'Your code', starts: 'Your code is 670 395.' }]
       os.sentinel.recallSession('s', [{ toolName: 'mail_search', output: JSON.stringify({ mails }) }])
       os.sentinel.notePrivateAccess('s')
       for (const text of ['KX42-77B9', 'KX4277B9', '2026', '12345']) { await use({ op: 'type', target: NOTE, text }); expect(asked, text).toEqual([]) }
-      for (const text of ['483920', 'It is 483 920', '4 8 3 9 2 0', '920']) { await use({ op: 'type', target: NOTE, text }); expect(asked[0]?.reason, text).toContain('to shop.example') }
+      for (const text of ['670395', '483920', 'It is 483 920', '4 8 3 9 2 0', '920']) { await use({ op: 'type', target: NOTE, text }); expect(asked[0]?.reason, text).toContain('to shop.example') }
       // One digit for each box, and she is asked long before the last one.
       await use({ op: 'type', target: NOTE, text: '4' })
       expect(asked).toEqual([])

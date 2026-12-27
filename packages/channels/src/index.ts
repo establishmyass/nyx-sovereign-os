@@ -4,7 +4,7 @@
  * @module @nyx-os/channels
  */
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname } from 'node:path'
@@ -15,6 +15,7 @@ import {
   defineTool,
   publicAddress,
   readBoundedBody,
+  safeEqualString,
   verifyHmacOrBearer,
   writeJson,
   writeText,
@@ -37,10 +38,10 @@ import { CHAT_APPS, readAccounts } from './chat-apps.ts'
 import { CANT_READ, ChatProblem, FAILED, asPassedOn, isShuttingDown, needsNoWord, placeOf, sourcesBelow, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
 import { DISCORD_API, DiscordGateway, whoOnDiscord } from './discord-gateway.ts'
 import { FeishuConnection } from './feishu-connection.ts'
-import { FEISHU_API, feishuToken, handleFeishuWebhookPayload, sendFeishu, type FeishuWay } from './feishu.ts'
+import { FEISHU_API, feishuToken, handleFeishuWebhookPayload, openFeishuEvent, sendFeishu, verifyFeishuCall, type FeishuWay } from './feishu.ts'
 import { Incoming } from './incoming.ts'
 import { OneBotConnection } from './onebot.ts'
-import { sendDiscord, sendEmail, sendSlack, verifyInboundAuth } from './senders.ts'
+import { sendDiscord, sendEmail, sendSlack } from './senders.ts'
 import { parseSlackInboundEvent, verifySlackSignature, whoOnSlack } from './slack-events.ts'
 import { TelegramBotBridge, parseTelegramAllowlist, type TelegramBridgeHooks, type TelegramUpdate } from './telegram.ts'
 import { TelegramPairing, TelegramProblem } from './telegram-pairing.ts'
@@ -315,7 +316,7 @@ export class NyxChannelsService extends BaseNyxService {
             const token = url.searchParams.get('hub.verify_token')
             const challenge = url.searchParams.get('hub.challenge') ?? ''
             const expected = this.resolveSecret('WHATSAPP_VERIFY_TOKEN')
-            if (mode === 'subscribe' && expected && token === expected && this.has('WHATSAPP_APP_SECRET')) {
+            if (mode === 'subscribe' && expected && token !== null && safeEqualString(token, expected) && this.has('WHATSAPP_APP_SECRET')) {
               res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
               res.end(challenge)
               return
@@ -599,7 +600,7 @@ export class NyxChannelsService extends BaseNyxService {
         return name
       }
       case 'slack': return whoOnSlack(secret('SLACK_BOT_TOKEN'), fetchFn)
-      case 'whatsapp': return whoOnWhatsApp({ phoneNumberId: secret('WHATSAPP_PHONE_NUMBER_ID'), accessToken: secret('WHATSAPP_ACCESS_TOKEN'), appSecret: secret('WHATSAPP_APP_SECRET'), fetchFn })
+      case 'whatsapp': return whoOnWhatsApp({ phoneNumberId: secret('WHATSAPP_PHONE_NUMBER_ID'), accessToken: secret('WHATSAPP_ACCESS_TOKEN'), appSecret: secret('WHATSAPP_APP_SECRET'), graphVersion: secret('WHATSAPP_GRAPH_VERSION'), fetchFn })
       case 'feishu':
         await feishuToken(this.feishuWay)
         await this.feishu?.untilReady(20_000)
@@ -685,7 +686,7 @@ export class NyxChannelsService extends BaseNyxService {
       discord: this.has('DISCORD_BOT_TOKEN'),
       slack: this.has('SLACK_SIGNING_SECRET'),
       whatsapp: this.has('WHATSAPP_APP_SECRET'),
-      feishu: this.has('FEISHU_APP_ID', 'FEISHU_APP_SECRET') || this.has('FEISHU_VERIFICATION_TOKEN'),
+      feishu: this.has('FEISHU_APP_ID', 'FEISHU_APP_SECRET') || this.has('FEISHU_VERIFICATION_TOKEN', 'FEISHU_ENCRYPT_KEY'),
       qq: this.has('ONEBOT_URL', 'ONEBOT_ACCESS_TOKEN'),
       sms: this.has('TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER'),
     }
@@ -826,6 +827,20 @@ export class NyxChannelsService extends BaseNyxService {
     return Number(info.lastInsertRowid)
   }
 
+  /** A delivery header is outside the signature. Remember the body itself and commit it with the inbox row. */
+  private recordWebhook(kind: 'inbound' | 'github', raw: Buffer, save: () => number): number | undefined {
+    const digest = createHash('sha256').update(raw).digest('hex')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const id = this.incoming.isNew(`webhook:${kind}`, digest) ? save() : undefined
+      this.db.exec('COMMIT')
+      return id
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   private async handleInboundWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const rawBody = await readBoundedBody(req, this.opts.maxBodyBytes ?? 65_536)
     if (rawBody === undefined) {
@@ -835,7 +850,7 @@ export class NyxChannelsService extends BaseNyxService {
     const secret = this.resolveSecret('SOVEREIGN_INBOUND_SECRET')
     const sig = firstHeader(req.headers['x-nyx-signature']) ?? firstHeader(req.headers['x-sovereign-signature'])
     const auth = firstHeader(req.headers.authorization)
-    const ok = verifyHmacOrBearer(secret, rawBody, sig, auth) || verifyInboundAuth(secret, rawBody, sig, auth)
+    const ok = verifyHmacOrBearer(secret, rawBody, sig, auth)
     if (!ok) {
       writeJson(res, 401, { ok: false, error: 'unauthorized' })
       return
@@ -866,7 +881,8 @@ export class NyxChannelsService extends BaseNyxService {
         ? parsed.message.slice(0, 4000)
         : JSON.stringify(parsed).slice(0, 4000)
     const urgency = normalizeUrgency(parsed.urgency)
-    const id = this.recordInbox(source, title, body, urgency, rawBody)
+    const id = this.recordWebhook('inbound', rawBody, () => this.recordInbox(source, title, body, urgency, rawBody))
+    if (id === undefined) { writeJson(res, 200, { ok: true, duplicate: true }); return }
 
     if (urgency === 'high' || urgency === 'critical') {
       const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
@@ -912,7 +928,8 @@ export class NyxChannelsService extends BaseNyxService {
       ? 'high'
       : 'normal'
     const bodyText = JSON.stringify(payload).slice(0, 4000)
-    const id = this.recordInbox('github', title, bodyText, urgency, rawBody)
+    const id = this.recordWebhook('github', rawBody, () => this.recordInbox('github', title, bodyText, urgency, rawBody))
+    if (id === undefined) { writeJson(res, 200, { ok: true, duplicate: true }); return }
     if (urgency === 'high') {
       const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
       if (pulse !== undefined) {
@@ -952,7 +969,7 @@ export class NyxChannelsService extends BaseNyxService {
     const payload = raw === undefined ? undefined : this.readJson(raw, res)
     if (payload === undefined) return
     // One delivery can hold messages from several people, so only the accepted ones are kept.
-    const accepted = extractWhatsAppMessages(payload, { accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'), fetchFn: this.fetchFn }).filter(msg => this.accept(msg))
+    const accepted = extractWhatsAppMessages(payload, { accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'), graphVersion: this.resolveSecret('WHATSAPP_GRAPH_VERSION'), fetchFn: this.fetchFn }).filter(msg => this.accept(msg))
     writeJson(res, 200, { ok: true, handled: accepted.length })
     // Each begins at once, in its order. She takes up what comes while she answers the first.
     for (const msg of accepted) this.runAfterReply(() => this.talk(msg))
@@ -974,12 +991,23 @@ export class NyxChannelsService extends BaseNyxService {
   private async handleFeishuWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // Fail closed: this route is public, and its messages reach the agent as owner instructions.
     const verifyToken = this.resolveSecret('FEISHU_VERIFICATION_TOKEN')?.trim() ?? ''
-    const raw = await this.readCall(req, res, 'invalid_feishu_token', () => verifyToken !== '')
-    const payload = raw === undefined ? undefined : this.readJson(raw, res)
+    const key = this.resolveSecret('FEISHU_ENCRYPT_KEY')?.trim() ?? ''
+    const timestamp = firstHeader(req.headers['x-lark-request-timestamp']) ?? ''
+    const nonce = firstHeader(req.headers['x-lark-request-nonce']) ?? ''
+    const signature = firstHeader(req.headers['x-lark-signature']) ?? ''
+    const raw = await this.readCall(req, res, 'invalid_feishu_token', body => verifyToken !== '' && verifyFeishuCall(body, key, timestamp, nonce, signature))
+    if (!raw) return
+    let payload = this.readJson(raw, res)
+    if (payload && 'encrypt' in payload) {
+      const opened = openFeishuEvent(payload.encrypt, key)
+      if (!opened) { writeJson(res, 400, { ok: false, error: 'invalid_feishu_event' }); return }
+      payload = this.readJson(opened, res)
+    }
     if (payload === undefined) return
     const out = handleFeishuWebhookPayload(payload, verifyToken, this.feishuWay)
     if (out.kind === 'unauthorized') writeJson(res, 401, { ok: false, error: 'invalid_feishu_token' })
     else if (out.kind === 'challenge') writeJson(res, 200, { challenge: out.challenge })
+    else if (!this.incoming.isNew('webhook:feishu', nonce)) writeJson(res, 200, { ok: true, handled: false })
     else this.answerCall(res, out.message)
   }
 
@@ -1106,7 +1134,7 @@ export class NyxChannelsService extends BaseNyxService {
       case 'slack': return sendSlack({ botToken: this.resolveSecret('SLACK_BOT_TOKEN'), channel: id, threadTs: thread, text, timeoutMs, fetchFn })
       case 'feishu': return { channel, ...await sendFeishu({ ...this.feishuWay, receiveId: id, text, timeoutMs, fetchFn }) }
       case 'whatsapp': {
-        const { ok, status, message } = await sendWhatsAppText({ phoneNumberId: this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID'), accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'), to: id, text, fetchFn, timeoutMs })
+        const { ok, status, message } = await sendWhatsAppText({ phoneNumberId: this.resolveSecret('WHATSAPP_PHONE_NUMBER_ID'), accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'), graphVersion: this.resolveSecret('WHATSAPP_GRAPH_VERSION'), to: id, text, fetchFn, timeoutMs })
         return { channel, ok, status, ...(ok ? {} : { error: message }) }
       }
       case 'qq': {

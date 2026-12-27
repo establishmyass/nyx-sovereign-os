@@ -17,11 +17,11 @@ import { startPages } from './pages.mjs'
 
 const wait = ms => new Promise((done) => { setTimeout(done, ms) })
 const folder = mkdtempSync(join(tmpdir(), 'nyx-check-browser-'))
-// The invalid-domain case must exercise a DNS failure even on networks with a catch-all error page.
+// Only local fixtures. The invalid-domain check must not depend on the machine's DNS or proxy.
 const debugging = 9387
-const chrome = spawn(process.argv[2] ?? 'google-chrome', ['--headless=new', `--remote-debugging-port=${debugging}`, '--host-resolver-rules=MAP nobody.invalid ~NOTFOUND', `--user-data-dir=${join(folder, 'profile')}`, '--no-first-run', '--no-sandbox', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' })
+const chrome = spawn(process.argv[2] ?? 'google-chrome', ['--headless=new', `--remote-debugging-port=${debugging}`, '--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1', `--user-data-dir=${join(folder, 'profile')}`, '--no-first-run', '--no-sandbox', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' })
 const web = await startPages()
-const vault = new CredentialsVault({ homeDir: folder })
+const vault = new CredentialsVault({ homeDir: folder, env: {} })
 const settings = new SettingsStore()
 const logins = new LoginBook(() => vault, () => settings)
 const connect = () => new HerBrowser({ address: { url: `http://127.0.0.1:${debugging}` }, workspace: () => new LocalWorkspace({ root: folder }), logins, settings: () => settings })
@@ -260,7 +260,7 @@ await check('she copies and pastes, and the owner is asked where it goes', async
 const PASSWORD = 'k9-Violet!moon'
 const CODE = 'JBSWY3DPEHPK3PXP'
 await check('a saved login is filled in step by step, with its code, and she never sees it', async () => {
-  logins.save({ site: 'localhost', user: 'joe@example.com', password: PASSWORD, code: CODE })
+  logins.save({ site: web.there, user: 'joe@example.com', password: PASSWORD, code: CODE })
   let all = await use({ op: 'open', url: `${web.there}/login` })
   for (let i = 0; i < 3; i += 1) all += await use({ op: 'sign_in' })
   has(all, 'Your orders')
@@ -275,7 +275,7 @@ await check('it goes to no other page, also not into a frame of its own site the
     await wait(500)
     const step = { op: 'sign_in', login: logins.list()[0].id }
     await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { if (!/Nothing was filled in|after the owner was asked/.test(error.message)) throw error })
-    has(tool.needsYes(step, about), 'saved for localhost', '127.0.0.1')
+    has(tool.needsYes(step, about), `saved for ${web.there}`, '127.0.0.1')
     // Even after a yes: this page has no https, and the frame has a stranger around it.
     await use(step).then((said) => { throw new Error(`It was filled in: ${said}`) }, (error) => { has(error.message, 'isn\'t for that page') })
     settings.set('websiteLogins', logins.list().map(login => ({ ...login, alsoAt: [] })))

@@ -7,9 +7,14 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { ChatProblem, fetchFile, kindOf, sessionIn, type ChatMessage } from './chat.ts'
 import { sendPieces } from './pieces.ts'
 
-const GRAPH = 'https://graph.facebook.com/v22.0'
+/** Only known version paths on Meta's API. An override must never choose where a token goes. */
+function graph(version?: string): string {
+  const selected = version?.trim() || 'v26.0'
+  if (!['v22.0', 'v23.0', 'v24.0', 'v25.0', 'v26.0'].includes(selected)) throw new Error('Unknown WHATSAPP_GRAPH_VERSION. Remove the setting to use the default.')
+  return `https://graph.facebook.com/${selected}`
+}
 
-export interface WhatsAppWay { readonly accessToken: string | undefined, readonly fetchFn: typeof fetch }
+export interface WhatsAppWay { readonly accessToken: string | undefined, readonly fetchFn: typeof fetch, readonly graphVersion?: string | undefined }
 
 export function verifyWhatsAppSignature(
   appSecret: string | undefined,
@@ -50,18 +55,18 @@ export function extractWhatsAppMessages(payload: unknown, way: WhatsAppWay): Cha
 }
 
 /** Meta says where the file is, for five minutes. It gives it only to the owner of the token. */
-async function fetchWhatsAppFile(id: string, { accessToken, fetchFn }: WhatsAppWay): Promise<Buffer> {
+async function fetchWhatsAppFile(id: string, { accessToken, fetchFn, graphVersion }: WhatsAppWay): Promise<Buffer> {
   const headers = { authorization: `Bearer ${accessToken ?? ''}` }
-  const res = await fetchFn(`${GRAPH}/${encodeURIComponent(id)}`, { headers, signal: AbortSignal.timeout(15_000) })
+  const res = await fetchFn(`${graph(graphVersion)}/${encodeURIComponent(id)}`, { headers, redirect: 'error', signal: AbortSignal.timeout(15_000) })
   const { url = '' } = await res.json().catch(() => ({})) as { url?: string }
   if (!res.ok) throw new Error(`WhatsApp HTTP ${res.status}`)
   return fetchFile(url, ['.fbsbx.com', '.facebook.com', '.whatsapp.net', '.fbcdn.net'], { fetchFn, headers })
 }
 
 /** Ask Meta for her number, signed with the app's secret, so that all three are tried at once. */
-export async function whoOnWhatsApp({ phoneNumberId, accessToken, appSecret, fetchFn }: { readonly phoneNumberId: string, readonly accessToken: string, readonly appSecret: string, readonly fetchFn: typeof fetch }): Promise<string> {
+export async function whoOnWhatsApp({ phoneNumberId, accessToken, appSecret, fetchFn, graphVersion }: WhatsAppWay & { readonly phoneNumberId: string, readonly accessToken: string, readonly appSecret: string }): Promise<string> {
   const proof = createHmac('sha256', appSecret).update(accessToken).digest('hex')
-  const res = await fetchFn(`${GRAPH}/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name&appsecret_proof=${proof}`, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15_000) })
+  const res = await fetchFn(`${graph(graphVersion)}/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name&appsecret_proof=${proof}`, { headers: { authorization: `Bearer ${accessToken}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) })
   const said = await res.json().catch(() => ({})) as { display_phone_number?: string, error?: { message?: string, code?: number } }
   if (res.ok && said.display_phone_number !== undefined) return said.display_phone_number
   const reason = said.error?.message ?? ''
@@ -73,6 +78,7 @@ export async function whoOnWhatsApp({ phoneNumberId, accessToken, appSecret, fet
 }
 
 interface SendWhatsAppTextInput {
+  readonly graphVersion?: string | undefined
   readonly phoneNumberId?: string | undefined
   readonly accessToken?: string | undefined
   readonly to?: string | undefined
@@ -90,9 +96,10 @@ async function sendWhatsAppTextPiece(input: SendWhatsAppTextInput): Promise<{ ok
     return { ok: false, status: 400, message: 'WhatsApp requires WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ACCESS_TOKEN, and target recipient.' }
   }
   const fetchFn = input.fetchFn ?? fetch
-  const url = `${GRAPH}/${encodeURIComponent(input.phoneNumberId)}/messages`
+  const url = `${graph(input.graphVersion)}/${encodeURIComponent(input.phoneNumberId)}/messages`
   const res = await fetchFn(url, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       authorization: `Bearer ${input.accessToken}`,
       'content-type': 'application/json',

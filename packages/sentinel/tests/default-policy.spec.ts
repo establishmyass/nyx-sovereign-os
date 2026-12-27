@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry, defineTool } from '@nyx-os/kernel'
 import { NyxSentinelService, buildPolicyRules, readPolicy, resolveAutonomyPreset, type PendingImApproval, type SentinelRule } from '../src/index.ts'
+import { compileSentinelRules, evaluatePolicyRules } from '../src/rules.ts'
 
 describe('what Nyx asks about first', () => {
   let kernel: NyxKernel
@@ -85,6 +86,35 @@ describe('what Nyx asks about first', () => {
     expect(await run('bash_exec', { command: 'touch x' })).toBe(false)
     expect(await run('fs_write', { path: '/tmp/a.txt' })).toBe(true)
     expect(await run('ssh_exec', { command: 'touch x' })).toBe(false)
+  })
+
+  it('checks relative operands of state queries in their actual working directory', async () => {
+    await boot()
+    mkdirSync(join(workspace, 'notes'))
+    symlinkSync(join(folder, 'elsewhere'), join(workspace, 'notes', 'linked'))
+    const rules = compileSentinelRules(buildPolicyRules())
+    const decision = (command: string, cwd = '.') => evaluatePolicyRules(rules, 'bash_exec', '', {
+      args: { command, cwd }, workspaceRoot: workspace, isSeparate: false,
+    })?.action
+    expect(decision('du -sh notes | head -n 1')).toBe('allow')
+    expect(decision('ls .', 'notes')).toBe('allow')
+    expect(decision('ls link')).toBe('ask')
+    expect(decision('ls linked', 'notes')).toBe('ask')
+    expect(decision('ls dangling')).toBe('ask')
+    expect(decision('du -s notes/linked/..')).toBe('ask')
+  })
+
+  it('uses the command choice for Git metadata when the workspace is isolated', async () => {
+    await boot()
+    for (const commands of ['ask', 'allow', 'deny'] as const) {
+      const rules = compileSentinelRules(buildPolicyRules({ files: 'allow', commands }))
+      const write = (path: string) => evaluatePolicyRules(rules, 'fs_write', '', {
+        args: { path }, workspaceRoot: workspace, isSeparate: true,
+      })?.action
+      expect(write('project/.git/config')).toBe(commands)
+      expect(write('.git/hooks/pre-commit')).toBe(commands)
+      expect(write('project/.gitignore')).toBeUndefined()
+    }
   })
 
   it.each([

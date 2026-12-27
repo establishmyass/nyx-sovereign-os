@@ -18,7 +18,9 @@ describe('codes in a mail', () => {
   })
 
   it('may go back to whoever sent them, and other words and numbers are none', () => {
-    for (const site of ['shop.example', 'mail.shop.example', 'www.mail.shop.example']) expect(heldBy('Your code is 482913', '482913', site), site).toBe(false)
+    expect(heldBy('Your code is 482913', '482913', 'mail.shop.example')).toBe(false)
+    for (const site of ['shop.example', 'www.mail.shop.example']) expect(heldBy('Your code is 482913', '482913', site), site).toBe(true)
+    expect(heldBy('Your code is 482913', '482913', 'github.io', 'team@client.github.io')).toBe(true)
     for (const [mail, typed] of [
       ['Your code is 482913', '482914'], ['The house was built in 1987. Use the back door.', '1987'], ['We have 48291 visitors.', '48291'], ['Your code is valid for ten minutes', 'valid'], ['The dress code is casual.\nHELLO\nSee you', 'casual'], ['Please confirm the table for 1230 on Friday', '1230'], ['Use 4 eggs and type 0405 flour', '4'], ['Order 48291 is on its way. Sign in to see it.', '48291'],
     ] as const) expect(heldBy(mail, typed), `${mail} / ${typed}`).toBe(false)
@@ -38,7 +40,7 @@ describe('words from a page where the owner is signed in', () => {
   it('may go back to that site and to no other, unless they stood somewhere else too', () => {
     const words = new PrivateWords()
     words.note('s', 'Grandpa Joe is allergic to penicillin. Call 312 555 0148.', false, 'mail.example')
-    for (const text of ['Grandpa Joe is allergic', '3125550148']) expect(['mail.example', 'www.mail.example', 'evil.example', ''].map(site => words.holds('s', text, site)), text).toEqual([false, false, true, true])
+    for (const text of ['Grandpa Joe is allergic', '3125550148']) expect(['mail.example', 'www.mail.example', 'evil.example', ''].map(site => words.holds('s', text, site)), text).toEqual([false, true, true, true])
     words.pass('s', 't')
     expect([words.holds('t', 'Grandpa Joe is allergic', 'mail.example'), words.holds('t', 'Grandpa Joe is allergic', 'evil.example')]).toEqual([false, true])
     words.note('s', 'Grandpa Joe is allergic to penicillin.')

@@ -107,7 +107,7 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
         'content-type': type ?? 'application/octet-stream', 'content-length': file.size, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'SAMEORIGIN',
         'content-disposition': asFile(file.name, type === undefined || url.searchParams.has('save') ? 'attachment' : 'inline'),
         // A browser's own viewer for PDF doesn't work in a sandbox. It runs nothing with the sign-in of this server.
-        ...(type === 'application/pdf' ? {} : { 'content-security-policy': PAGE_CSP }),
+        'content-security-policy': type === 'application/pdf' ? "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'" : PAGE_CSP,
       })
       if (checked !== undefined) res.end(checked)
       else pipeline(file.content, res, () => undefined)

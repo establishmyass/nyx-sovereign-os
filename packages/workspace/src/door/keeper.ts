@@ -95,7 +95,12 @@ function endAllOf(isTheirs: (user: number) => boolean): void {
 /** Everything of hers. The worker is among it and starts again. The programs of plugins go on: they don't depend on what she started. */
 const endHers = (): void => { endAllOf(user => user === HER) }
 /** When the disk or the room for programs runs out, a plugin may be what takes it, so these end too. They start again at the next call. */
-const endEverything = (): void => { endAllOf(user => user === HER || isPluginUser(user)) }
+let packageManager: ChildProcess | undefined
+function stopPackageManager(): void {
+  if (packageManager?.pid === undefined || packageManager.exitCode !== null) return
+  try { process.kill(-packageManager.pid, 'SIGKILL') } catch { /* It ended. */ }
+}
+const endEverything = (): void => { stopPackageManager(); endAllOf(user => user === HER || isPluginUser(user)) }
 
 /** A plugin's own user and folder. Only that user ever writes into the folder, because a link in there could lead the rights of this program somewhere else. */
 function placeOf(plugin: string): Place {
@@ -153,20 +158,24 @@ function watch(): void {
   if (most > 0 && now > 0.95 * most) { note(`${now} programs run at once, so all of hers and of plugins stop.`); endEverything() }
 }
 
-const wanted = (): string[] => existsSync(PACKAGES) ? readFileSync(PACKAGES, 'utf8').split('\n').filter(name => PACKAGE.test(name)) : []
+// The shared system image is visible to every plugin user. Only the host can opt a package into it.
+const approvedPackages = new Set((process.env.NYX_WORKSPACE_PACKAGES ?? '').split(/[\s,]+/).filter(name => PACKAGE.test(name) && name.length <= 100))
+const wanted = (): string[] => existsSync(PACKAGES) ? readFileSync(PACKAGES, 'utf8').split('\n').filter(name => approvedPackages.has(name)) : []
 
 let installing: Promise<unknown> = Promise.resolve()
 /** One after the other, because apt takes only one. */
 function apt(args: readonly string[]): Promise<string> {
   const next = installing.then(() => new Promise<string>((resolve, reject) => {
     const child = spawn('/usr/bin/apt-get', ['-q', '-y', '--no-remove', '--no-install-recommends', '-o', 'APT::Cmd::Pattern-Only=true', '-o', 'Dpkg::Use-Pty=0', ...args], {
-      cwd: '/', stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/root', LC_ALL: 'C.UTF-8', DEBIAN_FRONTEND: 'noninteractive', ...throughWayOut },
+      detached: true, cwd: '/', stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/root', LC_ALL: 'C.UTF-8', DEBIAN_FRONTEND: 'noninteractive', ...throughWayOut },
     })
     let said = ''
     const add = (chunk: Buffer): void => { said = (said + chunk.toString()).slice(-20_000) }
     child.stdout.on('data', add)
     child.stderr.on('data', add)
-    const timer = setTimeout(() => { child.kill('SIGKILL') }, 900_000)
+    packageManager = child
+    const timer = setTimeout(stopPackageManager, 900_000)
+    child.once('close', () => { if (packageManager === child) packageManager = undefined })
     child.once('error', reject)
     child.once('close', (code) => { clearTimeout(timer); if (code === 0) resolve(said); else reject(new Error(said || `apt-get ended with ${code ?? 'a signal'}.`)) })
   }))
@@ -178,6 +187,7 @@ let updatedAt = 0
 async function install(names: readonly string[]): Promise<string> {
   const bad = names.find(name => !PACKAGE.test(name) || name.length > 100)
   if (names.length === 0 || names.length > 200 || bad !== undefined) throw new Error(bad === undefined ? 'Name the packages.' : `"${bad.slice(0, 100)}" is no name of a package. Only packages of Debian by their plain name can be installed here.`)
+  if (!names.every(name => approvedPackages.has(name))) throw new Error('This shared system package needs the server owner to allow it in NYX_WORKSPACE_PACKAGES. Use a local dependency if possible.')
   if (freeBytes() < 2 * FLOOR) throw new Error('There is too little free space on this server to install something.')
   if (Date.now() - updatedAt > 12 * 3_600_000) { await apt(['update']); updatedAt = Date.now() }
   const said = await apt(['install', '--', ...names])
@@ -244,8 +254,9 @@ function open(): void {
   serve(join(INNER, 'packages.sock'), 0o660, HER, async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/install') { res.writeHead(404); res.end(); return }
     const names = (await readSmall(req)).split(/\s+/).filter(Boolean)
-    note(`She installs ${names.join(' ').slice(0, 500)}`)
-    res.end(await install(names))
+    const result = await install(names)
+    note(`Installed ${names.join(' ').slice(0, 500)}`)
+    res.end(result)
   })
   // What the app says goes on to the worker, byte by byte.
   const work = join(DOOR, 'work.sock')

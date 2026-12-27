@@ -9,3 +9,9 @@ apps
 **/node_modules
 **/dist
 **/*.tsbuildinfo
+**/*.p12
+**/*.jks
+**/*.keystore
+**/.nyx-data
+**/.nyx-artifacts
+**/.nyx-skills

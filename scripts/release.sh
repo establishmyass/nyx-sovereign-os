@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
-# Put the finished apps into a release on GitHub, with their checksums and a page that says what each file is.
+# Put the finished apps into a draft release on GitHub, with their checksums and a page that says what each file is.
 #   scripts/release.sh <folder with the files>
 # release.yml runs it for a tag. It needs GH_TOKEN, GITHUB_REF_NAME, GITHUB_SERVER_URL and GITHUB_REPOSITORY.
 set -euo pipefail
 cd "$1"
 
-# A release without one of these would look finished and not be it.
+# Exactly the assets for the requested version, even if a previous build left files here.
+[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release tag.'; exit 1; }
+assets=(nyx-android.apk)
 for kind in linux-amd64.deb linux-amd64.AppImage windows-x64-setup.exe windows-x64.zip mac-apple-silicon.dmg mac-intel.dmg; do
-  compgen -G "nyx-desktop-*-$kind" > /dev/null || { echo "There is no file for $kind."; exit 1; }
+  file="nyx-desktop-${GITHUB_REF_NAME#v}-$kind"
+  [ -f "$file" ] && [ -s "$file" ] && [ ! -L "$file" ] || { echo "There is no file for $kind."; exit 1; }
+  assets+=("$file")
 done
-[ -s nyx-android.apk ] || { echo 'Missing signed Android APK. Configure NYX_ANDROID_KEY and NYX_ANDROID_KEY_PASSWORD in repository secrets.'; exit 1; }
-sha256sum -- * > SHA256SUMS.txt
+[ -f nyx-android.apk ] && [ -s nyx-android.apk ] && [ ! -L nyx-android.apk ] || { echo 'Missing signed Android APK.'; exit 1; }
+notes="$(mktemp)"
+sums="$(mktemp .sums.XXXXXXXX)"
+trap 'rm -f -- "$notes" "$sums"' EXIT
+sha256sum -- "${assets[@]}" > "$sums"
+mv -fT -- "$sums" SHA256SUMS.txt
 
 at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
-notes="$(mktemp)"
 {
   echo "Apps for your own Nyx server. How to install them on a computer stands in [Nyx for Linux, Windows and macOS]($at/apps/desktop/README.md)."
   echo
@@ -30,4 +37,4 @@ notes="$(mktemp)"
   echo "You can also [build them yourself]($at/apps/desktop/README.md). Your server gets newer with \`nyx update\`."
 } > "$notes"
 
-gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Nyx ${GITHUB_REF_NAME#v}" --notes-file "$notes" -- *
+gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Nyx ${GITHUB_REF_NAME#v}" --notes-file "$notes" -- "${assets[@]}" SHA256SUMS.txt

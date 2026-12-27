@@ -38,6 +38,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 STATE = '/var/lib/nyx-server-care'
@@ -78,6 +79,8 @@ PROTECTED = re.compile(
     r'qemu-guest|google-|gce-|walinuxagent|waagent|amazon-|hv-|open-vm|vmtoolsd|nyx-)', re.I)
 
 PRIVATE = [
+    (re.compile(r'\bAGE-SECRET-KEY-[\w-]+', re.I), '[hidden]'),
+    (re.compile(r'(#claim=)[\w-]+', re.I), r'\1[hidden]'),
     (re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)', re.S), '[hidden]'),
     (re.compile(r'\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|xox[baprs]-[\w-]{16,}|AKIA[0-9A-Z]{16}|\d{8,12}:[\w-]{30,}|eyJ[\w-]{10,3000}\.[\w-]{1,3000}\.[\w-]{1,1000}|github_pat_\w{20,200})'), '[hidden]'),
     (re.compile(r'(://)[^\s/@]{1,300}@'), r'\1[hidden]@'),
@@ -199,7 +202,7 @@ LOG_LOCK = threading.Lock()
 
 def log(words, place=None):
     place = place or LOG
-    line = f'{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC  {clean(words, 600)}\n'
+    line = f'{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC  {clean(hide(words), 600)}\n'
     with LOG_LOCK:
         try:
             if os.path.getsize(place) > 5_000_000:
@@ -210,7 +213,7 @@ def log(words, place=None):
         except OSError:
             pass
         try:
-            descriptor = os.open(place, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
+            descriptor = os.open(place, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             try:
                 os.write(descriptor, line.encode())
             finally:
@@ -377,7 +380,7 @@ def containers():
 def last_backup():
     folder = os.path.join(home(), 'deploy/vps/backups')
     try:
-        files = [entry for entry in os.scandir(folder) if entry.is_file(follow_symlinks=False) and entry.name.endswith('.tar.gz')]
+        files = [entry for entry in os.scandir(folder) if entry.is_file(follow_symlinks=False) and entry.name.endswith(('.tar.gz', '.tar.gz.age'))]
     except OSError:
         files = []
     if not files:
@@ -474,9 +477,10 @@ def look_logs(request):
     if name in HERS:
         code, out = run(['docker', 'logs', '--timestamps', '--tail', str(lines), HERS[name]])
     else:
-        unit = service(name)['Id']
-        if unit.startswith('ssh'):
-            raise Refused('Who signed in with SSH stands in sign_ins. The log itself holds names that strangers typed.')
+        facts = service(name)
+        unit = facts['Id']
+        if any(PROTECTED.match(known) for known in [unit, *facts.get('Names', '').split()]):
+            raise Refused('Raw logs of protected services are private. Use sign_ins for SSH activity.')
         code, out = run(['journalctl', '--no-pager', '--no-hostname', '-o', 'short-iso', '-n', str(lines), '-u', unit])
     if code != 0:
         raise Refused(f'There is no log of {clean(name, 80)}.')
@@ -706,7 +710,7 @@ def plan_backup(args):
     free = os.statvfs(folder).f_bavail * os.statvfs(folder).f_frsize
     if free < 1_500_000_000:
         raise Refused(f'Only {size(free)} of the disk are free. Clean it up first.')
-    return 'Make a backup of Nyx on the server', ['Her memory, chats, keys and settings, in the folder deploy/vps/backups. She stands still for a moment.'], {}
+    return 'Make a backup of Nyx on the server', ['Her memory, chats, keys and settings are encrypted in deploy/vps/backups. Keep the recovery key in /root/.config/nyx/server.agekey separately. She stands still for a moment.'], {}
 
 
 def check_restart():
@@ -814,12 +818,18 @@ def decode(value, limit):
         raise Refused('That can\'t be read.') from None
 
 
-PAIR_LOCK = threading.Lock()
+@contextmanager
+def devices_lock():
+    # Both the socket server and separate administrative commands change these files.
+    with open(os.path.join(STATE, 'devices.lock'), 'a', encoding='ascii') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def new_code():
     code = ''.join(secrets.choice(CODE_LETTERS) for _ in range(16))
-    write_json('code.json', {'code': code, 'until': time.time() + CODE_SECONDS, 'tries': CODE_TRIES})
+    with devices_lock():
+        write_json('code.json', {'code': code, 'until': time.time() + CODE_SECONDS, 'tries': CODE_TRIES})
     return '-'.join(re.findall('....', code))
 
 
@@ -835,7 +845,7 @@ def pair(request):
     proof = decode(request.get('proof'), 100)
     if len(key) != 91 or not key.startswith(P256_PREFIX):
         raise Refused('That can\'t be read.')
-    with PAIR_LOCK:
+    with devices_lock():
         code = open_code()
         if code is None:
             raise Refused('There is no code to connect with, or it is too old. Make a new one on the server: nyx server-care device')
@@ -878,7 +888,10 @@ def start(request):
     # Nobody can keep a yes and use it later.
     if abs(time.time() - at) > YES_SECONDS:
         raise Refused('This yes came too late, or the clock of the device is wrong. Ask again.')
-    with START_LOCK:
+    with START_LOCK, devices_lock():
+        # A removal during the signature check takes effect before a plan can be consumed.
+        if read_json('devices.json', {}).get(request['device']) != device:
+            raise Refused('This device is no longer connected.')
         plan.update(device=device['name'], state='waiting', started=time.time())
         # From here on it counts as used, whatever happens next.
         try:
@@ -1205,11 +1218,12 @@ def main(words):
         for key, item in read_json('devices.json', {}).items():
             print(f'  {key}  {item["name"]}, since {datetime.fromtimestamp(item["added"], timezone.utc):%Y-%m-%d}')
     elif command == 'remove-device' and len(rest) == 1:
-        devices = read_json('devices.json', {})
-        if rest[0] not in devices:
-            sys.exit('There is no such device. "nyx server-care devices" lists them.')
-        name = devices.pop(rest[0])['name']
-        write_json('devices.json', devices)
+        with devices_lock():
+            devices = read_json('devices.json', {})
+            if rest[0] not in devices:
+                sys.exit('There is no such device. "nyx server-care devices" lists them.')
+            name = devices.pop(rest[0])['name']
+            write_json('devices.json', devices)
         log(f'Removed the device "{name}".')
         print(f'{name} can no longer say yes to changes.')
     else:

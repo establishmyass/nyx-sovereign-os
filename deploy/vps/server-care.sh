@@ -21,11 +21,10 @@ care_unit() {
   cat <<UNIT
 [Unit]
 Description=Looks after this server for Nyx, with the owner's yes
-Documentation=file:$SCRIPT_DIR/README.md
 After=docker.service
 
 [Service]
-ExecStart=/usr/bin/python3 -I "$CARE_PROGRAM" serve
+ExecStart=/usr/bin/python3 -I "$(unit_argument "$CARE_PROGRAM")" serve
 Restart=always
 RestartSec=2
 # It only looks and checks. What changes the server runs as a job of its own, after a yes.
@@ -49,14 +48,18 @@ UNIT
 # Put the program in place, or its newer version after an update.
 care_start() (
   local new
+  care_files_are_safe || return 1
   umask 077
   mkdir -p "$CARE_STATE/door"
   chown root:root "$CARE_STATE"
   chmod 700 "$CARE_STATE"
   chown "root:$CARE_USER" "$CARE_STATE/door"
   chmod 750 "$CARE_STATE/door"
-  printf '{"dir": "%s", "branch": "%s", "uid": %s, "container": "sovereign-agent"}\n' \
-    "$(cd "$SCRIPT_DIR/../.." && pwd)" "${NYX_BRANCH:-main}" "$CARE_USER" >"$CARE_STATE/config.json.new"
+  /usr/bin/python3 -I -c '
+import json, sys
+folder, branch, uid = sys.argv[1:]
+json.dump(dict(dir=folder, branch=branch, uid=int(uid), container="sovereign-agent"), sys.stdout)
+' "$(cd "$SCRIPT_DIR/../.." && pwd -P)" "${NYX_BRANCH:-main}" "$CARE_USER" >"$CARE_STATE/config.json.new"
   mv "$CARE_STATE/config.json.new" "$CARE_STATE/config.json"
   new="$(care_unit)"
   if [ "$new" != "$(cat "$CARE_UNIT" 2>/dev/null)" ]; then
@@ -71,14 +74,14 @@ care_start() (
 # Whoever may change these files would be root through the program.
 care_files_are_safe() {
   local open folder
-  folder="$(cd "$SCRIPT_DIR/../.." && pwd)"
-  open="$(find "$folder" ! -type l \( ! -user root -o -perm -002 -o \( -perm -020 ! -group root \) \) -print -quit)"
+  folder="$(cd "$SCRIPT_DIR/../.." && pwd -P)" || return 1
+  open="$(find "$folder" \( -type l -o ! -user root -o -perm -002 -o \( -perm -020 ! -group root \) \) -print -quit)" || return 1
   while [ -z "$open" ] && [ "$folder" != / ]; do
     folder="$(dirname "$folder")"
-    open="$(find "$folder" -maxdepth 0 \( ! -user root -o \( -perm -002 ! -perm -1000 \) -o \( -perm -020 ! -group root \) \) -print)"
+    open="$(find "$folder" -maxdepth 0 \( ! -user root -o \( -perm -002 ! -perm -1000 \) -o \( -perm -020 ! -group root \) \) -print)" || return 1
   done
   [ -n "$open" ] || return 0
-  echo "$open can be changed by others than root, so I didn't turn it on. The one line setup puts her code in the right place." >&2
+  echo "$open is a link or can be changed by others than root, so I didn't turn it on. The one line setup puts her code in the right place." >&2
   return 1
 }
 

@@ -249,3 +249,15 @@ describe('a hidden key that she works with', () => {
     await kernel.shutdown()
   })
 })
+
+it('keeps the same short value private in both conversations and masks multi-line keys and headers', () => {
+  const h = new HiddenSecrets()
+  for (const session of ['a', 'b']) {
+    const masked = h.hide(session, 'PASSWORD=ab23xy')
+    expect(h.giveBack(session, { value: masked })).toEqual({ value: 'PASSWORD=ab23xy' })
+  }
+  for (const session of ['a', 'b']) expect(h.hideUsed(session, 'ab23xy')).not.toContain('ab23xy')
+  expect(hideSecrets('Cookie: session=private-123; value=other-123\r\nAccept: ok')).not.toContain('other-123')
+  expect(hideSecrets(JSON.stringify({ password: 'private"phrase' }))).not.toContain('phrase')
+  expect(hideSecrets('-----BEGIN PGP PRIVATE KEY BLOCK-----\nprivate-content\n-----END PGP PRIVATE KEY BLOCK-----')).not.toContain('private-content')
+})

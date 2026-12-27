@@ -14,7 +14,36 @@ const FALLBACK_PRICING: ModelPricingRule = { pattern: 'default', inputPerMillion
 
 const costOf = ({ inputPerMillion, outputPerMillion }: CatalogModelSpec): number => inputPerMillion + outputPerMillion
 const hasPrice = (model: CatalogModelSpec): boolean => costOf(model) > 0
-const ruleOf = ({ id, inputPerMillion, outputPerMillion, cacheReadPerMillion }: CatalogModelSpec): ModelPricingRule => ({ pattern: id, inputPerMillion, outputPerMillion, cacheReadPerMillion })
+const ruleOf = ({ id, inputPerMillion, outputPerMillion, cacheReadPerMillion, cacheWritePerMillion, longContext }: CatalogModelSpec): ModelPricingRule => ({
+  pattern: id, inputPerMillion, outputPerMillion, cacheReadPerMillion,
+  ...(longContext === undefined ? {} : { longContext }),
+  ...(cacheWritePerMillion === undefined ? {} : { cacheWritePerMillion }),
+})
+
+/** Metered agents may only use exact catalog entries with published rates, never aliases or estimates. */
+export function meteredModel(provider: string, model: string): CatalogModelSpec | undefined {
+  const spec = findProviderPreset(provider)?.models.find(item => item.id === model)
+  return spec !== undefined && hasPrice(spec) ? spec : undefined
+}
+
+/** Retain the five-minute cache estimate for providers without a write price. */
+export function cacheWriteRate(rule: Pick<ModelPricingRule, 'cacheWritePerMillion' | 'inputPerMillion'>): number {
+  return rule.cacheWritePerMillion ?? rule.inputPerMillion * 1.25
+}
+
+type Rates = Omit<ModelPricingRule, 'pattern'>
+
+/** A long prompt changes the rates of the whole request. The same function prices reservations and receipts. */
+export function ratesForInput(rule: Rates, prompt: number): Rates {
+  const tier = rule.longContext
+  if (!tier || prompt < tier.fromInputTokens) return rule
+  return {
+    inputPerMillion: rule.inputPerMillion * tier.inputAndCache,
+    cacheReadPerMillion: rule.cacheReadPerMillion * tier.inputAndCache,
+    cacheWritePerMillion: cacheWriteRate(rule) * tier.inputAndCache,
+    outputPerMillion: rule.outputPerMillion * tier.output,
+  }
+}
 
 /** Only for approved accounts, so no list offers them. https://developers.openai.com/api/docs/pricing#cyber-models */
 const APPROVED_ONLY: readonly ModelPricingRule[] = [
@@ -60,7 +89,7 @@ export function resolveModelPricing(
  * @param inputTokens - prompt tokens (excluding cached read tokens when provider separates them).
  * @param outputTokens - completion tokens.
  * @param cacheReadTokens - cached prompt tokens.
- * @param cacheWriteTokens - ephemeral prompt cache creation tokens (billed at 1.25x input rate).
+ * @param cacheWriteTokens - ephemeral prompt cache creation tokens.
  * @returns estimated cost in USD. Keep sub-microdollar token charges until they are aggregated.
  */
 export function estimateUsageCostUsd(
@@ -71,11 +100,12 @@ export function estimateUsageCostUsd(
   cacheWriteTokens: number = 0,
 ): number {
   const uncachedInput = Math.max(0, inputTokens)
+  const rates = ratesForInput(rule, uncachedInput + Math.max(0, cacheReadTokens) + Math.max(0, cacheWriteTokens))
   const total =
-    (uncachedInput / 1_000_000) * rule.inputPerMillion
-    + (Math.max(0, outputTokens) / 1_000_000) * rule.outputPerMillion
-    + (Math.max(0, cacheReadTokens) / 1_000_000) * rule.cacheReadPerMillion
-    + (Math.max(0, cacheWriteTokens) / 1_000_000) * (rule.inputPerMillion * 1.25)
+    (uncachedInput / 1_000_000) * rates.inputPerMillion
+    + (Math.max(0, outputTokens) / 1_000_000) * rates.outputPerMillion
+    + (Math.max(0, cacheReadTokens) / 1_000_000) * rates.cacheReadPerMillion
+    + (Math.max(0, cacheWriteTokens) / 1_000_000) * cacheWriteRate(rates)
   return Number(total.toFixed(12))
 }
 

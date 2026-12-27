@@ -1,7 +1,7 @@
 /** The owner's sign-ins for websites, which she fills in without seeing them. */
 
 import { call } from './api.js'
-import { ask, chooseFrom, h, say, siteOf, toast } from './dom.js'
+import { ask, chooseFrom, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { group, nothing, row, secretField } from './parts.js'
 
@@ -31,7 +31,7 @@ export function loginsPage(isClosed) {
         const site = String(form.get('site'))
         const code = String(form.get('code')).trim()
         // The key belongs to the site that it was made for.
-        const isOver = form.has('noCode') || (login !== undefined && siteOf(site.trim()) !== login.site)
+        const isOver = form.has('noCode')
         show(await call('/api/logins/save', { ...(login === undefined ? {} : { id: login.id }), site, user: form.get('user'), password: form.get('password'), ...(code !== '' ? { code } : isOver ? { code: '' } : {}) }))
       },
     })

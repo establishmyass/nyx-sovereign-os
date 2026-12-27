@@ -7,9 +7,20 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CodingAgent } from '@nyx-os/slots'
 import { DoorWorkspace, LocalWorkspace } from '@nyx-os/workspace'
 import { startDoorStandin, type DoorStandin } from '../../workspace/tests/support/door-standin.ts'
+import { CodingStore } from '../src/store.ts'
+import { quote } from '../src/meter.ts'
 import { KeyDoor } from '../src/key-door.ts'
 
 const KEY = 'the-real-key-of-the-owner'
+
+const request = { model: 'claude-sonnet-5-6', max_tokens: 64, messages: [{ role: 'user', content: 'Hello' }] }
+const usage = { input_tokens: 5, cache_creation_input_tokens: 4, cache_read_input_tokens: 10, output_tokens: 3 }
+const message = { type: 'message', model: request.model, usage }
+const stream = [
+  { type: 'message_start', message: { ...message, usage: { ...usage, output_tokens: 0 } } },
+  { type: 'message_delta', usage: { output_tokens: 3 } },
+  { type: 'message_stop' },
+].map(event => `data: ${JSON.stringify(event)}\n\n`)
 
 describe('the door for the keys of coding agents', () => {
   let folder: string
@@ -17,13 +28,20 @@ describe('the door for the keys of coding agents', () => {
   let workspace: DoorWorkspace
   let door: KeyDoor
   let provider: Server
+  let store: CodingStore
+  let id: string
+  const reserve = (maximum: number) => store.reserve(id, maximum, 5_000_000)
+  const send = async (pass: { token: string, address: string }, body: unknown) =>
+    fetch(`${pass.address}/v1/messages`, { method: 'POST', headers: { 'x-api-key': pass.token }, body: JSON.stringify(body) })
   let heard: { method: string, url: string, headers: IncomingHttpHeaders, body: string }[]
   let answer: { status: number, headers: Record<string, string>, parts: string[] }
-  const agent = (header: 'authorization' | 'x-api-key' | 'x-goog-api-key' = 'x-api-key'): CodingAgent => ({ id: 'a', name: 'Agent', company: 'A', key: { name: 'K', label: 'K' }, provider: { origin: `http://127.0.0.1:${(provider.address() as AddressInfo).port}`, paths: ['/v1/'], header }, open: () => { throw new Error('unused') } })
+  const agent = (header: 'authorization' | 'x-api-key' | 'x-goog-api-key' = 'x-api-key'): CodingAgent => ({ id: 'a', name: 'Agent', company: 'A', key: { name: 'K', label: 'K' }, provider: { origin: `http://127.0.0.1:${(provider.address() as AddressInfo).port}`, allows: (method, path) => (method === 'POST' && path === '/v1/messages') || (method === 'GET' && path === '/v1/models'), header }, open: () => { throw new Error('unused') } })
 
   beforeEach(async () => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-keys-'))
     mkdirSync(join(folder, 'work'))
+    store = new CodingStore(join(folder, 'jobs.db'))
+    id = store.add({ agent: 'a', project: 'p', task: 't', sessionId: 's' }, 1).id
     heard = []
     answer = { status: 200, headers: { 'content-type': 'text/event-stream', 'x-request-id': '7', 'set-cookie': 'a=b' }, parts: ['data: 1\n\n', 'data: 2\n\n'] }
     provider = createServer((req, res) => {
@@ -39,6 +57,7 @@ describe('the door for the keys of coding agents', () => {
   })
   afterEach(async () => {
     door.close()
+    store.close()
     await workspace.close()
     standin.close()
     provider.closeAllConnections()
@@ -52,18 +71,111 @@ describe('the door for the keys of coding agents', () => {
     for (const header of ['x-api-key', 'authorization', 'x-goog-api-key'] as const) {
       const pass = door.open(agent(header), KEY)!
       expect(pass.token).not.toContain(KEY)
-      const said = await fetch(`${pass.address}/v1/messages?beta=true&key=${pass.token}`, { method: 'POST', headers: { [header]: header === 'authorization' ? `Bearer ${pass.token}` : pass.token, 'anthropic-version': '1', cookie: 'c=d' }, body: '{"q":1}' })
+      const said = await fetch(`${pass.address}/v1/models?key=${pass.token}`, { headers: { [header]: header === 'authorization' ? `Bearer ${pass.token}` : pass.token, 'anthropic-version': '1', cookie: 'c=d' } })
       expect(said.status).toBe(200)
       expect(await said.text()).toBe('data: 1\n\ndata: 2\n\n')
       expect(said.headers.get('x-request-id')).toBe('7')
       expect(JSON.stringify([...said.headers])).not.toContain(KEY)
       const last = heard.at(-1)!
-      expect(last).toMatchObject({ method: 'POST', url: '/v1/messages?beta=true', body: '{"q":1}', headers: { [header]: header === 'authorization' ? `Bearer ${KEY}` : KEY, 'anthropic-version': '1' } })
+      expect(last).toMatchObject({ method: 'GET', url: '/v1/models', body: '', headers: { [header]: header === 'authorization' ? `Bearer ${KEY}` : KEY } })
       expect(JSON.stringify(last)).not.toContain(pass.token)
       expect(last.headers.cookie).toBeUndefined()
       pass.close()
     }
     other.close()
+  })
+
+  it('reserves a whole window before forwarding and settles only a complete provider receipt', async () => {
+    const pass = door.open(agent(), KEY, reserve)!
+    answer.parts = stream
+    const said = await send(pass, { ...request, stream: true })
+    expect(await said.text()).toBe(stream.join(''))
+    expect(heard).toHaveLength(1)
+    expect(JSON.parse(heard[0]!.body)).toEqual({ ...request, stream: true, service_tier: 'standard_only' })
+    expect(store.held(id)).toBe(0)
+    expect(store.need(id).usd).toBe(0.000051)
+    answer.parts = [JSON.stringify(message)]
+    expect(await (await send(pass, request)).json()).toEqual(message)
+    expect(store.need(id).usd).toBe(0.000102)
+    pass.close()
+  })
+
+  it('applies the full long-context ceiling before Codex starts and prices only a completed response', () => {
+    const provider = agent('authorization').provider
+    const request = { model: 'gpt-6.1-terra', input: 'Hello', max_output_tokens: 100, stream: true }
+    const result = quote(provider, '/v1/responses', request)
+    expect(result?.maximum).toBe(2_625_750)
+    expect(result?.payload.service_tier).toBe('default')
+    const usage = { input_tokens: 300_000, input_tokens_details: { cached_tokens: 100, cache_write_tokens: 20 }, output_tokens: 10, total_tokens: 300_010 }
+    const response = { model: request.model, status: 'completed', usage }
+    const event = { type: 'response.completed', response }
+    expect(result?.receipt(`data: ${JSON.stringify(event)}\n\n`)).toBe(599_895)
+    expect(result?.receipt('data: [DONE]')).toBeUndefined()
+    for (const edit of [{ model: 'unlisted' }, { tools: [{ type: 'web_search' }] }, { service_tier: 'priority' }, { background: true }]) {
+      expect(quote(provider, '/v1/responses', { ...request, ...edit })).toBeUndefined()
+    }
+    expect(quote(provider, '/v1/responses/compact', request)).toBeUndefined()
+  })
+
+  it('includes thinking tokens in Gemini usage and rejects paid add-ons or multiple candidates', () => {
+    const provider = agent('x-goog-api-key').provider
+    const path = '/v1beta/models/gemini-4-neon:streamGenerateContent'
+    const body = { contents: [{ parts: [{ text: 'Hello' }] }] }
+    const result = quote(provider, path, body)
+    expect(result?.maximum).toBe(4_128_768)
+    const usageMetadata = { promptTokenCount: 51, cachedContentTokenCount: 20, candidatesTokenCount: 4, thoughtsTokenCount: 6, totalTokenCount: 61 }
+    const response = { modelVersion: 'gemini-4-neon', candidates: [{ finishReason: 'STOP' }], usageMetadata }
+    expect(result?.receipt(`data: ${JSON.stringify(response)}\n\n`)).toBe(246)
+    expect(result?.receipt(`data: ${JSON.stringify({ ...response, candidates: [] })}\n\n`)).toBeUndefined()
+    for (const edit of [{ tools: [{ googleSearch: {} }] }, { generationConfig: { candidateCount: 2 } }, { cachedContent: 'remote' }]) {
+      expect(quote(provider, path, { ...body, ...edit })).toBeUndefined()
+    }
+  })
+
+  it('blocks an unmetered key, unfunded models and unpriced operations before any upstream request', async () => {
+    const unmetered = door.open(agent(), KEY)!
+    const pass = door.open(agent(), KEY, reserve)!
+    expect((await send(unmetered, request)).status).toBe(403)
+    for (const edit of [{ model: 'unknown' }, { max_tokens: 9999999 }, { max_tokens: 0.5 }, { service_tier: 'priority' },
+      { cache_control: { type: 'ephemeral', ttl: '1h' } }, { tools: [{ type: 'web_search' }] }, { mcp_servers: [{}] }]) {
+      expect((await send(pass, { ...request, ...edit })).status).toBe(403)
+    }
+    expect((await send(pass, { ...request, model: 'claude-opus-5-6' })).status).toBe(402)
+    expect(heard).toHaveLength(0)
+    expect(store.held(id)).toBe(0)
+    pass.close()
+    unmetered.close()
+  })
+
+  it('cannot spend the same balance in parallel, even with an unfinished response', async () => {
+    const pass = door.open(agent(), KEY, reserve)!
+    answer = { status: 299, headers: {}, parts: ['not done'] }
+    const first = await send(pass, request)
+    expect(store.held(id)).toBe(2_500_640)
+    expect((await send(pass, request)).status).toBe(402)
+    expect(heard).toHaveLength(1)
+    await first.body?.cancel()
+    pass.close()
+    store.close()
+    store = new CodingStore(join(folder, 'jobs.db'))
+    expect(store.held(id)).toBe(2_500_640)
+    expect(reserve(2_500_640)).toBeUndefined()
+    expect(store.need(id).usd).toBe(0)
+  })
+
+  it.each([
+    ['truncated stream', stream.slice(0, -1), true],
+    ['wrong model', [JSON.stringify({ ...message, model: 'different' })], false],
+    ['no cache counts', [JSON.stringify({ ...message, usage: { input_tokens: 1, output_tokens: 1 } })], false],
+    ['out of range', [JSON.stringify({ ...message, usage: { ...usage, output_tokens: 65 } })], false],
+  ] as const)('keeps the reservation when the receipt is invalid (%s)', async (_name, parts, streaming) => {
+    const pass = door.open(agent(), KEY, reserve)!
+    answer.parts = [...parts]
+    await (await send(pass, { ...request, stream: streaming })).text()
+    expect(store.held(id)).toBe(2_500_640)
+    expect(store.need(id).usd).toBe(0)
+    expect((await send(pass, request)).status).toBe(403)
+    pass.close()
   })
 
   it('gives nothing without the token, to another place, or after the job', async () => {
@@ -80,14 +192,37 @@ describe('the door for the keys of coding agents', () => {
     expect(await ask('/v1/models')).toBe(401)
     expect(heard).toHaveLength(2)
     other.close()
-    await expect(ask('/v1/models')).rejects.toThrow()
+    expect(await ask('/v1/models')).toBe(401)
+    const resumed = door.open(agent(), KEY)!
+    answer = { status: 200, headers: {}, parts: ['{}'] }
+    expect(await ask('/v1/models', resumed.token)).toBe(200)
+    expect(await ask('/v1/models', pass.token)).toBe(401)
+    resumed.close()
+  })
+
+  it('uses only the named model operations and caps simultaneous calls for one job', async () => {
+    const pass = door.open(agent(), KEY)!
+    const headers = { 'x-api-key': pass.token }
+    const models = `${pass.address}/v1/models`
+    expect((await fetch(models, { headers, method: 'POST' })).status).toBe(404)
+    expect((await fetch(`${pass.address}/v1/files`, { headers })).status).toBe(404)
+    expect(heard).toHaveLength(0)
+    answer = { status: 299, headers: {}, parts: ['hold'] }
+    const held = await Promise.all(Array.from({ length: 4 }, () => fetch(models, { headers })))
+    try {
+      expect((await fetch(models, { headers })).status).toBe(429)
+      expect(heard).toHaveLength(4)
+    } finally {
+      pass.close()
+      await Promise.all(held.map(async res => res.body?.cancel()))
+    }
   })
 
   it('stops what is still on its way when the job is over', async () => {
     // An answer without an end.
     answer = { status: 299, headers: {}, parts: ['it thinks'] }
     const [pass, other] = [door.open(agent(), KEY)!, door.open(agent(), KEY)!]
-    const said = await fetch(`${pass.address}/v1/x`, { headers: { 'x-api-key': pass.token } })
+    const said = await fetch(`${pass.address}/v1/models`, { headers: { 'x-api-key': pass.token } })
     const words = said.text()
     pass.close()
     await expect(words).rejects.toThrow()
@@ -96,7 +231,7 @@ describe('the door for the keys of coding agents', () => {
 
   it('says when an agent can only take the key itself, and keeps it back where there is no door', () => {
     const { provider: _none, ...old } = agent()
-    expect(door.open(old, KEY)).toBeUndefined()
+    expect(() => door.open(old, KEY)).toThrow('metered provider')
     expect(door.open(agent(), '')).toBeUndefined()
     expect(() => new KeyDoor(new LocalWorkspace({ root: folder })).open(agent(), KEY)).toThrow('no door for keys')
   })

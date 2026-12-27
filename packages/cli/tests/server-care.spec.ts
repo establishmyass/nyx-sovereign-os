@@ -78,7 +78,7 @@ show) for last; do :; done; case "$last" in
   takes-ssh.service) printf 'Id=takes-ssh.service\\nNames=takes-ssh.service\\nLoadState=loaded\\nActiveState=active\\nType=simple\\nRequiredBy=middle.service\\n';;
   middle.service) printf 'Id=middle.service\\nLoadState=loaded\\nActiveState=active\\nBoundBy=ssh.socket\\n';;
   takes-a-target.service) printf 'Id=takes-a-target.service\\nLoadState=loaded\\nActiveState=active\\nType=simple\\nRequiredBy=multi-user.target\\n';;
-  ssh.service|ufw.service|docker.service|autossh.service|csf.service|systemd-logind.service) printf "Id=$last\\nNames=$last\\nLoadState=loaded\\nActiveState=active\\nType=simple\\n";;
+  ssh.service|dropbear.service|ufw.service|docker.service|autossh.service|csf.service|systemd-logind.service) printf "Id=$last\\nNames=$last\\nLoadState=loaded\\nActiveState=active\\nType=simple\\n";;
   *) printf 'LoadState=not-found\\n';; esac;;
 list-units) echo 'nginx.service loaded active running A web server'; echo 'cron.service loaded failed failed Cron';;
 *) echo "systemctl $*" >> "$D/done";; esac`)
@@ -128,6 +128,13 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     expect(done()).toEqual([])
   })
 
+  it('keeps protected journals private even through a service alias', async () => {
+    for (const name of ['dropbear', 'door', 'ufw', 'docker']) {
+      expect(await raw({ do: 'look', what: 'logs', name })).toMatchObject({ ok: false })
+    }
+    expect(await raw({ do: 'look', what: 'logs', name: 'nginx' })).toMatchObject({ ok: true })
+  })
+
   it('treats logs as words of strangers, and hides keys in them', async () => {
     const { output } = await use('server_look', { what: 'logs', name: 'nyx' })
     expect(output).toContain('SPOTLIGHT_UNTRUSTED_DATA')
@@ -164,7 +171,7 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
   })
 
   it('hides what looks like a key in a log, also when somebody writes a log to slow it down', async () => {
-    const lines = ['DB_PASS=hunter22', 'smtp_pass=hunter22', 'run --password hunter22 now', 'AWS_SECRET_ACCESS_KEY=hunter22', '{"password":"hunter,22 hunter22"}', 'redis://:hunter22@db', 'https://hunter22@example.com', 'Cookie: a=1; session=hunter22', 'GET /reset/hunter22abc HTTP', 'GET /cb?code=hunter22&x=1', 'nginx exited with code 1']
+    const lines = ['AGE-SECRET-KEY-hunter22', 'https://home.example/#claim=hunter22', 'DB_PASS=hunter22', 'smtp_pass=hunter22', 'run --password hunter22 now', 'AWS_SECRET_ACCESS_KEY=hunter22', '{"password":"hunter,22 hunter22"}', 'redis://:hunter22@db', 'https://hunter22@example.com', 'Cookie: a=1; session=hunter22', 'GET /reset/hunter22abc HTTP', 'GET /cb?code=hunter22&x=1', 'nginx exited with code 1']
     writeFileSync(at('lines'), `${lines.join('\n')}\n`)
     stub('docker', 'cat "$D/lines"')
     const { found } = await raw({ do: 'look', what: 'logs', name: 'nyx' })

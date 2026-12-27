@@ -15,7 +15,14 @@ import {
   sign,
   type JsonWebKey,
 } from 'node:crypto'
-import type { CredentialsVault, Disposer } from '@nyx-os/kernel'
+import { guardedFetch, isHostersOwn, isLocalHost, type CredentialsVault, type Disposer } from '@nyx-os/kernel'
+
+/** Names are checked again where the connection is made, including names from saved subscriptions. */
+export function isPushEndpoint(address: string): boolean {
+  const url = URL.parse(address)
+  return url !== null && url.protocol === 'https:' && !url.username && !url.password && !url.hash &&
+    !isHostersOwn(url.hostname) && !isLocalHost(url.hostname)
+}
 
 export interface PushSubscriptionRecord {
   readonly endpoint: string
@@ -181,7 +188,7 @@ export class WebPushHub {
           const list = JSON.parse(raw) as PushSubscriptionRecord[]
           if (Array.isArray(list)) {
             for (const item of list) {
-              if (item && typeof item.endpoint === 'string' && item.keys?.p256dh && item.keys?.auth) {
+              if (item && typeof item.endpoint === 'string' && isPushEndpoint(item.endpoint) && item.keys?.p256dh && item.keys?.auth) {
                 this.subscriptions.set(item.endpoint, item)
               }
             }
@@ -205,6 +212,7 @@ export class WebPushHub {
   }
 
   subscribe(input: { endpoint: string; keys: { p256dh: string; auth: string }; deviceId?: string }, vault: CredentialsVault | undefined): PushSubscriptionRecord {
+    if (!isPushEndpoint(input.endpoint)) throw new Error('This device sent no address for alerts.')
     this.ensureLoaded(vault)
     const rec: PushSubscriptionRecord = {
       endpoint: input.endpoint,
@@ -267,7 +275,7 @@ export class WebPushHub {
   async broadcast(
     message: PushMessage,
     vault: CredentialsVault | undefined,
-    fetchFn: typeof fetch = fetch,
+    fetchFn?: typeof fetch,
   ): Promise<{ sent: number; failed: number; pruned: number }> {
     const keys = this.ensureLoaded(vault)
     const payload = {
@@ -286,9 +294,10 @@ export class WebPushHub {
     const toRemove: string[] = []
     for (const sub of this.subscriptions.values()) {
       try {
+        if (!isPushEndpoint(sub.endpoint)) throw new Error('Invalid address for alerts.')
         const encrypted = encryptWebPushPayload(jsonPayload, sub.keys.p256dh, sub.keys.auth)
         const authHeader = createVapidAuthHeader(sub.endpoint, keys)
-        const res = await fetchFn(sub.endpoint, {
+        const init = {
           method: 'POST',
           headers: {
             authorization: authHeader,
@@ -299,8 +308,11 @@ export class WebPushHub {
             urgency: message.urgent === true ? 'high' : 'normal',
           },
           body: new Uint8Array(encrypted),
+          redirect: 'manual' as const,
           signal: AbortSignal.timeout(8_000),
-        })
+        }
+        const res = await (fetchFn ? fetchFn(sub.endpoint, init) : guardedFetch(new URL(sub.endpoint), init))
+        await res.body?.cancel()
         if (res.status === 404 || res.status === 410) {
           toRemove.push(sub.endpoint)
           pruned += 1

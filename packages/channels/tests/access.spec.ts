@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CredentialsVault, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import { NyxChannelsService, TelegramBotBridge } from '../src/index.ts'
+import { FEISHU_TEST_KEY, feishuCall } from './support/feishu-call.ts'
 
 const APPS = {
   SLACK_SIGNING_SECRET: 'slack-secret',
@@ -10,6 +11,7 @@ const APPS = {
   WHATSAPP_ACCESS_TOKEN: 'wa-token',
   WHATSAPP_PHONE_NUMBER_ID: '1',
   FEISHU_VERIFICATION_TOKEN: 'fs-token',
+  FEISHU_ENCRYPT_KEY: FEISHU_TEST_KEY,
 }
 const OWNER = { SLACK_ALLOWED_USER_IDS: 'U_ME', WHATSAPP_ALLOWED_PHONES: '1555', FEISHU_ALLOWED_USER_IDS: 'on_me' }
 
@@ -72,16 +74,13 @@ describe('who may talk to Nyx', () => {
   }
 
   async function feishu(senderId: Record<string, string>, id: string, chatType: string | undefined, text: string): Promise<unknown> {
-    const res = await fetch(`${http.baseUrl}/webhooks/feishu`, {
-      method: 'POST',
-      body: JSON.stringify({
-        header: { event_type: 'im.message.receive_v1', token: 'fs-token' },
-        event: {
-          sender: { sender_id: senderId },
-          message: { message_id: id, chat_id: 'oc_1', chat_type: chatType, message_type: 'text', content: JSON.stringify({ text }) },
-        },
-      }),
-    })
+    const res = await fetch(`${http.baseUrl}/webhooks/feishu`, feishuCall({
+      header: { event_type: 'im.message.receive_v1', token: 'fs-token' },
+      event: {
+        sender: { sender_id: senderId },
+        message: { message_id: id, chat_id: 'oc_1', chat_type: chatType, message_type: 'text', content: JSON.stringify({ text }) },
+      },
+    }, true))
     expect(res.status).toBe(200)
     return res.json()
   }

@@ -1,7 +1,7 @@
 {
   "name": "nyx-desktop",
   "productName": "Nyx",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "Nyx in a window of her own, with a tray icon, a shortcut from any program, and the microphone.",
   "private": true,
   "type": "module",

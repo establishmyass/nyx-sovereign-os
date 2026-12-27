@@ -10,7 +10,7 @@ You need a domain, or a subdomain of one, whose DNS records you can change. Sign
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 ```
 
-Without `curl`, run `apt-get update && apt-get install -y curl` first. The line works as root, and as a user who may use `sudo`.
+Without `curl`, run `apt-get update && apt-get install -y curl` first. The line works as root, and as a user who may use `sudo`. It installs `age` for encrypted server backups.
 
 1. **Check the server changes.** Leave 10 GB free. The installer checks ports, installs Docker if needed, builds the app in `/opt/nyx` and offers firewall protection. Keep this terminal private and turn off recording and clipboard sync.
 2. **Give her a domain.** The installer takes `NYX_DOMAIN` or asks for the name and shows the DNS record you need. Updates keep the current domain. The first HTTPS certificate can take a minute. If the check fails, verify DNS and ports 80 and 443 at your provider, then run `nyx link`.
@@ -57,7 +57,7 @@ nyx server-care log      # what she looked at, what was changed, and which devic
 
 Then open Settings, Her server in the app on your phone or computer, and type the code. Section 1a says what she can do and what the risk is.
 
-**Backups:** she makes one every night and keeps the last seven in her own storage. In case the server itself breaks, save a copy to your phone or computer under Settings, Backups. `nyx restore <file>` brings a copy back, also on a new server, and asks for its passphrase. `nyx restore` alone lists her nights, and `nyx restore <name>` goes back to one.
+**Backups:** she makes one every night and keeps the last seven in her own storage. In case the server itself breaks, save a copy to your phone or computer under Settings, Backups. The download link works for one hour on the device that requested it. For server maintenance backups, keep the [server recovery key](#server-recovery) separately. `nyx restore <file>` brings a copy back, also on a new server, and asks for its passphrase. `nyx restore` alone lists her nights, and `nyx restore <name>` goes back to one.
 
 **Memory:** with less than about 4 GB she starts without a browser of her own. She can still search and read the web. The setup decides that once, by the memory that the server has then. You can change it at any time in `/opt/nyx/deploy/vps/.env`:
 
@@ -98,7 +98,7 @@ GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 an
 - **An update** trusts the sources of the server's packages, and for Nyx her code on GitHub. A restart always has a small risk that the server doesn't come back, so keep the console of your provider at hand.
 - **The program runs as root.** It is short, takes only the steps above and no commands, and only her container reaches it, through one socket. But a mistake in it would weigh more than one in Nyx.
 
-It needs `systemd` and the Docker setup, and works on Ubuntu and Debian. It stays on after updates and restarts. The log is `/var/log/nyx-server-care.log`, with what she looked at beside it in `/var/log/nyx-server-care-looks.log`. It stays when you turn server care off.
+It needs `systemd` and the Docker setup, and works on Ubuntu and Debian. It stays on after updates and restarts. Raw logs of SSH, firewalls and other protected services stay on the server. Use the SSH sign-in summary for access history. The log is `/var/log/nyx-server-care.log`, with what she looked at beside it in `/var/log/nyx-server-care-looks.log`. It stays when you turn server care off.
 
 ### 1b. Her way out
 
@@ -136,11 +136,22 @@ The domain has to lead to your server, and ports 80 and 443 have to be open. Cad
 
 GitHub starts this setup for every pull request and uses it: sign-in, her workspace, pages in her browser and ways out of both, pairing a computer, a crash, an update and a backup (`scripts/check-server.mjs`).
 
+### Server recovery
+
+`nyx backup` and updates of a running server make encrypted maintenance archives in `deploy/vps/backups`. Manual Docker installs need `age` and `age-keygen` on the host. On Debian or Ubuntu run `sudo apt-get install age`. If the tools are missing the backup stops before pausing Nyx.
+
+- **Save the key separately.** The first backup creates `/root/.config/nyx/server.agekey` for a one-line install, including when you use `sudo`. A manual non-root `./sovereignctl backup` uses `~/.config/nyx/server.agekey` instead. Use the same account for maintenance. Store an offline copy of this key apart from the encrypted files. Losing the key means losing access to every archive it protects. An administrator with access to both can read the full archive.
+- **Keep the original.** The key directory has mode `700` and the file has mode `600`. Docker never receives this key. The public recipient is recorded in `backups/.age-recipient`. If the key is missing or changed, new backups stop. Put the original key back before continuing.
+- **Recover on a fresh server.** Install Nyx and place the original key in the path above, with the same permissions, before the first maintenance backup. Keep any key already there safe. Run `nyx restore /path/to/your-copy.tar.gz.age`, then `nyx start`. Only restore archives you trust. Restore verifies the encrypted stream and checks the archive before stopping Nyx. Leave room for a temporary encrypted copy and the extracted data alongside the current data. If interrupted during the final file moves, keep the hidden `.restore-*` directory inside the data volume until you have recovered the original files.
+- **Review old copies.** Maintenance archives are private files (mode `600`). They remain until you move or remove them. The command warns once there are more than seven, and also warns about any older unencrypted `.tar.gz` copies. The first update from an older version may still create one with its previous backup command. These contain keys and private data. Move them to secure storage. They remain restorable with `nyx restore`.
+
+**App and nightly copies** use `.nyxbak`, separate from maintenance archives. The app asks for a passphrase for an exported copy. Copies written by 4.1.0 use format v3. Use this build or a newer compatible build to restore them. The reader still accepts v1 and v2. Keep an older copy for a rollback. Restore needs temporary space for a private copy of the encrypted archive as well as the restored data. The limits are 1 million entries, 256 GiB of file contents, and 512 MiB of JSON for legacy v1.
+
 **Update:** `git pull`, then `./install.sh --mode docker` again. Make a backup first with `./sovereignctl backup`.
 
 **Her browser** is the container `sovereign-browser-vault`, with a real Chromium. `COMPOSE_PROFILES=browser` in `.env` turns it on, and an empty one turns it off, as in section 1 under Memory.
 
-- **What keeps it apart:** a network of its own, from where she reaches only the internet, as in her workspace. It listens at no port. Only the app gets to it, through a socket.
+- **What keeps it apart:** a seccomp allowlist for 64-bit Linux (amd64 and arm64), Chromium’s own sandbox and a network of its own, from where she reaches only the internet, as in her workspace. It listens at no port. Only the app gets to it, through a socket.
 - **What it needs:** about 2 GB of memory, so a server with 4 GB, and user namespaces to lock every website in. Most servers have them. Where something is missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
 - **How you see it:** in the app, under Settings, Her browser. The page at `/browser-live` and its password are gone. `VNC_PASSWORD` and `BROWSER_RESOLUTION` in an older `.env` do nothing any more. Where she was signed in, she stays signed in.
 - **Another size of its screen:** `BROWSER_SIZE=1600x900` in `.env`.
@@ -157,7 +168,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 **Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files. Unless you chose "Ask me first", she does it without asking.
 
 - **What keeps it apart:** it holds none of her memory, keys or sign-ins, and has a network of its own. The programs of plugins run there too, each as a user of its own, with only the key that you gave it. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
-- **What she installs** stays through updates and restarts: Debian packages with `apt-get install`, and programs for Python and Node.
+- Python and Node packages stay in her own home. System package installation is off by default. To permit specific Debian packages across all workspace users, set `NYX_WORKSPACE_PACKAGES=poppler-utils,ffmpeg` in `deploy/vps/.env` and recreate the workspace container. This also controls which prior installs may be restored. Packages and their dependencies are shared by all plugins. Recreate the container after removing an entry to drop its existing installation.
 - **What it may use:** a third of the server's memory, at least 700 MB. Set `NYX_WORKSPACE_MEMORY=2g` in `.env` for another amount. When a program needs more, or fills the disk, it is stopped, and Nyx goes on.
 - **Your own server at home:** from her workspace she can't open other computers in your network. Give her the address in a chat instead. Where the server's user may sign in over SSH, she adds the computer and runs commands there.
 
@@ -237,8 +248,9 @@ memory, files or accounts, remembers nothing from there, and can only search and
 ## 8. Operations
 
 ```sh
-./sovereignctl backup                  # her memory, settings and files in one archive (0600)
-./sovereignctl restore <file.tar.gz>   # put them back
+./sovereignctl backup                  # encrypt the server copy and save the recovery key separately
+./sovereignctl restore file.tar.gz.age # verify and restore the server copy
+./sovereignctl start                   # start Nyx after a restore
 ./sovereignctl logs workspace          # what happened in her workspace
 ./sovereignctl logs browser-vault      # why her browser is off, or when it started again
 ./sovereignctl logs desktop            # the same for her desktop

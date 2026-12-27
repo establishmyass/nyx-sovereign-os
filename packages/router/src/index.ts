@@ -37,8 +37,10 @@ import { chooseArm, type Arm, type Reason } from './learning.ts'
 import { ModelUsageLedger, dayKey, type GoalAllowance, type RoleRouteMap, type SpendHold } from './ledger.ts'
 import { LiveModels, familyOf, isOlder } from './live-models.ts'
 import {
+  cacheWriteRate,
   estimateUsageCostUsd,
   isOwnServerRoute,
+  ratesForInput,
   resolveModelPricing,
 } from './pricing.ts'
 import { RunBook, type RunEnd, type RunOutcome, type RunVerdict } from './run-book.ts'
@@ -63,8 +65,10 @@ export { EFFORTS, USUAL_EFFORT, type WorkKind } from './work.ts'
 export { familyOf } from './live-models.ts'
 export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, dayKey } from './ledger.ts'
 export {
+  meteredModel,
   estimateUsageCostUsd,
   isOwnServerRoute,
+  ratesForInput,
   resolveModelPricing,
 } from './pricing.ts'
 
@@ -350,11 +354,15 @@ export class NyxRouterService extends BaseNyxService {
   /** What the provider says that it costs, or else what the table says. */
   private priceOf(provider: string, model: string): ModelPricingRule {
     const known = resolveModelPricing(provider, model, this.opts.customPricing)
-    const { inputPerMillion, outputPerMillion, cacheReadPerMillion } = this.llm?.toldAbout(`${provider}/${model}`) ?? {}
+    const { inputPerMillion, outputPerMillion, cacheReadPerMillion, cacheWritePerMillion } = this.llm?.toldAbout(`${provider}/${model}`) ?? {}
     if (inputPerMillion === undefined || outputPerMillion === undefined || findProviderPreset(provider)?.flatRatePlan === true || this.opts.customPricing.includes(known)) return known
     // A missing price can appear as a pair of zeroes. Only a known free plan is free.
     if (inputPerMillion + outputPerMillion === 0) return known
-    return { pattern: `${provider}/${model}`, inputPerMillion, outputPerMillion, cacheReadPerMillion: cacheReadPerMillion ?? inputPerMillion }
+    return {
+      pattern: `${provider}/${model}`, inputPerMillion, outputPerMillion, cacheReadPerMillion: cacheReadPerMillion ?? inputPerMillion,
+      ...(cacheWritePerMillion === undefined ? {} : { cacheWritePerMillion }),
+      ...(known.longContext === undefined ? {} : { longContext: known.longContext }),
+    }
   }
 
   /** A server of the owner's own, and plans with a key where one more question costs nothing. */
@@ -362,7 +370,7 @@ export class NyxRouterService extends BaseNyxService {
     const price = this.priceOf(provider, model)
     const own = provider.startsWith('own-') ? this.llm?.listCustomProviders().find(item => item.id === provider) : undefined
     if (own !== undefined && !own.apiKeyEnv && !own.headers && ['127.0.0.1', 'localhost', '[::1]'].includes(URL.parse(own.baseUrl)?.hostname ?? '')) return true
-    if (price.inputPerMillion !== 0 || price.outputPerMillion !== 0) return false
+    if (price.inputPerMillion !== 0 || price.outputPerMillion !== 0 || price.cacheReadPerMillion !== 0 || cacheWriteRate(price) !== 0) return false
     // A paid custom route can't become free by naming its model "local" or appending ":free".
     return findProviderPreset(provider)?.flatRatePlan === true || this.opts.customPricing.includes(price)
       || provider === 'openrouter' && model.endsWith(':free') || isOwnServerRoute(provider, '')
@@ -456,12 +464,19 @@ export class NyxRouterService extends BaseNyxService {
       const window = Math.max(spec?.contextWindow ?? 0, live?.contextWindow ?? 0)
       const livePrice = live?.inputPerMillion !== undefined && live.outputPerMillion !== undefined && live.inputPerMillion + live.outputPerMillion > 0
       const priced = this.opts.customPricing.includes(price) || (spec !== undefined && spec.inputPerMillion + spec.outputPerMillion > 0) || livePrice
-      if (!priced || !Number.isSafeInteger(window) || window <= 0 || [price.inputPerMillion, price.cacheReadPerMillion, price.outputPerMillion].some(rate => !Number.isFinite(rate) || rate < 0)) {
+      const ceiling = ratesForInput(price, window)
+      const rates = [ceiling.inputPerMillion, ceiling.cacheReadPerMillion, cacheWriteRate(ceiling), ceiling.outputPerMillion]
+      const tier = price.longContext
+      if (tier && (!Number.isSafeInteger(tier.fromInputTokens) || tier.fromInputTokens < 1
+        || ![tier.inputAndCache, tier.output].every(rate => Number.isFinite(rate) && rate >= 1))) {
+        throw new NyxError(`Invalid long-context prices for ${req.route}.`, 'MODEL_PRICE_UNKNOWN')
+      }
+      if (!priced || !Number.isSafeInteger(window) || window <= 0 || rates.some(rate => !Number.isFinite(rate) || rate < 0)) {
         throw new NyxError(`I can't verify the maximum price of ${req.route}. Choose a model with a known price and context size for this limit.`, 'MODEL_PRICE_UNKNOWN')
       }
       const maxBilledOutputTokens = Math.min(spec?.maxOutputTokens ?? 32_000, req.maxTokens === undefined ? 32_000 : Math.max(1, Math.floor(req.maxTokens) + 8000))
-      const inputRate = Math.max(price.inputPerMillion * 1.25, price.cacheReadPerMillion, spec?.cacheWritePerMillion ?? 0)
-      const usd = Math.ceil(window * inputRate + maxBilledOutputTokens * price.outputPerMillion) / 1_000_000
+      const inputRate = Math.max(ceiling.inputPerMillion, ceiling.cacheReadPerMillion, cacheWriteRate(ceiling), spec?.cacheWritePerMillion ?? 0)
+      const usd = Math.ceil(window * inputRate + maxBilledOutputTokens * ceiling.outputPerMillion) / 1_000_000
       hold = ledger.reserve(day, usd, dailyLimit, goal)
       request = { ...req, maxBilledOutputTokens, maxRetries: 0 }
     }

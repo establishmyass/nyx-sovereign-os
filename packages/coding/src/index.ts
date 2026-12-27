@@ -10,6 +10,7 @@ import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { CODING_SLOT, type CodingAgent } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
+import { canMeter } from './meter.ts'
 import { CodingDesk, programName } from './desk.ts'
 import { KeyDoor } from './key-door.ts'
 import { previewChanges } from './parcel.ts'
@@ -60,12 +61,12 @@ export class NyxCodingService extends BaseNyxService {
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     const store = new CodingStore(this.options.dbPath ?? ':memory:')
-    for (const { id, state } of store.list(200)) if (state === 'working') store.change(id, { state: 'stopped', note: 'Nyx was started again in the middle of it. With op: go_on it goes on from what stands in its copy.', endedAt: Date.now() })
+    for (const { id, state } of store.list(200)) if (state === 'working') store.change(id, { state: 'stopped', note: store.held(id) > 0 ? 'A provider receipt was interrupted. The full reservation is still held.' : 'Nyx was started again in the middle of it. With op: go_on it goes on from what stands in its copy.', endedAt: Date.now() })
     const tools = kernel.get<ToolRegistry>('tools')
     const keys = new KeyDoor(this.options.workspace)
     const desk = new CodingDesk({
       store, workspace: this.options.workspace,
-      lend: (agent, key) => keys.open(agent, key),
+      lend: (agent, key, reserve) => keys.open(agent, key, reserve),
       keyOf: agent => this.secret(agent.key.name)?.trim() ?? '',
       signedOut: (agent) => { this.noteSignIn(agent, false) },
       ask: async (job, agent, step, callId, signal) => {
@@ -117,7 +118,7 @@ export class NyxCodingService extends BaseNyxService {
       return {
         id: agent.id, name: agent.name, company: agent.company, plan: agent.signIn?.plan ?? '',
         key: { name: agent.key.name, label: agent.key.label, page: agent.key.page ?? '' },
-        hasKey, isSignedIn, isReady: hasKey || isSignedIn, isWorking: this.kept?.desk.workOf(agent.id) !== undefined,
+        hasKey, isSignedIn, isReady: hasKey ? canMeter(agent.provider) : isSignedIn, isWorking: this.kept?.desk.workOf(agent.id) !== undefined,
       }
     })
   }
@@ -130,6 +131,7 @@ export class NyxCodingService extends BaseNyxService {
     if (asked !== '') {
       const named = this.slot.makers.find(({ id, name }) => id === asked.toLowerCase() || name.toLowerCase() === asked.toLowerCase())
       if (named === undefined) throw new Error(`Nobody here is called "${asked}". There are ${this.slot.makers.map(({ name }) => name).join(', ')}.`)
+      if (!ready.has(named.id) && this.secret(named.key.name)?.trim() && !canMeter(named.provider)) throw new Error(`${named.name} requires a metered provider for a paid key.`)
       if (!ready.has(named.id)) throw new Error(`${named.name} isn't connected. The owner does that in the app under Settings, Coding agents.`)
       return named
     }
@@ -202,13 +204,14 @@ export class NyxCodingService extends BaseNyxService {
   /** Whether an agent waits for the answer to this step. She can't give herself one. */
   isAsking(callId: string): boolean { return this.asking.has(callId) }
 
-  /** An external CLI reports its bill after spending it. No key-based job can promise a hard ceiling. */
+  /** Job reservations are separate from the shared daily and goal budgets. */
   private needMoney(agent: CodingAgent, sessionId: string): void {
     if (!this.secret(agent.key.name)?.trim()) return
+    if (!canMeter(agent.provider)) throw new Error(`${agent.name} has no verified per-request spending limit. Use a flat-rate sign-in or work here with Nyx.`)
     const router = this.kernelRef?.get<NyxRouterService>('router')
     if (router?.isUsedUp() === true) throw new Error(`What may be spent on one day is used up, and ${agent.name} is paid by use. It can work again tomorrow.`)
     if (router?.hasHardLimit?.(sessionId) === true || sessionId.startsWith('goal:')) {
-      throw new Error(`${agent.name} reports costs after spending. A paid key cannot guarantee this limit. Use a flat-rate sign-in or work here with Nyx.`)
+      throw new Error(`${agent.name} has a separate job budget. A paid key cannot guarantee this limit. Use a flat-rate sign-in or work here with Nyx.`)
     }
   }
 
@@ -268,6 +271,10 @@ export class NyxCodingService extends BaseNyxService {
     const job = this.on.desk.workOf(id)
     if (job !== undefined) await this.on.desk.stop(job.id)
     await this.options.workspace.forgetProgram(programName(agent))
+    for (const jobId of this.on.store.homes(agent.id)) {
+      await this.options.workspace.forgetProgram(programName(agent, jobId))
+      this.on.store.cleared(jobId)
+    }
     this.on.store.forget(id)
     this.noteSignIn(agent, false)
   }

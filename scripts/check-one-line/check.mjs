@@ -155,11 +155,12 @@ const remembers = async () => (await call('/api/conversation?sessionId=check')).
  * care leaves a server alone whose files were changed by hand.
  */
 async function prepareDomain() {
-  run(`cd /opt/nyx/scripts/check-one-line && docker run -d --restart unless-stopped --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${server} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data caddy:2-alpine`)
+  const caddyImage = 'caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0'
+  run(`cd /opt/nyx/scripts/check-one-line && docker run -d --restart unless-stopped --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${server} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data ${caddyImage}`)
   root = await until('The test certificates', () => run('docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
   run(`docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt > /tmp/root.crt
     docker volume create --label com.docker.compose.project=sovereign --label com.docker.compose.volume=caddy_data sovereign_caddy_data
-    for volume in sovereign_caddy_data sovereign_sovereign_data; do docker run --rm -v "$volume:/to" -v /tmp/root.crt:/root.crt:ro caddy:2-alpine cp /root.crt /to/test-root.crt; done
+    for volume in sovereign_caddy_data sovereign_sovereign_data; do docker run --rm -v "$volume:/to" -v /tmp/root.crt:/root.crt:ro ${caddyImage} cp /root.crt /to/test-root.crt; done
     echo NODE_EXTRA_CA_CERTS=/data/sovereign/test-root.crt >> /opt/nyx/deploy/vps/.env
     sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/Caddyfile
     git -C /opt/nyx update-index --skip-worktree deploy/vps/Caddyfile
@@ -263,6 +264,9 @@ try {
 
   // ── The first sign-in ──
   check(await visit(DOMAIN, root) === 200, 'a phone gets her sign-in at the domain, with a certificate it can trust')
+  const signInPage = await call('/sign-in')
+  check(signInPage.headers['x-frame-options'] === 'DENY' && signInPage.headers['referrer-policy'] === 'no-referrer'
+    && signInPage.headers['strict-transport-security'] === 'max-age=31536000', 'HTTPS preserves sign-in protection and enables HSTS')
   let signedIn
   if (kind === 'older') {
     while (totpStep() <= usedStep) await wait(500)
@@ -292,7 +296,13 @@ try {
   const here = `http://${server.replace(/\.\d+$/, '.1')}`
   run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=${here}:4010/v1|' /opt/nyx/deploy/vps/.env && echo TELEGRAM_API_URL=${here}:4011 >> /opt/nyx/deploy/vps/.env && nyx start`)
   const second = await talk('nyx setup model', [['Choose an AI provider', ''], ['DeepSeek API key', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day', '4']], 240)
-  check(second.includes('She says: Hello from her.') && !second.includes(KEY) && !second.includes('wrong-key-123'), 'it tries the key and never shows it')
+  check(second.includes('DeepSeek answers, and your key works.') && !second.includes('Hello from her.')
+    && !second.includes(KEY) && !second.includes('wrong-key-123'), 'the terminal confirms the key without printing it or the provider response')
+  if (kind !== 'older') {
+    const trial = model.requests.at(-1)
+    check(second.includes('This model will handle all roles without fallback.') && trial?.model === 'deepseek-flash'
+      && trial.reasoning_effort === 'max', 'a fresh install tests only DeepSeek Flash at max effort')
+  }
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   // Telegram is connected in the app.
   const paired = await call('/api/setup/telegram', { token: STANDIN_TOKEN })
@@ -347,6 +357,8 @@ try {
   if (kind === 'older') run('chmod a-x /opt/nyx/deploy/vps/sovereignctl')
   const again = await talk(kind === 'older' ? 'NYX_REPO=/srv/nyx.git NYX_BRANCH=main bash /opt/nyx/install.sh' : line, [['Go on? [Y/n]', '']], 1200)
   check(again.includes('Backup created') && !again.includes('#claim=') && !again.includes('call you') && !again.includes('AI provider') && !again.includes('Your domain'), 'the line updates her, and asks nothing again')
+  // Even on the older machine, this invocation now uses the current installer and installs age before backing up.
+  check(again.includes('.tar.gz.age') && run('stat -c %u:%a /root/.config/nyx/server.agekey').trim() === '0:600', 'the root recovery key stays private across sudo and updates')
   check(run('test -x /opt/nyx/deploy/vps/sovereignctl && nyx help').includes('Looks after Nyx'), 'and the command nyx works')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')

@@ -3,4 +3,4 @@
 set -eu
 NYX_NETWORK_PROBLEM="$(/usr/local/lib/nyx/close-network || echo 'the network rules could not be set')"
 export NYX_NETWORK_PROBLEM
-exec setpriv --bounding-set=-net_admin,-setpcap --inh-caps=-all -- node --disable-sigusr1 /app/packages/workspace/dist/door/keeper.js
+exec setpriv --clear-groups --bounding-set=-net_admin,-setpcap --inh-caps=-all -- node --disable-sigusr1 /app/packages/workspace/dist/door/keeper.js

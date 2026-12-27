@@ -20,6 +20,7 @@ const answersIn = (request: StandinRequest): string[] => request.messages.filter
 
 const standinAgent: CodingAgent = {
   id: 'standin', name: 'Standin', company: 'Standin Inc', key: { name: 'CODING_STANDIN_KEY', label: 'Standin', page: 'https://keys.example.com' },
+  provider: { origin: 'https://api.anthropic.com', header: 'x-api-key', allows: () => false },
   signIn: { plan: 'Standin plan', sites: ['example.com'], command: process.execPath, args: ['-e', 'console.log("https://login.example.com/device"); process.stdin.once("data", () => process.exit(0))'], env: {} },
   open: place => openAcp({ command: process.execPath, args: [PROGRAM], env: place.key === '' ? {} : { KEY: place.key } }, place),
 }
@@ -86,7 +87,8 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(job).toMatchObject({ state: 'done', branch: `agent/${job?.id}` })
     expect(git('show', `${job?.branch}:index.js`)).toBe('two')
     // Its own key went to it, and neither hers nor its own comes back to her.
-    expect(job?.report).toContain('"KEY":"key-for-the-agent"')
+    expect(job?.report).toMatch(/"KEY":"nyx_[\w-]{40}"/)
+    expect(job?.report).not.toContain('key-for-the-agent')
     expect(job?.report).not.toContain('standin-key')
     const heard = answersIn(model.requests.at(-1) as StandinRequest).join()
     expect(heard).toContain('Run the tests')
@@ -114,11 +116,21 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
 
   it('works with its key and never sees it, where it takes another address for its AI', async () => {
     let heard = ''
-    const provider = createServer((req, res) => { heard += String(req.headers['x-api-key']); res.end('It is fine') })
+    let complete = true
+    const provider = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (body.model !== 'claude-sonnet-5-6' || body.service_tier !== 'standard_only' || body.max_tokens !== 64) { res.writeHead(400).end(); return }
+      heard += String(req.headers['x-api-key'])
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ type: 'message', model: body.model, content: [{ type: 'text', text: 'It is fine' }],
+        usage: complete ? { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } : undefined }))
+    })
     await new Promise<void>((done) => { provider.listen(0, '127.0.0.1', done) })
     try {
       os.abilities.slot('coding-agents')?.fill({
-        id: 'keyless', name: 'Keyless', company: 'Keyless Inc', key: { name: 'CODING_KEYLESS_KEY', label: 'Keyless' }, provider: { origin: `http://127.0.0.1:${(provider.address() as AddressInfo).port}`, paths: ['/v1/'], header: 'x-api-key' },
+        id: 'keyless', name: 'Keyless', company: 'Keyless Inc', key: { name: 'CODING_KEYLESS_KEY', label: 'Keyless' }, provider: { origin: `http://127.0.0.1:${(provider.address() as AddressInfo).port}`, allows: (method, path) => (method === 'POST' && path === '/v1/messages') || (method === 'GET' && path === '/v1/models'), header: 'x-api-key' },
         open: place => openAcp({ command: process.execPath, args: [PROGRAM], env: { KEY: place.key, BASE: place.keyAddress } }, place),
       } as CodingAgent)
       await api('/api/keys/save', { name: 'CODING_KEYLESS_KEY', value: 'key-that-costs-money' })
@@ -127,10 +139,22 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
       await run({ op: 'start', project: 'site', task: DO({ think: '/v1/messages' }, { env: 1 }, { write: ['index.js', 'two\n'] }) })
       const [job] = os.coding.list()
       expect(job).toMatchObject({ state: 'done' })
-      expect(job?.report).toContain('200: It is fine.')
+      expect(job?.report).toContain('200: {')
+      expect(job?.report).toContain('It is fine')
+      expect(job?.usd).toBe(0.0002)
+      expect(os.router.dailySummary().totalCostUsd).toBeCloseTo(0.0002, 8)
       expect(heard).toBe('key-that-costs-money')
       expect(job?.report).not.toContain('key-that-costs-money')
       expect(job?.report).toMatch(/"KEY":"nyx_[\w-]{40}"/)
+      await run({ op: 'go_on', id: job!.id, task: DO({ read: 'index.js' }, { cost: 4 }) })
+      expect(os.coding.need(job!.id)).toMatchObject({ state: 'done', usd: 0.0002, report: 'two' })
+      expect(os.router.dailySummary().totalCostUsd).toBeCloseTo(0.0002, 8)
+      complete = false
+      await run({ op: 'go_on', id: job!.id, task: DO({ think: '/v1/messages' }) })
+      expect(os.coding.need(job!.id)).toMatchObject({ state: 'failed', usd: 0.0002, note: expect.stringContaining('remains reserved') })
+      expect((await run({ op: 'go_on', id: job!.id, task: DO() })).output).toContain('no verified receipt')
+      await os.coding.signOut('keyless')
+      expect(os.coding.need(job!.id).given).toBe('')
     } finally {
       provider.closeAllConnections()
       provider.close()

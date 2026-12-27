@@ -17,6 +17,7 @@ describe('opening a page', () => {
       else if (kind === 'deflate') send(200, 'deflate', deflateSync(page))
       else if (kind === 'empty') send(404, 'gzip', Buffer.alloc(0))
       else if (kind === 'odd') send(999, 'identity', page)
+      else if (kind === 'echo') req.pipe(res)
       else if (kind === 'upgrade') { req.socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: ws\r\nConnection: Upgrade\r\n\r\n') }
       else req.socket.destroy()
     })
@@ -24,12 +25,19 @@ describe('opening a page', () => {
     base = `http://localhost:${(server.address() as AddressInfo).port}`
   })
   afterAll(() => { server.closeAllConnections(); server.close() })
-  const open = (kind: string, isBlocked = (): boolean => false): Promise<Response> => guardedFetch(new URL(`${base}/${kind}`), { headers: {}, signal: AbortSignal.timeout(3000) }, isBlocked)
+  const open = (kind: string, isBlocked: (ip: string) => boolean = () => false): Promise<Response> => guardedFetch(new URL(`${base}/${kind}`), { headers: {}, signal: AbortSignal.timeout(3000) }, isBlocked)
 
   it('reads what real servers send, also when it is not quite right', async () => {
     for (const kind of ['gzip', 'raw', 'deflate']) expect(await (await open(kind)).text(), kind).toBe(page.toString())
     expect(await (await open('empty')).text()).toBe('')
     expect((await open('odd')).status).toBe(999)
+  })
+
+  it('sends exact binary payloads and never shares a LAN socket with a public request', async () => {
+    const bytes = new Uint8Array([0, 7, 128, 255])
+    const response = await guardedFetch(new URL('/echo', base), { method: 'POST', headers: {}, body: bytes, signal: AbortSignal.timeout(3000) }, isHostersOwn)
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+    await expect(open('gzip', isBlockedPrivateIp)).rejects.toThrow('private network')
   })
 
   it('never waits for ever, and never opens a private address', async () => {

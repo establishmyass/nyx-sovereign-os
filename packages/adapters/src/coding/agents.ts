@@ -4,13 +4,18 @@
  * @module @nyx-os/adapters/coding/agents
  */
 
-import type { CodingAgent } from '@nyx-os/slots'
-import { openAcp } from './acp.ts'
+import type { AgentAtWork, AgentPlace, CodingAgent } from '@nyx-os/slots'
+import { openAcp, type AcpOptions } from './acp.ts'
 
 /** Fetch a program from npm and run it. The number is the one in the protocol's own list of agents. */
 const fetched = (name: string, ...args: string[]): { readonly command: string, readonly args: readonly string[] } => ({ command: 'npx', args: ['-y', name, ...args] })
 /** Some sign-ins only speak with somebody at a terminal. */
 const atTerminal = ({ command, args }: { readonly command: string, readonly args: readonly string[] }): { readonly command: string, readonly args: readonly string[] } => ({ command: 'script', args: ['-qefc', [command, ...args].join(' '), '/dev/null'] })
+
+async function start(options: AcpOptions, place: AgentPlace): Promise<AgentAtWork> {
+  if (place.key && !place.keyAddress) throw new Error('This agent requires the metered provider address.')
+  return openAcp(options, place)
+}
 
 const CLAUDE = '@agentclientprotocol/claude-agent-acp@0.119.2'
 const CODEX = '@agentclientprotocol/codex-acp@2.18.0'
@@ -18,23 +23,31 @@ const GEMINI = '@google/gemini-cli@0.74.1'
 
 export const claudeCode: CodingAgent = {
   id: 'claude', name: 'Claude Code', company: 'Anthropic',
-  key: { name: 'CODING_CLAUDE_KEY', label: 'Claude Code (key of the Anthropic API)', about: 'Lets Claude Code work on your projects. You pay Anthropic for what it uses.', page: 'https://platform.claude.com/settings/keys' },
+  key: { name: 'CODING_CLAUDE_KEY', label: 'Claude Code (key of the Anthropic API)', about: 'Standard text requests to listed Claude models only. Each request must fit the remaining $5 job budget.', page: 'https://platform.claude.com/settings/keys' },
   signIn: { plan: 'Claude plan', sites: ['claude.ai', 'claude.com', 'anthropic.com'], env: { NO_BROWSER: '1' }, ...atTerminal(fetched(CLAUDE, '--cli', 'auth', 'login', '--claudeai')) },
-  provider: { origin: 'https://api.anthropic.com', paths: ['/v1/'], header: 'x-api-key' },
-  open: place => openAcp({
+  provider: {
+    origin: 'https://api.anthropic.com', header: 'x-api-key',
+    allows: (method, path) => method === 'GET' ? path === '/v1/models'
+      : method === 'POST' && ['/v1/messages', '/v1/messages/count_tokens'].includes(path),
+  },
+  open: place => start({
     ...fetched(CLAUDE), env: place.key === '' ? {} : { ANTHROPIC_API_KEY: place.key, ...(place.keyAddress === '' ? {} : { ANTHROPIC_BASE_URL: place.keyAddress }) }, mode: 'default',
-    // It counts its money only at the end, so it has to know the limit itself. And a project can hold settings that let
-    // it go ahead without a question. "Ask" weighs more than those.
+    // Keep the CLI's own limit in addition to the independent reservation in Nyx.
+    // "Ask" overrides permissions from the project's settings.
     more: { claudeCode: { options: { settings: { permissions: { ask: ['Bash', 'WebFetch'] } }, ...(place.key === '' ? {} : { maxBudgetUsd: place.usd }) } } },
   }, place),
 }
 
 export const codex: CodingAgent = {
   id: 'codex', name: 'Codex', company: 'OpenAI',
-  key: { name: 'CODING_CODEX_KEY', label: 'Codex (key of the OpenAI API)', about: 'Lets Codex work on your projects. You pay OpenAI for what it uses.', page: 'https://platform.openai.com/api-keys' },
-  signIn: { plan: 'ChatGPT plan', sites: ['openai.com', 'chatgpt.com'], env: { NO_BROWSER: '1' }, ...atTerminal(fetched('@openai/codex', 'login', '--device-auth')) },
-  provider: { origin: 'https://api.openai.com', paths: ['/v1/'], header: 'authorization' },
-  open: place => openAcp({
+  key: { name: 'CODING_CODEX_KEY', label: 'Codex (key of the OpenAI API)', about: 'Standard Responses API text requests only. Choose a listed model such as GPT-6 Luna that fits the $5 job budget.', page: 'https://platform.openai.com/api-keys' },
+  signIn: { plan: 'ChatGPT plan', sites: ['openai.com', 'chatgpt.com'], env: { NO_BROWSER: '1' }, ...atTerminal(fetched('@openai/codex@0.180.0', 'login', '--device-auth')) },
+  provider: {
+    origin: 'https://api.openai.com', header: 'authorization',
+    allows: (method, path) => method === 'GET' ? path === '/v1/models'
+      : method === 'POST' && ['/v1/responses', '/v1/responses/compact', '/v1/chat/completions'].includes(path),
+  },
+  open: place => start({
     ...fetched(CODEX), keyMethod: 'api-key',
     // The walls around it are those of its user in her workspace. A second wall inside of them often can't be built.
     env: { NO_BROWSER: '1', CODEX_ACP_EXTERNAL_SANDBOX: 'true', INITIAL_AGENT_MODE: 'external-sandbox', ...(place.key === '' ? {} : { CODEX_API_KEY: place.key }), ...(place.keyAddress === '' ? {} : { CODEX_CONFIG: JSON.stringify({ openai_base_url: `${place.keyAddress}/v1` }) }) },
@@ -44,9 +57,13 @@ export const codex: CodingAgent = {
 /** Google allows its own sign-in only inside of its own apps, so this one takes a key. */
 export const gemini: CodingAgent = {
   id: 'gemini', name: 'Gemini CLI', company: 'Google',
-  key: { name: 'CODING_GEMINI_KEY', label: 'Gemini CLI (key of the Gemini API)', about: 'Lets Gemini CLI work on your projects. You pay Google for what it uses.', page: 'https://aistudio.google.com/apikey' },
-  provider: { origin: 'https://generativelanguage.googleapis.com', paths: ['/v1/', '/v1beta/', '/v1alpha/'], header: 'x-goog-api-key' },
-  open: place => openAcp({ ...fetched(GEMINI, '--acp'), env: { GEMINI_API_KEY: place.key, ...(place.keyAddress === '' ? {} : { GOOGLE_GEMINI_BASE_URL: place.keyAddress }) }, keyMethod: 'gemini-api-key', mode: 'default' }, place),
+  key: { name: 'CODING_GEMINI_KEY', label: 'Gemini CLI (key of the Gemini API)', about: 'Standard text requests to listed Gemini models only. Each request must fit the remaining $5 job budget.', page: 'https://aistudio.google.com/apikey' },
+  provider: {
+    origin: 'https://generativelanguage.googleapis.com', header: 'x-goog-api-key',
+    allows: (method, path) => method === 'GET' ? /^\/v1(?:beta|alpha)?\/models(?:\/[\w.-]+)?$/.test(path)
+      : method === 'POST' && /^\/v1(?:beta|alpha)?\/models\/[\w.-]+:(?:generateContent|streamGenerateContent|countTokens)$/.test(path),
+  },
+  open: place => start({ ...fetched(GEMINI, '--acp'), env: { GEMINI_API_KEY: place.key, ...(place.keyAddress === '' ? {} : { GOOGLE_GEMINI_BASE_URL: place.keyAddress }) }, keyMethod: 'gemini-api-key', mode: 'default' }, place),
 }
 
 export const CODING_AGENTS: readonly CodingAgent[] = [claudeCode, codex, gemini]

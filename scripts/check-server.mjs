@@ -8,7 +8,7 @@
 
 import { execFile, execFileSync } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -73,10 +73,13 @@ try {
   await runs('git init -q site && cd site && echo one > index.js && echo KEY=1 > .env && echo .env > .gitignore && git add . && git -c user.name=Sam -c user.email=sam@example.com commit -qm "What only she knows"')
   const agent = JSON.parse(execFileSync('docker', ['exec', '-i', '-e', `STANDIN_PROGRAM=${readFileSync(join(import.meta.dirname, '../packages/coding/tests/support/agent.mjs'), 'utf8')}`, 'sovereign-agent', 'node', '--input-type=module', '-'], { input: readFileSync(join(import.meta.dirname, 'check-server-agent.mjs')), encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'] }).trim().split('\n').at(-1))
   check(/user 2000[2-9] in 2000[2-9]/.test(agent.first.report) && !agent.first.report.includes('OPEN') && !agent.first.report.includes('key-of-the-agent'), 'a coding agent works as a user of its own, and sees none of her files and no key', agent.first)
-  check(agent.first.report.includes('200: the provider answers') && agent.keys.join() === 'key-of-the-agent', 'the door for keys puts the owner\'s key in the place of its token, for its provider alone', agent)
+  check(agent.first.report.includes('200: {') && agent.first.report.includes('the provider answers') && agent.keys.join() === 'key-of-the-agent', 'the door for keys puts the owner\'s key in the place of its token, for its provider alone', agent)
+  check(agent.first.usd === 0.0002 && agent.second.usd === agent.first.usd && agent.charged.length === 1 && agent.charged[0] === agent.first.usd, 'the receipt is charged exactly once and the cost survives a continuation', agent)
   check(agent.first.report.includes('The project as it stands') && !/What only she knows|KEY=1/.test(agent.first.report) && agent.asked.includes('git push') && agent.first.note.includes('Not allowed: Push'), 'it gets the project without its past and its keys, and is asked about before it sends something', agent)
   check(agent.second.state === 'done' && agent.second.branch === agent.first.branch && agent.stdout === 'two\nmore\nKEY=1\nNyx\n', 'its work comes back as a branch, also after more to do, and nothing else in the project changes', agent)
 
+  const deniedPackage = await runs('apt-get install -y nano || echo package-not-granted')
+  check(deniedPackage.includes('package-not-granted') && deniedPackage.includes('NYX_WORKSPACE_PACKAGES'), 'only owner-listed Debian packages can change the shared system', deniedPackage)
   const installed = await runs('apt-get install -y cowsay && /usr/games/cowsay moo && python3 -m pip install --quiet cowsay && python3 -c "import cowsay; print(cowsay.__name__)" && npm install -g --silent semver && command -v semver', 'Done.', 300_000)
   check(installed.includes('< moo >') && installed.includes('/var/lib/nyx-workspace/home/.local/bin/semver'), 'she installs programs for herself, from Debian, for Python and for Node', installed)
   const online = await runs('curl -sS -o /dev/null -w "%{http_code}" https://github.com')
@@ -220,13 +223,14 @@ try {
   const again = await plugin('echo "user $(id -u) has $(cat note)"')
   check(again.includes('user 20001 has mine'), 'and the plugin is, with its files', again)
 
-  sovereignctl('backup')
+  const backup = /^Backup created: (.+)$/m.exec(sovereignctl('backup'))?.[1]
+  check(backup?.endsWith('.tar.gz.age'), 'the host encrypted the recovery archive')
   await until('Her return after the backup', async () => (await call('/api/nyx')).status === 200)
   await fetch(`${HOME}/api/sessions?id=check`, { method: 'DELETE', headers: { cookie: device.cookie, origin: HOME } })
   check(!await remembers(), 'a deleted chat is gone')
   docker('exec', 'sovereign-workspace', 'rm', '/workspace/hello.txt')
   docker('exec', '-u', '10003', 'sovereign-workspace', 'sh', '-c', 'echo newer > /workspace/newer.txt')
-  sovereignctl('restore', join(VPS, 'backups', readdirSync(join(VPS, 'backups')).findLast(name => name.endsWith('.tar.gz'))))
+  sovereignctl('restore', backup)
   sovereignctl('up')
   await isBack()
   check(await remembers(), 'a backup brings the chat back')

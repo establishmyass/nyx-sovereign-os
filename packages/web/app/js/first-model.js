@@ -43,6 +43,9 @@ export function firstModelScreen() {
       const size = selected()?.models.find((/** @type {any} */ item) => item.id === model.value.trim())
       price.replaceChildren(size?.input ? h('span', {}, 'Per million tokens', ' · ', 'Input', ' $' + size.input, ' · ', 'Output', ' $' + size.output)
         : t('Check rates with your provider.'))
+      const tier = size?.longContext
+      if (tier) price.append(h('br'), h('span', {}, 'Input tokens', ' ≥ ' + tier.fromInputTokens.toLocaleString(), ' · ',
+        'Input', ' $' + tier.input, ' · ', 'Output', ' $' + tier.output))
     }
     function show() {
       const p = selected()

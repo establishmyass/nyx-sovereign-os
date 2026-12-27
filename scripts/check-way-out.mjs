@@ -7,7 +7,7 @@
  */
 
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
@@ -146,9 +146,16 @@ try {
     ['her workspace', docker('exec', 'sovereign-workspace', 'sh', '-c', `grep -rlaF '${PROXY_PASSWORD}' /workspace /var/lib/nyx-workspace /proc/1/environ 2>/dev/null; true`)],
   ]
   for (const [place, words] of holders) check(!words.includes(PROXY_PASSWORD) && !(place.startsWith('her') && words.trim() !== ''), `the password isn't in ${place}`, words.slice(0, 300))
-  sovereignctl('backup')
-  const archive = join(VPS, 'backups', readdirSync(join(VPS, 'backups')).findLast(name => name.endsWith('.tar.gz')))
-  check(execFileSync('sh', ['-c', `tar -xzOf '${archive}' | grep -caF '${PROXY_PASSWORD}' || true`], { encoding: 'utf8' }).trim() === '0', 'nor in a backup')
+  const archive = /^Backup created: (.+)$/m.exec(sovereignctl('backup'))?.[1]
+  check(archive?.endsWith('.tar.gz.age'), 'the host encrypted the recovery archive')
+  const checkBackup = execFileSync('bash', ['-c', `
+    set -eo pipefail
+    home="$HOME"
+    if [ "$EUID" = 0 ]; then home=/root; fi
+    age -d -i "$home/.config/nyx/server.agekey" <"$1" | tar -xzOf - |
+      python3 -c 'import sys; print(sys.stdin.buffer.read().count(sys.argv[1].encode()))' "$2"
+  `, 'check-backup', archive, PROXY_PASSWORD], { encoding: 'utf8' })
+  check(checkBackup.trim() === '0', 'nor in a backup')
   await until('Her return after the backup', async () => (await call('/api/nyx')).status === 200)
 
   // ── The router goes away ──

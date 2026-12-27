@@ -3,9 +3,8 @@
  * @module @nyx-os/workspace/local
  */
 
-import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { keepWorkspaceFiles, listWorkspaceFiles, openWorkspaceFile, saveWorkspaceFile, takeWorkspaceFile } from './files.ts'
+import { withWorkspaceFolder, keepWorkspaceFiles, listWorkspaceFiles, openWorkspaceFile, saveWorkspaceFile, takeWorkspaceFile } from './files.ts'
 import { WorkspaceJobs, type JobOptions } from './jobs.ts'
 import { startBesideHer } from './programs.ts'
 import type { JobName, KeptFile, OpenFile, ProgramToStart, RunningProgram, Workspace, WorkspaceAddress, WorkspaceFile, WorkspaceView } from './types.ts'
@@ -32,7 +31,7 @@ export class LocalWorkspace implements Workspace {
   async take(path: string, most: number): Promise<{ readonly name: string, readonly content: Buffer }> { return takeWorkspaceFile(this.root, path, most) }
   async open(path: string): Promise<OpenFile | undefined> { return openWorkspaceFile(this.root, path) }
   async list(limit?: number): Promise<WorkspaceFile[]> { return listWorkspaceFiles(this.root, limit) }
-  async makeFolder(path: string): Promise<void> { mkdirSync(resolve(this.root, path), { recursive: true }) }
+  async makeFolder(path: string): Promise<void> { withWorkspaceFolder(this.root, path, () => undefined) }
   keep(): AsyncGenerator<KeptFile, number> { return keepWorkspaceFiles(this.root) }
   async close(): Promise<void> { this.jobs.stop() }
 }

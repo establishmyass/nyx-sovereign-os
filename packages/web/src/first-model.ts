@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import type { CredentialsVault } from '@nyx-os/kernel'
 import { findCatalogModel, splitRoute, type NyxLlmService, type ResolvedEndpoint } from '@nyx-os/llm'
-import type { NyxRouterService } from '@nyx-os/router'
+import { ratesForInput, type NyxRouterService } from '@nyx-os/router'
 import { RequestError, text, type JsonBody } from './json-route.ts'
 import { PROVIDER_TIERS } from './model-choice.ts'
 
@@ -26,7 +26,12 @@ export function modelOptions(llm: NyxLlmService): object[] {
     const ids = new Set([preferred, ...status.models.map(item => item.id).filter(id => !/embed|whisper|tts|rerank|moderation|image|audio|speech|^gemini-(?:live|decision)/i.test(id))])
     const models = [...ids].slice(0, 300).map(id => {
       const spec = findCatalogModel(provider, id)
-      return { id, ...(spec && spec.inputPerMillion > 0 ? { input: spec.inputPerMillion, output: spec.outputPerMillion } : {}) }
+      if (!spec || spec.inputPerMillion <= 0) return { id }
+      const base = { id, input: spec.inputPerMillion, output: spec.outputPerMillion }
+      if (!spec.longContext) return base
+      const { fromInputTokens } = spec.longContext
+      const rates = ratesForInput(spec, fromInputTokens)
+      return { ...base, longContext: { fromInputTokens, input: rates.inputPerMillion, output: rates.outputPerMillion } }
     })
     return [{ id: provider, label, configured: status.configured, page: status.keysUrl ?? '', recipient, models }]
   })

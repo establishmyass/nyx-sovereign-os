@@ -121,9 +121,11 @@ describe('claiming one new installation', () => {
     expect(first.data.secret).not.toEqual(second.data.secret)
     expect((await finish(token, first.data, { password: 'short' })).data.error).toBe('weak_password')
     expect((await finish(token, first.data, { code: 'invalid' })).data.error).toBe('wrong_code')
+    expect(readdirSync(claimDirectory)).toContain('current')
     const responses = await Promise.all([finish(token, first.data), finish(token, second.data)])
     const won = responses.filter(result => result.status === 200)
     expect(won).toHaveLength(1)
+    expect(readdirSync(claimDirectory)).not.toContain('current')
     expect(won[0]?.data.recoveryCodes).toHaveLength(10)
     expect(won[0]?.cookie).toMatch(/HttpOnly; SameSite=Lax;.*; Secure/)
     expect((await call('/', undefined, { cookie: won[0]?.cookie.split(';')[0] ?? '' })).data.signedIn).toBe(true)
@@ -173,6 +175,14 @@ describe('claiming one new installation', () => {
     for (let i = 0; i < 10; i += 1) expect((await start('invalid')).status).toBe(403)
     expect((await start('invalid')).status).toBe(429)
     expect((await start(token, { 'x-forwarded-for': '192.0.2.6' })).status).toBe(200)
+  })
+
+  it('shares the first sign-in limit across one IPv6 /64', async () => {
+    const token = mint()
+    const from = (ip: string) => ({ 'x-forwarded-for': ip })
+    for (let i = 0; i < 10; i += 1) expect((await start('invalid', from('2001:db8::1'))).status).toBe(403)
+    expect((await start(token, from('2001:0db8:0:0::2'))).status).toBe(429)
+    expect((await start(token, from('2001:db8:0:1::1'))).status).toBe(200)
   })
 
   it('lists only official filenames with their release digest and offers the web app on missing platforms', () => {

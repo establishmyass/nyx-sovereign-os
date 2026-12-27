@@ -4,7 +4,8 @@
  * @module @nyx-os/adapters/coding/acp
  */
 
-import { NotSignedInError, type AgentAtWork, type AgentEnd, type AgentPlace, type AgentStep, type ProgramCall, type ProgramLine } from '@nyx-os/slots'
+import { posix } from 'node:path'
+import { NYX_VERSION, NotSignedInError, type AgentAtWork, type AgentEnd, type AgentPlace, type AgentStep, type ProgramCall, type ProgramLine } from '@nyx-os/slots'
 
 const VERSION = 1
 /** A line of an agent can hold a whole file. */
@@ -126,10 +127,22 @@ export function stepOf(call: Said): AgentStep {
   if (command !== '') return { what: 'command', title: title || command, command }
   // Some say what they run only in the title.
   if (kind === 'execute' && title !== '') return { what: 'command', title, command: title }
-  if (['read', 'edit', 'delete', 'move', 'search', 'think'].includes(kind)) return { what: 'inside', title: title || kind, command: '' }
+  // ACP path claims cannot prove that a symlink resolves inside the copy. Leave file actions for approval.
+  if (kind === 'think' && !Object.keys(input).length && !list(call.locations).length) return { what: 'inside', title: title || kind, command: '' }
   if (kind === 'fetch' && /^https?:\/\//.test(text(input.url))) return { what: 'command', title: title || text(input.url), command: `curl ${text(input.url)}` }
   const more = Object.keys(input).length === 0 ? '' : `\n${JSON.stringify(input)}`
   return { what: 'other', title: `${title || kind || 'something that it doesn\'t name'}${more}`, command: '' }
+}
+
+const PATHS = new Set(['path', 'file_path', 'filePath', 'source', 'destination', 'oldPath', 'newPath', 'from', 'to', 'cwd'])
+function outside(call: Said, folder: string): boolean {
+  const paths = Object.entries(part(call, 'rawInput')).filter(([name]) => PATHS.has(name)).map(([, path]) => path)
+  for (const location of list(call.locations)) paths.push(isSaid(location) ? location.path : undefined)
+  return paths.some(path => {
+    if (typeof path !== 'string' || !path || path.includes('\\') || path.includes('\0') || /^(?:~|[a-z]+:)/i.test(path)) return true
+    const relative = posix.relative(folder, posix.resolve(folder, path))
+    return relative === '..' || relative.startsWith('../')
+  })
 }
 
 /** Yes is always for this one time: what the agent may do every time, she decides and not the agent. */
@@ -156,11 +169,14 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
   /** The steps that wait for an answer. */
   const open = new Set<() => void>()
   let isStopping = false
+  let active = false
   /** What it said about each step so far. When it asks, it may name only the step. */
   const steps = new Map<string, Said>()
   const learn = (update: Said): Said => {
-    const id = text(update.toolCallId).slice(0, 200)
-    const known = { ...steps.get(id), ...Object.fromEntries(['title', 'kind', 'rawInput'].filter(name => update[name] !== undefined && update[name] !== null).map(name => [name, update[name]])) }
+    const id = text(update.toolCallId)
+    if (!id || id.length > 200) return {}
+    if (update.sessionUpdate === 'tool_call') steps.delete(id)
+    const known = { ...steps.get(id), ...Object.fromEntries(['title', 'kind', 'rawInput', 'locations'].filter(name => update[name] !== undefined && update[name] !== null).map(name => [name, update[name]])) }
     steps.delete(id)
     steps.set(id, known)
     if (steps.size > MOST_STEPS) steps.delete(steps.keys().next().value ?? '')
@@ -178,12 +194,16 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
     }
   }
   const line = new Line(program, {
-    note: (method, params) => { if (method === 'session/update' && params.sessionId === sessionId) hear(part(params, 'update')) },
+    note: (method, params) => { if (active && !isStopping && method === 'session/update' && params.sessionId === sessionId) hear(part(params, 'update')) },
     asked: async (method, params) => {
       if (method !== 'session/request_permission') throw new Error('Nyx offers nothing like this.')
       const options = list(params.options)
-      const step = learn(part(params, 'toolCall'))
-      if (isStopping || params.sessionId !== sessionId || open.size >= MOST_QUESTIONS) return { outcome: { outcome: 'cancelled' } }
+      if (!active || isStopping || params.sessionId !== sessionId || open.size >= MOST_QUESTIONS) return { outcome: { outcome: 'cancelled' } }
+      const call = part(params, 'toolCall')
+      const id = text(call.toolCallId)
+      if (!id || id.length > 200) return choose(options, false)
+      const step = learn(call)
+      if (outside(step, folder)) return choose(options, false)
       return new Promise((resolve) => {
         const callOff = (): void => { open.delete(callOff); resolve({ outcome: { outcome: 'cancelled' } }) }
         open.add(callOff)
@@ -193,7 +213,7 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
   })
 
   try {
-    const hello = await line.ask('initialize', { protocolVersion: VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'nyx-os', title: 'Nyx', version: '4.1.0' } }, TO_START_MS)
+    const hello = await line.ask('initialize', { protocolVersion: VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'nyx-os', title: 'Nyx', version: NYX_VERSION } }, TO_START_MS)
     if (!isSaid(hello) || hello.protocolVersion !== VERSION) throw new Error('It speaks another version of the protocol.')
     if (keyMethod !== undefined && key !== '' && list(hello.authMethods).some(method => isSaid(method) && method.id === keyMethod)) await line.ask('authenticate', { methodId: keyMethod }, TO_ANSWER_MS)
     const session = await line.ask('session/new', { cwd: folder, mcpServers: [], ...(more === undefined ? {} : { _meta: more }) }, TO_START_MS)
@@ -218,7 +238,9 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
         killer = setTimeout(() => { line.close() }, TO_STOP_MS)
       }
       let killer: NodeJS.Timeout | undefined
-      if (signal.aborted) return 'stopped'
+      if (signal.aborted || isStopping) return 'stopped'
+      if (active) throw new Error('An ACP prompt is already active.')
+      active = true
       signal.addEventListener('abort', stop, { once: true })
       try {
         const end = await line.ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: task }] }, 0)
@@ -227,6 +249,9 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
         if (signal.aborted) return 'stopped'
         throw error
       } finally {
+        active = false
+        steps.clear()
+        for (const callOff of open) callOff()
         clearTimeout(killer)
         signal.removeEventListener('abort', stop)
       }

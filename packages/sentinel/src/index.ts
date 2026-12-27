@@ -700,7 +700,7 @@ export class NyxSentinelService extends BaseNyxService {
     }
     if (sendsOut(command) && !isOwners(command)) return { tag: 'camel-trifecta-ask', what: 'send something out with a command', addresses: [] }
     // An app that she writes may call itself. Only a place out there counts.
-    const script = code.find(({ text }) => publishes(text) || (sendsOut(text) && hostsIn(`${text} ${command}`).some(host => !isThisComputer(host)) && !isOwners(`${text} ${command}`)))
+    const script = code.find(({ text }) => publishes(text) || (sendsOut(text) && !isOwners(`${text} ${command}`)))
     if (script !== undefined) return { tag: 'camel-trifecta-ask', what: `run "${script.name}", which sends something out`, addresses: [] }
 
     const beside = sentBeside(command)

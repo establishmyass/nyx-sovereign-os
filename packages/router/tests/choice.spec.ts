@@ -165,6 +165,30 @@ describe('the choice of a model', () => {
     expect(llm.contextWindow('relay/m')).toBe(128_000)
   })
 
+  it('uses a live cache write price both for the limit and for the final bill', async () => {
+    lists['openrouter.ai'] = { data: [{
+      id: 'some/model', context_length: 64_000,
+      pricing: { prompt: '0.000002', completion: '0.00001', input_cache_write: '0.000007' },
+    }] }
+    vault.setSecret('OPENROUTER_API_KEY', 'another')
+    await llm.discoverProviderModels('openrouter')
+    let sent = 0
+    const route = 'openrouter/some/model'
+    vi.stubGlobal('fetch', async () => {
+      sent += 1
+      const usage = { prompt_tokens: 12_000, completion_tokens: 100, prompt_tokens_details: { cache_write_tokens: 10_000 } }
+      const chunk = { choices: [{ delta: { content: 'Hi' }, finish_reason: 'stop' }], usage }
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+    })
+    // This model could cost $0.448 for input plus $0.32 for output.
+    router.setDailyBudget(0.55)
+    await expect(llm.complete({ route, messages: [] })).rejects.toMatchObject({ code: 'MODEL_BUDGET_EXCEEDED' })
+    expect(sent).toBe(0)
+    router.setDailyBudget(1)
+    await llm.complete({ route, messages: [] })
+    expect(router.dailySummary()).toMatchObject({ totalInputTokens: 2000, totalCostUsd: 0.075, heldUsd: 0 })
+  })
+
   it('tells versions of a model from its size, its date and its relatives', () => {
     expect(familyOf('claude-opus-5-6')).toEqual({ name: 'claude-opus-#', version: [5, 6] })
     expect(familyOf('anthropic/claude-opus-5.6')).toEqual({ name: 'anthropic/claude-opus-#', version: [5, 6] })

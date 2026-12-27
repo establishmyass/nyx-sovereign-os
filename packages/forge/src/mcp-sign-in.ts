@@ -6,7 +6,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { isLocalHost } from '@nyx-os/kernel'
+import { isHostersOwn, isLocalHost } from '@nyx-os/kernel'
 import type { Reach } from './mcp.ts'
 
 /** A reason that the owner can read. */
@@ -89,6 +89,7 @@ export class PluginSignIns {
    */
   async begin(name: string, address: URL, challenge: string, returnTo: string, clientPage: string | undefined): Promise<{ readonly url: string, readonly state: string }> {
     const home = isLocalHost(address.hostname)
+    this.checked(address.href, home)
     const about = await this.aboutPlugin(address, challenge, home)
     const issuer = words(about.authorization_servers)[0] ?? address.origin
     const service = await this.aboutService(this.checked(issuer, home), home)
@@ -243,13 +244,14 @@ export class PluginSignIns {
   /** An address that a service named. A stranger must not lead her, or the owner's browser, into the owner's network. */
   private checked(place: string, home: boolean): URL {
     const url = URL.canParse(place) ? new URL(place) : undefined
-    const isSafe = url !== undefined && (home ? ['https:', 'http:'].includes(url.protocol) && isLocalHost(url.hostname) || url.protocol === 'https:' : url.protocol === 'https:' && !isLocalHost(url.hostname))
+    const isSafe = url !== undefined && !isHostersOwn(url.hostname) && !url.username && !url.password &&
+      (isLocalHost(url.hostname) ? home && ['https:', 'http:'].includes(url.protocol) : url.protocol === 'https:')
     if (!isSafe) throw new SignInProblem('The service sends her to an address that isn\'t safe, so she stopped.')
     return url
   }
 
   private async ask(url: URL, home: boolean, init: { readonly method?: string, readonly headers: Record<string, string>, readonly body?: string }): Promise<Said> {
-    const res = await this.doors.reach(url, { ...init, signal: AbortSignal.timeout(15_000) }, home).catch((error: unknown) => {
+    const res = await this.doors.reach(url, { ...init, signal: AbortSignal.timeout(15_000) }, home && isLocalHost(url.hostname)).catch((error: unknown) => {
       throw error instanceof Error && error.message.includes('private network') ? new SignInProblem('The service sends her to an address in your own network, so she stopped.') : error
     })
     let text = ''

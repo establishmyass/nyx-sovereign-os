@@ -6,9 +6,21 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NoWallsError, WalledWorkspace, whyNotFolder, type AllowedFolder, type WallOptions } from '../src/index.ts'
+import { isThisComputer } from '../src/walls/net.ts'
 import { wallsAround } from '../src/walls/bwrap.ts'
 
 const canBuild = ((): boolean => { try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--unshare-user', '--unshare-net', '--proc', '/proc', 'true'], { stdio: 'ignore' }); return true } catch { return false } })()
+
+it('recognizes local addresses regardless of their IPv6 spelling', () => {
+  const details = { internal: false, mac: '', netmask: '', cidr: null }
+  const interfaces = { eth0: [
+    { ...details, family: 'IPv4' as const, address: '192.0.2.4' },
+    { ...details, family: 'IPv6' as const, address: '2001:db8::2', scopeid: 0 },
+  ] }
+  expect(isThisComputer('::ffff:192.0.2.4', interfaces)).toBe(true)
+  expect(isThisComputer('2001:db8:0:0:0:0:0:2', interfaces)).toBe(true)
+  expect(isThisComputer('192.0.2.5', interfaces)).toBe(false)
+})
 
 describe('which folder her programs may have', () => {
   let folder: string

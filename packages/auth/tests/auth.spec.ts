@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { IncomingMessage } from 'node:http'
+import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -18,6 +20,13 @@ describe('codes', () => {
       expect(matchTotpStep(key, code, seconds * 1000)).toBe(Math.floor(seconds / 30))
       expect(matchTotpStep(key, code, seconds * 1000 + 90_000)).toBeUndefined()
     }
+  })
+
+  it('accepts the adjacent code windows and ignores spaces, including at the start of the clock', () => {
+    const key = base32Encode(Buffer.from('12345678901234567890'))
+    for (const now of [0, 30_000, 60_000]) expect(matchTotpStep(key, '287 082', now)).toBe(1)
+    expect(matchTotpStep(key, '287082', 90_000)).toBeUndefined()
+    expect(matchTotpStep(key, '28708', 30_000)).toBeUndefined()
   })
 
   it('keeps the QR code small enough for a terminal with 24 rows', () => {
@@ -158,11 +167,41 @@ describe('@nyx-os/auth', () => {
   })
 
   it('lets two sign-ins at once use a code only once', async () => {
-    await boot()
+    await boot(true)
     await setUp()
     const code = newCode()
-    const both = await Promise.all([1, 2].map(() => post('sign-in', { password: PASSWORD, code })))
+    const both = await Promise.all([1, 2].map(n => post('sign-in', { password: PASSWORD, code }, { 'x-forwarded-for': `192.0.2.${n}` })))
     expect(both.map(answer => answer.status).sort()).toEqual([200, 401])
+  })
+
+  it('reserves at most one password check per network and releases the slot after each check', async () => {
+    await boot(true)
+    await setUp()
+    const check = (ip: string, code: string) => {
+      const req = new IncomingMessage(new Socket())
+      req.headers['x-forwarded-for'] = ip
+      return auth.confirmOwner(req, PASSWORD, code)
+    }
+    const pending = check('2001:db8::1', newCode())
+    await expect(check('2001:0DB8:0:0:1::2', 'invalid')).rejects.toMatchObject({ code: 'busy', status: 429 })
+    await pending
+    await expect(check('2001:db8::2', 'invalid')).rejects.toMatchObject({ code: 'no_match' })
+    await check('2001:db8::1', newCode())
+  })
+
+  it('limits a compressed IPv6 /64 together and maps IPv4 spellings back to the same address', async () => {
+    await boot(true)
+    await setUp()
+    const attempt = (ip: string) => post('sign-in', { password: 'incorrect' }, { 'x-forwarded-for': ip })
+    for (const [first, same, different] of [
+      ['2001:db8::1', '2001:0DB8:0000:0000:1:2:3:4', '2001:db8:0:1::1'],
+      ['2001::1:2:3:4:5:6', '2001:0:1:2::2', '2001:0:1:3::1'],
+      ['192.0.2.1', '::ffff:c000:201', '::ffff:192.0.2.2'],
+    ] as const) {
+      for (let i = 0; i < 10; i += 1) expect((await attempt(first)).status).toBe(401)
+      expect((await attempt(same)).status).toBe(429)
+      expect((await attempt(different)).status).toBe(401)
+    }
   })
 
   it('accepts a recovery code once', async () => {
@@ -241,14 +280,20 @@ describe('@nyx-os/auth', () => {
     expect((await get('/api/private', { cookie: other.cookie })).status).toBe(401)
     expect((await get('/api/private', { cookie })).status).toBe(200)
 
+    const beforeCodes = await post('sign-in', { password: 'another long password', code: newCode() })
+    expect(beforeCodes.status).toBe(200)
     const fresh = await post('recovery-codes', { password: 'another long password', code: newCode() }, { cookie })
     expect(fresh.data.recoveryCodes).toHaveLength(10)
+    expect((await get('/api/private', { cookie: beforeCodes.cookie })).status).toBe(401)
+    const beforeTotp = await post('sign-in', { password: 'another long password', code: newCode() })
+    expect(beforeTotp.status).toBe(200)
     expect((await post('sign-in', { password: 'another long password', code: recoveryCodes[2] ?? '' })).status).toBe(401)
 
     const offer = (await post('authenticator/start', { password: 'another long password', code: newCode() }, { cookie })).data as unknown as AuthenticatorOffer
     const oldSecret = secret
     secret = offer.secret
     expect((await post('authenticator/finish', { draftId: offer.draftId, code: newCode() }, { cookie })).status).toBe(200)
+    expect((await get('/api/private', { cookie: beforeTotp.cookie })).status).toBe(401)
     clock += 30_000
     expect((await post('sign-in', { password: 'another long password', code: totpCode(oldSecret, totpStep(clock)) })).status).toBe(401)
     expect((await post('sign-in', { password: 'another long password', code: newCode() })).status).toBe(200)
@@ -280,6 +325,10 @@ describe('@nyx-os/auth', () => {
     expect(plain.headers.get('set-cookie')).not.toContain('Secure')
     const secure = await post('sign-in', { password: PASSWORD, code: newCode() }, { 'x-forwarded-proto': 'https' })
     expect(secure.headers.get('set-cookie')).toContain('Secure')
+    const out = await post('sign-out', {}, { cookie: secure.cookie, 'x-forwarded-proto': 'https' })
+    expect(out.headers.get('set-cookie')).toContain('Max-Age=0; Secure')
+    const plainOut = await post('sign-out', {}, { cookie: plain.cookie })
+    expect(plainOut.headers.get('set-cookie')).toMatch(/Max-Age=0$/)
   })
 
   it('lets the owner back in from the command line, also while the server runs', async () => {

@@ -4,15 +4,6 @@ name: Android app
 # It also runs when her pages or her sign-in change, because the app shows them, and for a release, from release.yml.
 on:
   workflow_call:
-    inputs:
-      publish:
-        type: boolean
-        default: false
-    secrets:
-      NYX_ANDROID_KEY:
-        required: false
-      NYX_ANDROID_KEY_PASSWORD:
-        required: false
   push:
     branches: [main, 'nyx/**']
     paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
@@ -35,42 +26,35 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.28.5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
-      # The owner's key signs only what is in main, and release.yml releases nothing else. Everything else gets a test
-      # key that is thrown away.
-      - name: Take the owner's key
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || (inputs.publish && startsWith(github.ref, 'refs/heads/publish/v'))
-        env:
-          KEY: ${{ secrets.NYX_ANDROID_KEY }}
-          PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
+      # Build and test without production credentials. Only Release re-signs the tested APK.
+      - name: Install the pinned Gradle distribution
         run: |
-          if [ -z "$KEY" ] || [ -z "$PASSWORD" ]; then
-            if [ "${{ inputs.publish }}" = true ]; then
-              echo '::error::Add NYX_ANDROID_KEY and NYX_ANDROID_KEY_PASSWORD to the repository before publishing.'
-              exit 1
-            fi
-            echo 'There is no signing key, so this is a test build.'
-            exit 0
-          fi
-          (umask 077 && base64 -d <<< "$KEY" > "$RUNNER_TEMP/nyx.p12")
-          echo "NYX_ANDROID_KEY_FILE=$RUNNER_TEMP/nyx.p12" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --output gradle.zip https://services.gradle.org/distributions/gradle-9.9.4-bin.zip
+          echo 'b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b  gradle.zip' | sha256sum --check -
+          unzip -q gradle.zip
+          echo "$RUNNER_TEMP/gradle-9.9.4/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/modules-2
-          key: android-${{ hashFiles('apps/android/build.gradle') }}
+          key: android-${{ hashFiles('apps/android/build.gradle', 'apps/android/gradle/verification-metadata.xml') }}
+      - name: Install Android 17 SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"'
       - name: Build it
         working-directory: apps/android
-        env:
-          NYX_ANDROID_KEY_PASSWORD: ${{ env.NYX_ANDROID_KEY_FILE != '' && secrets.NYX_ANDROID_KEY_PASSWORD || '' }}
         run: |
           set -o pipefail
           export JAVA_HOME=$JAVA_HOME_21_X64
@@ -81,27 +65,23 @@ jobs:
             sleep 40
           done
           cp build/outputs/apk/release/*.apk nyx-android.apk
-          "$ANDROID_HOME"/build-tools/36.0.0/apksigner verify --print-certs nyx-android.apk
-      - run: rm -f "$RUNNER_TEMP/nyx.p12"
-        if: always()
+          "$ANDROID_HOME"/build-tools/37.0.0/apksigner verify --print-certs nyx-android.apk
       - run: apps/android/tests/emulator.sh ${{ matrix.tools }}
       - name: Use it on a virtual phone
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
           node apps/android/tests/check.mjs apps/android/nyx-android.apk apps/android/build/outputs/apk/androidTest/release/*.apk pictures
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: pictures-android-${{ matrix.android }}
           path: pictures/*
           if-no-files-found: ignore
           retention-days: 14
-      # Only what passed. The name says where it comes from, because anybody can open a pull request. A release takes
-      # only the file with the owner's key.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.android == 16
         with:
-          name: ${{ inputs.publish && (env.NYX_ANDROID_KEY_FILE != '' && 'nyx-android-release' || 'nyx-android-test-key') || github.ref == 'refs/heads/main' && 'nyx-android' || 'nyx-android-from-a-branch' }}
+          name: nyx-android-test
           path: apps/android/nyx-android.apk
           compression-level: 0
           retention-days: 30

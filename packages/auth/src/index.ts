@@ -9,6 +9,7 @@
 
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isIPv4, isIPv6, SocketAddress } from 'node:net'
 import {
   BaseNyxService,
   NyxError,
@@ -26,7 +27,7 @@ import {
 } from '@nyx-os/kernel'
 import { describePasswordProblem, hashPassword, verifyPassword, DEFAULT_SCRYPT_COST } from './password.ts'
 import { renderClaimPage, renderNoOwnerPage, renderSignInPage } from './pages.ts'
-import { issueLink, verifyLink, type Claim } from './claim.ts'
+import { discardLink, issueLink, verifyLink, type Claim } from './claim.ts'
 import { downloadPage } from './download.ts'
 import { qrSvg } from './qr.ts'
 import { AuthStore, type DeviceRecord } from './store.ts'
@@ -127,6 +128,21 @@ function cleanName(value: unknown, fallback: string): string {
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 
+/** One bucket per IPv4 address or IPv6 /64, independent of spelling and zero compression. */
+function signInNetwork(ip: string): string {
+  if (isIPv4(ip)) return ip
+  // clientIp strips ::ffff: even if the IPv4 address was written as two hex groups.
+  const address = /^[\da-f]{1,4}:[\da-f]{1,4}$/i.test(ip) ? `::ffff:${ip}` : ip
+  if (!isIPv6(address)) return 'unknown'
+  const canonical = new SocketAddress({ family: 'ipv6', address }).address
+  if (canonical.startsWith('::ffff:')) return canonical.slice(7)
+  const [before, after] = canonical.split('::')
+  const left = before ? before.split(':') : []
+  const right = after ? after.split(':') : []
+  const zeroes = Array<string>(8 - left.length - right.length).fill('0')
+  return [...left, ...zeroes, ...right].slice(0, 4).join(':')
+}
+
 export class NyxAuthService extends BaseNyxService implements HttpAuthenticator {
   private readonly opts: NyxAuthOptions
   private readonly disposers: Disposer[] = []
@@ -139,7 +155,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   private readonly site = randomBytes(16).toString('hex')
   private readonly claims = new Map<string, AuthenticatorDraft & { generation: string }>()
   private claiming = false
-  private waitingChecks = 0
+  private readonly waitingChecks = new Set<string>()
   private checkQueue: Promise<unknown> = Promise.resolve()
 
   constructor(options: NyxAuthOptions = {}) {
@@ -292,6 +308,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
       now: this.now(),
     })
     if (!created) throw new AuthError('already_set_up', 'This link is no longer active. Sign in or run nyx link on the server.', 409)
+    discardLink(this.opts.claimDirectory)
     this.draft = undefined
     this.claims.clear()
     return codes
@@ -301,8 +318,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
 
   private addressBucket(req: IncomingMessage): string {
     const ip = this.http?.clientIp(req) ?? 'unknown'
-    // One home or phone usually has a whole /64 of IPv6 addresses.
-    return `address:${ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip}`
+    return `address:${signInNetwork(ip)}`
   }
 
   private refuseIfWaiting(bucket: string, limit: number): void {
@@ -312,18 +328,18 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
     throw new AuthError('too_many_tries', `Too many tries. Please wait ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`, 429, Math.ceil(wait / 1000))
   }
 
-  /** Check a password, one at a time. */
-  private async passwordMatches(password: string): Promise<boolean> {
+  /** Serialize expensive checks. Each network can occupy only one slot, including the running check. */
+  private async passwordMatches(password: string, bucket: string): Promise<boolean> {
     const owner = this.store.owner()
     if (owner === undefined) throw new AuthError('not_set_up', 'Nyx isn\'t set up yet.', 409)
-    if (this.waitingChecks >= MAX_WAITING_CHECKS) throw new AuthError('busy', 'Nyx is busy. Please try again in a moment.', 429, 5)
-    this.waitingChecks += 1
+    if (this.waitingChecks.size >= MAX_WAITING_CHECKS || this.waitingChecks.has(bucket)) throw new AuthError('busy', 'Nyx is busy. Please try again in a moment.', 429, 5)
+    this.waitingChecks.add(bucket)
     const check = this.checkQueue.then(() => verifyPassword(password, owner.passwordHash))
     this.checkQueue = check.catch(() => undefined)
     try {
       return await check
     } finally {
-      this.waitingChecks -= 1
+      this.waitingChecks.delete(bucket)
     }
   }
 
@@ -343,7 +359,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   private async verifyOwner(req: IncomingMessage, password: string, code: string): Promise<'authenticator' | 'recovery'> {
     const bucket = this.addressBucket(req)
     this.refuseIfWaiting(bucket, FAILURES_PER_ADDRESS)
-    const passwordOk = await this.passwordMatches(password)
+    const passwordOk = await this.passwordMatches(password, bucket)
     const isRecovery = looksLikeRecoveryCode(code)
     const tooManyCodes = !isRecovery && this.store.waitFor('codes', WRONG_CODE_LIMIT, this.now()) > 0
     const used = passwordOk && !tooManyCodes ? this.takeCode(code) : undefined
@@ -415,6 +431,12 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
 
   // ── Routes ─────────────────────────────────────────────────────────────────
 
+  private sessionCookie(req: IncomingMessage, res: ServerResponse, key: string): void {
+    const secure = this.http?.isHttps(req) === true ? '; Secure' : ''
+    const age = key === '' ? 0 : 400 * 86_400
+    res.setHeader('set-cookie', `${SESSION_COOKIE}=${key}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}${secure}`)
+  }
+
   private signInDevice(req: IncomingMessage, res: ServerResponse, name: unknown): DeviceRecord {
     const userAgent = req.headers['user-agent'] ?? ''
     const { device, key } = this.addDevice({
@@ -422,8 +444,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
       userAgent,
       ip: this.http?.clientIp(req) ?? '',
     })
-    const secure = this.http?.isHttps(req) === true ? '; Secure' : ''
-    res.setHeader('set-cookie', `${SESSION_COOKIE}=${key}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${400 * 86_400}${secure}`)
+    this.sessionCookie(req, res, key)
     return device
   }
 
@@ -509,7 +530,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
     })
     action('sign-out', 'required', (_body, req, res) => {
       const id = http.principalOf(req)?.id
-      res.setHeader('set-cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`)
+      this.sessionCookie(req, res, '')
       // Answer first, because removing the device cuts its open answers.
       res.once('finish', () => { if (id !== undefined) this.removeDevice(id) })
       return {}
@@ -533,6 +554,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
       if (problem !== undefined) throw new AuthError('weak_password', problem)
       await this.verifyOwner(req, text(body.password), text(body.code))
       this.store.setPasswordHash(await hashPassword(newPassword, this.opts.scryptCost ?? DEFAULT_SCRYPT_COST))
+      this.draft = undefined
       const removed = this.removeOtherDevices(http.principalOf(req)?.id)
       this.announce('security-changed', http.principalOf(req)?.name ?? '', req)
       return { otherDevicesRemoved: removed }
@@ -541,6 +563,8 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
       await this.verifyOwner(req, text(body.password), text(body.code))
       const recoveryCodes = Array.from({ length: RECOVERY_CODE_COUNT }, createRecoveryCode)
       this.store.replaceRecoveryCodes(recoveryCodes.map(hashRecoveryCode))
+      this.draft = undefined
+      this.removeOtherDevices(http.principalOf(req)?.id)
       this.announce('security-changed', http.principalOf(req)?.name ?? '', req)
       return { recoveryCodes }
     })
@@ -551,6 +575,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
     action('authenticator/finish', 'required', (body, req) => {
       const { sealed, step } = this.acceptAuthenticator(text(body.draftId), text(body.code))
       this.store.setTotpSecret(sealed, step)
+      this.removeOtherDevices(http.principalOf(req)?.id)
       this.draft = undefined
       this.announce('security-changed', http.principalOf(req)?.name ?? '', req)
       return {}

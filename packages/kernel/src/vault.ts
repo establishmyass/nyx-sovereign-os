@@ -4,11 +4,11 @@
  */
 
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, scryptSync } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 interface VaultEnvelope {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly iv: string
   readonly tag: string
   readonly ciphertext: string
@@ -42,17 +42,27 @@ export interface SecretStatusEntry {
   readonly source: SecretSourceKind
 }
 
-/** The key that a vault gets from `NYX_MASTER_KEY`. */
-export const vaultKeyFrom = (masterKey: string): Buffer => scryptSync(masterKey.trim(), 'nyx-os-vault-v1', 32)
+const VAULT_CONTEXT = Buffer.from('nyx-vault-v2')
+
+/** The unsalted call is exclusively for opening records from installations before v2. */
+export function vaultKeyFrom(masterKey: string, salt?: Buffer): Buffer {
+  if (salt === undefined) return scryptSync(masterKey.trim(), 'nyx-os-vault-v1', 32)
+  if (salt.length !== 16) throw new Error('Invalid vault salt. Restore the original .master.salt from backup.')
+  return scryptSync(masterKey.trim(), salt, 32, { N: 131072, r: 8, p: 1, maxmem: 192 * 1024 ** 2 })
+}
 
 /** Read a vault with the first key that opens it. It throws when none does. */
 export function openVault(path: string, keys: readonly Buffer[]): Record<string, unknown> {
   const raw = JSON.parse(readFileSync(path, 'utf8')) as VaultEnvelope
+  const iv = Buffer.from(raw.iv, 'base64')
+  const tag = Buffer.from(raw.tag, 'base64')
+  if ((raw.version !== 1 && raw.version !== 2) || iv.length !== 12 || tag.length !== 16) throw new Error('Invalid vault envelope.')
   let problem: unknown = new Error('There is no key for this vault.')
   for (const key of keys) {
     try {
-      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(raw.iv, 'base64'))
-      decipher.setAuthTag(Buffer.from(raw.tag, 'base64'))
+      const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 })
+      if (raw.version === 2) decipher.setAAD(VAULT_CONTEXT)
+      decipher.setAuthTag(tag)
       return JSON.parse(Buffer.concat([decipher.update(Buffer.from(raw.ciphertext, 'base64')), decipher.final()]).toString('utf8')) as Record<string, unknown>
     } catch (error) {
       problem = error
@@ -86,8 +96,9 @@ export class CredentialsVault {
     this.homeDir = options.homeDir ?? this.processEnv.NYX_HOME ?? process.cwd()
     this.vaultPath = join(this.homeDir, 'vault.enc.json')
     this.keyPath = join(this.homeDir, '.master.key')
-    this.masterKey = this.loadOrCreateMasterKey(options.masterKey ?? this.processEnv.NYX_MASTER_KEY)
-    this.otherKeys = this.readOtherKeys()
+    const explicit = (options.masterKey ?? this.processEnv.NYX_MASTER_KEY)?.trim()
+    this.masterKey = this.loadOrCreateMasterKey(explicit)
+    this.otherKeys = [...this.readOtherKeys(), ...(explicit ? [vaultKeyFrom(explicit)] : [])].filter(key => !key.equals(this.masterKey))
     const envPath = options.envFilePath ?? join(this.homeDir, '.env')
     this.envValues = existsSync(envPath)
       ? parseEnvFile(readFileSync(envPath, 'utf8'))
@@ -97,17 +108,24 @@ export class CredentialsVault {
 
   private loadOrCreateMasterKey(explicit: string | undefined): Buffer {
     if (explicit !== undefined && explicit.trim().length > 0) {
-      return vaultKeyFrom(explicit)
+      const path = join(this.homeDir, '.master.salt')
+      if (!existsSync(path)) {
+        mkdirSync(this.homeDir, { recursive: true, mode: 0o700 })
+        writeFileSync(path, randomBytes(16), { mode: 0o600, flag: 'wx', flush: true })
+      }
+      return vaultKeyFrom(explicit, readFileSync(path))
     }
     if (existsSync(this.keyPath)) {
       const hex = readFileSync(this.keyPath, 'utf8').trim()
       if (/^[0-9a-f]{64}$/i.test(hex)) {
         return Buffer.from(hex, 'hex')
       }
+      throw new Error('Invalid .master.key. Restore the original key before starting Nyx.')
     }
+    if (existsSync(this.vaultPath) && !existsSync(join(this.homeDir, '.old-keys'))) throw new Error('Missing vault key. Restore .master.key or set NYX_MASTER_KEY.')
     const generated = randomBytes(32)
     mkdirSync(dirname(this.keyPath), { recursive: true, mode: 0o700 })
-    writeFileSync(this.keyPath, generated.toString('hex'), { mode: 0o600 })
+    writeFileSync(this.keyPath, generated.toString('hex'), { mode: 0o600, flag: 'wx', flush: true })
     chmodSync(this.keyPath, 0o600)
     return generated
   }
@@ -125,21 +143,27 @@ export class CredentialsVault {
       .map(line => line.trim()).filter(line => /^[0-9a-f]{64}$/i.test(line)).map(line => Buffer.from(line, 'hex'))
   }
 
-  private saveVault(): void {
+  private saveVault(next: ReadonlyMap<string, string>): void {
     mkdirSync(dirname(this.vaultPath), { recursive: true, mode: 0o700 })
     const iv = randomBytes(12)
     const cipher = createCipheriv('aes-256-gcm', this.masterKey, iv)
-    const plaintext = JSON.stringify(Object.fromEntries(this.secrets.entries()))
+    cipher.setAAD(VAULT_CONTEXT)
+    const plaintext = JSON.stringify(Object.fromEntries(next))
     const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
     const tag = cipher.getAuthTag()
     const envelope: VaultEnvelope = {
-      version: 1,
+      version: 2,
       iv: iv.toString('base64'),
       tag: tag.toString('base64'),
       ciphertext: ciphertext.toString('base64'),
     }
-    writeFileSync(this.vaultPath, JSON.stringify(envelope, null, 2), { mode: 0o600 })
-    chmodSync(this.vaultPath, 0o600)
+    const pending = this.vaultPath + '.' + randomBytes(12).toString('hex') + '.tmp'
+    try {
+      writeFileSync(pending, JSON.stringify(envelope), { mode: 0o600, flag: 'wx', flush: true })
+      renameSync(pending, this.vaultPath)
+    } finally {
+      rmSync(pending, { force: true })
+    }
   }
 
   /** Resolve a credential value from encrypted vault, `.env` file, or `process.env`. */
@@ -159,10 +183,16 @@ export class CredentialsVault {
    * A key for a tool that she made or a plugin that she added. What opens Nyx herself, the owner's accounts and their
    * computers never goes there, and neither does a setting that is no key.
    */
-  resolveForTool(name: string): string | undefined {
+  resolveForTool(name: string, plugin?: string, legacy = false): string | undefined {
+    if (!plugin) return undefined
     const key = name.trim()
-    if (/^(?:NYX|SOVEREIGN|ACCOUNT|LOGIN)_/i.test(key)) return undefined
-    return this.secrets.has(key) || /KEY|TOKEN|SECRET|PASS|AUTH|BEARER|LOGIN|CREDENTIAL/i.test(key) ? this.resolve(key) : undefined
+    const scope = plugin.toUpperCase().replace(/[^A-Z0-9_]/g, '_')
+    if (!scope || scope.includes('__')) return undefined
+    if (key.startsWith(`PLUGIN_${scope}__`) || key === `PLUGIN_${scope}_TOKEN`) return this.resolve(key)
+    // Old owner-created configurations can still refer to a saved custom key. Never inherit
+    // environment variables, another plugin's key, model API keys, or channel credentials.
+    if (!legacy || /^(?:PLUGIN|NYX|SOVEREIGN|ACCOUNT|LOGIN|CODING|VAPID|TELEGRAM|SLACK|WHATSAPP|FEISHU|DISCORD|QQ|TWILIO|GOOGLE|GITHUB|X)_|(?:^|_)API_KEY$/i.test(key)) return undefined
+    return this.secrets.get(key)
   }
 
   /** Persist a secret encrypted at rest inside `vault.enc.json`. */
@@ -174,15 +204,16 @@ export class CredentialsVault {
     if (value.length === 0) {
       throw new Error(`Secret value for "${key}" must not be empty.`)
     }
+    this.saveVault(new Map(this.secrets).set(key, value))
     this.secrets.set(key, value)
-    this.saveVault()
   }
 
   /** Remove a secret from the encrypted vault (does not mutate process.env). */
   deleteSecret(name: string): boolean {
-    const removed = this.secrets.delete(name.trim())
-    if (removed) this.saveVault()
-    return removed
+    const next = new Map(this.secrets)
+    if (!next.delete(name.trim())) return false
+    this.saveVault(next)
+    return this.secrets.delete(name.trim())
   }
 
   private sealingKey(purpose: string, key: Buffer = this.masterKey): Buffer {

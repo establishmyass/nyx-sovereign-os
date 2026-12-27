@@ -6,7 +6,7 @@
 
 import { fetchWithRetry, movedTo } from '../retry.ts'
 import { iterateSseData } from '../sse.ts'
-import { LlmHttpError, type LlmStreamRequest, type ResolvedEndpoint } from '../types.ts'
+import { LlmHttpError, type LlmStreamRequest, type LlmUsage, type ResolvedEndpoint } from '../types.ts'
 
 /** Until the provider begins to answer. It says at once that the request came, even if the model then thinks for long. */
 const FIRST_SIGN_MS = 120_000
@@ -15,6 +15,18 @@ const NEXT_SIGN_MS = 300_000
 
 /** Most models think before they answer, and the providers count that towards the limit. So the limit gets room for it. */
 const ROOM_TO_THINK = 8000
+
+/** Gateways may already include the API version. Discovery and streaming must agree. */
+export function versionedBase(baseUrl: string, version: 'v1' | 'v1beta'): string {
+  const base = baseUrl.replace(/\/+$/, '')
+  return base.endsWith(`/${version}`) ? base : `${base}/${version}`
+}
+
+/** Both OpenAI wire formats include reads and writes in the prompt total. Count each token once. */
+export function splitUsage(prompt: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0): LlmUsage {
+  const inputTokens = Math.max(0, prompt - cacheReadTokens - cacheWriteTokens)
+  return { inputTokens, outputTokens, cacheReadTokens, ...(cacheWriteTokens === 0 ? {} : { cacheWriteTokens }) }
+}
 
 export function answerLimit({ baseUrl }: ResolvedEndpoint, { maxTokens, maxBilledOutputTokens }: LlmStreamRequest): number | undefined {
   const wanted = maxTokens === undefined || !/^https:\/\//i.test(baseUrl) ? maxTokens : maxTokens + ROOM_TO_THINK

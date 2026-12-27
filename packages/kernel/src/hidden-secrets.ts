@@ -45,6 +45,7 @@ const NEW_LINE = String.raw`(?:\\r|\\n|\s){1,8}`
  * No pattern here may take long on any text, because the text can come from anyone. So every open end has a limit.
  */
 const SHAPES: readonly SecretShape[] = [
+  { label: 'private key', pattern: /-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]{0,65536}?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/g, keep: 0, isUnlike: true },
   // The end can be missing, when only a part of the file was read. Then it ends with the last line that looks like a key.
   { label: 'private key', pattern: new RegExp(String.raw`${PEM}(?:(?:(?!-----BEGIN)[\s\S]){0,20000}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|(?:${NEW_LINE}[A-Za-z0-9+/=]{30,100}(?![A-Za-z0-9+/=]))*(?:${NEW_LINE}[A-Za-z0-9+/=]{4,100})?)`, 'g'), keep: 0, isUnlike: true },
   { label: 'private key', pattern: from(String.raw`AGE-SECRET-KEY-1[0-9A-Z]{50,80}`), keep: 14 },
@@ -85,6 +86,8 @@ const PASSWORD = named(String.raw`${START}(?:[A-Z][A-Z0-9_]{0,60}_)?(?:PG|MYSQL_
 const PASSWORD_FIELD = named(String.raw`(?:\\{0,7}["'](?:[A-Za-z][A-Za-z0-9_-]{0,40})?(?:password|passwd|passphrase)(?=\\{0,7}["'])|${START}[a-z][a-z0-9]{0,30}[_-](?:password|passwd|passphrase))`, String.raw`[^\s"',;}\\]{4,}`, 'gi')
 /** Values behind a word that isn't followed by `:` or `=`, or only in one place. */
 const BESIDE: readonly RegExp[] = [
+  /(\b(?:set-)?cookie[ \t]{0,8}:[ \t]{0,8})([^\r\n]+)/gi,
+  /("(?:cookie|set-cookie|(?:[\w-]{1,64}[_-])?(?:password|passwd|passphrase))"\s*:\s*")((?:[^"\\\r\n]|\\[^\r\n]){1,4000})(?=")/gi,
   new RegExp(String.raw`(${START}authorization(?:\\{0,7}["'])?\s{0,4}[:=]\s{0,4}(?:\\{0,7}["'])?(?:bearer|token|basic)\s{1,4})([^\s"',}\\]{8,})`, 'gi'),
   /(;\s{0,4}(?:password|pwd)\s{0,4}=\s{0,4})([^;"'\s\\]{4,})/gi,
   /(\smachine\s{1,4}\S{1,200}\s{1,8}login\s{1,4}\S{1,200}\s{1,8}password\s{1,4})(\S{3,})/gi,
@@ -114,7 +117,7 @@ const looksLikePassword = (name: string, value: string): boolean => !isVariable(
 const looksLikeChance = (value: string): boolean => value.split(/[_-]/).some(part => part.length >= 12 && /\d/.test(part) && /[A-Za-z]/.test(part))
 
 /** The names and beginnings of all of these, for a first quick look. */
-const WORTH_A_LOOK = /key|token|secret|pass|pwd|auth|:\/\/|PRIVATE|sk-|gh[pousr]_|github_pat|glpat|xox|xapp|AIza|GOCSPX|ya29|1\/\/0|BSA|npm_|SG\.|hvs\.|AKIA|ASIA|SK[0-9a-f]{32}|\d:[A-Za-z0-9_-]{35}|\.[A-Za-z0-9_-]{6}\.|eyJ|gsk_|xai-|tvly-|pplx-|hf_|r8_|fc-|nvapi-|dop_v1_|lin_api_|ntn_|dckr_pat_|shp(?:at|ss|ca|pa)_|whsec_|[sr]k_|\s-u\s|machine\s/i
+const WORTH_A_LOOK = /cookie|key|token|secret|pass|pwd|auth|:\/\/|PRIVATE|sk-|gh[pousr]_|github_pat|glpat|xox|xapp|AIza|GOCSPX|ya29|1\/\/0|BSA|npm_|SG\.|hvs\.|AKIA|ASIA|SK[0-9a-f]{32}|\d:[A-Za-z0-9_-]{35}|\.[A-Za-z0-9_-]{6}\.|eyJ|gsk_|xai-|tvly-|pplx-|hf_|r8_|fc-|nvapi-|dop_v1_|lin_api_|ntn_|dckr_pat_|shp(?:at|ss|ca|pa)_|whsec_|[sr]k_|\s-u\s|machine\s/i
 
 /** Change the parts of a text, but not the ones that a pattern finds. */
 function around(text: string, pattern: RegExp, change: (part: string) => string, changeFound: (part: string) => string = part => part): string {
@@ -207,7 +210,7 @@ export class HiddenSecrets {
   private readonly salt = randomBytes(32)
   private readonly seen = new Map<string, Map<string, string>>()
   /** What a tool really got, with the conversation of the step. It can come back anywhere, without its name. */
-  private readonly used = new Map<string, string>()
+  private readonly used = new Map<string, Set<string>>()
 
   private signOf(conversation: string, value: string): string {
     return createHmac('sha256', this.salt).update(`${conversation}\0${value}`).digest('hex').slice(0, 10)
@@ -237,7 +240,7 @@ export class HiddenSecrets {
     const conversation = conversationOf(sessionId)
     for (const [value, of] of this.used) {
       if (!out.includes(value)) continue
-      const isHere = of === conversation
+      const isHere = of.has(conversation) && this.seen.get(conversation)?.get(this.signOf(conversation, value)) === value
       const instead = `${HIDDEN}${value.length} characters${isHere ? `; write {{hidden:${this.signOf(conversation, value)}}} in a command or a file to use it` : ''}]`
       if (value.length >= SHORT_VALUE) out = out.replaceAll(value, instead)
       // A short password is often an ordinary word as well.
@@ -255,7 +258,10 @@ export class HiddenSecrets {
     const valueOf = (id: string | undefined): string => {
       const value = id === undefined ? undefined : this.seen.get(conversation)?.get(id)
       if (value === undefined) throw new Error('This text holds a hidden key that can\'t be put back now, so nothing was done. Read it again where it stands, or change only the lines around it.')
-      remember(this.used, value, conversation, MAX_USED)
+      const sessions = this.used.get(value) ?? new Set<string>()
+      for (const known of sessions) if (!this.seen.has(known)) sessions.delete(known)
+      sessions.add(conversation)
+      remember(this.used, value, sessions, MAX_USED)
       return value
     }
     /** What stands in front of a sign can be the beginning of the key, which was shown, or a word that has nothing to do with it. */

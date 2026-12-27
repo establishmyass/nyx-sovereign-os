@@ -26,6 +26,24 @@ afterEach(async () => {
 })
 
 describe('@nyx-os/llm', () => {
+  it('keeps explicit Gemini audio models and never sends a recording to a different provider', async () => {
+    const kernel = new NyxKernel()
+    const settings: Record<string, string> = {}
+    kernel.provide('vault', { resolve: (name: string) => settings[name] } as never)
+    try {
+      const llm = await kernel.mount(new NyxLlmService())
+      expect(llm.geminiTranscriptionRoute()).toBe('google/gemini-3.8-flash')
+      llm.knowModels('google', [{ id: 'gemini-3.5-flash-lite' }, { id: 'gemini-4-neon' }], Date.now())
+      expect(llm.geminiTranscriptionRoute()).toBe('google/gemini-3.5-flash-lite')
+      settings.SOVEREIGN_STT_MODEL = 'google/gemini-4-neon'
+      expect(llm.geminiTranscriptionRoute()).toBe('google/gemini-4-neon')
+      settings.NYX_GEMINI_STT_MODEL = 'gemini-helium'
+      expect(llm.geminiTranscriptionRoute()).toBe('google/gemini-helium')
+      settings.NYX_GEMINI_STT_MODEL = 'another/model'
+      expect(() => llm.geminiTranscriptionRoute()).toThrow('Choose a Gemini model')
+    } finally { await kernel.shutdown() }
+  })
+
   it('doesn\'t carry a key along when the list of models has moved to another address', async () => {
     const seen: string[] = []
     const other = createServer((req, res) => { seen.push(String(req.headers['x-api-key'])); res.end(JSON.stringify({ data: [{ id: 'm' }] })) })

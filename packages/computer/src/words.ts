@@ -7,7 +7,7 @@
 import { effectOf, namesPrice, stricter, type Effect } from '@nyx-os/browser'
 
 /** These move around, mark or look, and end nothing. A single sign isn't among them, because it writes. */
-const QUIET_KEYS = /^(?:(?:(?:shift|ctrl|control|meta|cmd|command|alt|option)\+)*(?:arrow ?)?(?:up|down|left|right)|(?:shift\+)?(?:tab|home|end|page ?up|page ?down)|esc(?:ape)?|(?:ctrl|control|meta|cmd|command)\+(?:shift\+)?(?:a|b|c|f|i|z|home|end))$/i
+const QUIET_KEYS = /^(?:(?:(?:shift|ctrl|control|meta|cmd|command|alt|option)\+)*(?:arrow ?)?(?:up|down|left|right)|(?:shift\+)?(?:home|end|page ?up|page ?down)|esc(?:ape)?|(?:ctrl|control|meta|cmd|command)\+(?:shift\+)?(?:a|b|f|i|home|end))$/i
 /** Moving a word further is quiet, and so is this. But Alt with an arrow goes back in some apps, and nothing worse. */
 export const isQuietKey = (keys: string): boolean => QUIET_KEYS.test(keys.trim())
 

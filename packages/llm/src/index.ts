@@ -20,6 +20,7 @@ import { streamAnthropic } from './drivers/anthropic.ts'
 import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
 import { withOwnParts } from './drivers/provider-parts.ts'
+import { versionedBase } from './drivers/request.ts'
 import { streamResponses } from './drivers/responses.ts'
 import { readLiveModels, type LiveModel } from './live-models.ts'
 import { LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem } from './problems.ts'
@@ -84,9 +85,6 @@ function correctSpelling(provider: string, model: string): string | undefined {
   const spelled = listed ?? (provider === 'anthropic' ? model.replace(/(\d)\.(\d)/g, '$1-$2') : model)
   return spelled === model ? undefined : spelled
 }
-
-/** These answer at `/responses`. All others speak only the older way that everybody took over from OpenAI. */
-const SPEAKS_RESPONSES = new Set(['openai', 'openai-codex', 'chatgpt-api', 'xai'])
 
 /** A real question carries tools, and some keys and models work only without them. This one does nothing. */
 const HARMLESS_TOOL: NyxToolSchema = {
@@ -251,6 +249,21 @@ export class NyxLlmService extends BaseNyxService {
     return this.told.get(`${this.providerId(provider)}/${model.toLowerCase()}`)
   }
 
+  /** Keep audio on Google. Prefer the owner's explicit Gemini selection, otherwise a listed lower-cost audio model. */
+  geminiTranscriptionRoute(): string {
+    const choice = this.resolveSecret('NYX_GEMINI_STT_MODEL')?.trim()
+    const shared = this.resolveSecret('SOVEREIGN_STT_MODEL')?.trim()
+    const wanted = choice || (shared && /^(?:google\/)?gemini-/.test(shared) ? shared : '')
+    if (wanted) {
+      const id = wanted.replace(/^google\//, '')
+      if (!/^gemini-[a-zA-Z0-9._-]+$/.test(id)) throw new Error('Choose a Gemini model for Google transcription.')
+      return `google/${id}`
+    }
+    // Both accept audio. Keep the established route when the provider gave no list.
+    const lite = 'google/gemini-3.5-flash-lite'
+    return this.toldAbout(lite) ? lite : 'google/gemini-3.8-flash'
+  }
+
   /** It gave no list. What it said before still counts, and only a provider that never answered shows the catalog. */
   private gaveNoList(key: string, catalog: readonly CatalogModelSpec[], error: string): DiscoveredModelsResult {
     const before = this.liveModelsCache.get(key)
@@ -312,10 +325,10 @@ export class NyxLlmService extends BaseNyxService {
       headers['anthropic-version'] = '2023-06-01'
       if (endpoint.apiKey) headers['x-api-key'] = endpoint.apiKey
       // Without a number it sends only the first twenty.
-      listUrl = `${base.endsWith('/v1') ? base : `${base}/v1`}/models?limit=1000`
+      listUrl = `${versionedBase(base, 'v1')}/models?limit=1000`
     } else if (protocol === 'gemini') {
       if (endpoint.apiKey) headers['x-goog-api-key'] = endpoint.apiKey
-      listUrl = `${base}/v1beta/models?pageSize=1000`
+      listUrl = `${versionedBase(base, 'v1beta')}/models?pageSize=1000`
     } else if (token) {
       headers.authorization = `Bearer ${token}`
     }
@@ -404,13 +417,14 @@ export class NyxLlmService extends BaseNyxService {
       yield* streamGemini(endpoint, req)
       return
     }
-    if (SPEAKS_RESPONSES.has(endpoint.provider)) {
+    const preset = findProviderPreset(endpoint.provider)
+    if (preset?.id === 'openai' || preset?.id === 'xai') {
       try {
         yield* streamResponses(endpoint, req)
         return
       } catch (error) {
         // An address of the owner's own in its place may speak only the older way. It says so before the answer begins.
-        const isElsewhere = !endpoint.baseUrl.startsWith(findProviderPreset(endpoint.provider)?.baseUrl ?? endpoint.baseUrl)
+        const isElsewhere = !endpoint.baseUrl.startsWith(preset.baseUrl)
         if (req.maxBilledOutputTokens !== undefined || !isElsewhere || !(error instanceof LlmHttpError) || (error.status !== 404 && error.status !== 405)) throw error
       }
     }

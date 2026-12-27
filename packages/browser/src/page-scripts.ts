@@ -120,8 +120,8 @@ const keepSecret = (el) => {
 }
 const guard = root => { for (const el of root.querySelectorAll('*')) { if (el.localName === 'input' && el.type === 'password') keepSecret(el); if (el.shadowRoot) guard(el.shadowRoot) } }
 guard(document)
-const isSecret = el => typeof el.value === 'string' && el.value !== '' && (secret.has(el) || (el.value.length > 3 && typed.all.some(one => one.value === el.value)))
-const without = text => typed.all.reduce((rest, one) => one.value.length > 5 ? rest.replaceAll(one.value, '•••') : rest, text)
+const isSecret = el => typeof el.value === 'string' && el.value !== '' && (secret.has(el) || typed.all.some(one => (one.filled || el.value.length > 3) && one.value === el.value))
+const without = text => typed.all.reduce((rest, one) => one.filled || one.value.length > 5 ? rest.replaceAll(one.value, '•••') : rest, text)
 const isBook = globalThis.__nyxBook !== undefined
 const book = globalThis.__nyxBook ??= { next: 1, numbers: new WeakMap(), things: new Map() }
 const numberOf = (el) => {
@@ -397,6 +397,24 @@ export const DRAW = String.raw`((marks) => {
 })`
 export const UNDRAW = 'globalThis.__nyxDrawn?.remove()'
 
+/** A submit button can override its form and can even stand outside it. Resolve relative actions as the browser does. */
+export const LOGIN_TARGET = String.raw`(el => {
+  if (!el.isConnected || el.ownerDocument !== document) return false
+  const form = el.form
+  if (!form) return true
+  const local = (node, key) => {
+    const action = node.getAttribute(key)
+    if (!action) return true
+    const url = URL.parse(action, document.baseURI)
+    return url !== null && /^https?:$/.test(url.protocol) && url.origin === location.origin
+  }
+  if (!local(form, 'action')) return false
+  for (const button of form.getRootNode().querySelectorAll('button[formaction],input[formaction]')) {
+    if (button.form === form && !local(button, 'formaction')) return false
+  }
+  return true
+})`
+
 /** Find the fields of a sign-in on this page. */
 export const LOGIN_FIELDS = String.raw`((isNew) => {
   const all = []
@@ -413,12 +431,27 @@ export const LOGIN_FIELDS = String.raw`((isNew) => {
   const at = open.indexOf(first)
   const row = first !== undefined && first.maxLength === 1 ? open.slice(at).filter(el => el.maxLength === 1 && isText({ type: el.type === 'number' || el.type === 'password' ? 'text' : el.type })).slice(0, 8) : []
   const code = first === undefined ? [] : row.length > 3 ? row : [first]
-  globalThis.__nyxLogin = { user, password: isNew ? passwords : passwords.slice(0, 1), code }
-  return { page: location.href, around: [...location.ancestorOrigins], hasUser: user !== undefined, passwords: passwords.length, codes: code.length }
+  const password = passwords.slice(0, isNew ? 3 : 1)
+  const chosen = (isNew ? password : [user, ...password, ...code]).filter(Boolean)
+  const safe = () => chosen.every(${LOGIN_TARGET})
+  globalThis.__nyxLogin = { user, password, code, safe }
+  return { page: location.href, around: [...location.ancestorOrigins], safe: safe(), hasUser: user !== undefined, passwords: passwords.length, codes: code.length }
 })`
 
-/** Called on a field before a saved value goes in: nothing of it may be shown afterwards. */
-export const NOTE_FILLED = String.raw`function () { (globalThis.__nyxFilled ??= new WeakSet()).add(this); return this.type }`
+/** Check live destinations before every fill. Track the full password or code before the page handles any event. */
+export const SET_LOGIN = String.raw`function (value, origin, kind, wholeCode) {
+  if (location.origin !== origin || !globalThis.__nyxLogin?.safe() || !(${LOGIN_TARGET})(this)) return false
+  if (kind === 'password' && this.type !== 'password') return false
+  if (kind !== 'user') {
+    (globalThis.__nyxFilled ??= new WeakSet()).add(this)
+    const typed = globalThis.__nyxTyped ??= { of: new WeakMap(), all: [] }
+    const secret = wholeCode || value
+    if (secret && !typed.all.some(one => one.filled && one.value === secret)) typed.all.push({ value: secret, filled: true })
+  }
+  (${SET}).call(this, value)
+  return true
+}`
+export const LOGIN_READY = String.raw`(origin => location.origin === origin && globalThis.__nyxLogin?.safe() === true)`
 export const CLEAR = String.raw`function () {
   if (!this.isConnected || !this.value) return false
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(this, '')

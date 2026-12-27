@@ -3,10 +3,11 @@
  * @module @nyx-os/workspace/files
  */
 
-import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { constants, fstatSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { assertSafeFilePath } from './sandbox.ts'
 import type { KeptFile, OpenFile, WorkspaceFile } from './types.ts'
 
 const SKIP = new Set(['node_modules', '__pycache__', 'dist', 'build', 'target', 'venv'])
@@ -69,19 +70,61 @@ export function takeWorkspaceFile(root: string, path: string, most: number): { r
   const about = statSync(real, { throwIfNoEntry: false })
   if (about?.isFile() !== true) throw new Error(`There is no file "${path}".`)
   if (about.size > most) throw new Error(`"${path}" is too large.`)
-  return { name: basename(real), content: readFileSync(real) }
+  assertSafeFilePath(real, base, { isConfined: true })
+  const fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || opened.dev !== about.dev || opened.ino !== about.ino || opened.size > most) throw new Error('The file changed. Try again.')
+    const data = Buffer.alloc(opened.size)
+    let count = 0
+    while (count < data.length) {
+      const got = readSync(fd, data, count, data.length - count, null)
+      if (!got) break
+      count += got
+    }
+    return { name: basename(real), content: data.subarray(0, count) }
+  } finally { closeSync(fd) }
+}
+
+// Pin the parent directory while a file is created, even if a concurrent job renames it.
+export function withWorkspaceFolder<T>(root: string, folder: string, use: (place: string) => T): T {
+  const base = resolve(root)
+  const target = resolve(base, folder)
+  if (target !== base && !target.startsWith(base + sep)) throw new Error('This folder lies outside of her workspace.')
+  mkdirSync(base, { recursive: true, mode: 0o700 })
+  const real = realpathSync(base)
+  const descriptors: number[] = []
+  let parent = real
+  try {
+    const pin = (dir: string): string => {
+      if (process.platform !== 'linux' || !existsSync('/proc/self/fd')) return realpathSync(dir)
+      const fd = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY)
+      descriptors.push(fd)
+      return `/proc/self/fd/${fd}`
+    }
+    parent = pin(parent)
+    for (const part of relative(base, target).split(sep).filter(Boolean)) {
+      const child = join(parent, part)
+      if (!lstatSync(child, { throwIfNoEntry: false })) mkdirSync(child, { mode: 0o700 })
+      if (!lstatSync(child).isDirectory()) throw new Error('A link or file cannot be a destination folder in the workspace.')
+      parent = pin(child)
+      if (!realpathSync(parent).startsWith(real + sep)) throw new Error('This folder lies outside of her workspace.')
+    }
+    return use(parent)
+  } finally {
+    for (const fd of descriptors.reverse()) closeSync(fd)
+  }
 }
 
 /** Put a new file into a folder. A name that is taken gets a number. */
 export function saveWorkspaceFile(root: string, folder: string, name: string, content: Buffer): string {
-  const place = resolve(root, folder)
-  if (place !== resolve(root) && !place.startsWith(resolve(root) + sep)) throw new Error('This folder lies outside of her workspace.')
-  mkdirSync(place, { recursive: true })
-  const plain = basename(name).replace(/^\.+/, '') || 'file'
-  let target = join(place, plain)
-  for (let i = 2; existsSync(target); i += 1) target = join(place, `${i} ${plain}`)
-  writeFileSync(target, content, { mode: 0o600, flag: 'wx' })
-  return slashes(root, target)
+  return withWorkspaceFolder(root, folder, place => {
+    const plain = basename(name).replace(/^\.+/, '') || 'file'
+    let target = join(place, plain)
+    for (let i = 2; existsSync(target); i += 1) target = join(place, `${i} ${plain}`)
+    writeFileSync(target, content, { mode: 0o600, flag: 'wx' })
+    return slashes(root, resolve(root, folder, basename(target)))
+  })
 }
 
 function isDatabase(path: string): boolean {

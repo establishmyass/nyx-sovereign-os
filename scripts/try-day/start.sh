@@ -9,21 +9,29 @@ echo 'owner@nyx.test:app-pass' > "$MAIL/users"
 chown -R mailbox "$MAIL/boxes"
 
 cat > "$MAIL/dovecot.conf" <<EOF
+dovecot_config_version = 2.4.0
+dovecot_storage_version = 2.4.0
 base_dir = $MAIL/run
 log_path = $MAIL/dovecot.log
 protocols = imap
 listen = 127.0.0.1
 ssl = yes
-ssl_cert = <$MAIL/tls.crt
-ssl_key = <$MAIL/tls.key
-mail_location = maildir:$MAIL/boxes/%u:LAYOUT=fs
-passdb {
-  driver = static
-  args = password=app-pass
+ssl_server_cert_file = $MAIL/tls.crt
+ssl_server_key_file = $MAIL/tls.key
+mail_driver = maildir
+mail_path = %{home}
+mailbox_list_layout = fs
+passdb static {
+  fields {
+    password = {PLAIN}app-pass
+  }
 }
-userdb {
-  driver = static
-  args = uid=mailbox gid=nogroup home=$MAIL/boxes/%u
+userdb static {
+  fields {
+    uid = mailbox
+    gid = nogroup
+    home = $MAIL/boxes/%{user}
+  }
 }
 first_valid_uid = 100
 service imap-login {

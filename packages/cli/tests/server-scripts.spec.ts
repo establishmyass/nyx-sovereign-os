@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BIN } from './outside/support/nyx.ts'
 
@@ -35,8 +35,13 @@ esac`)
   const env = (): NodeJS.ProcessEnv => ({ PATH: `${at('bin')}:${process.env.PATH ?? ''}`, HOME: folder, LANG: 'C.UTF-8', NYX_HOME: at('home'), NYX_DOMAIN_IN_APP: 'true', NYX_CLAIM_DIR: at('claim') })
 
   function sovereignctl(...args: string[]): { code: number | null, out: string } {
-    cpSync(join(ROOT, 'deploy/vps'), at('vps'), { recursive: true })
-    const { status, stdout, stderr } = spawnSync('bash', [at('vps/sovereignctl'), ...args], { env: env(), encoding: 'utf8', input: '' })
+    cpSync(join(ROOT, 'deploy/vps'), at('repo/deploy/vps'), { recursive: true, filter: file => !['.env', 'backups'].includes(basename(file)) })
+    // Fixture keys stay in this test's home even when running the suite as root.
+    if (process.getuid?.() === 0) {
+      const script = at('repo/deploy/vps/recovery.sh')
+      writeFileSync(script, readFileSync(script, 'utf8').replace('dir=/root/', 'dir="$HOME"/'))
+    }
+    const { status, stdout, stderr } = spawnSync('bash', [at('repo/deploy/vps/sovereignctl'), ...args], { env: env(), encoding: 'utf8', input: '' })
     return { code: status, out: `${stdout}${stderr}` }
   }
 
@@ -56,7 +61,7 @@ esac`)
 
   it('offers a private link in a terminal only after HTTPS works and sends just the download address to the QR encoder', () => {
     expect(sovereignctl('setup', '--before-start', '--first-install', 'domain', 'nyx.example.org').code).toBe(0)
-    const terminal = (more: NodeJS.ProcessEnv = {}) => execFileSync('script', ['-qec', `bash '${at('vps/sovereignctl')}' link`, '/dev/null'], {
+    const terminal = (more: NodeJS.ProcessEnv = {}) => execFileSync('script', ['-qec', `bash '${at('repo/deploy/vps/sovereignctl')}' link`, '/dev/null'], {
       env: { ...env(), ...more }, input: '', encoding: 'utf8', timeout: 20_000,
     })
     program('sleep', 'exit 0')
@@ -90,6 +95,117 @@ esac`)
     const run = (more: object): string => execFileSync('bash', ['-c', `set -euo pipefail; . '${join(ROOT, 'deploy/vps/firewall.sh')}'; ports="$(ssh_ports)"; echo "ports: $ports"`], { env: { ...env(), ...more }, encoding: 'utf8' })
     expect(run({})).toMatch(/^ports:/)
     expect(run({ SSH_CONNECTION: '203.0.113.9 50000 203.0.113.7 2222' })).toContain('2222')
+  })
+
+  const ageMissing = !process.env.CI && spawnSync('age-keygen', ['--version']).error?.message.includes('ENOENT')
+  it.skipIf(ageMissing)('keeps a private encrypted server copy and passes only its bytes to the restore container', () => {
+    mkdirSync(at('sovereign'))
+    writeFileSync(at('sovereign', 'settings.json'), '{}')
+    program('docker', `case "$1" in
+  run)
+    printf '%s\\n' "$@" >> "$HOME/args"
+    case " $* " in
+      *" -i "*) cat > "$HOME/received" ;;
+      *) tar -czf - -C "$HOME" sovereign ;;
+    esac ;;
+esac`)
+    const saved = sovereignctl('backup')
+    expect(saved.code, saved.out).toBe(0)
+    const key = at('.config/nyx/server.agekey')
+    expect(statSync(key).mode & 0o777).toBe(0o600)
+    expect(saved.out).not.toContain('AGE-SECRET-KEY-')
+    const backup = /^Backup created: (.+)$/m.exec(saved.out)?.[1] ?? ''
+    expect(backup).toMatch(/\.tar\.gz\.age$/)
+    expect(readFileSync(backup).subarray(0, 21).toString()).toMatch(/^age-encryption.org\/v1/)
+    expect(statSync(backup).mode & 0o777).toBe(0o600)
+    const copy = at("Sofia's saved copy.tar.gz.age")
+    const contents = readFileSync(backup)
+    writeFileSync(copy, contents.subarray(0, contents.length - 1))
+    expect(sovereignctl('restore', copy).code).not.toBe(0)
+    expect(readFileSync(at('args'), 'utf8')).not.toContain('-i\n')
+    cpSync(backup, copy)
+    const restored = sovereignctl('restore', copy)
+    expect(restored.code, restored.out).toBe(0)
+    const plain = execFileSync('age', ['-d', '-i', key, backup])
+    expect(readFileSync(at('received'))).toEqual(plain)
+    const args = readFileSync(at('args'), 'utf8')
+    expect(args).not.toContain('Sofia')
+    expect(args).not.toContain(folder)
+    expect(args.match(/--network\nnone\n/g)).toHaveLength(2)
+    const legacy = at('repo/deploy/vps/backups/legacy.tar.gz')
+    writeFileSync(legacy, plain)
+    const another = sovereignctl('backup')
+    expect(another.code).toBe(0)
+    expect(another.out).toContain('older unencrypted')
+    expect(readFileSync(legacy)).toEqual(plain)
+    expect(readFileSync(backup)).toEqual(contents)
+    renameSync(key, at('offline'))
+    expect(sovereignctl('backup').out).toContain('Missing recovery key')
+    expect(sovereignctl('restore', copy).out).toContain('Missing recovery key')
+    expect(sovereignctl('restore', legacy).code).toBe(0)
+    expect(readFileSync(at('received'))).toEqual(plain)
+    renameSync(at('offline'), key)
+    chmodSync(key, 0o644)
+    expect(sovereignctl('backup').out).toContain('mode 600')
+  })
+
+  it.skipIf(ageMissing)('hides partial backups, unpauses Nyx and refuses unreadable copies before stopping her', () => {
+    program('docker', `echo "$*" >> "$HOME/asked"
+if [[ "$*" == *"ps --status running"* ]]; then echo sovereign; echo workspace; fi
+if [ "$1" = run ]; then printf partial; exit 1; fi`)
+    expect(sovereignctl('backup').code).toBe(1)
+    expect(readdirSync(at('repo/deploy/vps/backups'))).toEqual(['.age-recipient'])
+    const asked = readFileSync(at('asked'), 'utf8')
+    expect(asked).toContain('unpause sovereign workspace')
+    const copy = at('incomplete.tar.gz')
+    writeFileSync(copy, 'incomplete')
+    expect(sovereignctl('restore', copy).code).toBe(1)
+    expect(readFileSync(at('asked'), 'utf8')).toBe(asked)
+  })
+
+  it('installs a readable production tree from a private checkout, preserving the service directory mode', () => {
+    const installer = readFileSync(join(ROOT, 'deploy/vps/install.sh'), 'utf8')
+    const helper = installer.slice(installer.indexOf('install_service_files()'), installer.indexOf('install_systemd_mode()'))
+    const target = at('service files')
+    mkdirSync(target, { mode: 0o750 })
+    chmodSync(target, 0o750)
+    for (let run = 0; run < 2; run++) {
+      execFileSync('bash', ['-c', `set -euo pipefail\numask 077\nREPO_ROOT="$1"\n${helper}\ninstall_service_files "$2" "$3"`, 'bash', ROOT, target, process.execPath])
+    }
+    expect(statSync(target).mode & 0o777).toBe(0o750)
+    expect(statSync(join(target, 'packages/cli/dist')).mode & 0o777).toBe(0o755)
+    expect(statSync(join(target, 'packages/cli/dist/bin.js')).mode & 0o777).toBe(0o644)
+    expect(statSync(join(target, 'packages/cli/node_modules/@nyx-os/kernel')).mode & 0o777).toBe(0o755)
+    expect(statSync(join(target, 'deploy/vps/entrypoint.sh')).mode & 0o777).toBe(0o755)
+    expect(readdirSync(target).sort()).toEqual(['LICENSE', 'NOTICE', 'deploy', 'packages'])
+    expect(readdirSync(join(target, 'deploy/vps'))).not.toContain('.env')
+  })
+
+  it('permits Chromium sandboxing in a default-deny seccomp profile', () => {
+    const profile: { defaultAction: string, syscalls: { action: string, names: string[], errnoRet?: number }[] } =
+      JSON.parse(readFileSync(join(ROOT, 'deploy/vps/browser/seccomp.json'), 'utf8'))
+    expect(profile.defaultAction).toBe('SCMP_ACT_ERRNO')
+    const allowed = profile.syscalls.filter(rule => rule.action === 'SCMP_ACT_ALLOW').flatMap(rule => rule.names)
+    expect(allowed).toEqual(expect.arrayContaining(['clone', 'unshare', 'seccomp', 'prctl', 'setgroups']))
+    for (const call of ['ptrace', 'pidfd_getfd', 'memfd_secret', 'mount', 'bpf', 'setns', 'io_uring_setup']) {
+      expect(allowed).not.toContain(call)
+    }
+    expect(profile.syscalls).toContainEqual({ names: ['clone3'], action: 'SCMP_ACT_ERRNO', errnoRet: 38 })
+  })
+
+  it('quotes a custom installation path in the generated command and keeps each argument', () => {
+    const location = "Sofia's Nyx"
+    mkdirSync(at(location, 'deploy/vps'), { recursive: true })
+    writeFileSync(at(location, 'deploy/vps/sovereignctl'), 'printf "%s\\n" "$@"\n')
+    program('id', 'echo 0')
+    const functions = readFileSync(join(ROOT, 'install.sh'), 'utf8')
+      .replace(/\nnyx_main\n$/, '\n')
+      .replace('/usr/local/bin/nyx', '"$HOME/nyx"')
+    expect(functions).not.toContain('/usr/local/bin/nyx')
+    execFileSync('bash', ['-c', `${functions}\nset -euo pipefail\nnyx_make_command`], {
+      cwd: folder, env: { ...env(), NYX_DIR: location },
+    })
+    expect(execFileSync(at('nyx'), ['status', 'with spaces'], { env: env(), encoding: 'utf8' })).toBe('status\nwith spaces\n')
   })
 
   it('updates a server whose owner gave sovereignctl back its right to run, and keeps what they changed themselves', () => {

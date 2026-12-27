@@ -21,6 +21,8 @@ export interface SentinelMatcher {
   argPresent?: readonly string[] | undefined
   /** Name of a path argument. Matches when it points outside the workspace or into a `.git` folder. */
   pathOutsideWorkspace?: string | undefined
+  /** Writes to Git metadata can configure programs even inside an isolated workspace. */
+  gitMetadata?: string | undefined
   /** Name of a path argument. Matches when it points outside the workspace. Without it, the step stays in there. */
   readsOutside?: string | undefined
   /** Name of a command argument. Matches when the command only shows the state of the computer. */

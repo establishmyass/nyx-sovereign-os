@@ -233,8 +233,6 @@ describe('her plugins, when something is wrong', () => {
   it('still reaches a plugin from before at a name in the owner\'s network', async () => {
     const notes = await service({ token: 'right-token' })
     const address = `http://nas.example:${new URL(notes.origin).port}/mcp`
-    const open = globalThis.fetch
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => open(url instanceof URL || typeof url === 'string' ? String(url).replace('nas.example', '127.0.0.1') : url, init))
     os.vault.setSecret('NOTES_TOKEN', 'right-token')
     ;(forge() as any).storeInstance.upsertMcpServer({ name: 'old', transport: 'http', config: { url: address, headers: { Authorization: 'Bearer {{secret:NOTES_TOKEN}}' } }, enabled: true, tools: TOOLS, lastError: '' })
     expect((await post('/api/plugins/try', { id: 'old' })).plugin.state).toBe('works')

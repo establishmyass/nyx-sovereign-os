@@ -48,7 +48,7 @@ export interface AgentPlace {
   readonly folder: string
   /** Empty when the owner signed in with the program's own sign-in. With an address, it counts only there and for this job. */
   readonly key: string
-  /** Where the agent speaks with its provider instead of the usual address. The real key is put in there. Empty where the agent gets the key itself. */
+  /** Where the agent speaks with its provider instead of the usual address. The real key is put in there. Empty for sign-ins without a key. */
   readonly keyAddress: string
   /** What the owner pays for this job at most, where they pay by use. */
   readonly usd: number
@@ -69,11 +69,11 @@ export interface CodingAgent extends SlotMaker {
   readonly company: string
   /** A key that costs money for each use. It is one for this agent alone. */
   readonly key: OwnersKey
-  /** Where the key counts, for a program that takes another address for its provider. Then the program never gets the key itself. */
+  /** Where the key counts, for a program that takes another address for its provider. Required for paid use. The program never gets the key itself. */
   readonly provider?: {
     readonly origin: string
-    /** What it may ask for there. */
-    readonly paths: readonly string[]
+    /** Check the HTTP method and canonical, unescaped path before lending a credential. */
+    readonly allows: (method: string, path: string) => boolean
     /** The header in which the provider wants the key. */
     readonly header: 'authorization' | 'x-api-key' | 'x-goog-api-key'
   }

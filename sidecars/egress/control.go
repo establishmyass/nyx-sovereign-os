@@ -162,7 +162,7 @@ func (r *router) control() http.Handler {
 		reply(answer, http.StatusOK, seen)
 	})
 	routes.HandleFunc("GET /lookup", func(answer http.ResponseWriter, ask *http.Request) {
-		reply(answer, http.StatusOK, map[string][]string{"addresses": r.lookUp(ask.Context(), ask.URL.Query().Get("name"), ask.URL.Query().Get("own") == "1")})
+		reply(answer, http.StatusOK, map[string][]string{"addresses": r.lookUp(ask.Context(), ask.URL.Query().Get("name"))})
 	})
 	routes.HandleFunc("GET /why", func(answer http.ResponseWriter, ask *http.Request) {
 		reply(answer, http.StatusOK, r.why(ask.URL.Query().Get("host")))
@@ -171,13 +171,13 @@ func (r *router) control() http.Handler {
 }
 
 // lookUp finds the addresses of a name for the app, which can't ask that itself any more. A name that goes through a
-// proxy has none here, because the question alone would show where she goes, unless it is her own domain.
-func (r *router) lookUp(ctx context.Context, name string, isHerOwn bool) []string {
+// proxy has none here, because the question alone would show where she goes. Calling code cannot override that policy.
+func (r *router) lookUp(ctx context.Context, name string) []string {
 	host, err := readHost(name)
 	if err != nil {
 		return []string{}
 	}
-	if way, err := r.decide(door{name: "owner", mayBeInside: true}, host); err != nil || way.proxy != nil && !isHerOwn {
+	if way, err := r.decide(door{name: "owner", mayBeInside: true}, host); err != nil || way.proxy != nil {
 		return []string{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTime)

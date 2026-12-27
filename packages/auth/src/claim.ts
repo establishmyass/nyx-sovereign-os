@@ -3,7 +3,7 @@
  * of the app container. An auth database by itself (including a backup) cannot verify any link.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseDomain, safeEqualString } from '@nyx-os/kernel'
 import type { AuthStore } from './store.ts'
@@ -15,6 +15,12 @@ export interface Claim {
   readonly origin: string
   readonly expiresAt: number
   readonly digest: string
+}
+
+/** Ownership has already invalidated every generation in SQLite. Cleanup must not lose the recovery codes. */
+export function discardLink(directory: string | undefined): void {
+  if (!directory) return
+  try { unlinkSync(join(directory, 'current')) } catch { /* Absent or read-only tmpfs. */ }
 }
 
 export function issueLink(store: AuthStore, directory: string, origin: string, now: number): string | undefined {

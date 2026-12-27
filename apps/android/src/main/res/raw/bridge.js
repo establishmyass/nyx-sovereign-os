@@ -113,7 +113,7 @@
     void (async () => {
       const step = 384 * 1024
       for (let at = 0; at === 0 || at < file.size; at += step) {
-        tell({ do: 'save', id, name: link.download || 'Nyx', type: file.type, data: await toBase64(file.slice(at, at + step)), last: at + step >= file.size })
+        tell({ do: 'save', id, offset: at, name: link.download || 'Nyx', type: file.type, data: await toBase64(file.slice(at, at + step)), last: at + step >= file.size })
       }
     })()
     return true

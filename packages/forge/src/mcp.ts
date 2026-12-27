@@ -4,6 +4,7 @@
  * @module @nyx-os/forge/mcp
  */
 
+import { NYX_VERSION } from '@nyx-os/slots'
 import type { Readable } from 'node:stream'
 import type { ProgramToStart, RunningProgram } from '@nyx-os/workspace'
 import { isAtHome } from './checks.ts'
@@ -46,7 +47,9 @@ export interface McpServerRecord {
   readonly lastError: string
 }
 
-export const MCP_PROTOCOL_VERSION = '2025-06-18'
+// Last handshake-based revision. 2026-07-28 has no initialize, initialized or session id.
+export const MCP_PROTOCOL_VERSION = '2025-11-25'
+const PREVIOUS_VERSION = '2025-06-18'
 const SECRET_REF_RE = /\{\{secret:([A-Z0-9_]+)\}\}/g
 
 export function resolveSecretRefs(
@@ -57,7 +60,22 @@ export function resolveSecretRefs(
 }
 
 /** The first thing that she says to a plugin. */
-export const HELLO = { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'nyx-os', version: '4.1.0' } }
+export const HELLO = { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'nyx-os', version: NYX_VERSION } }
+
+/** An older server may select its own version. Some instead reject the greeting outright.
+ * Only the greeting can be repeated here, never a tool call. */
+async function handshake(send: (hello: typeof HELLO) => Promise<unknown>): Promise<string> {
+  const reply = await send(HELLO).catch((error: unknown) => {
+    if (!(error instanceof Error) || (error instanceof PluginHttpError && error.status !== 400) ||
+        !/(?:unsupported|invalid|not supported|expected|unknown).*version|version.*(?:unsupported|invalid|not supported|expected|unknown)/i.test(error.message)) throw error
+    return send({ ...HELLO, protocolVersion: PREVIOUS_VERSION })
+  })
+  const selected = (reply as { protocolVersion?: unknown } | undefined)?.protocolVersion
+  // Programs from before sometimes return an empty initialize result.
+  if (selected === undefined) return PREVIOUS_VERSION
+  if (typeof selected === 'string' && [MCP_PROTOCOL_VERSION, PREVIOUS_VERSION, '2025-03-26', '2024-11-05'].includes(selected)) return selected
+  throw new Error(`This plugin needs a different MCP version. She supports the initialization handshake through ${MCP_PROTOCOL_VERSION}.`)
+}
 
 function normalizeTools(raw: unknown): McpToolDescriptor[] {
   const obj = typeof raw === 'object' && raw !== null ? raw as { tools?: unknown[] } : {}
@@ -128,7 +146,7 @@ export type Reach = (url: URL, init: { readonly method?: string, readonly header
 
 /** What a plugin's connection needs from outside. */
 export interface PluginDoors {
-  readonly resolveSecret: (name: string) => string | undefined
+  readonly resolveSecret: (name: string, plugin: string, legacy: boolean) => string | undefined
   readonly reach: Reach
   /** Start the program of a plugin, in the place that the owner chose for it. */
   readonly startProgram: (program: ProgramToStart, config: McpServerConfig) => Promise<RunningProgram>
@@ -145,6 +163,8 @@ class HttpClient {
   private version: string | undefined
   private hello: Promise<void> | undefined
   private seq = 0
+
+  private readonly key = (key: string): string | undefined => this.doors.resolveSecret(key, this.name, this.config.isOwnersChoice === undefined)
 
   constructor(name: string, config: McpServerConfig, doors: PluginDoors) {
     this.name = name
@@ -177,8 +197,7 @@ class HttpClient {
   private async sayHello(): Promise<void> {
     this.session = undefined
     this.version = undefined
-    const said = await this.send('initialize', HELLO) as { protocolVersion?: unknown } | undefined
-    this.version = typeof said?.protocolVersion === 'string' ? said.protocolVersion : MCP_PROTOCOL_VERSION
+    this.version = await handshake(hello => this.send('initialize', hello))
     await this.send('notifications/initialized', undefined).catch(() => undefined)
   }
 
@@ -186,12 +205,12 @@ class HttpClient {
     const isNotice = params === undefined
     const id = this.seq += 1
     const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
-    for (const [key, value] of Object.entries(this.config.headers ?? {})) headers[key] = resolveSecretRefs(value, this.doors.resolveSecret)
+    for (const [key, value] of Object.entries(this.config.headers ?? {})) headers[key] = resolveSecretRefs(value, this.key)
     if (this.session !== undefined) headers['mcp-session-id'] = this.session
     if (this.version !== undefined) headers['mcp-protocol-version'] = this.version
     const body = JSON.stringify({ jsonrpc: '2.0', ...(isNotice ? {} : { id }), method, ...(isNotice ? {} : { params }) })
     const signal = AbortSignal.timeout(waitFor(this.config))
-    let address = new URL(resolveSecretRefs(this.config.url?.trim() ?? '', this.doors.resolveSecret))
+    let address = new URL(resolveSecretRefs(this.config.url?.trim() ?? '', this.key))
     const isSeen = this.config.isOwnersChoice !== false
     // Without https, everybody on the way reads along. At home that is the owner themselves.
     const hasKey = this.config.isSignedIn === true || Object.keys(this.config.headers ?? {}).length > 0 || /\{\{secret:/.test(this.config.url ?? '')
@@ -245,11 +264,12 @@ function readLines(from: Readable, onLine: (line: string) => void, onTooLong: ()
 
 /** @param stop ends the program, also while it still starts */
 async function connectProgram(name: string, config: McpServerConfig, doors: PluginDoors, stop: AbortSignal): Promise<PooledStdioClient> {
+  const resolveKey = (id: string): string | undefined => doors.resolveSecret(id, name, config.isOwnersChoice === undefined)
   const command = config.command?.trim() ?? ''
   if (command.length === 0) throw new Error('A plugin that is a program needs its command.')
   const timeoutMs = waitFor(config)
-  const env = Object.fromEntries(Object.entries(config.env ?? {}).map(([key, value]) => [key, resolveSecretRefs(value, doors.resolveSecret)]))
-  const args = (config.args ?? []).map(word => resolveSecretRefs(word, doors.resolveSecret))
+  const env = Object.fromEntries(Object.entries(config.env ?? {}).map(([key, value]) => [key, resolveSecretRefs(value, resolveKey)]))
+  const args = (config.args ?? []).map(word => resolveSecretRefs(word, resolveKey))
   const child = await doors.startProgram({ name, command, args, env }, config)
   // A program that ends at once closes its ear while she still speaks. What it says instead comes from "exit".
   child.stdin.on('error', () => undefined)
@@ -329,7 +349,7 @@ async function connectProgram(name: string, config: McpServerConfig, doors: Plug
   try {
     // It was ended while it still started.
     if (stop.aborted) throw goodbye()
-    await call('initialize', HELLO, timeoutMs)
+    await handshake(hello => call('initialize', hello, timeoutMs))
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
     return {
       get alive() { return alive },

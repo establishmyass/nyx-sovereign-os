@@ -4,7 +4,8 @@
  * @module @nyx-os/channels/senders
  */
 
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createHmac } from 'node:crypto'
+import { verifyHmacOrBearer } from '@nyx-os/kernel'
 import { sendPieces } from './pieces.ts'
 import type { ChannelSendResult } from './types.ts'
 
@@ -240,13 +241,6 @@ export async function sendEmail(params: EmailSendParams): Promise<ChannelSendRes
   }
 }
 
-function safeEqualUtf8(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8')
-  const bufB = Buffer.from(b, 'utf8')
-  if (bufA.byteLength !== bufB.byteLength) return false
-  return timingSafeEqual(bufA, bufB)
-}
-
 /**
  * Compute lowercase hex HMAC-SHA256 signature for an inbound webhook payload.
  * @param secret - shared webhook signing secret.
@@ -272,18 +266,5 @@ export function verifyInboundAuth(
   signatureHeader: string | undefined,
   authHeader: string | undefined,
 ): boolean {
-  if (secret === undefined || secret.length === 0) return false
-
-  if (signatureHeader !== undefined && signatureHeader.trim().length > 0) {
-    const provided = signatureHeader.trim().replace(/^sha256=/i, '').toLowerCase()
-    const expected = computeWebhookSignature(secret, rawBody)
-    return safeEqualUtf8(provided, expected)
-  }
-
-  if (authHeader !== undefined && authHeader.toLowerCase().startsWith('bearer ')) {
-    const token = authHeader.slice(7).trim()
-    return token.length > 0 && safeEqualUtf8(token, secret)
-  }
-
-  return false
+  return verifyHmacOrBearer(secret, rawBody, signatureHeader, authHeader)
 }

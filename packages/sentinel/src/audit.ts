@@ -36,8 +36,8 @@ export function computeEntryHash(entry: {
   readonly decision: string
   readonly actor: string
   readonly reason: string
-}): string {
-  const payload = [
+}, version: 1 | 2 = 2): string {
+  const fields = [
     entry.prevHash,
     String(entry.timestamp),
     entry.sessionId,
@@ -45,7 +45,8 @@ export function computeEntryHash(entry: {
     entry.decision,
     entry.actor,
     entry.reason,
-  ].join('|')
+  ]
+  const payload = version === 1 ? fields.join('|') : JSON.stringify(['nyx-audit-v2', ...fields])
   return createHash('sha256').update(payload).digest('hex')
 }
 
@@ -79,7 +80,7 @@ export class SentinelAuditLedger {
     if (dbPath !== ':memory:') {
       chmodSync(dbPath, 0o600)
     }
-    this.db.exec('PRAGMA journal_mode = WAL')
+    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS audit_log (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,9 +91,27 @@ export class SentinelAuditLedger {
         actor TEXT NOT NULL,
         reason TEXT NOT NULL,
         prev_hash TEXT NOT NULL,
+        encoding INTEGER NOT NULL DEFAULT 1,
         entry_hash TEXT NOT NULL
       ) STRICT;
     `)
+    this.transaction(() => {
+      if (!this.db.prepare('PRAGMA table_info(audit_log)').all().some(col => col.name === 'encoding')) {
+        this.db.exec('ALTER TABLE audit_log ADD COLUMN encoding INTEGER NOT NULL DEFAULT 1')
+      }
+    })
+  }
+
+  private transaction<T>(act: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = act()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   private ensureOpen(): void {
@@ -121,38 +140,40 @@ export class SentinelAuditLedger {
     readonly timestamp?: number
   }): AuditEntry {
     this.ensureOpen()
-    const prevRow = this.db.prepare(
-      'SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1',
-    ).get() as SqlRow | undefined
-    const prevHash = prevRow !== undefined ? asString(prevRow.entry_hash) : GENESIS_HASH
-    const timestamp = input.timestamp ?? Date.now()
-    const entryHash = computeEntryHash({
-      prevHash,
-      timestamp,
-      sessionId: input.sessionId,
-      toolName: input.toolName,
-      decision: input.decision,
-      actor: input.actor,
-      reason: input.reason,
+    return this.transaction(() => {
+      const prevRow = this.db.prepare(
+        'SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1',
+      ).get() as SqlRow | undefined
+      const prevHash = prevRow !== undefined ? asString(prevRow.entry_hash) : GENESIS_HASH
+      const timestamp = input.timestamp ?? Date.now()
+      const entryHash = computeEntryHash({
+        prevHash,
+        timestamp,
+        sessionId: input.sessionId,
+        toolName: input.toolName,
+        decision: input.decision,
+        actor: input.actor,
+        reason: input.reason,
+      })
+      const result = this.db.prepare(`
+        INSERT INTO audit_log (timestamp, session_id, tool_name, decision, actor, reason, prev_hash, entry_hash, encoding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2)
+      `).run(timestamp, input.sessionId, input.toolName, input.decision, input.actor, input.reason, prevHash, entryHash)
+      const seq = typeof result.lastInsertRowid === 'bigint'
+        ? Number(result.lastInsertRowid)
+        : result.lastInsertRowid
+      return {
+        seq,
+        timestamp,
+        sessionId: input.sessionId,
+        toolName: input.toolName,
+        decision: input.decision,
+        actor: input.actor,
+        reason: input.reason,
+        prevHash,
+        entryHash,
+      }
     })
-    const result = this.db.prepare(`
-      INSERT INTO audit_log (timestamp, session_id, tool_name, decision, actor, reason, prev_hash, entry_hash)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(timestamp, input.sessionId, input.toolName, input.decision, input.actor, input.reason, prevHash, entryHash)
-    const seq = typeof result.lastInsertRowid === 'bigint'
-      ? Number(result.lastInsertRowid)
-      : result.lastInsertRowid
-    return {
-      seq,
-      timestamp,
-      sessionId: input.sessionId,
-      toolName: input.toolName,
-      decision: input.decision,
-      actor: input.actor,
-      reason: input.reason,
-      prevHash,
-      entryHash,
-    }
   }
 
   /**
@@ -188,7 +209,7 @@ export class SentinelAuditLedger {
           detail: `Previous hash mismatch at seq ${entry.seq} (possible row deletion or reordering).`,
         }
       }
-      const recomputed = computeEntryHash(entry)
+      const recomputed = row.encoding === 1 || row.encoding === 2 ? computeEntryHash(entry, row.encoding) : undefined
       if (entry.entryHash !== recomputed) {
         return {
           ok: false,

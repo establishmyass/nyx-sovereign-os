@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto'
+import { createCipheriv, createHmac, randomBytes } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import {
   BaseNyxService,
   CredentialsVault,
+  vaultKeyFrom,
   NyxHttpServer,
   NyxKernel,
   SystemPromptRegistry,
@@ -62,6 +63,24 @@ describe('@nyx-os/kernel', () => {
     expect(order).toEqual(['start:dummy', 'mw1-in', 'mw1-out', 'stop:dummy'])
   })
 
+  it('lends a plugin only its own credentials and keeps legacy references out of the process environment', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nyx-tools-'))
+    try {
+      const vault = new CredentialsVault({ homeDir: dir, env: { OTHER_TOKEN: 'ambient' } })
+      for (const key of ['OPENAI_API_KEY', 'TELEGRAM_BOT_TOKEN', 'VAPID_PRIVATE_JWK', 'PLUGIN_A__TOKEN', 'PLUGIN_A_TOKEN', 'PLUGIN_A_SIGN_IN']) {
+        vault.setSecret(key, 'one')
+        expect(vault.resolveForTool(key, 'b', true)).toBeUndefined()
+      }
+      expect(vault.resolveForTool('PLUGIN_A__TOKEN', 'a')).toBe('one')
+      expect(vault.resolveForTool('PLUGIN_A_TOKEN', 'a')).toBe('one')
+      expect(vault.resolveForTool('PLUGIN_A_SIGN_IN', 'a')).toBeUndefined()
+      expect(vault.resolveForTool('OTHER_TOKEN', 'a', true)).toBeUndefined()
+      vault.setSecret('NOTES_TOKEN', 'stored')
+      expect(vault.resolveForTool('NOTES_TOKEN', 'a')).toBeUndefined()
+      expect(vault.resolveForTool('NOTES_TOKEN', 'a', true)).toBe('stored')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
   it('encrypts secrets with AES-256-GCM and redacts values in tool outputs', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nyx-vault-'))
     try {
@@ -86,6 +105,43 @@ describe('@nyx-os/kernel', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('reads v1 without rewriting it, migrates on write and authenticates the version', () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'nyx-upgrade-'))
+    const masterKey = 'synthetic vault test key'
+    const path = join(homeDir, 'vault.enc.json')
+    try {
+      const iv = randomBytes(12)
+      const cipher = createCipheriv('aes-256-gcm', vaultKeyFrom(masterKey), iv)
+      const ciphertext = Buffer.concat([cipher.update('{"OLD":"kept"}'), cipher.final()]).toString('base64')
+      const v1 = JSON.stringify({ version: 1, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), ciphertext })
+      writeFileSync(path, v1)
+      const vault = new CredentialsVault({ homeDir, masterKey })
+      expect(vault.resolve('OLD')).toBe('kept')
+      expect(readFileSync(path, 'utf8')).toBe(v1)
+      vault.setSecret('NEW', 'stored')
+      const salt = readFileSync(join(homeDir, '.master.salt'))
+      expect(salt).toHaveLength(16)
+      const v2 = JSON.parse(readFileSync(path, 'utf8'))
+      expect(v2.version).toBe(2)
+      expect(new CredentialsVault({ homeDir, masterKey }).resolve('OLD')).toBe('kept')
+      writeFileSync(path, JSON.stringify({ ...v2, version: 1 }))
+      expect(() => new CredentialsVault({ homeDir, masterKey })).toThrow()
+      writeFileSync(path, JSON.stringify(v2))
+      writeFileSync(join(homeDir, '.master.salt'), randomBytes(16))
+      expect(() => new CredentialsVault({ homeDir, masterKey })).toThrow()
+    } finally { rmSync(homeDir, { recursive: true, force: true }) }
+  }, 15000)
+
+  it('never replaces a damaged local key with an unrelated key', () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'nyx-damaged-'))
+    const path = join(homeDir, '.master.key')
+    try {
+      writeFileSync(path, 'truncated')
+      expect(() => new CredentialsVault({ homeDir, env: {} })).toThrow('Invalid .master.key')
+      expect(readFileSync(path, 'utf8')).toBe('truncated')
+    } finally { rmSync(homeDir, { recursive: true, force: true }) }
   })
 
   it('hides the key of its own file', () => {
@@ -153,6 +209,8 @@ describe('@nyx-os/kernel', () => {
       expect(verifyHmacOrBearer('hook-secret', body, sig, undefined)).toBe(true)
       expect(verifyHmacOrBearer('hook-secret', body, 'sha256=bad', undefined)).toBe(false)
       expect(verifyHmacOrBearer('hook-secret', body, undefined, 'Bearer hook-secret')).toBe(true)
+      expect(verifyHmacOrBearer('hook-secret', body, 'sha256=bad', 'Bearer hook-secret')).toBe(false)
+      expect(verifyHmacOrBearer('hook-secret', body, '', 'Bearer hook-secret')).toBe(false)
     } finally {
       await http.close()
     }

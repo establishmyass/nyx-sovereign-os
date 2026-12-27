@@ -18,6 +18,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FilterInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -52,6 +53,9 @@ final class Files {
     /** A file that the page sends in pieces. */
     private int partsId = -1;
     private File parts;
+    private File pending;
+    private static final int MAX_CHUNK = 512 * 1024;
+    private static final long MAX_INLINE = 256L * 1024 * 1024;
 
     Files(Activity activity, String server) {
         this.activity = activity;
@@ -149,11 +153,22 @@ final class Files {
     // ── From her ─────────────────────────────────────────────────────────────
 
     void saveFromServer(String url, String disposition, String type) {
+        if (source != null) { say(R.string.not_saved); return; }
         String path = url.substring(server.length());
         source = () -> {
             HttpURLConnection connection = Server.open(server, path, true);
-            if (connection.getResponseCode() != 200) throw new IOException("HTTP " + connection.getResponseCode());
-            return connection.getInputStream();
+            try {
+                int status = connection.getResponseCode();
+                if (status != 200) throw new IOException("HTTP " + status);
+                return new FilterInputStream(connection.getInputStream()) {
+                    @Override public void close() throws IOException {
+                        try { super.close(); } finally { connection.disconnect(); }
+                    }
+                };
+            } catch (IOException | RuntimeException problem) {
+                connection.disconnect();
+                throw problem;
+            }
         };
         choosePlace(nameOf(url, disposition, type), type);
     }
@@ -176,47 +191,74 @@ final class Files {
         return short_.isEmpty() || short_.startsWith(".") ? "Nyx" + short_ : short_.substring(0, Math.min(120, short_.length()));
     }
 
-    /** One piece of a file that the page made itself. */
+    private void discardParts() {
+        if (parts != null) parts.delete();
+        parts = null;
+        partsId = -1;
+    }
+
+    void close() {
+        discardParts();
+        if (pending != null) pending.delete();
+        pending = null;
+        source = null;
+    }
+
+    /** Only in-page blobs use this small bridge. Server downloads stream directly to the chosen destination. */
+    static boolean fits(long offset, int length) {
+        return offset >= 0 && length >= 0 && length <= MAX_CHUNK && offset <= MAX_INLINE - length;
+    }
+
     void saveFromPage(JSONObject piece) {
-        int id = piece.optInt("id");
+        int id = piece.optInt("id", -1);
+        long offset = piece.optLong("offset", -1);
+        String data = piece.optString("data");
+        if (source != null || id < 1 || offset < 0 || (offset != 0 && id != partsId)) return;
         try {
-            if (id != partsId) {
+            if (offset == 0) {
+                discardParts();
                 partsId = id;
                 parts = File.createTempFile("save", null, activity.getCacheDir());
             }
+            if (parts == null || offset != parts.length() || data.length() > MAX_CHUNK) throw new IOException("Invalid part");
+            byte[] bytes = Base64.decode(data, Base64.DEFAULT);
+            if (!fits(offset, bytes.length)) throw new IOException("File too large");
             try (OutputStream out = new FileOutputStream(parts, true)) {
-                out.write(Base64.decode(piece.optString("data"), Base64.DEFAULT));
+                out.write(bytes);
             }
         } catch (IOException | IllegalArgumentException problem) {
+            discardParts();
             say(R.string.not_saved);
             return;
         }
         if (!piece.optBoolean("last")) return;
         File whole = parts;
+        pending = whole;
+        parts = null;
         partsId = -1;
-        source = () -> {
-            InputStream in = new FileInputStream(whole);
-            // It stays readable until it is closed.
-            whole.delete();
-            return in;
-        };
+        source = () -> new FileInputStream(whole);
         choosePlace(clean(piece.optString("name", "Nyx")), piece.optString("type"));
     }
 
     private void choosePlace(String name, String type) {
-        String known = type == null || type.isEmpty() ? "application/octet-stream" : type.split(";")[0].trim();
+        String known = type == null || type.isEmpty() ? "application/octet-stream" : type.split(";", 2)[0].trim();
         try {
             activity.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(known).putExtra(Intent.EXTRA_TITLE, name), MainActivity.SAVE_FILE);
         } catch (ActivityNotFoundException problem) {
-            source = null;
+            close();
             say(R.string.no_app);
         }
     }
 
     void onPlaceChosen(int result, Intent data) {
         Source from = source;
+        File temp = pending;
+        pending = null;
         source = null;
-        if (result != Activity.RESULT_OK || data == null || data.getData() == null) return;
+        if (result != Activity.RESULT_OK || data == null || data.getData() == null) {
+            if (temp != null) temp.delete();
+            return;
+        }
         Uri place = data.getData();
         if (from == null) {
             // Android ended the app behind its own window, and the bytes are gone. An empty file would look like a saved one.
@@ -231,8 +273,10 @@ final class Files {
                 for (int size = in.read(part); size != -1; size = in.read(part)) out.write(part, 0, size);
                 isSaved = true;
             } catch (IOException | RuntimeException problem) {
-                // Half a file is worse than none.
+                isSaved = false;
                 remove(place);
+            } finally {
+                if (temp != null) temp.delete();
             }
             int text = isSaved ? R.string.saved : R.string.not_saved;
             activity.runOnUiThread(() -> say(text));

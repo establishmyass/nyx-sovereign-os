@@ -133,7 +133,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       const { host, login, isKnownPage } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined)
       if (login === undefined || isKnownPage) return undefined
       askedAbout.set(about?.sessionId ?? '', `${login.id} ${host}`)
-      return `The login is saved for ${login.site}, and this page is ${host}. Say yes only when both belong together, because the password goes to this page. She may then use it here from now on.`
+      return `The login is saved for ${login.origin ?? login.site}, and this page is ${host}. Say yes only when both belong together, because the password goes to this page. She may then use it here from now on.`
     },
     execute: async (args, ctx) => {
       const me = ctx.sessionId
@@ -166,7 +166,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
             if (login !== undefined && !isKnownPage) {
               if (askedAbout.get(me) !== `${login.id} ${host}`) throw new Error('The page changed after the owner was asked. Look where you are.')
               askedAbout.delete(me)
-              browser.logins.allowAt(login.id, host.replace(/:\d+$/, ''))
+              browser.logins.allowAt(login.id, host)
             }
             return browser.signIn(me, login?.id, asked)
           }
