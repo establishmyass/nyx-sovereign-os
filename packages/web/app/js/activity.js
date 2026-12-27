@@ -145,21 +145,27 @@ export function activitySide() {
 
   async function refresh() {
     try {
-      await load('/api/activity', (next) => { if (!closed) { data = next; show() } })
+      await load('/api/activity', (next) => {
+        if (closed) return
+        data = next
+        // This may have been on its way already when the owner answered.
+        if (stillRead() > 0) soon()
+        else show()
+      })
     } catch (error) {
       if (closed) return
       if (data === undefined) el.replaceChildren(nothing(error instanceof OfflineError ? 'Activity needs a connection the first time.' : String(error)))
       else say(error)
     }
   }
+  /** What the owner just answered stays long enough to read how it ended. */
+  const stillRead = () => Math.max(0, ...[...el.querySelectorAll('.question[data-at]')].map(card => Number(card.dataset.at))) + 2500 - Date.now()
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
   const soon = (ms = 250) => {
     clearTimeout(timer)
     timer = setTimeout(() => {
-      // What the owner just answered stays long enough to read how it ended.
-      const answered = [...el.querySelectorAll('.question.answered')].map(card => Number(card.dataset.at))
-      const left = Math.max(0, ...answered) + 2500 - Date.now()
+      const left = stillRead()
       if (left > 0) soon(left)
       else void refresh()
     }, ms)
