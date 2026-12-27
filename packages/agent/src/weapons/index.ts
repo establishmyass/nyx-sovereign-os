@@ -37,7 +37,7 @@ export interface OwnToolsContext {
 
 /** Add them all. What comes back takes them away again. */
 export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: OwnToolsContext): Disposer[] {
-  const { kernel, library, received, store, workspace } = parts
+  const { library, received, store, workspace } = parts
   const ownerTimeZone = (): string => parts.ownerTimeZone()
   const sentinel = () => parts.sentinel
   const socketPath = parts.secret('NYX_SERVER_CARE_SOCKET') ?? ''
@@ -60,7 +60,6 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
     createBrowserTool(ctx.browser, {
       handOver: async ({ url, reason, sessionId, runId, callId, durable, signal }) => {
         if (parts.sentinel === undefined) throw new Error('Nobody can be asked here.')
-        kernel.emit('browser:takeover-requested', { url, reason, sessionId })
         return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000, ...(runId === undefined || callId === undefined ? {} : { runId, callId, durable: durable === true }) }, signal) === 'approved'
       },
     }),

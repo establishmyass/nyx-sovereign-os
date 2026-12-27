@@ -8,11 +8,12 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { HerBrowser, LoginBook } from '@nyx-os/browser'
 import { BaseNyxService, publicAddress, type CredentialsVault, type Disposer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import { dayKey } from '@nyx-os/router'
 import type { PendingImApproval } from '@nyx-os/sentinel'
 import { LocalWorkspace, type OpenFile, type Workspace, type WorkspaceFile } from '@nyx-os/workspace'
 import { Helpers, type Handoff, type HandoffResult } from './helpers.ts'
 import { IdleWork, isKeyMissing } from './idle.ts'
-import { LibraryStore, type ArtifactKind, type ArtifactRecord } from './library.ts'
+import { LibraryStore } from './library.ts'
 import { LiveRuns } from './live-runs.ts'
 import { createWebSlots, ownAbilities } from './own-abilities.ts'
 import { AgentParts } from './parts.ts'
@@ -71,7 +72,7 @@ export class NyxAgentService extends BaseNyxService {
       workspace: this.opts.workspace ?? new LocalWorkspace({ root }),
       store: new AgentSessionStore(dbPath),
       runs: new RunStore(dbPath),
-      teammates: new TeammateStore(dbPath),
+      teammates: new TeammateStore(dbPath, (): string => dayKey(parts.ownerTimeZone())),
       skills: new SkillStore({ skillsDir: this.opts.skillsDir ?? join(root, '.nyx-skills'), dbPath }),
       library: new LibraryStore({ artifactsDir: this.opts.artifactsDir ?? join(root, '.nyx-artifacts'), dbPath }),
       sources: new SourceBook(dbPath),
@@ -166,7 +167,6 @@ export class NyxAgentService extends BaseNyxService {
   /** Stop everything that runs or waits in a conversation. */
   abortSession(sessionId: string): boolean { return this.on.live.stopSession(sessionId) }
   stopRun(runId: string): boolean { return this.on.live.stop(runId) }
-  abortAll(): number { return this.on.live.stopAll() }
   listRuns(options?: Parameters<RunStore['list']>[0]): RunRecord[] { return this.parts.runs.list(options) }
   openRuns(sessionId: string): OpenRun[] { return this.on.live.open(sessionId) }
   getRun(runId: string): RunRecord | undefined { return this.parts.runs.get(runId) }
@@ -225,7 +225,6 @@ export class NyxAgentService extends BaseNyxService {
 
   // Skills.
 
-  crystallizeSkill(input: Parameters<SkillStore['crystallize']>[0]): ReturnType<SkillStore['crystallize']> { return this.parts.skills.crystallize(input) }
   listSkills(): SkillEntry[] { return this.parts.skills.listSkills() }
   /** Write or change a skill as the owner wants it. */
   saveSkill(slug: string | undefined, input: Parameters<SkillStore['save']>[1]): SkillEntry { return this.parts.skills.save(slug, input) }
@@ -239,12 +238,6 @@ export class NyxAgentService extends BaseNyxService {
 
   /** Her pages and the trackers that she keeps with the owner. */
   get library(): LibraryStore { return this.parts.library }
-  listArtifacts(): ArtifactRecord[] { return this.library.listPages(50) }
-  publishArtifact(input: { readonly title: string; readonly kind: ArtifactKind; readonly content: string; readonly ttlHours?: number }) {
-    const record = this.library.addPage(input)
-    const { path, until, signature } = this.shareItem(record.id, input.ttlHours ?? 72)
-    return { record, expiresAt: until, signature, sharePath: path }
-  }
   /** Open something in the library to everybody who has the link. */
   shareItem(id: string, hours: number) {
     const link = this.library.share(id, hours, this.shareSecret())

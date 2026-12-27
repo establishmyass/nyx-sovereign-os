@@ -83,12 +83,7 @@ export function setLangMode(mode) {
  * @param {AppLang} [lang]
  * @returns {string}
  */
-/** @type {Record<string, string>} */
-const EXTRA_ZH = {
-  Keenable: 'Keenable',
-}
-
 export function t(input, lang) {
   const active = lang ?? currentLang()
-  return active !== 'zh' || typeof input !== 'string' || input === '' ? input : (EXTRA_ZH[input] ?? translate(input))
+  return active !== 'zh' || typeof input !== 'string' || input === '' ? input : translate(input)
 }
