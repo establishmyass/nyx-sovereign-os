@@ -8,10 +8,11 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import { workOf } from '@nyx-os/kernel'
 import type { LlmAttachment, LlmMessage, LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
-import { IN_A_CHAT, searchChats, workOf, type ChatHit, type Reach } from './chat-search.ts'
+import { IN_A_CHAT, searchChats, type ChatHit, type Reach } from './chat-search.ts'
 import { ContextNotes, NOT_IN_A_NOTE } from './context-notes.ts'
 import { computeNextCronRunMs } from './cron.ts'
 
@@ -138,38 +139,34 @@ function parseProviderParts(raw: string): { providerParts?: ProviderParts } {
 /**
  * Repair tool-call/tool-result pairing after context compaction or mid-turn process restarts
  * so OpenAI/DeepSeek/Anthropic/Gemini never reject sessions with orphan `tool` turns.
+ * Results stand in the order of their calls, whichever step was over first. Some models know them only by their place.
  */
 export function repairToolTranscript(messages: readonly LlmMessage[]): LlmMessage[] {
   const out: LlmMessage[] = []
-  let pendingIds: Map<string, string> | undefined
+  let calls: readonly LlmToolCall[] = []
+  let results = new Map<string, LlmMessage>()
 
   const flushPending = (): void => {
-    if (pendingIds === undefined) return
-    for (const [id, name] of pendingIds.entries()) {
-      out.push({
+    for (const { id, name } of new Map(calls.map(call => [call.id, call])).values()) {
+      out.push(results.get(id) ?? {
         role: 'tool',
         toolCallId: id,
         toolName: name,
         content: '[Tool execution interrupted before completion]',
       })
     }
-    pendingIds = undefined
+    calls = []
+    results = new Map()
   }
 
   for (const msg of messages) {
     if (msg.role === 'tool') {
-      if (pendingIds !== undefined && msg.toolCallId !== undefined && pendingIds.has(msg.toolCallId)) {
-        pendingIds.delete(msg.toolCallId)
-        out.push(msg)
-        if (pendingIds.size === 0) pendingIds = undefined
-      }
+      if (msg.toolCallId !== undefined && !results.has(msg.toolCallId) && calls.some(({ id }) => id === msg.toolCallId)) results.set(msg.toolCallId, msg)
       continue
     }
     flushPending()
     out.push(msg)
-    if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
-      pendingIds = new Map(msg.toolCalls.map(call => [call.id, call.name]))
-    }
+    if (msg.role === 'assistant') calls = msg.toolCalls ?? []
   }
   flushPending()
   return out

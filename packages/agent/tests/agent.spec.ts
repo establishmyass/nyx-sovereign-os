@@ -330,6 +330,16 @@ describe('@nyx-os/agent', () => {
     }
   })
 
+  it('gives the results in the order of their calls, whichever step was over first', () => {
+    const calls = ['a', 'b', 'c'].map(id => ({ id, name: 'bash_exec', arguments: {} }))
+    const result = (id: string) => ({ role: 'tool' as const, toolCallId: id, toolName: 'bash_exec', content: `result ${id}` })
+    const repaired = repairToolTranscript([{ role: 'user', content: 'go' }, { role: 'assistant', content: '', toolCalls: calls }, result('c'), result('a'), { role: 'user', content: 'and now' }])
+    expect(repaired.map(({ toolCallId, content }) => toolCallId ?? content)).toEqual(['go', '', 'a', 'b', 'c', 'and now'])
+    expect(repaired[2]?.content).toBe('result a')
+    expect(repaired[3]?.content).toContain('interrupted')
+    expect(repaired[4]?.content).toBe('result c')
+  })
+
   it('repairs orphan and incomplete tool transcripts after aborts or compaction', () => {
     const repaired = repairToolTranscript([
       { role: 'tool', toolCallId: 'orphan-0', toolName: 'fs_read', content: 'stale' },
