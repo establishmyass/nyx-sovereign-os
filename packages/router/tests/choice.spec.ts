@@ -342,6 +342,14 @@ describe('the choice of a model', () => {
       INSERT INTO role_routes VALUES ('coordinator', 'openai-codex/gpt-6.3-astra', 'xai/grok-4.7', 'balanced', 1), ('coder', 'anthropic/claude-sonnet-5-5', 'openai-codex/gpt-6.2-sol', 'balanced', 1);
     `)
     db.close()
+    // Also when the first start was cut off in the middle of it.
+    const prepare = DatabaseSync.prototype.prepare
+    const cut = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql.startsWith('UPDATE role_routes SET by_hand = 0')) throw new Error('The power went.')
+      return prepare.call(this, sql)
+    })
+    await expect(boot()).rejects.toThrow('The power went.')
+    cut.mockRestore()
     await boot()
     const routes = new Map(router.listRoleRoutes().map(entry => [entry.role, entry]))
     expect(routes.get('coordinator')).toMatchObject({ primaryRoute: 'openai-codex/gpt-6.3-astra', isByHand: true })

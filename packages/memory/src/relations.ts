@@ -11,12 +11,11 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { brandString } from '@nyx-os/kernel'
 import { MemoryValidationError } from './errors.ts'
 import { newId, type MemoryFiles, type Standing, type Times } from './files.ts'
-import { firstWords, isTime, readTime, showTime, type Page } from './page.ts'
+import { firstWords, isTime, plain, readTime, showTime, type Page } from './page.ts'
 import { PlainShelf, type Check } from './shelf.ts'
 import type { EntityId, EntityRecord, EntityRelationRecord } from './types.ts'
 
 type Row = Readonly<Record<string, SQLOutputValue>>
-const plain = (text: unknown): string => String(text ?? '').replace(/\r\n?/g, '\n').trim()
 const COLUMNS = 'from_entity_id, relation, to_entity_id, note, valid_from, valid_until, updated_at'
 const BOTH = `(SELECT id, ${COLUMNS}, 1 AS is_last FROM entity_relations UNION ALL SELECT id, ${COLUMNS}, 0 FROM past_relations)`
 const NAMED = `SELECT r.*, f.name AS from_name, t.name AS to_name FROM ${BOTH} r JOIN entities f ON f.id = r.from_entity_id JOIN entities t ON t.id = r.to_entity_id`

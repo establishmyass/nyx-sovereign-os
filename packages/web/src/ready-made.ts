@@ -121,6 +121,9 @@ const GIVEN = 'readySkillsGiven'
 /** A new Nyx gets the ready skills once. What the owner deletes stays deleted, and a home that was in use is left as it is. */
 export function giveReadySkills(agent: NyxAgentService, settings: SettingsStore): void {
   if (settings.get(GIVEN) === true) return
-  if (agent.listSkills().length === 0 && agent.listSessions(1).length === 0) for (const pick of SKILL_PICKS) takeSkill(agent, pick)
+  const has = agent.listSkills().map(({ name }) => name)
+  // A first start that was cut off left some of them behind.
+  const isNew = agent.listSessions(1).length === 0 && has.every(name => SKILL_PICKS.some(pick => pick.name === name))
+  if (isNew) for (const pick of SKILL_PICKS) if (!has.includes(pick.name)) takeSkill(agent, pick)
   settings.set(GIVEN, true)
 }

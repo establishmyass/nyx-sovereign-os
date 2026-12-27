@@ -6,7 +6,7 @@
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { NyxError } from '@nyx-os/kernel'
+import { NyxError, atOnce } from '@nyx-os/kernel'
 import type { CustomProviderRecord, ProviderProtocol, ReasoningEffort } from '@nyx-os/llm'
 import {
   DEFAULT_ROLE_ROUTES,
@@ -221,10 +221,12 @@ export class ModelUsageLedger {
     const columns = new Set((this.db.prepare('PRAGMA table_info(role_routes)').all() as SqlRow[]).map(column => asString(column.name)))
     if (!columns.has('effort')) this.db.exec("ALTER TABLE role_routes ADD COLUMN effort TEXT NOT NULL DEFAULT ''")
     if (columns.has('by_hand')) return
-    this.db.exec('ALTER TABLE role_routes ADD COLUMN by_hand INTEGER')
-    const set = this.db.prepare('UPDATE role_routes SET by_hand = 0 WHERE role = ? AND primary_route = ? AND fallback_route = ?')
-    for (const { role, primaryRoute, fallbackRoute } of DEFAULT_ROLE_ROUTES) set.run(role, primaryRoute, fallbackRoute)
-    for (const row of EARLIER_ROLE_ROUTES) set.run(...row)
+    atOnce(this.db, () => {
+      this.db.exec('ALTER TABLE role_routes ADD COLUMN by_hand INTEGER')
+      const set = this.db.prepare('UPDATE role_routes SET by_hand = 0 WHERE role = ? AND primary_route = ? AND fallback_route = ?')
+      for (const { role, primaryRoute, fallbackRoute } of DEFAULT_ROLE_ROUTES) set.run(role, primaryRoute, fallbackRoute)
+      for (const row of EARLIER_ROLE_ROUTES) set.run(...row)
+    })
   }
 
   /** Routes from before, of which nobody knows yet whether the owner chose them one by one. */
