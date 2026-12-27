@@ -239,6 +239,48 @@ describe('goals', () => {
     expect(turns.at(-1)?.message).not.toContain('cut off')
   })
 
+  it('still knows what a turn did when the next one is cut off too, and what it was told', async () => {
+    const id = begin()
+    work = async (_turn, update) => { await update({ state: 'done', text: 'Ready.', notes: 'The menu is written.' }); return '' }
+    check = () => 'NOT YET: the list is missing'
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    work = () => { throw new Error('Nyx is shutting down.') }
+    for (const _start of [1, 2]) expect((await goals.workOnce()).outcome).toBe('cut-off')
+    takenUp = []
+    work = async (_turn, update) => { await update({ state: 'stuck', text: 'Which list?' }); return '' }
+    await goals.workOnce()
+    // The first is the whole turn, whose steps stand in its notes. Then both that were cut off.
+    expect(takenUp).toEqual([1, 2, 3].map(turn => `${id} goal:${id}:turn:${turn}`))
+    expect(turns.at(-1)?.message).toContain('a second look said no: the list is missing')
+  })
+
+  it('hears what it did after its notes, and before the owner stopped it', async () => {
+    const id = begin()
+    const did: Record<string, GoalStep[]> = {
+      1: [step('wrote a.txt', 'fs_write'), { ...step('kept', 'goal_update'), input: '{"state":"working","notes":"a is there"}' }, step('sent to Kim', 'mail_send'), step('two tools', 'tool_search')],
+      2: [step('sent to Lee', 'mail_send')],
+    }
+    goals.setWorker({
+      turn: async (turn) => {
+        turns.push(turn)
+        if (turns.length > 1) throw new Error('Stopped by the owner.')
+        await tools.invoke('goal_update', { state: 'working', text: 'It goes on.', notes: 'a is there' }, { sessionId: turn.sessionId, actor: 'goal' })
+        return ''
+      },
+      takeUp: (_goalId, sessionId) => did[sessionId.at(-1) ?? ''] ?? [],
+    })
+    await goals.workOnce()
+    await goals.workOnce()
+    expect(turns[1]?.message).toContain('sent to Kim')
+    expect(turns[1]?.message).not.toContain('wrote a.txt')
+    expect(turns[1]?.message).not.toContain('two tools')
+    expect(statusOf(id)).toBe('paused')
+    goals.answer(id)
+    await goals.workOnce()
+    expect(turns[2]?.message).toContain('sent to Kim')
+    expect(turns[2]?.message).toMatch(/cut off[\s\S]*sent to Lee/)
+  })
+
   it('asks her once for the end that she forgot, and keeps her last words', async () => {
     const id = begin()
     const said = ['I wrote the menu.', '']

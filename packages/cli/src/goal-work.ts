@@ -14,7 +14,8 @@ export const ONLY_READ: ReadonlySet<string> = new Set(['fs_read', 'fs_list', 'fs
 const ROLE = 'coder'
 
 export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelService, router: NyxRouterService): GoalWorker => ({
-  isReady: () => !router.isUsedUpFor(ROLE),
+  // A turn that begins while she shuts down would only be cut off.
+  isReady: () => !agent.isStopping && !router.isUsedUpFor(ROLE),
 
   judged: (sessionId, verdict) => { router.noteVerdict(sessionId, verdict) },
 
