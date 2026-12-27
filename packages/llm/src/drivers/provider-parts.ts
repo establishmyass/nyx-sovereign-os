@@ -4,7 +4,8 @@
  * @module @nyx-os/llm/drivers/provider-parts
  */
 
-import type { AnswerPart, LlmMessage, LlmStreamEvent, LlmToolCall, ResolvedEndpoint } from '../types.ts'
+import { findProviderPreset } from '../catalog.ts'
+import { splitRoute, type AnswerPart, type LlmMessage, type LlmStreamEvent, type LlmToolCall, type ResolvedEndpoint } from '../types.ts'
 
 type Own = Readonly<Record<string, unknown>>
 
@@ -15,7 +16,12 @@ export interface Piece {
   readonly own?: Own
 }
 
-const routeOf = ({ provider, model }: ResolvedEndpoint): string => `${provider}/${model}`
+const routeOf = ({ provider, model }: Pick<ResolvedEndpoint, 'provider' | 'model'>): string => `${provider}/${model}`
+/** Some providers have several names. Under each of them it is the same model, and it wants its own parts back. */
+function plainRoute(route: string): string {
+  const { provider, model } = splitRoute(route)
+  return routeOf({ provider: findProviderPreset(provider)?.id ?? provider, model })
+}
 
 /** Notes the order of an answer while it comes in. */
 export class AnswerOrder {
@@ -66,8 +72,9 @@ export const startOfTurn = (messages: readonly LlmMessage[]): number => messages
 /** Leave out what another model sealed, and what belongs to an earlier turn. */
 export function withOwnParts(messages: readonly LlmMessage[], endpoint: ResolvedEndpoint): LlmMessage[] {
   const start = startOfTurn(messages)
+  const here = plainRoute(routeOf(endpoint))
   return messages.map((message, index) => {
-    if (message.providerParts === undefined || (index >= start && message.providerParts.route === routeOf(endpoint))) return message
+    if (message.providerParts === undefined || (index >= start && plainRoute(message.providerParts.route) === here)) return message
     const { providerParts: _sealed, ...rest } = message
     return rest
   })

@@ -3,10 +3,19 @@
  * @module @nyx-os/agent/owner-time
  */
 
+/** Each clock is made once. A long conversation shows a time with every message, and a new clock takes much memory. */
+const clocks = new Map<string, Intl.DateTimeFormat>()
+function clock(language: 'en-US' | 'en-CA', options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = language + JSON.stringify(options)
+  const known = clocks.get(key) ?? new Intl.DateTimeFormat(language, options)
+  clocks.set(key, known)
+  return known
+}
+
 export function isTimeZone(value: unknown): value is string {
   if (typeof value !== 'string' || value === '') return false
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value })
+    clock('en-US', { timeZone: value })
     return true
   } catch {
     return false
@@ -15,7 +24,7 @@ export function isTimeZone(value: unknown): value is string {
 
 /** Such as `Thu, Dec 24, 2026, 7:05 AM`. */
 export function ownerTime(at: number, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return clock('en-US', {
     timeZone,
     weekday: 'short',
     month: 'short',
@@ -28,8 +37,8 @@ export function ownerTime(at: number, timeZone: string): string {
 
 /** Models often name the wrong weekday for a date, so they get the next ones to read. */
 export function nextDays(at: number, timeZone: string, count: number = 8): string {
-  const today = Date.parse(`${new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)}T12:00Z`)
-  const day = (ahead: number, options: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', ...options }).format(today + ahead * 86_400_000)
+  const today = Date.parse(`${clock('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)}T12:00Z`)
+  const day = (ahead: number, options: Intl.DateTimeFormatOptions): string => clock('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', ...options }).format(today + ahead * 86_400_000)
   return `Today is ${day(0, { year: 'numeric' })}. The next days: ${Array.from({ length: count }, (_, index) => day(index + 1, {}).replace(',', '')).join(', ')}.`
 }
 

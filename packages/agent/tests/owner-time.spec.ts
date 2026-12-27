@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { isBareZone, isTimeZone, nextDays, ownerTime, readOwnerTime, zoneName } from '../src/owner-time.ts'
 
 describe('the owner\'s clock', () => {
@@ -7,6 +7,16 @@ describe('the owner\'s clock', () => {
     expect(isTimeZone('America/Chicago')).toBe(true)
     expect(isTimeZone('Mars/Base')).toBe(false)
     expect(isTimeZone('')).toBe(false)
+  })
+
+  it('makes no new clock for every message of a long conversation, because each takes much memory', () => {
+    ownerTime(0, 'Asia/Tokyo')
+    const made = vi.spyOn(Intl, 'DateTimeFormat')
+    for (let at = 0; at < 500; at += 1) ownerTime(at * 60_000, 'Asia/Tokyo')
+    const isKnown = isTimeZone('Asia/Tokyo')
+    const { length } = made.mock.calls
+    made.mockRestore()
+    expect([isKnown, length]).toEqual([true, 1])
   })
 
   it('names the next days with their weekdays, on the owner\'s calendar', () => {

@@ -14,7 +14,7 @@ import type { PendingImApproval } from '@nyx-os/sentinel'
 import { resolveAudience } from './audience.ts'
 import type { AgentParts } from './parts.ts'
 import { RunHub, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
-import type { AgentSessionStore, StoredMessageRecord } from './session-store.ts'
+import type { AgentSessionStore, OpenNews, StoredMessageRecord } from './session-store.ts'
 import { withoutSources } from './sources.ts'
 import { namedIn } from './teammates.ts'
 import { WorkClock } from './turn/clock.ts'
@@ -311,7 +311,11 @@ export class LiveRuns implements TurnContext {
       // Who waits for the answer, like a chat app, gets the plain words too.
       throw problem === undefined ? error : new Error(message, { cause: error })
     }).finally(() => {
-      for (const other of run.heard) other.answer.resolve({ sessionId: run.sessionId, runId: other.id, text: '', thinking: '', routeUsed: '', steps: 0 })
+      for (const other of run.heard) {
+        // It goes on with this run after the start, and whoever waits for its answer has to know that.
+        if (this.parts.isStopping && run.durable) other.answer.reject(new Error('Nyx is shutting down.'))
+        else other.answer.resolve({ sessionId: run.sessionId, runId: other.id, text: '', thinking: '', routeUsed: '', steps: 0 })
+      }
       this.runs.delete(run.id)
       this.hub.end(run.id)
       if (run.isForgotten !== true && !this.parts.isStopping) this.writeNews(run)
@@ -383,25 +387,40 @@ export class LiveRuns implements TurnContext {
    * @returns whether there is such a chat.
    */
   tell(sessionId: string, words: string, { fromWork, helperId, marks }: { readonly fromWork: string, readonly helperId?: string, readonly marks: string }): boolean {
-    const { kernel, sentinel, sources, store } = this.parts
+    const { sources, store } = this.parts
     if (MACHINE_CHATS.test(sessionId) || store.getSession(sessionId)?.audience !== 'private' || words.trim() === '') return false
     // The pages behind it get the ids of this chat.
     const text = sources.link(sessionId, sources.takeOver(sessionId, words).reply)
-    const by = helperId === undefined || helperId === '' ? {} : { helperId }
+    const news = { sessionId, text, fromWork, helperId: helperId ?? '', marks }
     const run = this.of(sessionId).find(({ status }) => status !== 'queued')
-    const show = (): void => { if (run !== undefined) this.hub.publish(run.id, { type: 'news', text, fromWork, ...by }) }
-    const write = (): void => {
-      if (store.getSession(sessionId) === undefined) return
-      sentinel?.startMarked(marks, sessionId, text)
-      store.appendMessage(sessionId, { role: 'assistant', content: text, fromWork, ...by })
-      kernel.emit('agent:news', { sessionId })
-    }
     // A step that waits for a yes may stand open for a day. The screen shows the news at once, and she reads them after the step.
     const isHeldUp = run?.status === 'waiting' && run.beside.size === 0
-    if (run === undefined || run.isIdle || isHeldUp) show()
-    if (run === undefined || run.isIdle) write()
-    else run.news.push(isHeldUp ? write : () => { write(); show() })
+    if (run === undefined || run.isIdle || isHeldUp) this.showNews(run, news)
+    if (run === undefined || run.isIdle) {
+      this.writeDown(news)
+      return true
+    }
+    // Until then it stands on disk, because a restart may come first.
+    const kept = store.keepNews(news)
+    run.news.push(() => {
+      this.writeDown(kept)
+      if (!isHeldUp) this.showNews(run, kept)
+    })
     return true
+  }
+
+  private showNews(run: LiveRun | undefined, { text, fromWork, helperId }: Omit<OpenNews, 'id'>): void {
+    if (run !== undefined) this.hub.publish(run.id, { type: 'news', text, fromWork, ...(helperId === '' ? {} : { helperId }) })
+  }
+
+  private writeDown({ id, sessionId, text, fromWork, helperId, marks }: Omit<OpenNews, 'id'> & { readonly id?: number }): void {
+    const { kernel, sentinel, store } = this.parts
+    if (store.getSession(sessionId) !== undefined) {
+      sentinel?.startMarked(marks, sessionId, text)
+      store.appendMessage(sessionId, { role: 'assistant', content: text, fromWork, ...(helperId === '' ? {} : { helperId }) })
+      kernel.emit('agent:news', { sessionId })
+    }
+    if (id !== undefined) store.dropNews(id)
   }
 
   /** What the owner said about work that goes on, for the turn that does it. `from` is the chat where they said it. */
@@ -485,6 +504,13 @@ export class LiveRuns implements TurnContext {
       }
       this.resume(stored)
       resumed += 1
+    }
+    for (const news of this.parts.store.listOpenNews()) {
+      const [run] = this.of(news.sessionId)
+      if (run === undefined) { this.writeDown(news); continue }
+      // The step that was cut off comes to its end first.
+      this.showNews(run, news)
+      run.news.push(() => { this.writeDown(news) })
     }
     return resumed
   }
