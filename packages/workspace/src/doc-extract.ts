@@ -15,6 +15,10 @@ export interface ExtractedDocument {
 const MAX_ZIP_ENTRIES = 64
 const MAX_ENTRY_BYTES = 16 * 1024 * 1024
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024
+/** No reader takes more than a small part of this. */
+const MOST_TEXT = 5_000_000
+/** So many pieces of a PDF are tried. A thousand pages have fewer. */
+const MOST_STREAMS = 20_000
 
 function decodeXmlEntities(input: string): string {
   return input
@@ -26,11 +30,11 @@ function decodeXmlEntities(input: string): string {
     .replaceAll('&nbsp;', ' ')
     .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
       const code = Number.parseInt(hex, 16)
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : ''
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
     })
     .replace(/&#(\d+);/g, (_m, dec: string) => {
       const code = Number.parseInt(dec, 10)
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : ''
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
     })
     .replaceAll('&amp;', '&')
 }
@@ -95,18 +99,48 @@ export function readZipEntries(buf: Buffer): Map<string, Buffer> {
   return entries
 }
 
+/**
+ * What stands in each element of this name, one after the other. This and all that follows only goes forward: a file of
+ * a few kilobytes can unpack to megabytes of signs that never end, and a search that starts over at each of them would
+ * stand still for hours, and Nyx with it.
+ */
+function* inside(xml: string, name: string): Generator<{ readonly attributes: string, readonly text: string }> {
+  const begin = new RegExp(`<${name}(?=[\\s/>])`, 'gi')
+  const end = new RegExp(`</${name}\\s*>`, 'gi')
+  for (let found = begin.exec(xml); found !== null; found = begin.exec(xml)) {
+    const from = found.index + found[0].length
+    const close = xml.indexOf('>', from)
+    if (close === -1) return
+    begin.lastIndex = close + 1
+    // An empty cell of a table still has its place.
+    if (xml[close - 1] === '/') { yield { attributes: xml.slice(from, close - 1), text: '' }; continue }
+    end.lastIndex = close + 1
+    const last = end.exec(xml)
+    if (last === null) return
+    yield { attributes: xml.slice(from, close), text: xml.slice(close + 1, last.index) }
+    begin.lastIndex = end.lastIndex
+  }
+}
+
+const textIn = (xml: string, name: string): string => [...inside(xml, name)].map(({ text }) => decodeXmlEntities(text)).join('')
+
+/** What a tag of Word means for the text around it. */
+const WORD_BREAKS: Readonly<Record<string, string>> = { 'w:tab/': '\t', 'w:br/': '\n', '/w:tc': '\t', '/w:tr': '\n', '/w:p': '\n' }
+
 function extractDocx(entries: Map<string, Buffer>): ExtractedDocument {
-  const xmlBuf = entries.get('word/document.xml')
-  if (xmlBuf === undefined) return { kind: 'docx', text: '', sections: 0 }
-  const xml = xmlBuf.toString('utf8')
-  const normalized = xml
-    .replace(/<w:tab\b[^>]*\/>/gi, '\t')
-    .replace(/<w:br\b[^>]*\/>/gi, '\n')
-    .replace(/<\/w:tc>/gi, '\t')
-    .replace(/<\/w:tr>/gi, '\n')
-    .replace(/<\/w:p>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-  const text = decodeXmlEntities(normalized)
+  const xml = entries.get('word/document.xml')?.toString('utf8') ?? ''
+  const parts: string[] = []
+  let at = 0
+  for (let open = xml.indexOf('<'); open !== -1; open = xml.indexOf('<', at)) {
+    const close = xml.indexOf('>', open)
+    if (close === -1) break
+    parts.push(xml.slice(at, open))
+    const name = /^\/?[\w:]{1,40}/.exec(xml.slice(open + 1, open + 42))?.[0].toLowerCase() ?? ''
+    parts.push(WORD_BREAKS[xml[close - 1] === '/' ? `${name}/` : name] ?? '')
+    at = close + 1
+  }
+  parts.push(xml.slice(at))
+  const text = decodeXmlEntities(parts.join(''))
     .split('\n')
     .map(line => line.replace(/\t+/g, ' | ').replace(/[ \t]{2,}/g, ' ').trim())
     .filter(Boolean)
@@ -115,48 +149,29 @@ function extractDocx(entries: Map<string, Buffer>): ExtractedDocument {
 }
 
 function extractXlsx(entries: Map<string, Buffer>): ExtractedDocument {
-  const sharedStrings: string[] = []
-  const sstBuf = entries.get('xl/sharedStrings.xml')
-  if (sstBuf !== undefined) {
-    const sst = sstBuf.toString('utf8')
-    for (const m of sst.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/gi)) {
-      const inner = m[1] ?? ''
-      const parts = [...inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)].map(tm => decodeXmlEntities(tm[1] ?? ''))
-      sharedStrings.push(parts.join(''))
-    }
-  }
+  const sharedStrings = [...inside(entries.get('xl/sharedStrings.xml')?.toString('utf8') ?? '', 'si')].map(({ text }) => textIn(text, 't'))
   const sheetNames = [...entries.keys()]
     .filter(name => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   const outSections: string[] = []
+  // A long text that stands once in the file can be in every cell.
+  let room = MOST_TEXT
   for (const sheetName of sheetNames) {
-    const buf = entries.get(sheetName)
-    if (buf === undefined) continue
-    const xml = buf.toString('utf8')
     const rows: string[] = []
-    for (const rm of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/gi)) {
-      const rowXml = rm[1] ?? ''
+    for (const { text: row } of inside(entries.get(sheetName)?.toString('utf8') ?? '', 'row')) {
       const cells: string[] = []
-      for (const cm of rowXml.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/gi)) {
-        const attrs = cm[1] ?? ''
-        const body = cm[2] ?? ''
-        const typeMatch = /\bt=["']([^"']+)["']/.exec(attrs)
-        const cType = typeMatch?.[1] ?? ''
-        if (cType === 's') {
-          const vMatch = /<v\b[^>]*>(\d+)<\/v>/i.exec(body)
-          const idx = vMatch ? Number.parseInt(vMatch[1] ?? '-1', 10) : -1
-          cells.push(idx >= 0 ? (sharedStrings[idx] ?? '') : '')
-        } else if (cType === 'inlineStr') {
-          const parts = [...body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)].map(tm => decodeXmlEntities(tm[1] ?? ''))
-          cells.push(parts.join(''))
-        } else {
-          const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(body)
-          cells.push(vMatch ? decodeXmlEntities(vMatch[1] ?? '') : '')
-        }
+      for (const { attributes, text: body } of inside(row, 'c')) {
+        const type = /\bt=["']([^"']+)["']/.exec(attributes)?.[1] ?? ''
+        const value = type === 'inlineStr' ? textIn(body, 't') : [...inside(body, 'v')][0]?.text ?? ''
+        const cell = type === 's' ? sharedStrings[/^\d+$/.test(value) ? Number(value) : -1] ?? '' : type === 'inlineStr' ? value : decodeXmlEntities(value)
+        room -= cell.length
+        if (room < 0) break
+        cells.push(cell)
       }
       if (cells.some(c => c.trim().length > 0)) {
         rows.push(`| ${cells.map(c => c.replace(/\r?\n/g, ' ').trim()).join(' | ')} |`)
       }
+      if (room < 0) break
     }
     if (rows.length > 0) {
       outSections.push(`### ${sheetName.replace('xl/worksheets/', '').replace('.xml', '')}\n${rows.join('\n')}`)
@@ -171,16 +186,7 @@ function extractPptx(entries: Map<string, Buffer>): ExtractedDocument {
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   const slides: string[] = []
   for (const name of slideNames) {
-    const buf = entries.get(name)
-    if (buf === undefined) continue
-    const xml = buf.toString('utf8')
-    const paras: string[] = []
-    for (const pm of xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gi)) {
-      const texts = [...(pm[1] ?? '').matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)]
-        .map(tm => decodeXmlEntities(tm[1] ?? ''))
-      const line = texts.join('').trim()
-      if (line.length > 0) paras.push(line)
-    }
+    const paras = [...inside(entries.get(name)?.toString('utf8') ?? '', 'a:p')].map(({ text }) => textIn(text, 'a:t').trim()).filter(Boolean)
     if (paras.length > 0) {
       const num = /\d+/.exec(name)?.[0] ?? String(slides.length + 1)
       slides.push(`### Slide ${num}\n${paras.join('\n')}`)
@@ -230,32 +236,57 @@ function decodePdfHexString(hexRaw: string): string {
   return bytes.toString('latin1')
 }
 
+/** Where a text in brackets ends. It may hold others, and a sign behind a backslash counts for nothing. */
+function endOfLiteral(text: string, from: number): number {
+  let depth = 0
+  for (let i = from; i < text.length; i += 1) {
+    const char = text[i]
+    if (char === '\\') i += 1
+    else if (char === '(') depth += 1
+    else if (char === ')' && (depth -= 1) === 0) return i
+  }
+  return -1
+}
+
+/** The texts that one block shows: `(…) Tj`, `<…> Tj` and `[(…) -20 (…)] TJ`. */
+function shownIn(block: string): string {
+  const parts: string[] = []
+  let texts: string[] = []
+  let isList = false
+  const sign = /[(<[\]]|[A-Za-z'"*]+/g
+  for (let found = sign.exec(block); found !== null; found = sign.exec(block)) {
+    const at = found.index
+    const [word] = found
+    if (word === '(' || word === '<') {
+      const end = word === '(' ? endOfLiteral(block, at) : block.indexOf('>', at)
+      if (end === -1) break
+      const inner = block.slice(at + 1, end)
+      if (word === '(') texts.push(decodePdfLiteralString(inner))
+      else if (/^[0-9a-fA-F\s]+$/.test(inner)) texts.push(decodePdfHexString(inner))
+      sign.lastIndex = end + 1
+    } else if (word === '[') {
+      texts = []
+      isList = true
+    } else if (word !== ']') {
+      if (word === 'TJ' && isList && texts.length > 0) parts.push(texts.join(''))
+      else if ((word === 'Tj' || word === '\'' || word === '"') && texts.length > 0) parts.push(texts.at(-1) ?? '')
+      texts = []
+      isList = false
+    }
+  }
+  return parts.join(' ').replace(/[ \t]{2,}/g, ' ').trim()
+}
+
 function parsePdfTextOperators(streamText: string): string[] {
   const chunks: string[] = []
-  const btBlocks = streamText.matchAll(/\bBT\b([\s\S]*?)\bET\b/g)
-  for (const m of btBlocks) {
-    const block = m[1] ?? ''
-    const parts: string[] = []
-    for (const op of block.matchAll(/\((?:\\.|[^\\()])*\)\s*(?:Tj|'|")|<[0-9a-fA-F\s]+>\s*Tj|\[([\s\S]*?)\]\s*TJ/g)) {
-      const token = op[0]
-      if (token.endsWith('TJ') && op[1] !== undefined) {
-        const arrText: string[] = []
-        for (const item of op[1].matchAll(/\((?:\\.|[^\\()])*\)|<[0-9a-fA-F\s]+>/g)) {
-          const s = item[0]
-          if (s.startsWith('(')) arrText.push(decodePdfLiteralString(s.slice(1, -1)))
-          else if (s.startsWith('<')) arrText.push(decodePdfHexString(s.slice(1, -1)))
-        }
-        if (arrText.length > 0) parts.push(arrText.join(''))
-      } else if (token.startsWith('(')) {
-        const closeIdx = token.lastIndexOf(')')
-        if (closeIdx > 0) parts.push(decodePdfLiteralString(token.slice(1, closeIdx)))
-      } else if (token.startsWith('<')) {
-        const closeIdx = token.lastIndexOf('>')
-        if (closeIdx > 0) parts.push(decodePdfHexString(token.slice(1, closeIdx)))
-      }
-    }
-    const joined = parts.join(' ').replace(/[ \t]{2,}/g, ' ').trim()
+  const [begin, end] = [/\bBT\b/g, /\bET\b/g]
+  while (begin.exec(streamText) !== null) {
+    end.lastIndex = begin.lastIndex
+    const last = end.exec(streamText)
+    if (last === null) break
+    const joined = shownIn(streamText.slice(begin.lastIndex, last.index))
     if (joined.length > 0) chunks.push(joined)
+    begin.lastIndex = end.lastIndex
   }
   return chunks
 }
@@ -264,7 +295,10 @@ function extractPdf(buf: Buffer): ExtractedDocument {
   const raw = buf.toString('latin1')
   const sections: string[] = []
   let cursor = 0
-  while (cursor < raw.length && sections.length < 400) {
+  let streams = 0
+  // Each of a thousand small pieces can unpack to megabytes.
+  let room = MAX_TOTAL_BYTES
+  while (cursor < raw.length && sections.length < 400 && streams < MOST_STREAMS && room > 0) {
     const startIdx = raw.indexOf('stream', cursor)
     if (startIdx < 0) break
     let dataStart = startIdx + 6
@@ -280,6 +314,7 @@ function extractPdf(buf: Buffer): ExtractedDocument {
     while (dataEnd > dataStart && (raw[dataEnd - 1] === '\n' || raw[dataEnd - 1] === '\r')) dataEnd -= 1
     const slice = buf.subarray(dataStart, dataEnd)
     cursor = endIdx + 9
+    streams += 1
 
     let decoded: string | undefined
     try {
@@ -288,6 +323,7 @@ function extractPdf(buf: Buffer): ExtractedDocument {
       const candidate = slice.toString('latin1')
       if (candidate.includes('BT') && candidate.includes('ET')) decoded = candidate
     }
+    room -= decoded?.length ?? 0
     if (decoded !== undefined && decoded.includes('BT')) {
       const extracted = parsePdfTextOperators(decoded)
       if (extracted.length > 0) sections.push(extracted.join('\n'))
