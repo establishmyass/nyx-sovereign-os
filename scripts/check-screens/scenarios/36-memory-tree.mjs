@@ -4,12 +4,12 @@ import { join } from 'node:path'
 export const title = 'Her memory is a tree of files, with a history that leads back'
 
 export default async function ({ page, api, wait, folder }) {
-  const { id: helper } = await api('/api/crew/helper', { name: 'Scout', job: 'Look for things.', reach: 'web', budget: '0' })
+  const { id: helper } = await api('/api/crew/helper', { name: 'Marlow', job: 'Look for things.', reach: 'web', budget: '0' })
   for (const [content, category, scope] of [['My sister Mai lives in Hue', 'relationship', 'shared'], ['I like tea without sugar', 'preference', 'shared'], ['The best shop for paper is Miller', 'knowledge', `private:${helper}`]]) await api('/api/memories/save', { content, category, scope })
   for (const size of ['phone', 'desktop']) {
     await page.size(size)
     await page.open('/memory')
-    await page.sees('Only Scout')
+    await page.sees('Only Marlow')
     await page.sees('Her memory as files')
     await page.shot('45-memory-tree')
 
