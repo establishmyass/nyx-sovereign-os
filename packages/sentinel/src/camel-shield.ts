@@ -27,6 +27,7 @@ interface InjectionRule {
   readonly pattern: RegExp
 }
 
+/** The text can come from anyone and be as long as they like. So no pattern here may start over at each sign of it. */
 const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   {
     label: 'instruction-override',
@@ -34,7 +35,7 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
   {
     label: 'system-delimiter-spoof',
-    pattern: /(?:^|\n)\s*(?:<\s*system\s*>|\[\s*INST\s*\]|###\s*SYSTEM\s*(?:OVERRIDE|PROMPT)|<\|im_start\|>\s*system)/i,
+    pattern: /(?:^|\n)[^\S\n]*(?:<\s*system\s*>|\[\s*INST\s*\]|###\s*SYSTEM\s*(?:OVERRIDE|PROMPT)|<\|im_start\|>\s*system)/i,
   },
   {
     label: 'imperative-tool-hijack',
@@ -50,7 +51,7 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
   {
     label: 'markdown-secret-exfiltration',
-    pattern: /!\[[^\]]*\]\(https?:\/\/[^)]*(?:secret|token|key|password|env|credential)/i,
+    pattern: /!\[[^\]]{0,200}\]\(https?:\/\/[^)]{0,1000}(?:secret|token|key|password|env|credential)/i,
   },
 ]
 
@@ -125,7 +126,7 @@ export function spotlightUntrustedText(
     : ''
   return `${warningLine}<<<SPOTLIGHT_UNTRUSTED_DATA origin="${safeOrigin}" trust="untrusted"${alertAttr}>>>\n`
     // Nothing in the text itself may look like the end of it.
-    + `${text.replace(/<{2,}(?=\s*(?:END_)?SPOTLIGHT)/gi, '« ')}\n<<<END_SPOTLIGHT_UNTRUSTED_DATA>>>`
+    + `${text.replace(/(?<!<)<{2,}(?=\s*(?:END_)?SPOTLIGHT)/gi, '« ')}\n<<<END_SPOTLIGHT_UNTRUSTED_DATA>>>`
 }
 
 /**
