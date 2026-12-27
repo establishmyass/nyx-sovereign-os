@@ -318,8 +318,12 @@ describe('runs', () => {
       os = await boot()
     }
     await until('she waits again', () => os.agent.getRun(runId)?.status === 'waiting')
+    // It is one question, however often she had to ask it.
+    const logged = async (): Promise<unknown> => (await read(os, '/api/log')).steps
+    expect(await logged()).toMatchObject([{ tool: 'bash_exec', outcome: 'waiting', step: expect.stringContaining('ran.txt') as string }])
     os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]?.code ?? '', 'approve')
     await until('she writes', () => standin.requests.length === 2)
+    expect(await logged()).toMatchObject([{ tool: 'bash_exec', outcome: 'yes' }])
     await os.shutdown()
     os = await boot()
     await until('the run ends', () => os.agent.getRun(runId)?.status === 'done')
