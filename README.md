@@ -51,7 +51,7 @@ The app runs in the browser, in English and Chinese, and you can install it from
 - **She asks.** You choose between "Ask me first", "Approve for me", "Turbo" and "Full access", and set each kind of step to always, ask or never. The question shows the exact command or message. None of the four lets her spend money without asking.
 - **Her programs run apart.** On a server they have a container of their own, and on a Linux computer walls built with Bubblewrap. From there they reach the internet, and neither her memory, your keys nor your network. Where no walls can stand, she asks before each command.
 - **Keys stay out of sight.** Keys and passwords that you save lie encrypted on your server. She uses them without seeing them, and they never go to the AI model.
-- **Text from outside is information, not an order.** What comes from a page, a mail or a file is marked. In a chat that holds private data and such text, she asks before anything could carry the data away. A mail that starts a plan is first read by a model that has no tools.
+- **Text from outside is information, not an order.** What comes from a page, a mail or a file is marked. In a chat that holds private data and such text, she asks before a step that could carry the data away. A mail that starts a plan is first read by a model that has no tools.
 - **Your sign-in.** A password and a code, and a key for each device that you can take away.
 - **A way back.** She makes a backup every night, and you can save an encrypted copy elsewhere. A log keeps each step that she took and what you allowed.
 
