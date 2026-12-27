@@ -252,7 +252,11 @@ export class GoalWork {
     this.store.note(goalId, 'answer', words)
     const open = this.open.get(goalId)
     if (open !== undefined && goal.status === 'active' && words !== '' && !open.controller.signal.aborted) {
-      this.worker?.say?.({ sessionId: open.sessionId, text: words, ...(from === undefined ? {} : { from }), read: () => { open.heard += 1 } })
+      this.worker?.say?.({ sessionId: open.sessionId, text: words, ...(from === undefined ? {} : { from }), read: () => {
+        open.heard += 1
+        // What she said about the end before she read this counts no more.
+        open.report = undefined
+      } })
     }
     return this.store.change(goalId, {
       ...more, status: 'active', question: '', why: '', waitUntil: 0, idle: 0, refused: 0, failures: 0,
