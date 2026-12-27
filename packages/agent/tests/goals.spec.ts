@@ -591,6 +591,20 @@ describe('goals', () => {
     expect(goals.need('msn_2').waitUntil).toBe(0)
     expect(goals.need('msn_1').status).toBe('done')
 
+    // Cut off between the row and what stands in it, she must not begin with something that is over.
+    await kernel.shutdown()
+    rmSync(join(folder, 'goals.sqlite'))
+    const prepare = DatabaseSync.prototype.prepare
+    const cut = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql.startsWith('UPDATE goals SET')) throw new Error('The power went.')
+      return prepare.call(this, sql)
+    })
+    await boot()
+    cut.mockRestore()
+    await kernel.shutdown()
+    await boot()
+    expect([statusOf('msn_1'), statusOf('msn_2'), statusOf('msn_3')]).toEqual(['done', 'active', 'done'])
+
     // A damaged one is only a leftover, and she says so instead of not starting.
     await kernel.shutdown()
     writeFileSync(path, 'no database at all, but long enough to look like something')

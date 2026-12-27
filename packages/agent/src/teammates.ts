@@ -109,8 +109,10 @@ export class TeammateStore {
       );
     `)
     this.movedFromHome = (this.db.prepare("SELECT name FROM teammates WHERE role = 'private-local' ORDER BY created_at ASC").all() as SqlRow[]).map(row => asStr(row.name))
-    this.db.exec("UPDATE teammates SET role = 'companion' WHERE role = 'private-local'")
   }
+
+  /** Let them go on with the usual AI model. Call it when it is noted who they are, so that the owner surely hears about it. */
+  leaveHome(): void { this.db.exec("UPDATE teammates SET role = 'companion' WHERE role = 'private-local'") }
 
   private rowToRecord(row: SqlRow): TeammateRecord {
     const day = todayKey()

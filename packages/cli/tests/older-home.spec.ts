@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { SettingsStore } from '@nyx-os/kernel'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 describe('a home from before the smart home, tools from templates and the model on the owner\'s computer went', () => {
@@ -48,6 +48,18 @@ describe('a home from before the smart home, tools from templates and the model 
     expect((await get('/api/nyx')).policy.find((item: { id: string }) => item.id === 'devices').choice).toBe('allow')
     expect(os.kernel.require<SettingsStore>('settings').get('policy')).toMatchObject({ 'own-requests': 'deny' })
     expect(os.vault.resolve('HOME_ASSISTANT_TOKEN')).toBe('a-token-123')
+  })
+
+  it('tells the owner about a helper that thinks elsewhere now, also when the first start was cut off', async () => {
+    os.agent.upsertTeammate({ id: 'ada', name: 'Ada', role: 'companion', personaPrompt: 'You add.' })
+    await os.shutdown()
+    before('agent', "UPDATE teammates SET role = 'private-local'")
+    const set = vi.spyOn(Object.getPrototypeOf(os.kernel.require<SettingsStore>('settings')) as SettingsStore, 'set').mockImplementation(() => { throw new Error('The power went.') })
+    await expect(boot()).rejects.toThrow('The power went.')
+    set.mockRestore()
+    await boot()
+    expect((await get('/api/setup/notice')).notice).toMatchObject({ kind: 'moved-helpers', words: 'Ada' })
+    expect((await get('/api/crew')).helpers).toMatchObject([{ name: 'Ada', thinks: 'usual' }])
   })
 
   it('tells the owner once which tools and helpers changed, and keeps the tools for a way back', async () => {
