@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BIN, Outside, type Json } from './outside/support/nyx.ts'
 
@@ -18,6 +20,15 @@ describe('the first start of her program', () => {
     await nyx.start()
     expect(await skills()).toHaveLength(7)
     expect(await skills()).not.toContain('Plan a trip')
+  }, 30_000)
+
+  it('brings the rest of the ready skills when the very first start was cut off', async () => {
+    await nyx.start()
+    await nyx.stop()
+    for (const name of ['plan-a-trip', 'plan-my-day']) rmSync(join(nyx.home, 'skills', name), { recursive: true })
+    nyx.forget('readySkillsGiven')
+    await nyx.start()
+    expect(await skills()).toHaveLength(8)
   }, 30_000)
 
   it('leaves the skills of a home alone that was in use before', async () => {

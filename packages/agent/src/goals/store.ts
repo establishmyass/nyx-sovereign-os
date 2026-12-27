@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import { atOnce } from '@nyx-os/kernel'
 import type { Goal, GoalEvent, GoalEventKind, GoalStatus, NewGoal } from './types.ts'
 
 const OPEN: ReadonlySet<GoalStatus> = new Set(['active', 'waiting', 'asking', 'paused'])
@@ -77,9 +78,12 @@ export class GoalStore {
 
   add(goal: NewGoal & { readonly limitUsd: number, readonly limitTurns: number }, now: number, old?: { readonly id: string, readonly seen: number, readonly change: GoalChange }): Goal {
     const id = old?.id ?? `goal_${randomUUID()}`
-    this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now)
-    return old === undefined ? this.need(id) : this.change(id, old.change, now)
+    // One from before comes with how it stood, or not yet. Without that she would begin again with what is long done.
+    return atOnce(this.db, () => {
+      this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now)
+      return old === undefined ? this.need(id) : this.change(id, old.change, now)
+    })
   }
 
   get(id: string): Goal | undefined {
