@@ -478,7 +478,8 @@ export class LiveRuns implements TurnContext {
         runs.setStatus(stored.id, 'interrupted', 'Nyx restarted before this was finished.')
         continue
       }
-      if (stored.resumes >= MAX_RESUMES) {
+      // A question of hers can wait through any number of restarts. Only work that is cut off again and again is given up.
+      if (stored.status !== 'waiting' && stored.resumes - stored.waited >= MAX_RESUMES) {
         runs.setStatus(stored.id, 'failed', 'Nyx restarted several times during this, so she stopped trying.')
         continue
       }
@@ -490,7 +491,7 @@ export class LiveRuns implements TurnContext {
 
   private resume(stored: StoredRun): void {
     const { kernel, runs, store } = this.parts
-    runs.noteResume(stored.id)
+    runs.noteResume(stored)
     const { allowedTools, partOf: _partOf, ...request } = JSON.parse(stored.requestJson) as StoredRequest
     const req = { ...request, sessionId: stored.sessionId, ...(allowedTools === undefined ? {} : { allowedTools: new Set(allowedTools) }) }
     const run = newRun({ id: stored.id, parentId: stored.parentId, waitedForBy: '', durable: true, req })
