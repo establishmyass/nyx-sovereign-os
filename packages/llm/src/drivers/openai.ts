@@ -4,6 +4,7 @@
  * @module @nyx-os/llm/drivers/openai
  */
 
+import { profileOf } from '../profile.ts'
 import {
   LlmHttpError,
   type LlmAttachment,
@@ -174,6 +175,8 @@ export async function* streamOpenAiCompatible(
     // OpenAI's own models refuse the name that everybody else took over from it.
     ...(limit === undefined ? {} : { [endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']: limit }),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+    // Behind this relay, Claude remembers the conversation only when it is asked to: https://openrouter.ai/docs/guides/best-practices/prompt-caching
+    ...(endpoint.provider === 'openrouter' && req.enablePromptCaching !== false && profileOf(endpoint.model, 0).cache === 'marked' ? { cache_control: { type: 'ephemeral' } } : {}),
     ...(req.reasoningEffort !== undefined && supportsReasoningEffort
       ? { reasoning_effort: req.reasoningEffort === 'max' ? topEffort : req.reasoningEffort }
       : {}),

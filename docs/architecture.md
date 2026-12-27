@@ -2,7 +2,7 @@
 
 Nyx is one Node.js program in TypeScript, made of 21 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`. She has 77 tools, of which 12 are off until the owner wants them. Twelve are always in front of her, and she gets the others when she needs them. A plain message sends the model 18 KB that way, and it was 35 KB with the 39 tools from before.
+Data lives in SQLite files in her home folder, through `node:sqlite`, and what she remembers in files that people can read. She has 83 tools, of which 7 are off until the owner wants them. Thirteen are always in front of her, and she gets the others when she needs them. A plain message sends the model 19 KB that way, and it was 35 KB with the 39 tools from before.
 
 ## The packages
 
@@ -48,9 +48,22 @@ Every package that brings an ability, such as mail, the browser or plans, says s
 
 Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by ability, with what is connected, what is missing and what is off (`packages/agent/src/abilities.ts`).
 
-**Which tools she sees** (`tool-router.ts`): twelve that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
+**Which tools she sees** (`tool-router.ts`): thirteen that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
 
 **One tool in front of several steps:** `memory_recall`, `memory_remember`, `memory_forget` and `fs_read` each stand for several steps that were tools of their own. `stepOf` says which step a call means, and from there on everything goes by the name of that step: the shield, the log, the rules of the owner and the short list of a helper. So the four are only a shorter way to say the same, and the names from before still work.
+
+## What she reads of a long conversation
+
+Every message, call and result has a number, and none is ever thrown away. What she reads of them is put together anew for each step (`packages/agent/src/turn/conversation.ts`, with the rules in `context.ts`):
+
+- **Notes stand beside each other,** each in the place of the messages from one number to another (`context-notes.ts`). Only when the notes themselves get too long are the oldest folded into one, which names all their parts.
+- **She decides herself.** From 70% on, one line at the end of what she reads says how full it is and which part is the largest that could go. `context_fold` puts it aside with a note of hers. It refuses a part that would cost more than it brings, because everything behind it is read again for the full price.
+- **The limit is the safety net.** When it is reached, room is made in one step down to 40%: long results and arguments of calls are cut first, then the model takes notes on the oldest part, and that also within one long turn. A call always stays with its result. Where something is cut stands the number that still has all of it.
+- **She can open everything.** `memory_recall` finds messages by their words, the best match first, and opens one by its number, whole or in parts. It reaches the owner's chats and what belongs to the same work: the turns of a goal, the runs of a plan, the helpers of a chat. A helper with only some tools reaches its own work alone. The shield marks text from outside again when it is opened.
+- **The beginning stays the same,** so that the provider's cache holds: what was cut stays cut in the same way, also after a restart, and the steps of a skill that fits stand beside the message and not in the system prompt.
+- **How much fits** depends on the model: its window, how much history helps it, how its tokens count and how its cache is marked (`packages/llm/src/profile.ts`).
+
+`packages/cli/tests/long-job.spec.ts` plays a job of 200 messages and measures how much is read again for the full price.
 
 ## Slots: where a better one next month fits in
 

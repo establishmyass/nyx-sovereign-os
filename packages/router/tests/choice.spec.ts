@@ -324,10 +324,10 @@ describe('the choice of a model', () => {
     expect(llm.contextWindow('relay/m')).toBe(9000)
 
     router.upsertCustomProvider({ ...own, baseUrl: 'https://two.example.test/v1', apiKeyEnv: 'ANTHROPIC_API_KEY' })
-    expect(llm.contextWindow('relay/m')).toBe(128_000)
+    expect(llm.contextWindow('relay/m')).toBe(32_768)
     await kernel.shutdown()
     await boot()
-    expect(llm.contextWindow('relay/m')).toBe(128_000)
+    expect(llm.contextWindow('relay/m')).toBe(32_768)
     await router.askForModels(now + 180_000)
     expect(asked.at(-1)).toBe('https://two.example.test/v1/models')
   })

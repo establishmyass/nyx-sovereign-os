@@ -11,7 +11,8 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { LlmAttachment, LlmMessage, LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
-import type { ConversationNotes } from './context.ts'
+import { IN_A_CHAT, searchChats, workOf, type ChatHit, type Reach } from './chat-search.ts'
+import { ContextNotes, NOT_IN_A_NOTE } from './context-notes.ts'
 import { computeNextCronRunMs } from './cron.ts'
 
 type SqlRow = Record<string, SQLOutputValue>
@@ -77,8 +78,6 @@ export interface ScheduledTaskRecord {
   readonly createdAt: number
 }
 
-/** Not one of those where she works by herself (MACHINE_CHATS). */
-const IN_A_CHAT = ['tm:*', 'grp:*', 'mission:*', 'goal:*', 'event:*', 'job:*', '*:sub:*'].map(start => `session_id NOT GLOB '${start}'`).join(' AND ')
 const OWNERS_MESSAGES = `FROM messages JOIN sessions ON sessions.id = messages.session_id
   WHERE messages.role = 'user' AND audience = 'private' AND content NOT LIKE '[Scheduled Task%'
     AND session_id NOT GLOB 'app-with-*' AND ${IN_A_CHAT}`
@@ -187,6 +186,8 @@ function toMessage(row: SqlRow): StoredMessageRecord {
 
 export class AgentSessionStore {
   private readonly db: DatabaseSync
+  /** Her notes on long conversations. */
+  readonly notes: ContextNotes
   private closed = false
 
   constructor(dbPath: string = ':memory:') {
@@ -249,6 +250,7 @@ export class AgentSessionStore {
       );
     `)
     this.ensureMigrations()
+    this.notes = new ContextNotes(this.db)
   }
 
   private ensureMigrations(): void {
@@ -384,7 +386,7 @@ export class AgentSessionStore {
       const info = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
       this.db.prepare('DELETE FROM messages_fts WHERE session_id = ?').run(id)
-      this.db.prepare('DELETE FROM conversation_notes WHERE session_id = ?').run(id)
+      this.notes.forget(id)
       return Number(info.changes) > 0
     })
   }
@@ -401,23 +403,11 @@ export class AgentSessionStore {
     return this.inTransaction(() => {
       const [first, ...others] = this.listMessagesAfter(sessionId, messageId - 1)
       if (first?.id !== messageId || first.role !== 'user' || others.some(message => message.role === 'user')) return undefined
-      if ((this.readNotes(sessionId)?.upTo ?? 0) >= messageId) return undefined
+      if (!this.notes.takeBackFrom(sessionId, messageId)) return undefined
       this.db.prepare('DELETE FROM messages_fts WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
       this.db.prepare('DELETE FROM messages WHERE session_id = ? AND id >= ?').run(sessionId, messageId)
       return [first, ...others]
     })
-  }
-
-  readNotes(sessionId: string): ConversationNotes | undefined {
-    const row = this.db.prepare('SELECT up_to, notes FROM conversation_notes WHERE session_id = ?').get(sessionId) as SqlRow | undefined
-    return row === undefined ? undefined : { upTo: asNum(row.up_to), text: asStr(row.notes) }
-  }
-
-  saveNotes(sessionId: string, { upTo, text }: ConversationNotes): void {
-    this.db.prepare(`
-      INSERT INTO conversation_notes (session_id, up_to, notes, updated_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(session_id) DO UPDATE SET up_to = excluded.up_to, notes = excluded.notes, updated_at = excluded.updated_at
-    `).run(sessionId, upTo, text, Date.now())
   }
 
   appendMessage(sessionId: string, msg: LlmMessage & { readonly routeUsed?: string, readonly context?: string }): StoredMessageRecord {
@@ -482,6 +472,14 @@ export class AgentSessionStore {
     return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC').all(sessionId, afterId) as SqlRow[]).map(row => ({ ...toMessage(row), ...parseProviderParts(asStr(row.provider_parts)) }))
   }
 
+  /** The messages that she still reads word for word: all but the ones that a note stands for. */
+  listStanding(sessionId: string): StoredMessageRecord[] {
+    const first = this.db.prepare(`SELECT MIN(id) AS id FROM messages WHERE session_id = ? AND ${NOT_IN_A_NOTE}`).get(sessionId) as { id: number | null }
+    if (first.id === null) return []
+    const notes = this.notes.list(sessionId)
+    return this.listMessagesAfter(sessionId, first.id - 1).filter(({ id }) => !notes.some(({ from, upTo }) => from <= id && id <= upTo))
+  }
+
   /** What the owner wrote to her in their own chats, oldest first. Plans, projects, helpers and rooms are left out. */
   listOwnerMessages({ after = 0, before = Number.MAX_SAFE_INTEGER, limit = 60 }: { readonly after?: number, readonly before?: number, readonly limit?: number } = {}): { id: number, sessionId: string, text: string, at: number }[] {
     const rows = this.db.prepare(`
@@ -502,30 +500,29 @@ export class AgentSessionStore {
     return row === undefined ? undefined : toMessage(row)
   }
 
-  searchMessages(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
-    const tokens = query.match(/[\p{L}\p{N}_]+/gu)
-    if (!tokens || tokens.length === 0) return []
-    const unique: string[] = []
-    const seen = new Set<string>()
-    for (const token of tokens) {
-      const lower = token.toLowerCase()
-      if (seen.has(lower)) continue
-      seen.add(lower)
-      unique.push(`"${token.replaceAll('"', '""')}"`)
-      if (unique.length >= 16) break
-    }
-    const ftsQuery = unique.join(' OR ')
-    const rows = this.db.prepare(`
-      SELECT session_id, message_id, snippet(messages_fts, 0, '[', ']', '...', 18) AS snip
-      FROM messages_fts
-      WHERE messages_fts MATCH ? AND ${IN_A_CHAT}
-      LIMIT ?
-    `).all(ftsQuery, Math.max(1, Math.min(50, limit))) as SqlRow[]
-    return rows.map(row => ({
-      sessionId: asStr(row.session_id),
-      messageId: asNum(row.message_id),
-      snippet: asStr(row.snip),
-    }))
+  /** The numbers before and after a message in its conversation. */
+  neighboursOf({ id, sessionId }: StoredMessageRecord): { readonly before?: number, readonly after?: number } {
+    const { before, after } = this.db.prepare('SELECT (SELECT MAX(id) FROM messages WHERE session_id = ?1 AND id < ?2) AS before, (SELECT MIN(id) FROM messages WHERE session_id = ?1 AND id > ?2) AS after').get(sessionId, id) as { before: number | null, after: number | null }
+    return { ...(before === null ? {} : { before }), ...(after === null ? {} : { after }) }
+  }
+
+  /** What may be looked at from a conversation. `onlyOwn` where she may use only some tools: her own work, and nothing of the owner's chats. */
+  reachOf(sessionId: string, onlyOwn: boolean): Reach {
+    // Whoever works for a chat with few tools doesn't get to read that chat.
+    const root = onlyOwn && sessionId.includes(':sub:') ? sessionId : workOf(sessionId)
+    // A goal and a plan work in conversations of their own. Their ids stand in what came back when she made them. A list
+    // names all plans of the owner, and those aren't of this work.
+    const made = this.db.prepare("SELECT content FROM messages WHERE tool_name IN ('goal_start', 'schedule_manage') AND (session_id = ?1 OR substr(session_id, 1, length(?1) + 1) = ?1 || ':')").all(root) as { content: string }[]
+    const ids = new Set(made.flatMap(({ content }) => /^\{"id":"(goal_[\da-f-]{36}|tsk_[\da-f]{8})"/.exec(content)?.[1] ?? []))
+    // One that she made while she worked alone has a chat of its own.
+    const ownChat = this.db.prepare("SELECT session_id FROM scheduled_tasks WHERE id = ? AND session_id LIKE 'job:%'")
+    const chatsOf = (id: string): string[] => [`job:${id}`, `event:${id}`, ...(ownChat.all(id) as { session_id: string }[]).map(plan => plan.session_id)]
+    const { asked } = this.db.prepare("SELECT coalesce(MAX(id), 0) AS asked FROM messages WHERE session_id = ? AND role = 'user'").get(sessionId) as { asked: number }
+    return { asked, chats: !onlyOwn, work: [root, ...[...ids].slice(-40).flatMap(id => id.startsWith('goal_') ? [`goal:${id}`] : chatsOf(id))] }
+  }
+
+  searchMessages(query: string, limit: number = 15, reach: Reach = { chats: true, work: [] }): ChatHit[] {
+    return searchChats(this.db, query, limit, reach)
   }
 
   scheduleTask(input: {

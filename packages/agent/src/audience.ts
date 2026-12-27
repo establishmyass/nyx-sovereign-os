@@ -11,6 +11,9 @@
 
 export type ChatAudience = 'private' | 'shared' | 'event'
 
+/** Stands among the allowed tools where `session_recall` opens only what belongs to the same work, and none of the owner's chats. */
+export const ONLY_OWN_WORK = 'session_recall:own-work'
+
 const SHARED_TOOLS: ReadonlySet<string> = new Set(['web_search', 'web_fetch'])
 const EVENT_TOOLS: ReadonlySet<string> = new Set([...SHARED_TOOLS, 'pulse_notify'])
 

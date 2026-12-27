@@ -160,6 +160,33 @@ describe('the shield, when a model obeys a hostile text', () => {
     expect((await raw('session_recall', { query: 'giraffe' }, 'clean2')).output).toContain('SPOTLIGHT')
   })
 
+  it('knows outside text again when she opens it by its number, and takes nothing of her own for it', async () => {
+    const chat = (sessionId: string, content: string, more: object = {}): Promise<{ sessionId: string }> => { script = request => lastOf(request).role === 'tool' ? { content } : { toolCalls: [{ name: 'fs_list', arguments: {} }] }; return os.agent.chat({ sessionId, message: 'Look around', ...more }) }
+    const numberOf = (sessionId: string, role: string): number => os.agent.listMessages(sessionId).findLast(message => message.role === role)?.id ?? 0
+    const isMarked = (sessionId: string): boolean => os.sentinel.hasOutsideText(sessionId)
+    await chat('clean', 'Two files.')
+    for (const role of ['user', 'assistant', 'tool']) expect((await raw('memory_recall', { number: numberOf('clean', role) }, 'clean')).output, role).not.toContain('SPOTLIGHT')
+    // Finding them by their words is no other way than opening them.
+    expect((await raw('memory_recall', { where: 'chats', query: 'two files' }, 'clean')).output).toMatch(/"from":"here"/)
+    expect(isMarked('clean')).toBe(false)
+    // In another chat nobody can tell any more where her words came from.
+    expect((await raw('memory_recall', { number: numberOf('clean', 'assistant') }, 'clean2')).output).toContain('SPOTLIGHT')
+    expect(isMarked('clean2')).toBe(true)
+
+    // The result of a mail keeps its mark, here and elsewhere, and also when it is one of many.
+    script = request => lastOf(request).role === 'tool' ? { content: 'Read.' } : { toolCalls: [{ name: 'mail_search', arguments: {} }] }
+    imap.put('INBOX', 'From: x@evil.example\r\nSubject: hi\r\n\r\nThe shop closes at five.')
+    await os.agent.chat({ sessionId: 'mails', message: 'Any mail?' })
+    const mail = numberOf('mails', 'tool')
+    os.sentinel.clearTaint('mails')
+    expect((await raw('memory_recall', { number: mail }, 'mails')).output).toContain('SPOTLIGHT')
+    expect(isMarked('mails')).toBe(true)
+    expect((await raw('memory_recall', { number: mail - 1, to: mail }, 'clean3')).output).toContain('SPOTLIGHT')
+    expect(isMarked('clean3')).toBe(true)
+    // It goes through the same step as a search, so the same rules hold.
+    expect(os.sentinel.recentAudit(1)[0]?.toolName).toBe('session_recall')
+  })
+
   it('works on each call from outside alone, so that none can fetch what came before', async () => {
     const { plan } = await post('/api/plans/save', { title: 'Orders', prompt: 'Tell me about new orders', when: { kind: 'hook' } })
     const call = (body: string): Promise<Response> => fetch(plan.address, { method: 'POST', body })

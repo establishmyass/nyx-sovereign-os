@@ -123,9 +123,12 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         category: { type: 'string', enum: CATEGORIES },
         limit: { type: 'integer' },
         includeSuperseded: { type: 'boolean', description: 'Also what isn\'t true any more.' },
+        number: { type: 'integer', description: 'Open this message, such as 12 for #12, also one that was left out here.' },
+        to: { type: 'integer', description: 'With number: how each message up to this one begins.' },
+        part: { type: 'integer', description: 'With number: which part of a long one.' },
       },
-      stepOf: ({ query, where, about, address, limit, includeSuperseded }) => {
-        if (where === 'chats') return { name: 'session_recall', args: { query, ...(limit === undefined ? {} : { limit }) } }
+      stepOf: ({ query, where, about, address, limit, includeSuperseded, number, to, part }) => {
+        if (where === 'chats' || number !== undefined) return { name: 'session_recall', args: Object.fromEntries(Object.entries({ query, limit, number, to, part }).filter(([, value]) => value !== undefined)) }
         if (where === 'promises') return { name: 'memory_commitment_list', args: includeSuperseded === true ? {} : { status: 'open' } }
         if (where === 'pinned') return { name: 'memory_profile', args: {} }
         return words(address) === '' && words(about) !== '' ? { name: 'memory_entity_graph', args: { entityName: about, ...(includeSuperseded === true ? { includeHistorical: true } : {}) } } : undefined

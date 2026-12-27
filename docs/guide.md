@@ -125,7 +125,7 @@ She thinks of fitting memories without looking for them. Under your message you 
 
 **Import memories** takes the memories of another assistant, one on each line, or a document. You see each line before she keeps it.
 
-She reads the whole conversation word for word, also a long one. Only when it is about as long as a novel (less with a small model at home) does she take notes on its oldest part. Your chat keeps every word, and she can find it again.
+She reads the whole conversation word for word, also a long one. When it gets about as long as a novel (less with a small model), she puts parts that are finished aside, and her own notes take their place. Your chat keeps every word, and she can search it and open each message again, also what she read and did for a goal, a plan or with a helper.
 
 She knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 
