@@ -72,8 +72,8 @@ export function questionCard(question) {
       h('small', {}, `She waits until ${until}. After that she goes on without it.`),
     )
   } else {
-    // What she wants to do in her browser is told in words of the app, with the site and the text as they are.
-    const step = question.toolName.startsWith('browser') ? t(question.detail) : /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail
+    // What she wants to do in her browser or on a computer is told in words of the app, with the names and the text as they are.
+    const step = /^(?:browser|computer|payment)/.test(question.toolName) ? t(question.detail) : /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail
     card.append(
       h('h3', {}, icon('shield'), h('span', {}, question.reason)),
       question.detail ? h('pre', { tabindex: 0, dir: 'auto' }, step) : '',
