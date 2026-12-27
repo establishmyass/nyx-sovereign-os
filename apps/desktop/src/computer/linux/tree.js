@@ -224,6 +224,8 @@ export async function openTree(session) {
         let value = !isSecret && faces.includes('Text') ? await textOf(ref).catch(() => '') : ''
         isSecret ||= HIDDEN.test(value.trim()) || (role === ROLE.terminal && ASKS_SECRET.test(value.trimEnd()))
         if (isSecret) hasSecret = true
+        // The empty lines below are no text.
+        if (role === ROLE.terminal) value = value.trimEnd()
         field = { key: keyOf(ref), kind: fills, name, ...(isSecret ? { takesSecret: true } : { value }), ...(area === undefined ? {} : { area }) }
         things.push(field)
         said = name
@@ -248,7 +250,7 @@ export async function openTree(session) {
   }
 
   return {
-    programs, windowsOf, read, describe, areaOf, textOf, isNewGtk,
+    programs, windowsOf, read, describe, textOf, isNewGtk,
     get isOpen() { return bus.isOpen },
     close: () => { bus.close() },
     hasKeyboard,

@@ -230,7 +230,7 @@ On a server, everything that she opens goes out with the server's address. With 
 **Let her use the apps on your computer.** Install [the Nyx app](../apps/desktop/README.md) there and sign in. Then open **Connections, Connect a computer** on any device, turn on **Let her use this computer** under Settings in the app on that computer, and type the six digits. From then on you can write "make the title of my notes bold" from your phone.
 
 - Each time she asks which apps she may use and for how long, an hour at most. Of every other app she sees only the name, and never what stands in a field for a password.
-- A frame around the screen shows that she is at it, what she does now and where she presses.
+- A frame around the screen shows that she is at it, what she does now and where she presses. On Linux with Wayland a message says it instead.
 - **Take over:** move the mouse or press a key. She stops at once and sees nothing until you give it back, in the chat, under Connections or in the menu of the app.
 - **Stop her:** press Escape twice, or **Stop her** in the chat. Her answer ends too. She also stops when you lock the screen or the connection breaks.
 - To end it for good, turn the switch off, or remove the computer under Connections.
