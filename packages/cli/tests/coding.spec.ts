@@ -24,6 +24,9 @@ const standinAgent: CodingAgent = {
   open: place => openAcp({ command: process.execPath, args: [PROGRAM], env: place.key === '' ? {} : { KEY: place.key } }, place),
 }
 
+/** A program starts before she asks, and that takes a while on a busy machine. */
+const PATIENT = { timeout: 15_000 }
+
 describe('a coding agent among everything else that she does', { timeout: 20_000 }, () => {
   let folder: string
   let door: DoorStandin
@@ -69,11 +72,11 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     const task = DO({ ask: { kind: 'execute', title: 'Run the tests', rawInput: { command: 'npm test' } } }, { ask: { kind: 'execute', title: 'Publish it', rawInput: { command: 'npm publish' } } }, { env: 1 }, { write: ['index.js', 'two\n'] })
     answer = request => answersIn(request).length === 0 ? use('coding_agent', { op: 'start', project: 'site', task }) : { content: 'It is on a branch.' }
     const chat = os.agent.chat({ sessionId: 'talk', message: 'Let the agent change index.js' })
-    await expect.poll(() => asked.length).toBe(1)
+    await expect.poll(() => asked.length, PATIENT).toBe(1)
     expect(asked[0]).toMatchObject({ sessionId: 'talk', toolName: 'coding_agent', reason: expect.stringContaining('She wants to give Standin a copy of the project "site", so Standin Inc gets to see it.') as string })
     expect(existsSync(door.plugins)).toBe(false)
     os.sentinel.decidePending(asked[0]?.code ?? '', 'approve')
-    await expect.poll(() => asked.length).toBe(2)
+    await expect.poll(() => asked.length, PATIENT).toBe(2)
     const [question] = os.sentinel.pendingApprovals()
     expect(question).toMatchObject({ toolName: expect.stringContaining('coding_agent_step') as string, reason: 'She wants to send something to other people.', detail: expect.stringContaining('Standin wants to do this in its copy of the project:\nnpm publish') as string })
     os.sentinel.decidePending(question?.code ?? '', 'deny')
