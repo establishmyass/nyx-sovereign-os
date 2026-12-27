@@ -4,9 +4,10 @@ import { accountWays } from './accounts.js'
 import { call, timeZone } from './api.js'
 import { go, h, icon, say, toast, when } from './dom.js'
 import { herName } from './face.js'
+import { firstModelScreen } from './first-model.js'
 import { startChat } from './home.js'
 import { t } from './i18n.js'
-import { bar, group, page, row, selectRow, switchRow } from './parts.js'
+import { bar, group, page, row, switchRow } from './parts.js'
 import { IDEAS } from './plans.js'
 import { telegramScreen } from './telegram.js'
 
@@ -64,8 +65,6 @@ function keyForm({ name, label, steps, isAddress = false, action, busy, done }) 
   } }, h('ol.steps', {}, steps.filter(step => step !== '').map(step => h('li', {}, step))), h('div.inline', {}, input, button), words)
 }
 
-/** "$0.10", "$1.50", "$12". @param {number} usd */
-const money = usd => usd < 0.095 ? `$${Math.max(0.01, usd).toFixed(2)}` : usd < 10 ? `$${(Math.round(usd * 10) / 10).toFixed(2)}` : `$${Math.round(usd)}`
 
 /** @type {{ id: string, title: string, short: string, about: string, build: (tools: Tools) => unknown[], next?: () => Promise<unknown> }[]} */
 const STEPS = [
@@ -79,30 +78,7 @@ const STEPS = [
   },
   {
     id: 'model', title: 'Give her an AI model', short: 'AI model', about: 'It does the thinking. She uses it with a key from your own account, and you pay the provider only for what she uses.',
-    build({ data: { model }, step, show, reload }) {
-      const slot = h('div')
-      const choose = (/** @type {string} */ id) => {
-        const provider = model.providers.find((/** @type {any} */ item) => item.id === id)
-        slot.replaceChildren(keyForm({
-          name: provider.key, label: `${provider.label} key`, action: 'Try it', busy: `Asking ${provider.label} for a first sentence…`,
-          steps: [h('span', {}, 'Open ', link(provider.page, `the page for keys at ${provider.label}`), ' and sign in, or make an account.'), provider.pay, 'Make a new key there, copy it, and paste it here.'],
-          done: (made) => { show(made); void reload() },
-        }))
-      }
-      const list = group('', [choices('Providers', model.providers.map((/** @type {any} */ item) => ({ id: item.id, title: item.label, about: item.about, value: `about ${money(item.dayUsd)}` })), '', choose)],
-        { note: 'The amount is what a busy day costs with this model, by its price. What you write goes to the provider that you choose.' })
-      const isSet = step.state === 'works' || step.state === 'broken' || step.state === 'untried'
-      const limit = group('', [selectRow({
-        title: 'She stops for the day at', options: [['1', '$1'], ['2', '$2'], ['5', '$5'], ['10', '$10'], ['20', '$20'], ['50', '$50'], ['0', 'No limit']], value: String(model.dailyLimitUsd), change: value => call('/api/nyx/daily-limit', { usd: value }),
-      })], { note: 'So that a mistake never gets expensive.' })
-      if (!isSet) return [list, slot, limit]
-      const label = model.providers.find((/** @type {any} */ item) => item.id === model.provider)?.label ?? model.provider
-      const other = h('div.stack', { hidden: true }, list, slot)
-      return [
-        group('', [row({ title: label, sub: 'The provider that she uses now', value: 'Change', onclick: () => { other.hidden = !other.hidden } })]),
-        other, limit,
-      ]
-    },
+    build() { return [] }, // opened independently, never in the optional checklist
   },
   {
     id: 'search', title: 'Let her search the web', short: 'Web search', about: 'For news, prices, opening hours and everything else that changes. It works right away, and with a key of one of these services she can search more.',
@@ -163,21 +139,23 @@ let tryStep = async () => { throw new Error('Nothing is open.') }
 export function setupScreen() {
   const wanted = new URLSearchParams(location.search).get('step')
   // The first screen of the app leads here when the bot stopped working.
+  if (wanted === 'model') return firstModelScreen()
   if (wanted === 'telegram') return telegramScreen()
   return STEPS.some(step => step.id === wanted) ? oneStep(/** @type {string} */ (wanted)) : overview()
 }
 
 /** @param {string} id */
 function oneStep(id) {
-  const at = STEPS.findIndex(step => step.id === id)
-  const plan = /** @type {typeof STEPS[number]} */ (STEPS[at])
-  const following = STEPS[at + 1]
+  const extras = STEPS.filter(item => item.id !== 'model')
+  const at = extras.findIndex(step => step.id === id)
+  const plan = /** @type {typeof STEPS[number]} */ (extras[at])
+  const following = extras[at + 1]
   let closed = false
   const result = h('div')
   const content = h('div.stack')
   const next = h('button.primary.wide', { type: 'button' })
   const later = h('button.small', { type: 'button', onclick: () => leave(false) }, following === undefined ? 'Skip' : 'Later')
-  const progress = h('div.progress', { role: 'img', 'aria-label': `Step ${at + 1} of ${STEPS.length}` }, STEPS.map((_step, index) => h(`i${index < at ? '.done' : index === at ? '.now' : ''}`)))
+  const progress = h('div.progress', { role: 'img', 'aria-label': `Step ${at + 1} of ${extras.length}` }, extras.map((_step, index) => h(`i${index < at ? '.done' : index === at ? '.now' : ''}`)))
   const el = h('div.scroll.setup', {}, bar({ title: progress, back: '/what-works', right: later }),
     h('div.page', {}, h('div.head', {}, h('h1', {}, plan.title), h('p', {}, plan.about)), result, content, h('div.foot', {}, next)))
   /** @type {any} */
@@ -221,11 +199,8 @@ function oneStep(id) {
     show(step)
     return step
   }
-  void reload().then(async () => {
-    const step = data.steps.find((/** @type {Step} */ item) => item.id === id)
-    // What is set but untried gets its first real call now, so that the owner doesn't have to ask for it.
-    if (step.state === 'untried' && TRIABLE.includes(id)) await tryStep(id)
-  }).catch(say)
+  // Opening a page doesn't authorize a paid model test or a search request.
+  void reload().catch(say)
   return { el, close() { closed = true } }
 }
 
@@ -246,7 +221,7 @@ function overview() {
     const isTriable = (/** @type {Step} */ step) => TRIABLE.includes(step.id) && step.state !== 'missing'
     view.heading.textContent = t(data.isFinished ? 'What works' : 'Set her up')
     body.replaceChildren(
-      data.isFinished ? '' : h('p.lead', {}, 'Five short steps, about five minutes. Leave out what you don\'t need now. It stays here for later.'),
+      data.isFinished ? '' : h('p.lead', {}, 'Connect a model to chat. Everything else here is optional.'),
       h('section.group', {}, h('div.card', {}, [...STEPS.map(plan => ({ ...plan, href: `/what-works?step=${plan.id}` })), ...(data.isFinished ? PLACES : [])].map((plan) => {
         const step = /** @type {Step} */ (steps.find(item => item.id === plan.id))
         const isTrying = trying === step.id

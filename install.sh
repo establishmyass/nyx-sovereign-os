@@ -5,13 +5,13 @@
 #   curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 #
 # You need a domain whose DNS records you can change. It installs Docker if it is missing, gets her code into /opt/nyx and
-# builds her. Then it asks for the domain, a password with an authenticator app, and what she can use, such as an AI
-# model, and tries each of them. It ends with her https address. Run it again at any time to update her. Her memory,
+# builds her. Then it asks only for the domain. First sign-in and the AI model are set in the app. Run this again
+# at any time to update her. Her memory,
 # chats and settings stay.
 #
 # For special cases, set these before "bash": NYX_DIR (/opt/nyx), NYX_REPO, NYX_BRANCH (main), NYX_BROWSER=no (leaves
 # out her own browser), NYX_YES=1 (doesn't ask before it starts), NYX_DOMAIN (her domain, where nobody can be asked. The
-# password still needs you: run "nyx setup" afterwards).
+# owner still needs a private terminal: run "nyx link" afterwards).
 
 # Everything is in functions, so that a download that breaks off in the middle does nothing.
 
@@ -27,7 +27,8 @@ nyx_has_terminal() { (: </dev/tty) 2>/dev/null; }
 
 nyx_ask_yes() {
   local answer
-  if [ "${NYX_YES:-}" = 1 ] || ! nyx_has_terminal; then return 0; fi
+  if [ "${NYX_YES:-}" = 1 ] || { [ "${NYX_KEEP_FIREWALL:-}" = 1 ] && [ -n "${NYX_COMMIT:-}" ]; }; then return 0; fi
+  nyx_has_terminal || nyx_stop "Run this in a terminal, or set NYX_YES=1 to agree to the changes shown above."
   while true; do
     printf '%s [Y/n] ' "$1" >/dev/tty
     read -r answer </dev/tty || return 1
@@ -195,14 +196,15 @@ nyx_main() {
   if [ "$is_new" = true ]; then
     nyx_say "This sets up Nyx on this server, in three steps:"
     nyx_say "  1. Say yes below, and wait a few minutes while she is built."
-    nyx_say "  2. Answer a few questions here: your domain, a password with an authenticator app, and an AI model."
-    nyx_say "  3. Open https://<your domain> on your computer, or scan the picture of it with your phone."
+    nyx_say "  2. Set your domain here. Keep this terminal private and turn off recording."
+    nyx_say "  3. Open your private link to choose a password, set up an authenticator app and connect a model."
     nyx_say "You need a domain whose DNS records you can change, such as nyx.example.com."
     nyx_say ""
     nyx_say "What changes on this server:"
     nyx_say "  - Docker, if it isn't here yet"
     nyx_say "  - her code in $NYX_DIR, and her data in Docker's own storage"
     nyx_say "  - the command 'nyx', to look after her"
+    nyx_say "  - the public list of app checksums from GitHub Releases, if available"
     nyx_say "  - the firewall of this server (ufw), if it is off: from outside only SSH stays open, and her web address once"
     nyx_say "    she has a domain. The port that you use for SSH now is let in first, and rules of yours stay."
     if [ -n "$NYX_PROFILES" ] && [ "$memory_mb" -lt 3500 ]; then
@@ -212,7 +214,9 @@ nyx_main() {
       nyx_say "She can still search and read the web. With 4 GB she gets the browser too."
     fi
     if [ "$memory_mb" -lt 1400 ]; then nyx_say "With less than 1.5 GB the build may run out of memory."; fi
-    if [ "$disk_mb" -lt 10000 ]; then nyx_say "Only $disk_mb MB of the disk are free. She needs about 10 GB."; fi
+    if [ "$disk_mb" -lt 10000 ]; then nyx_stop "Only $disk_mb MB are free on /var. Make room for 10 GB, then try again."; fi
+    if [ -z "${NYX_DOMAIN:-}" ] && ! nyx_has_terminal; then nyx_stop "Set NYX_DOMAIN to your own domain before installing without a terminal."; fi
+    nyx_say "If interrupted, run the same line again. For a fresh private link, run nyx link."
     nyx_say ""
   else
     nyx_say "Nyx is already here. This updates her, and keeps her memory, chats and settings."
@@ -245,6 +249,17 @@ nyx_main() {
   nyx_get_code
   nyx_make_env
   nyx_make_command
+  # An optional local listing. A phone opening /download makes no third-party request.
+  local release="$NYX_DIR/deploy/vps/.release" version sums
+  version="$(sed -n 's/^  "version": "\([0-9.]*\)",$/v\1/p' "$NYX_DIR/package.json")"
+  if [ ! -L "$release" ] && [ "$NYX_REPO" = https://github.com/establishmyass/nyx-sovereign-os.git ] && [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if sums="$(curl -fsL --proto '=https' --proto-redir '=https' --max-time 12 --max-filesize 8000 "https://github.com/establishmyass/nyx-sovereign-os/releases/download/$version/SHA256SUMS.txt")"; then
+      printf '%s\n%s\n' "$version" "$sums" >"$release"
+      chmod 644 "$release"
+    elif [ -f "$release" ] && [ "$(head -n1 "$release")" != "$version" ]; then
+      : >"$release"
+    fi
+  fi
   nyx_step "Building her. This is the longest step, about 2 to 10 minutes"
   if ! bash "$control" build; then
     if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
@@ -253,13 +268,13 @@ nyx_main() {
     nyx_stop "The build failed."
   fi
 
-  if ! bash "$control" is-configured; then
-    if [ -n "${NYX_DOMAIN:-}" ]; then bash "$control" setup --before-start domain "$NYX_DOMAIN" </dev/null || nyx_stop "Her domain could not be saved. Run this again, or set it with: nyx setup domain"; fi
-    if nyx_has_terminal; then
-      nyx_step "Setting her up"
-      bash "$control" setup --before-start </dev/tty || nyx_say "She starts with what is saved."
-    else
-      nyx_say "There is no terminal here to ask you in, so she isn't finished yet."
+  # Keep an existing address. Only a fresh data volume can enable a first sign-in link.
+  if ! bash "$control" has-domain; then
+    # A failed first build may already have written .env. The setup command checks the data volume itself.
+    if [ -n "${NYX_DOMAIN:-}" ]; then
+      bash "$control" setup --before-start --first-install domain "$NYX_DOMAIN" </dev/null || nyx_stop "Set a valid domain with: nyx setup domain"
+    elif nyx_has_terminal; then
+      bash "$control" setup --before-start --first-install domain </dev/tty || nyx_stop "To finish later, run: nyx setup domain"
     fi
   fi
 
@@ -271,9 +286,11 @@ nyx_main() {
     fi
     nyx_stop "Nyx did not start. This shows why: nyx logs"
   fi
-  bash "$control" link
-  nyx_say ""
-  nyx_say "Later on this server: 'nyx setup', 'nyx link', 'nyx firewall', 'nyx update', and 'nyx help' for the rest."
+  if [ -t 1 ] && nyx_has_terminal && [ "${NYX_YES:-}" != 1 ] && [ "${NYX_KEEP_FIREWALL:-}" != 1 ]; then
+    bash "$control" link </dev/tty
+  else
+    bash "$control" link </dev/null
+  fi
 }
 
 nyx_main

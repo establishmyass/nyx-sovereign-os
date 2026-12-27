@@ -32,7 +32,7 @@ describe('@nyx-os/router', () => {
       await llm.complete({ route: 'deepseek/deepseek-flash', messages: [{ role: 'user', content: 'Hi' }] })
       const today = router.dailySummary()
       expect(today).toMatchObject({ day: '2026-12-24', totalInputTokens: 100_000, totalCacheReadTokens: 900_000 })
-      expect(today.totalCostUsd).toBeCloseTo(0.1 * 0.15 + 0.9 * 0.003, 5)
+      expect(today.totalCostUsd).toBeCloseTo(0.1 * 0.3 + 0.9 * 0.006, 5)
       vi.setSystemTime(new Date('2026-12-25T06:01:00Z'))
       expect(router.dailySummary()).toMatchObject({ day: '2026-12-25', totalCostUsd: 0 })
     } finally {
@@ -65,6 +65,79 @@ describe('@nyx-os/router', () => {
     expect(two.totalCacheReadTokens).toBeGreaterThan(10_000)
   })
 
+  it('bills a private trial without chat context and never cools the live provider on rejected credentials', async () => {
+    kernel = new NyxKernel()
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:', dailyBudgetUsd: 2 }))
+    kernel.intercept('llm:stream', async () => { throw new Error('A trial must not borrow chat state.') })
+    let body = ''
+    let heldAtSend = 0
+    const route = 'deepseek/deepseek-flash'
+    const result = await llm.tryRoute(route, { endpoint: {
+      provider: 'deepseek', model: 'deepseek-flash', apiKey: 'private-key', baseUrl: 'https://model.invalid',
+      fetchFn: async (_url, options) => {
+        heldAtSend = router.dailySummary().heldUsd
+        body = String(options?.body)
+        return new Response('rate limit', { status: 429 })
+      },
+    } })
+    expect(result).toMatchObject({ works: false, problem: { kind: 'busy' } })
+    expect(JSON.parse(body)).toMatchObject({ messages: [{ role: 'user', content: 'Say in one short, friendly sentence that you are ready.' }], max_tokens: 8256 })
+    expect(body).not.toContain('private-key')
+    expect(llm.problemOf(route)).toBeUndefined()
+    expect(router.listActiveCooldowns()).toEqual([])
+    expect(heldAtSend).toBeGreaterThan(0)
+    expect(router.dailySummary().heldUsd).toBe(heldAtSend)
+  })
+
+  it('shares one allowance across a goal turn, its helpers, checks and retries before any answer arrives', async () => {
+    kernel = new NyxKernel()
+    kernel.provide('goals', { name: 'goals', get: (id: string) => ({ id, limitUsd: 0.5, usedUsd: 0 }) } as never)
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
+    let calls = 0
+    const route = 'deepseek/deepseek-flash'
+    llm.setDriver('deepseek', async function* () {
+      calls += 1
+      yield { type: 'text-delta', delta: 'Hi' }
+      yield { type: 'usage', usage: { inputTokens: 500, outputTokens: 50, cacheReadTokens: 0 } }
+      yield { type: 'done', routeUsed: route, stopReason: 'end_turn' }
+    })
+    const one = llm.stream({ route, messages: [], sessionId: 'goal:one:turn:1' })
+    await one.next()
+    const blocked = await Promise.allSettled(['turn:1:sub:one', 'check:1', 'turn:2'].map(end => llm.complete({ route, messages: [], sessionId: `goal:one:${end}` })))
+    expect(blocked).toEqual(Array.from({ length: 3 }, () => ({ status: 'rejected', reason: expect.objectContaining({ code: 'GOAL_BUDGET_EXCEEDED' }) })))
+    expect(calls).toBe(1)
+    for await (const _ of one) { /* finish */ }
+    expect(router.goalSpend('one').heldUsd).toBe(0)
+    expect(router.goalSpend('one').chargedUsd).toBeGreaterThan(0)
+    await llm.complete({ route, messages: [], sessionId: 'goal:one:check:1' })
+    expect(calls).toBe(2)
+  })
+
+  it('reserves before sending and keeps an interrupted bill across competing turns', async () => {
+    kernel = new NyxKernel()
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:', dailyBudgetUsd: 0.55 }))
+    let sent = 0
+    llm.setDriver('deepseek', async function* (_endpoint, request) {
+      sent += 1
+      expect(request.maxRetries).toBe(0)
+      expect(request.maxBilledOutputTokens).toBeGreaterThan(0)
+      yield { type: 'text-delta', delta: 'x' }
+    })
+    const ask = { route: 'deepseek/deepseek-flash', messages: [] }
+    const first = llm.stream(ask)[Symbol.asyncIterator]()
+    await first.next()
+    const held = router.dailySummary().heldUsd
+    expect(held).toBeGreaterThan(0.275)
+    await expect(llm.complete(ask)).rejects.toMatchObject({ code: 'MODEL_BUDGET_EXCEEDED' })
+    await first.return?.()
+    expect(router.dailySummary().heldUsd).toBe(held)
+    await expect(llm.complete({ ...ask, route: 'deepseek/unknown' })).rejects.toMatchObject({ code: 'MODEL_PRICE_UNKNOWN' })
+    expect(sent).toBe(1)
+  })
+
   it('stops at the daily limit, but not a plan with a flat rate, and leaves a provider alone after too many requests', async () => {
     kernel = new NyxKernel()
     const tools = new ToolRegistry(kernel)
@@ -88,9 +161,8 @@ describe('@nyx-os/router', () => {
     const say = async (route: string): Promise<string> => (await llm.complete({ route, messages: [{ role: 'user', content: 'hi' }] })).text
     expect(await say('kimi-code/kimi-k3.1-pro')).toBe('hello')
     expect(router.dailySummary()).toMatchObject({ totalCostUsd: 0, totalCalls: 1 })
-    expect(await say('anthropic/claude-opus-5-5')).toBe('hello')
-    expect(router.dailySummary().totalCostUsd).toBeGreaterThan(0.001)
     await expect(say('anthropic/claude-opus-5-5')).rejects.toThrow(/limit for the AI model is used up/)
+    expect(router.dailySummary()).toMatchObject({ totalCostUsd: 0, totalCalls: 1, heldUsd: 0 })
     expect(await say('kimi-code/kimi-k3.1-pro')).toBe('hello')
     router.setDailyBudget(0)
 
@@ -133,7 +205,7 @@ describe('@nyx-os/router', () => {
     }))
 
     expect(resolveModelPricing('glm-coding', 'glm-5.4').inputPerMillion).toBe(0)
-    expect(resolveModelPricing('deepseek', 'deepseek-v4-pro').inputPerMillion).toBe(0.66)
+    expect(resolveModelPricing('deepseek', 'deepseek-v4-pro').inputPerMillion).toBe(1.32)
 
     expect(resolveModelPricing('anthropic', 'claude-opus-5-6')).toMatchObject({ inputPerMillion: 4, outputPerMillion: 20 })
     // One that nobody knows costs as much as the most expensive of its provider. Variants and dates are the same model.

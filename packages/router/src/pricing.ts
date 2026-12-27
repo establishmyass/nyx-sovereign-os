@@ -61,7 +61,7 @@ export function resolveModelPricing(
  * @param outputTokens - completion tokens.
  * @param cacheReadTokens - cached prompt tokens.
  * @param cacheWriteTokens - ephemeral prompt cache creation tokens (billed at 1.25x input rate).
- * @returns estimated cost in USD rounded to 6 decimal places.
+ * @returns estimated cost in USD. Keep sub-microdollar token charges until they are aggregated.
  */
 export function estimateUsageCostUsd(
   rule: ModelPricingRule,
@@ -76,7 +76,7 @@ export function estimateUsageCostUsd(
     + (Math.max(0, outputTokens) / 1_000_000) * rule.outputPerMillion
     + (Math.max(0, cacheReadTokens) / 1_000_000) * rule.cacheReadPerMillion
     + (Math.max(0, cacheWriteTokens) / 1_000_000) * (rule.inputPerMillion * 1.25)
-  return Number(total.toFixed(6))
+  return Number(total.toFixed(12))
 }
 
 /**

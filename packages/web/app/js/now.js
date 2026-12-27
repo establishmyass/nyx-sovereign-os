@@ -1,10 +1,11 @@
 /** What she works on right now, as a strip on the first screen that can be folded. It is gone when nothing runs. */
 
-import { runTitle, tellGoal } from './activity.js'
+import { runTitle } from './activity.js'
 import { call } from './api.js'
 import { helperOf, home, loadHome } from './chats.js'
 import { buzz, h, icon, iconButton, say, toast } from './dom.js'
 import { face } from './face.js'
+import { tellGoal } from './goals.js'
 import { t } from './i18n.js'
 
 /** @typedef {{ kind: 'goal' | 'helper' | 'plan' | 'chat', id: string, title: string, state: 'works' | 'asks' | 'soon', steps: number, done: number, of: number, chat: string, helper: string }} Work */
@@ -35,7 +36,7 @@ function row(work) {
   const steer = async () => {
     const { goals } = await call('/api/activity')
     const goal = goals.find((/** @type {any} */ item) => item.id === work.id)
-    if (goal !== undefined && await tellGoal(goal)) { toast('She takes it up.'); await loadHome() }
+    if (goal !== undefined && await tellGoal(goal)) await loadHome()
   }
   return h('div.with-end', { data: { state: work.state } },
     h('a.row', { href, data: { nav: '1' } },

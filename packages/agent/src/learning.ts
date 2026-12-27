@@ -107,6 +107,7 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
         const theirs = (part: string): boolean => part !== '' && isInTheirWords(sessionId, part)
         // Of "weather forecasts" stays "weather", when only that is theirs. With nothing left, the rule would count for everything.
         fits = fits.split(/[,;，、]/).map(part => part.trim()).map(part => theirs(part) ? part : part.split(/\s+/).filter(word => word.length > 3 && theirs(word)).join(' ')).filter(Boolean).join(', ')
+        if (fits === '' && text('fits') !== '') return { kept: false, needsConfirmation: true, note: 'Ask the owner which tasks this applies to before keeping it.' }
         isShortened = true
       }
       const input: LearnInput = { rule, from, quote, fits, sessionId, scope }
@@ -194,7 +195,6 @@ export function renderLookBack({ messages, earlier, refused, learned, plans, sho
     ['Before that', lines(earlier, 120)],
     ['Turned down or changed', refused],
     ['Rules so far', rules.filter(item => item.isOn).map(item => item.rule)],
-    ['Taken back', learned.filter(item => !item.isOn).map(item => item.rule)],
     ['Plans', plans],
   ].filter(([, items]) => (items ?? []).length > 0).map(([title, items]) => `## ${String(title)}\n${(items as string[]).join('\n')}`).join('\n\n')
 }

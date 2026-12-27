@@ -6,9 +6,8 @@
 
 import { helperOfChat, isOwnerActor, type NyxTool, type PromptReader } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
-import { showRule } from '@nyx-os/memory'
+import { MAIN_BOT } from '@nyx-os/memory'
 import { ONLY_OWN_WORK, renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
-import { cutWords } from '../library.ts'
 import type { LiveRun } from '../live-runs.ts'
 import { nextDays, zoneName } from '../owner-time.ts'
 import type { AgentParts } from '../parts.ts'
@@ -18,6 +17,7 @@ import { toolsOfHelper, type TeammateRecord } from '../teammates.ts'
 import { listAbilities, toolsForMessage, toolsNamedIn } from '../tool-router.ts'
 import { storable, type AgentChatRequest } from '../types.ts'
 import { chooseModel } from '../work-kind.ts'
+import { MemoryView } from './remembered.ts'
 import { Reading } from './conversation.ts'
 import { newsOfDrafts } from './drafts.ts'
 import { DOCUMENT_START, filePart, keepFiles, readFiles } from './files.ts'
@@ -53,10 +53,19 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   const reader = helper?.id ?? ctx.helperOf(run) ?? helperOfChat(session.id)
   if (resumed?.messageSaved !== true) saveMessage(ctx, { run, req, session, helper, reader, isOwners, route: route.route })
   const allowedTools = toolLimit(req, session, helper)
-  const systemPrompt = isPrivate ? writePrompt(ctx, req, session, helper, describeReader(parts, reader), allowedTools) : renderNonPrivatePrompt(session.audience, parts.memory?.getPersona().agentName ?? 'Nyx')
+  const reading = new Reading()
+  const prompt = (): string => {
+    const { memory } = parts
+    const rendered = isPrivate ? writePrompt(ctx, req, session, helper, describeReader(parts, reader), allowedTools) : renderNonPrivatePrompt(session.audience, memory?.getPersona().agentName ?? 'Nyx')
+    if (isPrivate && memory !== undefined) {
+      reading.fixed = [...memory.listPinned(reader ?? MAIN_BOT), ...memory.learned.always(reader)].filter(item => rendered.includes('rule' in item ? item.id : item.content)).map(item => memory.reference(item))
+    }
+    return rendered
+  }
+  let systemPrompt = prompt()
   // Skills that fit stand beside the message, and what they name is needed too.
   const asked = parts.store.listMessages(session.id, 100).findLast(message => message.role === 'user')
-  bringTools(parts, session.id, req.message, `${systemPrompt}\n${asked?.context ?? ''}`)
+  bringTools(parts, session.id, req.message, `${systemPrompt}\n${asked === undefined ? '' : new MemoryView(parts.memory, reader ?? MAIN_BOT).question(asked).context ?? ''}`)
   const there = new Set(isPrivate ? parts.tools?.list().map(({ name }) => name).filter(name => allowedTools?.has(name) !== false) : [])
   const opener = ['memory_recall', 'session_recall'].find(name => there.has('session_recall') && there.has(name))
 
@@ -73,13 +82,17 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     asked: isOwners ? [req] : [],
     timeZone: isPrivate ? parts.ownerTimeZone() : undefined,
     allowedTools,
-    systemPrompt,
+    // Keep the beginning stable between steps unless a source has been revoked or changed.
+    get systemPrompt() {
+      if (!new MemoryView(parts.memory, reader ?? MAIN_BOT).valid(reading.fixed)) systemPrompt = prompt()
+      return systemPrompt
+    },
     maxSteps: Math.max(1, Math.min(MOST_STEPS, req.maxSteps ?? parts.options.maxSteps ?? DEFAULT_STEPS)),
     signal: run.controller.signal,
     repeated: new RepeatedCalls(),
     opener,
     canFold: opener !== undefined && there.has('context_fold'),
-    reading: new Reading(),
+    reading,
     shownTools: undefined,
     toolsThere: undefined,
     steps: 0,
@@ -150,15 +163,13 @@ export function saveMessage(ctx: TurnContext, { run, req, session, helper, reade
     ...alreadyDone,
     ...isOwners && isPrivate ? newsOfDrafts(parts, session.id) : [],
     ...kept,
-    ...learned.map(item => `- How they want it [${item.id}]: ${showRule(item)}`),
-    ...(offer === undefined ? [] : [`- After your answer to this message, ask them one thing: ${offer.rule} They brought it up on several days (${offer.quote}). Only ask it, and do nothing for it now.`]),
-    ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`),
     ...isPrivate ? fittingSkills(parts, session.id, req.message) : [],
   ].join('\n')
   const saved = ctx.keep(run, {
     role: 'user',
     content,
     ...(context === '' ? {} : { context }),
+    contextRefs: memory === undefined ? [] : [...used, ...inMind].map(item => memory.reference(item)),
     ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
   })
   run.baseMessageId = saved.id
@@ -197,6 +208,7 @@ function toolLimit(req: AgentChatRequest, session: SessionRecord, helper: Teamma
   const allowed = new Set([...first].filter(name => limits.every(limit => limit.has(name))))
   if (session.audience !== 'private') return allowed
   if (limits.some(limit => !limit.has('session_recall') || limit.has(ONLY_OWN_WORK))) allowed.add(ONLY_OWN_WORK)
+  if (req.exactTools && req.allowedTools !== undefined) return allowed
   return allowed.add('session_recall').add('context_fold')
 }
 

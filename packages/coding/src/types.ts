@@ -15,11 +15,15 @@ export interface CodingJob {
   readonly task: string
   /** The chat that it was given in. */
   readonly sessionId: string
+  /** Stay linked to the chat that originally delegated the job, even after a follow-up. */
+  readonly origin: string
   readonly state: JobState
   /** What the agent said at the end, or why it ended. Words of a stranger. */
   readonly report: string
   /** The branch with the work. Empty when nothing changed, or as long as it isn't back. */
   readonly branch: string
+  /** Exact commit brought back, even if the branch moves later. */
+  readonly commit: string
   /** What changed, file by file. */
   readonly changed: string
   /** What is worth knowing beside it, such as a step that was refused. */

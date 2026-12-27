@@ -3,6 +3,7 @@
  * @module @nyx-os/web/library-routes
  */
 
+import { createHash } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { extname } from 'node:path'
 import { pipeline } from 'node:stream'
@@ -81,6 +82,26 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     get('/api/library/file', async (url, res) => {
       const file = await agent().openFile(url.searchParams.get('path') ?? '').catch(() => undefined)
       if (file === undefined) { writeJson(res, 404, { ok: false, error: 'This file is gone.' }); return }
+      // Serve the bytes we checked, even if the workspace changes during this request.
+      const expected = url.searchParams.get('sha256')
+      let checked: Buffer | undefined
+      if (expected !== null) {
+        try {
+          const chunks: Buffer[] = []
+          let size = 0
+          if (file.size <= 0 || file.size > 32 * 1024 * 1024) throw new Error('File size changed.')
+          for await (const chunk of file.content as AsyncIterable<Buffer>) {
+            size += chunk.length
+            if (size > file.size) throw new Error('File grew during read.')
+            chunks.push(chunk)
+          }
+          checked = Buffer.concat(chunks)
+          if (size !== file.size || createHash('sha256').update(checked).digest('hex') !== expected) throw new Error('File changed.')
+        } catch {
+          writeJson(res, 409, { ok: false, error: 'This file changed since the check. Open the current copy in the Library.' })
+          return
+        } finally { file.content.destroy() }
+      }
       const type = SHOWN[extname(file.name).toLowerCase()]
       res.writeHead(200, {
         'content-type': type ?? 'application/octet-stream', 'content-length': file.size, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'SAMEORIGIN',
@@ -88,7 +109,8 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
         // A browser's own viewer for PDF doesn't work in a sandbox. It runs nothing with the sign-in of this server.
         ...(type === 'application/pdf' ? {} : { 'content-security-policy': PAGE_CSP }),
       })
-      pipeline(file.content, res, () => undefined)
+      if (checked !== undefined) res.end(checked)
+      else pipeline(file.content, res, () => undefined)
     }),
     post('/api/library/tracker', (body) => {
       const id = text(body.id)

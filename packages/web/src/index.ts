@@ -75,6 +75,8 @@ const LINK_IS_OVER = '<!doctype html><html lang="en"><meta charset="utf-8"><meta
 
 /** An alert about something that she wrote leads to the chat where it stands. */
 const chatOf = (tags: readonly string[] | undefined): string | undefined => {
+  const job = tags?.find(tag => /^coding:job_[a-f0-9]{8}$/.test(tag))
+  if (job !== undefined) return `/settings?page=coding&job=${encodeURIComponent(job.slice(7))}`
   const chat = tags?.find(tag => tag.startsWith('chat:'))
   return chat === undefined ? undefined : `/?chat=${encodeURIComponent(chat.slice(5))}`
 }

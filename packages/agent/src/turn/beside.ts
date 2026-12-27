@@ -5,6 +5,7 @@
  * @module @nyx-os/agent/turn/beside
  */
 
+import { recallSources, sourcesOf } from './remembered.ts'
 import type { AgentChatRequest } from '../types.ts'
 import { bringTools, saveMessage } from './prepare.ts'
 import type { OpenStep, Turn, TurnContext } from './turn.ts'
@@ -59,9 +60,11 @@ function bringResults(ctx: TurnContext, turn: Turn): void {
     const { outcome } = step
     if (outcome === undefined) continue
     const call = { ...step.call, id: laterName(step.callId) }
-    ctx.keep(run, { role: 'assistant', content: '', toolCalls: [call], routeUsed: turn.routeUsed })
+    const source = ctx.parts.store.getMessage(Number(step.callId.split(':')[0]))
+    const contextRefs = sourcesOf([source ?? {}, { contextRefs: recallSources(ctx.parts, call.name, outcome.output) }])
+    ctx.keep(run, { role: 'assistant', content: '', toolCalls: [call], contextRefs, routeUsed: turn.routeUsed })
     ctx.publish(run, req, { type: 'tool-start', call })
-    ctx.keep(run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: outcome.output, ...(outcome.files.length > 0 ? { attachments: outcome.files } : {}) })
+    ctx.keep(run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: outcome.output, contextRefs, ...(outcome.files.length > 0 ? { attachments: outcome.files } : {}) })
     ctx.publish(run, req, { type: 'tool-end', call, ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })
   }
 }

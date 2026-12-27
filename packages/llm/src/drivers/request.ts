@@ -16,8 +16,9 @@ const NEXT_SIGN_MS = 300_000
 /** Most models think before they answer, and the providers count that towards the limit. So the limit gets room for it. */
 const ROOM_TO_THINK = 8000
 
-export function answerLimit({ baseUrl }: ResolvedEndpoint, { maxTokens }: LlmStreamRequest): number | undefined {
-  return maxTokens === undefined || !/^https:\/\//i.test(baseUrl) ? maxTokens : maxTokens + ROOM_TO_THINK
+export function answerLimit({ baseUrl }: ResolvedEndpoint, { maxTokens, maxBilledOutputTokens }: LlmStreamRequest): number | undefined {
+  const wanted = maxTokens === undefined || !/^https:\/\//i.test(baseUrl) ? maxTokens : maxTokens + ROOM_TO_THINK
+  return maxBilledOutputTokens === undefined ? wanted : Math.min(wanted ?? maxBilledOutputTokens, maxBilledOutputTokens)
 }
 
 const reasonOf = (error: unknown): string => error instanceof Error ? error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message : String(error)

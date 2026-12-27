@@ -3,7 +3,7 @@
 import { helperOf } from './chats.js'
 import { h, icon, iconButton, siteOf, toast } from './dom.js'
 import { face } from './face.js'
-import { locale, t } from './i18n.js'
+import { isZh, locale, t } from './i18n.js'
 import { copy, markdown } from './markdown.js'
 import { draftSlot } from './drafts.js'
 import { learnedLine } from './learned.js'
@@ -431,6 +431,9 @@ export function renderMessages(messages, { helper = '', onEdit, onAgain, onCorre
       if (message.helperId !== helper) turn.by(message.helperId)
       turn.addText(message.content)
       close(message.createdAt)
+      if (/^job_[a-f0-9]{8}$/.test(message.fromWork)) {
+        out.push(h('a.made', { href: `/settings?page=coding&job=${encodeURIComponent(message.fromWork)}`, data: { nav: '1' } }, icon('terminal'), isZh() ? '查看代码改动与测试状态' : 'Review changes and test status', icon('arrow')))
+      }
     } else if (message.role === 'assistant') {
       answerId = message.id
       lastAnswer = turn

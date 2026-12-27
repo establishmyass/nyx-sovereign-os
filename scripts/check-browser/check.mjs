@@ -17,12 +17,14 @@ import { startPages } from './pages.mjs'
 
 const wait = ms => new Promise((done) => { setTimeout(done, ms) })
 const folder = mkdtempSync(join(tmpdir(), 'nyx-check-browser-'))
-const chrome = spawn(process.argv[2] ?? 'google-chrome', ['--headless=new', '--remote-debugging-port=9333', `--user-data-dir=${join(folder, 'profile')}`, '--no-first-run', '--no-sandbox', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' })
+// The invalid-domain case must exercise a DNS failure even on networks with a catch-all error page.
+const debugging = 9387
+const chrome = spawn(process.argv[2] ?? 'google-chrome', ['--headless=new', `--remote-debugging-port=${debugging}`, '--host-resolver-rules=MAP nobody.invalid ~NOTFOUND', `--user-data-dir=${join(folder, 'profile')}`, '--no-first-run', '--no-sandbox', '--window-size=1280,900', 'about:blank'], { stdio: 'ignore' })
 const web = await startPages()
 const vault = new CredentialsVault({ homeDir: folder })
 const settings = new SettingsStore()
 const logins = new LoginBook(() => vault, () => settings)
-const connect = () => new HerBrowser({ address: { url: 'http://127.0.0.1:9333' }, workspace: () => new LocalWorkspace({ root: folder }), logins, settings: () => settings })
+const connect = () => new HerBrowser({ address: { url: `http://127.0.0.1:${debugging}` }, workspace: () => new LocalWorkspace({ root: folder }), logins, settings: () => settings })
 const browser = connect()
 const tool = createBrowserTool(browser, { handOver: async () => { await browser.input({ kind: 'text', text: 'by hand', tab: (await browser.frame()).tab }); return true } })
 
@@ -50,7 +52,7 @@ if (process.env.NYX_TRACE) {
   const { hear } = browser
   browser.hear = (method, params, session) => { if (!/Network|consoleAPI|lifecycle/.test(method)) console.log('   <', method, JSON.stringify(params).slice(0, 260)); hear.call(browser, method, params, session) }
 }
-for (let i = 0; i < 40 && !(await fetch('http://127.0.0.1:9333/json/version').then(() => true, () => false)); i += 1) await wait(500)
+for (let i = 0; i < 40 && !(await fetch(`http://127.0.0.1:${debugging}/json/version`).then(() => true, () => false)); i += 1) await wait(500)
 
 await check('she fills in a form with every kind of field, and is asked before she orders', async () => {
   let said = await use({ op: 'open', url: `${web.here}/form` })

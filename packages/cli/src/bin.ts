@@ -59,9 +59,35 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
   const homeDir = resolveHome(argv)
   const kernel = new NyxKernel()
   kernel.provide('vault', new CredentialsVault({ homeDir }))
-  const auth = await kernel.mount(new NyxAuthService({ dbPath: join(homeDir, 'state', 'auth.sqlite') }))
+  const auth = await kernel.mount(new NyxAuthService({
+    dbPath: join(homeDir, 'state', 'auth.sqlite'),
+    publicOrigin: () => publicUrl(homeDir, '127.0.0.1', 3080),
+    ...(process.env.NYX_CLAIM_DIR ? { claimDirectory: process.env.NYX_CLAIM_DIR } : {}),
+  }))
   try {
     switch (argv[1] ?? 'status') {
+      case 'first-link': {
+        // sovereignctl also checks the host terminal before allocating a pty for this process.
+        if (!process.stdout.isTTY || !process.stdin.isTTY) throw new Error('Use nyx link in a private terminal.')
+        const address = publicUrl(homeDir, '127.0.0.1', 3080)
+        if (argv[2] !== address) throw new Error('Her address changed. Run nyx link again.')
+        const link = auth.firstLink()
+        if (link === undefined) {
+          console.log(`${address}/`)
+          if (!auth.isSetUp) console.log('Choose your password in the server terminal with nyx setup password.')
+        } else {
+          console.log('Private, for 10 minutes. Do not share, record or sync your clipboard.')
+          console.log(link)
+        }
+        return
+      }
+      case 'revoke-link':
+        auth.revokeFirstLink()
+        console.log('Any outstanding first sign-in link has been revoked.')
+        return
+      case 'close-first-install':
+        auth.closeFirstInstall()
+        return
       case 'status':
         console.log(auth.isSetUp
           ? `Set up. ${auth.listDevices().length} device(s) signed in, ${auth.recoveryCodesLeft()} recovery code(s) left.`
@@ -206,7 +232,7 @@ async function main(): Promise<void> {
     })
     const [part, value] = argv.slice(1).filter((word, index, all) => !word.startsWith('--') && all[index - 1] !== '--home')
     try {
-      await runSetup({ homeDir, ...(part === undefined ? {} : { part }), ...(value === undefined ? {} : { value }) })
+      await runSetup({ homeDir, firstInstall: part === 'domain' && argv.includes('--first-install'), ...(part === undefined ? {} : { part }), ...(value === undefined ? {} : { value }) })
       if (!argv.includes('--no-hint')) console.log(`Start her with: ${nyx} up${home}\nThen open the address that she shows, and sign in.`)
     } catch (error) {
       if (!(error instanceof SetupStopped || error instanceof SetupProblem)) throw error
@@ -398,7 +424,7 @@ async function main(): Promise<void> {
     const url = publicUrl(os.homeDir, displayHost, actualPort)
     console.log(os.auth.isSetUp
       ? `Open Nyx: ${url}/`
-      : 'She has no owner yet. Stop her, choose your password with "nyx setup", and start her again.')
+      : 'She has no owner yet. Use "nyx link" on your server or choose a password with "nyx setup password" while she is stopped.')
     console.log(`Healthcheck: http://${displayHost}:${actualPort}/api/health`)
     for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`Note: ${line}`)
     if (router !== undefined) watchWayOut(router, (title, body, urgency) => { void os.pulse.notify({ title, body, urgency, source: 'way-out' }).catch(() => undefined) }, Number(process.env.NYX_EGRESS_LOOK_MS ?? 30_000))

@@ -106,3 +106,15 @@ export function secretField(props, isHidden = true) {
 
 /** What stands in a list that has nothing yet. @param {unknown} words */
 export const nothing = words => h('p.none', {}, words)
+
+/** Ideas stay optional, even on the first empty chat. @param {(text: string) => void} choose */
+export function starters(choose) {
+  if (localStorage.getItem('nyx.starters') === 'off') return ''
+  const hide = () => {
+    localStorage.setItem('nyx.starters', 'off')
+    document.querySelectorAll('.starters.welcome-ideas').forEach(group => group.remove())
+  }
+  const ideas = ['What can you do for me?', 'Help me organize a rough idea']
+  return h('div.starters.welcome-ideas', {}, ideas.map(text => h('button', { type: 'button', onclick: () => choose(t(text)) }, text)),
+    iconButton('close', 'Hide suggestions', hide, '.close-ideas'))
+}

@@ -8,6 +8,14 @@ import type { MemoryScope } from './scopes.ts'
 
 export type { MemoryScope }
 
+/** A link into the append-only version log. Conversation data contains no copy of the source words. */
+export interface MemoryReference {
+  readonly kind: 'memory' | 'rule'
+  readonly id: string
+  readonly version: number
+  readonly scope: MemoryScope
+}
+
 /** Branded identifier of one stored memory entry. */
 export type MemoryId = Branded<'MemoryId'>
 

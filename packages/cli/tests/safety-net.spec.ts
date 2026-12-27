@@ -188,6 +188,7 @@ describe('when something goes wrong', () => {
     await os.goals.workOnce(goal.id)
     await os.goals.workOnce(goal.id, later(2))
     expect(os.goals.need(goal.id).status).toBe('active')
+    expect(os.router.goalSpend(goal.id)).toEqual({ chargedUsd: 0, heldUsd: 0 })
     await os.goals.workOnce(goal.id, later(8))
     expect(os.goals.need(goal.id).status).toBe('asking')
     expect(alerts).toHaveLength(1)

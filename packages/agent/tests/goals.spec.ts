@@ -53,7 +53,7 @@ describe('goals', () => {
     alerts = []
     isReady = true
     takenUp = []
-    check = () => 'I opened both.\nMET: menu.md and list.md are there'
+    check = () => 'I opened both.\nMET: both items are there'
     await boot()
   })
   afterEach(async () => {
@@ -167,23 +167,42 @@ describe('goals', () => {
     expect((await goals.workOnce()).outcome).toBe('asks')
     expect(count).toBe(2)
     expect(goals.need(id)).toMatchObject({ question: 'limit' })
-    expect(goals.need(id).why).toContain('it may take up to $1.30 in all')
-    // As much again, and not the usual sum for one that has less.
+    const beforeEdit = goals.need(id).revision
+    goals.answer(id, 'Use a table')
+    expect(goals.need(id)).toMatchObject({ status: 'asking', question: 'limit', limitUsd: 0.5, wish: expect.stringContaining('Use a table') })
     goals.answer(id)
-    expect(goals.need(id).limitUsd).toBeCloseTo(1.3)
+    expect(goals.need(id).limitUsd).toBe(0.5)
+    expect(() => goals.setLimit(id, 1.5, beforeEdit)).toThrow(/changed/)
+    const reviewed = goals.need(id).revision
+    expect(() => goals.setLimit(id, 0.2, reviewed)).toThrow(/spent and pending/)
+    goals.setLimit(id, 1.5, reviewed)
+    expect(goals.need(id)).toMatchObject({ status: 'asking', limitUsd: 1.5 })
+    expect(() => goals.setLimit(id, 2, reviewed)).toThrow(/changed/)
+    goals.answer(id)
     expect((await goals.workOnce()).outcome).toBe('went-on')
-    goals.setLimit(id, 1)
-    expect((await goals.workOnce()).outcome).toBe('asks')
-    // A sum of their own is the owner's word too, and "go on" after it doesn't lift that.
-    goals.setLimit(id, 1.1)
-    expect(goals.need(id)).toMatchObject({ status: 'asking', why: expect.stringContaining('$2.30') })
-    goals.setLimit(id, 1.5)
-    expect(goals.need(id)).toMatchObject({ status: 'active', limitUsd: 1.5 })
-    goals.answer(id)
     expect(goals.need(id).limitUsd).toBe(1.5)
-    expect(() => goals.setLimit(id, Number.NaN)).toThrow('number')
+    expect(() => goals.setLimit(id, Number.NaN, goals.need(id).revision)).toThrow('number')
+    expect(goals.need(begin({ limitUsd: 0.01 })).limitUsd).toBe(0.01)
     // She can ask for less than usual, and never for more.
     expect(goals.need(begin({ limitUsd: 500 })).limitUsd).toBe(3)
+  })
+
+  it('keeps missing evidence and the review after restart instead of declaring success', async () => {
+    const id = begin({ wish: 'Write menu.md and list.csv' })
+    work = async (_turn, update) => { await update({ state: 'done', text: 'Everything is ready.' }); return '' }
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(alerts).toMatchObject([{ title: 'Needs you: Popup' }])
+    await kernel.shutdown()
+    await boot()
+    expect(goals.need(id)).toMatchObject({
+      status: 'asking', question: 'unverified', result: '',
+      receipt: { missing: ['menu.md', 'list.csv'], files: [], review: 'both items are there' },
+    })
+    const { revision } = goals.need(id)
+    goals.review(id, revision, 'revise', 'Try again')
+    await kernel.shutdown()
+    await boot()
+    expect(goals.previousReceipts(id)).toMatchObject([{ revision, missing: ['menu.md', 'list.csv'], review: 'both items are there' }])
   })
 
   it('waits without a turn until the time that she said', async () => {

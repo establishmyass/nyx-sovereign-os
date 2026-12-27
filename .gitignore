@@ -5,6 +5,7 @@ dist/
 coverage/
 .nyx-data/
 deploy/vps/backups/
+deploy/vps/.release
 .DS_Store
 .nyx-artifacts/
 .nyx-skills/

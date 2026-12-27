@@ -1,6 +1,6 @@
 /**
- * Try the one line setup the way the owner does: sign in to a new server with SSH, paste the line, set her domain, the
- * password and the authenticator app in the terminal, open her at the domain, restart the server and run the line again.
+ * Sign in to a new server with SSH, paste the line, set her domain, then set the password and the authenticator app
+ * over HTTPS. Restart the server and run the line again. An upgrade uses the previous installer and preserves the owner.
  * All the while it looks from outside at which ports are open.
  *
  * GitHub's checks run it against a new Ubuntu or Debian with nothing on it (see `server.sh`). It fills that server
@@ -65,7 +65,8 @@ async function talk(command, steps, seconds = 60) {
   let ended
   for (const stream of [terminal.stdout, terminal.stderr]) {
     stream.setEncoding('utf8')
-    stream.on('data', (part) => { written += part; process.stdout.write(part) })
+    // A private link and older terminal recovery codes can be split across chunks. Never echo this in CI.
+    stream.on('data', (part) => { written += part })
   }
   terminal.on('close', (code) => { ended = code })
   for (const [words, answer] of steps) {
@@ -198,12 +199,13 @@ try {
   const ESC = { key: '\x1b' }
   let secret = ''
   let usedStep = 0
-  // Neither the domain nor the password can be left out, and everything else can.
-  const setup = [
-    ['[01/07]', () => undefined],
+  const domainOnly = [
     ['Your domain', ''], ['She needs a domain here', () => undefined],
     ['Your domain', 'my server'], ['type only the hostname', async () => { await prepareDomain() }],
     ['Your domain', DOMAIN], ['leads nowhere yet', () => undefined], ['Look again?', { key: 'n' }],
+  ]
+  const setup = [
+    ['[01/07]', () => undefined], ...domainOnly,
     ['Choose a password', ''], ['She needs a password', () => undefined],
     ['Choose a password', PASSWORD], ['The same password again', PASSWORD],
     ['The six digits', (screen) => {
@@ -218,7 +220,7 @@ try {
   let shownAtTheEnd = await talk(line, [
     ['Go on? [Y/n]', 'perhaps'],
     ['Please type y or n.', 'y'],
-    ...(kind === 'older' ? sixQuestions : setup),
+    ...(kind === 'older' ? sixQuestions : domainOnly),
     ...(kind === 'new' ? [['[close/keep]', 'what?'], ['Please type close or keep.', 'close']] : []),
     ...(kind === 'other-ssh-port' ? [['[close/keep]', 'keep']] : []),
   ], 1200)
@@ -243,8 +245,12 @@ try {
     check(run('docker exec -u 10003 sovereign-workspace sh -c "cat /data/sovereign/workspace/trip/plan.md; test -O /workspace/trip/plan.md && echo hers"').trim() === 'Lisbon\nhers'
       && run('docker exec sovereign-agent sh -c "test -e /data/sovereign/workspace || echo gone"').trim() === 'gone', 'and her files move into her workspace')
   }
-  check(shownAtTheEnd.includes('NYX IS READY') && shownAtTheEnd.includes(`${HOME}/`) && !shownAtTheEnd.includes('Not finished yet'), 'it ends with her address, which opens')
-  check(!shownAtTheEnd.includes(PASSWORD) && shownAtTheEnd.match(/[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}/g)?.length === 10, 'the password never stands on the screen, and the ten recovery codes do')
+  check(shownAtTheEnd.includes('Open your Nyx') && shownAtTheEnd.includes(`${HOME}/`) && shownAtTheEnd.includes('Scan to download the app'), 'it ends with her address and a public download QR')
+  const token = /\/#claim=([\w-]{43})/.exec(shownAtTheEnd)?.[1] ?? ''
+  const codesShown = shownAtTheEnd.match(/[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}/g)?.length ?? 0
+  check(!shownAtTheEnd.includes(PASSWORD) && (kind === 'older'
+    ? !token && codesShown === 10
+    : token && !codesShown && !shownAtTheEnd.includes('Choose a password') && !shownAtTheEnd.includes('AI provider')), 'only a new interactive install offers a private link')
   await checkPorts('with a domain', 80, 443)
   check(execFileSync('ssh', [...SSH, `${user}@fd77::2`, 'echo ready'], { encoding: 'utf8' }).includes('ready'), 'and SSH lets the owner in, by IPv6 too')
   const shown = run('nyx firewall')
@@ -257,12 +263,26 @@ try {
 
   // ── The first sign-in ──
   check(await visit(DOMAIN, root) === 200, 'a phone gets her sign-in at the domain, with a certificate it can trust')
-  while (totpStep() <= usedStep) await wait(500)
-  const signedIn = await call('/api/auth/sign-in', { password: PASSWORD, code: totpCode(secret, totpStep()), deviceName: 'First device' })
+  let signedIn
+  if (kind === 'older') {
+    while (totpStep() <= usedStep) await wait(500)
+    signedIn = await call('/api/auth/sign-in', { password: PASSWORD, code: totpCode(secret, totpStep()), deviceName: 'First device' })
+  } else {
+    const unattended = run('nyx link')
+    check(unattended.includes(HOME) && !unattended.includes('#claim='), 'noninteractive output contains only a public address')
+    const download = await call('/download')
+    check(download.status === 200 && !download.text.includes(token) && !download.headers['set-cookie'], 'the download page contains no sign-in information')
+    const offer = await call('/api/auth/claim/start', { token })
+    check(offer.status === 200, 'the private link still works after a public visit')
+    signedIn = await call('/api/auth/claim/finish', { token, draftId: offer.data.draftId, password: PASSWORD, code: totpCode(offer.data.secret, totpStep()) })
+    check(signedIn.data.recoveryCodes?.length === 10 && (await call('/api/auth/claim/start', { token })).status === 403, 'the owner gets ten recovery codes and the link no longer works')
+    check(!run('docker logs sovereign-agent 2>&1; docker logs sovereign-caddy 2>&1').includes(token), 'the private link stays out of server logs')
+  }
   cookie = /nyx_session=[^;]+/.exec(String(signedIn.headers['set-cookie'] ?? ''))?.[0] ?? ''
-  check(cookie !== '', 'the password and the code from the terminal sign in', signedIn.text)
-  check((await call('/api/setup/notice')).data.notice?.step === 'model', 'the app says that only the AI model is missing')
-  check((await call('/api/setup')).data.isFinished === true, 'and it doesn\'t set her up a second time')
+  check(cookie !== '', 'the password and authenticator sign the owner in')
+  const notice = (await call('/api/setup/notice')).data
+  check(notice.notice?.step === 'model' && notice.first === (kind !== 'older'), 'only first-time owners get the model introduction')
+  if (kind !== 'older') await call('/api/setup/you', { ownerTitle: 'Sam' })
   check((await call('/api/crew')).data.playbooks?.length === 8, 'she has the ready skills from the start')
   check((await call('/api/nyx')).data.models.dailyLimitUsd === (kind === 'older' ? 4 : 0), 'and no daily limit, unless the owner set one')
 
@@ -280,7 +300,9 @@ try {
   await wait(300)
   telegram.write(4242, `/start ${startCode}`)
   const waited = await waitTelegram
-  check(waited.status === 200 && waited.data.step?.state === 'works', 'the app pairs Telegram and greets the owner', waited.text)
+  check(waited.status === 200 && String(waited.data.owner?.id) === '4242' && !waited.data.step, 'the app asks which Telegram account to trust')
+  const confirmed = await call('/api/setup/telegram/confirm', { id: paired.data.id, account: waited.data.owner.id })
+  check(confirmed.data.step?.state === 'works', 'only after confirmation the app pairs Telegram and greets the owner')
   check(run(`docker logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
   const { data: nyx } = await call('/api/nyx')
   check(nyx.persona.ownerTitle === 'Sam' && nyx.models.dailyLimitUsd === 4 && nyx.policy.find(({ id }) => id === 'messages').choice === 'ask', 'the app shows the answers', nyx)
@@ -322,7 +344,7 @@ try {
   // "nyx update" works with the command from back then, and only the line heals it.
   if (kind === 'older') run('chmod a-x /opt/nyx/deploy/vps/sovereignctl')
   const again = await talk(kind === 'older' ? 'NYX_REPO=/srv/nyx.git NYX_BRANCH=main bash /opt/nyx/install.sh' : line, [['Go on? [Y/n]', '']], 1200)
-  check(again.includes('Backup created') && !again.includes('call you') && !again.includes('AI provider') && !again.includes('Your domain'), 'the line updates her, and asks nothing again')
+  check(again.includes('Backup created') && !again.includes('#claim=') && !again.includes('call you') && !again.includes('AI provider') && !again.includes('Your domain'), 'the line updates her, and asks nothing again')
   check(run('test -x /opt/nyx/deploy/vps/sovereignctl && nyx help').includes('Looks after Nyx'), 'and the command nyx works')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')
@@ -347,7 +369,7 @@ try {
   await untilPorts('The closing of the web ports')
   await checkPorts('without a domain')
   check(run('nyx link').includes('Missing: a domain') && run('nyx firewall').includes('closed, until she has a domain'), 'and the server says that she needs one')
-  check(run(`nyx setup domain ${DOMAIN}`).includes('NYX IS READY'), 'one command gives it back')
+  check(run(`nyx setup domain ${DOMAIN}`).includes('Open your Nyx'), 'one command gives it back')
   await untilPorts('The opening of the web ports', 80, 443)
   // The app tries her address from inside of her container, so it has to know the name too.
   run(`echo "${server} ${DOMAIN}" >> "$(docker inspect -f "{{.HostsPath}}" sovereign-agent)"`)

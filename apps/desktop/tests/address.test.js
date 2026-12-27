@@ -34,6 +34,12 @@ test('opens only web and mail links outside', () => {
   for (const url of ['file:///etc/passwd', 'smb://host/share', 'javascript:alert(1)', 'ssh://host', 'https://example.com/\r\nbad', 'x']) assert.ok(!mayOpenOutside(url), url)
 })
 
+test('a first sign-in fragment never becomes a server setting or an external link', () => {
+  const link = 'https://nyx.example.com/#claim=sample'
+  assert.equal(readServerAddress(link), 'https://nyx.example.com')
+  assert.equal(mayOpenOutside(link), false)
+})
+
 test('takes only shortcuts that leave typing alone', () => {
   for (const shortcut of ['Control+Alt+N', 'Super+Space', 'Alt+F2', 'Control+Shift+1']) assert.ok(isShortcut(shortcut), shortcut)
   for (const shortcut of ['N', 'Shift+N', 'Control+', 'Control+Control+N', 'Hyper+N', 'Control+Alt+Enter', 5, undefined]) assert.ok(!isShortcut(shortcut), String(shortcut))

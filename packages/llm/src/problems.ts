@@ -8,6 +8,7 @@ import { findProviderPreset } from './catalog.ts'
 import { LlmHttpError } from './types.ts'
 
 export type LlmProblemKind =
+  | 'budget'
   | 'no-key'
   | 'refused-key'
   | 'no-credit'

@@ -72,11 +72,15 @@ export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max'
 
 export interface LlmStreamRequest {
   readonly route: string
+  /** An explicit single-model selection never probes alternative model names. */
+  readonly exactModel?: boolean
   readonly fallbackRoute?: string
   readonly messages: readonly LlmMessage[]
   readonly systemPrompt?: string
   readonly tools?: readonly NyxToolSchema[]
   readonly maxTokens?: number
+  /** Includes reasoning. The router has reserved no more than this. */
+  readonly maxBilledOutputTokens?: number
   readonly temperature?: number
   readonly reasoningEffort?: ReasoningEffort
   readonly purpose?: 'interactive' | 'auxiliary'

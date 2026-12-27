@@ -1,8 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { rmSync } from 'node:fs'
-import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BIN, Outside, type Json } from './outside/support/nyx.ts'
 
@@ -12,23 +10,25 @@ describe('the first start of her program', () => {
   afterEach(async () => { await nyx.end() })
   const skills = async (): Promise<string[]> => ((await nyx.get('/api/crew')).playbooks as Json[]).map(item => String(item.name))
 
-  it('brings the ready skills once, and never brings back one that the owner deleted', async () => {
+  it('keeps ready skills in the catalog until picked, and respects deletion across restarts', async () => {
     await nyx.start()
-    expect(await skills()).toHaveLength(8)
+    expect(await skills()).toEqual([])
+    expect((await nyx.get('/api/crew')).picks).toHaveLength(8)
+    await nyx.post('/api/crew/skill/take', { id: 'trip' })
+    expect(await skills()).toEqual(['Plan a trip'])
     await nyx.post('/api/crew/playbook/forget', { id: 'plan-a-trip' })
     await nyx.stop()
     await nyx.start()
-    expect(await skills()).toHaveLength(7)
-    expect(await skills()).not.toContain('Plan a trip')
+    expect(await skills()).toEqual([])
   }, 30_000)
 
-  it('brings the rest of the ready skills when the very first start was cut off', async () => {
+  it('keeps an existing selection intact if its old first start was cut off', async () => {
     await nyx.start()
+    await nyx.post('/api/crew/skill/take', { id: 'day' })
     await nyx.stop()
-    for (const name of ['plan-a-trip', 'plan-my-day']) rmSync(join(nyx.home, 'skills', name), { recursive: true })
     nyx.forget('readySkillsGiven')
     await nyx.start()
-    expect(await skills()).toHaveLength(8)
+    expect(await skills()).toEqual(['Plan my day'])
   }, 30_000)
 
   it('leaves the skills of a home alone that was in use before', async () => {

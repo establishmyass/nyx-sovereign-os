@@ -78,6 +78,33 @@ describe('nyx setup', () => {
   }
   const readSettings = (): any => JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'))
 
+  it('a first server install asks only for the domain and reserves sign-in for the owner link', async () => {
+    const temporary = mkdtempSync(join(tmpdir(), 'nyx-claim-'))
+    try {
+      env.NYX_CLAIM_DIR = temporary
+      const shown = await answer(['mine.example.test', 'n'], { part: 'domain', firstInstall: true })
+      expect(shown).toContain('Your domain')
+      expect(shown).not.toMatch(/Choose a password|AI provider|#claim=/)
+      expect(await missingParts({ homeDir, env })).toEqual(['a password', 'an AI model'])
+      await withNyx(os => {
+        expect(os.auth.isSetUp).toBe(false)
+        expect(os.auth.firstLink()).toMatch(/^https:\/\/mine\.example\.test\/#claim=[\w-]{43}$/)
+      })
+      await answer(OWNER, { part: 'password' })
+      await withNyx(os => {
+        expect(os.auth.isSetUp).toBe(true)
+        expect(os.auth.firstLink()).toBeUndefined()
+      })
+    } finally { rmSync(temporary, { recursive: true, force: true }) }
+  })
+
+  it('a later domain change on a pre-existing home never enables first-owner links', async () => {
+    env.NYX_CLAIM_DIR = homeDir
+    await answer([], { part: 'domain', value: 'before.example.test' })
+    await answer([], { part: 'domain', value: 'after.example.test', firstInstall: true })
+    await withNyx(os => expect(os.auth.firstLink()).toBeUndefined())
+  })
+
   it('asks for the domain and the password first, then for the rest, tries each for real, and saves it', async () => {
     await answer([
       // Neither the domain nor the password can be left out.

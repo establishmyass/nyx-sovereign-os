@@ -7,9 +7,9 @@ Nyx as an app of her own on your phone. It shows the same screens as the browser
 You need a server with a **domain** and https, as in the [setup guide](../../deploy/vps/README.md). If you can open Nyx in your phone's browser at `https://…`, the app works too.
 
 1. Run `nyx update` on your server once, so that it can send alerts to the app.
-2. Download `nyx-android.apk` to your phone, from the newest [release](https://github.com/establishmyass/nyx-sovereign-os/releases). When there is none, or it has no Android app, it is in the file `nyx-android` on the page of the newest green run of [Android app on `main`](https://github.com/establishmyass/nyx-sovereign-os/actions/workflows/android.yml?query=branch%3Amain+event%3Apush). Never take one from a pull request that isn't yours: anybody can open one.
-3. Open it. Android asks once whether your browser or file app may install apps. Allow it, and press Install. Play Protect may say that it doesn't know the app. That is true, because it isn't from the Play Store.
-4. Open Nyx, type the address of your server, and sign in with your password and a code.
+2. Open `https://your-domain/download` or scan the public QR code from `nyx link`. Look for the signed `nyx-android.apk` from [GitHub Releases](https://github.com/establishmyass/nyx-sovereign-os/releases). Check its SHA-256 against the published checksum. If no signed APK is available, open Nyx in the browser.
+3. The APK installs outside the Play Store. Android may ask whether your browser or file app may install packages. If you see a security warning or cannot verify the download, use the web app.
+4. Open Nyx, enter the public server address from the download page and sign in. To create the first sign-in here, check the server domain before pasting the private link in the **Private link** field. Keep it out of the server address field and chats.
 
 It needs Android 10 or newer, and a current "Android System WebView" from the Play Store.
 

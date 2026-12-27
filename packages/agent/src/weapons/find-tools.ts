@@ -4,6 +4,8 @@
  */
 
 import { MACHINE_CHATS, defineTool, toolToJsonSchema, type AbilityRegistry, type NyxTool, type NyxToolCallContext, type ToolRegistry } from '@nyx-os/kernel'
+import { MAIN_BOT } from '@nyx-os/memory'
+import { MemoryView } from '../turn/remembered.ts'
 import { showAbilities, stateOf, type AbsentTool } from '../abilities.ts'
 import { ONLY_OWN_WORK } from '../audience.ts'
 import { reaches } from '../chat-search.ts'
@@ -41,17 +43,18 @@ const wholeOf = ({ content, toolCalls }: StoredMessageRecord): string =>
   [content, ...toolCalls.map(call => `You called ${call.name}: ${JSON.stringify(call.arguments)}`)].filter(Boolean).join('\n\n')
 
 /** One message by its number, or the beginnings of several. It has the shape of a search, because the shield reads that. */
-function openMessages(parts: AgentParts, { sessionId, allowedTools }: NyxToolCallContext, number: number, to: number | undefined, piece: number): object {
+function openMessages(parts: AgentParts, { sessionId, allowedTools, helperId }: NyxToolCallContext, number: number, to: number | undefined, piece: number): object {
   const { store } = parts
   const reach = store.reachOf(sessionId, allowedTools?.has(ONLY_OWN_WORK) === true)
+  const view = new MemoryView(parts.memory, helperId ?? MAIN_BOT)
   const message = store.getMessage(number)
-  if (message === undefined || !reaches(reach, message.sessionId)) return { hits: [], note: `There is no message #${number} that you can open from here.` }
+  if (message === undefined || !reaches(reach, message.sessionId) || !view.mayRead(message)) return { hits: [], note: `There is no message #${number} that you can open from here.` }
   const show = (item: StoredMessageRecord): object => ({
     sessionId: item.sessionId, messageId: item.id, role: item.role, at: ownerTime(item.createdAt, parts.ownerTimeZone()),
     ...(item.toolName === undefined ? {} : { tool: item.toolName }), ...whoseIs(parts, item, reach.work),
   })
   if (to !== undefined && to > number) {
-    const all = store.listMessagesAfter(message.sessionId, number - 1).filter(({ id }) => id <= to)
+    const all = store.listMessagesAfter(message.sessionId, number - 1).filter(item => item.id <= to && view.mayRead(item))
     const shown = all.slice(0, MOST_BEGINNINGS)
     return { hits: shown.map(item => ({ ...show(item), begins: wholeOf(item).slice(0, 200).toWellFormed() })), ...(all.length > shown.length ? { more: `Go on from #${all[shown.length]?.id}.` } : {}) }
   }
@@ -111,11 +114,13 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
         const number = readNumber(args.number)
         if (number !== undefined) return openMessages(parts, callCtx, number, readNumber(args.to), readNumber(args.part) ?? 1)
         const reach = parts.store.reachOf(callCtx.sessionId, callCtx.allowedTools?.has(ONLY_OWN_WORK) === true)
+        const view = new MemoryView(parts.memory, callCtx.helperId ?? MAIN_BOT)
         const hits = parts.store.searchMessages(String(args.query ?? ''), typeof args.limit === 'number' ? args.limit : 15, reach)
         return {
-          hits: hits.map((hit) => {
+          hits: hits.flatMap((hit) => {
             const message = parts.store.getMessage(hit.messageId)
-            return { ...hit, ...(message === undefined ? {} : whoseIs(parts, message, reach.work)) }
+            if (message === undefined || !view.mayRead(message)) return []
+            return [{ ...hit, ...whoseIs(parts, message, reach.work) }]
           }),
         }
       },

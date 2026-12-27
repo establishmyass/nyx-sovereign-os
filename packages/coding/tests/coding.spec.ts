@@ -184,7 +184,7 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     await expect.poll(() => coding.nowOf(job.id ?? '')).toBe('Thinking hard')
     expect(JSON.parse((await call({ op: 'list' })).output)).toMatchObject({ agents: [{ name: 'Helper', state: 'works' }, { name: 'Second', state: 'not connected' }], jobs: [{ id: job.id, now: 'Thinking hard' }] })
     await expect.poll(() => told.length, { timeout: 5000 }).toBe(1)
-    expect(told[0]).toMatchObject({ title: 'Helper is done', body: 'It worked on site. Its work waits on a branch of its own until Nyx has looked it over. Ask her how it went.' })
+    expect(told[0]).toMatchObject({ title: 'Helper is done', body: `It worked on site. The changes are on agent/${job.id}. Tests are unverified. Open the result to review it.` })
     expect(JSON.parse((await call({ op: 'wait', id: job.id })).output)).toMatchObject({ state: 'done', branch: `agent/${job.id}` })
     await start([])
     expect(told).toHaveLength(1)

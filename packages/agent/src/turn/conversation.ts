@@ -6,6 +6,8 @@
  */
 
 import type { LlmStreamRequest, ModelProfile } from '@nyx-os/llm'
+import { MAIN_BOT, type MemoryReference } from '@nyx-os/memory'
+import { MemoryView, sourcesOf } from './remembered.ts'
 import type { ContextNote } from '../context-notes.ts'
 import { KEPT_SHARE, cap, chooseCaps, chooseOldNotes, chooseParts, chooseShort, endsOf, notesPrompt, renderForNotes, renderOldNotes, roomFor, roughNotes, shorten, showPart, splitPart, sumTokens, trimOldTurns, weave, type ContextRow } from '../context.ts'
 import { ownerTime } from '../owner-time.ts'
@@ -28,6 +30,9 @@ const MOST_WORDS = 900
 
 /** What stays the same from step to step in one turn. */
 export class Reading {
+  /** The sources in the system prompt and in the last request, respectively. */
+  fixed: MemoryReference[] = []
+  sent: MemoryReference[] = []
   /** Notes that were made without the model, because it couldn't be reached. The next message tries again. */
   readonly rough: ContextNote[] = []
   /** Messages that are too long even alone, with how many characters of them she reads. */
@@ -42,18 +47,25 @@ interface Reader {
 }
 
 /** The conversation with its notes, and with what is too old to stand there in full in short. */
-export function readStanding({ store }: AgentParts, sessionId: string, opener: string | undefined, { rough, capped } = new Reading()): ContextRow[] {
+export function readStanding({ store, memory }: AgentParts, sessionId: string, opener: string | undefined, { rough, capped } = new Reading(), bot: string = MAIN_BOT): ContextRow[] {
   const canOpen = opener !== undefined
-  const notes = store.notes.list(sessionId)
+  const view = new MemoryView(memory, bot)
+  const saved = store.notes.list(sessionId)
+  const notes = saved.filter(note => view.note(note))
+  // A stale note no longer stands for anything. Read the original messages it covered.
+  const visible = saved.length === notes.length ? store.listStanding(sessionId)
+    : store.listMessagesAfter(sessionId, 0).filter(({ id }) => !notes.some(note => note.from <= id && id <= note.upTo))
+  const last = visible.findLast(row => row.role === 'user')?.id
   // A note of her own takes the place of a rough one.
-  const others = rough.filter(({ from, upTo }) => !notes.some(note => note.from <= upTo && from <= note.upTo))
-  const rows = store.listStanding(sessionId).filter(({ id }) => !others.some(({ from, upTo }) => from <= id && id <= upTo))
+  const others = rough.filter(note => view.note(note)).filter(({ from, upTo }) => !notes.some(note => note.from <= upTo && from <= note.upTo))
+  const rows = visible.filter(({ id }) => !others.some(({ from, upTo }) => from <= id && id <= upTo))
+    .filter(row => view.mayRead(row)).map(row => view.question(row, row.id === last))
   const woven = weave(rows, [...notes, ...others], opener).map(row => cap(row, capped.get(row.id), canOpen))
   // Each text is cut once, from the whole, so that it stays the same from one turn to the next.
   return trimOldTurns(shorten(woven, store.notes.shortUpTo(sessionId), canOpen), canOpen)
 }
 
-const look = ({ parts, turn: { session, opener, reading } }: Reader): ContextRow[] => readStanding(parts, session.id, opener, reading)
+const look = ({ parts, turn: { session, opener, reading, reader } }: Reader): ContextRow[] => readStanding(parts, session.id, opener, reading, reader)
 
 /** @param around how many tokens the request holds beside the conversation */
 export async function readConversation(parts: AgentParts, turn: Turn, around: number): Promise<ContextRow[]> {
@@ -96,8 +108,8 @@ async function makeRoom(reader: Reader): Promise<ContextRow[]> {
 async function takeNotes(reader: Reader, rows: readonly ContextRow[], part: readonly ContextRow[]): Promise<void> {
   const { parts: { store }, turn: { session, reading, timeZone, opener } } = reader
   const [from, upTo] = endsOf(part)
-  const about = { from, upTo, parts: [[from, upTo] as const] }
   const before = rows.findLast(({ id, note }) => note !== undefined && id < from)?.note
+  const about = { from, upTo, parts: [[from, upTo] as const], contextRefs: sourcesOf(before === undefined ? part : [...part, before]) }
   const text = await ask(reader, notesPrompt(wordsFor(reader), { canOpen: opener !== undefined }), renderForNotes(part, before, at => ownerTime(at, timeZone ?? 'UTC')))
   if (text !== undefined) store.notes.put(session.id, { ...about, text })
   // Better rough notes than none. They aren't kept.
@@ -111,7 +123,7 @@ async function foldNotes(reader: Reader, old: readonly ContextNote[]): Promise<v
   const [first] = old
   const last = old.at(-1)
   if (text === undefined || first === undefined || last === undefined) return
-  store.notes.put(session.id, { from: first.from, upTo: last.upTo, parts: old.flatMap(({ parts }) => parts), text })
+  store.notes.put(session.id, { from: first.from, upTo: last.upTo, contextRefs: sourcesOf(old), parts: old.flatMap(({ parts }) => parts), text })
   for (const note of old) if (reading.rough.includes(note)) reading.rough.splice(reading.rough.indexOf(note), 1)
 }
 

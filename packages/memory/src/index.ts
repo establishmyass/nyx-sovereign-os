@@ -17,6 +17,7 @@ import {
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
+import type { DocumentImport, DocumentResult } from './documents.ts'
 import { MemoryValidationError } from './errors.ts'
 import { hashOf, type FileProblem, type Times } from './files.ts'
 import type { GitRunner, HistoryEntry } from './history.ts'
@@ -41,6 +42,7 @@ import type {
   EntityRelationRecord,
   MemoryProfileSnapshot,
   MemoryRecord,
+  MemoryReference,
   MemorySearchHit,
   MemorySearchQuery,
   MemoryState,
@@ -209,6 +211,10 @@ export class NyxMemoryService extends BaseNyxService {
     if (this.opts.meaning?.() !== undefined && (vector === undefined || vector.length === 0)) throw new Error('This service answered without numbers, so it can\'t search by meaning.')
   }
 
+  importDocument(input: DocumentImport, change: Change): DocumentResult { return this.store.importDocument(input, change) }
+
+  importFacts(lines: readonly string[], change: Change): number { return this.store.importFacts(lines, change) }
+
   /** Without a `change`, it counts as hers. */
   remember(input: MemoryUpsertInput, change?: Change): MemoryRecord { return this.store.remember(input, change) }
   supersedeMemory(oldIdOrKey: string, replacement: MemoryUpsertInput, change?: Change, bot?: string): MemoryRecord { return this.store.supersedeMemory(oldIdOrKey, replacement, change, bot) }
@@ -218,6 +224,22 @@ export class NyxMemoryService extends BaseNyxService {
   closeTo(memory: MemoryRecord, bot?: string): Promise<MemoryRecord[]> { return this.store.closeTo(memory, bot) }
   /** Several changes that belong together. They are one step in the history. */
   together<Result>(work: () => Result): Result { return this.store.together(work) }
+  reference(item: MemoryRecord | LearnedRecord): MemoryReference {
+    const kind = 'rule' in item ? 'rule' : 'memory'
+    return { kind, id: item.id, version: this.store.revision(kind, item.id), scope: item.scope }
+  }
+
+  /** A restored or edited item is a new version. Never put its new words under an old question. */
+  resolveReference({ kind, id, version, scope }: MemoryReference, bot?: string): MemoryRecord | LearnedRecord | undefined {
+    if (!canSee(scope, bot) || version <= 0 || this.store.revision(kind, id) !== version) return undefined
+    if (kind === 'rule') {
+      const item = this.learned.get(id)
+      return item?.isOn === true && item.scope === scope ? item : undefined
+    }
+    const item = this.read(id)
+    return item?.scope === scope && item.supersededBy === undefined ? item : undefined
+  }
+
   /** One memory, also when another one took its place. */
   read(id: string): MemoryRecord | undefined { return this.store.get(id) }
   forget(idOrKey: string, change?: Change, bot?: string): boolean { return this.store.forget(idOrKey, change, bot) }

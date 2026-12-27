@@ -29,20 +29,25 @@ How to install Nyx, and how each part of her works. The short version is in the 
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 ```
 
-It builds her, asks for the domain and a password, offers the other parts below one after the other, and ends with her https address. `nyx setup` shows the parts again. The same line updates her. More is in [deploy/vps](../deploy/vps/README.md).
+Review the server changes, approve them and enter your domain. Once HTTPS works, the terminal shows two ways to open Nyx.
+
+- **Private first sign-in link.** Keep it to yourself. Turn off terminal recording and clipboard sync. Open it within ten minutes, check your domain and choose a password. Scan the authenticator QR code or enter the setup key by hand on the same phone. Enter a fresh code, then save your ten recovery codes somewhere private. Connect a model to start chatting.
+- **Public app download QR.** This opens `/download`. Copy the server address there and use it when opening the app. After checking the domain inside the app, you can paste the private link on its first sign-in page. If you already set a password, just sign in.
+
+Run `nyx link --revoke` to cancel an unused link, or `nyx link` in a private SSH session for a fresh one. Once you have a sign-in, the same command shows only public addresses. The [server guide](../deploy/vps/README.md) covers unattended installs and recovery.
 
 **On your own computer** you need Node 24 or newer, and pnpm (`npm install -g pnpm`). In her folder:
 
 ```bash
 pnpm install
 pnpm run build
-node packages/cli/dist/bin.js setup
+node packages/cli/dist/bin.js setup password
 node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 ```
 
 There she needs no domain. Then open `http://127.0.0.1:3080` and sign in.
 
-**Setting her up** happens in the terminal. The domain and the password come first, and on a server she needs both. Take what you want of the rest, and leave with Ctrl-C at any time: what worked stays, and `nyx setup` goes on from there. `nyx setup model` opens a single part. The others are `domain`, `password`, `search`, `autonomy`, `mail` and `plugins`.
+**Terminal setup** is also available. The domain and password come first. You can leave the optional parts for later and stop with Ctrl-C. What worked stays, and `nyx setup` goes on from there. `nyx setup model` opens a single part. The others are `domain`, `password`, `search`, `autonomy`, `mail` and `plugins`.
 
 | Part | What you need | What she tries |
 | --- | --- | --- |
@@ -118,6 +123,8 @@ She can't make a rule up: each one needs words that you wrote, or a step that we
 
 ## Memory
 
+Imported documents have independent identities. To replace a document, select its existing record. Removing a memory stops future automatic recall of that version. Words you typed in a conversation, backups and requests already received by another service have separate lifetimes. Review these separately if you need to erase the original text.
+
 She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
 
 **Her memory is a folder of files** that you can open with any editor, in `memory` in her home folder (`~/.nyx-os`, or `/data/sovereign` with Docker). When you change a file, she notices it. A new file that ends in `.md`, in one of the folders there, becomes a memory. If Git is on her server, "What changed" shows every step, and you can take one back or make all of it like it was on that day. `nyx memory rebuild` reads all files anew.
@@ -135,6 +142,10 @@ She reads the whole conversation word for word, also a long one. When it gets ab
 She knows when each message was sent, in the time zone of the device you used last. "Tomorrow at nine" means your nine.
 
 ## Plans, goals and helpers
+
+The original chat shows the goal, current request and available controls. Changing the request does not increase the approved amount. Changing a limit does not resume work. To continue a paused goal, review the current version and use the separate resume action. If an external action lost its receipt, check what happened before asking Nyx to try again.
+
+A checked file link records the size and hash at verification. If the file has changed since then, Nyx refuses to present the newer content as that version. These records do not preserve a copy of the file. Keep backups to recover older contents.
 
 - **Plans:** start with a morning brief, check-ins, a look at tomorrow or a weekly review, or write your own. Change what they say and when, pause them, or run one now. A reminder for a set time also comes in your quiet hours. A job that finds nothing worth telling stays silent. A plan can also wait for mail from someone or about something, or for a call to its own secret address from another service. What such a call sends can come from anyone, so she works on it without your memory, files and accounts. Mail that starts a plan is first read by a model without any tools. She gets what it took down, such as who wrote, what it is about and by when, and opens the mail itself only when the plan needs it.
 - **Helpers:** a scout, an editor, a coach, a teacher or your own idea. Each has a face, a job, a chat, a daily limit and only the tools you give it. Her rules hold for them too, and she can give them work. They are a family in one home: all of them use the same files, the same browser and the same memory, and each has in mind what fits its job. When the same kind of work comes back, she proposes a helper for it, works out with you what it is responsible for, and makes it after your yes. In a chat with her, begin with `@` and the name of a helper, and it answers there. On its page you also choose how well it thinks: as usual, or harder for more money.
@@ -180,10 +191,12 @@ It needs a server with 4 GB of memory. With less she starts without it, and stil
 
 ## Plugins and skills
 
-Both stand under **Connections**. Plugins are off until you pick one. A new Nyx has eight ready skills from the start, and one that you delete stays deleted.
+Both stand under **Connections**. Plugins are off until you pick one. Under **Skills**, open **Browse templates** to see eight starting points. Pick and preview one before saving it. Existing skills stay in place across upgrades and deleted skills stay deleted.
 
 - **Plugins** give her tools of services that you use. With Notion, Todoist and Linear you only sign in there, in your browser, and choose what she may see. GitHub and Zapier give you a token to paste. For any other one, paste what its guide shows: an address, a command, or the block with `mcpServers`. She counts a plugin as added only when it answers. You can look at its tools, switch it off, or remove it, and then its keys are gone too. When a plugin changes its tools, you get an alert, and its page shows the old words beside the new ones. She goes on with the old ones until you accept the others there.
-- **Skills** say how a kind of job is done, step by step. The ready ones are for planning your day, comparing before you buy and other jobs that come up often. Change them as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide. After a longer job that went well she may offer to keep how she did it, at most once a week, and you read it before you take it. Earlier versions and deleted ones are there as for a memory.
+- **Skills** say how a kind of job is done, step by step. The ready ones are for planning your day, comparing before you buy and other jobs that come up often. Change them as you like. Or write one, show her in a chat, or open a `SKILL.md` from another assistant. When she wants to change one, you see the difference and decide. After a longer job that went well she may offer to keep how she did it, at most once a week, and you read it before you take it. Choose **Don’t suggest this skill again** to decline that name and job. You can still save a skill yourself. Earlier versions and deleted ones are there as for a memory.
+
+For a quick trial, open **Go through my mail** and choose **Try once**. Nyx checks up to ten recent unread messages from the connected inboxes and puts likely questions first. This local check leaves mail unread, drafts and sends nothing, and uses no model. After seeing the list, you can save the instructions as a skill, schedule a weekday review at 8 AM in your time zone, or create a helper with a daily spending limit. Scheduled reviews and the helper use your model and can only search mail. **Preview a copy** shows the exact template text before you copy it, without mailbox details or messages.
 
 A plugin that is a program runs in her workspace, apart from her own programs. It gets the keys that you give it, and the app names them before it starts. It sees only those, not hers, and neither your home network nor her memory. If one needs your home network, such as one for the lights, turn that on in the app on its page: it can then also reach her memory and keys. Where nothing keeps programs apart, it can reach your files and her keys, and the app says that too. You see its command before it starts for the first time. When she wants to add a plugin herself that gets a key, runs a program or lies in your own network, she asks you, whatever you allowed in general.
 
@@ -196,6 +209,10 @@ A tracker is a list that you both keep: habits, spending, workouts, things to do
 Only you can open the Library. A link for others is made when you press Share, or when you say yes to her question. It works for up to 30 days, and you can end it at any time.
 
 ## Chat apps
+
+In **Telegram**, create a bot with BotFather. Paste its token in the connection screen, then open the pairing link in a private chat. Check the numeric account ID before approving the greeting. Cancel and pair again if another account appeared. An expired link cannot grant access.
+
+In **WhatsApp**, use a Meta business account, a phone number, a public HTTPS address and the credentials listed in the app. Connect the number, verify the callback and subscribe to messages in Meta. Send a test from an allowed phone. Nyx distinguishes receipt of that message from the provider accepting the reply. Confirm delivery on the phone itself. Disconnecting locally does not revoke the provider's token.
 
 Only the accounts that you list can talk to her, on every chat app. An empty list lets nobody in. In rooms that other people can read she has no access to your memory, files or tools.
 
@@ -214,9 +231,15 @@ When you forward her a message from somebody else, in Telegram or WhatsApp, its 
 
 ## AI models
 
-Under **Settings, AI model** you add a key, choose the provider and how she thinks: fast, mixed or best. You can also set a daily limit there. There is none until you do. When it is used up, she waits until the next day. The last row, **All providers and models**, has every other provider, your own address, and a model for each kind of work, with how long it should think. Once a day she asks each provider which models it has, so fast and best mean the newest version of a model that your key can use. A model that you chose by name stays. The same page shows which model did her last pieces of work, and why. After some forty judged turns on goals she may use a cheaper model or shorter thinking there, or a stronger model when the usual one falls short. You can switch that off. With **Add an address of your own** she can use a model at home, for example with Ollama or LM Studio, as long as your server reaches that computer.
+**Connect a model** shows the destination and listed rates. Choose a provider or an OpenAI-compatible address reachable from the Nyx server. Paste a key when needed. **Verify and start** sends one small test with no private history. It can cost money. After a reply, Nyx saves the credentials, assigns that model to every role and opens a conversation. **Later** leaves you free to explore. Return through **Settings → AI model**.
 
-A model that can't see pictures gives way to one that can. If your account can't use the model that you chose, she tells you, and the other one of the pair answers until you choose again. Claude Opus 5.6 is only there for accounts at Anthropic that keep their data for 30 days, which is what they do unless you agreed on something else with Anthropic.
+A single-model choice has no fallback. DeepSeek Flash starts at Max. Gemini 4 Neon uses its native extra-high setting. If you change providers, future requests can include earlier chat turns, relevant memories and attachments. Use a fresh conversation and review memory access before switching to a service with different privacy terms. Providers can retain data under their own policies.
+
+**Chat details** lists recent turns, reasoning levels, estimated costs, model request destinations and still-available memory references. Credentials and URL paths are omitted. Older turns may have no recorded destination. These records cover model requests. Other services can also receive data when you use tools.
+
+**All providers and models** lets you choose per role. Older Fast, Mixed and Best configurations retain their model pairs. A pair can use its other model when one fails. Removing a provider can change the roles that used it. Check them before continuing.
+
+A daily limit of zero means no daily cap. With a cap, Nyx reserves a conservative amount before each paid request, including model probes. A small cap may therefore block even a short request. Unknown prices can block a request too. Reported usage settles the reservation. An interruption without reliable billing information can leave money reserved. Check the provider's invoice for the actual charge.
 
 A personal plan, such as Claude Max or ChatGPT Pro, is no key. The companies allow it only inside their own programs, so she thinks with an API key. For code there is a way to use your plan, as the next part says.
 
@@ -236,7 +259,7 @@ For turning speech into text she uses an OpenAI or Gemini key, or a program of y
 
 ## Sign-in and backups
 
-Every device signs in with your password and a code from your authenticator app, and gets a key of its own that you can take away under **Settings, Signed-in devices**. Lost your phone? Use a recovery code, or run `nyx auth reset --yes` on the server. Then `nyx setup` asks for a new password. Her memory stays.
+Every device signs in with your password and a code from your authenticator app, and gets a key of its own that you can take away under **Settings, Signed-in devices**. Lost your phone? Use your password and a recovery code. If you have no codes left, run `nyx auth reset --yes` in a private server terminal. This signs out all devices. Then use `nyx setup password` there. Her memory stays and first sign-in links remain disabled.
 
 She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy to keep somewhere else, and `nyx restore <file>` brings it back. It holds her chats, memory, keys, plans, pages and the files in her workspace. When you gave her a folder of yours on this computer, its files are not in it. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
 
@@ -268,6 +291,8 @@ pnpm run verify:pure && pnpm run lint && pnpm run typecheck && pnpm run build &&
 ```
 
 [How she is built](architecture.md) describes the packages.
+
+**Check first sign-in through the first reply.** After the build, run `node scripts/check-first-owner.mjs /path/to/chromium` with OpenSSL available. This runs two temporary servers in turn, opens independent 360-pixel browser profiles and tries both a private link and manual import. It uses local test certificates and a model stand-in. No provider key or VPS is needed.
 
 **Try her without a key:** `node packages/llm/tests/support/deepseek-standin.ts --queue /tmp/nyx-queue` starts a stand-in for the DeepSeek API on port 4010. Point Nyx at it with `DEEPSEEK_BASE_URL=http://127.0.0.1:4010/v1` and `DEEPSEEK_API_KEY=standin-key`. Each request appears as `000.request.json`, and she answers with what you write to `000.reply.json`, for example `{"content":"Hello"}`.
 

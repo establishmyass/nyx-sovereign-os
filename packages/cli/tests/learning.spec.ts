@@ -101,7 +101,11 @@ describe('learning from real work', () => {
     await say('app-1', 'whats the weather tomorrow in chicago')
     os.sentinel.noteOutside('app-1', 'web_fetch', 'Forecasts and payments of all kinds.')
     await say('app-1', 'too long. just the temp and if it snows')
-    expect(os.memory.learned.list()).toMatchObject([{ rule: 'too long. just the temp and if it snows', fits }])
+    // A condition lost when filtering outside text must never become an instruction for every job.
+    if (fits === '') {
+      expect(os.memory.learned.list()).toEqual([])
+      expect(last(2)).toContain('needsConfirmation')
+    } else expect(os.memory.learned.list()).toMatchObject([{ rule: 'too long. just the temp and if it snows', fits }])
   })
 
   it('keeps a plain wish also when the model forgets to, and never a password', async () => {

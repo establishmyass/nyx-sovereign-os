@@ -38,6 +38,7 @@ export interface DailySpendSummary {
   readonly day: string
   readonly dailyBudgetUsd: number
   readonly totalCostUsd: number
+  readonly heldUsd: number
   readonly remainingUsd: number | null
   readonly totalCalls: number
   readonly totalInputTokens: number

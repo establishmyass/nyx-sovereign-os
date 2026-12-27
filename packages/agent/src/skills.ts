@@ -53,6 +53,9 @@ function slugify(name: string): string {
   return slug || `playbook-${createHash('sha256').update(name).digest('hex').slice(0, 8)}`
 }
 
+// Once the old wording expires, a repeat of the same completed job should still stay quiet.
+const jobKey = (reason: string): string => createHash('sha256').update(reason.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex')
+
 function renderSkillMd({ name, description, triggers = [], stepsMarkdown }: SkillInput): string {
   const words = triggers.map(word => word.trim()).filter(Boolean)
   const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
@@ -161,6 +164,11 @@ export class SkillStore {
     `)
     const columns = new Set((this.db.prepare('PRAGMA table_info(skill_diffs)').all() as SqlRow[]).map(column => column.name))
     if (!columns.has('reason')) this.db.exec("ALTER TABLE skill_diffs ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
+    if (!columns.has('job_key')) {
+      this.db.exec("ALTER TABLE skill_diffs ADD COLUMN job_key TEXT NOT NULL DEFAULT ''")
+      const setKey = this.db.prepare('UPDATE skill_diffs SET job_key = ? WHERE id = ?')
+      for (const row of this.db.prepare("SELECT id, reason FROM skill_diffs WHERE reason <> ''").all()) setKey.run(jobKey(asStr(row.reason)), asStr(row.id))
+    }
     if (!columns.has('decided_at')) this.db.exec('ALTER TABLE skill_diffs ADD COLUMN decided_at INTEGER NOT NULL DEFAULT 0')
     this.versions = new VersionLog(this.db, 'skill')
     this.versions.catchUp(() => new Map(this.listSkills().map(({ slug }) => [slug, { text: this.textOf(slug) ?? '' }])))
@@ -202,9 +210,9 @@ export class SkillStore {
     const triggers = input.triggers ?? known?.triggers ?? []
     const id = `skd_${randomUUID().slice(0, 8)}`
     this.db.prepare(`
-      INSERT INTO skill_diffs (id, slug, name, description, triggers_json, previous_md, proposed_md, status, requested_by, reason, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-    `).run(id, slug, input.name, input.description, JSON.stringify(triggers), this.textOf(slug) ?? '', renderSkillMd({ ...input, triggers }), actor, reason, Date.now())
+      INSERT INTO skill_diffs (id, slug, name, description, triggers_json, previous_md, proposed_md, status, requested_by, reason, job_key, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+    `).run(id, slug, input.name, input.description, JSON.stringify(triggers), this.textOf(slug) ?? '', renderSkillMd({ ...input, triggers }), actor, reason, reason === '' ? '' : jobKey(reason), Date.now())
     return this.needDiff(id)
   }
 
@@ -225,6 +233,14 @@ export class SkillStore {
 
   listPendingDiffs(): PendingSkillDiff[] {
     return (this.db.prepare("SELECT * FROM skill_diffs WHERE status = 'pending' ORDER BY created_at DESC").all() as SqlRow[]).map(toDiff)
+  }
+
+  /** A refusal applies to the job as well as the proposed name. Deliberate owner edits still work. */
+  mayOffer(actor: string, reason: string, name?: string): boolean {
+    const slug = name === undefined ? '' : this.called(name)?.slug ?? this.freeSlug(name)
+    return this.db.prepare(`SELECT 1 FROM skill_diffs WHERE requested_by = ?
+      AND (status = 'pending' OR (status = 'rejected' AND (job_key = ? OR slug = ?))) LIMIT 1`)
+      .get(actor, jobKey(reason), slug) === undefined
   }
 
   /** When she last proposed something by herself, and when the owner last said no to that. */

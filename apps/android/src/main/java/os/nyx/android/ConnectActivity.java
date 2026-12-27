@@ -3,6 +3,7 @@ package os.nyx.android;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.InputFilter;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -24,6 +25,14 @@ public final class ConnectActivity extends Activity {
         problem = findViewById(R.id.problem);
         connect = findViewById(R.id.connect);
         if (saved == null) address.setText(new Prefs(this).server().replaceFirst("^https://", ""));
+        // Accept just the public address here. The sign-in form will check the private link against its own origin.
+        address.setFilters(new InputFilter[] { (source, start, end, dest, from, to) -> {
+            String pasted = source.subSequence(start, end).toString();
+            int fragment = pasted.indexOf("#claim=");
+            if (fragment < 0) return null;
+            say(R.string.connect_private);
+            return pasted.substring(0, fragment);
+        } });
         connect.setOnClickListener(view -> tryIt());
         address.setOnEditorActionListener((view, action, event) -> {
             tryIt();

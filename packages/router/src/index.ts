@@ -16,7 +16,10 @@ import {
 } from '@nyx-os/kernel'
 import {
   PROVIDER_PRESETS,
+  LlmAnswerError,
+  LlmHttpError,
   explainLlmProblem,
+  findCatalogModel,
   findProviderPreset,
   isQuotaOrRateError,
   providerLabel,
@@ -31,7 +34,7 @@ import {
 } from '@nyx-os/llm'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import { chooseArm, type Arm, type Reason } from './learning.ts'
-import { ModelUsageLedger, dayKey, type RoleRouteMap } from './ledger.ts'
+import { ModelUsageLedger, dayKey, type GoalAllowance, type RoleRouteMap, type SpendHold } from './ledger.ts'
 import { LiveModels, familyOf, isOlder } from './live-models.ts'
 import {
   estimateUsageCostUsd,
@@ -214,6 +217,7 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     this.disposers.push(
+      kernel.on<{ sessionId: string, origin: string }>('llm:destination', ({ sessionId, origin }) => { this.kept?.book.noteDestination(sessionId, origin) }),
       kernel.on<DiscoveredModelsResult>('llm:models', ({ provider, fetchedAt, told = [] }) => { this.kept?.live.keep({ provider, at: fetchedAt, models: told }) }),
       offerAbility(kernel, {
         id: 'models', order: 170, name: 'AI models', about: 'Knows which model does which work, and what it costs.', tools: /^router_/, isFixed: true, words: /\b(?:models?|costs?|spent|spend|budget|limit|tokens?|provider)\b|模型|费用|花了|预算|额度/,
@@ -222,9 +226,8 @@ export class NyxRouterService extends BaseNyxService {
           ...(preset.baseUrlEnv === undefined ? [] : [{ name: preset.baseUrlEnv, label: `${preset.name}: address` }]),
         ]),
       }),
-      kernel.intercept<LlmStreamRequest, AsyncIterable<LlmStreamEvent>>('llm:stream', async (req, next) => {
-        return this.interceptStream(req, next)
-      }),
+      kernel.intercept<LlmStreamRequest, AsyncIterable<LlmStreamEvent>>('llm:stream', async (req, next) => this.interceptStream(req, next)),
+      kernel.intercept<LlmStreamRequest & { readonly local?: boolean }, AsyncIterable<LlmStreamEvent>>('llm:trial', async (req, next) => this.interceptStream(req, next, true, req.local === true)),
     )
 
     if (this.opts.registerTools) {
@@ -349,15 +352,20 @@ export class NyxRouterService extends BaseNyxService {
     const known = resolveModelPricing(provider, model, this.opts.customPricing)
     const { inputPerMillion, outputPerMillion, cacheReadPerMillion } = this.llm?.toldAbout(`${provider}/${model}`) ?? {}
     if (inputPerMillion === undefined || outputPerMillion === undefined || findProviderPreset(provider)?.flatRatePlan === true || this.opts.customPricing.includes(known)) return known
-    // Nobody checks what an address of the owner's own says, so its word alone makes nothing free.
-    if (findProviderPreset(provider) === undefined && inputPerMillion + outputPerMillion === 0) return known
+    // A missing price can appear as a pair of zeroes. Only a known free plan is free.
+    if (inputPerMillion + outputPerMillion === 0) return known
     return { pattern: `${provider}/${model}`, inputPerMillion, outputPerMillion, cacheReadPerMillion: cacheReadPerMillion ?? inputPerMillion }
   }
 
   /** A server of the owner's own, and plans with a key where one more question costs nothing. */
   private isFree(provider: string, model: string): boolean {
     const price = this.priceOf(provider, model)
-    return isOwnServerRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
+    const own = provider.startsWith('own-') ? this.llm?.listCustomProviders().find(item => item.id === provider) : undefined
+    if (own !== undefined && !own.apiKeyEnv && !own.headers && ['127.0.0.1', 'localhost', '[::1]'].includes(URL.parse(own.baseUrl)?.hostname ?? '')) return true
+    if (price.inputPerMillion !== 0 || price.outputPerMillion !== 0) return false
+    // A paid custom route can't become free by naming its model "local" or appending ":free".
+    return findProviderPreset(provider)?.flatRatePlan === true || this.opts.customPricing.includes(price)
+      || provider === 'openrouter' && model.endsWith(':free') || isOwnServerRoute(provider, '')
   }
 
   /** Whether the limit for today stands in the way of this kind of work. */
@@ -376,10 +384,15 @@ export class NyxRouterService extends BaseNyxService {
     this.warnOnce(day)
     return !this.isUsedUp()
   }
+  /** Programs outside the streaming gateway cannot promise a maximum per request. */
+  hasHardLimit(sessionId: string): boolean {
+    return /^goal:[^:]+:/.test(sessionId) || (this.opts.hardStopOverBudget && this.opts.dailyBudgetUsd > 0)
+  }
+
   /** Whether nothing more may be spent today. */
   isUsedUp(): boolean {
-    const { dailyBudgetUsd, totalCostUsd } = this.dailySummary()
-    return this.opts.hardStopOverBudget && dailyBudgetUsd > 0 && totalCostUsd >= dailyBudgetUsd
+    const { dailyBudgetUsd, totalCostUsd, heldUsd } = this.dailySummary()
+    return this.opts.hardStopOverBudget && dailyBudgetUsd > 0 && totalCostUsd + heldUsd >= dailyBudgetUsd
   }
 
   /** Tell the owner once a day that most of what may be spent is gone. */
@@ -420,30 +433,46 @@ export class NyxRouterService extends BaseNyxService {
   private interceptStream(
     req: LlmStreamRequest,
     next: (override?: LlmStreamRequest) => Promise<AsyncIterable<LlmStreamEvent>>,
+    isTrial = false,
+    isLocalTrial = false,
   ): AsyncIterable<LlmStreamEvent> {
     const day = this.today()
     const { provider, model } = splitRoute(req.route)
-    const isFree = this.isFree(provider, model)
+    const isFree = isLocalTrial || this.isFree(provider, model)
 
-    const summaryBefore = this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
-    const overBudget = this.opts.dailyBudgetUsd > 0 && summaryBefore.totalCostUsd >= this.opts.dailyBudgetUsd
     const isBackground = req.purpose === 'auxiliary'
-    const shouldBlock = !isFree && overBudget && (this.opts.hardStopOverBudget || isBackground)
-    if (shouldBlock) {
-      throw new NyxError(
-        `Today's limit for the AI model is used up ($${summaryBefore.totalCostUsd.toFixed(2)} of $${this.opts.dailyBudgetUsd.toFixed(2)}). `
-        + 'You can change it in the app under Settings, AI model.',
-        'MODEL_BUDGET_EXCEEDED',
-      )
-    }
-
+    const dailyLimit = this.opts.hardStopOverBudget || isBackground ? this.opts.dailyBudgetUsd : 0
+    const id = /^goal:([^:]+):/.exec(req.sessionId ?? '')?.[1]
+    const goal = id === undefined ? undefined : this.kernelRef?.get<BaseNyxService & { get(id: string): GoalAllowance | undefined }>('goals')?.get(id)
     const ledger = this.ledger
+    let hold: SpendHold | undefined
+    let request = req
+    if (!isFree && (dailyLimit > 0 || goal !== undefined)) {
+      // An average token/character ratio is not an upper bound. A model's entire input window is.
+      // Leave unknown paid routes out of limited work, even when a similarly named model has a price.
+      const spec = findCatalogModel(provider, model)
+      const live = this.llm?.toldAbout(req.route)
+      const price = this.priceOf(provider, model)
+      const window = Math.max(spec?.contextWindow ?? 0, live?.contextWindow ?? 0)
+      const livePrice = live?.inputPerMillion !== undefined && live.outputPerMillion !== undefined && live.inputPerMillion + live.outputPerMillion > 0
+      const priced = this.opts.customPricing.includes(price) || (spec !== undefined && spec.inputPerMillion + spec.outputPerMillion > 0) || livePrice
+      if (!priced || !Number.isSafeInteger(window) || window <= 0 || [price.inputPerMillion, price.cacheReadPerMillion, price.outputPerMillion].some(rate => !Number.isFinite(rate) || rate < 0)) {
+        throw new NyxError(`I can't verify the maximum price of ${req.route}. Choose a model with a known price and context size for this limit.`, 'MODEL_PRICE_UNKNOWN')
+      }
+      const maxBilledOutputTokens = Math.min(spec?.maxOutputTokens ?? 32_000, req.maxTokens === undefined ? 32_000 : Math.max(1, Math.floor(req.maxTokens) + 8000))
+      const inputRate = Math.max(price.inputPerMillion * 1.25, price.cacheReadPerMillion, spec?.cacheWritePerMillion ?? 0)
+      const usd = Math.ceil(window * inputRate + maxBilledOutputTokens * price.outputPerMillion) / 1_000_000
+      hold = ledger.reserve(day, usd, dailyLimit, goal)
+      request = { ...req, maxBilledOutputTokens, maxRetries: 0 }
+    }
     /** What it cost, by the model that answered. A provider may know the one that was asked for under another name. */
     const count = (route: string, inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number): void => {
       const answered = splitRoute(route)
-      const wasFree = this.isFree(answered.provider, answered.model)
+      const wasFree = isLocalTrial || this.isFree(answered.provider, answered.model)
       const costUsd = wasFree ? 0 : estimateUsageCostUsd(this.priceOf(answered.provider, answered.model), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
-      ledger.recordUsage({ day, ...answered, inputTokens, outputTokens, cacheReadTokens, costUsd })
+      const usage = { day, ...answered, inputTokens, outputTokens, cacheReadTokens, costUsd }
+      if (hold === undefined) ledger.recordUsage(usage)
+      else ledger.settle(hold, usage)
       book?.addCost(req.sessionId, costUsd)
       kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
       if (!wasFree) this.warnOnce(day)
@@ -453,7 +482,10 @@ export class NyxRouterService extends BaseNyxService {
     const kernelRef = this.kernelRef
     const book = this.kept?.book
     // Her notes and other small questions of her own need no long thought.
-    const asked = isBackground && req.reasoningEffort === undefined ? { ...req, reasoningEffort: USUAL_EFFORT.notes } : req
+    const roles = ledger.listRoleRoutes()
+    const pinned = roles[0] && roles.every(role => role.isByHand && role.primaryRoute === req.route && role.fallbackRoute === req.route) ? roles[0] : undefined
+    const asked = pinned ? { ...request, exactModel: true, ...(pinned.effort && roles.every(role => role.effort === pinned.effort) ? { reasoningEffort: pinned.effort } : {}) }
+      : isBackground && req.reasoningEffort === undefined ? { ...request, reasoningEffort: USUAL_EFFORT.notes } : request
     const markCooldown = (reason: string): void => {
       this.markRouteCooldown(provider, cooldownMs, reason)
     }
@@ -464,11 +496,15 @@ export class NyxRouterService extends BaseNyxService {
       let cacheReadTokens = 0
       let cacheWriteTokens = 0
       let hasUsage = false
+      let began = false
+      let refusedKey = false
+      let finished = false
       let received = 0
       let answeredBy = req.route
       try {
         const inner = await next(asked)
         for await (const event of inner) {
+          began = true
           if ('delta' in event) received += event.delta.length
           if (event.type === 'usage') {
             hasUsage = true
@@ -478,14 +514,19 @@ export class NyxRouterService extends BaseNyxService {
             cacheWriteTokens += event.usage.cacheWriteTokens ?? 0
           } else if (event.type === 'done') {
             answeredBy = event.routeUsed
+            finished = true
           }
           yield event
         }
       } catch (error) {
-        if (isQuotaOrRateError(error)) {
+        // A missing key or an explicit pre-stream authentication rejection cannot buy any
+        // inference. Timeouts, ambiguous failures, and even a 401 after output keep the hold.
+        refusedKey = !began && ((error instanceof LlmAnswerError && error.kind === 'no-key')
+          || (error instanceof LlmHttpError && error.status === 401))
+        if (!isTrial && isQuotaOrRateError(error)) {
           markCooldown('rate-limit-429')
         }
-        sayMissing(error)
+        if (!isTrial) sayMissing(error)
         throw error
       } finally {
         // An answer that is stopped in the middle never says what it cost. It still costs, so count it roughly.
@@ -493,7 +534,10 @@ export class NyxRouterService extends BaseNyxService {
           ({ newTokens: inputTokens, knownTokens: cacheReadTokens } = roughInput(req))
           outputTokens = Math.ceil(received / 4)
         }
-        count(answeredBy, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+        // Several drivers synthesize zeroes when the usage block is absent. That isn't a receipt.
+        const valid = finished && hasUsage && inputTokens + cacheReadTokens + cacheWriteTokens > 0
+          && [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens].every(n => Number.isSafeInteger(n) && n >= 0)
+        if (hold === undefined || valid || refusedKey) count(answeredBy, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
       }
     }
 
@@ -505,12 +549,15 @@ export class NyxRouterService extends BaseNyxService {
     if (!Number.isFinite(usd) || usd < 0) throw new RangeError('The daily limit is an amount in dollars, or 0 for no limit.')
     this.opts.dailyBudgetUsd = usd
     this.warnedDays.clear()
+    if (this.opts.hardStopOverBudget && usd > 0) this.kernelRef?.emit('router:hard-limit', { usd })
   }
 
   /** The owner's day, not the server's. A limit for the day starts again at midnight where they live. */
   private today(): string {
     return dayKey(this.kernelRef?.get<{ ownerTimeZone?: () => string } & BaseNyxService>('agent')?.ownerTimeZone?.())
   }
+
+  goalSpend(id: string): { chargedUsd: number, heldUsd: number } { return this.ledger.goalSpend(id) }
 
   dailySummary(day: string = this.today()): DailySpendSummary {
     return this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
@@ -585,7 +632,7 @@ export class NyxRouterService extends BaseNyxService {
     const begun = book.begunWith(sessionId, kind, now)
     // What was only tried ends where the talk turns to money, messages or a deadline.
     const isRisky = begun?.why === WHY.try && !mayTryOut(work.words)
-    const isStill = begun !== undefined && !isRisky && work.route === undefined && begun.usualRoute === usual.route && !usual.hasOwnEffort && !this.isRouteCooling(begun.route) && (begun.route === usual.route || this.learns)
+    const isStill = begun !== undefined && !isRisky && work.route === undefined && begun.usualRoute === usual.route && !usual.hasOwnEffort && !this.isRouteCooling(begun.route) && (begun.route === usual.route || (usual.isFree && this.learns))
     const arm: Arm & { readonly why: string } = isStill ? begun : this.learnedFor(work, usual, now) ?? usual
     const effort = work.effort ?? (isStill || usual.hasOwnEffort ? arm.effort : book.effortIn(sessionId, arm.route, now) ?? arm.effort)
     const { why } = arm
@@ -604,7 +651,7 @@ export class NyxRouterService extends BaseNyxService {
     // A model that the owner named for this work does the second try too, and only thinks harder.
     const plan = this.resolveRolePlan(kind === 'repair' && !isByHand ? 'architect' : role)
     const why = plan.cooledDownFallback ? WHY['stands-in'] : kind === 'repair' && !isByHand ? WHY.repair : isByHand ? WHY['by-hand'] : WHY.usual
-    return { route: plan.primaryRoute, fallbackRoute: plan.fallbackRoute, effort: kind === 'repair' ? USUAL_EFFORT.repair : this.effortOf(kind, role), why, isFree: !isByHand && !hasOwnEffort && !plan.cooledDownFallback, hasOwnEffort }
+    return { route: plan.primaryRoute, fallbackRoute: plan.fallbackRoute, effort: kind === 'repair' && !hasOwnEffort ? USUAL_EFFORT.repair : this.effortOf(kind, role), why, isFree: !isByHand && !hasOwnEffort && !plan.cooledDownFallback, hasOwnEffort }
   }
 
   /**
@@ -632,7 +679,12 @@ export class NyxRouterService extends BaseNyxService {
   noteEnd(sessionId: string, end: { readonly ended: RunEnd, readonly route?: string, readonly steps: number, readonly ms: number, readonly verdict?: RunVerdict }): void { this.kept?.book.end(sessionId, end) }
   /** What the second look or the owner says about the newest work in a conversation. */
   noteVerdict(sessionId: string, verdict: RunVerdict): void { this.kept?.book.judge(sessionId, verdict) }
-  recentRuns(limit: number = 20): RunOutcome[] { return this.on.book.recent(limit) }
+  recentRuns(limit: number = 20, sessionId?: string): RunOutcome[] { return this.on.book.recent(limit, sessionId) }
+
+  /** A verified single-model selection, including background and vision work. */
+  useOnly(route: string, effort: ReasoningEffort | ''): void {
+    this.ledger.useOnly(route, effort)
+  }
 
   setRoleRoute(role: ModelRoleId, patch: RoleRoutePatch): RoleRouteEntry {
     if (!MODEL_ROLE_IDS.includes(role)) {
@@ -657,6 +709,11 @@ export class NyxRouterService extends BaseNyxService {
     const fallbackDefault = entry?.fallbackRoute ?? this.opts.tiers.deep
     const priority = entry?.priority ?? 'balanced'
 
+    // Explicitly choosing the same route twice means this is the only recipient.
+    // A missing key, exhausted account or cooldown must never widen that choice.
+    if (entry?.isByHand && primaryDefault === fallbackDefault) {
+      return { role, primaryRoute: primaryDefault, fallbackRoute: primaryDefault, priority, cooledDownFallback: false }
+    }
     const configured = this.listConfiguredProviders()
     const isPrimaryUsable = this.isRouteUsable(primaryDefault, configured)
     if (!isPrimaryUsable) {

@@ -69,14 +69,17 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     post('/api/learned/correct', (body) => {
       const rule = written(body)
       const sessionId = text(body.sessionId)
-      const asked = agent().listMessages(sessionId, 2, Number(body.messageId) || undefined).findLast(message => message.role === 'user')
-      const about = body.always === true ? '' : (asked?.content.split('\n\n[Attached Document: ')[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 100)
-      // Only the newest answer. An older one has its verdict already.
-      const isNewest = !agent().listMessages(sessionId, 50).some(({ id, role }) => role === 'user' && id > (Number(body.messageId) || Infinity))
-      if (isNewest) kernel.get<NyxRouterService>('router')?.noteVerdict(sessionId, 'corrected')
-      // Under an answer of a helper it is about that helper.
-      const helper = agent().listMessages(sessionId, 1, (Number(body.messageId) || 0) + 1)[0]?.helperId ?? helperOfChat(sessionId)
-      return { item: show(memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId, scope: helper === undefined ? 'shared' : `private:${helper}` }, OWNER).record) }
+      const answerId = body.messageId === undefined ? undefined : Number(body.messageId)
+      if (answerId !== undefined && (!Number.isSafeInteger(answerId) || answerId < 1)) throw new RequestError('This answer is gone.', 404)
+      const target = agent().correctionTarget(sessionId, answerId)
+      if (answerId !== undefined && target === undefined) throw new RequestError('This answer is gone.', 404)
+      const question = (target?.question.split('\n\n[Attached Document: ')[0] ?? '').replace(/\s+/g, ' ').trim()
+      const about = body.always === true ? '' : (text(body.fits) || question).slice(0, 120).toWellFormed()
+      if (body.always !== true && !about) throw new RequestError('What kind of task should this apply to?')
+      const helper = target?.helper || helperOfChat(sessionId)
+      const item = memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId, scope: helper === undefined ? 'shared' : `private:${helper}` }, OWNER).record
+      if (target?.newest === true) kernel.get<NyxRouterService>('router')?.noteVerdict(sessionId, 'corrected')
+      return { item: show(item) }
     }),
     post('/api/learned/look-back', (body) => {
       settings().set('looksBack', body.on === true)

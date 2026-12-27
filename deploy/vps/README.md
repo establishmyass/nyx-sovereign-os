@@ -12,16 +12,16 @@ curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/mai
 
 Without `curl`, run `apt-get update && apt-get install -y curl` first. The line works as root, and as a user who may use `sudo`.
 
-1. **It says what it will do, and asks once.** Then it installs Docker from Docker's own packages if it isn't there, gets her code into `/opt/nyx`, and builds her. That takes a few minutes. It also turns on the server's firewall, as below.
-2. **It asks for your domain and a password.** It shows the A record that the domain needs, with the address of the server. Then you choose the password, scan a QR code with an authenticator app, and save ten recovery codes. She needs both, so they can't be left out.
-3. **It offers what she can use:** an AI model, web search, how much she may do without asking, mail and calendar, and plugins. It says where to get each key, and tries it with a real call. What works is saved at once, encrypted in her own storage and not in `.env`. A key stays invisible while you paste it. The arrow keys move in a list, Enter takes the marked line, Esc leaves the part out, and the left arrow goes back.
-4. **It ends with her https address,** and a picture of it for the camera of your phone. The first certificate can take a minute.
+1. **Check the server changes.** Leave 10 GB free. The installer checks ports, installs Docker if needed, builds the app in `/opt/nyx` and offers firewall protection. Keep this terminal private and turn off recording and clipboard sync.
+2. **Give her a domain.** The installer takes `NYX_DOMAIN` or asks for the name and shows the DNS record you need. Updates keep the current domain. The first HTTPS certificate can take a minute. If the check fails, verify DNS and ports 80 and 443 at your provider, then run `nyx link`.
+3. **Open your private link.** Anyone with this link can try to become the owner for ten minutes. Verify the domain, choose a password, connect an authenticator app and privately save your ten recovery codes. Connect a model to start chatting. If you cannot protect the link, use `nyx link --revoke` and `nyx setup password` in a private terminal.
+4. **Scan the public QR code to get an app.** This opens `https://your-domain/download`. Copy the public address into the app, then sign in. You can also do step 3 inside the app by checking the server domain and pasting the private link in the first sign-in form.
 
 **Later:** `nyx setup` goes on where you stopped, or shows what is set up. `nyx setup model` opens a single part: `domain`, `password`, `model`, `search`, `autonomy`, `mail` or `plugins`. She rests while you change something. `nyx link` shows her address again, or says what is still missing.
 
 **Without a domain** nobody on the internet gets to her, not even to the sign-in page. Set one with `nyx setup domain`, and her web ports open. She gets the certificate by herself, and only for that domain.
 
-**Without a terminal,** as in the first script of a new server, set `NYX_DOMAIN=nyx.example.com` before `bash` in the line. She is then built and started, but nobody can sign in yet: it ends with "Not finished yet", and you choose the password with `nyx setup`.
+**Without a terminal**, review the host changes above, then set `NYX_DOMAIN=nyx.example.com NYX_YES=1` before `bash` in the line. This approves installation and firewall setup. Unattended runs only show the public address. Afterwards, use `nyx link` in a private SSH terminal to get your first sign-in link.
 
 **The same line again**, or `nyx update`, makes a backup, gets her newest version and starts it. Her memory, chats and settings stay, and it asks nothing again. After a restart of the server she comes back by herself.
 
@@ -123,12 +123,14 @@ git clone https://github.com/establishmyass/nyx-sovereign-os.git
 cd nyx-sovereign-os/deploy/vps
 cp .env.example .env
 chmod 600 .env
-# Fill in SOVEREIGN_DOMAIN and DEEPSEEK_API_KEY in .env
+# Fill in SOVEREIGN_DOMAIN in .env
 ./install.sh --mode docker
-./sovereignctl setup        # your password with an authenticator app, and what she can use
+./sovereignctl setup password
 ./sovereignctl doctor
 ./sovereignctl status
 ```
+
+Manual Docker and systemd installs use a trusted terminal to create the owner. Sign in and connect your model in the app. The private first sign-in link is available only on fresh one-line installations.
 
 The domain has to lead to your server, and ports 80 and 443 have to be open. Caddy then gets the certificate by itself. Run as root, `start` looks after the firewall as in section 1. With `SOVEREIGN_DOMAIN=localhost` these two ports answer on the server itself only.
 
@@ -168,7 +170,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 ```sh
 sudo ./install.sh --mode systemd
 sudo systemctl stop sovereign    # she rests while you set her up
-sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js setup
+sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js setup password
 sudo systemctl start sovereign
 ```
 
@@ -180,6 +182,8 @@ Install the package `bubblewrap` too. With it she builds walls around her progra
 
 Open `https://<your-domain>/` and sign in (see section 4a). The app has four screens: Home, Helpers, Memory and Connections. The gear opens the settings.
 
+The public download page uses an optional copy of `SHA256SUMS.txt` fetched from the official GitHub release matching the server version during installation or update. It shows the source, checksums and publisher signing status for listed packages. If GitHub is unavailable or your platform has no package, use the web app. On iPhone you can add it to your Home Screen from Safari's Share menu.
+
 - **On Android:** open it in Chrome, go to Settings, and press Install the app. Then turn on alerts there, so that she can ask you on the lock screen. A short question can be answered on the alert itself. A long one opens the app, because you should see the whole step first.
 - **Without a connection:** the chats you opened last stay readable on the device. Messages you write are kept and sent later. Signing out, or removing the device, deletes that copy the next time the app reaches the server.
 - **Share to Nyx:** once installed, she appears in Android's share menu for text, pictures and documents.
@@ -187,13 +191,15 @@ Open `https://<your-domain>/` and sign in (see section 4a). The app has four scr
 
 ### 4a. Sign-in
 
-- **First setup:** `./sovereignctl setup` (or `nyx setup`) in the terminal of the server. Choose a password, scan the QR code with an authenticator app, and save the ten recovery codes. No web page can do this.
+- **First sign-in** on a fresh one-line installation uses the private terminal link. Opening it removes the fragment from the address bar. Confirm the domain to continue. On the same phone, use **Show setup key** and enter it manually in your authenticator. Keep recovery codes away from the phone.
+- **Lost or expired link.** Run `nyx link` to replace it, or `nyx link --revoke` to cancel it. A container restart also cancels it. Only the first completed sign-in creates the owner. The public QR code, downloads and server address alone cannot do that.
+- **After an upgrade, reset or restore**, an existing owner signs in as usual. If no owner exists, use `nyx setup password` in a trusted terminal. Backups do not restore pending links.
 - **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days.
-- **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files. Afterwards `./sovereignctl setup` asks for a new password.
+- **Lost phone.** Sign in with your password and a recovery code. List signed-in devices with `nyx auth devices` and revoke the missing one with `nyx auth remove-device <id>`. If locked out, `nyx auth reset --yes` clears the sign-in and all sessions while keeping memory and files. Afterwards run `nyx setup password` in a private server terminal.
 - **Guessing is slowed down:** 10 wrong tries per address, or 5 wrong codes with the right password from anywhere, mean a 15 minute wait. Nyx tells you about every new device, and about anyone who has your password but no code.
 - **Behind another proxy than the bundled Caddy:** signing in works as it is. Set `NYX_TRUST_PROXY=true` only if nothing but that proxy can reach port 3080. Then she sees the addresses of visitors and not that of the proxy, and her cookie is only sent over https. Otherwise a visitor could fake their address.
 
-**Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working. `NYX_AUTH_TOKEN` and the setup link are gone, because the password is chosen in the terminal.
+**Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working. Legacy `NYX_AUTH_TOKEN` and setup links no longer work.
 
 ## 5. Models: API keys
 

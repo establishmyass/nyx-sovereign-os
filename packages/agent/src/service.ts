@@ -25,6 +25,7 @@ import { SkillStore, type PendingSkillDiff, type SkillEntry } from './skills.ts'
 import { SourceBook } from './sources.ts'
 import { describeSurroundings } from './surroundings.ts'
 import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
+import { MemoryView } from './turn/remembered.ts'
 import { runTurn } from './turn/index.ts'
 import type { AgentChatEvent, AgentChatRequest, AgentChatResult, NyxAgentOptions, OpenRun } from './types.ts'
 import { createOwnTools } from './weapons/index.ts'
@@ -200,7 +201,14 @@ export class NyxAgentService extends BaseNyxService {
   // Conversations.
 
   listSessions(limit?: number): SessionRecord[] { return this.parts.store.listSessions(limit) }
-  listMessages(sessionId: string, limit?: number, beforeId?: number): StoredMessageRecord[] { return this.parts.store.listMessages(sessionId, limit, beforeId) }
+  correctionTarget(sessionId: string, answerId?: number): ReturnType<AgentSessionStore['correctionTarget']> {
+    return this.parts.store.correctionTarget(sessionId, answerId)
+  }
+
+  listMessages(sessionId: string, limit?: number, beforeId?: number): StoredMessageRecord[] {
+    const view = new MemoryView(this.parts.memory)
+    return this.parts.store.listMessages(sessionId, limit, beforeId).map(row => view.question(row))
+  }
   renameSession(sessionId: string, title: string): boolean { return this.parts.store.renameSession(sessionId, title) }
   searchSessions(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] { return this.parts.store.searchMessages(query, limit) }
   /** Make sure that there is a chat with this name. */

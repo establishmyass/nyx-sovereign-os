@@ -50,6 +50,8 @@ interface Running {
   readonly job: CodingJob
   readonly stop: AbortController
   readonly over: Promise<CodingJob>
+  /** Captured when this job acquired its key. Vault settings can change while it runs. */
+  stopPaid?: () => void
   /** Whoever waits for its end now. */
   waiting: number
   /** What it says and does now. */
@@ -127,6 +129,7 @@ export class CodingDesk {
 
   /** For the end of the program. It ends theirs at once, and fetches nothing. */
   async close(): Promise<void> { this.isClosing = true; await this.stopAll() }
+  stopPaid(): void { for (const job of this.running.values()) job.stopPaid?.() }
   async stopAll(): Promise<void> { await Promise.all([...this.running.keys()].map(async id => this.stop(id))) }
 
   private needFree(agent: CodingAgent): void {
@@ -147,7 +150,7 @@ export class CodingDesk {
     this.running.set(job.id, Object.assign(running, { over }))
   }
 
-  private async work(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean, running: Running): Promise<Pick<CodingJob, 'state' | 'report' | 'branch' | 'changed' | 'note' | 'usd'>> {
+  private async work(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean, running: Running): Promise<Pick<CodingJob, 'state' | 'report' | 'branch' | 'commit' | 'changed' | 'note' | 'usd'>> {
     const { store, workspace, keyOf, lend, ask, spend, signedOut } = this.doors
     const { signal } = running.stop
     const programs = new Set<ProgramLine>()
@@ -194,6 +197,12 @@ export class CodingDesk {
     let state: CodingJob['state'] = 'failed'
     let isAtWork = false
     let pass: Pass | undefined
+    if (key !== '') running.stopPaid = () => {
+      halt('A daily spending limit was set. This paid agent can only report its costs after spending.')
+      pass?.close()
+      pass = undefined
+      for (const program of programs) program.kill()
+    }
     try {
       let folder: string | undefined
       if (isNew) {
@@ -206,6 +215,7 @@ export class CodingDesk {
         folder = await folderThere(start, job.id, signal)
         if (folder === undefined) throw new Error('Its copy of the project is gone, because it is too old or was removed. Start a new job.')
       }
+      signal.throwIfAborted()
       pass = lend(agent, key)
       const session = await agent.open({
         folder, key: pass?.token ?? key, keyAddress: pass?.address ?? '', start, usd: limits.usd,
@@ -251,16 +261,17 @@ export class CodingDesk {
         ? `${agent.name} doesn't know the owner (any more). They sign in again in the app under Settings, Coding agents.`
         : `${agent.name} ${isAtWork ? 'broke off' : 'could not start'}: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
+      delete running.stopPaid
       pass?.close()
       clearInterval(clock)
       signal.removeEventListener('abort', onStop)
       over.abort()
       settle()
     }
-    if (this.isClosing) return { state: 'stopped', report: report.trim(), branch: job.branch, changed: job.changed, note: ON_AGAIN, usd: job.usd + counted }
+    if (this.isClosing) return { state: 'stopped', report: report.trim(), branch: job.branch, commit: job.commit, changed: job.changed, note: ON_AGAIN, usd: job.usd + counted }
 
     // Half of the work is worth having too, also after a stop.
-    let landed: { readonly branch: string, readonly changed: string, readonly left: string } | undefined
+    let landed: { readonly branch: string, readonly commit: string, readonly changed: string, readonly left: string } | undefined
     if (isAtWork) {
       try {
         landed = await landWork(workspace, job.project, job.id, agent.name, await packUpThere(startAs(workspace, agent), job.id, given))
@@ -271,6 +282,6 @@ export class CodingDesk {
       }
     }
     // What came back in an earlier round is still there when this one brought nothing.
-    return { state, report: report.trim(), branch: landed?.branch ?? job.branch, changed: landed?.changed ?? job.changed, note: notes.join('\n').slice(0, 4000), usd: job.usd + counted }
+    return { state, report: report.trim(), branch: landed?.branch ?? job.branch, commit: landed?.commit ?? job.commit, changed: landed?.changed ?? job.changed, note: notes.join('\n').slice(0, 4000), usd: job.usd + counted }
   }
 }

@@ -16,6 +16,7 @@ import {
 } from '@nyx-os/kernel'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { LlmAttachment } from '@nyx-os/llm'
+import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ApprovalDecisionAction, NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
@@ -165,6 +166,23 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       return { title }
     }),
     post('/api/runs/stop', body => ({ stopped: agent().stopRun(text(body.runId)) })),
+    // Read on demand. Do not add billing detail or another copy of memory text to the offline cache.
+    post('/api/conversation/details', body => {
+      const session = text(body.sessionId)
+      if (!session) throw new RequestError('Choose a chat.')
+      const recent = kernel.get<NyxRouterService>('router')?.recentRuns(10, session) ?? []
+      const memory = kernel.get<NyxMemoryService>('memory')
+      const reader = helperOf(session)?.id
+      const rows = agent().listMessages(session, 100)
+      const seen = new Set<string>()
+      const sources = rows.toReversed().flatMap(row => row.contextRefs ?? []).flatMap(ref => {
+        if (seen.has(ref.id)) return []
+        seen.add(ref.id)
+        const item = memory?.resolveReference(ref, reader)
+        return item ? [{ kind: ref.kind, version: ref.version, title: ('rule' in item ? item.rule : item.content).slice(0, 140) }] : []
+      }).slice(0, 12)
+      return { recent: recent.map(({ route, at, effort, costUsd, ended, why, destinations }) => ({ route, at, effort, costUsd, ended, why, destinations })), sources }
+    }),
     get('/api/conversation', async (_req, res, url) => {
       const sessionId = url.searchParams.get('sessionId') ?? ''
       const before = Number(url.searchParams.get('before') ?? '')

@@ -699,3 +699,67 @@ progress::-moz-progress-bar { background: var(--good); border-radius: .25rem; }
 .column .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: .4rem; }
 .column .three:empty { display: none; }
 
+
+/* The first model is a single, reviewable decision. */
+.connect-model .page { width: min(100%, 31rem); margin: 0 auto; padding: clamp(.3rem, 4vh, 3rem) 1.35rem 3rem; }
+.connect-model .intro { text-align: center; margin: 0 0 1.65rem; }
+.connect-model .intro .face { margin: auto; }
+.connect-model .intro h1 { font-size: 1.65rem; font-weight: 600; letter-spacing: -.03em; margin: .75rem 0 .5rem; }
+.connect-model .intro p { color: var(--soft); line-height: 1.45; text-wrap: balance; }
+.connect-model fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.connect-model label, .connect-model .key-label { font-size: .92rem; font-weight: 530; display: block; margin: 1rem .15rem .45rem; }
+.connect-model .key-label { display: flex; align-items: baseline; justify-content: space-between; }
+.connect-model .key-label label { margin: 0; }
+.connect-model .key-label a { color: var(--soft); text-decoration: underline; text-underline-offset: .15rem; }
+.connect-model input, .connect-model select { width: 100%; max-width: 100%; background-color: var(--group); padding: .8rem .9rem; border-radius: .85rem; border: 1px solid var(--line); color: var(--text); font-size: 1rem; }
+.connect-model p.note { margin: .5rem .15rem; line-height: 1.45; overflow-wrap: anywhere; }
+.connect-model button.primary { margin-top: .85rem; width: 100%; min-height: 3rem; }
+.connect-model [role=status] { text-align: center; }
+.connect-model [role=status].bad { color: var(--bad); }
+@media (max-height: 610px) { .connect-model .intro .face { display: none; } }
+
+.settings .page { max-width: 57rem; }
+.settings-layout, .settings-index, .settings-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
+.settings-index input { min-width: 0; width: 100%; border-radius: .85rem; }
+.settings .filtered-out, .settings-nav { display: none; }
+.settings .group { scroll-margin-top: 4rem; }
+.settings .group h2 { color: var(--soft); }
+@media (min-width: 1180px) {
+  .settings-layout { grid-template-columns: 13rem minmax(0, 1fr); gap: 2rem; }
+  .settings-index { position: sticky; top: 4rem; }
+  .settings-nav:not([hidden]) { display: grid; gap: .15rem; }
+  .settings-nav button { background: transparent; border-radius: .75rem; justify-content: start; text-align: start; padding: .7rem .85rem; font-weight: 500; white-space: normal; }
+  .settings-nav button:hover, .settings-nav button:focus-visible { background: var(--raise); }
+}
+
+.pair-check { padding: 1.25rem; display: grid; gap: .8rem; overflow-wrap: anywhere; }
+.filtered-out { display: none !important; }
+.service-mark { width: 2rem; height: 2rem; display: grid; flex: none; place-items: center; font-size: 1rem; font-weight: 650; border-radius: .7rem; background: var(--raise); }
+.service-mark.telegram { color: #fff; background: #1779ab; }
+.service-mark.whatsapp { color: #fff; background: #167954; }
+.service-mark.discord { color: #fff; background: #555fc2; }
+.service-mark.slack { color: #fff; background: #774178; }
+.connect-model .page { gap: .25rem; }
+.connect-model .intro { margin-bottom: .25rem; }
+@media (max-height: 830px) {
+  .connect-model .page { padding-top: 0; }
+  .connect-model .intro .face { width: 2.75rem; height: 2.75rem; }
+  .connect-model .intro h1 { margin-top: .25rem; }
+  .connect-model label, .connect-model .key-label { margin-top: .7rem; }
+  .connect-model input, .connect-model select { padding: .65rem .9rem; }
+}
+
+.chat-details header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; }
+.chat-details .row .main b { overflow-wrap: anywhere; white-space: normal; }
+.chat-details .row .value { font-variant-numeric: tabular-nums; }
+@media (min-width: 960px) {
+  dialog.chat-details { height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto; border-radius: 0; width: min(28rem, 45vw); }
+  dialog.chat-details::backdrop { background: rgb(0 0 0 / .28); }
+}
+
+.starters.welcome-ideas { grid-template-columns: minmax(0, 1fr) auto; }
+.starters .close-ideas { grid-column: 2; grid-row: 1 / 3; padding: .625rem; align-self: start; align-items: center; justify-content: center; background: transparent; }
+@media (min-width: 50rem) {
+  .start .starters.welcome-ideas { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+  .start .starters .close-ideas { grid-column: 3; grid-row: 1; }
+}

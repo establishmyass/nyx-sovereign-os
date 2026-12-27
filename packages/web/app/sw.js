@@ -67,6 +67,7 @@ self.addEventListener('sync', (event) => {
 
 async function sendOutbox() {
   for (const message of await NyxDb.outbox()) {
+    if (message.problem !== undefined) continue
     const response = await post('/api/messages', message)
     if (response.status >= 500) throw new Error('Try again later.')
     if (!response.ok) return

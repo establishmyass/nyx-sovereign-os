@@ -10,13 +10,13 @@ Nyx in a window of her own. It shows the same screens as the browser, from your 
 
 ## Install
 
-Every [release on GitHub](https://github.com/establishmyass/nyx-sovereign-os/releases) has the files, and `SHA256SUMS.txt` with their checksums. When there is no release yet, or you want something newer, take them from the checks: `nyx-desktop-linux` and `nyx-desktop-windows` from a run of CI, and `nyx-desktop-mac` from the newest run under Actions, Mac app. You can start that one by hand. Or build the app yourself, as below.
+Open `https://your-domain/download` or the [releases on GitHub](https://github.com/establishmyass/nyx-sovereign-os/releases). Check the download against `SHA256SUMS.txt`. Desktop files lack publisher signatures. You can use Nyx in the browser if you prefer, or if there is no package for your computer yet.
 
-**Windows:** start `nyx-desktop-1.0.0-windows-x64-setup.exe`. It installs for you alone, without administrator rights. Windows warns that it doesn't know the maker, because the app isn't signed: choose "More info", then "Run anyway". The `.zip` runs from any folder without installing.
+**Windows** offers an installer ending in `-windows-x64-setup.exe` for your user account, and a portable `.zip`. Windows cannot verify the publisher. If installation is blocked, use Nyx in your browser.
 
-**macOS:** open the `.dmg` for your Mac (Apple silicon or Intel) and drag Nyx to Applications. The app isn't signed with an Apple account, so macOS refuses the first start. Open System Settings, Privacy & Security, scroll down and choose "Open Anyway".
+**macOS** offers a `.dmg` for Apple silicon and another for Intel. These packages have no Apple developer signature. If macOS blocks the app, use Nyx in your browser.
 
-**Debian and Ubuntu:** `sudo apt install ./nyx-desktop-1.0.0-linux-amd64.deb`, then start Nyx from your programs. **Other Linux:** unpack the `.tar.gz` and start `Nyx/nyx-desktop`. If it says that the sandbox isn't set up, run `sudo chown root:root Nyx/chrome-sandbox && sudo chmod 4755 Nyx/chrome-sandbox` once.
+**Debian and Ubuntu** have a `.deb` package. After checking the checksum, open the package with your software installer. **Other Linux** users can unpack the `.tar.gz` and start `Nyx/nyx-desktop`. If the browser sandbox is unavailable, use the web app.
 
 To build it yourself, on the system you want it for (Windows also needs Inno Setup 6):
 
@@ -27,7 +27,7 @@ pnpm package     # the files are in out/
 pnpm start       # or run it without packaging
 ```
 
-The first start asks for the address of your server. It has to start with `https://`, unless Nyx runs on the same computer (`localhost:3080`). Then you sign in as on every other device.
+The first start asks for the public address from the download page. It has to start with `https://`, unless Nyx runs on the same computer (`localhost:3080`). Sign in as on any other device. To create the first sign-in on a new server, check the domain before pasting the private link into the **Private link** field. Keep it out of the address field and chats.
 
 ## Good to know
 

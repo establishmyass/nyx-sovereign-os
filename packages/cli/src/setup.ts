@@ -47,6 +47,8 @@ function herDomain(settings: SettingsStore, vault: CredentialsVault): string | u
 
 export interface SetupOptions {
   readonly homeDir: string
+  /** Only the first, domain-only Docker deployment. Never used by setup on an existing home. */
+  readonly firstInstall?: boolean
   /** Only this part, by its id, such as "model". */
   readonly part?: string
   /** The answer for that part, for a computer where nobody can be asked. Only the domain has one. */
@@ -81,8 +83,10 @@ const APP_PASSWORDS: Readonly<Record<string, readonly string[]>> = {
 }
 
 /** The services that say whether she can be used at all. */
-async function openHome({ homeDir, env = process.env, scryptCost }: Pick<SetupOptions, 'homeDir' | 'env' | 'scryptCost'>) {
+async function openHome({ homeDir, env = process.env, scryptCost, firstInstall }: Pick<SetupOptions, 'homeDir' | 'env' | 'scryptCost' | 'firstInstall'>) {
   const state = join(homeDir, 'state')
+  const fresh = firstInstall === true && env.NYX_DOMAIN_IN_APP === 'true' &&
+    ![state, join(homeDir, 'settings.json'), join(homeDir, '.master.key'), join(homeDir, 'memory')].some(path => existsSync(path))
   const kernel = new NyxKernel()
   const vault = new CredentialsVault({ homeDir, env })
   const settings = new SettingsStore(join(homeDir, 'settings.json'))
@@ -90,9 +94,9 @@ async function openHome({ homeDir, env = process.env, scryptCost }: Pick<SetupOp
   kernel.provide('settings', settings)
   const abilities = new AbilityRegistry(settings, kernel)
   kernel.provide('abilities', abilities)
-  const auth = await kernel.mount(new NyxAuthService({ dbPath: join(state, 'auth.sqlite'), ...(scryptCost === undefined ? {} : { scryptCost }) }))
+  const auth = await kernel.mount(new NyxAuthService({ dbPath: join(state, 'auth.sqlite'), firstInstall: fresh, ...(scryptCost === undefined ? {} : { scryptCost }) }))
   const llm = await kernel.mount(new NyxLlmService())
-  const router = await kernel.mount(new NyxRouterService({ dbPath: join(state, 'router.sqlite') }))
+  const router = await kernel.mount(new NyxRouterService({ dbPath: join(state, 'router.sqlite'), dailyBudgetUsd: readDailyLimit(settings, vault) }))
   return { state, kernel, vault, settings, auth, llm, router }
 }
 
@@ -283,6 +287,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         const key = await askKey(`${pair.label} API key`)
         if (key === '') break
         const trial = await questions.spin(`Testing ${pair.label} API key…`, () => llm.tryRoute(pair.fast, { apiKey: key }))
+        if (!trial.works && trial.problem.kind === 'budget') { questions.bad(trial.problem.words); return }
         if (!trial.works && (trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed')) {
           questions.bad(`${pair.label} refuses this key. Copy it again.`)
           continue
@@ -304,7 +309,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     for (;;) {
       const answer = await questions.ask('Dollars per day, 0 for no limit', String(readDailyLimit(settings, vault)))
       const usd = Number(answer.replace(/^\$/, '').replace(',', '.'))
-      if (Number.isFinite(usd) && usd >= 0 && usd <= 10_000) { settings.set('dailyLimitUsd', usd); return }
+      if (Number.isFinite(usd) && usd >= 0 && usd <= 10_000) { settings.set('dailyLimitUsd', usd); router.setDailyBudget(usd); return }
       questions.bad('Please type a number, for example 10.')
     }
   }

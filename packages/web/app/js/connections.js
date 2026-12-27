@@ -42,6 +42,26 @@ function appsPart() {
   let closed = false
   const body = h('div.stack')
   const computers = computersGroup()
+  const search = h('input', { type: 'search', placeholder: 'Find an app or service', 'aria-label': 'Find an app or service', oninput: filter })
+  const empty = h('p.none', { role: 'status', hidden: true }, 'Nothing found.')
+  const list = h('div.stack')
+  body.append(search, list, empty)
+  function filter() {
+    const term = search.value.trim().toLowerCase()
+    let count = 0
+    for (const group of list.children) {
+      const all = !term || group.querySelector('h2')?.textContent?.toLowerCase().includes(term)
+      let any = false
+      for (const item of group.querySelectorAll('.row')) {
+        const match = all || item.textContent.toLowerCase().includes(term)
+        item.classList.toggle('filtered-out', !match)
+        if (match) any = true
+      }
+      group.classList.toggle('filtered-out', !all && !any)
+      if (any || all) count++
+    }
+    empty.hidden = count !== 0
+  }
 
   /** @param {any} key */
   const openSearch = key => !key.configured && !key.isOptional ? editKey(key, refresh) : chooseFrom({ title: key.label, options: [
@@ -64,7 +84,7 @@ function appsPart() {
       }
       button.disabled = false
     }
-    body.replaceChildren(
+    list.replaceChildren(
       accountsGroup(data, refresh),
       herMailboxGroup(data, refresh),
       ...chatAppGroups(data, refresh),
@@ -74,6 +94,7 @@ function appsPart() {
       ], { note: 'She asks the first of these that is on, and the next one when it fails. At the end she tries DuckDuckGo. When a site turns her away, one of them gets the address of that page and reads it for her.' }),
       computers.el,
     )
+    filter()
   }
 
   async function refresh() {
@@ -81,7 +102,7 @@ function appsPart() {
     try {
       await load('/api/nyx', (data, fresh) => { if (!closed && (fresh || !shown)) { shown = true; show(data) } })
     } catch (error) {
-      if (!closed && body.childElementCount === 0) body.append(nothing('Her connections need a connection the first time.'))
+      if (!closed && list.childElementCount === 0) list.append(nothing('Her connections need a connection the first time.'))
       else say(error)
     }
   }

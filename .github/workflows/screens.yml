@@ -12,7 +12,7 @@ on:
 jobs:
   screens:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -24,6 +24,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
+      # Disposable HTTPS server and local model. Never upload pictures of first sign-in.
+      - run: node scripts/check-first-owner.mjs google-chrome
       # On a branch like "try-screens/03-,04-", the pictures whose names begin with 03- or 04- also stand in the log.
       - run: |
           names="${GITHUB_REF_NAME#try-screens/}"

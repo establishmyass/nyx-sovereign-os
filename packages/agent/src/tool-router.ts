@@ -106,7 +106,7 @@ export function listAbilities(abilities: AbilityRegistry, tools: readonly Known[
   const off = abilities.list().filter(({ id }) => !abilities.isOn(id)).map(({ name }) => name)
   return [
     '## What else you can do',
-    'You see only the tools that nearly every job needs. `tool_search` with one of these names brings the tools behind it, and you have them from your next step on. Get them before you say that you can\'t do something. The lines are written for the owner, so "you" in them is the owner.',
+    'Before saying you can\'t, use `tool_search` with an ability below. Its tools appear next step. “You” below means the owner.',
     ...lines,
     ...(off.length === 0 ? [] : [`The owner has these switched off: ${off.join(', ')}. If one would help, say so.`]),
   ].join('\n')

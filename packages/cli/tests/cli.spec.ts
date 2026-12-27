@@ -28,7 +28,7 @@ describe('@nyx-os/cli', () => {
       host: '127.0.0.1',
       port: 0,
       authToken: 'cli-test-tok',
-      env: { ...process.env, SOVEREIGN_MESH_SECRET: 'mesh-cli-secret', WHATSAPP_VERIFY_TOKEN: 'wa-ok' },
+      env: { ...process.env, SOVEREIGN_MESH_SECRET: 'mesh-cli-secret', WHATSAPP_VERIFY_TOKEN: 'wa-ok', WHATSAPP_APP_SECRET: 'wa-local-only' },
       enableTelegramPolling: false,
       watchdogIntervalMs: 0,
       schedulerIntervalMs: 0,

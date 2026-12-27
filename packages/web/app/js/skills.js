@@ -1,9 +1,10 @@
 /** Skills: how the owner wants a kind of job done, step by step. */
 
 import { OfflineError, call, load } from './api.js'
-import { ask, chooseFrom, h, icon, leaveDialog, say, toast } from './dom.js'
+import { ask, chooseFrom, go, h, icon, leaveDialog, say, toast } from './dom.js'
 import { startChat } from './home.js'
-import { t } from './i18n.js'
+import { locale, t } from './i18n.js'
+import { copy } from './markdown.js'
 import { group, nothing, row } from './parts.js'
 import { earlierButton, goneRow } from './versions.js'
 
@@ -14,6 +15,89 @@ function compare(before, after) {
   const gone = old.filter(line => line.trim() !== '' && !has.has(line))
   const added = next.filter(line => line.trim() !== '' && !had.has(line))
   return h('div.compare', {}, gone.map(line => h('del', {}, line)), added.map(line => h('ins', {}, line)))
+}
+
+/** @typedef {{ id: string, name: string, about: string, steps: string, isAdded: boolean }} Template */
+
+/** Only the stock template enters this preview. Saved skills, receipts and messages never enter the clipboard.
+ * @param {Template} pick */
+function copyTemplate(pick) {
+  const file = `---\nname: ${pick.name}\ndescription: ${pick.about}\n---\n\n${pick.steps}`
+  return ask({
+    title: 'Preview before copying',
+    about: 'Only these instructions are included. Each person connects their own accounts and chooses permissions.',
+    fields: [h('textarea', { rows: 10, readonly: true, dir: 'auto', value: file, 'aria-label': 'Template text' })],
+    action: 'Copy', submit: () => copy(file),
+  })
+}
+
+/** @param {Template} pick */
+async function preview(pick) {
+  const share = h('button.plain', { type: 'button', onclick: () => copyTemplate(pick) }, 'Preview a copy')
+  if (pick.id !== 'mail') {
+    if (await ask({
+      title: pick.name, about: 'Saving these steps adds no permissions or schedule.',
+      fields: [h('p.as-written', { dir: 'auto' }, pick.steps), share],
+      action: 'Save skill', submit: () => call('/api/crew/skill/take', { id: pick.id }),
+    })) toast(`She knows "${t(pick.name)}" now.`)
+    return
+  }
+  const info = await call('/api/crew/mail/preview', {})
+  const connected = info.mailboxes.length > 0
+  const next = new Date(info.nextRunAt).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short', timeZone: info.timezone })
+  const planTime = `${t('First run if scheduled')} · ${next} (${info.timezone})`
+  const estimate = info.exampleUsd > 0 ? `${t('Example cost per future run')} ≈ $${Number(info.exampleUsd).toPrecision(2)}` : t('Future cost unknown')
+  /** @type {{ receipt: string, messages: { from: string, subject: string, when: string, possibleReply: boolean }[] } | undefined} */
+  let result
+  const done = await ask({
+    title: pick.name, about: 'Example · Mei asks if Friday works. A reply may be needed.',
+    fields: [
+      h('p', {}, 'Checks up to 10 recent unread messages across all connected inboxes. No drafts or sending.'),
+      connected ? h('p.as-written', { dir: 'auto' }, info.mailboxes.join('\n')) : h('p', {}, 'Connect a mailbox to try this.'),
+      h('small', {}, 'This trial runs locally with no model fee. It leaves mail unread and schedules nothing.'),
+      h('small', {}, planTime),
+      h('small', {}, estimate, ' · ', 'Based on a typical task with your current model. Actual cost varies.'),
+      share,
+    ],
+    action: connected ? 'Try once' : 'Open connections',
+    submit: async () => { if (connected) result = await call('/api/crew/mail/try', { scope: info.scope }) },
+  })
+  if (!done) return
+  if (!connected) { go('/connections'); return }
+  if (result === undefined) return
+  const { receipt, messages } = result
+  const future = 'Future runs use your model. Only mail search is available across connected mailboxes. Your restrictions still apply.'
+  /** @param {'plan' | 'helper' | 'skill'} action */
+  async function save(action) {
+    const title = action === 'plan' ? 'Schedule weekdays at 8 AM' : action === 'helper' ? 'Create a read-only helper' : 'Save skill'
+    const saved = await ask({
+      title, about: action === 'skill' ? 'Saving these steps adds no permissions or schedule.' : future,
+      fields: [
+        h('p.as-written', { dir: 'auto' }, pick.steps),
+        action === 'skill' ? '' : h('small', {}, estimate),
+        action === 'plan' ? [h('p', {}, planTime), h('small', {}, 'Results appear in a new chat. Pause or delete under Plans.')] : '',
+        action === 'helper' ? h('label', {}, 'Daily limit in USD', h('input', { type: 'number', min: '0.01', step: '0.01', required: true, name: 'budget' })) : '',
+      ],
+      action: title, submit: form => call('/api/crew/mail/reuse', { receipt, action, budget: form.get('budget') }),
+    })
+    if (saved) toast(action === 'skill' ? 'Skill saved' : action === 'plan' ? 'Plan scheduled' : 'Helper created')
+  }
+  await chooseFrom({
+    title: 'Inbox review',
+    about: h('div.stack', {},
+      h('small', {}, messages.length ? 'Possible replies first, based on wording. Check the messages before deciding.' : 'No unread messages.'),
+      h('div.card', {}, messages.map(mail => row({
+        title: h('span', { dir: 'auto' }, mail.subject), sub: h('small', { dir: 'auto' }, mail.from, ' · ', mail.when),
+        lead: mail.possibleReply ? 'mail' : undefined, value: mail.possibleReply ? 'Possible reply' : '',
+      }))),
+      h('small', {}, 'Nothing was sent. Keep the method only if it helped.')),
+    options: [
+      info.saved ? undefined : ['book', 'Save skill', () => save('skill')],
+      info.scheduled ? undefined : ['clock', 'Schedule weekdays at 8 AM', () => save('plan'), { sub: planTime }],
+      info.delegated ? undefined : ['helpers', 'Create a read-only helper', () => save('helper')],
+      ['copy', 'Preview a copy', () => copyTemplate(pick)],
+    ],
+  })
 }
 
 export function skillsPart() {
@@ -65,7 +149,7 @@ export function skillsPart() {
   const changeCard = change => h('div.row.wrap', {}, h('div.main', {}, h('b', {}, change.before === '' ? `She would like to keep "${change.name}"` : `She wants to change "${change.name}"`),
     change.reason === '' ? '' : [h('small', { dir: 'auto' }, change.reason), h('small', {}, 'Read it before you take it. For that job she may have read texts by others.')],
     change.before === '' ? h('div.compare', {}, h('p.as-written', { dir: 'auto' }, change.description), h('p.as-written', { dir: 'auto' }, change.steps)) : compare(change.before, change.after)),
-    h('div.buttons', {}, [true, false].map(accept => h(`button.small${accept ? '.primary' : ''}`, { type: 'button', onclick: () => call('/api/crew/playbook/decide', { id: change.id, accept }).then(refresh, say) }, accept ? 'Take it' : 'No'))))
+    h('div.buttons', {}, [true, false].map(accept => h(`button.small${accept ? '.primary' : ''}`, { type: 'button', onclick: () => call('/api/crew/playbook/decide', { id: change.id, accept }).then(refresh, say) }, accept ? 'Take it' : change.reason ? 'Don’t suggest this skill again' : 'No'))))
 
   const guarded = (/** @type {() => Promise<unknown>} */ work) => () => { work().catch(say) }
 
@@ -75,12 +159,13 @@ export function skillsPart() {
         if (closed) return
         list.replaceChildren(...data.changes.map(changeCard), ...data.playbooks.map((/** @type {any} */ item) => h('button.row', { type: 'button', onclick: guarded(() => editSkill(item)) },
           h('span.main', {}, h('b.short', { dir: 'auto' }, item.name), h('small.short', { dir: 'auto' }, item.description)), icon('arrow'))))
-        const open = data.picks.filter((/** @type {any} */ pick) => !pick.isAdded)
-        ready.replaceChildren(open.length === 0 ? '' : group('Ready to take', open.map((/** @type {any} */ pick) => row({ title: pick.name, sub: pick.about, lead: 'plus', end: '', onclick: guarded(async () => {
-          await call('/api/crew/skill/take', { id: pick.id })
-          toast(`She knows "${t(pick.name)}" now.`)
-          await refresh()
-        }) })), { note: 'Take one, then change it as you like.' }))
+        const open = data.picks.filter((/** @type {Template} */ pick) => typeof pick.steps === 'string' && (pick.id === 'mail' || !pick.isAdded))
+        const expanded = ready.querySelector('details')?.open === true
+        ready.replaceChildren(open.length === 0 ? '' : h('details', { open: expanded }, h('summary.button', {}, 'Browse templates'),
+          group('Ready to take', open.map((/** @type {Template} */ pick) => row({
+            title: pick.name, sub: pick.about, lead: pick.id === 'mail' ? 'mail' : 'book',
+            onclick: guarded(async () => { await preview(pick); await refresh() }),
+          })))))
         if (list.childElementCount === 0) list.append(nothing('None yet. Show her how you do something, and she does it your way from then on.'))
       })
     } catch (error) {

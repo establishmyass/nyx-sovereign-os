@@ -1,5 +1,5 @@
 /**
- * Make the owner of a Nyx for a check, the only way there is: with `nyx setup password` on the computer where she runs. The
+ * Make a test owner with `nyx setup password` on the computer where Nyx runs. The
  * answers go through a pipe, and the code comes from the key that it shows.
  */
 

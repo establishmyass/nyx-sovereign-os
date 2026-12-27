@@ -4,7 +4,7 @@
  * @module @nyx-os/llm
  */
 
-import { BaseNyxService, type CredentialsVault, type NyxToolSchema } from '@nyx-os/kernel'
+import { BaseNyxService, NyxError, type CredentialsVault, type NyxToolSchema } from '@nyx-os/kernel'
 import {
   PROVIDER_PRESETS,
   enrichRawModelId,
@@ -180,9 +180,9 @@ export class NyxLlmService extends BaseNyxService {
     return vault !== undefined ? vault.resolve(key) : process.env[key]
   }
 
-  async resolveEndpoint(route: string): Promise<ResolvedEndpoint> {
+  async resolveEndpoint(route: string, exactModel = false): Promise<ResolvedEndpoint> {
     const { provider, model: rawModel } = splitRoute(route)
-    const model = this.verifiedModelAliases.get(`${provider}/${rawModel}`) ?? rawModel
+    const model = exactModel ? rawModel : this.verifiedModelAliases.get(`${provider}/${rawModel}`) ?? rawModel
     const dynamic = this.endpointOverrides.get(provider)
     if (dynamic !== undefined) {
       const resolved = await dynamic(model)
@@ -291,16 +291,21 @@ export class NyxLlmService extends BaseNyxService {
     }
 
     const endpoint = await this.resolveEndpoint(`${key}/_list`)
+    const isLocal = preset?.keyOptional === true || !/^https:\/\//i.test(endpoint.baseUrl)
+    if (!endpoint.apiKey && !isLocal) return this.gaveNoList(key, fallbackModels, 'Provider credentials not configured yet')
+    const { models, error } = await this.inspectModels(endpoint, options.fetchFn)
+    if (error !== undefined) return this.gaveNoList(key, fallbackModels, error)
+    const result = this.knowModels(key, models, Date.now())
+    this.kernelRef?.emit<DiscoveredModelsResult>('llm:models', result)
+    return result
+  }
+
+  /** Read a candidate's catalog without changing the active provider, cache or router. */
+  async inspectModels(endpoint: ResolvedEndpoint, fetchFn = endpoint.fetchFn ?? fetch): Promise<{ models: LiveModel[], error?: string }> {
+    const { provider: key, apiKey: token } = endpoint
     const protocol: ProviderProtocol = endpoint.protocol
       ?? (key === 'anthropic' ? 'anthropic' : (key === 'google' || key === 'google-ai-ultra' ? 'gemini' : 'openai'))
     const base = endpoint.baseUrl.replace(/\/+$/, '')
-    const token = endpoint.apiKey
-    const isLocal = preset?.keyOptional === true || !/^https:\/\//i.test(base)
-    if (!token && !isLocal) {
-      return this.gaveNoList(key, fallbackModels, 'Provider credentials not configured yet')
-    }
-
-    const fetchFn = options.fetchFn ?? fetch
     const headers: Record<string, string> = { ...endpoint.extraHeaders }
     let listUrl = `${base}/models`
     if (protocol === 'anthropic') {
@@ -325,15 +330,12 @@ export class NyxLlmService extends BaseNyxService {
       if (!response.ok) {
         const elsewhere = movedTo(listUrl, response)
         const moved = elsewhere === undefined ? undefined : explainLlmProblem(new LlmHttpError(key, '', response.status, `moved to ${elsewhere}`))?.words
-        return this.gaveNoList(key, fallbackModels, moved ?? `HTTP ${response.status}`)
+        return { models: [], error: moved ?? `HTTP ${response.status}` }
       }
       const models = readLiveModels(await response.json())
-      if (models.length === 0) return this.gaveNoList(key, fallbackModels, 'Empty live model list')
-      const result = this.knowModels(key, models, Date.now())
-      this.kernelRef?.emit<DiscoveredModelsResult>('llm:models', result)
-      return result
+      return models.length === 0 ? { models, error: 'Empty live model list' } : { models }
     } catch (error) {
-      return this.gaveNoList(key, fallbackModels, error instanceof Error ? error.message : String(error))
+      return { models: [], error: error instanceof Error ? error.message : String(error) }
     }
   }
 
@@ -409,7 +411,7 @@ export class NyxLlmService extends BaseNyxService {
       } catch (error) {
         // An address of the owner's own in its place may speak only the older way. It says so before the answer begins.
         const isElsewhere = !endpoint.baseUrl.startsWith(findProviderPreset(endpoint.provider)?.baseUrl ?? endpoint.baseUrl)
-        if (!isElsewhere || !(error instanceof LlmHttpError) || (error.status !== 404 && error.status !== 405)) throw error
+        if (req.maxBilledOutputTokens !== undefined || !isElsewhere || !(error instanceof LlmHttpError) || (error.status !== 404 && error.status !== 405)) throw error
       }
     }
     yield* streamOpenAiCompatible(endpoint, req)
@@ -451,21 +453,35 @@ export class NyxLlmService extends BaseNyxService {
    * the account and the model are all right, and that it takes a tool.
    * @param options `apiKey` tries a key before it is saved.
    */
-  async tryRoute(route: string, options: { readonly apiKey?: string, readonly words?: string, readonly patienceMs?: number, readonly signal?: AbortSignal } = {}): Promise<ModelTrial> {
+  async tryRoute(route: string, options: { readonly endpoint?: ResolvedEndpoint, readonly effort?: LlmStreamRequest['reasoningEffort'], readonly apiKey?: string, readonly words?: string, readonly patienceMs?: number, readonly signal?: AbortSignal } = {}): Promise<ModelTrial> {
     const { provider, model } = splitRoute(route)
     const startedAt = Date.now()
     let text = ''
     try {
-      const stream = this.openDriverStream({
+      const trial: LlmStreamRequest = {
         route,
         messages: [{ role: 'user', content: options.words ?? 'Say in one short, friendly sentence that you are ready.' }],
         tools: [HARMLESS_TOOL],
+        maxTokens: 256,
         maxRetries: 0,
         patienceMs: options.patienceMs ?? 45_000,
-        reasoningEffort: 'low',
+        reasoningEffort: options.effort ?? (route === 'deepseek/deepseek-flash' ? 'max' : 'low'),
         purpose: 'auxiliary',
         ...(options.signal === undefined ? {} : { signal: options.signal }),
-      }, options.apiKey)
+      }
+      // Charge probes through the same ledger, but keep the endpoint and candidate key inside
+      // this closure. A chat interceptor must not add history, tools or a system prompt to a trial.
+      const { endpoint } = options
+      if (endpoint !== undefined && (endpoint.provider !== provider || endpoint.model !== model)) throw new Error('The test destination changed.')
+      const local = endpoint !== undefined && !endpoint.apiKey && !endpoint.extraHeaders
+        && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(endpoint.baseUrl).hostname)
+        && provider.startsWith('own-')
+      const open = (limits: LlmStreamRequest): AsyncIterable<LlmStreamEvent> => {
+        const request = limits.maxBilledOutputTokens === undefined ? trial : { ...trial, maxBilledOutputTokens: limits.maxBilledOutputTokens }
+        return endpoint === undefined ? this.openDriverStream(request, options.apiKey) : this.callNativeDriver(endpoint, request)
+      }
+      const stream = this.kernelRef === undefined ? open(trial)
+        : await this.kernelRef.runWaterfall<LlmStreamRequest & { readonly local: boolean }, AsyncIterable<LlmStreamEvent>>('llm:trial', { ...trial, local }, async limits => open(limits))
       let hasCalled = false
       for await (const event of stream) {
         if (event.type === 'text-delta') text += event.delta
@@ -477,6 +493,9 @@ export class NyxLlmService extends BaseNyxService {
       return { works: true, provider, model, text: text.trim().slice(0, 300), ms: Date.now() - startedAt }
     } catch (error) {
       if (options.signal?.aborted === true) throw error
+      if (error instanceof NyxError && ['MODEL_BUDGET_EXCEEDED', 'MODEL_PRICE_UNKNOWN'].includes(error.code)) {
+        return { works: false, provider, model, problem: { kind: 'budget', words: error.message }, ms: Date.now() - startedAt }
+      }
       const problem = explainLlmProblem(error) ?? { kind: 'other' as const, words: error instanceof Error ? error.message.slice(0, 300) : String(error) }
       return { works: false, provider, model, problem, ms: Date.now() - startedAt }
     }
@@ -501,8 +520,20 @@ export class NyxLlmService extends BaseNyxService {
   }
 
   private async* runDriver(asked: LlmStreamRequest, triedKey: string | undefined): AsyncGenerator<LlmStreamEvent, void> {
-    const resolved = await this.resolveEndpoint(asked.route)
-    const endpoint: ResolvedEndpoint = triedKey === undefined ? resolved : { ...resolved, apiKey: triedKey }
+    const resolved = await this.resolveEndpoint(asked.route, asked.exactModel || asked.maxBilledOutputTokens !== undefined || triedKey !== undefined)
+    const sessionId = asked.sessionId
+    const endpoint: ResolvedEndpoint = triedKey !== undefined ? { ...resolved, apiKey: triedKey }
+      : !sessionId ? resolved : {
+        ...resolved,
+        fetchFn: (input, init) => {
+          // Only a real request counts. Keep no paths, query strings or sign-in fields.
+          const url = URL.parse(input instanceof Request ? input.url : String(input))
+          if (url && (url.protocol === 'http:' || url.protocol === 'https:')) {
+            this.kernelRef?.emit('llm:destination', { sessionId, origin: url.origin })
+          }
+          return (resolved.fetchFn ?? fetch)(input, init)
+        },
+      }
     const req = { ...asked, messages: withOwnParts(asked.messages, endpoint) }
     const custom = this.customDrivers.get(endpoint.provider)
     if (custom !== undefined) {
@@ -512,7 +543,7 @@ export class NyxLlmService extends BaseNyxService {
     const missing = await this.missingKey(req.route, endpoint)
     if (missing !== undefined) throw new LlmAnswerError('no-key', 'She has no key for an AI model yet, so she can\'t think. Add one in Settings, under AI model.')
     const { model: requestedModel } = splitRoute(req.route)
-    const aliased = this.verifiedModelAliases.get(`${endpoint.provider}/${requestedModel}`)
+    const aliased = !req.exactModel && req.maxBilledOutputTokens === undefined && triedKey === undefined ? this.verifiedModelAliases.get(`${endpoint.provider}/${requestedModel}`) : undefined
     const activeEndpoint: ResolvedEndpoint = aliased !== undefined ? { ...endpoint, model: aliased } : endpoint
     let yieldedAny = false
     try {
@@ -522,7 +553,9 @@ export class NyxLlmService extends BaseNyxService {
       }
     } catch (error) {
       if (
-        !yieldedAny
+        !yieldedAny && !req.exactModel
+        && req.maxBilledOutputTokens === undefined
+        && triedKey === undefined
         && !req.signal?.aborted
         && error instanceof LlmHttpError
         && (error.status === 400 || error.status === 404)
@@ -564,6 +597,7 @@ export class NyxLlmService extends BaseNyxService {
         yield event
       }
     } catch (error) {
+      if (error instanceof NyxError && ['MODEL_BUDGET_EXCEEDED', 'GOAL_BUDGET_EXCEEDED', 'MODEL_PRICE_UNKNOWN'].includes(error.code)) throw error
       if (req.signal?.aborted) {
         throw error
       }

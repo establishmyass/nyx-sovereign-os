@@ -1,0 +1,141 @@
+/** One set of controls in the originating conversation and Activity. */
+import { call } from './api.js'
+import { ask, h, icon, say, toast, when } from './dom.js'
+import { isZh, t } from './i18n.js'
+import * as live from './live.js'
+import { markdown } from './markdown.js'
+
+const label = (en, zh) => isZh() ? zh : en
+const link = (href, words) => h('a', { href, data: { nav: '1' } }, words)
+const dollars = usd => `$${Number(usd).toFixed(usd > 0 && usd < 0.1 ? 6 : 2)}`
+const decide = (goal, decision, more = {}) => call('/api/activity/goal', { id: goal.id, revision: goal.revision, decision, ...more })
+const button = (words, onclick, primary = false) => h(`button.small${primary ? '.primary' : ''}`, { type: 'button', onclick }, words)
+const held = goal => goal.question === 'limit' || goal.question === 'budget'
+
+/** An addition never grants money. Recheck the response in case the goal stopped while the owner typed. */
+export function tellGoal(goal, decision = 'amend') {
+  const revise = decision === 'revise'
+  const resume = decision === 'go-on'
+  const checked = decision === 'checked'
+  return ask({
+    title: goal.title, about: goal.why || goal.wish, action: checked ? label('I checked · Continue', '已核对，继续') : revise ? label('Request revision', '要求修订') : resume ? 'Go on' : 'Save',
+    fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, required: !resume, 'aria-label': 'Your answer', placeholder: checked ? label('What did you find? How should I continue?', '核对后发现了什么？下一步怎么做？') : resume ? 'Your answer, or leave it empty to let her try again' : 'Anything to add?' })],
+    submit: async form => {
+      const saved = await decide(goal, decision, { answer: form.get('answer') })
+      if (held(saved)) toast(label('Saved. Work stays paused at the limit.', '已保存。额度受限，任务仍暂停。'))
+      else if (!resume) toast(label('Instructions saved', '已保存补充要求'))
+    },
+  })
+}
+
+function status(goal) {
+  if (goal.archivedAt) return label('Archived', '已归档')
+  if (goal.acceptedAt) return label('Accepted by you', '你已接受')
+  if (goal.question === 'unverified') return goal.receipt?.files.length ? label('Partly done', '部分完成') : label('Not verified', '待核实')
+  if (goal.status === 'done') return goal.receipt?.files.length ? label('Done · files checked', '已完成 · 文件已检查') : t('Done')
+  if (goal.status === 'dropped') return t('Stopped')
+  if (goal.status === 'asking') return goal.why
+  if (goal.status === 'waiting') return [t(`Looks again ${when(goal.waitUntil)}.`), goal.why].filter(Boolean).join(' ')
+  return t(goal.status === 'paused' ? 'Put aside' : goal.isWorking ? 'She works on it now' : 'Goes on soon')
+}
+
+function evidence(receipt) {
+  if (!receipt) return []
+  return [
+    ...receipt.files.map(file => {
+      const href = `/api/library/file?path=${encodeURIComponent(file.path)}&sha256=${file.sha256}`
+      return h('a.made', { href, target: '_blank', rel: 'noopener' }, icon('file'),
+        h('span', {}, h('b', { dir: 'auto' }, file.path), h('small', {}, `${file.size} B · SHA-256 ${file.sha256.slice(0, 12)} · ${when(receipt.at)}`)), icon('out'))
+    }),
+    receipt.missing.length ? h('p.error', { dir: 'auto' }, label('Could not verify ', '未能核实 '), receipt.missing.join(', ')) : '',
+    h('details', {}, h('summary', {}, label('Model review', '模型复核意见')), h('p.as-written', { dir: 'auto' }, receipt.review)),
+  ]
+}
+
+/** @type {Record<string, string>} */
+const HAPPENED = { refused: 'Looked it over, and it isn\'t done:', answer: 'You:', limits: 'Your new limit:' }
+
+export function goalFold(goal, opened, refresh, inChat = false) {
+  const ended = goal.status === 'done' || goal.status === 'dropped'
+  const asking = goal.status === 'asking'
+  const paused = goal.status === 'paused'
+  const delivery = goal.question === 'delivery'
+  const canAnswer = asking && !held(goal) && goal.question !== 'unverified' && !delivery
+  const direct = decision => async () => {
+    try {
+      const next = await decide(goal, decision)
+      if (decision === 'go-on' && next.status !== 'active') toast(label('Still paused. Review the limits first.', '仍在暂停。请先检查上限。'))
+    } catch (error) { say(error) }
+    await refresh()
+  }
+  const then = action => async () => { if (await action()) await refresh() }
+  const setLimit = then(() => ask({
+    title: goal.title,
+    about: label(`Set new totals for this goal (v${goal.revision}). Saving does not resume it.`, `单独调整此任务的总上限（第 ${goal.revision} 版）。保存后仍需手动继续。`),
+    action: 'Save', submit: form => decide(goal, 'limit', { limitUsd: form.get('limitUsd'), limitTurns: form.get('limitTurns') }),
+    fields: [
+      h('div', {}, h('label', { for: 'goal-limit' }, 'Dollars for this goal'), h('input', { id: 'goal-limit', type: 'text', name: 'limitUsd', inputmode: 'decimal', value: String(goal.limitUsd), required: true })),
+      h('div', {}, h('label', { for: 'goal-turns' }, label('Total turns', '总轮数')), h('input', { id: 'goal-turns', type: 'number', min: 1, name: 'limitTurns', value: goal.limitTurns, required: true })),
+    ],
+  }))
+  const drop = then(() => ask({ title: 'Give this goal up?', about: `"${goal.title}" stops. What is done already stays.`, action: 'Give up', danger: true, submit: () => decide(goal, 'drop') }))
+  const again = then(() => tellGoal(goal, 'revise'))
+  const budget = label(`${dollars(goal.usedUsd)} of ${dollars(goal.limitUsd)} used.`, `已用 ${dollars(goal.usedUsd)}，上限 ${dollars(goal.limitUsd)}。`)
+  const pending = goal.heldUsd > 0 ? label(` · ${dollars(goal.heldUsd)} pending`, ` · ${dollars(goal.heldUsd)} 待结算`) : ''
+  return h(`details.fold${inChat ? '.card' : ''}`, { data: { goal: goal.id }, open: opened.get(goal.id) ?? asking, ontoggle: event => { if (event.target.isConnected) opened.set(goal.id, event.target.open) } },
+    h('summary.row', {}, h(`span.mark${asking ? '.bad' : goal.status === 'active' ? '.busy' : ''}`, {}, icon(asking ? 'alert' : goal.status === 'done' ? 'check' : goal.status === 'waiting' ? 'clock' : paused || ended ? 'stop' : 'spark')),
+      h('span.main', {}, h('b', { dir: 'auto' }, goal.title), h('small', { dir: 'auto' }, status(goal))), icon('arrow')),
+    h('div.fold-body', {},
+      goal.result ? markdown(goal.result) : '',
+      evidence(goal.receipt),
+      goal.previousReceipts?.length ? h('details', {}, h('summary', {}, label('Earlier checks', '以前的核验记录')),
+        ...goal.previousReceipts.map(previous => h('div', {}, h('b', {}, `v${previous.revision} · ${when(previous.at)}`), evidence(previous)))) : '',
+      h('p.note', {}, budget, pending, label(` · ${goal.turns}/${goal.limitTurns} turns`, ` · 已用 ${goal.turns}/${goal.limitTurns} 轮`)),
+      h('div.buttons', {},
+        ended ? '' : [
+          delivery ? button(label('Confirm delivery status', '核对送达情况'), then(() => tellGoal(goal, 'checked')), true) : '',
+          canAnswer ? button('Answer', then(() => tellGoal(goal, 'go-on')), true) : '',
+          paused || held(goal) ? button('Go on', direct('go-on')) : '',
+          button('Add something', then(() => tellGoal(goal))),
+          asking && !delivery && goal.question !== 'unverified' ? button('It\'s done', direct('done')) : '',
+          paused || asking ? '' : button('Put aside', direct('pause')),
+          button('Limit', setLimit), button('Give up', drop),
+        ],
+        (goal.status === 'done' || goal.question === 'unverified') && !goal.acceptedAt ? button(label('Accept', '接受'), direct('accept'), goal.status === 'done') : '',
+        ended || goal.question === 'unverified' ? button(label('Request revision', '要求修订'), again) : '',
+        ended && !goal.archivedAt ? button(label('Archive', '归档'), direct('archive')) : ''),
+      h('div.buttons', {},
+        inChat ? link(`/activity?goal=${encodeURIComponent(goal.id)}`, label('View in Activity', '在动态中查看')) : goal.chat ? link(`/?chat=${encodeURIComponent(goal.chat)}`, label('Original conversation', '原对话')) : '',
+        held(goal) ? link('/settings?page=model', label('Model settings', '模型设置')) : ''),
+      h('h3', {}, 'What you want'), h('p.as-written', { dir: 'auto' }, goal.wish),
+      goal.doneWhen ? h('p', { dir: 'auto' }, label('Done when · ', '完成条件 · '), goal.doneWhen) : '',
+      goal.files?.length ? h('p', { dir: 'auto' }, label('Files · ', '文件 · '), goal.files.join(', ')) : '',
+      goal.tools ? h('p.note', { dir: 'auto' }, label('Allowed tools · ', '可用工具 · '), goal.tools) : '',
+      goal.notes ? [h('h3', {}, 'Her notes'), markdown(goal.notes)] : [],
+      goal.happened.length ? [h('h3', {}, 'What happened'), ...goal.happened.map(item => h('p', { dir: 'auto' }, h('small', {}, `${when(item.at)} `), [t(HAPPENED[item.kind] ?? ''), item.kind === 'answer' && item.text === '' ? t('Go on') : item.text].filter(Boolean).join(' ')))] : []))
+}
+
+/** A stable card survives navigation. The actual goal, receipts and decisions always come from the server. */
+export function goalCards(sessionId) {
+  const el = h('div.thread')
+  const opened = new Map()
+  let generation = 0
+  let closed = false
+  let last = ''
+  async function refresh() {
+    const current = ++generation
+    try {
+      const data = await call(`/api/goals?chat=${encodeURIComponent(sessionId)}`)
+      if (closed || current !== generation) return
+      const serialized = JSON.stringify(data)
+      if (serialized === last) return
+      last = serialized
+      const shown = [...data.goals, ...data.results.slice(0, 3)]
+      el.replaceChildren(...shown.map(goal => goalFold(goal, opened, refresh, true)))
+      if (data.otherResults || data.results.length > 3) el.append(link('/activity?results=1', label('Find earlier results', '找回以前的成果')))
+    } catch { /* Offline, keep what the owner was reading. The online event asks again. */ }
+  }
+  const offs = ['goals:changed', 'online', 'sentinel:approval-requested', 'sentinel:approval-resolved'].map(name => live.on(name, refresh))
+  void refresh()
+  return { el, refresh, close() { closed = true; for (const off of offs) off() } }
+}

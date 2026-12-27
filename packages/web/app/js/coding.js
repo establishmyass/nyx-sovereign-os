@@ -2,7 +2,7 @@
 
 import { call } from './api.js'
 import { ask, chooseFrom, h, say, toast, when } from './dom.js'
-import { t } from './i18n.js'
+import { isZh, t } from './i18n.js'
 import * as live from './live.js'
 import { group, nothing, row } from './parts.js'
 
@@ -15,6 +15,44 @@ export function codingPage(isClosed) {
   const top = h('div.stack', {}, nothing('Looking…'))
   const signIn = h('div')
   const below = h('div.stack')
+  const receipt = h('div')
+  const wanted = new URLSearchParams(location.search).get('job')
+  const label = (en, zh) => isZh() ? zh : en
+  const openJob = id => `/settings?page=coding&job=${encodeURIComponent(id)}`
+  let currentReceipt = ''
+
+  async function showReceipt(id) {
+    try {
+      const { job } = await call(`/api/coding/receipt?id=${encodeURIComponent(id)}`)
+      if (isClosed() || currentReceipt === JSON.stringify(job)) return
+      currentReceipt = JSON.stringify(job)
+      const preview = h('div')
+      const previewButton = h('button.small', { type: 'button', onclick: async () => {
+        previewButton.disabled = true
+        try {
+          const diff = await call('/api/coding/changes', { id: job.id, commit: job.commit })
+          preview.replaceChildren(h('pre.as-written', { dir: 'ltr' }, document.createTextNode(diff.text)),
+            diff.truncated ? h('p.note', {}, label('Partial preview. See the branch for the full changes.', '这里只显示部分改动，完整内容请查看分支。')) : '')
+          previewButton.hidden = true
+        } catch (error) { say(error); previewButton.disabled = false }
+      } }, label('Preview changes', '预览改动'))
+      const origin = job.origin.split(':sub:')[0]
+      const goal = /^goal:([^:]+):/.exec(origin)?.[1]
+      const back = goal ? `/activity?goal=${encodeURIComponent(goal)}` : `/?chat=${encodeURIComponent(origin)}`
+      receipt.replaceChildren(h('section.group', {}, h('div.label', {}, h('h2', {}, label('Coding result', '编程成果'))),
+        h('div.card', {}, h('div.fold-body', {},
+          h('h3', {}, job.agent, ' · ', STATES[job.state] ?? job.state, ' · ', when(job.endedAt || job.startedAt)),
+          h('b', { dir: 'auto' }, job.project), h('p.as-written', { dir: 'auto' }, job.task),
+          job.note ? h('p.as-written', { dir: 'auto' }, job.note) : '',
+          job.branch ? [h('h3', {}, label('Branch', '分支')), h('code', { dir: 'auto' }, job.branch), job.commit ? h('small', {}, job.commit.slice(0, 12)) : ''] : h('p.note', {}, label('No branch returned', '尚未返回分支')),
+          job.changed ? [h('h3', {}, label('Changed files', '文件改动')), h('pre.as-written', { dir: 'ltr' }, document.createTextNode(job.changed))] : '',
+          h('p.note', {}, label('Tests have not been independently verified.', '尚未独立核实测试结果。')),
+          job.usd ? h('p.note', {}, label('Reported cost ', '报告费用 '), `$${job.usd.toFixed(4)}`) : '',
+          h('div.buttons', {}, job.preview ? previewButton : '', h('a', { href: back, data: { nav: '1' } }, goal ? label('Original goal', '原任务') : label('Return to conversation', '回到原对话'))), preview))))
+    } catch (error) {
+      if (!isClosed()) receipt.replaceChildren(nothing(error instanceof Error ? error.message : String(error)))
+    }
+  }
   let timer = 0
 
   /** @param {any} agent @param {boolean} isOn */
@@ -105,7 +143,7 @@ export function codingPage(isClosed) {
       title: h('span', { dir: 'auto' }, job.task),
       sub: h('small', {}, about.flatMap((part, i) => i === 0 ? [part] : [' · ', part])),
       value: STATES[job.state] ?? job.state,
-      ...(job.state === 'working' ? { onclick: stop } : {}),
+      ...(job.state === 'working' ? { onclick: stop } : { href: openJob(job.id) }),
     })
   }
 
@@ -120,6 +158,7 @@ export function codingPage(isClosed) {
       })), { note: data.isPossible ? 'Each of them is a program of its maker. It works on a copy of one project, apart from her memory and your keys, and she looks its work over before it counts. Before one gets to see a project for the first time, she asks you.' : APART }),
     )
     showSignIn(data.signIn, data.agents)
+    if (wanted) void showReceipt(wanted)
     below.replaceChildren(data.jobs.length === 0 ? '' : group('What they did', data.jobs.map(jobRow)))
   }
 
@@ -132,5 +171,5 @@ export function codingPage(isClosed) {
   }
   const off = live.on('coding:changed', () => { if (isClosed()) off(); else void refresh() })
   void refresh()
-  return [top, signIn, below]
+  return wanted ? [receipt, top, signIn, below] : [top, signIn, below]
 }

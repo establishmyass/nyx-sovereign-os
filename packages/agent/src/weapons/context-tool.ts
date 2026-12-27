@@ -6,6 +6,7 @@
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
 import { choosePart, endsOf, showPart } from '../context.ts'
 import type { AgentParts } from '../parts.ts'
+import { sourcesOf } from '../turn/remembered.ts'
 import { readStanding } from '../turn/conversation.ts'
 
 /** The number of a message, also when it is written as #12. */
@@ -23,17 +24,17 @@ export function createContextTool(parts: AgentParts): NyxTool {
       to: { type: 'integer', required: true, description: 'Its last message. The one that you are answering stays.' },
       note: { type: 'string', required: true, description: 'What you need from it later: what was decided, done and is open, and names, numbers, addresses and paths as they stand, each line with the number that it comes from.' },
     },
-    execute: ({ from, to, note }, { sessionId }) => {
+    execute: ({ from, to, note }, { sessionId, helperId }) => {
       const { llm, store } = parts
       const session = store.getSession(sessionId)
       const range = [readNumber(from), readNumber(to)] as const
       const text = String(note ?? '').trim()
       if (session === undefined || range[0] === undefined || range[1] === undefined) throw new Error('Give the numbers of the first and the last message, such as 12 and 80.')
       if (text === '') throw new Error('Without a note you wouldn\'t know any more what was there.')
-      const rows = readStanding(parts, sessionId, undefined)
+      const rows = readStanding(parts, sessionId, undefined, undefined, helperId)
       const { part, freed } = choosePart(rows.slice(0, rows.findLastIndex(({ role }) => role === 'assistant')), [range[0], range[1]], text, llm.profile(parts.routeFor(session.role, session.routeOverride).route))
       const ends = endsOf(part)
-      store.notes.put(sessionId, { from: ends[0], upTo: ends[1], parts: [ends], text })
+      store.notes.put(sessionId, { from: ends[0], upTo: ends[1], parts: [ends], text, contextRefs: sourcesOf(rows) })
       return { folded: showPart(ends), freed: `about ${freed} tokens`, note: 'From your next step on, your note stands there.' }
     },
   })

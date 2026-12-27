@@ -21,7 +21,11 @@ const [chromeProgram = 'google-chrome', pictures = mkdtempSync(join(tmpdir(), 'n
 const PORT = 3090
 const HOME = `http://localhost:${PORT}`
 const PASSWORD = 'quiet moon over water'
-const SIZES = { phone: { width: 360, height: 780, deviceScaleFactor: 2, mobile: true }, desktop: { width: 1360, height: 860, deviceScaleFactor: 1, mobile: false } }
+const SIZES = {
+  compact: { width: 380, height: 480, deviceScaleFactor: 1, mobile: true },
+  narrow: { width: 959, height: 750, deviceScaleFactor: 1, mobile: false },
+  wide: { width: 960, height: 750, deviceScaleFactor: 1, mobile: false },
+  phone: { width: 360, height: 780, deviceScaleFactor: 2, mobile: true }, desktop: { width: 1360, height: 860, deviceScaleFactor: 1, mobile: false } }
 const folder = mkdtempSync(join(tmpdir(), 'nyx-screens-home-'))
 const wait = ms => new Promise(done => setTimeout(done, ms))
 mkdirSync(pictures, { recursive: true })
@@ -67,7 +71,7 @@ function start(program, args, env = {}) {
 }
 const PROGRAM = join(import.meta.dirname, '../../packages/cli/dist/bin.js')
 const { secret, usedStep } = await makeOwner(process.execPath, [PROGRAM, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'home') })
-const startServer = () => start(process.execPath, [PROGRAM, 'up', '--port', String(PORT)], {
+const startServer = () => start(process.execPath, ['--import', join(import.meta.dirname, 'example-page.mjs'), PROGRAM, 'up', '--port', String(PORT)], {
   NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_WALLS: 'off', DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TELEGRAM_API_URL: telegram.url, TZ: 'America/Chicago',
   NYX_BROWSER_DOOR: join(folder, 'browser'), NYX_DESKTOP_DOOR: join(folder, 'desktop'), NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'), NYX_DOMAIN_IN_APP: 'true', NYX_SERVER_ADDRESS: '203.0.113.7',
 })
@@ -208,7 +212,7 @@ try {
   // The browser takes over the sign-in of the check. The sign-in page itself is tried with the desktop app.
   await page.send('Network.setCookie', { url: HOME, name: 'nyx_session', value: cookie.slice(cookie.indexOf('=') + 1), httpOnly: true, sameSite: 'Strict' })
 
-  for (const file of readdirSync(join(import.meta.dirname, 'scenarios')).filter(name => name.endsWith('.mjs') && name.includes(only)).sort()) {
+  for (const file of readdirSync(join(import.meta.dirname, 'scenarios')).filter(name => name.endsWith('.mjs') && only.split(',').some(part => name.includes(part))).sort()) {
     const { default: scenario, title } = await import(`./scenarios/${file}`)
     page.problems.length = 0
     try {

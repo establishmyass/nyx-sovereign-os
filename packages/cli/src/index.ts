@@ -150,6 +150,9 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   const auth = await kernel.mount(new NyxAuthService({
     dbPath: join(dbDir, 'auth.sqlite'),
+    publicOrigin: outside,
+    ...(env.NYX_CLAIM_DIR ? { claimDirectory: env.NYX_CLAIM_DIR } : {}),
+    ...(env.NYX_RELEASE_FILE ? { releaseFile: env.NYX_RELEASE_FILE } : {}),
     ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
   }))
 

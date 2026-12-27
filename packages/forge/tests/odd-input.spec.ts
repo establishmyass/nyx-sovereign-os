@@ -47,6 +47,8 @@ describe('odd and hostile input', () => {
     quick(() => readEvents(event('DTSTART:00010101T000000Z', `RRULE:FREQ=YEARLY;COUNT=999999;BYDAY=${'1MO,-1SU,'.repeat(20_000)}`), ...year, zone))
     quick(() => readEvents(Array.from({ length: 300 }, () => event('DTSTART:10010101T000000Z', 'RRULE:FREQ=DAILY;COUNT=99999999')).join('\n'), ...year, zone))
     quick(() => readEvents(event('DTSTART:20260101T000000Z', 'RRULE:FREQ=MONTHLY;INTERVAL=99999999999999999999'), ...year, zone))
+    expect(starts(event('DTSTART:20250101T150000Z', 'RRULE:FREQ=DAILY;COUNT=365'))).toEqual([])
+    expect(starts(event('DTSTART:20250101T150000Z', 'RRULE:FREQ=DAILY;COUNT=366'))).toEqual(['2026-01-01T15:00'])
     // An old one that still goes on is there all the same.
     expect(readEvents(event('DTSTART;VALUE=DATE:19000704', 'RRULE:FREQ=YEARLY'), ...year, zone)).toHaveLength(1)
     expect(readEvents(event('DTSTART:19700105T150000Z', 'RRULE:FREQ=WEEKLY;INTERVAL=2'), ...year, zone)).toHaveLength(26)

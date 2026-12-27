@@ -1,7 +1,7 @@
 /** What she remembers, for the owner to read, change and add to. */
 
 import { OfflineError, call, load } from './api.js'
-import { ask, chooseFrom, h, icon, say, toast } from './dom.js'
+import { ask, chooseFrom, h, icon, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { learnedGroup } from './learned.js'
 import { memoryFiles } from './memory-files.js'
@@ -30,11 +30,35 @@ export function splitMemories(text) {
   return [...new Set(text.split(/\r?\n/)
     .filter(line => !/^\s*(?:#{1,6}\s|```|---+\s*$|\|)/.test(line))
     .map(line => line.replace(/^\s*(?:[-*+•]|\d+[.)])\s+/, '').replace(/^\[[^\]]{0,40}\]\s*[-–:]?\s*/, '').replace(/\*\*/g, '').trim())
-    .filter(line => line.length > 3 && !line.endsWith(':')))].slice(0, 300)
+    .filter(line => line.length > 3 && !line.endsWith(':')))]
 }
 
 /** What to ask another assistant for. */
 const QUESTION = 'Write down everything that you remember about me, one fact on each line, without headings.'
+
+/** A file may have the same name as several earlier copies. Only the owner can choose which one to replace.
+ * @param {File} file */
+async function saveDocument(file) {
+  const data = { filename: file.name, mimeType: file.type, dataBase64: await toBase64(file) }
+  const info = await call('/api/memories/document', { ...data, preview: true })
+  return ask({
+    title: 'Import document',
+    about: h('div.stack', {},
+      h('b', { dir: 'auto' }, info.filename),
+      h('p', {}, 'Extracted characters', ' · ', String(info.chars), ' · ', 'Coverage', ' ', String(info.coverage), '%'),
+      h('p.note', {}, 'Only extracted text is saved. Images and formatting may be missing.')),
+    fields: [
+      info.previous.length === 0 ? '' : h('div.card.checks', {},
+        h('label.row', {}, h('input', { type: 'radio', name: 'replaceId', value: '', checked: true }), h('span.main', {}, 'Add a separate copy')),
+        info.previous.map((/** @type {any} */ item) => h('label.row', {},
+          h('input', { type: 'radio', name: 'replaceId', value: item.documentId }),
+          h('span.main', {}, h('b', {}, 'Replace this copy'), h('small', {}, when(item.updatedAt), ' · ', item.documentId.slice(0, 8)),
+            h('span', { dir: 'auto' }, item.beginning))))),
+    ],
+    action: 'Import',
+    submit: form => call('/api/memories/document', { ...data, replaceId: form.get('replaceId') }),
+  })
+}
 
 /** @param {() => unknown} [done] */
 export async function importMemories(done) {
@@ -42,11 +66,18 @@ export async function importMemories(done) {
     const [chosen] = event.target.files
     event.target.value = ''
     if (chosen === undefined) return
-    if (/\.(?:txt|md)$/i.test(chosen.name)) { text.value = await chosen.text(); return }
     try {
-      if (chosen.size > 5_900_000) throw new Error('This file is too large. It can have up to 6 MB.')
-      const result = await call('/api/memories/document', { filename: chosen.name, mimeType: chosen.type, dataBase64: await toBase64(chosen) })
-      toast(`She read "${result.filename}".`)
+      if (chosen.size > 6_291_456) throw new Error('This file exceeds 6 MB. Nothing was saved (0%).')
+      if (/\.(?:txt|md)$/i.test(chosen.name)) {
+        let whole = false
+        await chooseFrom({ title: 'Import memories', options: [
+          ['list', 'Review one fact per line', async () => { text.value = await chosen.text() }],
+          ['file', 'Import document', () => { whole = true }],
+        ] })
+        if (!whole) return
+      }
+      if (!await saveDocument(chosen)) return
+      toast(`She read "${chosen.name}".`)
       await done?.()
       text.closest('dialog').close()
     } catch (error) { say(error) }
@@ -59,7 +90,12 @@ export async function importMemories(done) {
     about: h('p', {}, 'Ask your other assistant: ', h('q', {}, QUESTION), ' Then paste the answer here.'),
     fields: [text, h('button.plain', { type: 'button', onclick: () => file.click() }, icon('file'), 'Open a file or a document'), file],
     action: 'Continue',
-    submit: () => { lines = splitMemories(text.value); if (lines.length === 0) throw new Error('Paste something first.') },
+    submit: () => {
+      lines = splitMemories(text.value)
+      if (lines.length === 0) throw new Error('Paste something first.')
+      if (lines.length > 300) throw new Error('Choose up to 300 lines or import a document. Nothing was saved (0%).')
+      if (lines.some(line => line.length > 2000)) throw new Error('Each line can have up to 2,000 characters. Nothing was saved (0%).')
+    },
   })
   if (!read) return
   const saved = await ask({
@@ -148,7 +184,7 @@ export function memorySide() {
         address === undefined ? '' : h('p.note', { dir: 'auto' }, address),
         memory === undefined ? '' : earlierButton('memory', memory.id, again, about),
         memory === undefined ? '' : h('button.plain.danger', { type: 'button', onclick: (/** @type {any} */ event) => {
-          next = () => ask({ title: 'Forget this?', about: h('p', {}, h('q', { dir: 'auto' }, memory.content), ' ', 'You can bring it back for 30 days.'), action: 'Forget', danger: true, submit: () => call('/api/memories/forget', { id: memory.id }) })
+          next = () => ask({ title: 'Forget this?', about: h('p', {}, h('q', { dir: 'auto' }, memory.content), ' ', 'You can bring it back for 30 days.'), fields: [h('p.note', {}, 'Nyx will stop using this memory. Original chats and backups remain. Other services may retain earlier requests.')], action: 'Forget', danger: true, submit: () => call('/api/memories/forget', { id: memory.id }) })
           event.target.closest('dialog').close()
         } }, 'Forget this'),
       ],

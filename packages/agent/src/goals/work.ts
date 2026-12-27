@@ -5,7 +5,9 @@
  */
 
 import { createHash } from 'node:crypto'
-import type { GoalChange, GoalStore } from './store.ts'
+import { NyxError } from '@nyx-os/kernel'
+import { checkFiles } from './evidence.ts'
+import type { GoalStore } from './store.ts'
 import type { Goal, GoalQuestion, GoalReport, GoalStep, GoalVerdict, GoalWorker } from './types.ts'
 import { NO_REPORT, NO_VERDICT, aboutTurn, checkMessage, readVerdict, sinceLastTurn, turnMessage, type Verdict } from './words.ts'
 
@@ -24,7 +26,7 @@ const NO_PROGRESS = /^(?:goal_|tool_search$|skill_read$|context_fold$)/
 
 export type GoalOutcome = 'went-on' | 'waits' | 'asks' | 'done' | 'broke-off' | 'cut-off' | 'let-go'
 
-/** What a goal may use unless the owner says otherwise, and by how much more a "go on" lifts that. */
+/** What a goal may use unless the owner explicitly chooses another limit. */
 export const USUAL_LIMITS = { limitUsd: 3, limitTurns: 40 } as const
 
 export interface GoalNews {
@@ -79,6 +81,7 @@ export class GoalWork {
     const { worker, store } = this
     if (worker === undefined) throw new Error('Nobody is there to work on goals.')
     const before = store.need(goalId)
+    if (this.open.has(goalId) || (before.status !== 'active' && before.status !== 'waiting')) return 'let-go'
     if (isOver(before)) return this.ask(goalId, 'limit', overWords(before), now)
 
     const events = store.events(goalId, 60)
@@ -91,6 +94,15 @@ export class GoalWork {
       goal: before, events,
       unsaid: whole === undefined ? [] : afterNotes(worker.takeUp(goalId, whole.text)),
       cutOff: cutOff.length === 0 ? undefined : cutOff.flatMap(({ text }) => worker.takeUp(goalId, text)),
+    }
+    // An interrupted send is not a failed send. Do not give another model a chance to
+    // repeat it until the owner checks the destination and confirms this exact version.
+    const unconfirmed = known.cutOff?.find(step => step.unknownDelivery)
+    if (unconfirmed && since.findLastIndex(event => event.kind === 'began') > since.findLastIndex(event => event.kind === 'checked')) {
+      const why = /\p{Script=Han}/u.test(before.wish)
+        ? `上次中断时没有收到 ${unconfirmed.tool} 的执行回执。操作可能已生效。我已暂停，请先检查对方是否收到，再告诉我下一步。`
+        : `There is no receipt for ${unconfirmed.tool} after the interruption. It may already have worked. I paused. Check the destination first and tell me how to continue.`
+      return this.ask(goalId, 'delivery', why, now)
     }
     const message = turnMessage(known)
     const about = aboutTurn(known)
@@ -109,13 +121,13 @@ export class GoalWork {
     const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, about, maxSteps, onlyReads: false, isRepair, ...(before.helper === '' ? {} : { helper: before.helper }), ...limitOf(before), signal: open.controller.signal, onStep })
     try {
       let said = await ask(message, TURN_STEPS)
-      if (open.report === undefined) said = await ask(NO_REPORT, 6) || said
+      if (open.report === undefined && !open.controller.signal.aborted) said = await ask(NO_REPORT, 6) || said
       if (this.isStopping) return 'cut-off'
       store.note(goalId, 'ended', '')
       const now2 = Date.now()
       const goal = store.need(goalId)
       // The owner gave it up or put it aside meanwhile, and their word counts.
-      if (goal.status !== 'active') return 'let-go'
+      if (goal.status !== 'active' || (open.controller.signal.aborted && !isOver(goal))) return 'let-go'
       const report: GoalReport = open.report ?? { state: 'working', text: said.slice(0, 600) }
       store.note(goalId, 'turn', report.text === '' ? said.slice(0, 600) : report.text, now2)
       // They added something that this turn didn't get to read, so the next one begins with that, whatever this one says.
@@ -175,21 +187,32 @@ export class GoalWork {
       return this.brokeOff(open, error instanceof Error ? error : new Error(String(error)), false)
     }
     if (this.isStopping) return 'cut-off'
-    if (verdict?.is === 'met' || verdict?.is === 'not-yet') this.judge(goal.id, verdict.is)
+    const receipt = verdict?.is === 'met' ? await checkFiles(this.worker, goal, open.report ?? { state: 'done', text: claim }, verdict.why, steps) : undefined
+    if (this.isStopping) return 'cut-off'
     const now = Date.now()
     const { status, refused } = store.need(goal.id)
-    if (status !== 'active') return 'let-go'
+    if (status !== 'active' || open.controller.signal.aborted) return 'let-go'
     verdict ??= { is: 'not-yet', why: 'The second look ended without an answer.' }
     if (verdict.is !== 'met') store.note(goal.id, 'refused', verdict.why)
     // What they added meanwhile isn't in it yet.
     if (this.hasAnswer(goal.id)) return 'went-on'
-    if (verdict.is === 'met') {
-      const done = store.change(goal.id, { status: 'done', result: claim, idle: 0, failures: 0 }, now)
+    if (verdict.is === 'met' && receipt !== undefined) {
+      if (receipt.missing.length > 0) {
+        const why = /\p{Script=Han}/u.test(goal.wish)
+          ? `${receipt.files.length === 0 ? '待核实' : '部分完成'}。这些文件尚未核实：${receipt.missing.join('、')}。`
+          : `${receipt.files.length === 0 ? 'Not verified' : 'Partly done'}. I could not verify these files: ${receipt.missing.join(', ')}.`
+        store.note(goal.id, 'refused', why)
+        store.change(goal.id, { receipt })
+        return this.ask(goal.id, 'unverified', why, now)
+      }
+      const done = store.change(goal.id, { status: 'done', result: claim, receipt, idle: 0, failures: 0 }, now)
+      this.judge(goal.id, 'met')
       store.note(goal.id, 'status', `done: ${verdict.why}`)
       this.options.ended(done)
       await this.options.tell({ goal: done, is: 'done' })
       return 'done'
     }
+    if (verdict.is === 'not-yet') this.judge(goal.id, 'not-yet')
     if (verdict.is === 'impossible') return this.ask(goal.id, 'stuck', `It looks as if this can't be done: ${verdict.why}`, now)
     store.change(goal.id, { refused: refused + 1, failures: 0 }, now)
     return refused + 1 < MOST_IN_A_ROW ? 'went-on' : this.ask(goal.id, 'not-convinced', `I think it is done: ${claim}\nBut looking it over once more says: ${verdict.why}`, now)
@@ -210,6 +233,10 @@ export class GoalWork {
     const isOurs = controller.signal.aborted
     if (goal.status !== 'active' || (isOurs && !isOver(goal))) return 'let-go'
     if (isOurs) return this.ask(goalId, 'limit', overWords(goal), Date.now())
+    if (error instanceof NyxError) {
+      if (error.code === 'GOAL_BUDGET_EXCEEDED') return this.ask(goalId, 'limit', error.message, Date.now())
+      if (error.code === 'MODEL_BUDGET_EXCEEDED' || error.code === 'MODEL_PRICE_UNKNOWN') return this.ask(goalId, 'budget', error.message, Date.now())
+    }
     if (error.message.startsWith('Stopped by the owner')) {
       store.change(goalId, { status: 'paused', why: '' })
       store.note(goalId, 'status', 'paused: the owner stopped the turn')
@@ -238,7 +265,7 @@ export class GoalWork {
   /** She says how the turn ended. The notes are kept at once, so that a restart loses nothing. */
   report(sessionId: string, report: GoalReport, notes: string | undefined): Goal {
     const open = [...this.open.values()].find(turn => turn.sessionId === sessionId)
-    if (open === undefined) throw new Error('This works only while you work on a goal in the background. In a chat, tell the owner how it stands, or use goal_answer for what they decide.')
+    if (open === undefined || open.controller.signal.aborted) throw new Error('This works only while you work on a goal in the background. In a chat, tell the owner how it stands, or use goal_answer for what they decide.')
     const link = (text: string): string => this.worker?.link?.(sessionId, text) ?? text
     open.report = { ...report, text: link(report.text) }
     return this.store.change(open.goalId, notes === undefined ? {} : { notes: link(notes) })
@@ -260,34 +287,87 @@ export class GoalWork {
     return open === undefined ? [] : this.worker?.doing?.(goalId, open.sessionId) ?? []
   }
 
-  /** Go on. After a limit it may take as much again, because the owner said so. A turn at work hears it before its next step. */
-  answer(goalId: string, words: string, from?: string): Goal {
+  /** An amendment can arrive from an old tab. It must never raise a ceiling or wake paused work. */
+  answer(goalId: string, words: string, from?: string, amendOnly = false): Goal {
     const goal = this.store.need(goalId)
-    if (goal.status === 'done') throw new Error('This goal is done. For more, start a new one.')
-    const more: GoalChange = goal.question === 'limit' ? moreFor(goal) : {}
-    this.store.note(goalId, 'answer', words)
+    if (goal.status === 'done' || goal.status === 'dropped') throw new Error('This goal is done. Ask for a revision or start another one.')
+    if (amendOnly && words.trim() === '') throw new Error('Write what you want to add.')
     const open = this.open.get(goalId)
+    const blocked = goal.question === 'delivery' || isOver(goal, open !== undefined) || (words !== '' && (goal.question === 'limit' || goal.question === 'budget'))
+    const resume = !amendOnly && !blocked
+    const updated = this.store.decide(goalId, goal.revision, () => {
+      if (words !== '' || resume) this.store.note(goalId, 'answer', words)
+      return this.store.change(goalId, {
+        ...(resume ? { status: 'active', question: '', why: '', waitUntil: 0, idle: 0, refused: 0, failures: 0 } : {}),
+        ...(words === '' ? {} : { wish: `${goal.wish}\nThe owner added: ${words}` }),
+      })
+    })
     if (open !== undefined && goal.status === 'active' && words !== '' && !open.controller.signal.aborted) {
-      this.worker?.say?.({ sessionId: open.sessionId, text: words, ...(from === undefined ? {} : { from }), read: () => {
-        open.heard += 1
-        // What she said about the end before she read this counts no more.
-        open.report = undefined
-      } })
+      if (open.questions.size > 0) {
+        // A pending approval belongs to the old instructions. Abort also withdraws it from other devices.
+        open.controller.abort(new Error('The owner changed the instructions.'))
+      } else {
+        this.worker?.say?.({ sessionId: open.sessionId, text: words, ...(from === undefined ? {} : { from }), read: () => {
+          open.heard += 1
+          open.report = undefined
+        } })
+      }
     }
-    return this.store.change(goalId, {
-      ...more, status: 'active', question: '', why: '', waitUntil: 0, idle: 0, refused: 0, failures: 0,
-      ...(words === '' ? {} : { wish: `${goal.wish}\nThe owner added: ${words}` }),
+    return updated
+  }
+
+  checked(id: string, revision: number, words: string): Goal {
+    if (!words.trim()) throw new Error('Say what you found and how to continue.')
+    return this.store.decide(id, revision, goal => {
+      if (goal.status !== 'asking' || goal.question !== 'delivery') throw new Error('There is no missing receipt to review.')
+      const blocked = isOver(goal)
+      this.store.note(id, 'checked', 'Owner checked the destination.')
+      this.store.note(id, 'answer', words)
+      return this.store.change(id, {
+        wish: `${goal.wish}\nThe owner checked the destination: ${words}`,
+        status: blocked ? 'asking' : 'active', question: blocked ? 'limit' : '', why: blocked ? overWords(goal) : '',
+        waitUntil: 0, failures: 0, idle: 0,
+      })
     })
   }
 
-  /** Only the owner lifts a limit, in the app. When that was all that the goal waited for, it goes on. */
-  setLimit(goalId: string, limitUsd: number): Goal {
+  /** Updating a limit and continuing are two different owner actions. */
+  setLimit(goalId: string, limitUsd: number, revision: number, limitTurns?: number, heldUsd = 0): Goal {
     if (!Number.isFinite(limitUsd) || limitUsd <= 0) throw new Error('Write the limit as a number above 0.')
-    this.store.need(goalId)
-    this.store.note(goalId, 'limits', `$${limitUsd.toFixed(2)}`)
-    const goal = this.store.change(goalId, { limitUsd })
-    if (goal.status !== 'asking' || goal.question !== 'limit') return goal
-    return this.store.change(goalId, isOver(goal) ? { why: overWords(goal) } : { status: 'active', question: '', why: '', waitUntil: 0 })
+    if (limitTurns !== undefined && (!Number.isSafeInteger(limitTurns) || limitTurns < 1)) throw new Error('Write a positive whole number of turns.')
+    return this.store.decide(goalId, revision, goal => {
+      if (goal.status === 'done' || goal.status === 'dropped') throw new Error('This goal has ended.')
+      const limits = { limitUsd, limitTurns: limitTurns ?? goal.limitTurns }
+      if (limitUsd < goal.usedUsd + heldUsd || limits.limitTurns < goal.turns) {
+        throw new Error(/\p{Script=Han}/u.test(goal.wish)
+          ? '新上限不能低于已使用和待结算的金额或已开始的轮数。可先暂停任务。'
+          : 'The new limits must cover the amount spent and pending, and the turns already started. You can pause the goal.')
+      }
+      this.store.note(goalId, 'limits', `v${revision}: $${limitUsd}, ${limits.limitTurns} turns`)
+      const why = goal.question !== 'limit' ? goal.why : isOver({ ...goal, ...limits }) ? overWords({ ...goal, ...limits }) : /\p{Script=Han}/u.test(goal.wish) ? '已保存新上限。需要继续时，请选择继续。' : 'New limits saved. Choose Go on when you are ready.'
+      return this.store.change(goalId, { ...limits, why })
+    })
+  }
+
+  review(id: string, revision: number, decision: 'accept' | 'archive' | 'revise', words: string): Goal {
+    return this.store.decide(id, revision, goal => {
+      if (goal.status !== 'done' && goal.status !== 'dropped' && !(goal.question === 'unverified' && decision !== 'archive')) throw new Error('This goal has no result to review yet.')
+      const now = Date.now()
+      if (decision === 'revise') {
+        if (!words.trim()) throw new Error('Say what needs to change.')
+        this.store.note(id, 'answer', words, now)
+        const blocked = isOver(goal)
+        return this.store.change(id, {
+          wish: `${goal.wish}\nThe owner added: ${words}`, result: '', receipt: null, acceptedAt: 0, archivedAt: 0,
+          status: blocked ? 'asking' : 'active', question: blocked ? 'limit' : '', why: blocked ? overWords(goal) : '',
+          idle: 0, refused: 0, failures: 0, waitUntil: 0,
+        }, now)
+      }
+      this.store.note(id, 'status', decision, now)
+      if (decision === 'archive') return this.store.change(id, { archivedAt: now }, now)
+      if (goal.status === 'dropped') throw new Error('There is no result to accept.')
+      return this.store.change(id, { status: 'done', acceptedAt: now, question: '', why: '', result: goal.result || goal.why }, now)
+    })
   }
 
   pause(goalId: string): Goal { return this.end(goalId, 'paused', 'Put aside by the owner.') }
@@ -297,7 +377,8 @@ export class GoalWork {
 
   private end(goalId: string, status: 'paused' | 'dropped' | 'done', why: string): Goal {
     const known = this.store.need(goalId)
-    const goal = this.store.change(goalId, { status, question: '', why: '', ...(status === 'done' && known.result === '' ? { result: known.why || known.notes.slice(0, 600) } : {}) })
+    if (known.status === 'done') throw new Error('This goal is done.')
+    const goal = this.store.change(goalId, { status, question: '', why: '', ...(status === 'done' ? { acceptedAt: Date.now() } : {}), ...(status === 'done' && known.result === '' ? { result: known.why || known.notes.slice(0, 600) } : {}) })
     this.store.note(goalId, 'status', `${status}: ${why}`)
     this.open.get(goalId)?.controller.abort(new Error('Stopped by the owner.'))
     if (status !== 'paused') this.options.ended(goal)
@@ -312,14 +393,10 @@ const limitOf = ({ tools }: Goal): { readonly tools?: ReadonlySet<string> } => t
 export const goalOf = (sessionId: string): string | undefined => /^goal:([^:]+):/.exec(sessionId)?.[1]
 
 const isOver = (goal: Goal, onlyMoney = false): boolean => goal.usedUsd >= goal.limitUsd || (!onlyMoney && goal.turns >= goal.limitTurns)
-/** As much again, but never more than the usual limit at once. */
-const moreFor = (goal: Goal): { readonly limitUsd: number, readonly limitTurns: number } => goal.usedUsd >= goal.limitUsd
-  ? { limitUsd: goal.usedUsd + Math.min(goal.limitUsd, USUAL_LIMITS.limitUsd), limitTurns: Math.max(goal.limitTurns, goal.turns + USUAL_LIMITS.limitTurns) }
-  : { limitUsd: goal.limitUsd, limitTurns: goal.turns + USUAL_LIMITS.limitTurns }
 function overWords(goal: Goal): string {
-  const money = goal.usedUsd >= goal.limitUsd
-  const more = moreFor(goal)
-  return `I have used ${money ? `$${goal.usedUsd.toFixed(2)}` : `${goal.turns} turns`} for this, which is all that it may take. If I go on, it may take up to ${money ? `$${more.limitUsd.toFixed(2)}` : `${more.limitTurns} turns`} in all. This is how far it is: ${goal.notes === '' ? 'I have no notes yet.' : goal.notes.slice(0, 600)}`
+  const spent = `$${goal.usedUsd.toFixed(4)} of $${goal.limitUsd}, ${goal.turns} of ${goal.limitTurns} turns`
+  if (/\p{Script=Han}/u.test(goal.wish)) return `任务已达上限。已用 $${goal.usedUsd.toFixed(4)}/$${goal.limitUsd}，${goal.turns}/${goal.limitTurns} 轮。请单独调整上限后再继续。${goal.notes.slice(0, 600)}`
+  return `This goal reached its limit (${spent}). Change the limit separately before continuing. ${goal.notes.slice(0, 600)}`
 }
 
 /** What she did after she wrote her notes, or without writing any. Nothing else would tell the next turn. */

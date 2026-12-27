@@ -35,6 +35,8 @@ const SCREENS = {
 /** Addresses from before, for alerts and bookmarks that still have them. */
 const MOVED = /** @type {Record<string, string>} */ ({ '/nyx?go=ai-model': '/settings?page=model', '/nyx?go=accounts': '/connections', '/nyx?go=playbooks': '/connections?part=skills', '/nyx?go=helpers': '/helpers', '/settings?page=tools': '/connections?part=plugins' })
 
+// A signed-in device can open an obsolete claim link too. Do not keep that fragment.
+if (location.hash.startsWith('#claim=')) history.replaceState(history.state, '', location.pathname + location.search)
 const main = h('main', { id: 'screen', tabindex: -1 })
 const menu = createMenu(main)
 document.getElementById('app')?.append(menu.el, main)

@@ -60,6 +60,7 @@ export function wallTime(at: number, zone: string): number {
 
 /** The moment at which a clock in this zone shows `wall`. */
 export function fromWallTime(wall: number, zone: string): number {
+  if (zone === 'UTC') return wall
   const guess = wall - (wallTime(wall, zone) - wall)
   return guess + wall - wallTime(guess, zone)
 }
@@ -219,10 +220,12 @@ export function* repeat(rule: string, start: number, until: number, from: number
     })
   }
 
-  // Without a count, nothing depends on the days that are long gone.
+  // An unfiltered daily rule has exactly one occurrence per interval. Count old
+  // occurrences arithmetically instead of materializing years of irrelevant days.
+  const daily = frequency === 'DAILY' && Number.isSafeInteger(every) && !days.length && !monthDays.length && !months.length && !places.length
   const longest = { DAILY: 1, WEEKLY: 7, MONTHLY: 31, YEARLY: 366 }[frequency] ?? 1
-  const skip = Number.isFinite(count) ? 0 : Math.max(0, Math.floor((from - start) / (longest * every * DAY)) - 1)
-  let given = 0
+  const skip = Number.isFinite(count) && !daily ? 0 : Math.max(0, Math.floor((from - start) / (longest * every * DAY)) - 1)
+  let given = daily ? skip : 0
   // A year of a yearly rule is looked through day by day.
   const cost = frequency === 'MONTHLY' ? 31 : frequency !== 'YEARLY' ? 1 : months.length === 0 && days.some(item => item.nth !== 0) ? 366 : 31 * Math.max(1, months.length)
   for (let step = skip; budget.left > 0; step += 1) {
@@ -305,8 +308,7 @@ export function readEvents(source: string, from: number, to: number, zone: strin
     const length = last !== undefined ? (first.isDay ? last.wall - first.wall : at(last) - at(first)) : duration !== undefined ? readDuration(duration.value) : first.isDay ? DAY : 0
     // A whole day is a day where the owner is.
     const zoneOf = first.isDay ? zone : first.zone
-    const add = (wall: number, repeats: boolean): void => {
-      const start = fromWallTime(wall, zoneOf)
+    const add = (wall: number, repeats: boolean, start = fromWallTime(wall, zoneOf)): void => {
       const end = first.isDay ? fromWallTime(wall + length, zoneOf) : start + length
       if (start < to && (end > from || (end === start && start >= from))) found.push(describe(event, start, end, first.isDay, repeats))
     }
@@ -325,7 +327,7 @@ export function readEvents(source: string, from: number, to: number, zone: strin
       // Years of old days need no exact time.
       if (wall + length < from - 2 * DAY) continue
       const moment = fromWallTime(wall, zoneOf)
-      if (!without.has(first.isDay ? wall : moment) && !moved.has(moment)) add(wall, true)
+      if (!without.has(first.isDay ? wall : moment) && !moved.has(moment)) add(wall, true, moment)
     }
   }
   return found.filter(event => !event.isCancelled).sort((a, b) => a.start - b.start || a.title.localeCompare(b.title))

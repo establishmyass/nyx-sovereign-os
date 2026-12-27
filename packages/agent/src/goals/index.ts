@@ -5,11 +5,13 @@
 
 import { BaseNyxService, offerAbility, type AbilityRegistry, type Disposer, type NyxKernel, type NyxService, type SystemPromptRegistry, type ToolRegistry } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
+import type { NyxRouterService } from '@nyx-os/router'
+import { fileList } from './evidence.ts'
 import { withoutSources } from '../sources.ts'
 import { noteEnd, oldLessons, takeOver, type OldLesson } from './old-projects.ts'
 import { GoalStore, isOpen } from './store.ts'
 import { createGoalTools } from './tools.ts'
-import type { Goal, GoalEvent, GoalReport, GoalWorker, NewGoal } from './types.ts'
+import type { Goal, GoalEvent, GoalReport, GoalWorker, NewGoal, PreviousGoalReceipt } from './types.ts'
 import { newsInChat } from './words.ts'
 import { GoalWork, USUAL_LIMITS, goalOf, type GoalNews, type GoalOutcome } from './work.ts'
 
@@ -59,6 +61,13 @@ export class NyxGoalsService extends BaseNyxService {
       takeOver(oldProjectsPath, store, USUAL_LIMITS)
     } catch (error) {
       void kernel.get<NyxPulseService>('pulse')?.notify({ title: 'Your old projects could not be read', body: `The file with the projects of an earlier version is damaged (${oldProjectsPath}: ${error instanceof Error ? error.message : String(error)}). Goals work without it.`, urgency: 'normal', source: 'goals' })
+    }
+
+    // A crash between ledger commit and the usage event must not give a goal its money back.
+    const router = kernel.get<NyxRouterService>('router')
+    if (router !== undefined) for (const goal of store.list()) {
+      const usd = router.goalSpend?.(goal.id).chargedUsd ?? 0
+      if (usd > goal.usedUsd) store.addCost(goal.id, usd - goal.usedUsd)
     }
 
     this.disposers.push(
@@ -119,14 +128,15 @@ export class NyxGoalsService extends BaseNyxService {
   /** Something new begins now, and not at the next look. */
   private soon(): void { if (this.timer !== undefined) setTimeout(() => { this.workOn() }, 50).unref() }
 
-  begin({ title, wish, doneWhen = '', notes = '', priority = 3, limitUsd = USUAL_LIMITS.limitUsd, chat = '', helper = '', tools }: NewGoal): Goal {
+  begin({ title, wish, files, doneWhen = '', notes = '', priority = 3, limitUsd = USUAL_LIMITS.limitUsd, chat = '', helper = '', tools }: NewGoal): Goal {
     const { store } = this.on
+    if (!Number.isFinite(limitUsd) || limitUsd <= 0) throw new Error('The limit must be above zero.')
     if (title.trim() === '' || wish.trim() === '') throw new Error('A goal needs a title and what the owner wants.')
     if (store.list().filter(isOpen).length >= MOST_OPEN) throw new Error(`There are ${MOST_OPEN} open goals already. Ask the owner which one can go.`)
     const goal = store.add({
-      title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
+      files: fileList(files), title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
       priority: Math.max(1, Math.min(5, Math.round(priority))),
-      limitUsd: Math.min(USUAL_LIMITS.limitUsd, Math.max(0.05, limitUsd)), limitTurns: USUAL_LIMITS.limitTurns,
+      limitUsd: Math.min(USUAL_LIMITS.limitUsd, limitUsd), limitTurns: USUAL_LIMITS.limitTurns,
       chat, helper, ...(tools === undefined ? {} : { tools }),
     }, Date.now())
     this.kernelRef?.emit('goals:changed', { id: goal.id })
@@ -134,26 +144,38 @@ export class NyxGoalsService extends BaseNyxService {
     return goal
   }
 
+  private changed(goal: Goal): Goal {
+    this.kernelRef?.emit('goals:changed', { id: goal.id })
+    this.soon()
+    return goal
+  }
+
   /** `from` is the chat in which the owner said it, when it wasn't in the app under Activity. */
-  answer(id: string, words: string = '', from?: string): Goal {
-    const goal = this.on.work.answer(id, words, from)
-    this.soon()
-    return goal
+  answer(id: string, words: string = '', from?: string): Goal { return this.changed(this.on.work.answer(id, words, from)) }
+  amend(id: string, words: string, from?: string): Goal { return this.changed(this.on.work.answer(id, words, from, true)) }
+  pause(id: string): Goal { return this.changed(this.on.work.pause(id)) }
+  drop(id: string): Goal { return this.changed(this.on.work.drop(id)) }
+  finish(id: string): Goal { return this.changed(this.on.work.finish(id)) }
+  checked(id: string, revision: number, words: string): Goal { return this.changed(this.on.work.checked(id, revision, words)) }
+  setLimit(id: string, limitUsd: number, revision: number, limitTurns?: number): Goal {
+    const held = this.kernelRef?.get<NyxRouterService>('router')?.goalSpend?.(id).heldUsd ?? 0
+    return this.changed(this.on.work.setLimit(id, limitUsd, revision, limitTurns, held))
   }
 
-  pause(id: string): Goal { return this.on.work.pause(id) }
-  drop(id: string): Goal { return this.on.work.drop(id) }
-  finish(id: string): Goal { return this.on.work.finish(id) }
-  setLimit(id: string, limitUsd: number): Goal {
-    const goal = this.on.work.setLimit(id, limitUsd)
-    this.soon()
-    return goal
+  review(id: string, revision: number, decision: 'accept' | 'archive' | 'revise', words: string = ''): Goal {
+    if (decision === 'revise' && !isOpen(this.need(id)) && this.list().filter(isOpen).length >= MOST_OPEN) throw new Error('Too many open goals.')
+    return this.changed(this.on.work.review(id, revision, decision, words))
   }
 
-  report(sessionId: string, report: GoalReport, notes?: string): Goal { return this.on.work.report(sessionId, report, notes) }
+  report(sessionId: string, report: GoalReport, notes?: string): Goal {
+    const goal = this.on.work.report(sessionId, report, notes)
+    this.kernelRef?.emit('goals:changed', { id: goal.id })
+    return goal
+  }
   get(id: string): Goal | undefined { return this.on.store.get(id) }
   need(id: string): Goal { return this.on.store.need(id) }
   list(): Goal[] { return this.on.store.list() }
+  previousReceipts(id: string): PreviousGoalReceipt[] { return this.on.store.previousReceipts(id) }
   events(id: string, limit?: number): GoalEvent[] { return this.on.store.events(id, limit) }
   isWorkingOn(id: string): boolean { return this.on.work.isWorkingOn(id) }
   /** What she did last for a goal, while she is at it. */
@@ -162,7 +184,10 @@ export class NyxGoalsService extends BaseNyxService {
 
   private noteCost(sessionId: string | undefined, usd: number): void {
     const id = goalOf(sessionId ?? '')
-    if (id !== undefined && this.kept?.store.get(id) !== undefined) this.kept.work.noteCost(id, usd, sessionId?.includes(':sub:') === true)
+    if (id !== undefined && this.kept?.store.get(id) !== undefined && usd > 0) {
+      this.kept.work.noteCost(id, usd, sessionId?.includes(':sub:') === true)
+      this.kernelRef?.emit('goals:changed', { id })
+    }
   }
 
   /** The news stands in the chat where the goal began, as a message of hers, and the alert leads there. */
@@ -179,7 +204,7 @@ export class NyxGoalsService extends BaseNyxService {
   private renderGoals(now: number = Date.now()): string {
     const all = this.on.store.list()
     const open = all.filter(isOpen).slice(0, 8)
-    const over = all.filter(({ status, updatedAt }) => status === 'done' && now - updatedAt < JUST_NOW_MS).slice(0, 5)
+    const over = all.filter(({ status, updatedAt, archivedAt }) => status === 'done' && archivedAt === 0 && now - updatedAt < JUST_NOW_MS).slice(0, 5)
     if (open.length + over.length === 0) return ''
     const sentinel = this.kernelRef?.get<NyxService & { isFromOutside?(id: string): boolean }>('sentinel')
     const lines = open.map(({ id, title, status, why }) => sentinel?.isFromOutside?.(id) === true

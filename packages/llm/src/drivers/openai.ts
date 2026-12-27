@@ -173,6 +173,7 @@ export async function* streamOpenAiCompatible(
     stream_options: { include_usage: true },
     messages: formatOpenAiMessages(req.messages, req.systemPrompt, { returnReasoning: mustReturnReasoning(endpoint) || (WANT_REASONING.test(endpoint.provider) ? 'where-there-is-some' : false) }),
     // OpenAI's own models refuse the name that everybody else took over from it.
+    ...(endpoint.provider === 'deepseek' && req.reasoningEffort === 'max' ? { thinking: { type: 'enabled' } } : {}),
     ...(limit === undefined ? {} : { [endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']: limit }),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
     // Behind this relay, Claude remembers the conversation only when it is asked to: https://openrouter.ai/docs/guides/best-practices/prompt-caching
