@@ -282,6 +282,9 @@ describe('runs', () => {
     expect(lines('ran.txt')).toBe(1)
     expect(after.agent.listMessages('s').map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant'])
     expect(after.agent.listMessages('s').at(-1)?.content).toBe('It is done.')
+    // One question is one line in the log, with the answer that it got.
+    const { steps } = await read(after, '/api/log') as { steps: { tool: string, outcome: string }[] }
+    expect(steps.map(({ tool, outcome }) => [tool, outcome])).toEqual([['bash_exec', 'yes']])
   })
 
   it.each(['before the owner writes something else', 'after it'])('keeps a question over a restart, %s', async (when) => {
