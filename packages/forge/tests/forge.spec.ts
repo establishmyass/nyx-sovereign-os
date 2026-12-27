@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { CredentialsVault, NyxKernel, ToolRegistry } from '@nyx-os/kernel'
 import { NyxForgeService } from '../src/index.ts'
 
@@ -147,8 +150,10 @@ describe('@nyx-os/forge', () => {
     expect(String(decoded.bodySpotlighted)).toContain('spotlighted!')
 
     kernel = new NyxKernel()
+    const homeDir = mkdtempSync(join(tmpdir(), 'nyx-forge-'))
+    onTestFinished(() => { rmSync(homeDir, { recursive: true, force: true }) })
     const vault = new CredentialsVault({
-      homeDir: '/tmp/nyx-forge-v4-none',
+      homeDir,
       env: {
         GITHUB_TOKEN: 'ghp_mock',
         GOOGLE_OAUTH_REFRESH_TOKEN: 'ref-tok',
