@@ -6,7 +6,7 @@
 
 import type { NyxAgentService } from '@nyx-os/agent'
 import type { Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
-import type { AuditEntry, NyxSentinelService } from '@nyx-os/sentinel'
+import type { ApprovalRecord, AuditEntry, NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 type Outcome = 'done' | 'trusted' | 'yes' | 'no' | 'waiting' | 'unanswered' | 'blocked' | 'warning'
@@ -39,17 +39,27 @@ export function registerLogRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     const toolOf = (name: string): string => name.split(':')[0] ?? name
     const isSame = (a: { sessionId: string, toolName: string }, b: { sessionId: string, toolName: string }): boolean => a.sessionId === b.sessionId && toolOf(a.toolName) === toolOf(b.toolName)
     const waiting = new Set(sentinel().pendingApprovals().map(item => item.code))
+    const entries = sentinel().recentAudit(200)
     const questions = sentinel().recentApprovals(200)
+    const isAsking = (entry: AuditEntry): boolean => /(?:^|-)ask$/.test(entry.decision)
+    /** The question of a step is the one from the same moment. After a restart she asks the same one again. */
+    const asked = new Map<number, ApprovalRecord>()
+    for (const question of questions) {
+      const near = entries.filter(entry => isAsking(entry) && !asked.has(entry.seq) && isSame(question, entry) && Math.abs(question.createdAt - entry.timestamp) < 5000)
+      const [first] = near.toSorted((a, b) => Math.abs(question.createdAt - a.timestamp) - Math.abs(question.createdAt - b.timestamp))
+      if (first !== undefined) asked.set(first.seq, question)
+    }
+    const isAskedAgain = (entry: AuditEntry): boolean => questions.some(question => isSame(question, entry) && question.createdAt < entry.timestamp && (question.decidedAt === 0 ? waiting.has(question.code) : question.decidedAt >= entry.timestamp))
     /** Answers whose question comes further down, because the newest stands first. */
     const answers: AuditEntry[] = []
     const steps: LoggedStep[] = []
-    for (const entry of sentinel().recentAudit(200)) {
+    for (const entry of entries) {
       if (entry.decision.startsWith('approval-')) { answers.push(entry); continue }
       let outcome: Outcome = 'done'
       let { why, step } = splitReason(entry.reason)
-      if (/(?:^|-)ask$/.test(entry.decision)) {
-        const at = questions.findIndex(item => isSame(item, entry) && Math.abs(item.createdAt - entry.timestamp) < 5000)
-        const [question] = at === -1 ? [] : questions.splice(at, 1)
+      if (isAsking(entry)) {
+        const question = asked.get(entry.seq)
+        if (question === undefined && isAskedAgain(entry)) continue
         const answerAt = answers.findLastIndex(answer => isSame(answer, entry))
         // The questions are kept for a month, the log for good.
         const [answer] = answerAt === -1 ? [] : answers.splice(answerAt, 1)
