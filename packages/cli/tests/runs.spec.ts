@@ -318,6 +318,12 @@ describe('runs', () => {
       os = await boot()
     }
     await until('she waits again', () => os.agent.getRun(runId)?.status === 'waiting')
+    // The step comes from the stream of the run, and doesn't stand in the conversation as well.
+    const { messages } = await read(os, '/api/conversation?sessionId=s')
+    expect((messages as { role: string, toolCalls?: object[] }[]).map(({ role, toolCalls = [] }) => [role, toolCalls.length])).toEqual([['user', 0], ['assistant', 0]])
+    const seen: string[] = []
+    os.agent.followRun(runId, 0, ({ event }) => { seen.push(event.type) }, () => undefined)?.()
+    expect(seen.filter(type => type === 'tool-start')).toHaveLength(1)
     // It is one question, however often she had to ask it.
     const logged = async (): Promise<unknown> => (await read(os, '/api/log')).steps
     expect(await logged()).toMatchObject([{ tool: 'bash_exec', outcome: 'waiting', step: expect.stringContaining('ran.txt') as string }])
