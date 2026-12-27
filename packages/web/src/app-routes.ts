@@ -189,7 +189,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       return {
         persona: memory().getPersona(),
         avatar: memory().getBotAvatar('primary'),
-        outsideSteps: settings().get('outsideSteps') === 'go' ? 'go' : 'ask',
         policy: readPolicy(settings(), kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true).filter(group => !group.isHidden),
         quietHours: pulse().quietHours,
         needsTimeZone: !isTimeZone(settings().get('timeZone')) || isBareZone(settings().get('timeZone') as string),
@@ -216,21 +215,12 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         memoryCount: memory().stats().totalMemories,
       }
     }),
-    post('/api/nyx/outside-steps', (body) => {
-      if (body.choice !== 'ask' && body.choice !== 'go') throw new RequestError('Choose whether she asks first or goes ahead.')
-      settings().set('outsideSteps', body.choice)
-      if (typeof settings().get('autonomyPreset') === 'string' && settings().get('autonomyPreset') !== '') {
-        settings().set('autonomyPreset', '')
-      }
-      if (body.choice === 'ask') kernel.get<NyxSentinelService>('sentinel')?.endTrust()
-      return {}
-    }),
     post('/api/nyx/policy', (body) => {
       const id = text(body.id)
       const choice = text(body.choice)
       const group = HIDDEN_GROUPS.has(id) ? undefined : DEFAULT_POLICY_GROUPS.find(item => item.id === id)
-      // An empty choice follows the one for all steps that reach other people.
-      if (group === undefined || !(['allow', 'ask', 'deny'].includes(choice) || (choice === '' && group.isOutside === true))) throw new RequestError('Choose always, ask or never for one of the groups.')
+      // An empty choice follows the preset.
+      if (group === undefined || !['allow', 'ask', 'deny', ''].includes(choice)) throw new RequestError('Choose always, ask or never for one of the groups.')
       const { [id]: _old, ...others } = readOwnChoices(settings().get('policy'))
       settings().set('policy', choice === '' ? others : { ...others, [id]: choice })
       if (choice !== 'allow') kernel.get<NyxSentinelService>('sentinel')?.endTrust()

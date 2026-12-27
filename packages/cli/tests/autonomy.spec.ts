@@ -45,24 +45,38 @@ describe('how much she may do without asking', () => {
     expect((await get('/api/autonomy/presets')).active).toBe('turbo')
   })
 
-  it('keeps every "Never" of the owner, whatever preset they choose, and says which ones', async () => {
+  it('keeps the owner\'s own choices, whatever preset they take, and lets each go back to the preset', async () => {
     // Two groups of an older version are one today, and the last one has no row in the app.
     settings().set('policy', { messages: 'deny', money: 'deny', files: 'ask', commands: 'allow', home: 'deny', 'own-requests': 'deny' })
     for (const id of ['full-access', 'ask-first', 'turbo']) {
       const { kept } = await post('/api/autonomy/preset', { id })
-      expect(kept.map((group: { id: string }) => group.id)).toEqual(['messages', 'money', 'devices', 'own-requests'])
-      expect(kept[0].label).toBe('Send mail, messages and posts in your name')
-      expect(await choices()).toMatchObject({ messages: 'deny', money: 'deny', devices: 'deny' })
+      expect(kept.map((group: { id: string }) => group.id)).toEqual(['commands', 'files', 'messages', 'money', 'devices', 'own-requests'])
+      expect(kept[2]).toMatchObject({ label: 'Send mail, messages and posts in your name', choice: 'deny' })
+      expect(await choices()).toMatchObject({ messages: 'deny', money: 'deny', devices: 'deny', files: 'ask', commands: 'allow' })
       expect(settings().get('policy')).toMatchObject({ 'own-requests': 'deny' })
     }
-    // Everything else follows the preset.
-    expect(await choices()).toMatchObject({ files: 'allow', commands: 'allow' })
+    // Everything else follows the preset, and so does a group whose own choice is taken back.
+    expect(await choices()).toMatchObject({ tools: 'allow', accounts: 'ask' })
+    const files = async (): Promise<unknown> => (await get('/api/autonomy/presets')).groups.find((group: { id: string }) => group.id === 'files')
+    expect(await files()).toMatchObject({ choice: 'ask', isOwn: true, usual: 'allow' })
+    expect((await post('/api/nyx/policy', { id: 'files', choice: '' })).ok).toBe(true)
+    expect(await files()).toMatchObject({ choice: 'allow', isOwn: false })
+    expect((await get('/api/autonomy/presets')).groups.some((group: { id: string }) => group.id === 'own-requests')).toBe(false)
+    expect((await post('/api/nyx/policy', { id: 'own-requests', choice: '' })).ok).toBe(false)
+  })
+
+  it('leaves an owner from before the presets with what they chose, and calls it no preset', async () => {
+    settings().set('outsideSteps', 'go')
+    expect((await get('/api/autonomy/presets')).active).toBe('')
+    expect(await choices()).toMatchObject({ commands: 'ask', messages: 'allow' })
+    await post('/api/autonomy/preset', { id: 'ask-first' })
+    expect(await choices()).toMatchObject({ messages: 'ask' })
   })
 
   it.each([
     ['a preset', '/api/autonomy/preset', { id: 'ask-first' }],
     ['one group', '/api/nyx/policy', { id: 'commands', choice: 'ask' }],
-    ['all steps that reach other people', '/api/nyx/outside-steps', { choice: 'ask' }],
+    ['to follow the preset again', '/api/nyx/policy', { id: 'commands', choice: '' }],
   ])('asks again after the owner chose %s, also within the 30 minutes', async (_what, path, body) => {
     expect(await asks()).toBe(true)
     expect(await asks()).toBe(false)

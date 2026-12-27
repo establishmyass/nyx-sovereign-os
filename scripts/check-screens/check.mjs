@@ -21,7 +21,7 @@ const [chromeProgram = 'google-chrome', pictures = mkdtempSync(join(tmpdir(), 'n
 const PORT = 3090
 const HOME = `http://localhost:${PORT}`
 const PASSWORD = 'quiet moon over water'
-const SIZES = { phone: { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, desktop: { width: 1360, height: 860, deviceScaleFactor: 1, mobile: false } }
+const SIZES = { phone: { width: 360, height: 780, deviceScaleFactor: 2, mobile: true }, desktop: { width: 1360, height: 860, deviceScaleFactor: 1, mobile: false } }
 const folder = mkdtempSync(join(tmpdir(), 'nyx-screens-home-'))
 const wait = ms => new Promise(done => setTimeout(done, ms))
 mkdirSync(pictures, { recursive: true })

@@ -33,7 +33,7 @@ export async function startCall(sessionId) {
   let rec
 
   const herFace = face(170)
-  const status = h('p.call-status', { role: 'status' }, 'Connecting')
+  const status = h('p.call-status.visually-hidden', { role: 'status' }, 'Connecting')
   const heard = h('p.call-heard')
   const said = h('p.call-said')
   const questions = h('div')
@@ -54,7 +54,7 @@ export async function startCall(sessionId) {
 
   function show() {
     const waits = questions.querySelector('.question:not(.answered)') !== null
-    setMood(herFace, waits ? 'attention' : isWorking && !speaker.isSpeaking ? 'thinking' : 'idle')
+    setMood(herFace, waits ? 'attention' : speaker.isSpeaking ? 'speaking' : isWorking ? 'thinking' : 'idle')
     herFace.classList.toggle('talking', speaker.isSpeaking)
     status.textContent = t(waits ? 'She needs your answer on the screen'
       : speaker.isSpeaking ? 'Speaking'
