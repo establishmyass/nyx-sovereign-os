@@ -4,7 +4,7 @@
  */
 
 import { posix } from 'node:path'
-import { BaseNyxService, Slot, offerAbility, readSlotOrder, type CredentialsVault, type Disposer, type AbilityRegistry, type NyxKernel, type NyxToolCallContext, type SettingsStore, type ToolRegistry } from '@nyx-os/kernel'
+import { BaseNyxService, Slot, offerAbility, readSlotOrder, type CredentialsVault, type Disposer, type AbilityRegistry, type NyxKernel, type NyxService, type NyxToolCallContext, type SettingsStore, type ToolRegistry } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
@@ -208,10 +208,13 @@ export class NyxCodingService extends BaseNyxService {
     this.changed()
     if (wasAwaited || this.kept === undefined) return
     const name = this.nameOf(job.agent)
+    const title = job.state === 'done' ? `${name} is done` : `${name} stopped`
+    const body = `It worked on ${job.project}. ${job.branch === '' ? 'Nothing changed there.' : 'Its work waits on a branch of its own until Nyx has looked it over.'} Ask her how it went.`
+    // The news stands in the chat where she started it too. What the agent itself wrote isn't in it.
+    const agent = this.kernelRef?.get<NyxService & { tellInChat?(sessionId: string, words: string, about: { readonly fromWork: string, readonly marks: string }): boolean }>('agent')
+    const stands = agent?.tellInChat?.(job.sessionId, `**${title}**\n\n${body}`, { fromWork: job.id, marks: `project:${job.id}` }) === true
     void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({
-      title: job.state === 'done' ? `${name} is done` : `${name} stopped`,
-      body: `It worked on ${job.project}. ${job.branch === '' ? 'Nothing changed there.' : 'Its work waits on a branch of its own until Nyx has looked it over.'} Ask her how it went.`,
-      urgency: 'normal', source: 'coding', tags: ['coding', job.state],
+      title, body, urgency: 'normal', source: 'coding', tags: ['coding', job.state, ...(stands ? [`chat:${job.sessionId}`] : [])],
     }).catch(() => undefined)
   }
   private changed(): void { this.kernelRef?.emit('coding:changed', {}) }

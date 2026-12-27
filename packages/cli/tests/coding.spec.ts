@@ -92,6 +92,16 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(JSON.stringify(await api('/api/coding'))).not.toContain('key-for-the-agent')
   })
 
+  it('says in the chat where she started it that it is done, when nobody waited for it', async () => {
+    await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
+    yes()
+    const task = DO({ wait: 300 }, { write: ['index.js', 'two\n'] })
+    answer = request => answersIn(request).length === 0 ? use('coding_agent', { op: 'start', project: 'site', task, waitMinutes: 0 }) : { content: 'It works on it.' }
+    expect((await os.agent.chat({ sessionId: 'talk', message: 'Let the agent change index.js' })).text).toBe('It works on it.')
+    await expect.poll(() => os.agent.listMessages('talk').at(-1)?.content, { timeout: 5000 }).toContain('**Standin is done**')
+    expect(os.agent.listMessages('talk').at(-1)).toMatchObject({ role: 'assistant', fromWork: os.coding.list()[0]?.id })
+  })
+
   it('works with its key and never sees it, where it takes another address for its AI', async () => {
     let heard = ''
     const provider = createServer((req, res) => { heard += String(req.headers['x-api-key']); res.end('It is fine') })
