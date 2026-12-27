@@ -7,6 +7,8 @@ import { basename, delimiter, join } from 'node:path'
 
 /** @typedef {{ id: string, name: string, command: string[], windowClass: string, isListed: boolean }} Entry */
 
+/** The name of a program that says nothing about itself. */
+export const UNKNOWN = 'An unknown app'
 /** The menu changes when the owner installs something, and hardly else. */
 const KEEP_MS = 30_000
 const INTERPRETERS = /^(?:python|perl|ruby|node|gjs|bash|sh|java|mono|electron)[\d.]*$/
@@ -114,7 +116,7 @@ export function openApps(env = process.env) {
         ?? find(one => windowClass.some(name => same(name, one.windowClass) || same(name, one.id)))
         ?? find(one => files.some(file => same(file, commandOf(one))))
         ?? find(one => [...windowClass, said].some(name => same(name, one.id) || same(name, one.id.split('.').at(-1) ?? '')))
-      const name = entry?.name ?? (windowClass.at(-1) || said || files[0] || 'An unknown app')
+      const name = entry?.name ?? (windowClass.at(-1) || said || files[0] || UNKNOWN)
       names.set(key, name)
       return name
     },

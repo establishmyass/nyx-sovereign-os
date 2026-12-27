@@ -35,7 +35,7 @@ A driver is the part that touches one system. Each one is a file of its own here
 - **`shoot(signal)`** gives the pixels as RGBA, or a PNG, and the area that they cover. Leave it out when the system has no way.
 - **`act(step, signal)`** does one step and resolves when it was sent. It throws when it didn't get through.
   - `press` and `scroll` get the `thing`, the `point`, or both. Prefer the thing's own action for a plain press, and the point otherwise. Without a `point` something else lies over it, so then use only the thing's own action, or throw. `scroll` counts in screens, less than 0 for up.
-  - `focus` gives a field the keyboard, with the cursor at its end.
+  - `focus` gives a field the keyboard, with the cursor at its end. A click may help, but only at the `point`. Without one something else lies over it.
   - `type` writes where the keyboard is, any letters of any language. A new line is Enter.
   - `keys` is one key with others held. `keys.js` lists the names.
   - `drag` goes from one point to the other with the button held, in several small moves.

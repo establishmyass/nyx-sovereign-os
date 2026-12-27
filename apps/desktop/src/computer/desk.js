@@ -214,7 +214,9 @@ export function openDesk({ driver, tell, show = () => undefined, unseen = work =
       seen = after
       if (!mine.apps.includes(after.app)) return { seen }
       if (!isStill) continue
-      const cutOut = onlyAllowed('png' in shot ? readPng(shot.png) : shot, shot.area, after.windows ?? [{ app: after.app, area: shot.area }], mine.apps)
+      // Many a field for a password can show its letters, so in a picture it is as black as a window of nobody.
+      const secrets = [...after.things.values()].flatMap(({ takesSecret, area }) => takesSecret === true && area !== undefined ? [{ app: '', area }] : [])
+      const cutOut = onlyAllowed('png' in shot ? readPng(shot.png) : shot, shot.area, [...secrets, ...(after.windows ?? [{ app: after.app, area: shot.area }])], mine.apps)
       if (cutOut === undefined) return { seen }
       return { seen, all: shrink(cutOut.picture, MOST_PIXELS), area: cutOut.area }
     }
@@ -255,8 +257,8 @@ export function openDesk({ driver, tell, show = () => undefined, unseen = work =
 
   // ── What she does ──
 
-  /** Whether something of an app that wasn't allowed lies there. @param {Session} mine @param {Seen} seen @param {Point} point */
-  const isCovered = (mine, { windows = [] }, point) => { const top = windows.find(({ area }) => isIn(area, point)); return windows.length > 0 && (top === undefined || !mine.apps.includes(top.app)) }
+  /** Whether something else than these apps lies there. @param {readonly string[]} apps @param {Seen} seen @param {Point} point */
+  const isCovered = (apps, { windows = [] }, point) => { const top = windows.find(({ area }) => isIn(area, point)); return windows.length > 0 && (top === undefined || !apps.includes(top.app)) }
 
   /**
    * Where a step goes on the real screen, or why it can't.
@@ -269,8 +271,8 @@ export function openDesk({ driver, tell, show = () => undefined, unseen = work =
       if (thing === undefined) return `There is no "${spot.thing}" on the screen any more. Look again.`
       const { area } = thing
       const middle = area === undefined ? undefined : { x: Math.floor(area.x + area.width / 2), y: Math.floor(area.y + area.height / 2) }
-      // With something else over it, only the thing itself can still be told.
-      return { thing, at: area, ...(middle === undefined || isCovered(mine, seen, middle) ? {} : { point: middle }) }
+      // With something else over it, only the thing itself can still be told. Another app that was allowed is something else too.
+      return { thing, at: area, ...(middle === undefined || isCovered([seen.app], seen, middle) ? {} : { point: middle }) }
     }
     const { shot } = mine
     if (shot === undefined || shot.state !== seen.state) return 'A point counts only in a picture of this very screen. Look with a picture first.'
@@ -278,7 +280,7 @@ export function openDesk({ driver, tell, show = () => undefined, unseen = work =
     const { all, area } = shot
     const on = { x: shot.part.x + spot.x, y: shot.part.y + spot.y }
     const point = { x: Math.floor(area.x + (on.x + 0.5) * area.width / all.width), y: Math.floor(area.y + (on.y + 0.5) * area.height / all.height) }
-    if (isCovered(mine, seen, point)) return 'Something of another app lies there now.'
+    if (isCovered(mine.apps, seen, point)) return 'Something of another app lies there now.'
     const again = await photograph(mine, seen, signal)
     if (again.all === undefined || again.all.width !== all.width || again.all.height !== all.height || !looksSame(all, again.all, on)) return 'It looks different there now. Look again with a picture.'
     // What the point hits counts as well: the smallest thing around it.
@@ -307,10 +309,12 @@ export function openDesk({ driver, tell, show = () => undefined, unseen = work =
     let isBegun = false
     /** @param {import('./driver.js').Step} what */
     const run = async (what) => { signal.throwIfAborted(); need(id); await within(driver.act(what, signal), signal); isBegun = true }
+    /** The keyboard was on such a field when she looked, such as a terminal that asks for a password. */
+    const wasSecret = at === undefined && [...before.things.values()].some(({ hasKeyboard, takesSecret }) => hasKeyboard === true && takesSecret === true)
     /** Whatever is typed goes to the app that she saw, and never where a password belongs. */
     const mayType = async () => {
       const front = await within(driver.front(signal), signal)
-      return front.app !== before.app ? `${mine.apps.includes(front.app) ? front.app : 'Another app'} came to the front.` : front.takesSecret ? SECRET : ''
+      return front.app !== before.app ? `${mine.apps.includes(front.app) ? front.app : 'Another app'} came to the front.` : front.takesSecret || (wasSecret && !isBegun) ? SECRET : ''
     }
     try {
       switch (step.do) {
@@ -318,6 +322,7 @@ export function openDesk({ driver, tell, show = () => undefined, unseen = work =
           await run({ do: 'press', ...without(at), button: step.button, times: step.times })
           break
         case 'scroll':
+          if (at?.at !== undefined && at.point === undefined) return refused('Something else lies over it, so nothing can be scrolled there.')
           await run({ do: 'scroll', ...without(at), by: step.by })
           break
         case 'drag': {
@@ -341,7 +346,7 @@ export function openDesk({ driver, tell, show = () => undefined, unseen = work =
         }
         case 'type': {
           if (at?.thing?.takesSecret === true || (step.text.includes('\t') && [...before.things.values()].some(({ takesSecret }) => takesSecret === true))) return refused(SECRET)
-          if (at !== undefined) await run(at.thing === undefined ? { do: 'press', ...without(at), button: 'left', times: 1 } : { do: 'focus', thing: at.thing })
+          if (at !== undefined) await run(at.thing === undefined ? { do: 'press', ...without(at), button: 'left', times: 1 } : { do: 'focus', thing: at.thing, ...without(at) })
           isBegun = false
           const letters = [...step.text]
           for (let from = 0; from < letters.length; from += LETTERS) {
