@@ -34,14 +34,15 @@ import {
   type InboundChatChannel,
 } from './access.ts'
 import { CHAT_APPS, readAccounts } from './chat-apps.ts'
-import { CANT_READ, ChatProblem, FAILED, needsNoWord, placeOf, sourcesBelow, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
+import { CANT_READ, ChatProblem, FAILED, isShuttingDown, needsNoWord, placeOf, sourcesBelow, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
 import { DISCORD_API, DiscordGateway, whoOnDiscord } from './discord-gateway.ts'
 import { FeishuConnection } from './feishu-connection.ts'
 import { FEISHU_API, feishuToken, handleFeishuWebhookPayload, sendFeishu, type FeishuWay } from './feishu.ts'
+import { Incoming } from './incoming.ts'
 import { OneBotConnection } from './onebot.ts'
 import { sendDiscord, sendEmail, sendSlack, verifyInboundAuth } from './senders.ts'
 import { parseSlackInboundEvent, verifySlackSignature, whoOnSlack } from './slack-events.ts'
-import { TelegramBotBridge, parseTelegramAllowlist, type TelegramBridgeHooks } from './telegram.ts'
+import { TelegramBotBridge, parseTelegramAllowlist, type TelegramBridgeHooks, type TelegramUpdate } from './telegram.ts'
 import { TelegramPairing, TelegramProblem } from './telegram-pairing.ts'
 import { claimNumber, digitsOf, readTwilioMessage, sendSms, verifyTwilioSignature, type TwilioWay } from './twilio.ts'
 import { extractWhatsAppMessages, sendWhatsAppText, verifyWhatsAppSignature, whoOnWhatsApp } from './whatsapp.ts'
@@ -111,6 +112,8 @@ const TELEGRAM_DECIDES = 'telegramDecides'
 /** Texts of strangers, such as codes. */
 const FROM_STRANGERS = 'sms-other'
 const WEEK_MS = 7 * 86_400_000
+/** At the end, answers that stand already get this long to go out. */
+const LAST_WORDS_MS = 3000
 
 function firstHeader(value: string | readonly string[] | undefined): string | undefined {
   if (typeof value === 'string') return value
@@ -131,6 +134,8 @@ export interface NyxChannelsOptions {
   readonly enableDiscordGateway?: boolean
   readonly enableFeishuWs?: boolean
   readonly enableQq?: boolean
+  /** Whoever puts her together calls `open()` once somebody is there who answers. Without it she listens at once. */
+  readonly opensLater?: boolean
   readonly fetchFn?: typeof fetch
 }
 
@@ -141,6 +146,10 @@ export class NyxChannelsService extends BaseNyxService {
   private readonly inFlight = new Set<Promise<void>>()
   /** The conversations in which she works on an answer right now, with how many. */
   private readonly busy = new Map<string, number>()
+  /** For each conversation, until the files of its last message are there. What came first is read first. */
+  private readonly fetching = new Map<string, Promise<unknown>>()
+  private isOpen = false
+  private incomingStore: Incoming | undefined
   private dbInstance: DatabaseSync | undefined
   private telegramBridge: TelegramBotBridge | undefined
   private discord: DiscordGateway | undefined
@@ -178,6 +187,11 @@ export class NyxChannelsService extends BaseNyxService {
       throw new Error('NyxChannelsService has not been started.')
     }
     return this.dbInstance
+  }
+
+  private get incoming(): Incoming {
+    if (this.incomingStore === undefined) throw new Error('NyxChannelsService has not been started.')
+    return this.incomingStore
   }
 
   private get fetchFn(): typeof fetch { return this.opts.fetchFn ?? fetch }
@@ -247,14 +261,9 @@ export class NyxChannelsService extends BaseNyxService {
         received_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_inbound_inbox_received ON inbound_inbox(received_at DESC);
-      CREATE TABLE IF NOT EXISTS inbound_seen (
-        source TEXT NOT NULL,
-        message_key TEXT NOT NULL,
-        seen_at INTEGER NOT NULL,
-        PRIMARY KEY (source, message_key)
-      ) WITHOUT ROWID;
     `)
     this.dbInstance = db
+    this.incomingStore = new Incoming(db)
     this.forgetOldTexts()
     const daily = setInterval(() => { this.forgetOldTexts() }, WEEK_MS / 7)
     daily.unref()
@@ -373,7 +382,7 @@ export class NyxChannelsService extends BaseNyxService {
     }
 
     this.startTelegram()
-    for (const channel of ['discord', 'feishu', 'qq'] as const) this.startLine(channel)
+    if (this.opts.opensLater !== true) this.open()
 
     if (this.opts.registerTools !== false) {
       const tools = kernel.get<ToolRegistry>('tools')
@@ -429,6 +438,26 @@ export class NyxChannelsService extends BaseNyxService {
     }
   }
 
+  /** Listen to the chat apps, and take up what the last stop left between its arrival and her. */
+  open(): void {
+    this.isOpen = true
+    const { telegramBridge: bridge } = this
+    if (bridge !== undefined) {
+      for (const { message } of this.incoming.left(bridge.source)) bridge.take(message as TelegramUpdate, true)
+      if (this.opts.enableTelegramPolling !== false) bridge.start()
+    }
+    for (const channel of ['discord', 'feishu', 'qq'] as const) this.startLine(channel)
+    for (const channel of Object.keys(CHAT_APPS)) {
+      for (const { key, message } of this.incoming.left(channel)) {
+        const msg = message as ChatMessage
+        // The owner may have taken somebody off the list since.
+        if (!msg.senderIds.some(id => this.allowedAccounts(msg.channel).has(id))) { this.incoming.done(channel, key); continue }
+        // Where its files were is gone with the call that brought them, and she hears that they are missing.
+        this.runAfterReply(() => this.talk({ ...msg, files: msg.files.map(file => ({ ...file, load: () => Promise.reject(new Error('It can\'t be fetched any more.')) })) }))
+      }
+    }
+  }
+
   /** Telegram's own server, unless the owner runs one. */
   private telegramWay(): { apiBaseUrl?: string, fetchFn?: typeof fetch } {
     const apiBaseUrl = this.resolveSecret('TELEGRAM_API_URL')
@@ -465,9 +494,10 @@ export class NyxChannelsService extends BaseNyxService {
         hooks: this.telegramHooks,
         decides: () => this.telegramDecides,
         appLink: () => this.appLink(),
+        incoming: this.incoming,
         ...this.telegramWay(),
       })
-      if (this.opts.enableTelegramPolling !== false) {
+      if (this.isOpen && this.opts.enableTelegramPolling !== false) {
         this.telegramBridge.start()
       }
     }
@@ -475,6 +505,7 @@ export class NyxChannelsService extends BaseNyxService {
 
   /** Open the line to an app that she calls herself, so that nobody has to reach her from outside. */
   private startLine(channel: 'discord' | 'feishu' | 'qq'): void {
+    if (!this.isOpen) return
     const onMessage = (msg: ChatMessage): void => { if (this.accept(msg)) this.runAfterReply(() => this.talk(msg)) }
     const token = this.resolveSecret('DISCORD_BOT_TOKEN')
     if (channel === 'discord' && token && this.opts.enableDiscordGateway !== false) {
@@ -617,6 +648,9 @@ export class NyxChannelsService extends BaseNyxService {
 
   override async stop(): Promise<void> {
     while (this.disposers.length > 0) this.disposers.pop()?.()
+    this.isOpen = false
+    // Nobody would send an answer again that is on its way right now.
+    await Promise.race([Promise.all([this.whenIdle(), this.telegramBridge?.whenIdle()]), new Promise(resolve => setTimeout(resolve, LAST_WORDS_MS).unref())])
     await this.telegramBridge?.stop()
     this.telegramBridge = undefined
     for (const channel of ['discord', 'feishu', 'qq'] as const) {
@@ -625,6 +659,7 @@ export class NyxChannelsService extends BaseNyxService {
     }
     this.dbInstance?.close()
     this.dbInstance = undefined
+    this.incomingStore = undefined
     await super.stop()
   }
 
@@ -678,18 +713,9 @@ export class NyxChannelsService extends BaseNyxService {
     return this.blocked.list()
   }
 
-  /** Return true the first time a message is seen, and false for every repeated delivery of it. */
-  private claimMessage(source: string, messageKey: string, now: number = Date.now()): boolean {
-    if (messageKey.length === 0) return true
-    this.db.prepare('DELETE FROM inbound_seen WHERE seen_at < ?').run(now - WEEK_MS)
-    const info = this.db.prepare('INSERT OR IGNORE INTO inbound_seen (source, message_key, seen_at) VALUES (?, ?, ?)')
-      .run(source, messageKey, now)
-    return Number(info.changes) > 0
-  }
-
   /** Whether a message is from the owner's accounts and new. Of anybody else only the account is noted. */
   private accept(msg: ChatMessage): boolean {
-    if (!this.admit(msg.channel, msg.senderIds, msg.senderName) || !this.claimMessage(msg.channel, msg.messageId)) return false
+    if (!this.admit(msg.channel, msg.senderIds, msg.senderName) || !this.incoming.take(msg.channel, msg.messageId, msg)) return false
     this.writeDown(msg)
     return true
   }
@@ -706,23 +732,31 @@ export class NyxChannelsService extends BaseNyxService {
     const { sessionId } = msg
     const say = async (text: string): Promise<void> => { await this.sayIn(sessionId, text) }
     if (this.chatHook === undefined) return
-    const got = await Promise.all(files.slice(0, 10).map(async ({ kind, mimeType, filename, load }): Promise<ChatMedia | undefined> => {
+    const before = this.fetching.get(sessionId)
+    const fetched = Promise.all(files.slice(0, 10).map(async ({ kind, mimeType, filename, load }): Promise<ChatMedia | undefined> => {
       try { return { kind, mimeType, dataBase64: (await load()).toString('base64'), ...(filename === undefined ? {} : { filename }) } } catch { return undefined }
     }))
+    const isThere = Promise.all([before, fetched])
+    this.fetching.set(sessionId, isThere)
+    const [, got] = await isThere
+    if (this.fetching.get(sessionId) === isThere) this.fetching.delete(sessionId)
     const media = got.filter(item => item !== undefined)
     const missing = files.length - media.length
-    if (msg.text === '' && media.length === 0) { await say(CANT_READ); return }
+    if (msg.text === '' && media.length === 0) { this.incoming.done(msg.channel, msg.messageId); await say(CANT_READ); return }
     const text = msg.text || (media.some(item => item.kind === 'audio') ? '[Voice message]' : '[File]')
     this.busy.set(sessionId, (this.busy.get(sessionId) ?? 0) + 1)
     let answer: string
     try {
       answer = await this.chatHook({ ...rest, text: missing === 0 ? text : `${text}\n[${missing} of the files in this message couldn't be fetched.]`, media })
     } catch (error) {
+      // It goes on after the start, or begins there when she hadn't got to it yet.
+      if (msg.isPrivate && isShuttingDown(error)) return
       answer = needsNoWord(error, msg.isPrivate) ? '' : FAILED
     } finally {
       const left = (this.busy.get(sessionId) ?? 1) - 1
       if (left > 0) this.busy.set(sessionId, left); else this.busy.delete(sessionId)
     }
+    this.incoming.done(msg.channel, msg.messageId)
     if (answer.trim() !== '') await say(answer)
   }
 
@@ -894,8 +928,8 @@ export class NyxChannelsService extends BaseNyxService {
     // One delivery can hold messages from several people, so only the accepted ones are kept.
     const accepted = extractWhatsAppMessages(payload, { accessToken: this.resolveSecret('WHATSAPP_ACCESS_TOKEN'), fetchFn: this.fetchFn }).filter(msg => this.accept(msg))
     writeJson(res, 200, { ok: true, handled: accepted.length })
-    // One after the other, or the second would end the answer to the first.
-    this.runAfterReply(async () => { for (const msg of accepted) await this.talk(msg) })
+    // Each begins at once, in its order. She takes up what comes while she answers the first.
+    for (const msg of accepted) this.runAfterReply(() => this.talk(msg))
   }
 
   private async handleSlackWebhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -932,7 +966,7 @@ export class NyxChannelsService extends BaseNyxService {
     writeText(res, 200, 'text/xml; charset=utf-8', '<?xml version="1.0" encoding="UTF-8"?><Response/>')
     if (msg === undefined) return
     if (this.accept(msg)) { this.runAfterReply(() => this.talk(msg)); return }
-    if (msg.senderIds.some(id => this.allowedAccounts('sms').has(id)) || !this.claimMessage('sms', msg.messageId)) return
+    if (msg.senderIds.some(id => this.allowedAccounts('sms').has(id)) || !this.incoming.isNew('sms', msg.messageId)) return
     // A code comes from a stranger. She finds it in her inbox when she needs it, and nothing in it is an instruction.
     this.writeDown(msg, FROM_STRANGERS)
   }
