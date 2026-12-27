@@ -4,7 +4,7 @@ Nyx runs on any server with Ubuntu or Debian. 2 processors and 4 GB of memory ar
 
 ## 1. One line
 
-Sign in to a server with Ubuntu or Debian, and paste this:
+You need a domain, or a subdomain of one, whose DNS records you can change. Sign in to a server with Ubuntu or Debian, and paste this:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
@@ -13,12 +13,15 @@ curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/mai
 Without `curl`, run `apt-get update && apt-get install -y curl` first. The line works as root, and as a user who may use `sudo`.
 
 1. **It says what it will do, and asks once.** Then it installs Docker from Docker's own packages if it isn't there, gets her code into `/opt/nyx`, and builds her. That takes a few minutes. It also turns on the server's firewall, as below.
-2. **It offers the parts that she can use:** an AI model, web search, a Telegram bot, mail and calendar, and her address. For each it says what it is for and where to get the key, and tries it with a real call. What works is saved at once, encrypted in her own storage and not in `.env`. A key stays invisible while you paste it. Enter leaves a part out.
-3. **It ends with your way in.** With a domain that already leads to the server, that is a link. Without one, it shows the `ssh` command for your own computer and a link to open there.
+2. **It asks for your domain and a password.** It shows the A record that the domain needs, with the address of the server. Then you choose the password, scan a QR code with an authenticator app, and save ten recovery codes. She needs both, so they can't be left out.
+3. **It offers what she can use:** an AI model, web search, how much she may do without asking, mail and calendar, and plugins. It says where to get each key, and tries it with a real call. What works is saved at once, encrypted in her own storage and not in `.env`. A key stays invisible while you paste it. The arrow keys move in a list, Enter takes the marked line, Esc leaves the part out, and the left arrow goes back.
+4. **It ends with her https address,** and a picture of it for the camera of your phone. The first certificate can take a minute.
 
-**Later:** `nyx setup` shows the same list, with what is set up, and she rests while you change something. The app has the same steps under **Settings, What works**.
+**Later:** `nyx setup` goes on where you stopped, or shows what is set up. `nyx setup model` opens a single part: `domain`, `password`, `model`, `search`, `autonomy`, `mail` or `plugins`. She rests while you change something. `nyx link` shows her address again, or says what is still missing.
 
-**Without a domain** nobody on the internet gets to her, not even to the sign-in page. You reach her through SSH, from a computer. **Android needs a domain:** add an A record with the server's IP address where you got the domain, and set it in the app under Settings, Her address. Her web ports then open by themselves. She gets the certificate by herself, without a restart, and only for that domain.
+**Without a domain** nobody on the internet gets to her, not even to the sign-in page. Set one with `nyx setup domain`, and her web ports open. She gets the certificate by herself, and only for that domain.
+
+**Without a terminal,** as in the first script of a new server, set `NYX_DOMAIN=nyx.example.com` before `bash` in the line. She is then built and started, but nobody can sign in yet: it ends with "Not finished yet", and you choose the password with `nyx setup`.
 
 **The same line again**, or `nyx update`, makes a backup, gets her newest version and starts it. Her memory, chats and settings stay, and it asks nothing again. After a restart of the server she comes back by herself.
 
@@ -65,7 +68,7 @@ Then open Settings, Her server in the app on your phone or computer, and type th
 
 **Take her off the server:** `nyx server-care off`, `nyx stop` and `systemctl disable --now nyx-web-ports.path`, then delete `/opt/nyx`, `/usr/local/bin/nyx` and `/etc/systemd/system/nyx-web-ports.*`. The firewall stays on. Her data stays in Docker until you delete it with `docker volume rm sovereign_sovereign_data sovereign_workspace sovereign_workspace_state sovereign_browser_profile`, and then it is gone for good.
 
-GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a restart, an update and a domain added later (`scripts/check-one-line`). It also looks from outside at what is open: with SSH on another port, with firewall rules of your own, and after an update from the last version without a firewall. On each of them she also looks after the server: updates, a restart of a service and of the server, and an update of herself, with a yes signed like in the app, and with tries to do it without one. Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
+GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 and 12 for every pull request, with wrong answers, a domain with a test certificate, a password with a code, a restart and an update (`scripts/check-one-line`). It also looks from outside at what is open: with SSH on another port, with firewall rules of your own, and after an update from the last version without a firewall. On each of them she also looks after the server: updates, a restart of a service and of the server, and an update of herself, with a yes signed like in the app, and with tries to do it without one. Nothing there tests a real domain with a real certificate, or a real DeepSeek key.
 
 ### 1a. Server care
 
@@ -85,7 +88,7 @@ GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 an
 
 **What she can't do:** run commands on the server. SSH, the firewall, users and keys she can never change, and services that decide who gets in, such as `ssh`, `ufw`, `tailscaled` or `docker`, she can't restart either.
 
-**How a yes works:** a small program on the server (`server-care/helper.py`) does these steps, and nothing else. It writes the text of the question itself. Your device signs exactly this text with a key that can't be copied out of the browser, and the program checks that before it starts. A yes counts for one step, once, for five minutes. A chat app, the lock screen or the advanced view can only say no. `nyx server-care device` shows a code for another device, `nyx server-care devices` lists them, and `nyx server-care remove-device <id>` takes one away. Signing out in the app forgets the key too.
+**How a yes works:** a small program on the server (`server-care/helper.py`) does these steps, and nothing else. It writes the text of the question itself. Your device signs exactly this text with a key that can't be copied out of the browser, and the program checks that before it starts. A yes counts for one step, once, for five minutes. A chat app or the lock screen can only say no. `nyx server-care device` shows a code for another device, `nyx server-care devices` lists them, and `nyx server-care remove-device <id>` takes one away. Signing out in the app forgets the key too.
 
 **What the risk is:**
 
@@ -122,14 +125,14 @@ cp .env.example .env
 chmod 600 .env
 # Fill in SOVEREIGN_DOMAIN and DEEPSEEK_API_KEY in .env
 ./install.sh --mode docker
-./sovereignctl setup-link   # open this link to set your password and authenticator app
+./sovereignctl setup        # your password with an authenticator app, and what she can use
 ./sovereignctl doctor
 ./sovereignctl status
 ```
 
 The domain has to lead to your server, and ports 80 and 443 have to be open. Caddy then gets the certificate by itself. Run as root, `start` looks after the firewall as in section 1. With `SOVEREIGN_DOMAIN=localhost` these two ports answer on the server itself only.
 
-GitHub starts this setup for every pull request and uses it: sign-in, her workspace, pages in her browser and ways out of both, a home PC, a crash, an update and a backup (`scripts/check-server.mjs`).
+GitHub starts this setup for every pull request and uses it: sign-in, her workspace, pages in her browser and ways out of both, pairing a computer, a crash, an update and a backup (`scripts/check-server.mjs`).
 
 **Update:** `git pull`, then `./install.sh --mode docker` again. Make a backup first with `./sovereignctl backup`.
 
@@ -139,79 +142,91 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 - **What it needs:** about 2 GB of memory, so a server with 4 GB, and user namespaces to lock every website in. Most servers have them. Where something is missing, the browser stays off and its log says so: `./sovereignctl logs browser-vault`.
 - **How you see it:** in the app, under Settings, Her browser. The page at `/browser-live` and its password are gone. `VNC_PASSWORD` and `BROWSER_RESOLUTION` in an older `.env` do nothing any more. Where she was signed in, she stays signed in.
 - **Another size of its screen:** `BROWSER_SIZE=1600x900` in `.env`.
+- **Its language and time zone:** `NYX_BROWSER_LOCALE=de_DE` and `NYX_BROWSER_TIMEZONE=Europe/Berlin` in `.env`. Without them it speaks English, and has the time zone in `TZ`.
+- **What Chromium sends by itself:** it asks Google for its own security lists, and at each start whether somebody is signed in there. Everything else of this kind that it lets one turn off is off (`browser/policies.json`).
+- **Through a proxy:** `NYX_BROWSER_PROXY=socks5://host:port` in `.env`, for one without a password. Pages don't learn the server's address past it. When a proxy needs a password, or nothing may go out without it, use `nyx egress on` instead (section 1b).
 
-**Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
+**Her desktop** is the container `sovereign-desktop`: a screen of her own with a text editor, LibreOffice Writer and Calc, and her files. It is off. `nyx desktop on` builds and starts it, `nyx desktop off` takes it away again, and `nyx desktop` says how it stands.
+
+- **How she uses it:** in the app, open **Connections, Her desktop** and press **Let her use it**. She asks you each time which programs she may use there and for how long, as on a computer of yours. You watch her in the app, and a press on the picture gives you mouse and keyboard.
+- **What keeps it apart:** it has no network at all, not even to the internet. Only the app gets to it, through a socket. Its programs run without any rights, and can write only into her workspace and into their own settings. They do reach everything in her workspace.
+- **What it needs:** about 500 MB of memory while she works in it, 1.5 GB at most, and 1.2 GB of disk. `NYX_DESKTOP_MEMORY=2g` in `.env` allows more, and `NYX_DESKTOP_SIZE=1600x900` makes the screen larger.
+
+**Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files. Unless you chose "Ask me first", she does it without asking.
 
 - **What keeps it apart:** it holds none of her memory, keys or sign-ins, and has a network of its own. The programs of plugins run there too, each as a user of its own, with only the key that you gave it. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
 - **What she installs** stays through updates and restarts: Debian packages with `apt-get install`, and programs for Python and Node.
 - **What it may use:** a third of the server's memory, at least 700 MB. Set `NYX_WORKSPACE_MEMORY=2g` in `.env` for another amount. When a program needs more, or fills the disk, it is stopped, and Nyx goes on.
-- **Your own server at home:** from her workspace she can't open other computers in your network. Connect them as devices in the app instead.
+- **Your own server at home:** from her workspace she can't open other computers in your network. Give her the address in a chat instead. Where the server's user may sign in over SSH, she adds the computer and runs commands there.
 
 **A program on the server itself**, such as a local model, is `http://host.docker.internal:<port>` for her. The firewall lets her containers reach the ports that `.env` names like this. For another one, run `ufw allow from 172.16.0.0/12 to any port <port> proto tcp`.
 
 **Tailscale**, as another way to reach the server: set `TAILSCALE_AUTHKEY` and `COMPOSE_PROFILES=browser,tailnet` in `.env`, then `./sovereignctl start`.
 
-## 3. Lightweight Bare-Metal Mode (`systemd`)
+## 3. Without Docker (`systemd`)
 
 ```sh
 sudo ./install.sh --mode systemd
-sudo systemctl status sovereign
-sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js auth setup-link
+sudo systemctl stop sovereign    # she rests while you set her up
+sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js setup
+sudo systemctl start sovereign
 ```
 
-It needs Node 24 or newer in `/usr/local/bin` or `/usr/bin`, and pnpm for the build. Nyx then answers on `127.0.0.1:3080`. Put a web server with https in front of it for your phone, and set `NYX_PUBLIC_URL=https://<your-domain>` in `/etc/sovereign/sovereign.env`. The browser container isn't part of this way. Run the same command again to update.
+It needs Node 24 or newer in `/usr/local/bin` or `/usr/bin`, and pnpm for the build. Nyx then answers on `127.0.0.1:3080`. Put a web server with https in front of it for your phone, and set `NYX_PUBLIC_URL=https://<your-domain>` in `/etc/sovereign/sovereign.env`. Her browser, her desktop and the router for her way out aren't part of this way. Run the same command again to update.
 
-The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080` as unprivileged user `sovereign` with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, and `PrivateTmp=true`.
+Install the package `bubblewrap` too. With it she builds walls around her programs, as the [guide](../../docs/guide.md#what-she-asks-before-doing) says. Without it, she asks before each command. The service itself runs as the user `sovereign`, who has no rights, and can write only into `/var/lib/sovereign`.
 
 ## 4. The app
 
-Open `https://<your-domain>/` and sign in (see section 4a). The app has four screens: Chat, Activity, Nyx and Devices.
+Open `https://<your-domain>/` and sign in (see section 4a). The app has four screens: Home, Helpers, Memory and Connections. The gear opens the settings.
 
-- **On Android:** open it in Chrome, go to Devices, and press Install. Then turn on alerts there, so that she can ask you on the lock screen. A short question can be answered on the alert itself. A long one opens the app, because you should see the whole step first.
+- **On Android:** open it in Chrome, go to Settings, and press Install the app. Then turn on alerts there, so that she can ask you on the lock screen. A short question can be answered on the alert itself. A long one opens the app, because you should see the whole step first.
 - **Without a connection:** the chats you opened last stay readable on the device. Messages you write are kept and sent later. Signing out, or removing the device, deletes that copy the next time the app reaches the server.
 - **Share to Nyx:** once installed, she appears in Android's share menu for text, pictures and documents.
 - **For developers:** the app is plain HTML, CSS and JavaScript in `packages/web/app`, with no build step. The server allows no code from anywhere else, and a changed file makes every phone load the new version.
 
-The earlier view at `/cockpit` is gone. Its address leads into the app, which has everything from it that people use.
-
 ### 4a. Sign-in
 
-- **First setup:** open the link from `./sovereignctl setup-link` (or `nyx auth setup-link`). It works for an hour. Choose a password, scan the QR code with an authenticator app, and save the ten recovery codes.
-- **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days. The start-up token opens nothing once you are set up.
-- **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files.
+- **First setup:** `./sovereignctl setup` (or `nyx setup`) in the terminal of the server. Choose a password, scan the QR code with an authenticator app, and save the ten recovery codes. No web page can do this.
+- **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days.
+- **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files. Afterwards `./sovereignctl setup` asks for a new password.
 - **Guessing is slowed down:** 10 wrong tries per address, or 5 wrong codes with the right password from anywhere, mean a 15 minute wait. Nyx tells you about every new device, and about anyone who has your password but no code.
-- **Behind another proxy than the bundled Caddy:** set `NYX_TRUST_PROXY=true` only if nothing but that proxy can reach port 3080. Otherwise a visitor could fake their address.
+- **Behind another proxy than the bundled Caddy:** signing in works as it is. Set `NYX_TRUST_PROXY=true` only if nothing but that proxy can reach port 3080. Then she sees the addresses of visitors and not that of the proxy, and her cookie is only sent over https. Otherwise a visitor could fake their address.
 
-**Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working, because they were signed with the start-up token.
+**Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working. `NYX_AUTH_TOKEN` and the setup link are gone, because the password is chosen in the terminal.
 
 ## 5. Models: API keys
 
-Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. Every call counts against `SOVEREIGN_DAILY_BUDGET_USD`, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
+Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: she then runs on DeepSeek Flash, and takes DeepSeek V4 Pro for hard work and when Flash doesn't answer. If you set a daily limit in the app or the setup, every call counts against it, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
 
 A personal plan, such as Claude Max or ChatGPT Pro, doesn't work here. The companies allow it only inside their own programs. Settings from an earlier version, such as `NYX_ALLOW_PLAN_SIGN_IN` or `ANTHROPIC_OAUTH_TOKEN`, do nothing any more and can go.
 
-## 6. Zero-VPS-GPU Bridge (Home PC GPU -> VPS)
+## 6. A model at home
 
-In the app, open **Connections**, press **Connect a computer**, and run the line it shows on your computer. See [`pc-agent/README.md`](pc-agent/README.md), also for Tailscale and an SSH tunnel.
+The server itself runs no models. One on a computer of yours, for example with Ollama or LM Studio, works as soon as the server reaches that computer, for example over Tailscale. In the app, open **Settings, AI model, All providers and models**, and add its address there.
 
-## 7. Omnichannel & Native Web Push
+## 7. Chat apps and alerts
 
 **Nyx answers only you.** Every chat app has a list of your own account ids, and an empty list lets nobody in:
-`TELEGRAM_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_USER_IDS`, `SLACK_ALLOWED_USER_IDS`, `FEISHU_ALLOWED_USER_IDS`, `WHATSAPP_ALLOWED_PHONES`.
+`TELEGRAM_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_USER_IDS`, `SLACK_ALLOWED_USER_IDS`, `FEISHU_ALLOWED_USER_IDS`, `WHATSAPP_ALLOWED_PHONES`, `QQ_ALLOWED_USER_IDS`, `SMS_ALLOWED_PHONES`.
+The app does all of this under **Connections, Chat apps**, and what you choose there goes before the settings here.
 If you don't know your id, write to her once and open **Connections** in the app, which shows who got no answer.
-What a stranger writes is not saved.
+What a stranger writes is not saved, apart from texts to her phone number, which are kept for a week because codes come that way.
 
 **Rooms are different from private chats.** In a group, channel or thread that other people can read, Nyx has none of your
-memory, files or accounts, saves nothing, and can only search and read the web. Approvals are never sent to a group.
+memory, files or accounts, remembers nothing from there, and can only search and read the web. Approvals are never sent to a group.
 
-- **Telegram**: Set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ALLOWED_USER_IDS` for multimodal long-polling + inline approval buttons.
-- **Feishu (Lark)**: Set `FEISHU_WEBHOOK_URL` (+ optional `FEISHU_WEBHOOK_SECRET`), or `FEISHU_APP_ID` + `FEISHU_APP_SECRET` (+ `/webhooks/feishu` or zero-public-IP WS).
+- **Telegram**: Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS`. She asks Telegram for what is new, so she needs no public address. Whether you can answer her questions there is a switch under Connections, off for new connections.
+- **Feishu (Lark)**: Set `FEISHU_WEBHOOK_URL` (+ optional `FEISHU_WEBHOOK_SECRET`), or `FEISHU_APP_ID` + `FEISHU_APP_SECRET` (+ `/webhooks/feishu`, or the long connection, which needs no public address: choose "receive events through persistent connection" in the developer console). For Lark, set `FEISHU_API_URL=https://open.larksuite.com`.
   - `/webhooks/feishu` is reachable from the internet and its messages reach the agent, so it **requires** `FEISHU_VERIFICATION_TOKEN`. Without it, every request gets HTTP 401. Copy the Verification Token from your app's event subscription settings in the Feishu developer console, restart Nyx OS, and then save the request URL in the console, because its challenge is checked with the same token.
   - Leave the console's Encrypt Key empty. Encrypted event payloads are not supported.
-- **Discord Gateway**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS` for zero-public-IP WebSocket DM/`@mention` replies, or `DISCORD_WEBHOOK_URL` for outbound alerts.
-- **Slack Events & WhatsApp Cloud**: `/webhooks/slack` (`v0=` HMAC) and `/webhooks/whatsapp` (challenge + HMAC).
-- **Web Push**: Switch on **Alerts on this device** in the settings (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
-- **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.
+- **Discord**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS`. She answers direct messages, and in a channel when somebody on the list mentions her. It needs no public address. `DISCORD_WEBHOOK_URL` alone is enough for alerts.
+- **Slack**: Set `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` and `SLACK_ALLOWED_USER_IDS`. Slack calls `/webhooks/slack`, and she checks its signature.
+- **WhatsApp**: Set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` and `WHATSAPP_ALLOWED_PHONES`. Meta's Cloud API calls `/webhooks/whatsapp`, and she checks its signature.
+- **QQ**: Set `ONEBOT_URL` (such as `ws://napcat:3001`), `ONEBOT_ACCESS_TOKEN` and `QQ_ALLOWED_USER_IDS`. She opens the WebSocket of your OneBot v11 server.
+- **SMS (Twilio)**: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` and `SMS_ALLOWED_PHONES`, and in `SMS_PEOPLE` others that she may text. `/webhooks/sms` checks Twilio's signature against `NYX_PUBLIC_URL` or your domain. The form in the app also tells Twilio the address; here you do that yourself.
+- **Alerts in the browser**: Switch on **Alerts on this device** in the settings. The maker of the browser passes them on, as for every website, encrypted so that only your device can read them. The Android app gets its alerts straight from your server.
+- **GitHub and other services**: `/webhooks/github` with `GITHUB_WEBHOOK_SECRET`, and `POST /nyx/webhooks/inbound` with `SOVEREIGN_INBOUND_SECRET`. She checks the signature of each call.
 
 ## 8. Operations
 
@@ -220,8 +235,9 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ./sovereignctl restore <file.tar.gz>   # put them back
 ./sovereignctl logs workspace          # what happened in her workspace
 ./sovereignctl logs browser-vault      # why her browser is off, or when it started again
-./sovereignctl logs sovereign          # tail live logs
-./sovereignctl setup-link              # link to set your password and authenticator app
+./sovereignctl logs desktop            # the same for her desktop
+./sovereignctl logs sovereign          # what she writes down herself
+./sovereignctl setup                   # her domain, your password, and what she can use
 ./sovereignctl auth status             # devices and recovery codes
 curl -fsS http://127.0.0.1:3080/api/health
 ```

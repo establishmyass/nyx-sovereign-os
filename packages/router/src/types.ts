@@ -3,6 +3,8 @@
  * @module @nyx-os/router/types
  */
 
+import type { ReasoningEffort } from '@nyx-os/llm'
+
 /** Per-1M-token USD pricing rates for one model matcher. */
 export interface ModelPricingRule {
   /** Case-insensitive substring matched against the provider or model name. */
@@ -60,8 +62,6 @@ export type RoutingPriority =
   | 'quality'
   | 'latency'
   | 'cost'
-  | 'pc-gpu-preferred'
-  | 'sovereign-local'
 
 /** Temporary rolling-window cooldown applied after a 429 or quota error. */
 export interface RouteCooldownEntry {
@@ -79,7 +79,6 @@ export const MODEL_ROLE_IDS = [
   'vision-gui',
   'companion',
   'heartbeat-daemon',
-  'private-local',
 ] as const
 
 export type ModelRoleId = (typeof MODEL_ROLE_IDS)[number]
@@ -91,6 +90,10 @@ export interface RoleRouteEntry {
   readonly fallbackRoute: string
   readonly priority: RoutingPriority
   readonly updatedAt: number
+  /** The owner named this model themselves, so nothing takes its place. The others follow the newest version of their model. */
+  readonly isByHand: boolean
+  /** How hard it thinks, when the owner chose that. */
+  readonly effort?: ReasoningEffort
 }
 
 /** Partial override applied when updating a role mapping. */
@@ -98,25 +101,29 @@ export interface RoleRoutePatch {
   readonly primaryRoute?: string
   readonly fallbackRoute?: string
   readonly priority?: RoutingPriority
+  /** A new model counts as chosen by hand unless this says otherwise. */
+  readonly isByHand?: boolean
+  /** Empty for the usual one. */
+  readonly effort?: ReasoningEffort | ''
 }
 
-/** December-2026 5-Crown + DeepSeek API + zero-VPS-GPU PC bridge default role matrix. */
-export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] = [
+/** December-2026 5-Crown + DeepSeek API default role matrix. */
+export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt' | 'isByHand'>[] = [
   {
     role: 'coordinator',
-    primaryRoute: 'anthropic/claude-opus-5-5',
+    primaryRoute: 'anthropic/claude-opus-5-6',
     fallbackRoute: 'google/gemini-4-neon',
     priority: 'balanced',
   },
   {
     role: 'architect',
     primaryRoute: 'anthropic/claude-fable-5-2',
-    fallbackRoute: 'openai-codex/gpt-6.2-astra',
+    fallbackRoute: 'openai-codex/gpt-6.3-astra',
     priority: 'quality',
   },
   {
     role: 'coder',
-    primaryRoute: 'anthropic/claude-sonnet-5-5',
+    primaryRoute: 'anthropic/claude-sonnet-5-6',
     fallbackRoute: 'openai-codex/gpt-6.2-sol',
     priority: 'balanced',
   },
@@ -128,27 +135,21 @@ export const DEFAULT_ROLE_ROUTES: readonly Omit<RoleRouteEntry, 'updatedAt'>[] =
   },
   {
     role: 'vision-gui',
-    primaryRoute: 'openai-codex/gpt-6.2-astra',
+    primaryRoute: 'openai-codex/gpt-6.3-astra',
     fallbackRoute: 'google/gemini-4-neon',
     priority: 'balanced',
   },
   {
     role: 'companion',
     primaryRoute: 'google/gemini-4-neon',
-    fallbackRoute: 'anthropic/claude-sonnet-5-5',
+    fallbackRoute: 'anthropic/claude-sonnet-5-6',
     priority: 'balanced',
   },
   {
     role: 'heartbeat-daemon',
     primaryRoute: 'deepseek/deepseek-flash',
-    fallbackRoute: 'google/gemini-3.8-flash',
+    fallbackRoute: 'google/gemini-helium',
     priority: 'cost',
-  },
-  {
-    role: 'private-local',
-    primaryRoute: 'pc-gpu/local-model',
-    fallbackRoute: 'pc-gpu/local-model',
-    priority: 'sovereign-local',
   },
 ]
 

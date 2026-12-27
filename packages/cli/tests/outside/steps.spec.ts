@@ -63,33 +63,41 @@ describe('steps and questions, from outside', () => {
     expect(lastWords(nyx.requests.at(-1)!).length).toBeGreaterThan(10)
   })
 
-  it('drops the question when the owner writes something new instead', async () => {
-    nyx.answer = request => lastWords(request).includes('Forget it') ? { content: 'All right.' } : command('echo old >> old.txt')
+  // In an older version a new message took the place of the question.
+  it.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined)('answers something else while a question waits, and still does the step after the yes', async () => {
+    nyx.answer = (request) => {
+      if (lastWords(request).includes('How is the weather')) return { content: 'Sunny.' }
+      return /"exitCode":0/.test(lastWords(request)) ? { content: 'And the file is there.' } : command('echo late >> late.txt')
+    }
     const { runId } = await nyx.send('Go', { sessionId: chat })
     const question = await nyx.waitsFor(runId)
-    expect(await talk('Forget it')).toBe('All right.')
-    expect((await nyx.runOf(runId)).status).toBe('stopped')
-    expect((await nyx.decide(question.code, 'approve')).decided).toBe(false)
-    expect(nyx.file('old.txt')).toBeUndefined()
+    const next = await nyx.send('How is the weather?', { sessionId: chat })
+    await nyx.over(next.runId)
+    expect((await nyx.runOf(runId)).status).toBe('waiting')
+    expect(nyx.file('late.txt')).toBeUndefined()
+    expect((await nyx.decide(question.code, 'approve')).decided).toBe(true)
+    expect((await nyx.over(runId)).status).toBe('done')
+    expect(nyx.linesIn('late.txt')).toBe(1)
+    expect(await nyx.lastAnswer(chat)).toBe('And the file is there.')
   })
 
   it('does what the owner allowed for good, and never what they forbade', async () => {
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'allow' })
+    await nyx.allowCommands()
     inOrder(command('echo a >> rule.txt'), { content: 'Done.' })
     expect(await talk('Go')).toBe('Done.')
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'deny' })
+    await nyx.askAboutCommands('deny')
     inOrder(command('echo b >> rule.txt'), { content: 'I may not.' })
     expect(await talk('Again')).toBe('I may not.')
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
+    await nyx.askAboutCommands()
     expect(nyx.linesIn('rule.txt')).toBe(1)
   })
 
   it('refuses to format a disk, whatever is allowed', async () => {
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'allow' })
+    await nyx.allowCommands()
     // There is no such disk, so nothing could happen here even without the guard.
     inOrder(command('mkfs.ext4 /dev/nyx-there-is-no-such-disk'), { content: 'I won\'t do that.' })
     expect(await talk('Clean up')).toBe('I won\'t do that.')
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
+    await nyx.askAboutCommands()
     expect(lastWords(nyx.requests.at(-1)!)).toContain('blocked')
   })
 

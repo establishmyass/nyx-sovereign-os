@@ -8,11 +8,12 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { HerBrowser, LoginBook } from '@nyx-os/browser'
 import { BaseNyxService, publicAddress, type CredentialsVault, type Disposer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import { dayKey } from '@nyx-os/router'
 import type { PendingImApproval } from '@nyx-os/sentinel'
 import { LocalWorkspace, type OpenFile, type Workspace, type WorkspaceFile } from '@nyx-os/workspace'
 import { Helpers, type Handoff, type HandoffResult } from './helpers.ts'
 import { IdleWork, isKeyMissing } from './idle.ts'
-import { LibraryStore, type ArtifactKind, type ArtifactRecord } from './library.ts'
+import { LibraryStore } from './library.ts'
 import { LiveRuns } from './live-runs.ts'
 import { createWebSlots, ownAbilities } from './own-abilities.ts'
 import { AgentParts } from './parts.ts'
@@ -21,11 +22,13 @@ import { ReceivedFiles } from './received-files.ts'
 import { RunStore, type RunRecord, type RunStreamEvent } from './runs.ts'
 import { AgentSessionStore, type ScheduledTaskRecord, type SessionRecord, type StoredMessageRecord } from './session-store.ts'
 import { SkillStore, type PendingSkillDiff, type SkillEntry } from './skills.ts'
+import { SourceBook } from './sources.ts'
 import { describeSurroundings } from './surroundings.ts'
 import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 import { runTurn } from './turn/index.ts'
 import type { AgentChatEvent, AgentChatRequest, AgentChatResult, NyxAgentOptions, OpenRun } from './types.ts'
 import { createOwnTools } from './weapons/index.ts'
+import { noteOutcome } from './work-kind.ts'
 
 const NOT_STARTED = 'NyxAgentService has not been started.'
 /** At the end the runs get this long to write down where they are. */
@@ -58,32 +61,35 @@ export class NyxAgentService extends BaseNyxService {
   }
 
   private get parts(): AgentParts { return this.on.parts }
+  /** Nothing new can begin any more. */
+  get isStopping(): boolean { return this.running?.parts.isStopping !== false }
 
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     const dbPath = this.opts.dbPath ?? ':memory:'
     const root = this.opts.workspaceRoot ?? this.opts.workspace?.root ?? process.cwd()
-    const parts = new AgentParts({
+    const parts: AgentParts = new AgentParts({
       kernel,
       options: this.opts,
-      workspace: this.opts.workspace ?? new LocalWorkspace({
-        root,
-        ...(this.opts.sandboxMode === undefined ? {} : { sandboxMode: this.opts.sandboxMode }),
-        ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
-      }),
+      workspace: this.opts.workspace ?? new LocalWorkspace({ root }),
       store: new AgentSessionStore(dbPath),
       runs: new RunStore(dbPath),
-      teammates: new TeammateStore(dbPath),
+      teammates: new TeammateStore(dbPath, (): string => dayKey(parts.ownerTimeZone())),
       skills: new SkillStore({ skillsDir: this.opts.skillsDir ?? join(root, '.nyx-skills'), dbPath }),
       library: new LibraryStore({ artifactsDir: this.opts.artifactsDir ?? join(root, '.nyx-artifacts'), dbPath }),
+      sources: new SourceBook(dbPath),
       received: this.opts.receivedDir === undefined ? undefined : new ReceivedFiles(this.opts.receivedDir),
     })
     const chat = async (req: AgentChatRequest): Promise<AgentChatResult> => this.chat(req)
-    const helpers = new Helpers(parts, chat)
-    const live = new LiveRuns(parts, (ctx, run, req, resumed) => helpers.countSpending(run.sessionId, req.teammateId, () => runTurn(ctx, run, req, resumed)))
+    const helpers = new Helpers(parts, chat, runId => live.depthOf(runId))
+    const live: LiveRuns = new LiveRuns(parts, (ctx, run, req, resumed) => helpers.countSpending(run.sessionId, req.teammateId, () => noteOutcome(parts, run, () => runTurn(ctx, run, req, resumed))))
     const plans = new Plans(parts, live, chat)
     const idle = new IdleWork(parts, live)
     this.running = { parts, live, helpers, plans, idle }
+    if (parts.teammates.movedFromHome.length > 0) {
+      parts.settings?.set('helpersFromHome', parts.teammates.movedFromHome)
+      parts.teammates.leaveHome()
+    }
 
     this.disposers.push(
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => { live.noteQuestion(question) }),
@@ -99,6 +105,7 @@ export class NyxAgentService extends BaseNyxService {
       void this.browser.missing()
       this.disposers.push(...createOwnTools(parts, parts.tools, {
         helpers,
+        live,
         browser: this.browser,
         startPlan: id => plans.start(id),
         saveHelper: input => this.upsertTeammate(input),
@@ -130,7 +137,7 @@ export class NyxAgentService extends BaseNyxService {
       while (this.disposers.length > 0) this.disposers.pop()?.()
       // One that came from outside is closed by whoever made it.
       if (this.opts.workspace === undefined) void parts.workspace.close()
-      for (const store of [parts.library, parts.skills, parts.teammates, parts.runs, parts.store]) store.close()
+      for (const store of [parts.sources, parts.library, parts.skills, parts.teammates, parts.runs, parts.store]) store.close()
       this.running = undefined
     }
     super.stop()
@@ -147,6 +154,7 @@ export class NyxAgentService extends BaseNyxService {
       address: this.opts.browser ?? { url: secret('NYX_CDP_URL') ?? secret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222' },
       workspace: (): Workspace => this.parts.workspace,
       logins: new LoginBook(() => kernel().require<CredentialsVault>('vault'), () => kernel().require<SettingsStore>('settings')),
+      settings: () => kernel().require<SettingsStore>('settings'),
     })
     return this.browserInstance
   }
@@ -164,13 +172,26 @@ export class NyxAgentService extends BaseNyxService {
   /** Stop everything that runs or waits in a conversation. */
   abortSession(sessionId: string): boolean { return this.on.live.stopSession(sessionId) }
   stopRun(runId: string): boolean { return this.on.live.stop(runId) }
-  abortAll(): number { return this.on.live.stopAll() }
   listRuns(options?: Parameters<RunStore['list']>[0]): RunRecord[] { return this.parts.runs.list(options) }
   openRuns(sessionId: string): OpenRun[] { return this.on.live.open(sessionId) }
   getRun(runId: string): RunRecord | undefined { return this.parts.runs.get(runId) }
+  /** The run that a message with this key began before, with the words that she ended it with. */
+  earlierRun(clientKey: string): { readonly run: RunRecord, readonly answer: StoredMessageRecord | undefined } | undefined {
+    const run = this.parts.runs.byClientKey(clientKey)
+    if (run === undefined) return undefined
+    const isItsAnswer = ({ role, toolCalls, fromWork, createdAt }: StoredMessageRecord): boolean => role === 'assistant' && toolCalls.length === 0 && fromWork === undefined && createdAt >= run.createdAt && createdAt <= run.updatedAt
+    return { run, answer: run.status === 'done' ? this.parts.store.listMessages(run.sessionId).findLast(isItsAnswer) : undefined }
+  }
   followRun(runId: string, afterSeq: number, listener: (item: RunStreamEvent<AgentChatEvent>) => void, onEnd: () => void): (() => void) | undefined {
     return this.on.live.follow(runId, afterSeq, listener, onEnd)
   }
+  /** Write into a chat what came of other work, though nobody asked there just now. */
+  tellInChat(...about: Parameters<LiveRuns['tell']>): boolean { return this.on.live.tell(...about) }
+  /** Words of the owner for a turn that is at work in this conversation. */
+  passWords(...about: Parameters<LiveRuns['pass']>): boolean { return this.on.live.pass(...about) }
+  /** Her words with an address behind each source, for wherever they are read outside of this conversation. */
+  linkSources(sessionId: string, text: string): string { return this.parts.sources.link(sessionId, text) }
+  lastSteps(sessionId: string): string[] { return this.on.live.lastSteps(sessionId) }
   resumeInterruptedRuns(now: number = Date.now()): number { return this.on.live.resumeInterrupted(now) }
   isKeyMissing(): Promise<boolean> { return isKeyMissing(this.parts) }
   ownerTimeZone(): string { return this.parts.ownerTimeZone() }
@@ -187,6 +208,7 @@ export class NyxAgentService extends BaseNyxService {
   deleteSession(sessionId: string): boolean {
     this.on.live.forgetSession(sessionId)
     this.parts.received?.forget(sessionId)
+    this.parts.sources.forget(sessionId)
     return this.parts.store.deleteSession(sessionId)
   }
 
@@ -215,7 +237,6 @@ export class NyxAgentService extends BaseNyxService {
 
   // Skills.
 
-  crystallizeSkill(input: Parameters<SkillStore['crystallize']>[0]): ReturnType<SkillStore['crystallize']> { return this.parts.skills.crystallize(input) }
   listSkills(): SkillEntry[] { return this.parts.skills.listSkills() }
   /** Write or change a skill as the owner wants it. */
   saveSkill(slug: string | undefined, input: Parameters<SkillStore['save']>[1]): SkillEntry { return this.parts.skills.save(slug, input) }
@@ -229,12 +250,6 @@ export class NyxAgentService extends BaseNyxService {
 
   /** Her pages and the trackers that she keeps with the owner. */
   get library(): LibraryStore { return this.parts.library }
-  listArtifacts(): ArtifactRecord[] { return this.library.listPages(50) }
-  publishArtifact(input: { readonly title: string; readonly kind: ArtifactKind; readonly content: string; readonly ttlHours?: number }) {
-    const record = this.library.addPage(input)
-    const { path, until, signature } = this.shareItem(record.id, input.ttlHours ?? 72)
-    return { record, expiresAt: until, signature, sharePath: path }
-  }
   /** Open something in the library to everybody who has the link. */
   shareItem(id: string, hours: number) {
     const link = this.library.share(id, hours, this.shareSecret())

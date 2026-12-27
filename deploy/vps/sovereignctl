@@ -9,7 +9,7 @@ BACKUP_DIR="$SCRIPT_DIR/backups"
 NYX_BIN=/app/packages/cli/dist/bin.js
 # What the owner types to get here, for the hints.
 ME="$0"
-if grep -qs "^exec $SCRIPT_DIR/sovereignctl " /usr/local/bin/nyx; then ME=nyx; fi
+if grep -qsE "^exec (bash )?$SCRIPT_DIR/sovereignctl " /usr/local/bin/nyx; then ME=nyx; fi
 
 # A server from before this setting has the browser.
 if [ -f "$ENV_FILE" ] && ! grep -q '^COMPOSE_PROFILES=' "$ENV_FILE"; then
@@ -39,6 +39,9 @@ compose() {
 # What she may see and do on the server itself. Nothing, unless the owner turned it on.
 # shellcheck source=server-care.sh
 . "$SCRIPT_DIR/server-care.sh"
+# The desktop on this server. Not there, unless the owner turned it on.
+# shellcheck source=desktop.sh
+. "$SCRIPT_DIR/desktop.sh"
 # The router that everything of hers goes through. Not there, unless the owner turned it on.
 # shellcheck source=egress.sh
 . "$SCRIPT_DIR/egress.sh"
@@ -72,7 +75,8 @@ note_address() {
   local found
   found="$(printf '%s' "${SSH_CONNECTION:-}" | awk '{ print $3 }')"
   case "$found" in
-    '' | *:*) found="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')" ;;
+    # A server without IPv4, or without this command, is no reason to stop.
+    '' | *:*) found="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true)" ;;
   esac
   case "$found" in
     '' | 10.* | 127.* | 169.254.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) return 0 ;;
@@ -113,10 +117,8 @@ start_her() {
   # She waits for the router, and a new version of it keeps its settings.
   if egress_is_on; then egress_start; fi
   # Compose lets a part go on that was turned off in .env.
-  case ",$(printf '%s' "${COMPOSE_PROFILES:-$(read_env COMPOSE_PROFILES)}" | tr -d '" ')," in
-    *,browser,*) ;;
-    *) compose --profile browser rm -fs browser-vault >/dev/null 2>&1 || true ;;
-  esac
+  has_part browser || compose --profile browser rm -fs browser-vault >/dev/null 2>&1 || true
+  has_part desktop || compose --profile desktop rm -fs desktop >/dev/null 2>&1 || true
   compose up -d "$@"
   # Its settings are a file that an update replaces, and only a new container reads the new one.
   compose up -d --force-recreate --no-deps caddy
@@ -124,25 +126,24 @@ start_her() {
   wait_for_her
 }
 
-# Print the live HTTPS address and QR code once Nyx is running (domain-first, no SSH tunnel bootstrap).
+# Her https address, with a picture of it for the phone. Before she is set up, it says what is missing instead.
 show_link() {
-  local link address soon='' is_reachable=false try server_ip
-  if compose exec -T sovereign node "$NYX_BIN" auth status | grep -q '^Not set up'; then
-    link="$(compose exec -T sovereign node "$NYX_BIN" auth setup-link | grep -oE 'https?://[^ ]+')"
-    soon=' within an hour'
-  else
-    link="$(compose exec -T sovereign node "$NYX_BIN" address)/"
+  local missing address is_reachable=false try server_ip
+  missing="$(compose exec -T sovereign node "$NYX_BIN" setup --check </dev/null 2>/dev/null || true)"
+  if [ -z "$missing" ]; then
+    echo "She isn't running. Start her with: $ME start" >&2
+    return 1
   fi
-  address="${link%%/setup#*}"
-  address="${address%/}"
+  case "$missing" in
+    *'a domain'* | *'a password'*)
+      echo
+      echo "Not finished yet: run $ME setup"
+      echo "$missing"
+      return 0
+      ;;
+  esac
+  address="$(compose exec -T sovereign node "$NYX_BIN" address </dev/null)"
   server_ip="$(read_env NYX_SERVER_ADDRESS 2>/dev/null || true)"
-
-  if [[ "$address" == *://localhost* ]]; then
-    echo
-    echo "Nyx is running locally, but no domain is configured yet."
-    echo "Run '$ME setup' to bind your domain and enable automatic HTTPS, then run '$ME start'."
-    return 0
-  fi
 
   printf '\nChecking %s (first-time HTTPS certificate can take up to a minute)…\n' "$address"
   for try in 1 2 3 4 5 6 7 8; do
@@ -159,16 +160,16 @@ show_link() {
     echo "│  ◆ NYX IS READY                                      │"
     echo "╰──────────────────────────────────────────────────────╯"
     echo
-    if [ -n "$soon" ]; then
-      echo "Complete initial sign-in$soon at:"
-    else
-      echo "Open Nyx in your browser:"
-    fi
-    echo "  $link"
+    echo "Open Nyx in your browser, and sign in with your password and a code from your authenticator app:"
+    echo "  $address/"
     if [ -t 1 ]; then
       echo
-      echo "Scan to open on your phone:"
-      printf '%s' "$link" | compose exec -T sovereign node "$NYX_BIN" qr || true
+      echo "Or scan this with your phone:"
+      printf '%s/' "$address" | compose exec -T sovereign node "$NYX_BIN" qr || true
+    fi
+    if [[ "$missing" == *'an AI model'* ]]; then
+      echo
+      echo "She can't answer yet, because she has no AI model. Add one with: $ME setup model"
     fi
     return 0
   fi
@@ -178,6 +179,7 @@ show_link() {
   echo "  • Confirm your cloud firewall allows inbound TCP ports 80 and 443"
   echo "  • Re-check anytime with: $ME link"
 }
+
 cmd="${1:-help}"
 shift || true
 
@@ -232,6 +234,9 @@ case "$cmd" in
   egress)
     egress "$@"
     ;;
+  desktop)
+    desktop "$@"
+    ;;
   web-ports)
     # The server runs this by itself when her domain changes.
     take_turn
@@ -241,35 +246,36 @@ case "$cmd" in
     compose logs -f --tail=100 "$@"
     ;;
   setup)
+    # setup [--before-start] [<part> [<answer>]]
+    before_start=no
+    if [ "${1:-}" = --before-start ]; then before_start=yes; shift; fi
     note_address
-    # Two programs can't look after the same settings or listen to the same Telegram bot, so she rests meanwhile.
-    # Her sign-in and her data stay, and she starts again however the setup ends.
-    if [ "${1:-}" != --before-start ]; then
-      if is_running; then
-        echo "She rests while you do this, and starts again afterwards."
-        trap 'trap - EXIT; start_her' EXIT
-        compose --progress quiet stop sovereign
-      fi
-      compose --progress quiet run --rm --no-deps sovereign node "$NYX_BIN" setup --no-hint
+    # Two programs can't look after the same settings, so she rests meanwhile. Her data stays, and she starts again
+    # however the setup ends.
+    if is_running; then
+      if [ "$before_start" = no ]; then echo "She rests while you do this, and starts again afterwards."; fi
+      if [ "$before_start" = no ]; then trap 'trap - EXIT; start_her' EXIT; fi
+      compose --progress quiet stop sovereign
+    fi
+    # Docker wants a terminal for the answers as soon as the words go to one, also when nobody can be asked.
+    no_tty=()
+    if [ ! -t 0 ]; then no_tty=(-T); fi
+    compose --progress quiet run --rm --no-deps ${no_tty[@]+"${no_tty[@]}"} sovereign node "$NYX_BIN" setup --no-hint "$@"
+    if [ "$before_start" = no ]; then
       trap - EXIT
       start_her
       show_link
-    else
-      if is_running; then compose --progress quiet stop sovereign; fi
-      compose --progress quiet run --rm --no-deps sovereign node "$NYX_BIN" setup --no-hint
     fi
     ;;
   is-configured)
-    compose run --rm --no-deps -T sovereign grep -qsE '"(dailyLimitUsd|domain|setup)"' /data/sovereign/settings.json </dev/null 2>/dev/null
+    # With a domain, an owner, and an AI model or the choice to go without one.
+    compose run --rm --no-deps -T sovereign node "$NYX_BIN" setup --check </dev/null >/dev/null 2>&1
     ;;
   link)
     show_link
     ;;
   update)
     exec bash "$SCRIPT_DIR/../../install.sh"
-    ;;
-  setup-link | token)
-    compose exec sovereign node "$NYX_BIN" auth setup-link
     ;;
   auth)
     compose exec sovereign node "$NYX_BIN" auth "$@"
@@ -357,19 +363,19 @@ case "$cmd" in
     cat <<'EOF'
 Looks after Nyx on this server.
 
-  link                     How to open her, with the link for the first sign-in
-  setup                    Pick what she can use: AI model, web search, Telegram, mail and calendar, her address
+  link                     Her address, with a picture of it for your phone
+  setup [part]             Set her up: domain, password, model, search, autonomy, mail, plugins
   update                   Make a backup, get her newest version and start it
   status                   What is running, and what the internet can reach
   firewall [on|off]        What the internet can reach, or turn the firewall on or off
   server-care [on|off]     Let her look after this server, with your yes to every change. Off unless you turn it on
+  desktop [on|off]         A screen with an editor and an office on this server, which she uses while you watch. Off unless you turn it on
   egress [on|off]          Send what she opens through a router, and sites that you pick through your own proxy. Off unless you turn it on
   logs [service]           Follow what she writes down
   start, stop, restart     Start her, stop her, or both
   backup                   Save her memory, chats and settings into the folder deploy/vps/backups
   restore <file>           Go back to a backup, or to a copy that you saved in the app
   auth <command>           status, devices, remove-device <id>, reset --yes: your way back in
-  setup-link               Only the link that sets your password and authenticator app
   doctor                   Check the tools, .env, the sign-in and the firewall
 EOF
     ;;

@@ -1,15 +1,16 @@
 /** The first screen: her, what waits for the owner, and the chats. */
 
 import { call, newKey } from './api.js'
-import { chatRow, helperRow, home, isLoaded, loadHome, onHome, searchChats } from './chats.js'
-import { chooseFrom, go, h, icon, iconButton } from './dom.js'
+import { chatRow, helperRow, herState, home, isLoaded, loadHome, onHome, searchChats } from './chats.js'
+import { ask, chooseFrom, go, h, icon, iconButton } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
+import { nowStrip } from './now.js'
 import { bar } from './parts.js'
 
 /** @type {Record<string, string>} */
-const BROKEN = { model: 'Her AI model doesn\'t work', accounts: 'She can\'t read your mail or calendar', telegram: 'Telegram doesn\'t work' }
+const BROKEN = { model: 'Her AI model doesn\'t work', search: 'Your search service doesn\'t answer', accounts: 'She can\'t read your mail or calendar', telegram: 'Telegram doesn\'t work' }
 const STARTERS = [
   'What can you do for me?',
   'Every weekday at 8, tell me what I planned for the day',
@@ -36,13 +37,36 @@ export const createSomething = () => chooseFrom({
   ],
 })
 
+/**
+ * What an update took away. It stands there until the owner closes it.
+ * @param {{ kind: string, words: string, tools?: { name: string, about: string, does: string }[] }} item @param {() => unknown} refresh
+ */
+function changeCard({ kind, words, tools = [] }, refresh) {
+  const told = () => call('/api/setup/hide', { kind })
+  const names = h('small', { dir: 'auto' }, words)
+  const showTools = async () => {
+    const wantsSkill = await ask({
+      title: 'Tools she made have stopped',
+      about: h('div.stack', {}, h('p', {}, 'She no longer runs tools made from a template. A skill, or a script in her workspace, does the same. This is what they did:'),
+        tools.map(({ name, about, does }) => h('div', { dir: 'auto' }, h('b', {}, name), h('p', {}, about), h('div.code', {}, h('pre', {}, h('code', {}, does)))))),
+      action: 'Ask her for a skill', submit: told,
+    })
+    if (wantsSkill) startChat(`${t('Write a skill for each of these, or a script in your workspace:')}\n${tools.map(({ name, about, does }) => `- ${name}: ${about}\n  ${does.replaceAll('\n', '\n  ')}`).join('\n')}`)
+  }
+  const line = kind === 'stopped-tools'
+    ? h('button.row', { type: 'button', onclick: showTools }, h('span.dotted.busy'), h('span.main', {}, h('b', {}, 'Tools she made have stopped'), names, h('small', {}, 'A skill, or a script in her workspace, does the same.')))
+    : h('a.row', { href: '/helpers', data: { nav: '1' } }, h('span.dotted.busy'), h('span.main', {}, h('b', {}, 'Helpers think with the usual AI model now'), names, h('small', {}, 'Until now that was the one on your own computer.')))
+  return h('div.card.with-end', {}, line, iconButton('close', 'Leave this out', () => { void told().catch(() => undefined).then(refresh) }))
+}
+
 export function homeScreen() {
   const herFace = face(132)
   const name = h('b')
-  const state = h('small', { role: 'status' })
-  const hero = h('a.hero', { href: '/nyx', data: { nav: '1' } }, herFace, name, state)
+  // Her face is there to be touched. The name leads to her page.
+  const hero = h('div.hero', {}, herFace, h('a', { href: '/nyx', data: { nav: '1' }, title: 'Her page' }, name))
+  const offline = h('div.waits-card')
+  const now = nowStrip()
   const waiting = h('div.waits-card')
-  const before = h('div.waits-card')
   const notice = h('div.waits-card')
   const list = h('nav.chats', { 'aria-label': 'Chats' })
   const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search your chats', oninput: () => { clearTimeout(timer); timer = setTimeout(show, 180) } })
@@ -55,19 +79,19 @@ export function homeScreen() {
   const start = h('div.start', {}, h('div.composer', {}, h('div.box', {}, words, iconButton('send', 'Send', begin, '.send'))),
     h('div.starters', {}, STARTERS.map(starter => h('button', { type: 'button', onclick: () => { words.value = t(starter); words.focus() } }, starter))))
   const el = h('div.home', {},
-    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, waiting, notice, before, start, list),
+    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, offline, now.el, waiting, notice, start, list),
     h('div.dock', {}, h('label.search', {}, icon('search'), search), iconButton('compose', 'New chat', () => startChat(), '.round.strong')))
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
 
   async function show() {
     const query = search.value.trim()
-    const busy = home.chats.some(chat => chat.isBusy)
     el.classList.toggle('searching', query !== '')
     name.textContent = herName()
-    state.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : home.waiting > 0 ? 'Waiting for your answer' : busy ? 'Working on it' : 'Here for you')
-    setMood(herFace, home.waiting > 0 ? 'attention' : busy ? 'thinking' : 'idle')
-    before.replaceChildren(home.earlier === undefined || home.earlier === '' ? '' : h('a.card.row', { href: '/settings?page=her', data: { nav: '1' } }, h('span.main', {}, h('b', {}, 'She starts without a character now'), h('small', {}, 'Keep it like this, or bring the old one back.')), icon('arrow')))
+    setMood(herFace, herState())
+    now.show()
+    if (live.isOnline) offline.replaceChildren()
+    else if (offline.childElementCount === 0) offline.append(h('div.card.row', { role: 'status' }, h('span.dotted.bad'), h('span.main', {}, h('b', {}, 'No connection'), h('small', {}, 'You can read, and write for later.'))))
     waiting.replaceChildren(...home.waiting === 0 ? [] : [h('a.card.row', { href: '/activity', data: { nav: '1' } }, h('span.badge', {}, String(home.waiting)), h('span.main', {}, h('b', {}, home.waiting === 1 ? 'Something waits for your answer' : `${home.waiting} things wait for your answer`)), icon('arrow'))])
     if (query !== '') {
       const found = await searchChats(query)
@@ -90,6 +114,7 @@ export function homeScreen() {
   async function showNotice() {
     const { notice: item } = await call('/api/setup/notice').catch(() => ({ notice: null }))
     if (item === null || !el.isConnected) { notice.replaceChildren(); return }
+    if (item.kind === 'stopped-tools' || item.kind === 'moved-helpers') { notice.replaceChildren(changeCard(item, showNotice)); return }
     const [title, words] = item.kind === 'broken' ? [BROKEN[item.step] ?? 'What works', item.words]
       : item.kind === 'missing' ? ['She needs an AI model first', 'It takes a few minutes, one step at a time.']
       : item.kind === 'look' ? ['See what works', 'New: she tries every connection for real, and shows what is missing.'] : ['Finish setting her up', 'See what works, and what she still needs.']
@@ -102,5 +127,5 @@ export function homeScreen() {
   void show()
   void loadHome()
   if (matchMedia('(pointer: fine) and (min-width: 960px)').matches) queueMicrotask(() => words.focus({ preventScroll: true }))
-  return { el, close() { for (const off of offs) off() } }
+  return { el, close() { now.close(); for (const off of offs) off() } }
 }

@@ -7,6 +7,7 @@ import { createBrowserTool, type HerBrowser } from '@nyx-os/browser'
 import { MACHINE_CHATS, type Disposer, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
 import type { AbsentTool } from '../abilities.ts'
 import type { Helpers } from '../helpers.ts'
+import type { LiveRuns } from '../live-runs.ts'
 import { createLearningTool, ownWords } from '../learning.ts'
 import type { WebSlots } from '../own-abilities.ts'
 import { ownerTime } from '../owner-time.ts'
@@ -14,6 +15,7 @@ import type { AgentParts } from '../parts.ts'
 import { createReceivedFilesTool } from '../received-files.ts'
 import type { TeammateRecord, UpsertTeammateInput } from '../teammates.ts'
 import { PLAN_START } from '../turn/marks.ts'
+import { createContextTool } from './context-tool.ts'
 import { createCoreWeapons } from './core-weapons.ts'
 import { createFindTools } from './find-tools.ts'
 import { createHelperTools } from './helper-tools.ts'
@@ -23,6 +25,7 @@ import { createSkillTools } from './skill-tools.ts'
 
 export interface OwnToolsContext {
   readonly helpers: Helpers
+  readonly live: LiveRuns
   readonly browser: HerBrowser
   readonly startPlan: (id: string) => boolean
   readonly saveHelper: (input: UpsertTeammateInput) => TeammateRecord
@@ -34,7 +37,7 @@ export interface OwnToolsContext {
 
 /** Add them all. What comes back takes them away again. */
 export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: OwnToolsContext): Disposer[] {
-  const { kernel, library, received, store, workspace } = parts
+  const { library, received, store, workspace } = parts
   const ownerTimeZone = (): string => parts.ownerTimeZone()
   const sentinel = () => parts.sentinel
   const socketPath = parts.secret('NYX_SERVER_CARE_SOCKET') ?? ''
@@ -51,18 +54,19 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
       startPlan: ctx.startPlan,
       hasMail: () => parts.mail?.accounts.list().some(account => account.hasMail) ?? false,
       web: ctx.web,
+      sources: parts.sources,
     }),
     ...(socketPath === '' ? [] : serverCare),
     createBrowserTool(ctx.browser, {
-      handOver: async ({ url, reason, sessionId, signal }) => {
+      handOver: async ({ url, reason, sessionId, runId, callId, durable, signal }) => {
         if (parts.sentinel === undefined) throw new Error('Nobody can be asked here.')
-        kernel.emit('browser:takeover-requested', { url, reason, sessionId })
-        return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000 }, signal) === 'approved'
+        return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000, ...(runId === undefined || callId === undefined ? {} : { runId, callId, durable: durable === true }) }, signal) === 'approved'
       },
     }),
-    ...createHelperTools(parts, ctx.helpers, ctx.saveHelper),
+    ...createHelperTools(parts, ctx.helpers, (...about) => ctx.live.steer(...about), ctx.saveHelper),
     ...createSkillTools(parts.skills),
     ...createFindTools(parts, registry, absent),
+    createContextTool(parts),
     ...createLibraryTools({
       library,
       secret: ctx.shareSecret,

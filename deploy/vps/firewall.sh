@@ -111,7 +111,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-ExecStart="$SCRIPT_DIR/sovereignctl" web-ports
+ExecStart=/bin/bash "$SCRIPT_DIR/sovereignctl" web-ports
 EOF
   cat >"$units/nyx-web-ports.path.new" <<EOF
 [Unit]
@@ -146,16 +146,17 @@ ufw_guards_ipv6() { ! has_ipv6 || grep -qE '^IPV6="?yes' /etc/default/ufw 2>/dev
 # Every port that people get into this server by SSH with: the connection that the owner has now, what SSH listens on,
 # and what its settings say.
 ssh_ports() {
+  # Not every server has all of these programs. One that is missing must not end the start of Nyx without a word.
   {
-    printf '%s\n' "${SSH_CONNECTION:-}" | awk '{ print $4 }'
-    ss -Hltnp 2>/dev/null | awk '/"(sshd|dropbear)[^"]*"/ { sub(/.*:/, "", $4); print $4 }'
-    ss -Htnp state established 2>/dev/null | awk '/"(sshd|dropbear)[^"]*"/ { sub(/.*:/, "", $3); print $3 }'
+    printf '%s\n' "${SSH_CONNECTION:-}" | awk '{ print $4 }' || true
+    ss -Hltnp 2>/dev/null | awk '/"(sshd|dropbear)[^"]*"/ { sub(/.*:/, "", $4); print $4 }' || true
+    ss -Htnp state established 2>/dev/null | awk '/"(sshd|dropbear)[^"]*"/ { sub(/.*:/, "", $3); print $3 }' || true
     if [ -d /run/systemd/system ]; then
-      systemctl show -p Listen ssh.socket sshd.socket 2>/dev/null | grep -oE '[0-9]+ \(Stream\)' | awk '{ print $1 }'
+      systemctl show -p Listen ssh.socket sshd.socket 2>/dev/null | grep -oE '[0-9]+ \(Stream\)' | awk '{ print $1 }' || true
     fi
     # shellcheck disable=SC2230
-    PATH="$PATH:/usr/sbin" sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }'
-  } | grep -xE '[0-9]{1,5}' | sort -nu
+    PATH="$PATH:/usr/sbin" sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' || true
+  } | { grep -xE '[0-9]{1,5}' || true; } | sort -nu
 }
 
 # Does a rule in ufw already let this port in? Rules for one address only don't count.
@@ -389,7 +390,7 @@ show_open() {
   elif [ -n "$domain" ]; then
     echo "  Nyx            closed, although her domain is $domain. Open it with: $ME start"
   else
-    echo "  Nyx            closed, until she has a domain. You reach her through SSH."
+    echo "  Nyx            closed, until she has a domain. Set one with: $ME setup domain"
   fi
   open_containers | while read -r port name; do printf '  %-14s open, the container "%s". Docker opens it past ufw, so ufw can'\''t close it.\n' "Port $port" "$name"; done
   if ufw_is_on; then

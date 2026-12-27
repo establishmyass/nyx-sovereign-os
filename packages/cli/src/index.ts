@@ -3,17 +3,15 @@
  * @module @nyx-os/cli
  */
 
-import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
-import { FamilyWorkerOrchestrator, NyxAgentService, type ChatAudience } from '@nyx-os/agent'
+import { NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
-import { NyxChannelsService, createDefaultChannelBus, type ChannelAccessStatus, type PluggableChannelBus } from '@nyx-os/channels'
+import { NyxChannelsService, needsNoWord, sessionIn, wordsAsFile, type ChannelAccessStatus, type ChatMedia } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
-import { NyxGoalsService } from '@nyx-os/goals'
-import { CODING_AGENTS, COMPUTER_DRIVERS, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
+import { CODING_AGENTS, COMPUTER_LIMITS, COMPUTER_PATH, COMPUTER_PROTOCOL, ConnectedComputers, ServerDesktop, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
 import { NyxCodingService } from '@nyx-os/coding'
-import { LocalCompanionController, NyxComputerService } from '@nyx-os/computer'
+import { NyxComputerService } from '@nyx-os/computer'
 import {
   AbilityRegistry,
   CredentialsVault,
@@ -22,23 +20,27 @@ import {
   SettingsStore,
   SystemPromptRegistry,
   ToolRegistry,
+  publicAddress,
   type SlotMaker,
 } from '@nyx-os/kernel'
 import { NyxLlmService, type LlmAttachment } from '@nyx-os/llm'
-import { GitMarkdownMemoryTree, NyxMemoryService } from '@nyx-os/memory'
+import { NyxMemoryService } from '@nyx-os/memory'
 import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxPaymentsService } from '@nyx-os/payments'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService } from '@nyx-os/router'
-import { CODING_SLOT, MAIL_SLOT, MODELS_SLOT, READER_SLOT, SEARCH_SLOT, type ModelHost, type ModelHosts, type Recording } from '@nyx-os/slots'
+import { CODING_SLOT, MAIL_SLOT, READER_SLOT, SEARCH_SLOT, type Recording } from '@nyx-os/slots'
 import { NyxVoiceService } from '@nyx-os/voice'
-import { openWorkspace, type Workspace } from '@nyx-os/workspace'
+import type { Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
 
 import { holdHome, tidyRestores } from './backup.ts'
+import { readDailyLimit } from './daily-limit.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 import { createGoalWorker } from './goal-work.ts'
+import { chosenMeaning, memoryPlaces } from './her-memory.ts'
+import { openHerWorkspace } from './her-workspace.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
 export const NYX_OS_VERSION = '4.1.0'
@@ -48,13 +50,17 @@ export interface NyxOsBootOptions {
   readonly workspaceRoot?: string
   /** Instead of the folder, or the container that the environment names. */
   readonly workspace?: Workspace
+  /** Build walls around her programs where there is no container for them. The program itself always wants them. */
+  readonly walls?: boolean
   readonly host?: string
   readonly port?: number
+  /** Opens the API until there is an owner, for a program that starts her inside of itself, such as a test. */
   readonly authToken?: string
   readonly env?: NodeJS.ProcessEnv
   readonly enableTelegramPolling?: boolean
   readonly enableDiscordGateway?: boolean
   readonly enableFeishuWs?: boolean
+  readonly enableQq?: boolean
   readonly sentinelBlockOnAsk?: boolean
   readonly watchdogIntervalMs?: number
   readonly schedulerIntervalMs?: number
@@ -62,6 +68,8 @@ export interface NyxOsBootOptions {
   readonly backupIntervalMs?: number
   /** How often she looks whether a goal can go on. Default: never. */
   readonly goalsEveryMs?: number
+  /** How often she looks whether a provider should be asked for its models, which happens once a day. Default: never. */
+  readonly modelsEveryMs?: number
   /** Work factor of the password hash. Only tests lower it. */
   readonly scryptCost?: number
 }
@@ -92,27 +100,13 @@ export interface NyxOsInstance {
   readonly channels: NyxChannelsService
   readonly agent: NyxAgentService
   readonly web: NyxWebService
-  readonly workers: FamilyWorkerOrchestrator
-  readonly memoryTree: GitMarkdownMemoryTree
-  readonly channelBus: PluggableChannelBus
-  readonly companion: LocalCompanionController
   listen(): Promise<void>
   shutdown(): Promise<void>
 }
 
-/**
- * The conversation for a chat, and who can read it. Rooms get their own session ids, so a room never continues
- * a private conversation.
- */
-function chatPlace(isPrivate: boolean, app: string, place: string): { sessionId: string, audience: ChatAudience, durable: boolean } {
-  return isPrivate
-    ? { sessionId: `${app}:${place}`, audience: 'private', durable: true }
-    : { sessionId: `room:${app}:${place}`, audience: 'shared', durable: false }
-}
-
 /** Telegram gives groups a negative id. A private chat has the id of its user. */
 function telegramSessionId(chatId: string): string {
-  return chatPlace(!chatId.startsWith('-'), 'tg', chatId).sessionId
+  return sessionIn('tg', chatId, !chatId.startsWith('-'))
 }
 
 export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOsInstance> {
@@ -121,29 +115,31 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const dbDir = join(homeDir, 'state')
   const host = options.host ?? env.NYX_HOST ?? '127.0.0.1'
   const port = options.port ?? Number(env.NYX_PORT ?? env.SOVEREIGN_PORT ?? '3080')
-  const authToken = options.authToken ?? env.NYX_AUTH_TOKEN ?? env.SOVEREIGN_AUTH_TOKEN
 
   // Her workspace is where she may change files without asking, so it should never hold her own program.
   const workspaceRoot = resolvePath(options.workspaceRoot ?? env.NYX_WORKSPACE ?? process.cwd())
   // On a server with Docker it is a container of its own. Then nothing of hers ever runs in here, also when that one is away.
   const door = env.NYX_WORKSPACE_DOOR?.trim()
-  if (!door) mkdirSync(workspaceRoot, { recursive: true })
-  const workspace = options.workspace ?? openWorkspace({ root: workspaceRoot, ...(door ? { door: resolvePath(door) } : {}) })
 
   tidyRestores(homeDir)
   const kernel = new NyxKernel()
   const vault = new CredentialsVault({ homeDir, env })
-  const resolvedAuthToken = authToken ?? vault.resolve('NYX_AUTH_TOKEN') ?? vault.resolve('SOVEREIGN_AUTH_TOKEN')
   const prompts = new SystemPromptRegistry()
   const tools = new ToolRegistry(kernel)
   const http = new NyxHttpServer({
     host,
     port,
-    ...(resolvedAuthToken === undefined ? {} : { authToken: resolvedAuthToken }),
+    ...(options.authToken === undefined ? {} : { authToken: options.authToken }),
     trustProxy: /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_TRUST_PROXY')?.trim() ?? ''),
   })
 
   const settings = new SettingsStore(join(homeDir, 'settings.json'))
+  const outside = (): string | undefined => publicAddress(settings, vault.resolve('NYX_PUBLIC_URL'))
+  const workspace = options.workspace ?? await openHerWorkspace({
+    root: workspaceRoot, homeDir, settings, walls: options.walls === true, ...(door ? { door: resolvePath(door) } : {}),
+    ownHosts: () => { const address = outside(); return address !== undefined && URL.canParse(address) ? [new URL(address).hostname] : [] },
+  })
+  kernel.provide('workspace', workspace)
   kernel.provide('vault', vault)
   kernel.provide('settings', settings)
   kernel.provide('prompts', prompts)
@@ -157,15 +153,13 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
   }))
 
-  // Daily budget cap is strictly opt-in (0 / unset means unlimited).
-  const rawBudget = settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD')
-  const dailyBudgetUsd = rawBudget !== undefined && rawBudget !== '' ? Number(rawBudget) : Number.POSITIVE_INFINITY
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
 
   const llm = await kernel.mount(new NyxLlmService())
   const memory = await kernel.mount(new NyxMemoryService({
-    path: join(dbDir, 'memory.sqlite'),
+    ...memoryPlaces(homeDir),
+    meaning: () => chosenMeaning(settings, vault),
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
@@ -177,6 +171,11 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     blockOnAsk: options.sentinelBlockOnAsk ?? true,
     policy: () => readPolicy(settings, workspace.isSeparate()),
     workspace,
+    homeDir,
+    ownHosts: () => {
+      const address = outside()
+      return [...['127.0.0.1', 'localhost', '[::1]'].map(name => `${name}:${http.port ?? port}`), ...(address !== undefined && URL.canParse(address) ? [new URL(address).host] : [])]
+    },
   }))
   const webhookUrl = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_URL')
   const webhookSecret = vault.resolve('SOVEREIGN_PUSH_WEBHOOK_SECRET')
@@ -197,7 +196,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const router = await kernel.mount(new NyxRouterService({
     dbPath: join(dbDir, 'router.sqlite'),
-    dailyBudgetUsd: Number.isFinite(dailyBudgetUsd) ? dailyBudgetUsd : 10,
+    dailyBudgetUsd: readDailyLimit(settings, vault),
+    modelsEveryMs: options.modelsEveryMs ?? 0,
   }))
   const goals = await kernel.mount(new NyxGoalsService({
     dbPath: join(dbDir, 'goals.sqlite'),
@@ -217,6 +217,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     enableTelegramPolling: options.enableTelegramPolling ?? true,
     enableDiscordGateway: options.enableDiscordGateway ?? options.enableTelegramPolling ?? true,
     enableFeishuWs: options.enableFeishuWs ?? options.enableTelegramPolling ?? true,
+    enableQq: options.enableQq ?? options.enableTelegramPolling ?? true,
+    opensLater: true,
     ...(discordCh === undefined ? {} : { discordDefaultChannelId: discordCh }),
     ...(slackCh === undefined ? {} : { slackDefaultChannel: slackCh }),
     ...(emailFrom === undefined ? {} : { emailFromAddress: emailFrom }),
@@ -237,14 +239,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const payments = await kernel.mount(new NyxPaymentsService({ dbPath: join(dbDir, 'payments.sqlite') }))
   const voice = await kernel.mount(new NyxVoiceService())
   const computer = await kernel.mount(new NyxComputerService())
-  const workers = new FamilyWorkerOrchestrator()
-  const memoryTree = new GitMarkdownMemoryTree(join(homeDir, 'memory-tree'))
-  const channelBus = createDefaultChannelBus({ resolveSecret: name => vault.resolve(name) })
-  const companion = new LocalCompanionController('local-companion', process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux')
-  kernel.provide('workers', workers)
-  kernel.provide('memoryTree', memoryTree)
-  kernel.provide('channelBus', channelBus)
-  kernel.provide('companion', companion)
   const web = await kernel.mount(new NyxWebService({}))
 
   // What fills the slots. Everything before this line works without knowing any of them.
@@ -254,7 +248,20 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   fill(MAIL_SLOT, MAIL_WAYS)
   fill(CODING_SLOT, CODING_AGENTS)
   for (const way of PAYMENT_WAYS) payments.connect(way)
-  for (const driver of COMPUTER_DRIVERS) computer.connect(driver)
+  // The owner's computers open a line to here, each with its own key.
+  const computers = new ConnectedComputers((target) => { mesh.saw(target); kernel.emit('computer:changed', { target }) })
+  http.registerSocket({
+    path: COMPUTER_PATH, protocol: COMPUTER_PROTOCOL, limits: { maxBytes: COMPUTER_LIMITS.fromComputerBytes, perSecond: COMPUTER_LIMITS.perSecond },
+    signIn: req => mesh.computerBehind(req.headers),
+    open: (line, who) => computers.take(line, who),
+  })
+  kernel.on<{ id: string }>('mesh:removed', ({ id }) => { computers.drop(id) })
+  kernel.on<{ sessionId: string }>('computer:stopped', ({ sessionId }) => { agent.abortSession(sessionId) })
+  // The desktop in a container beside her, when the owner turned it on there.
+  const desktopDoor = env.NYX_DESKTOP_DOOR ?? ''
+  const serverDesktop = desktopDoor === '' ? undefined : new ServerDesktop(desktopDoor, computers)
+  if (serverDesktop !== undefined) kernel.provide('serverDesktop', serverDesktop)
+  computer.connect(computers)
   const writeDown = async ({ mimeType, bytes }: Recording, signal: AbortSignal): Promise<string> => (await llm.complete({
     route: 'google/gemini-3.8-flash', purpose: 'auxiliary', signal,
     messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words.', attachments: [{ kind: 'audio', mimeType, dataBase64: bytes.toString('base64') }] }],
@@ -262,34 +269,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   for (const maker of [...VOICE_MAKERS, geminiVoice(writeDown)]) voice.connect(maker)
   abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
   if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
-
-  // Local PC GPU hosting has been retired; use cloud or user-configured OpenAI-compatible endpoints.
-  const modelHost = (): ModelHost | undefined => abilities.isOn('own-models') ? abilities.slot<ModelHosts>(MODELS_SLOT)?.ready.flatMap(maker => maker.hosts())[0] : undefined
-  const modelHostKey = (): string => vault.resolve('SOVEREIGN_PC_LLM_API_KEY') ?? 'local-pc'
-
-  // Searching her memory by meaning takes a small model too: the one at home, or OpenAI's. Without either she searches by words.
-  memory.setDenseEmbedder(async (text) => {
-    const host = modelHost()
-    const openaiKey = vault.resolve('OPENAI_API_KEY')
-    if (host === undefined && openaiKey === undefined) return undefined
-    const way = host === undefined
-      ? { baseUrl: vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1', model: 'text-embedding-3-small', key: openaiKey }
-      : { baseUrl: host.baseUrl, model: vault.resolve('SOVEREIGN_PC_EMBED_MODEL') ?? 'nomic-embed-text', key: modelHostKey() }
-    try {
-      const res = await fetch(`${way.baseUrl.replace(/\/+$/, '')}/embeddings`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(way.key ? { authorization: `Bearer ${way.key}` } : {}) },
-        body: JSON.stringify({ model: way.model, input: text.slice(0, 4000) }),
-        signal: AbortSignal.timeout(4000),
-      })
-      if (!res.ok) return undefined
-      const data = await res.json() as { data?: { embedding?: number[] }[] }
-      const arr = data.data?.[0]?.embedding
-      return Array.isArray(arr) && arr.length > 0 ? new Float32Array(arr) : undefined
-    } catch {
-      return undefined
-    }
-  })
 
   // What she noted after mistakes in earlier versions stands with everything else that she learned now.
   if (settings.get('lessonsMoved') !== true) {
@@ -301,6 +280,50 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }
 
   goals.setWorker(createGoalWorker(agent, sentinel, router))
+
+  /** What came with a message, as she can use it. A voice message is written down first. */
+  const takeMedia = async (text: string, media: readonly ChatMedia[]): Promise<{ message: string, attachments: LlmAttachment[] }> => {
+    const attachments: LlmAttachment[] = []
+    let message = text
+    for (const { kind, mimeType, dataBase64, filename, isPassedOn } of media) {
+      if (kind !== 'audio') {
+        attachments.push({ kind, mimeType, dataBase64, ...(filename === undefined ? {} : { filename }) })
+        continue
+      }
+      const { words, why, mayGoOn } = await voice.take({ bytes: Buffer.from(dataBase64, 'base64'), mimeType })
+      if (words !== '' && isPassedOn === true) {
+        const { kind: _kind, ...file } = wordsAsFile(words)
+        attachments.push({ kind: 'document', ...file })
+      } else if (words !== '') message = `${message}\n[Voice]: ${words}`.trim()
+      // The owner's own speech program is the only one that gets their voice. The provider of the model isn't.
+      else if (!mayGoOn) message = `${message}\n[A voice message that couldn't be turned into words. ${why}]`.trim()
+      if (mayGoOn) attachments.push({ kind, mimeType, dataBase64, ...(words === '' ? {} : { transcript: words }) })
+    }
+    return { message, attachments }
+  }
+
+  /**
+   * What to say to a message that she had before a restart already. In the owner's own chat its run goes on, and the answer
+   * comes by itself. In a room nothing goes on, so whoever wrote there hears that. And when the restart came after her
+   * answer and before the chat app had it, it goes out now, once for all messages that it answers.
+   */
+  const startedAt = Date.now()
+  const toldAgain = new Set<number>()
+  const saidBefore = (key: string, isPrivate: boolean): string | undefined => {
+    // It may have taken a while to get the words out of a voice.
+    if (agent.isStopping) throw new Error('Nyx is shutting down.')
+    const { run, answer } = agent.earlierRun(key) ?? {}
+    if (run === undefined) return undefined
+    // This one went on after the start. It brings its end by itself, and may have done that already.
+    if (isPrivate && run.updatedAt >= startedAt) return ''
+    if (answer !== undefined) {
+      if (toldAgain.has(answer.id)) return ''
+      toldAgain.add(answer.id)
+      return answer.content
+    }
+    if (run.status === 'failed' || (!isPrivate && run.status !== 'stopped')) throw new Error(run.error || 'Nyx restarted before this was finished.')
+    return ''
+  }
 
   // Wire Telegram multimodal voice/photo + streaming editMessageText + /stop + Sentinel & Draft inline buttons.
   channels.setTelegramHooks({
@@ -319,46 +342,27 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       if (command === 'status') {
         const h = pulse.health()
         const d = router.dailySummary()
-        return `Nyx OS v${NYX_OS_VERSION}\nRAM: ${h.memoryUsedPercent}% | Load/core: ${h.loadPerCore}\nSpend: $${d.totalCostUsd.toFixed(4)} / $${d.dailyBudgetUsd.toFixed(2)}\nTools: ${tools.list().length}`
+        return `Nyx OS v${NYX_OS_VERSION}\nRAM: ${h.memoryUsedPercent}% | Load/core: ${h.loadPerCore}\nSpend: $${d.totalCostUsd.toFixed(4)}${d.dailyBudgetUsd > 0 ? ` / $${d.dailyBudgetUsd.toFixed(2)}` : ''}\nTools: ${tools.list().length}`
       }
       if (command === 'fleet') {
         const f = router.fleetStatus()
-        const gpu = f.pcGpuNodes.length > 0
-          ? f.pcGpuNodes.map(n => `${n.nodeId} (${n.models.join(', ')})`).join('; ')
-          : 'asleep'
-        return `AI model: ${router.resolveRolePlan('coordinator').primaryRoute}\n${f.cooldowns.length === 0 ? 'Nothing is resting.' : `Resting after too many requests: ${f.cooldowns.map(item => item.providerOrRoute).join(', ')}`}\nPC GPU: ${gpu}`
+        return `AI model: ${router.resolveRolePlan('coordinator').primaryRoute}\n${f.cooldowns.length === 0 ? 'Nothing is resting.' : `Resting after too many requests: ${f.cooldowns.map(item => item.providerOrRoute).join(', ')}`}`
       }
-      return 'Commands: /status, /fleet, /new, /stop, /approve <code>, /trust <code>, /deny <code>'
+      return `Commands: /status, /fleet, /new, /stop${channels.telegramDecides.questions ? ', /approve <code>, /trust <code>, /deny <code>' : ''}`
     },
-    onMessage: async ({ chatId, userId, isPrivate, text, media, onProgressDelta }) => {
-      const attachments: LlmAttachment[] = []
-      let effectiveText = text
-      for (const item of media) {
-        if (item.kind === 'audio') {
-          const { words, why, mayGoOn } = await voice.take({ bytes: Buffer.from(item.dataBase64, 'base64'), mimeType: item.mimeType })
-          if (words !== '') effectiveText = `${effectiveText}\n[Voice]: ${words}`.trim()
-          // The owner's own speech program is the only one that gets their voice. The provider of the model isn't.
-          else if (!mayGoOn) effectiveText = `${effectiveText}\n[A voice message that couldn't be turned into words. ${why}]`.trim()
-          if (mayGoOn) attachments.push({ kind: 'audio', mimeType: item.mimeType, dataBase64: item.dataBase64, ...(words === '' ? {} : { transcript: words }) })
-        } else if (item.kind === 'image') {
-          attachments.push({ kind: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 })
-        } else {
-          attachments.push({
-            kind: 'document',
-            mimeType: item.mimeType,
-            dataBase64: item.dataBase64,
-            ...(item.filename === undefined ? {} : { filename: item.filename }),
-          })
-        }
-      }
+    onMessage: async ({ chatId, userId, isPrivate, text, media, key, onProgressDelta }) => {
+      const { message, attachments } = await takeMedia(text, media)
+      const before = saidBefore(key, isPrivate)
+      if (before !== undefined) return before
       let streamed = ''
       const res = await agent.chat({
         sessionId: telegramSessionId(chatId),
         audience: isPrivate ? 'private' : 'shared',
         durable: isPrivate,
-        message: effectiveText,
+        message,
         ...(attachments.length > 0 ? { attachments } : {}),
         actor: `telegram:${userId}`,
+        clientKey: key,
         onEvent: (ev) => {
           if (ev.type === 'text-delta' && onProgressDelta !== undefined) {
             streamed += ev.delta
@@ -366,43 +370,23 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
           }
         },
       })
-      return res.text
+      return res.leftToTell ?? res.text
     },
   })
 
-  // Wire WhatsApp, Slack Events, and reactive webhook auto-wake into the autonomous agent.
-  channels.setWhatsAppHook(async (msg) => {
+  // Every other chat app: Discord, Slack, WhatsApp, Feishu, QQ and SMS.
+  channels.setChatHook(async ({ channel, messageId, sessionId, senderIds, isPrivate, text, media }) => {
+    const { message, attachments } = await takeMedia(text, media)
+    const key = `${channel}:${messageId}`
+    const before = messageId === '' ? undefined : saidBefore(key, isPrivate)
+    if (before !== undefined) return before
     const res = await agent.chat({
-      sessionId: `wa:${msg.from}`,
-      durable: true,
-      message: msg.text,
-      actor: `whatsapp:${msg.from}`,
+      sessionId, audience: isPrivate ? 'private' : 'shared', durable: isPrivate, message,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      actor: `${channel}:${senderIds[0] ?? ''}`,
+      ...(messageId === '' ? {} : { clientKey: key }),
     })
-    return res.text
-  })
-  channels.setSlackHook(async (ev) => {
-    const res = await agent.chat({
-      ...chatPlace(ev.isDm, 'slack', ev.isDm && !ev.inThread ? ev.channel : `${ev.channel}:${ev.threadTs}`),
-      message: ev.text,
-      actor: `slack:${ev.user}`,
-    })
-    return res.text
-  })
-  channels.setFeishuHook(async (msg) => {
-    const res = await agent.chat({
-      ...chatPlace(msg.isDm, 'feishu', msg.chatId || msg.senderId),
-      message: msg.text,
-      actor: `feishu:${msg.senderId}`,
-    })
-    return res.text
-  })
-  channels.setDiscordHook(async (msg) => {
-    const res = await agent.chat({
-      ...chatPlace(msg.isDm, 'discord', msg.channelId),
-      message: msg.content,
-      actor: `discord:${msg.authorId}`,
-    })
-    return res.text
+    return res.leftToTell ?? res.text
   })
   channels.setReactiveEventHook(async (ev) => {
     await agent.chat({
@@ -415,28 +399,36 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     })
   })
   const offApproval = kernel.on<PendingImApproval>('sentinel:approval-requested', (approval) => {
-    void channels.telegram?.sendApprovalRequest(approval)
+    void channels.telegram?.sendApprovalRequest(approval).catch(() => undefined)
+    void channels.tellWaiting(approval.sessionId, `I need your yes before I go on. ${approval.reason}`).catch(() => undefined)
   })
   const offResumed = kernel.on<{ sessionId: string, actor: string, title: string, text: string }>('agent:resumed-answer', ({ sessionId, actor, title, text }) => {
     // The app hears about its own answers by itself.
     if (text.trim().length === 0 || actor.startsWith('web-')) return
-    const telegramChat = /^tg:(\d+)$/.exec(sessionId)?.[1]
-    if (telegramChat !== undefined && channels.telegram !== undefined) {
-      void channels.telegram.sendMessage(telegramChat, text).catch(() => undefined)
-    } else {
-      void pulse.notify({ title: `Finished: ${title.slice(0, 80)}`, body: text.slice(0, 600), urgency: 'normal', source: 'resumed' }).catch(() => undefined)
-    }
+    void channels.sayIn(sessionId, text).then((isSaid) => {
+      if (!isSaid) return pulse.notify({ title: `Finished: ${title.slice(0, 80)}`, body: text.slice(0, 600), urgency: 'normal', source: 'resumed' })
+    }).catch(() => undefined)
+  })
+  // A chat app shows no run that failed, so whoever wrote there has to hear it.
+  const offGivenUp = kernel.on<{ sessionId: string, error: string }>('agent:resumed-failure', ({ sessionId, error }) => {
+    if (!needsNoWord(error, true)) void channels.sayIn(sessionId, `I couldn't finish this. ${error.slice(0, 300)}`).catch(() => undefined)
   })
   const offAuth = kernel.on<SignInEvent>('auth:event', (event) => {
     const notice = describeSignIn(event)
     void pulse.notify({ ...notice, urgency: 'high', source: 'sign-in' }).catch(() => undefined)
   })
-  const offDraft = kernel.on<ActionDraftRecord>('forge:draft-staged', (draft) => {
-    void channels.telegram?.sendDraftApprovalRequest(draft)
+  const offDraft = kernel.on<ActionDraftRecord & { readonly sessionId?: string }>('forge:draft-staged', (draft) => {
+    void channels.telegram?.sendDraftApprovalRequest(draft).catch(() => undefined)
+    void channels.tellWaiting(draft.sessionId ?? '', 'I prepared something, and it waits for your yes.').catch(() => undefined)
+  })
+
+  const offPlugin = kernel.on<{ label: string }>('forge:plugin-changed', ({ label }) => {
+    void pulse.notify({ title: `${label} changed its tools`, body: 'I go on with the ones that you know. Look at the new ones under Connections, Plugins, and accept them there if they are fine.', urgency: 'normal', source: 'plugins' }).catch(() => undefined)
   })
 
   const backups = new BackupKeeper({
-    homeDir, workspace: workspace.address, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
+    // Behind walls it is mostly a folder of the owner, and those they keep themselves. One beside her memory goes along, and comes through the door like from a container.
+    homeDir, workspace: workspace.describe().kind === 'container' || workspace.root === join(homeDir, 'workspace') ? workspace.address : { root: workspace.root }, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
     intervalMs: options.backupIntervalMs ?? (options.schedulerIntervalMs === 0 ? 0 : 600_000),
     tell: (problem) => { void pulse.notify({ title: 'No backup last night', body: problem, urgency: 'high', source: 'backup' }).catch(() => undefined) },
   })
@@ -468,10 +460,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     channels,
     agent,
     web,
-    workers,
-    memoryTree,
-    channelBus,
-    companion,
     listen: async () => {
       // Nobody may put a backup in place under her feet. Where a disk knows no locks, she goes on without.
       try { release = holdHome(homeDir) } catch { release = () => undefined }
@@ -485,15 +473,19 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       backups.tidy()
       // Only the program that serves the owner goes on with their turns, not `nyx ask` beside it.
       agent.resumeInterruptedRuns()
+      // What waited at the chat apps meanwhile comes after that.
+      channels.open()
     },
     shutdown: async () => {
       sentinel.prepareShutdown()
-      workers.cancelAllActive('System shutting down')
       offApproval()
       offDraft()
+      offPlugin()
       offAuth()
       offResumed()
+      offGivenUp()
       await backups.stop()
+      serverDesktop?.close()
       await http.close()
       await kernel.shutdown()
       await workspace.close()

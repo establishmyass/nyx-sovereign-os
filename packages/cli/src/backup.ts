@@ -19,7 +19,7 @@ import { openWorkspace, type WorkspaceAddress } from '@nyx-os/workspace'
 const FORMAT = 'nyx-backup-v2'
 const TAG_BYTES = 16
 /** These belong together, so a restore never leaves an old one beside new ones. */
-const TOGETHER = ['vault.enc.json', 'state', 'skills', 'artifacts', 'memory-tree']
+const TOGETHER = ['vault.enc.json', 'state', 'memory', 'skills', 'artifacts']
 /** Keys from before a restore. Backups and sealed values from back then still open with them. */
 const OLD_KEYS = '.old-keys'
 const WRONG = 'This backup doesn\'t open. The passphrase is wrong, or the file is damaged. Nothing was changed.'
@@ -33,6 +33,9 @@ export interface BackupResult {
   /** Her workspace didn't answer, so none of its files are in here. */
   readonly isWithoutFiles: boolean
 }
+
+/** Her workspace is a folder of the owner outside of her home. They keep it themselves, so no backup holds it. */
+export const isTheirOwn = (homeDir: string, { door, root }: WorkspaceAddress): boolean => door === undefined && !resolve(root).startsWith(resolve(homeDir) + sep)
 
 const linesOf = (path: string): string[] => existsSync(path) ? readFileSync(path, 'utf8').split('\n').map(line => line.trim()).filter(Boolean) : []
 
@@ -133,7 +136,9 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
   function* filesIn(folder: string): Generator<string> {
     let names: string[] = []
     try {
-      names = readdirSync(folder)
+      // Backwards, so that in the history of her memory the name of the last change comes before what it is made of.
+      // What is added meanwhile is then only too much, and nothing is missing.
+      names = readdirSync(folder).sort().reverse()
     } catch (error) {
       if (isGone(error)) return
       throw error
@@ -180,7 +185,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
   }
   // In a container of their own, or in a folder that belongs to her home.
   async function* herFiles(): AsyncGenerator<Buffer> {
-    if (place.door === undefined && !resolve(place.root).startsWith(homeDir + sep)) return
+    if (isTheirOwn(homeDir, place)) return
     const folder = place.door === undefined ? resolve(place.root) : join(homeDir, 'workspace')
     const files = openWorkspace(place, { watches: false }).keep()
     let next: Awaited<ReturnType<typeof files.next>>
@@ -209,7 +214,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     }
     const own = function* (): Generator<string> {
       yield* ['vault.enc.json', 'settings.json', '.env'].map(name => join(homeDir, name)).filter(path => existsSync(path))
-      for (const name of ['state', 'skills', 'artifacts', 'memory-tree']) yield* filesIn(join(homeDir, name))
+      for (const name of ['state', 'memory', 'skills', 'artifacts']) yield* filesIn(join(homeDir, name))
     }
     for (const path of own()) {
       if (path.endsWith('.sqlite')) {

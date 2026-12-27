@@ -5,6 +5,7 @@
  */
 
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { NyxError, hideSecrets } from '@nyx-os/kernel'
 import { isLookOnlyCommand } from './look-only.ts'
@@ -50,6 +51,7 @@ export interface CompiledSentinelRule {
   readonly argEquals?: Readonly<Record<string, readonly (string | number | boolean)[]>>
   readonly argPresent?: readonly string[]
   readonly pathOutsideWorkspace?: string
+  readonly readsOutside?: string
   readonly looksOnly?: string
   readonly runsCommands?: true
   readonly sendsOut?: string
@@ -63,6 +65,8 @@ export interface PolicyCallFacts {
   readonly args?: Readonly<Record<string, unknown>>
   readonly runsCommands?: boolean
   readonly workspaceRoot?: string
+  /** Nothing outside of her workspace can be reached from there. */
+  readonly isSeparate?: boolean
 }
 
 /**
@@ -96,6 +100,7 @@ export function compileSentinelRules(rules: readonly SentinelRule[]): CompiledSe
       ...(rule.argEquals === undefined ? {} : { argEquals: rule.argEquals }),
       ...(rule.argPresent === undefined ? {} : { argPresent: rule.argPresent }),
       ...(rule.pathOutsideWorkspace === undefined ? {} : { pathOutsideWorkspace: rule.pathOutsideWorkspace }),
+      ...(rule.readsOutside === undefined ? {} : { readsOutside: rule.readsOutside }),
       ...(rule.looksOnly === undefined ? {} : { looksOnly: rule.looksOnly }),
       ...(rule.sendsOut === undefined ? {} : { sendsOut: rule.sendsOut }),
       ...(rule.group === undefined ? {} : { group: rule.group }),
@@ -161,19 +166,22 @@ export function collectArgumentText(args: unknown): string {
 }
 
 const DETAIL_MAX_CHARS = 4000
+/** Signs that show nothing, or turn the words behind them around, so that a command reads like another one. Signs that belong to a script or an emoji stay. */
+const UNSEEN = /[\u202a-\u202e\u2066-\u2069\u200b\u2060-\u2064\ufeff]|(?![\n\t])\p{Cc}|(?<!\u{1f3f4}[\u{e0020}-\u{e007f}]{0,8})[\u{e0000}-\u{e007f}]/gu
+const showUnseen = (text: string): string => text.replaceAll('\r\n', '\n').replace(UNSEEN, char => `\\u${(char.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`)
 
 /** Describe the exact action for the person who approves it. Known secrets are masked, and a cut is always stated. */
 export function describeAction(args: Readonly<Record<string, unknown>>): string {
   const lines = Object.entries(args)
     .filter(([, value]) => value !== undefined && value !== '')
     .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : serializeArgs(value, 100_000)}`)
-  const text = redactSecrets(lines.join('\n'))
+  const text = showUnseen(redactSecrets(lines.join('\n')))
   if (text.length <= DETAIL_MAX_CHARS) return text
   const half = Math.floor(DETAIL_MAX_CHARS / 2)
   return `${text.slice(0, half)}\n[... ${text.length - half * 2} characters not shown ...]\n${text.slice(-half)}`
 }
 
-function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefined): boolean {
+function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefined, isRead = false): boolean {
   if (typeof rawPath !== 'string' || workspaceRoot === undefined) return true
   const root = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : resolve(workspaceRoot)
   // Follow links in the part of the path that exists, so a link can't lead out of the workspace.
@@ -188,7 +196,29 @@ function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefi
   const inside = relative(root, join(realpathSync(existing), ...rest))
   if (inside === '..' || inside.startsWith(`..${sep}`) || resolve(inside) === inside) return true
   // Git runs programs that its own folder names.
-  return inside.split(sep).includes('.git')
+  return !isRead && inside.split(sep).includes('.git')
+}
+
+/** Even a command that only looks can look around in the owner's own folders. */
+function looksOutside(args: Readonly<Record<string, unknown>>, command: string, root: string | undefined): boolean {
+  const places = String(args[command] ?? '').split(/[\s;|&=:]+/).filter(word => /^[/~]|(?:^|\/)\.\.(?:\/|$)/.test(word) && word !== '/dev/null')
+  const cwd = typeof args.cwd === 'string' && args.cwd.trim() !== '' ? args.cwd : '.'
+  return isPathOutsideWorkspace(cwd, root, true) || places.some(place => place.startsWith('~') || isPathOutsideWorkspace(resolve(root ?? '/', cwd, place), root, true))
+}
+
+/**
+ * Whether a command names the place where Nyx keeps her memory, her keys and the owner's sign-in, or her own program with
+ * which the owner lets themselves in. A program can hide that, so where no walls stand each command waits for a yes as
+ * well. This only keeps a plain one from being asked about.
+ */
+export function reachesHerHome(text: string, homes: readonly string[], workspaceRoot: string | undefined): boolean {
+  const plain = workspaceRoot === undefined ? text : text.replaceAll(workspaceRoot, '')
+  const names = homes.flatMap((home) => {
+    const own = relative(homedir(), home)
+    return own.startsWith('..') || own === '' || resolve(own) === own ? [home] : [home, `~/${own}`, `$HOME/${own}`, `${'$'}{HOME}/${own}`]
+  })
+  return names.some(name => plain.includes(name))
+    || /\$\{?(?:NYX_HOME|SOVEREIGN_HOME)\b|\/cli\/dist\/bin\.js\b|(?:^|[\s;&|(`/])nyx\s+(?:-\S+\s+\S+\s+)*(?:auth|vault|setup|restore|backup)\b/.test(plain)
 }
 
 /**
@@ -236,8 +266,9 @@ export function evaluatePolicyRules(
       && !Object.entries(rule.argEquals).every(([key, allowed]) => allowed.some(value => value === args[key]))) continue
     if (rule.argPresent !== undefined
       && !rule.argPresent.every(key => args[key] !== undefined && args[key] !== null && String(args[key]).trim() !== '')) continue
-    if (rule.looksOnly !== undefined && !isLookOnlyCommand(args[rule.looksOnly])) continue
+    if (rule.looksOnly !== undefined && (!isLookOnlyCommand(args[rule.looksOnly]) || (facts.isSeparate === false && looksOutside(args, rule.looksOnly, facts.workspaceRoot)))) continue
     if (rule.sendsOut !== undefined && !sendsOut(String(args[rule.sendsOut] ?? ''))) continue
+    if (rule.readsOutside !== undefined && !isPathOutsideWorkspace(args[rule.readsOutside] ?? '.', facts.workspaceRoot, true)) continue
     if (rule.pathOutsideWorkspace !== undefined
       && !isPathOutsideWorkspace(args[rule.pathOutsideWorkspace], facts.workspaceRoot)) continue
     done.add(rule.group)
@@ -246,13 +277,17 @@ export function evaluatePolicyRules(
   return found
 }
 
-/** Rolling-window call-rate circuit breaker preventing runaway tool loops. */
+/**
+ * Slows down a loop that makes one call after the other. Each piece of work is counted for itself, because several go on
+ * side by side, and one that runs away must not stop the others or the chat.
+ */
 export class RateCircuitBreaker {
-  private readonly timestamps: number[] = []
+  /** For each piece of work, when its last calls ran or will run. */
+  private readonly works = new Map<string, number[]>()
   private trips = 0
 
   /**
-   * @param maxCallsPerWindow - maximum allowed tool calls per rolling window.
+   * @param maxCallsPerWindow - so many calls of one piece of work run per rolling window.
    * @param windowMs - rolling window length in milliseconds.
    */
   constructor(
@@ -261,40 +296,38 @@ export class RateCircuitBreaker {
   ) {}
 
   /**
-   * Record one invocation attempt and decide whether the circuit breaker allows it.
-   * @param now - current epoch milliseconds.
-   * @returns `true` if allowed, `false` if tripped.
+   * Give a call its place.
+   * @returns how long it has to wait, or `undefined` when a whole window full of calls waits already.
    */
-  allow(now: number = Date.now()): boolean {
-    const cutoff = now - this.windowMs
-    while (this.timestamps.length > 0 && (this.timestamps[0] ?? 0) <= cutoff) {
-      this.timestamps.shift()
-    }
-    if (this.timestamps.length >= this.maxCallsPerWindow) {
-      this.trips += 1
-      return false
-    }
-    this.timestamps.push(now)
-    return true
+  place(work: string, now: number = Date.now()): number | undefined {
+    this.forgetOld(now)
+    const calls = this.works.get(work) ?? []
+    const before = calls.at(-this.maxCallsPerWindow)
+    const at = Math.max(now, before === undefined ? now : before + this.windowMs)
+    if (at > now) this.trips += 1
+    if (at - now > this.windowMs) return undefined
+    this.works.set(work, [...calls, at])
+    return at - now
   }
 
-  /**
-   * Read current rolling-window utilization and cumulative trip count.
-   * @param now - current epoch milliseconds.
-   * @returns health counters.
-   */
+  private forgetOld(now: number): void {
+    for (const [work, calls] of this.works) {
+      const recent = calls.filter(at => at > now - this.windowMs)
+      if (recent.length === 0) this.works.delete(work)
+      else if (recent.length < calls.length) this.works.set(work, recent)
+    }
+  }
+
+  /** How it stands for the piece of work with the most calls, and how often a call had to wait or was refused. */
   snapshot(now: number = Date.now()): {
     callsInWindow: number
     maxCallsPerWindow: number
     windowMs: number
     trips: number
   } {
-    const cutoff = now - this.windowMs
-    while (this.timestamps.length > 0 && (this.timestamps[0] ?? 0) <= cutoff) {
-      this.timestamps.shift()
-    }
+    this.forgetOld(now)
     return {
-      callsInWindow: this.timestamps.length,
+      callsInWindow: Math.max(0, ...[...this.works.values()].map(calls => calls.length)),
       maxCallsPerWindow: this.maxCallsPerWindow,
       windowMs: this.windowMs,
       trips: this.trips,

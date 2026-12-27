@@ -4,9 +4,11 @@
  */
 
 import type { NyxAgentService } from '@nyx-os/agent'
-import type { Disposer, NyxHttpServer, NyxKernel, SettingsStore } from '@nyx-os/kernel'
+import { helperOfChat, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
 import type { LearnedRecord, NyxMemoryService, PersonaProfilePatch } from '@nyx-os/memory'
+import type { NyxRouterService } from '@nyx-os/router'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { namesOf } from './memory-routes.ts'
 import { OWNER } from './version-routes.ts'
 
 export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
@@ -26,8 +28,8 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       })
     },
   })
-  /** The chat stays out when the owner deleted it. */
-  const show = ({ sessionId, ...item }: LearnedRecord): object => ({ ...item, chat: sessionId !== '' && agent().listMessages(sessionId, 1).length > 0 ? sessionId : '' })
+  /** The chat stays out when the owner deleted it. A rule for one helper says for whom. */
+  const show = ({ sessionId, scope, ...item }: LearnedRecord): object => ({ ...item, onlyFor: namesOf(kernel, scope), chat: sessionId !== '' && agent().listMessages(sessionId, 1).length > 0 ? sessionId : '' })
   const written = (body: JsonBody): string => {
     const rule = text(body.rule)
     if (rule === '') throw new RequestError('Write what she should do.')
@@ -69,7 +71,12 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const sessionId = text(body.sessionId)
       const asked = agent().listMessages(sessionId, 2, Number(body.messageId) || undefined).findLast(message => message.role === 'user')
       const about = body.always === true ? '' : (asked?.content.split('\n\n[Attached Document: ')[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 100)
-      return { item: show(memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId }, OWNER).record) }
+      // Only the newest answer. An older one has its verdict already.
+      const isNewest = !agent().listMessages(sessionId, 50).some(({ id, role }) => role === 'user' && id > (Number(body.messageId) || Infinity))
+      if (isNewest) kernel.get<NyxRouterService>('router')?.noteVerdict(sessionId, 'corrected')
+      // Under an answer of a helper it is about that helper.
+      const helper = agent().listMessages(sessionId, 1, (Number(body.messageId) || 0) + 1)[0]?.helperId ?? helperOfChat(sessionId)
+      return { item: show(memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId, scope: helper === undefined ? 'shared' : `private:${helper}` }, OWNER).record) }
     }),
     post('/api/learned/look-back', (body) => {
       settings().set('looksBack', body.on === true)
@@ -83,11 +90,8 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
         ...(typeof body.agentName === 'string' ? { agentName: text(body.agentName).slice(0, 40) } : {}),
         ...(typeof body.ownerTitle === 'string' ? { ownerTitle: text(body.ownerTitle).slice(0, 40) } : {}),
         customCharter: charter,
-        // The question about an earlier character is answered. Bringing it back makes it words of the owner's own.
-        ...(body.character === 'drop' || body.character === 'keep' ? { archetype: 'none' as const } : {}),
       }
-      const kept = body.character === 'keep' && now.earlier !== undefined ? text(body.words).slice(0, 300) || now.earlier.words : ''
-      return { persona: memory().updatePersona(kept === '' ? patch : { ...patch, customCharter: [kept, charter].filter(Boolean).join('\n') }) }
+      return { persona: memory().updatePersona(patch) }
     }),
   ]
 }

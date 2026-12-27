@@ -6,8 +6,8 @@
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { NyxError } from '@nyx-os/kernel'
-import type { CustomProviderRecord, ProviderProtocol } from '@nyx-os/llm'
+import { NyxError, atOnce } from '@nyx-os/kernel'
+import type { CustomProviderRecord, ProviderProtocol, ReasoningEffort } from '@nyx-os/llm'
 import {
   DEFAULT_ROLE_ROUTES,
   MODEL_ROLE_IDS,
@@ -15,6 +15,7 @@ import {
   type ModelRoleId,
   type ModelUsageRow,
   type RoleRouteEntry,
+  type RoleRoutePatch,
   type RoutingPriority,
   type RoutingProfileRecord,
 } from './types.ts'
@@ -25,33 +26,31 @@ export const BUILTIN_ROUTING_PROFILES: readonly Omit<RoutingProfileRecord, 'upda
   {
     id: 'frontier-5-crown',
     name: '5-Crown Frontier',
-    description: 'Claude Fable 5.2 / Opus 5.5 + GPT-6.2 Astra + Gemini 4 Neon + Grok 4.7 + DeepSeek Flash',
+    description: 'Claude Fable 5.2 / Opus 5.6 + GPT-6.3 Astra + Gemini 4 Neon + Grok 4.7 + DeepSeek Flash',
     builtIn: true,
     roles: {
-      coordinator: { primaryRoute: 'anthropic/claude-opus-5-5', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
-      architect: { primaryRoute: 'anthropic/claude-fable-5-2', fallbackRoute: 'openai-codex/gpt-6.2-astra', priority: 'quality' },
-      coder: { primaryRoute: 'anthropic/claude-sonnet-5-5', fallbackRoute: 'openai-codex/gpt-6.2-sol', priority: 'balanced' },
+      coordinator: { primaryRoute: 'anthropic/claude-opus-5-6', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
+      architect: { primaryRoute: 'anthropic/claude-fable-5-2', fallbackRoute: 'openai-codex/gpt-6.3-astra', priority: 'quality' },
+      coder: { primaryRoute: 'anthropic/claude-sonnet-5-6', fallbackRoute: 'openai-codex/gpt-6.2-sol', priority: 'balanced' },
       researcher: { primaryRoute: 'xai/grok-4.7', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
-      'vision-gui': { primaryRoute: 'openai-codex/gpt-6.2-astra', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
-      companion: { primaryRoute: 'google/gemini-4-neon', fallbackRoute: 'anthropic/claude-sonnet-5-5', priority: 'balanced' },
-      'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'google/gemini-3.8-flash', priority: 'cost' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
+      'vision-gui': { primaryRoute: 'openai-codex/gpt-6.3-astra', fallbackRoute: 'google/gemini-4-neon', priority: 'balanced' },
+      companion: { primaryRoute: 'google/gemini-4-neon', fallbackRoute: 'anthropic/claude-sonnet-5-6', priority: 'balanced' },
+      'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'google/gemini-helium', priority: 'cost' },
     },
   },
   {
     id: 'deepseek-sovereign',
     name: 'DeepSeek Economy',
-    description: 'Single-key ultra-low-cost profile using DeepSeek V4.1 Flash 1017 & DeepSeek V4 Pro',
+    description: 'Single-key ultra-low-cost profile using DeepSeek V4.1 Flash & DeepSeek V4 Pro',
     builtIn: true,
     roles: {
       coordinator: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'cost' },
       architect: { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-flash', priority: 'quality' },
       coder: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'balanced' },
       researcher: { primaryRoute: 'deepseek/deepseek-v4-pro', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
-      'vision-gui': { primaryRoute: 'deepseek/deepseek-v4-flash-vision-exp', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
+      'vision-gui': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'balanced' },
       companion: { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-v4-pro', priority: 'balanced' },
       'heartbeat-daemon': { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
     },
   },
   {
@@ -67,28 +66,48 @@ export const BUILTIN_ROUTING_PROFILES: readonly Omit<RoutingProfileRecord, 'upda
       'vision-gui': { primaryRoute: 'glm-coding/glm-5.4', fallbackRoute: 'qwen-token-plan/qwen4-max', priority: 'balanced' },
       companion: { primaryRoute: 'kimi-code/kimi-k3.1-pro', fallbackRoute: 'glm-coding/glm-5.3-flash', priority: 'balanced' },
       'heartbeat-daemon': { primaryRoute: 'glm-coding/glm-5.3-flash', fallbackRoute: 'deepseek/deepseek-flash', priority: 'cost' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-    },
-  },
-  {
-    id: 'pc-gpu-zero-egress',
-    name: 'PC GPU Zero-Egress',
-    description: 'Prefer tunneled home PC GPU (Gemma 4 / Qwen 3.8) across all roles with strict private lock',
-    builtIn: true,
-    roles: {
-      coordinator: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'deepseek/deepseek-flash', priority: 'pc-gpu-preferred' },
-      architect: { primaryRoute: 'pc-gpu/gemma-4-31b-it', fallbackRoute: 'pc-gpu/local-model', priority: 'pc-gpu-preferred' },
-      coder: { primaryRoute: 'pc-gpu/qwen3.8-flash', fallbackRoute: 'pc-gpu/local-model', priority: 'pc-gpu-preferred' },
-      researcher: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-      'vision-gui': { primaryRoute: 'pc-gpu/gemma-4-31b-it', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-      companion: { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
-      'heartbeat-daemon': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'deepseek/deepseek-flash', priority: 'pc-gpu-preferred' },
-      'private-local': { primaryRoute: 'pc-gpu/local-model', fallbackRoute: 'pc-gpu/local-model', priority: 'sovereign-local' },
     },
   },
 ]
 
+/** What earlier versions wrote into a new home, as far as it was something else than today: the kind of work and its two models. */
+const EARLIER_ROLE_ROUTES: readonly (readonly [ModelRoleId, string, string])[] = [
+  ['coordinator', 'anthropic/claude-opus-5-5', 'google/gemini-4-neon'],
+  ['architect', 'anthropic/claude-fable-5-2', 'openai-codex/gpt-6.2-astra'],
+  ['coder', 'anthropic/claude-sonnet-5-5', 'openai-codex/gpt-6.2-sol'],
+  ['vision-gui', 'openai-codex/gpt-6.2-astra', 'google/gemini-4-neon'],
+  ['companion', 'google/gemini-4-neon', 'anthropic/claude-sonnet-5-5'],
+  ['heartbeat-daemon', 'deepseek/deepseek-flash', 'google/gemini-3.8-flash'],
+  // The very first version.
+  ['coordinator', 'anthropic/claude-opus-5-5', 'google/gemini-4-carbon'],
+  ['architect', 'anthropic/claude-opus-5-5', 'openai-codex/gpt-6.2-astra'],
+  ['researcher', 'xai/grok-4.7', 'google/gemini-4-carbon'],
+  ['vision-gui', 'openai-codex/gpt-6.2-astra', 'google/gemini-4-carbon'],
+  ['companion', 'google/gemini-4-carbon', 'anthropic/claude-sonnet-5-5'],
+]
+
 type SqlRow = Record<string, SQLOutputValue>
+type RoleRoute = RoleRouteMap[ModelRoleId]
+
+/** A model on the owner's computer, from when she could use one there. */
+const isAtHome = (route: string): boolean => route.startsWith('pc-gpu/')
+
+/** Routes from before. What pointed to the owner's computer goes to the model that talks with them, or else to the usual one for its work. */
+export function withoutHomeModels(roles: Partial<RoleRouteMap>): RoleRouteMap {
+  const { coordinator } = roles
+  const talks = coordinator === undefined ? undefined : [coordinator.primaryRoute, coordinator.fallbackRoute].find(route => !isAtHome(route))
+  return Object.fromEntries(DEFAULT_ROLE_ROUTES.flatMap(({ role, ...usual }): [ModelRoleId, RoleRoute][] => {
+    const saved = roles[role]
+    if (saved === undefined) return []
+    const { primaryRoute, fallbackRoute, priority } = saved
+    const first = [primaryRoute, fallbackRoute].find(route => !isAtHome(route)) ?? talks ?? usual.primaryRoute
+    return [[role, {
+      primaryRoute: first,
+      fallbackRoute: isAtHome(fallbackRoute) ? first === usual.fallbackRoute ? usual.primaryRoute : usual.fallbackRoute : fallbackRoute,
+      priority: /^(?:pc-gpu-preferred|sovereign-local)$/.test(priority) ? usual.priority : priority,
+    }]]
+  })) as RoleRouteMap
+}
 
 function asString(value: SQLOutputValue | undefined): string {
   return typeof value === 'string' ? value : ''
@@ -173,27 +192,50 @@ export class ModelUsageLedger {
       ) STRICT;
     `)
     this.ensureSavedUsdColumn()
+    this.ensureChoiceColumns()
     this.seedDefaultRoleRoutes()
+    this.leaveHomeModels()
+  }
+
+  private leaveHomeModels(): void {
+    const saved = Object.fromEntries(this.listRoleRoutes().map(entry => [entry.role, entry]))
+    for (const [role, route] of Object.entries(withoutHomeModels(saved)) as [ModelRoleId, RoleRoute][]) {
+      const { primaryRoute, fallbackRoute, priority } = saved[role] ?? route
+      if (primaryRoute !== route.primaryRoute || fallbackRoute !== route.fallbackRoute || priority !== route.priority) this.upsertRoleRoute(role, { ...route, isByHand: saved[role]?.isByHand ?? false })
+    }
   }
 
   private seedDefaultRoleRoutes(): void {
     const stmt = this.db.prepare(`
-      INSERT OR IGNORE INTO role_routes (role, primary_route, fallback_route, priority, updated_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO role_routes (role, primary_route, fallback_route, priority, updated_at, by_hand)
+      VALUES (?, ?, ?, ?, ?, 0)
     `)
     const now = Date.now()
     for (const entry of DEFAULT_ROLE_ROUTES) {
       stmt.run(entry.role, entry.primaryRoute, entry.fallbackRoute, entry.priority, now)
     }
-    this.db.prepare(`
-      UPDATE role_routes SET primary_route = 'openai-codex/gpt-6.2-astra', updated_at = ?
-      WHERE primary_route = 'openai-codex/gpt-6.3-astra'
-    `).run(now)
-    this.db.prepare(`
-      UPDATE role_routes SET fallback_route = 'openai-codex/gpt-6.2-astra', updated_at = ?
-      WHERE fallback_route = 'openai-codex/gpt-6.3-astra'
-    `).run(now)
   }
+
+  /** In a file from before nobody knows who chose a route. Only what stands there from the first day is surely no choice. */
+  private ensureChoiceColumns(): void {
+    const columns = new Set((this.db.prepare('PRAGMA table_info(role_routes)').all() as SqlRow[]).map(column => asString(column.name)))
+    if (!columns.has('effort')) this.db.exec("ALTER TABLE role_routes ADD COLUMN effort TEXT NOT NULL DEFAULT ''")
+    if (columns.has('by_hand')) return
+    atOnce(this.db, () => {
+      this.db.exec('ALTER TABLE role_routes ADD COLUMN by_hand INTEGER')
+      const set = this.db.prepare('UPDATE role_routes SET by_hand = 0 WHERE role = ? AND primary_route = ? AND fallback_route = ?')
+      for (const { role, primaryRoute, fallbackRoute } of DEFAULT_ROLE_ROUTES) set.run(role, primaryRoute, fallbackRoute)
+      for (const row of EARLIER_ROLE_ROUTES) set.run(...row)
+    })
+  }
+
+  /** Routes from before, of which nobody knows yet whether the owner chose them one by one. */
+  hasUnsettledRoutes(): boolean {
+    return this.db.prepare('SELECT 1 FROM role_routes WHERE by_hand IS NULL').get() !== undefined
+  }
+
+  /** What is still open now counts as chosen by hand, and nobody asks again. */
+  settleRoutes(): void { this.db.exec('UPDATE role_routes SET by_hand = 1 WHERE by_hand IS NULL') }
 
   private ensureSavedUsdColumn(): void {
     const columns = this.db.prepare('PRAGMA table_info(usage_ledger)').all() as SqlRow[]
@@ -268,28 +310,6 @@ export class ModelUsageLedger {
     }
   }
 
-  /**
-   * Return aggregate spend totals for recent UTC days.
-   * @param limit - max days returned (1-90).
-   * @returns daily totals sorted newest first.
-   */
-  recentDays(limit: number = 14): { day: string; calls: number; costUsd: number }[] {
-    this.ensureOpen()
-    const clamped = Math.max(1, Math.min(90, Math.trunc(limit)))
-    const rows = this.db.prepare(`
-      SELECT day, SUM(calls) AS calls, SUM(cost_usd) AS cost_usd
-      FROM usage_ledger
-      GROUP BY day
-      ORDER BY day DESC
-      LIMIT ?
-    `).all(clamped) as SqlRow[]
-    return rows.map(row => ({
-      day: asString(row.day),
-      calls: asNumber(row.calls),
-      costUsd: Number(asNumber(row.cost_usd).toFixed(6)),
-    }))
-  }
-
   /** List all persisted Declarative Model Role Matrix entries in canonical order. */
   listRoleRoutes(): RoleRouteEntry[] {
     this.ensureOpen()
@@ -304,6 +324,8 @@ export class ModelUsageLedger {
         fallbackRoute: asString(row.fallback_route),
         priority: (asString(row.priority) || 'balanced') as RoutingPriority,
         updatedAt: asNumber(row.updated_at),
+        isByHand: row.by_hand !== 0,
+        ...(asString(row.effort) === '' ? {} : { effort: asString(row.effort) as ReasoningEffort }),
       })
     }
     return MODEL_ROLE_IDS
@@ -314,7 +336,7 @@ export class ModelUsageLedger {
   /** Update one cognitive role's primary route, fallback route, or routing priority. */
   upsertRoleRoute(
     role: ModelRoleId,
-    patch: { readonly primaryRoute?: string; readonly fallbackRoute?: string; readonly priority?: RoutingPriority },
+    patch: RoleRoutePatch,
   ): RoleRouteEntry {
     this.ensureOpen()
     const current = this.listRoleRoutes().find(item => item.role === role)
@@ -322,17 +344,21 @@ export class ModelUsageLedger {
     const primaryRoute = (patch.primaryRoute?.trim() || current?.primaryRoute || fallbackDef?.primaryRoute || 'deepseek/deepseek-flash')
     const fallbackRoute = (patch.fallbackRoute?.trim() || current?.fallbackRoute || fallbackDef?.fallbackRoute || 'deepseek/deepseek-v4-pro')
     const priority = patch.priority ?? current?.priority ?? fallbackDef?.priority ?? 'balanced'
+    const isByHand = patch.isByHand ?? (patch.primaryRoute !== undefined || (current?.isByHand ?? false))
+    const effort = patch.effort ?? current?.effort ?? ''
     const updatedAt = Date.now()
     this.db.prepare(`
-      INSERT INTO role_routes (role, primary_route, fallback_route, priority, updated_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO role_routes (role, primary_route, fallback_route, priority, updated_at, by_hand, effort)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(role) DO UPDATE SET
         primary_route = excluded.primary_route,
         fallback_route = excluded.fallback_route,
         priority = excluded.priority,
-        updated_at = excluded.updated_at
-    `).run(role, primaryRoute, fallbackRoute, priority, updatedAt)
-    return { role, primaryRoute, fallbackRoute, priority, updatedAt }
+        updated_at = excluded.updated_at,
+        by_hand = excluded.by_hand,
+        effort = excluded.effort
+    `).run(role, primaryRoute, fallbackRoute, priority, updatedAt, isByHand ? 1 : 0, effort)
+    return { role, primaryRoute, fallbackRoute, priority, updatedAt, isByHand, ...(effort === '' ? {} : { effort }) }
   }
 
   /** List built-in and saved custom routing profiles ("方案"). */
@@ -343,7 +369,7 @@ export class ModelUsageLedger {
     const custom: RoutingProfileRecord[] = []
     for (const row of rows) {
       try {
-        const roles = JSON.parse(asString(row.roles_json)) as RoleRouteMap
+        const roles = withoutHomeModels(JSON.parse(asString(row.roles_json)) as Partial<RoleRouteMap>)
         custom.push({
           id: asString(row.id),
           name: asString(row.name),

@@ -34,7 +34,7 @@
 		reverse_proxy sovereign:3080
 	}
 
-	# Cross-platform device & PC GPU bridge heartbeats (verified inside @nyx-os/mesh).
+	# Signs of life from the owner's paired computers (verified inside @nyx-os/mesh).
 	handle /nyx/mesh/heartbeat {
 		reverse_proxy sovereign:3080
 	}
@@ -71,7 +71,7 @@ https:// {
 	import nyx
 }
 
-# The owner's SSH tunnel. Docker opens this port only on the server itself.
+# For sovereignctl, which asks here whether she answers. Docker opens this port only on the server itself.
 http://:3080 {
 	import nyx
 }

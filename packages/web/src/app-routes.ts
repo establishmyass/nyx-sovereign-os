@@ -4,7 +4,8 @@
  */
 
 import { lookup } from 'node:dns/promises'
-import { isBareZone, isTimeZone, type NyxAgentService, type RunRecord } from '@nyx-os/agent'
+import { isBareZone, isOpen, isTimeZone, withoutSources, type NyxAgentService, type NyxGoalsService, type RunRecord } from '@nyx-os/agent'
+import { qrSvg } from '@nyx-os/auth'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
@@ -22,19 +23,16 @@ import {
   type SettingsStore,
   type AbilityRegistry,
 } from '@nyx-os/kernel'
-import { isOpen, type NyxGoalsService } from '@nyx-os/goals'
 import type { NyxLlmService } from '@nyx-os/llm'
-import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
-import type { NyxMeshService } from '@nyx-os/mesh'
+import { toScope, type MemoryCategory, type NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
 import { OWN_SERVER, type NyxVoiceService } from '@nyx-os/voice'
-import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { OWNER } from './version-routes.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, type ModelChoiceId, thinksWith } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, tiersOf, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
 /** Keys that the app may set. The other keys have pages of their own. */
 const APP_KEYS: Readonly<Record<string, string>> = {
@@ -92,7 +90,7 @@ const isWorthShowing = (run: RunRecord): boolean => run.parentId === '' && !(run
 /** How a finished turn ended, in her own words. */
 function outcomeOf(agent: NyxAgentService, run: RunRecord): string {
   if (run.status !== 'done') return ''
-  const said = agent.listMessages(run.sessionId, 60).findLast(message => message.role === 'assistant' && message.content.trim() !== '' && message.createdAt >= run.createdAt && message.createdAt <= run.endedAt + 1000)
+  const said = agent.listMessages(run.sessionId, 60).findLast(message => message.role === 'assistant' && message.fromWork === undefined && message.content.trim() !== '' && message.createdAt >= run.createdAt && message.createdAt <= run.endedAt + 1000)
   return said === undefined || said.content.trim() === 'NOTHING_TO_TELL' ? '' : said.content.trim().slice(0, 300)
 }
 
@@ -119,7 +117,8 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   })
 
   const accounts = (): AccountBook | undefined => kernel.get<NyxForgeService>('forge')?.accounts
-  const searchMakers = (): SearchMaker[] => kernel.get<AbilityRegistry>('abilities')?.slot<SearchMaker>(SEARCH_SLOT)?.makers ?? []
+  const searchSlot = () => kernel.get<AbilityRegistry>('abilities')?.slot<SearchMaker>(SEARCH_SLOT)
+  const searchMakers = (): SearchMaker[] => searchSlot()?.makers ?? []
   const needAccounts = (): AccountBook => {
     const book = accounts()
     if (book === undefined) throw new RequestError('Accounts are not available here.')
@@ -127,10 +126,13 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   }
   const environment = (name: string): string | undefined => kernel.require<CredentialsVault>('vault').resolve(name)
   const canSetAddress = (): boolean => environment('NYX_DOMAIN_IN_APP') === 'true'
+  /** For the camera of the phone. An address that only this computer knows helps nobody there. */
+  const drawAddress = (url = ''): string => url.startsWith('https:') ? qrSvg(`${url}/`, 'QR code with her address') : ''
   const readAddress = (): object => ({
     canChange: canSetAddress(),
     domain: chosenDomain(settings()) ?? '',
     url: publicAddress(settings(), environment('NYX_PUBLIC_URL')) ?? '',
+    qr: drawAddress(publicAddress(settings(), environment('NYX_PUBLIC_URL'))),
   })
 
   return [
@@ -142,8 +144,8 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
         runs: agent().listRuns({ limit: 200 }).filter(isWorthShowing).slice(0, 60).map(run => ({ ...run, outcome: outcomeOf(agent(), run) })),
         goals: (goals?.list() ?? []).filter(isOpen).map(({ id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns }) => ({
-          id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns, isWorking: goals?.isWorkingOn(id) === true,
-          happened: goals?.events(id, 40).filter(event => ['turn', 'refused', 'answer', 'limits'].includes(event.kind)).slice(-6).map(({ at, kind, text: words }) => ({ at, kind, text: words.slice(0, 600) })),
+          id, title, wish, status, question, why: withoutSources(why), waitUntil, notes, limitUsd, usedUsd, turns, isWorking: goals?.isWorkingOn(id) === true,
+          happened: goals?.events(id, 40).filter(event => ['turn', 'refused', 'answer', 'limits'].includes(event.kind)).slice(-6).map(({ at, kind, text: words }) => ({ at, kind, text: withoutSources(words).slice(0, 600) })),
         })),
         commitments: memory().listCommitments('open').slice(0, 30),
         spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
@@ -159,7 +161,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const draft = await inWords(() => kernel.require<NyxForgeService>('forge').decideDraft({ id: text(body.id), decision: body.decision === 'approve' ? 'approve' : 'reject', ...(edited === undefined ? {} : { editedPayloadJson: edited }) }))
       return { draft }
     }, 1_048_576),
-    post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id)) })),
+    post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id), 'owner') })),
 
     post('/api/activity/goal', (body) => {
       const goals = kernel.require<NyxGoalsService>('goals')
@@ -186,7 +188,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       return {
         persona: memory().getPersona(),
         avatar: memory().getBotAvatar('primary'),
-        outsideSteps: settings().get('outsideSteps') === 'go' ? 'go' : 'ask',
         policy: readPolicy(settings(), kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true).filter(group => !group.isHidden),
         quietHours: pulse().quietHours,
         needsTimeZone: !isTimeZone(settings().get('timeZone')) || isBareZone(settings().get('timeZone') as string),
@@ -197,10 +198,9 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           providers: PROVIDER_TIERS.filter(entry => llm?.isProviderConfigured(entry.provider) === true).map(entry => ({ id: entry.provider, label: entry.label })),
           keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
           dailyLimitUsd: router().dailySummary().dailyBudgetUsd,
-          privateModel: kernel.get<NyxMeshService>('mesh')?.listOnlinePcGpuNodes()[0]?.models[0] ?? null,
         },
         accounts: accounts()?.list() ?? [],
-        search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name) }]),
+        search: searchMakers().flatMap(maker => maker.needs === undefined ? [] : [{ id: maker.id, name: maker.needs.name, label: maker.needs.label, about: maker.needs.about ?? '', configured: vault.has(maker.needs.name), isOptional: maker.needs.isOptional === true, trouble: searchSlot()?.lastingTroubleOf(maker)?.words ?? '' }]),
         voice: {
           canListen: kernel.get<NyxVoiceService>('voice')?.canHear() ?? false,
           canSpeak: kernel.get<NyxVoiceService>('voice')?.canSpeak() ?? false,
@@ -209,25 +209,20 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         },
         connections: channels?.listAccess() ?? [],
         turnedAway: channels?.listBlockedSenders() ?? [],
+        telegramDecides: channels?.telegramDecides ?? { questions: false, drafts: false },
+        x: kernel.get<NyxForgeService>('forge')?.x.owner?.username ?? '',
         memoryCount: memory().stats().totalMemories,
       }
-    }),
-    post('/api/nyx/outside-steps', (body) => {
-      if (body.choice !== 'ask' && body.choice !== 'go') throw new RequestError('Choose whether she asks first or goes ahead.')
-      settings().set('outsideSteps', body.choice)
-      if (typeof settings().get('autonomyPreset') === 'string' && settings().get('autonomyPreset') !== '') {
-        settings().set('autonomyPreset', '')
-      }
-      return {}
     }),
     post('/api/nyx/policy', (body) => {
       const id = text(body.id)
       const choice = text(body.choice)
       const group = HIDDEN_GROUPS.has(id) ? undefined : DEFAULT_POLICY_GROUPS.find(item => item.id === id)
-      // An empty choice follows the one for all steps that reach other people.
-      if (group === undefined || !(['allow', 'ask', 'deny'].includes(choice) || (choice === '' && group.isOutside === true))) throw new RequestError('Choose always, ask or never for one of the groups.')
+      // An empty choice follows the preset.
+      if (group === undefined || !['allow', 'ask', 'deny', ''].includes(choice)) throw new RequestError('Choose always, ask or never for one of the groups.')
       const { [id]: _old, ...others } = readOwnChoices(settings().get('policy'))
       settings().set('policy', choice === '' ? others : { ...others, [id]: choice })
+      if (choice !== 'allow') kernel.get<NyxSentinelService>('sentinel')?.endTrust()
       return {}
     }),
     post('/api/nyx/quiet-hours', (body) => {
@@ -243,7 +238,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     post('/api/nyx/model', (body) => {
       const requestedProvider = text(body.provider)
       const pair = requestedProvider !== ''
-        ? PROVIDER_TIERS.find(entry => entry.provider === normalizeTierProvider(requestedProvider))
+        ? tiersOf(router()).find(entry => entry.provider === normalizeTierProvider(requestedProvider))
         : activePair(router(), kernel.get<NyxLlmService>('llm'))
       if (pair === undefined) throw new RequestError('Unknown provider.')
       const rawChoice = text(body.choice)
@@ -310,30 +305,18 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       },
     }),
 
-    get('/api/computers', () => ({
-      computers: (kernel.get<NyxMeshService>('mesh')?.listNodes() ?? []).map(({ id, name, platform, lastSeenAt, telemetryJson }) => {
-        const { gpuAvailable, llmModels } = JSON.parse(telemetryJson || '{}') as { gpuAvailable?: boolean, llmModels?: string[] }
-        return { id, name, platform, lastSeenAt, isOnline: Date.now() - lastSeenAt < 90_000, models: gpuAvailable === true ? llmModels ?? [] : [] }
-      }),
-    })),
-    post('/api/computers/pair', () => {
-      wants(kernel, 'own-models')
-      return { code: kernel.require<NyxMeshService>('mesh').createPairingCode().code }
-    }),
-    post('/api/computers/remove', body => ({ removed: kernel.get<NyxMeshService>('mesh')?.removeNode(text(body.id)) ?? false })),
-
-    get('/api/memories', (url) => {
+    get('/api/memories', async (url) => {
       const query = url.searchParams.get('q')?.trim() ?? ''
-      return { memories: query === '' ? memory().listRecent(100) : memory().recall({ query, limit: 50 }).map(hit => hit.record) }
+      return { memories: query === '' ? memory().listRecent(100) : (await memory().recallAsync({ query, limit: 50 })).map(hit => hit.record) }
     }),
     post('/api/memories/save', (body) => {
       const content = text(body.content)
       if (content === '') throw new RequestError('Write what she should remember.')
       const category = MEMORY_CATEGORIES.has(text(body.category)) ? text(body.category) as MemoryCategory : 'knowledge'
-      const input = { category, content, pinned: body.pinned === true, source: 'app', trustTier: 'owner-verified' as const }
       const id = text(body.id)
-      if (id === '') return { memory: memory().remember(input, OWNER) }
       return inWords(async () => {
+        const input = { category, content, pinned: body.pinned === true, source: 'app', trustTier: 'owner-verified' as const, ...(text(body.scope) === '' ? {} : { scope: toScope(text(body.scope)) }) }
+        if (id === '') return { memory: memory().remember(input, OWNER) }
         const saved = memory().remember({ ...input, id }, OWNER)
         // They read it and wrote it, so it is theirs now.
         kernel.get<NyxSentinelService>('sentinel')?.trustItem(id)

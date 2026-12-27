@@ -6,7 +6,9 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
 import type { Disposer } from './kernel.ts'
+import { ServerSocket, asksForSocket, socketAnswer, type SocketEars, type SocketLimits, type SocketLine } from './web-socket.ts'
 
 export type RouteHandler = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void> | void
 
@@ -16,6 +18,17 @@ export interface HttpRouteSpec {
   readonly path: string
   readonly auth: 'required' | 'anonymous'
   readonly handler: RouteHandler
+}
+
+/** An address where a program opens a line that stays, instead of asking once. */
+export interface SocketRouteSpec<T> {
+  readonly path: string
+  /** What both ends speak, with its version. Whoever speaks another one doesn't get in. */
+  readonly protocol: string
+  readonly limits: SocketLimits
+  /** Who that is, or nobody who may come in. */
+  readonly signIn: (req: IncomingMessage) => T | undefined
+  readonly open: (line: SocketLine, who: T) => SocketEars
 }
 
 export interface SseStreamHandle {
@@ -42,6 +55,8 @@ export interface HttpAuthenticator {
 }
 
 export const SESSION_COOKIE = 'nyx_session'
+/** So long somebody who isn't let in may take to read that. */
+const TO_LEAVE_MS = 2000
 
 /** Constant-time string comparison guarding against timing attacks. */
 export function safeEqualString(a: string, b: string): boolean {
@@ -166,6 +181,8 @@ export class NyxHttpServer {
   private readonly maxFailedAuthPerMinute: number
   private readonly failedAuth = new Map<string, { count: number; windowStart: number }>()
   private readonly routes: HttpRouteSpec[] = []
+  private readonly sockets: SocketRouteSpec<unknown>[] = []
+  private readonly lines = new Set<ServerSocket>()
   private readonly trustProxy: boolean
   private readonly principals = new WeakMap<IncomingMessage, HttpPrincipal>()
   private readonly openAnswers = new Map<ServerResponse, HttpPrincipal>()
@@ -186,10 +203,8 @@ export class NyxHttpServer {
     this.requestedPort = options.port ?? 3080
     this.maxFailedAuthPerMinute = Math.max(1, Math.floor(options.maxFailedAuthPerMinute ?? 25))
     this.trustProxy = options.trustProxy ?? false
-    const provided = options.authToken ?? process.env.NYX_AUTH_TOKEN ?? process.env.SOVEREIGN_AUTH_TOKEN
-    this.authTokenValue = provided !== undefined && provided.trim().length > 0
-      ? provided.trim()
-      : randomBytes(32).toString('base64url')
+    const provided = options.authToken?.trim() ?? ''
+    this.authTokenValue = provided !== '' ? provided : randomBytes(32).toString('base64url')
   }
 
   get authToken(): string {
@@ -228,33 +243,21 @@ export class NyxHttpServer {
     return this.trustProxy && String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)?.trim() === 'https'
   }
 
-  /** False when another website's page (or cross-scheme/same-site sibling origin) sent the request. */
+  /**
+   * False when another website's page sent the request. The browser itself says so in `Sec-Fetch-Site`, which no page can
+   * change. It knows the address that the owner sees, also where a proxy of theirs ends https and gives on another host.
+   * A browser that doesn't say it, as without https, names the page, and then its host has to be the one that was asked.
+   */
   isSameOrigin(req: IncomingMessage): boolean {
-    const secFetchSite = req.headers['sec-fetch-site']
-    if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') return false
-    const expectedProtocol = this.isHttps(req) ? 'https:' : 'http:'
-    const expectedHost = req.headers.host
-    const origin = req.headers.origin
-    if (origin !== undefined) {
-      if (expectedHost === undefined) return false
-      try {
-        const parsed = new URL(origin)
-        return parsed.host === expectedHost && parsed.protocol === expectedProtocol
-      } catch {
-        return false
-      }
-    }
-    const referer = req.headers.referer
-    if (referer !== undefined) {
-      if (expectedHost === undefined) return false
-      try {
-        const parsed = new URL(referer)
-        return parsed.host === expectedHost && parsed.protocol === expectedProtocol
-      } catch {
-        return false
-      }
-    }
-    return true
+    const site = req.headers['sec-fetch-site']
+    if (site !== undefined && site !== 'none') return site === 'same-origin'
+    const page = req.headers.origin ?? req.headers.referer
+    if (page === undefined) return true
+    if (!URL.canParse(page)) return false
+    const { host, protocol } = new URL(page)
+    // Whoever sits in the network can make up a page without https, but none with it.
+    const isSafeHere = String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)?.trim() === 'https'
+    return host === req.headers.host && (protocol === 'https:' || (protocol === 'http:' && !isSafeHere))
   }
 
   /** Cut every open answer of a principal, such as a live stream on a device that was removed. */
@@ -273,12 +276,50 @@ export class NyxHttpServer {
     }
   }
 
+  /** Register an address for lines that stay open. */
+  registerSocket<T>(spec: SocketRouteSpec<T>): Disposer {
+    const erased = spec as SocketRouteSpec<unknown>
+    this.sockets.push(erased)
+    return () => {
+      const at = this.sockets.indexOf(erased)
+      if (at >= 0) this.sockets.splice(at, 1)
+    }
+  }
+  private socketFor(req: IncomingMessage): SocketRouteSpec<unknown> | undefined {
+    const [path] = (req.url ?? '').split('?')
+    return this.sockets.find(spec => spec.path === path)
+  }
+  private openSocket(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    socket.on('error', () => undefined)
+    const refuse = (status: string): void => {
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+      // Whoever isn't let in and keeps their end open would hold it forever, and this server could never stop.
+      setTimeout(() => { socket.destroy() }, TO_LEAVE_MS).unref()
+    }
+    const spec = this.socketFor(req)
+    if (spec === undefined) { refuse('404 Not Found'); return }
+    // Only a page in a browser says where it comes from, and no other website may speak here.
+    if (!this.isSameOrigin(req)) { refuse('403 Forbidden'); return }
+    const who = spec.signIn(req)
+    if (who === undefined) { refuse('401 Unauthorized'); return }
+    const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map(name => name.trim())
+    if (!asksForSocket(req) || !offered.includes(spec.protocol)) { refuse('426 Upgrade Required'); return }
+    socket.write(socketAnswer(req.headers['sec-websocket-key'] ?? '', spec.protocol))
+    const line = new ServerSocket(socket, spec.limits)
+    this.lines.add(line)
+    const ears = spec.open(line, who)
+    line.listen({ heard: (message) => { ears.heard(message) }, closed: () => { this.lines.delete(line); ears.closed() } }, head)
+  }
+
   /** Start listening on the configured host and port. */
   async listen(): Promise<void> {
     if (this.server !== undefined) return
-    const srv = createServer((req, res) => {
+    // Some programs offer another protocol with each plain request. They get their plain answer (from Node 24.9 on).
+    const options: object = { shouldUpgradeCallback: (req: IncomingMessage) => this.socketFor(req) !== undefined }
+    const srv = createServer(options, (req, res) => {
       void this.handleIncoming(req, res).catch(() => { res.destroy() })
     })
+    srv.on('upgrade', (req, socket, head) => { try { this.openSocket(req, socket, head) } catch { socket.destroy() } })
     await new Promise<void>((resolve, reject) => {
       srv.once('error', reject)
       srv.listen(this.requestedPort, this.host, () => {
@@ -299,6 +340,7 @@ export class NyxHttpServer {
     if (srv === undefined) return
     if (this.watchTimer !== undefined) clearInterval(this.watchTimer)
     this.watchTimer = undefined
+    for (const line of this.lines) line.close(1001, 'Nyx stops.')
     // Live streams never end by themselves, so give the others a moment and then cut what is left.
     const cut = setTimeout(() => { srv.closeAllConnections() }, 1000)
     cut.unref()
@@ -419,6 +461,13 @@ export class NyxHttpServer {
       .filter(r => r.kind === 'prefix' && pathname.startsWith(r.path) && (r.method === undefined || r.method.toUpperCase() === method))
       .sort((a, b) => b.path.length - a.path.length)[0]
 
+    // A program whose line didn't open asks here why.
+    const socket = matched === undefined ? this.socketFor(req) : undefined
+    if (socket !== undefined) {
+      const isKnown = socket.signIn(req) !== undefined
+      writeJson(res, isKnown ? 426 : 401, { ok: false, error: isKnown ? 'upgrade_required' : 'unauthorized' })
+      return
+    }
     if (matched === undefined) {
       writeJson(res, 404, { ok: false, error: 'not_found', path: pathname })
       return

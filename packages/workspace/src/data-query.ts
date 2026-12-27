@@ -3,9 +3,11 @@
  * @module @nyx-os/workspace/data-query
  */
 
+import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { extname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
 
 const TABLE_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/
 const COL_SAFE_RE = /[^a-zA-Z0-9_]/g
@@ -146,7 +148,31 @@ function loadRowsIntoMemoryDb(db: DatabaseSync, tableName: string, rows: readonl
   return columns
 }
 
-export function queryData(args: Readonly<Record<string, unknown>>, place: (path: string) => string): unknown {
+const PROGRAM = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './data-query-program.ts' : './data-query-program.js', import.meta.url))
+const MOST_MS = 30_000
+const MOST_BYTES = 8_000_000
+
+/** Ask in a process of its own, which ends with the answer, after its time, or when the owner stops her. `filePath` has to be checked before. */
+export function askData(args: Readonly<Record<string, unknown>>, signal?: AbortSignal, timeoutMs: number = MOST_MS): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, ['--max-old-space-size=512', PROGRAM], { env: {}, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MOST_BYTES, ...(signal === undefined ? {} : { signal }) }, (error, stdout) => {
+      if (signal?.aborted === true) { reject(new Error('It was stopped.')); return }
+      if (error !== null) {
+        reject(new Error(error.killed === true && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? `This question took longer than ${Math.round(timeoutMs / 1000)} seconds, so it was stopped. Ask for less at once.` : 'The answer to this question is too large. Ask for fewer rows or columns.'))
+        return
+      }
+      const { result, error: problem } = JSON.parse(stdout) as { readonly result?: unknown, readonly error?: string }
+      if (problem === undefined) resolve(result)
+      else reject(new Error(problem))
+    })
+    // It can end before it has read everything. The answer above says why.
+    child.stdin?.on('error', () => undefined)
+    child.stdin?.end(JSON.stringify(args))
+  })
+}
+
+/** `filePath` was checked before. */
+export function queryData(args: Readonly<Record<string, unknown>>): unknown {
   const sql = assertReadOnlySql(String(args.sql ?? ''))
   const tableName = typeof args.tableName === 'string' && TABLE_NAME_RE.test(args.tableName.trim())
     ? args.tableName.trim()
@@ -154,11 +180,10 @@ export function queryData(args: Readonly<Record<string, unknown>>, place: (path:
     : /\bfrom\s+["`[]?((?!sqlite_)[A-Za-z_]\w{0,62})/i.exec(sql)?.[1] ?? 'dataset'
   const limit = Math.max(1, Math.min(500, Math.floor(Number(args.limit ?? 100))))
 
-  const filePathRaw = typeof args.filePath === 'string' && args.filePath.trim().length > 0 ? args.filePath.trim() : undefined
+  const safePath = typeof args.filePath === 'string' && args.filePath.trim().length > 0 ? args.filePath.trim() : undefined
   const jsonRowsRaw = typeof args.jsonRows === 'string' && args.jsonRows.trim().length > 0 ? args.jsonRows.trim() : undefined
 
-  if (filePathRaw !== undefined) {
-    const safePath = place(filePathRaw)
+  if (safePath !== undefined) {
     const ext = extname(safePath).toLowerCase()
     if (ext === '.sqlite' || ext === '.db' || ext === '.sqlite3') {
       const roDb = new DatabaseSync(safePath, { readOnly: true })

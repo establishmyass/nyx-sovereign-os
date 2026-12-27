@@ -6,13 +6,15 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, readWayOut, type NyxTool, type Slot } from '@nyx-os/kernel'
-import { searchWith, type PageReader, type Reach, type SearchMaker, reachBy } from '@nyx-os/slots'
+import { mergeFound, searchWith, type PageReader, type Reach, type SearchMaker, reachBy } from '@nyx-os/slots'
 import { extractDocumentText, isBinaryDocument } from '@nyx-os/workspace'
+import type { SourceBook } from '../sources.ts'
 
 /** Names no version and no owner. A page only needs to know that it isn't a person. */
 const USER_AGENT = 'Mozilla/5.0 (compatible; NyxAssistant)'
 const MAX_DOWNLOAD = 8 * 1024 * 1024
 const PAGE_CHARS = 20_000
+const MOST_PHRASES = 4
 
 export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
   const parsed = new URL(rawUrl)
@@ -88,6 +90,8 @@ const TURNED_AWAY = new Set([403, 406, 429, 503])
 export interface WebToolsContext {
   readonly search: Slot<SearchMaker>
   readonly reader: Slot<PageReader>
+  /** Gives each page the id that she puts behind a claim. */
+  readonly sources: Pick<SourceBook, 'idOf'>
   readonly fetchFn?: typeof fetch
 }
 
@@ -133,7 +137,7 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
         const contentType = res.headers.get('content-type') ?? ''
         const { bytes, isWhole } = await readBytes(res, MAX_DOWNLOAD)
         const finalUrl = currentUrl.toString()
-        const about = { ok: res.ok, status: res.status, finalUrl, redirects: hops, contentType, untrustedExternal: true }
+        const about = { ok: res.ok, status: res.status, source: options.sources.idOf(callCtx.sessionId, finalUrl, String(args.url)), finalUrl, redirects: hops, contentType, untrustedExternal: true }
 
         let title = ''
         let text: string
@@ -148,14 +152,17 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
         // The page builds itself with scripts, so there is little to read here.
         const isShell = res.ok && text.length < 200 && /html/i.test(contentType) && bytes.length > 3000
         let readWith: string | undefined
+        let problems: readonly string[] = []
         const address = (isShell || TURNED_AWAY.has(res.status)) && args.rawHtml !== true ? forReader(currentUrl) : undefined
         if (address !== undefined) {
           const reach = reachWith(callCtx.signal, 45_000)
-          const { maker, answer } = await options.reader.firstOf((item, key) => item.read(address, { key, reach }), callCtx.signal)
+          const { maker, answer, problems: why } = await options.reader.firstOf((item, key) => item.read(address, { key, reach }), callCtx.signal)
           if (answer !== undefined) {
             readWith = maker?.name
             text = answer.text
             if (answer.title !== '') ({ title } = answer)
+          } else {
+            problems = why.map(words => words.replace(/ found nothing\.$/, ' couldn\'t read this page either.'))
           }
         }
         const body = text.slice(from, from + PAGE_CHARS)
@@ -166,6 +173,7 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
           ...(title === '' ? {} : { title }),
           body,
           ...(end < text.length ? { more: `This is up to character ${end} of ${text.length}. Go on with from: ${end}.` } : isWhole ? {} : { more: 'The file is larger than 8 MB, so its end is missing.' }),
+          ...(problems.length === 0 ? {} : { problems }),
           ...(isShell && from === 0 && readWith === undefined ? { hint: 'The page builds itself with scripts, so there is little to read here. Open it with `browser`.' } : {}),
         }
       },
@@ -173,23 +181,27 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
 
     defineTool({
       name: 'web_search',
-      description: 'Search the web, also for what changes, such as news, weather, prices and opening hours. You get titles, addresses, short extracts and, where known, dates. Read a page with web_fetch before you rely on it, and check a claim that matters on a second page.',
+      description: 'Search the web, also for news, weather, prices and opening hours. You get titles, addresses, extracts and dates. Split a broad question with `also`, and add the year where it matters. Prefer first-hand sources. Read a page with web_fetch before you rely on it, and check a claim that matters on a second one. Stop when the pages answer the question, and search again only for what is still open. A figure that no page showed is missing: say so. Each result and page has a `source`, such as s1. In an answer, put it behind the claim that it backs, as [s1]. In a mail or a file it means nothing.',
       worksWith: () => {
         const { ready } = options.search
         return ready.some(maker => maker.isLastResort !== true) ? ready.map(({ name }) => name).join(', then ') : `only ${ready[0]?.name ?? 'nothing'}, which often turns servers away. ${moreSearch(options)}`.trim()
       },
       parameters: {
         query: { type: 'string', required: true },
-        limit: { type: 'integer', description: '6 without it, 15 at most.' },
+        also: { type: 'array', items: { type: 'string' }, description: 'Up to three more phrases that are searched at the same time. Each is about another side of the question, and not the same in other words.' },
+        limit: { type: 'integer', description: 'Results for each phrase. 6 without it, 15 at most.' },
         recent: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: 'Only pages from the last day, week, month or year. For news and prices.' },
       },
       execute: async (args, callCtx) => {
-        const query = String(args.query ?? '').trim()
+        const [query = '', ...also] = [args.query, ...(Array.isArray(args.also) ? args.also : [])].map(phrase => String(phrase ?? '').trim())
+        const phrases = [query, ...also].filter((phrase, i, all) => phrase !== '' && all.findIndex(other => other.toLowerCase() === phrase.toLowerCase()) === i).slice(0, MOST_PHRASES)
         if (query.length === 0) throw new Error('web_search requires a non-empty query.')
         const limit = Math.max(1, Math.min(15, Math.floor(Number(args.limit ?? 6)) || 6))
         const recent = (['day', 'week', 'month', 'year'] as const).find(item => item === args.recent)
-        const { maker, answer, problems } = await searchWith(options.search, { query, limit, recent }, reachWith(callCtx.signal, 12_000), callCtx.signal)
-        if (answer !== undefined) return { searchedWith: maker?.name, results: answer, ...(problems.length === 0 ? {} : { problems }) }
+        const found = await Promise.all(phrases.map(phrase => searchWith(options.search, { query: phrase, limit, recent }, reachWith(callCtx.signal, 12_000), callCtx.signal)))
+        const problems = [...new Set(found.flatMap(item => item.problems))]
+        const results = mergeFound(found.map(item => item.answer ?? [])).map(({ url, ...page }) => ({ source: options.sources.idOf(callCtx.sessionId, url), url, ...page }))
+        if (results.length > 0) return { searchedWith: [...new Set(found.flatMap(({ maker }) => maker === undefined ? [] : [maker.name]))].join(', '), results, ...(problems.length === 0 ? {} : { problems }) }
         return {
           results: [],
           problems,

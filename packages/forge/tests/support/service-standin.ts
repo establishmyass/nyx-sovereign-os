@@ -15,18 +15,21 @@ export interface ServiceStandin {
   readonly clients: () => number
   /** Every token ends now, as after an hour. With `forGood`, the owner has to sign in again. */
   endTokens(forGood?: boolean): void
+  /** From now on it offers these tools. */
+  offer(tools: typeof TOOLS): void
   /** The service starts again and knows no session any more. */
   forgetSessions(): void
   close(): Promise<void>
 }
 
-const TOOLS = [
+export const TOOLS: readonly { readonly name: string, readonly description: string, readonly inputSchema: object }[] = [
   { name: 'search_notes', description: 'Search the notes.', inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
   { name: 'add_note', description: 'Write a new note.', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } },
 ]
 
 /** @param options `token`: the one token that it takes. Without it, the owner signs in. */
 export async function startServiceStandin(options: { readonly token?: string, readonly port?: number, readonly host?: string, readonly saysNo?: boolean, readonly metadata?: (origin: string) => Record<string, unknown> } = {}): Promise<ServiceStandin> {
+  let offered = TOOLS
   const used: { tool: string, args: unknown }[] = []
   const sessions = new Set<string>()
   const clients = new Map<string, string[]>()
@@ -119,7 +122,7 @@ export async function startServiceStandin(options: { readonly token?: string, re
     if (said.id === undefined) { res.writeHead(202); res.end(); return }
     if (said.method === 'tools/list') {
       const isSecond = said.params?.cursor === 'more'
-      json(200, { jsonrpc: '2.0', id: said.id, result: isSecond ? { tools: TOOLS.slice(1) } : { tools: TOOLS.slice(0, 1), nextCursor: 'more' } })
+      json(200, { jsonrpc: '2.0', id: said.id, result: isSecond ? { tools: offered.slice(1) } : { tools: offered.slice(0, 1), nextCursor: 'more' } })
       return
     }
     used.push({ tool: said.params?.name ?? '', args: said.params?.arguments })
@@ -137,6 +140,7 @@ export async function startServiceStandin(options: { readonly token?: string, re
     address: `${origin}/mcp`, origin, used, clients: () => clients.size,
     endTokens: (forGood = false) => { tokens.clear(); if (forGood) renewals.clear() },
     forgetSessions: () => { sessions.clear() },
+    offer: (tools) => { offered = tools },
     close: async () => { server.closeAllConnections(); await new Promise<void>(done => { server.close(() => { done() }) }) },
   }
 }

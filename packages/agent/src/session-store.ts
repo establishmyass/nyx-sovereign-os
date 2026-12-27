@@ -8,10 +8,12 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import type { LlmAttachment, LlmMessage, LlmToolCall } from '@nyx-os/llm'
+import { workOf } from '@nyx-os/kernel'
+import type { LlmAttachment, LlmMessage, LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
-import type { ConversationNotes } from './context.ts'
+import { IN_A_CHAT, searchChats, type ChatHit, type Reach } from './chat-search.ts'
+import { ContextNotes, NOT_IN_A_NOTE } from './context-notes.ts'
 import { computeNextCronRunMs } from './cron.ts'
 
 type SqlRow = Record<string, SQLOutputValue>
@@ -27,6 +29,17 @@ export interface SessionRecord {
   readonly updatedAt: number
 }
 
+/** What came of other work for a chat in which she was in the middle of a step. It stands here until that step is over. */
+export interface OpenNews {
+  readonly id: number
+  readonly sessionId: string
+  readonly text: string
+  readonly fromWork: string
+  readonly helperId: string
+  /** Where the shield's marks for it come from. */
+  readonly marks: string
+}
+
 export interface StoredMessageRecord {
   readonly id: number
   readonly sessionId: string
@@ -40,7 +53,13 @@ export interface StoredMessageRecord {
   readonly toolCallId?: string
   readonly toolName?: string
   readonly routeUsed?: string
+  /** The lasting helper that wrote it. Without one it is Nyx. */
+  readonly helperId?: string
+  /** The goal or plan that it came from by itself, while nobody had asked in this chat. */
+  readonly fromWork?: string
   readonly createdAt: number
+  /** Only in what goes back to the model: see {@link AgentSessionStore.listMessagesAfter}. */
+  readonly providerParts?: ProviderParts
 }
 
 /** `mail` runs when new mail comes, `hook` when somebody calls the plan's own address. */
@@ -65,6 +84,7 @@ export interface ScheduledTaskRecord {
   readonly prompt: string
   readonly scheduleKind: ScheduleKind
   readonly trigger?: PlanTrigger
+  /** All that she may use when it runs, because whoever planned it could use no more. */
   readonly cronExpr?: string
   readonly timezone: string
   readonly intervalMs: number
@@ -72,11 +92,13 @@ export interface ScheduledTaskRecord {
   readonly enabled: boolean
   readonly lastRunAt?: number
   readonly lastStatus: string
+  /** The helper that made it, who also does it. */
+  readonly helperId?: string
+  /** What whoever made it could use then. The plan gets no more than that. */
+  readonly allowedTools?: readonly string[]
   readonly createdAt: number
 }
 
-/** Not one of those where she works by herself (MACHINE_CHATS). */
-const IN_A_CHAT = ['tm:*', 'grp:*', 'mission:*', 'goal:*', 'event:*', 'job:*', '*:sub:*'].map(start => `session_id NOT GLOB '${start}'`).join(' AND ')
 const OWNERS_MESSAGES = `FROM messages JOIN sessions ON sessions.id = messages.session_id
   WHERE messages.role = 'user' AND audience = 'private' AND content NOT LIKE '[Scheduled Task%'
     AND session_id NOT GLOB 'app-with-*' AND ${IN_A_CHAT}`
@@ -116,41 +138,46 @@ function parseAttachments(raw: string): LlmAttachment[] {
   }
 }
 
+function parseProviderParts(raw: string): { providerParts?: ProviderParts } {
+  if (!raw) return {}
+  try {
+    return { providerParts: JSON.parse(raw) as ProviderParts }
+  } catch {
+    return {}
+  }
+}
+
 /**
  * Repair tool-call/tool-result pairing after context compaction or mid-turn process restarts
  * so OpenAI/DeepSeek/Anthropic/Gemini never reject sessions with orphan `tool` turns.
+ * Results stand in the order of their calls, whichever step was over first. Some models know them only by their place.
  */
 export function repairToolTranscript(messages: readonly LlmMessage[]): LlmMessage[] {
   const out: LlmMessage[] = []
-  let pendingIds: Map<string, string> | undefined
+  let calls: readonly LlmToolCall[] = []
+  let results = new Map<string, LlmMessage>()
 
   const flushPending = (): void => {
-    if (pendingIds === undefined) return
-    for (const [id, name] of pendingIds.entries()) {
-      out.push({
+    for (const { id, name } of new Map(calls.map(call => [call.id, call])).values()) {
+      out.push(results.get(id) ?? {
         role: 'tool',
         toolCallId: id,
         toolName: name,
         content: '[Tool execution interrupted before completion]',
       })
     }
-    pendingIds = undefined
+    calls = []
+    results = new Map()
   }
 
   for (const msg of messages) {
     if (msg.role === 'tool') {
-      if (pendingIds !== undefined && msg.toolCallId !== undefined && pendingIds.has(msg.toolCallId)) {
-        pendingIds.delete(msg.toolCallId)
-        out.push(msg)
-        if (pendingIds.size === 0) pendingIds = undefined
-      }
+      if (msg.toolCallId !== undefined && !results.has(msg.toolCallId) && calls.some(({ id }) => id === msg.toolCallId)) results.set(msg.toolCallId, msg)
       continue
     }
     flushPending()
     out.push(msg)
-    if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
-      pendingIds = new Map(msg.toolCalls.map(call => [call.id, call.name]))
-    }
+    if (msg.role === 'assistant') calls = msg.toolCalls ?? []
   }
   flushPending()
   return out
@@ -170,12 +197,16 @@ function toMessage(row: SqlRow): StoredMessageRecord {
     ...(typeof row.tool_call_id === 'string' ? { toolCallId: row.tool_call_id } : {}),
     ...(typeof row.tool_name === 'string' ? { toolName: row.tool_name } : {}),
     ...(typeof row.route_used === 'string' ? { routeUsed: row.route_used } : {}),
+    ...(asStr(row.helper_id) === '' ? {} : { helperId: asStr(row.helper_id) }),
+    ...(asStr(row.from_work) === '' ? {} : { fromWork: asStr(row.from_work) }),
     createdAt: asNum(row.created_at),
   }
 }
 
 export class AgentSessionStore {
   private readonly db: DatabaseSync
+  /** Her notes on long conversations. */
+  readonly notes: ContextNotes
   private closed = false
 
   constructor(dbPath: string = ':memory:') {
@@ -222,6 +253,15 @@ export class AgentSessionStore {
         message_id UNINDEXED
       );
 
+      CREATE TABLE IF NOT EXISTS open_news (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        from_work TEXT NOT NULL,
+        helper_id TEXT NOT NULL,
+        marks TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS scheduled_tasks (
         id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
@@ -238,6 +278,7 @@ export class AgentSessionStore {
       );
     `)
     this.ensureMigrations()
+    this.notes = new ContextNotes(this.db)
   }
 
   private ensureMigrations(): void {
@@ -248,10 +289,15 @@ export class AgentSessionStore {
     if (!msgCols.some(c => c.name === 'context')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT NOT NULL DEFAULT ''")
     }
+    for (const column of ['provider_parts', 'helper_id', 'from_work']) {
+      if (!msgCols.some(c => c.name === column)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
+    }
     const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[]
     if (!sessionCols.some(c => c.name === 'audience')) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN audience TEXT NOT NULL DEFAULT 'private'")
     }
+    // Chats from when a model could run on the owner's computer. They go on with the usual one.
+    this.db.exec("UPDATE sessions SET role = 'companion' WHERE role = 'private-local'; UPDATE sessions SET route_override = NULL WHERE route_override LIKE 'pc-gpu/%'")
     const taskCols = this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as { name?: string }[]
     const taskNames = new Set(taskCols.map(c => c.name ?? ''))
     if (!taskNames.has('schedule_kind')) {
@@ -265,6 +311,9 @@ export class AgentSessionStore {
     }
     if (!taskNames.has('trigger_json')) {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN trigger_json TEXT NOT NULL DEFAULT ''")
+    }
+    for (const column of ['helper_id', 'allowed_tools_json']) {
+      if (!taskNames.has(column)) this.db.exec(`ALTER TABLE scheduled_tasks ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
     }
     if (!taskNames.has('timezone')) {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
@@ -336,21 +385,6 @@ export class AgentSessionStore {
     })
   }
 
-  updateSession(id: string, patch: { readonly title?: string; readonly role?: ModelRoleId; readonly routeOverride?: string | null }): SessionRecord | undefined {
-    const current = this.getSession(id)
-    if (current === undefined) return undefined
-    const nextTitle = patch.title !== undefined ? patch.title.trim() || current.title : current.title
-    const nextRole = patch.role ?? current.role
-    const nextRoute = patch.routeOverride === null
-      ? null
-      : (patch.routeOverride !== undefined ? patch.routeOverride : (current.routeOverride ?? null))
-    const now = Date.now()
-    this.db.prepare(`
-      UPDATE sessions SET title = ?, role = ?, route_override = ?, updated_at = ? WHERE id = ?
-    `).run(nextTitle, nextRole, nextRoute, now, id)
-    return this.getSession(id)
-  }
-
   private inTransaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -368,7 +402,8 @@ export class AgentSessionStore {
       const info = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
       this.db.prepare('DELETE FROM messages_fts WHERE session_id = ?').run(id)
-      this.db.prepare('DELETE FROM conversation_notes WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM open_news WHERE session_id = ?').run(id)
+      this.notes.forget(id)
       return Number(info.changes) > 0
     })
   }
@@ -379,37 +414,25 @@ export class AgentSessionStore {
 
   /**
    * Take the owner's last message and everything after it out of a conversation, so that a new one can stand there.
-   * Returns what it took, or undefined when that message isn't the last one that the owner wrote.
+   * Returns what it took, or undefined when that message isn't the last one that the owner wrote. What came of a goal
+   * or a plan meanwhile was no answer to it, and stays.
    */
   takeBackFrom(sessionId: string, messageId: number): StoredMessageRecord[] | undefined {
     return this.inTransaction(() => {
       const [first, ...others] = this.listMessagesAfter(sessionId, messageId - 1)
       if (first?.id !== messageId || first.role !== 'user' || others.some(message => message.role === 'user')) return undefined
-      if ((this.readNotes(sessionId)?.upTo ?? 0) >= messageId) return undefined
-      this.db.prepare('DELETE FROM messages_fts WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
-      this.db.prepare('DELETE FROM messages WHERE session_id = ? AND id >= ?').run(sessionId, messageId)
-      return [first, ...others]
+      if (!this.notes.takeBackFrom(sessionId, messageId)) return undefined
+      this.db.prepare("DELETE FROM messages_fts WHERE session_id = ? AND message_id >= ? AND message_id NOT IN (SELECT id FROM messages WHERE session_id = ? AND from_work <> '')").run(sessionId, messageId, sessionId)
+      this.db.prepare("DELETE FROM messages WHERE session_id = ? AND id >= ? AND from_work = ''").run(sessionId, messageId)
+      return [first, ...others.filter(message => message.fromWork === undefined)]
     })
   }
-
-  readNotes(sessionId: string): ConversationNotes | undefined {
-    const row = this.db.prepare('SELECT up_to, notes FROM conversation_notes WHERE session_id = ?').get(sessionId) as SqlRow | undefined
-    return row === undefined ? undefined : { upTo: asNum(row.up_to), text: asStr(row.notes) }
-  }
-
-  saveNotes(sessionId: string, { upTo, text }: ConversationNotes): void {
-    this.db.prepare(`
-      INSERT INTO conversation_notes (session_id, up_to, notes, updated_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(session_id) DO UPDATE SET up_to = excluded.up_to, notes = excluded.notes, updated_at = excluded.updated_at
-    `).run(sessionId, upTo, text, Date.now())
-  }
-
-  appendMessage(sessionId: string, msg: LlmMessage & { readonly routeUsed?: string, readonly context?: string }): StoredMessageRecord {
+  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'helperId' | 'fromWork'>): StoredMessageRecord {
     const now = Date.now()
     const id = this.inTransaction(() => {
       const info = this.db.prepare(`
-        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, provider_parts, helper_id, from_work, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         sessionId,
         msg.role,
@@ -421,8 +444,13 @@ export class AgentSessionStore {
         msg.toolName ?? null,
         msg.routeUsed ?? null,
         msg.context ?? '',
+        msg.providerParts === undefined ? '' : JSON.stringify(msg.providerParts),
+        msg.helperId ?? '',
+        msg.fromWork ?? '',
         now,
       )
+      // A new turn begins. What the provider sealed was only for the one before.
+      if (msg.role === 'user') this.db.prepare("UPDATE messages SET provider_parts = '' WHERE session_id = ? AND provider_parts <> ''").run(sessionId)
       const insertedId = Number(info.lastInsertRowid)
       if (msg.content.trim().length > 0) {
         this.db.prepare('INSERT INTO messages_fts (content, session_id, message_id) VALUES (?, ?, ?)').run(
@@ -446,8 +474,22 @@ export class AgentSessionStore {
       ...(msg.toolCallId === undefined ? {} : { toolCallId: msg.toolCallId }),
       ...(msg.toolName === undefined ? {} : { toolName: msg.toolName }),
       ...(msg.routeUsed === undefined ? {} : { routeUsed: msg.routeUsed }),
+      ...(msg.helperId ? { helperId: msg.helperId } : {}),
+      ...(msg.fromWork ? { fromWork: msg.fromWork } : {}),
       createdAt: now,
     }
+  }
+
+  keepNews({ sessionId, text, fromWork, helperId, marks }: Omit<OpenNews, 'id'>): OpenNews {
+    const { lastInsertRowid } = this.db.prepare('INSERT INTO open_news (session_id, text, from_work, helper_id, marks) VALUES (?, ?, ?, ?, ?)').run(sessionId, text, fromWork, helperId, marks)
+    return { id: Number(lastInsertRowid), sessionId, text, fromWork, helperId, marks }
+  }
+
+  dropNews(id: number): void { this.db.prepare('DELETE FROM open_news WHERE id = ?').run(id) }
+
+  /** What a restart left, the oldest first. */
+  listOpenNews(): OpenNews[] {
+    return this.db.prepare('SELECT id, session_id AS sessionId, text, from_work AS fromWork, helper_id AS helperId, marks FROM open_news ORDER BY id').all() as unknown as OpenNews[]
   }
 
   /** The newest messages of a conversation, oldest first. `beforeId` reaches further back. */
@@ -458,9 +500,17 @@ export class AgentSessionStore {
     ).all(sessionId, beforeId, clamped) as SqlRow[]).reverse().map(toMessage)
   }
 
-  /** Everything after a message, oldest first. */
+  /** Everything after a message, oldest first, with what the provider wants back. That is for the model alone, so {@link listMessages} leaves it out. */
   listMessagesAfter(sessionId: string, afterId: number): StoredMessageRecord[] {
-    return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC').all(sessionId, afterId) as SqlRow[]).map(toMessage)
+    return (this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC').all(sessionId, afterId) as SqlRow[]).map(row => ({ ...toMessage(row), ...parseProviderParts(asStr(row.provider_parts)) }))
+  }
+
+  /** The messages that she still reads word for word: all but the ones that a note stands for. */
+  listStanding(sessionId: string): StoredMessageRecord[] {
+    const first = this.db.prepare(`SELECT MIN(id) AS id FROM messages WHERE session_id = ? AND ${NOT_IN_A_NOTE}`).get(sessionId) as { id: number | null }
+    if (first.id === null) return []
+    const notes = this.notes.list(sessionId)
+    return this.listMessagesAfter(sessionId, first.id - 1).filter(({ id }) => !notes.some(({ from, upTo }) => from <= id && id <= upTo))
   }
 
   /** What the owner wrote to her in their own chats, oldest first. Plans, projects, helpers and rooms are left out. */
@@ -483,30 +533,29 @@ export class AgentSessionStore {
     return row === undefined ? undefined : toMessage(row)
   }
 
-  searchMessages(query: string, limit: number = 15): { sessionId: string; messageId: number; snippet: string }[] {
-    const tokens = query.match(/[\p{L}\p{N}_]+/gu)
-    if (!tokens || tokens.length === 0) return []
-    const unique: string[] = []
-    const seen = new Set<string>()
-    for (const token of tokens) {
-      const lower = token.toLowerCase()
-      if (seen.has(lower)) continue
-      seen.add(lower)
-      unique.push(`"${token.replaceAll('"', '""')}"`)
-      if (unique.length >= 16) break
-    }
-    const ftsQuery = unique.join(' OR ')
-    const rows = this.db.prepare(`
-      SELECT session_id, message_id, snippet(messages_fts, 0, '[', ']', '...', 18) AS snip
-      FROM messages_fts
-      WHERE messages_fts MATCH ? AND ${IN_A_CHAT}
-      LIMIT ?
-    `).all(ftsQuery, Math.max(1, Math.min(50, limit))) as SqlRow[]
-    return rows.map(row => ({
-      sessionId: asStr(row.session_id),
-      messageId: asNum(row.message_id),
-      snippet: asStr(row.snip),
-    }))
+  /** The numbers before and after a message in its conversation. */
+  neighboursOf({ id, sessionId }: StoredMessageRecord): { readonly before?: number, readonly after?: number } {
+    const { before, after } = this.db.prepare('SELECT (SELECT MAX(id) FROM messages WHERE session_id = ?1 AND id < ?2) AS before, (SELECT MIN(id) FROM messages WHERE session_id = ?1 AND id > ?2) AS after').get(sessionId, id) as { before: number | null, after: number | null }
+    return { ...(before === null ? {} : { before }), ...(after === null ? {} : { after }) }
+  }
+
+  /** What may be looked at from a conversation. `onlyOwn` where she may use only some tools: her own work, and nothing of the owner's chats. */
+  reachOf(sessionId: string, onlyOwn: boolean): Reach {
+    // Whoever works for a chat with few tools doesn't get to read that chat.
+    const root = onlyOwn && sessionId.includes(':sub:') ? sessionId : workOf(sessionId)
+    // A goal and a plan work in conversations of their own. Their ids stand in what came back when she made them. A list
+    // names all plans of the owner, and those aren't of this work.
+    const made = this.db.prepare("SELECT content FROM messages WHERE tool_name IN ('goal_start', 'schedule_manage', 'subagent_delegate', 'teammate_handoff') AND (session_id = ?1 OR substr(session_id, 1, length(?1) + 1) = ?1 || ':')").all(root) as { content: string }[]
+    const ids = new Set(made.flatMap(({ content }) => /^\{(?:"started":true,)?"id":"(goal_[\da-f-]{36}|tsk_[\da-f]{8})"/.exec(content)?.[1] ?? []))
+    // One that she made while she worked alone has a chat of its own.
+    const ownChat = this.db.prepare("SELECT session_id FROM scheduled_tasks WHERE id = ? AND session_id LIKE 'job:%'")
+    const chatsOf = (id: string): string[] => [`job:${id}`, `event:${id}`, ...(ownChat.all(id) as { session_id: string }[]).map(plan => plan.session_id)]
+    const { asked } = this.db.prepare("SELECT coalesce(MAX(id), 0) AS asked FROM messages WHERE session_id = ? AND role = 'user'").get(sessionId) as { asked: number }
+    return { asked, chats: !onlyOwn, work: [root, ...[...ids].slice(-40).flatMap(id => id.startsWith('goal_') ? [`goal:${id}`] : chatsOf(id))] }
+  }
+
+  searchMessages(query: string, limit: number = 15, reach: Reach = { chats: true, work: [] }): ChatHit[] {
+    return searchChats(this.db, query, limit, reach)
   }
 
   scheduleTask(input: {
@@ -521,6 +570,8 @@ export class AgentSessionStore {
     readonly runAt?: number
     readonly title?: string
     readonly trigger?: PlanTrigger
+    readonly helperId?: string
+    readonly allowedTools?: readonly string[]
     readonly now?: number
   }): ScheduledTaskRecord {
     const now = input.now ?? Date.now()
@@ -541,9 +592,9 @@ export class AgentSessionStore {
     if (scheduleKind === 'hook') nextRunAt = NEVER
     const title = input.title?.trim().slice(0, 100) ?? ''
     this.db.prepare(`
-      INSERT INTO scheduled_tasks (id, session_id, title, prompt, schedule_kind, cron_expr, trigger_json, timezone, interval_ms, next_run_at, enabled, last_status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)
-    `).run(id, input.sessionId, title, input.prompt, scheduleKind, input.cronExpr ?? null, input.trigger === undefined ? '' : JSON.stringify(input.trigger), timezone, intervalMs, nextRunAt, now)
+      INSERT INTO scheduled_tasks (id, session_id, title, prompt, schedule_kind, cron_expr, trigger_json, timezone, interval_ms, next_run_at, enabled, last_status, helper_id, allowed_tools_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?, ?)
+    `).run(id, input.sessionId, title, input.prompt, scheduleKind, input.cronExpr ?? null, input.trigger === undefined ? '' : JSON.stringify(input.trigger), timezone, intervalMs, nextRunAt, input.helperId ?? '', input.allowedTools === undefined ? '' : JSON.stringify(input.allowedTools), now)
     return {
       id,
       sessionId: input.sessionId,
@@ -557,6 +608,8 @@ export class AgentSessionStore {
       nextRunAt,
       enabled: true,
       lastStatus: 'pending',
+      ...(input.helperId === undefined ? {} : { helperId: input.helperId }),
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
       createdAt: now,
     }
   }
@@ -582,6 +635,8 @@ export class AgentSessionStore {
         enabled: asNum(row.enabled) === 1,
         ...(typeof row.last_run_at === 'number' ? { lastRunAt: row.last_run_at } : {}),
         lastStatus: asStr(row.last_status),
+        ...(asStr(row.helper_id) === '' ? {} : { helperId: asStr(row.helper_id) }),
+        ...(asStr(row.allowed_tools_json) === '' ? {} : { allowedTools: JSON.parse(asStr(row.allowed_tools_json)) as string[] }),
         createdAt: asNum(row.created_at),
       }
     })

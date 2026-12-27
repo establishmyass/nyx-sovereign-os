@@ -1,6 +1,6 @@
 /**
  * @nyx-os/mesh — Cross-platform SSH/Tailscale/webhook device mesh,
- * Home Assistant IoT, and live PC GPU bridge discovery.
+ * and pairing with a six-digit code and a key for each computer.
  * @module @nyx-os/mesh
  */
 
@@ -8,13 +8,11 @@ import type { IncomingHttpHeaders } from 'node:http'
 import { randomBytes, randomInt } from 'node:crypto'
 import {
   BaseNyxService,
-  Slot,
   defineTool,
   offerAbility,
   readBoundedBody,
   verifyHmacOrBearer,
   writeJson,
-  type Ability,
   type AbilityRegistry,
   type CredentialsVault,
   type Disposer,
@@ -23,23 +21,18 @@ import {
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
-import { MODELS_SLOT, type ModelHosts } from '@nyx-os/slots'
 import {
   MeshError,
-  NO_HOME,
   dispatchSshCommand,
   dispatchWebhookDevice,
-  executeHomeAssistant,
   verifyMeshHeartbeatAuth,
 } from './dispatch.ts'
 import { MeshStore, ONLY_TELLS } from './store.ts'
 import type {
-  IotControlInput,
   MeshNodeKind,
   MeshNodeRecord,
   MeshPlatform,
   MeshRegisterNodeInput,
-  PcGpuNodeEndpoint,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -57,8 +50,6 @@ export interface NyxMeshOptions {
   readonly dbPath?: string
   readonly meshSecretRef?: string
   readonly fallbackSecretRef?: string
-  readonly homeAssistantUrlRef?: string
-  readonly homeAssistantTokenRef?: string
   readonly timeoutMs?: number
   readonly maxResponseBytes?: number
   readonly maxBodyBytes?: number
@@ -81,7 +72,6 @@ export class NyxMeshService extends BaseNyxService {
   private wrongPairCodes = 0
   private readonly pairFailures = new Map<string, { count: number; resetAt: number }>()
   private storeInstance: MeshStore | undefined
-  private hosts: Slot<ModelHosts> | undefined
 
   constructor(options: NyxMeshOptions = {}) {
     super('mesh')
@@ -133,6 +123,18 @@ export class NyxMeshService extends BaseNyxService {
     return verifyHmacOrBearer(shared, raw, signature, authorization) || verifyMeshHeartbeatAuth(shared, raw, signature, authorization) ? '' : undefined
   }
 
+  /**
+   * The paired computer that asks for a line of its own, by the key that it got for the six digits. The shared secret
+   * from `.env` names no computer, so it isn't enough here.
+   */
+  computerBehind({ [PC_HEADER]: id, authorization }: IncomingHttpHeaders): { readonly id: string, readonly name: string } | undefined {
+    const node = typeof id === 'string' ? this.store.getNode(id) : undefined
+    const key = node === undefined ? undefined : this.resolveSecret(pcKeyName(node.id))
+    return node !== undefined && verifyHmacOrBearer(key, Buffer.alloc(0), undefined, authorization) ? { id: node.id, name: node.name } : undefined
+  }
+  /** It is there right now. */
+  saw(id: string): void { if (this.storeInstance?.getNode(id) !== undefined) this.store.recordHeartbeat({ id }) }
+
   private resolveMeshSecret(): string | undefined {
     const primary = this.resolveSecret(this.opts.meshSecretRef ?? 'SOVEREIGN_MESH_SECRET')
     if (primary !== undefined && primary.length > 0) return primary
@@ -144,12 +146,8 @@ export class NyxMeshService extends BaseNyxService {
     super.start(kernel)
     this.storeInstance = new MeshStore(this.opts.dbPath ?? ':memory:')
 
-    this.hosts = new Slot<ModelHosts>({ id: MODELS_SLOT, secret: name => this.resolveSecret(name) }, [{
-      id: 'paired-computers',
-      name: 'your own computers',
-      hosts: () => this.pairedHosts().map(({ nodeName, llmEndpoint, models }) => ({ name: nodeName, baseUrl: llmEndpoint, models })),
-    }])
-    for (const ability of this.abilities(this.hosts)) this.disposers.push(offerAbility(kernel, ability))
+    // It starts off: most people have none of this, and what is connected switches it on.
+    this.disposers.push(offerAbility(kernel, { id: 'computers', order: 130, name: 'Your other computers', about: 'Runs commands on other computers and devices of yours.', tools: /^(?:ssh_|mesh_)/, words: /\b(?:ssh|my (?:pc|laptop|mac|computer|desktop|phone)|other computer)\b|我的电脑|另一台/, startsOff: true, isInUse: () => this.listNodes().some(node => this.takesCommands(node)) }))
 
     const http = kernel.get<NyxHttpServer>('http')
     if (http !== undefined) {
@@ -180,9 +178,6 @@ export class NyxMeshService extends BaseNyxService {
               ...(typeof payload.name === 'string' ? { name: payload.name } : {}),
               ...(typeof payload.platform === 'string' ? { platform: payload.platform as MeshPlatform } : {}),
               status: payload.status === 'offline' ? 'offline' : 'online',
-              ...(typeof payload.telemetry === 'object' && payload.telemetry !== null
-                ? { telemetry: payload.telemetry as Record<string, unknown> }
-                : {}),
             })
             writeJson(res, 200, { ok: true, node })
           },
@@ -282,7 +277,7 @@ export class NyxMeshService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'mesh_register_node',
-            description: 'Add a computer or device of the owner, so that mesh_dispatch reaches it: a computer that takes SSH, or a device that listens at a web address. One for an AI model at home the owner connects in the app under Connections, Connect a computer.',
+            description: 'Add a computer or device of the owner, so that mesh_dispatch reaches it: a computer that takes SSH, or a device that listens at a web address.',
             parameters: {
               id: { type: 'string', required: true, description: 'Small letters, digits, - and _, such as home-pc.' },
               name: { type: 'string', required: true },
@@ -308,14 +303,14 @@ export class NyxMeshService extends BaseNyxService {
           })),
           tools.register(defineTool({
             name: 'mesh_list_nodes',
-            description: 'List the owner\'s other computers and devices, when each was last seen, and which AI models run there.',
-            worksWith: () => this.listNodes().map(node => `${node.name} (${node.status}${this.takesCommands(node) ? '' : ', only for its AI model'})`).slice(0, 12).join(', ') || undefined,
+            description: 'List the owner\'s other computers and devices, and when each was last seen.',
+            worksWith: () => this.listNodes().map(node => `${node.name} (${node.status}${this.takesCommands(node) ? '' : ', takes no commands'})`).slice(0, 12).join(', ') || undefined,
             parameters: {},
-            execute: () => ({ nodes: this.listNodes(), pcGpuNodes: this.listOnlinePcGpuNodes() }),
+            execute: () => ({ nodes: this.listNodes().map(({ telemetryJson: _signs, ...node }) => node) }),
           })),
           tools.register(defineTool({
             name: 'mesh_dispatch',
-            description: 'Run a command on a computer from mesh_list_nodes over SSH, or send an action to a device there. A computer has to let in the user who runs you on the server, with an SSH key. One that the owner connected for its AI model takes no commands. When it fails, `output` says why.',
+            description: 'Run a command on a computer from mesh_list_nodes over SSH, or send an action to a device there. A computer has to let in the user who runs you on the server, with an SSH key. One that was only paired takes no commands. When it fails, `output` says why.',
             missing: () => this.listNodes().some(node => this.takesCommands(node)) ? undefined : NO_NODE,
             parameters: {
               nodeId: { type: 'string', required: true, description: 'From mesh_list_nodes.' },
@@ -328,43 +323,9 @@ export class NyxMeshService extends BaseNyxService {
               ...(typeof args.payload === 'object' && args.payload !== null ? { payload: args.payload as Record<string, unknown> } : {}),
             }),
           })),
-          tools.register(defineTool({
-            name: 'mesh_iot_control',
-            description: 'See the smart home or change it through Home Assistant: turn lights on or off, set the heating, read sensors, lock doors. `list_states` shows what there is and how each thing is called.',
-            missing: () => this.homeKeys().includes('') ? NO_HOME : undefined,
-            parameters: {
-              mode: { type: 'string', required: true, enum: ['list_states', 'get_state', 'call_service'], description: 'call_service changes something.' },
-              domain: { type: 'string', description: 'For call_service: the kind of thing, such as light or climate.' },
-              service: { type: 'string', description: 'For call_service: what to do, such as turn_on or set_temperature.' },
-              entityId: { type: 'string', description: 'The thing, such as light.desk.' },
-              data: { type: 'object', description: 'For call_service: more about it, such as {"brightness_pct": 40}.' },
-            },
-            execute: async args => this.controlIot({
-              mode: args.mode as IotControlInput['mode'],
-              ...(typeof args.domain === 'string' ? { domain: args.domain } : {}),
-              ...(typeof args.service === 'string' ? { service: args.service } : {}),
-              ...(typeof args.entityId === 'string' ? { entityId: args.entityId } : {}),
-              ...(typeof args.data === 'object' && args.data !== null ? { data: args.data as Record<string, unknown> } : {}),
-            }),
-          })),
         )
       }
     }
-  }
-
-  /** All three start off: most people have none of this, and what is connected switches itself on. */
-  private abilities(hosts: Slot<ModelHosts>): readonly Ability[] {
-    return [
-      { id: 'computers', order: 130, name: 'Your other computers', about: 'Runs commands on other computers and devices of yours.', tools: /^(?:ssh_|mesh_(?!iot_))/, words: /\b(?:ssh|my (?:pc|laptop|mac|computer|desktop|phone)|other computer)\b|我的电脑|另一台/, startsOff: true, isInUse: () => this.listNodes().some(node => this.takesCommands(node)) },
-      {
-        id: 'home', order: 140, name: 'Smart home', about: 'Sees and changes lights, heating, sensors and locks through Home Assistant.', tools: /^mesh_iot_control$/, words: /\b(?:lights?|lamps?|heating|thermostat|temperature|locks?|unlock|garage|blinds|sensors?|at home)\b|灯|暖气|空调|温度|门锁|窗帘|家里/, startsOff: true, isInUse: () => !this.homeKeys().includes(''),
-        keys: [{ name: 'HOME_ASSISTANT_URL', label: 'Home Assistant: address' }, { name: 'HOME_ASSISTANT_TOKEN', label: 'Home Assistant: token' }],
-      },
-      {
-        id: 'own-models', order: 150, name: 'AI models at home', about: 'Uses an AI model that runs on a computer of yours, so that nothing leaves your house.', startsOff: true, isInUse: () => this.listNodes().some(node => !this.takesCommands(node) || /"llmEndpoint":"[^"]/.test(node.telemetryJson)), slots: [hosts],
-        keys: [{ name: 'SOVEREIGN_PC_STT_URL', label: 'Your own speech server: listens' }, { name: 'SOVEREIGN_TTS_URL', label: 'Your own speech server: speaks' }],
-      },
-    ]
   }
 
   override stop(): void {
@@ -380,64 +341,25 @@ export class NyxMeshService extends BaseNyxService {
 
   removeNode(id: string): boolean {
     this.kernelRef?.get<CredentialsVault>('vault')?.deleteSecret(pcKeyName(id))
-    return this.store.removeNode(id)
+    const isRemoved = this.store.removeNode(id)
+    this.kernelRef?.emit('mesh:removed', { id })
+    return isRemoved
   }
 
   listNodes(): MeshNodeRecord[] {
     return this.store.listNodes()
   }
 
-  /** The owner's computers with an AI model that answer now. None, while that ability is off. */
-  listOnlinePcGpuNodes(staleAfterMs: number = 600_000, now: number = Date.now()): PcGpuNodeEndpoint[] {
-    return this.kernelRef?.get<AbilityRegistry>('abilities')?.isOn('own-models') === false ? [] : this.pairedHosts(staleAfterMs, now)
-  }
-
-  private pairedHosts(staleAfterMs: number = 600_000, now: number = Date.now()): PcGpuNodeEndpoint[] {
-    const out: PcGpuNodeEndpoint[] = []
-    for (const node of this.store.listNodes()) {
-      if (node.status !== 'online') continue
-      if (node.lastSeenAt <= 0 || now - node.lastSeenAt > staleAfterMs) continue
-      let telemetry: Record<string, unknown> = {}
-      try {
-        telemetry = JSON.parse(node.telemetryJson || '{}') as Record<string, unknown>
-      } catch {
-        continue
-      }
-      if (telemetry.gpuAvailable !== true) continue
-      const llmEndpoint = typeof telemetry.llmEndpoint === 'string' ? telemetry.llmEndpoint.trim() : ''
-      if (llmEndpoint.length === 0) continue
-      const models = Array.isArray(telemetry.llmModels)
-        ? telemetry.llmModels.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
-        : []
-      out.push({
-        nodeId: node.id,
-        nodeName: node.name,
-        platform: node.platform,
-        llmEndpoint,
-        models,
-        ...(typeof telemetry.vramFreeMb === 'number' ? { vramFreeMb: telemetry.vramFreeMb } : {}),
-        lastSeenAt: node.lastSeenAt,
-      })
-    }
-    return out
-  }
-
   renderPresenceContext(): string {
-    const abilities = this.kernelRef?.get<AbilityRegistry>('abilities')
-    const nodes = this.store.listNodes().filter(node => abilities?.isOn(this.takesCommands(node) ? 'computers' : 'own-models') !== false)
+    const nodes = this.kernelRef?.get<AbilityRegistry>('abilities')?.isOn('computers') === false ? [] : this.store.listNodes()
     if (nodes.length === 0) return ''
-    const lines = nodes.map(n => `- ${n.id} (${n.name}, ${n.platform}/${n.kind}, status: ${n.status})`)
-    const gpus = this.listOnlinePcGpuNodes()
-    const gpuNote = gpus.length > 0
-      ? `\n[GPU LLM ready: ${gpus.map(g => `${g.models.join('/') || 'local-model'} @ ${g.llmEndpoint}`).join('; ')}]`
-      : ''
-    return `Paired Mesh Devices:\n${lines.join('\n')}${gpuNote}`
+    return `Paired Mesh Devices:\n${nodes.map(n => `- ${n.id} (${n.name}, ${n.platform}/${n.kind}, status: ${n.status})`).join('\n')}`
   }
 
   async dispatch(input: { nodeId: string; command?: string; payload?: Record<string, unknown> }): Promise<unknown> {
     const node = this.store.getNode(input.nodeId)
     if (node === undefined) throw new MeshError(`Mesh node "${input.nodeId}" not found.`, 'MESH_NODE_NOT_FOUND')
-    if (!this.takesCommands(node)) throw new MeshError(`"${node.name}" is connected only for the AI model that runs there, so it takes no commands. ${HOW_TO_ADD}`, 'MESH_INVALID_INPUT')
+    if (!this.takesCommands(node)) throw new MeshError(`"${node.name}" is only paired, so it takes no commands. ${HOW_TO_ADD}`, 'MESH_INVALID_INPUT')
     const opts = {
       timeoutMs: this.opts.timeoutMs ?? 20_000,
       maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
@@ -450,17 +372,4 @@ export class NyxMeshService extends BaseNyxService {
   }
 
   private takesCommands(node: MeshNodeRecord): boolean { return node.endpoint !== ONLY_TELLS }
-
-  /** The address and the token of Home Assistant. Empty where there is none. */
-  private homeKeys(): string[] {
-    return [this.opts.homeAssistantUrlRef ?? 'HOME_ASSISTANT_URL', this.opts.homeAssistantTokenRef ?? 'HOME_ASSISTANT_TOKEN'].map(name => this.resolveSecret(name)?.trim() ?? '')
-  }
-
-  async controlIot(input: IotControlInput): Promise<unknown> {
-    const [baseUrl, token] = this.homeKeys()
-    return executeHomeAssistant(input, baseUrl, token, {
-      timeoutMs: this.opts.timeoutMs ?? 20_000,
-      maxResponseBytes: this.opts.maxResponseBytes ?? 32_768,
-    })
-  }
 }

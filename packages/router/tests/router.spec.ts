@@ -79,10 +79,10 @@ describe('@nyx-os/router', () => {
     expect(router.listRoleRoutes()).toHaveLength(DEFAULT_ROLE_ROUTES.length)
 
     for (const provider of ['kimi-code', 'anthropic']) {
-      llm.setDriver(provider, async function* () {
+      llm.setDriver(provider, async function* (_endpoint, { route }) {
         yield { type: 'usage', usage: { inputTokens: 100_000, outputTokens: 10_000, cacheReadTokens: 0 } }
         yield { type: 'text-delta', delta: 'hello' }
-        yield { type: 'done', stopReason: 'end_turn', routeUsed: provider }
+        yield { type: 'done', stopReason: 'end_turn', routeUsed: route }
       })
     }
     const say = async (route: string): Promise<string> => (await llm.complete({ route, messages: [{ role: 'user', content: 'hi' }] })).text
@@ -93,6 +93,14 @@ describe('@nyx-os/router', () => {
     await expect(say('anthropic/claude-opus-5-5')).rejects.toThrow(/limit for the AI model is used up/)
     expect(await say('kimi-code/kimi-k3.1-pro')).toBe('hello')
     router.setDailyBudget(0)
+
+    // The price is that of the model that answered.
+    llm.setDriver('anthropic', async function* () {
+      yield { type: 'usage', usage: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0 } }
+      yield { type: 'done', stopReason: 'end_turn', routeUsed: 'anthropic/claude-sonnet-5-6' }
+    })
+    await say('anthropic/claude-fable-5-2')
+    expect(router.dailySummary().models.filter(row => /fable|sonnet/.test(row.model)).map(({ model, costUsd }) => [model, costUsd])).toEqual([['claude-sonnet-5-6', 2]])
 
     llm.setDriver('openai-codex', async function* () {
       yield* []
@@ -126,6 +134,20 @@ describe('@nyx-os/router', () => {
 
     expect(resolveModelPricing('glm-coding', 'glm-5.4').inputPerMillion).toBe(0)
     expect(resolveModelPricing('deepseek', 'deepseek-v4-pro').inputPerMillion).toBe(0.66)
+
+    expect(resolveModelPricing('anthropic', 'claude-opus-5-6')).toMatchObject({ inputPerMillion: 4, outputPerMillion: 20 })
+    // One that nobody knows costs as much as the most expensive of its provider. Variants and dates are the same model.
+    expect(resolveModelPricing('anthropic', 'claude-opus-5-7')).toMatchObject({ inputPerMillion: 8, outputPerMillion: 40 })
+    expect(resolveModelPricing('openrouter', 'anthropic/claude-sonnet-5.6')).toMatchObject({ inputPerMillion: 2 })
+    expect(resolveModelPricing('openrouter', 'deepseek/deepseek-v4.1-flash-1301')).toMatchObject({ inputPerMillion: 0.15 })
+    // OpenAI's own list has each model a second time, with its date.
+    expect(resolveModelPricing('openai', 'gpt-6-luna-2026-09-22')).toMatchObject({ inputPerMillion: 0.1 })
+    expect(resolveModelPricing('anthropic', 'claude-haiku-5-5-20261007')).toMatchObject({ inputPerMillion: 0.1 })
+    expect(resolveModelPricing('moonshot', 'kimi-k3.2-flash')).toMatchObject({ inputPerMillion: 4 })
+    expect(resolveModelPricing('openai', 'gpt-6-cyber')).toMatchObject({ inputPerMillion: 20 })
+    expect(resolveModelPricing('openrouter', 'some/model:free').inputPerMillion).toBe(0)
+    expect(resolveModelPricing('stepfun', 'step-9').inputPerMillion).toBe(0)
+    expect(resolveModelPricing('my-own-server', 'my-model')).toMatchObject({ inputPerMillion: 1, outputPerMillion: 3 })
 
     const rule = resolveModelPricing('anthropic', 'claude-opus-5-5')
     const baseCost = estimateUsageCostUsd(rule, 1_000_000, 0, 0, 0)
@@ -182,5 +204,39 @@ describe('@nyx-os/router', () => {
     expect(coord.cooledDownFallback).toBe(true)
     expect(coord.primaryRoute.startsWith('deepseek/')).toBe(true)
     expect(coord.fallbackRoute.startsWith('deepseek/')).toBe(true)
+    // Hard work gets the stronger of the two, or the turn after one that fell short would run on the same model again.
+    expect(router.resolveRolePlan('architect').primaryRoute).toBe('deepseek/deepseek-v4-pro')
+  })
+
+  it('leads away from a model on the owner\'s computer, also in setups that were saved', async () => {
+    const { ModelUsageLedger } = await import('../src/index.ts')
+    const { DatabaseSync } = await import('node:sqlite')
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const folder = mkdtempSync(`${(await import('node:os')).tmpdir()}/nyx-router-`)
+    const path = `${folder}/router.sqlite`
+    const routes = (ledger: InstanceType<typeof ModelUsageLedger>): Record<string, unknown> => Object.fromEntries(ledger.listRoleRoutes().map(({ role, primaryRoute, fallbackRoute, priority }) => [role, [primaryRoute, fallbackRoute, priority]]))
+    try {
+      new ModelUsageLedger(path).close()
+      const db = new DatabaseSync(path)
+      const set = db.prepare('INSERT OR REPLACE INTO role_routes (role, primary_route, fallback_route, priority, updated_at) VALUES (?, ?, ?, ?, 1)')
+      set.run('coordinator', 'deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro', 'cost')
+      set.run('companion', 'pc-gpu/qwen4-32b', 'pc-gpu/qwen4-32b', 'sovereign-local')
+      set.run('coder', 'pc-gpu/qwen4-32b', 'zai/glm-5.4', 'pc-gpu-preferred')
+      set.run('private-local', 'pc-gpu/qwen4-32b', 'pc-gpu/qwen4-32b', 'sovereign-local')
+      db.prepare("INSERT INTO routing_profiles (id, name, roles_json, updated_at) VALUES ('mine', 'Mine', ?, 1)").run(JSON.stringify({ coordinator: { primaryRoute: 'pc-gpu/a', fallbackRoute: 'xai/grok-4.7', priority: 'pc-gpu-preferred' }, 'private-local': { primaryRoute: 'pc-gpu/a', fallbackRoute: 'pc-gpu/a', priority: 'sovereign-local' } }))
+      db.close()
+      const ledger = new ModelUsageLedger(path)
+      const now = routes(ledger)
+      expect(now.coordinator).toEqual(['deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro', 'cost'])
+      expect(now.companion).toEqual(['deepseek/deepseek-flash', 'anthropic/claude-sonnet-5-6', 'balanced'])
+      expect(now.coder).toEqual(['zai/glm-5.4', 'zai/glm-5.4', 'balanced'])
+      expect(Object.keys(now)).not.toContain('private-local')
+      ledger.applyRoutingProfile('mine')
+      expect(routes(ledger)).toEqual({ ...now, coordinator: ['xai/grok-4.7', 'xai/grok-4.7', 'balanced'] })
+      expect(JSON.stringify(ledger.listRoutingProfiles())).not.toMatch(/pc-gpu|private-local|sovereign-local/)
+      ledger.close()
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
   })
 })

@@ -4,12 +4,21 @@
  * @module @nyx-os/web/plugin-routes
  */
 
-import type { ServerResponse } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { whoSheIs, type NyxForgeService } from '@nyx-os/forge'
 import { publicAddress, writeJson, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { PluginDesk, WAY_BACK, WHO_SHE_IS, wordsForTrouble } from './plugin-desk.ts'
 import { PLUGIN_PICKS } from './ready-made.ts'
+
+/** The address that the owner's browser is on. A service sends it back there. */
+export function wayBackTo(kernel: NyxKernel, origin: string): string {
+  const here = URL.canParse(origin) ? new URL(origin) : undefined
+  if (here !== undefined && (here.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(here.hostname))) return here.origin
+  const own = publicAddress(kernel.get<SettingsStore>('settings'), kernel.get<CredentialsVault>('vault')?.resolve('NYX_PUBLIC_URL')) ?? ''
+  if (!own.startsWith('https:')) throw new RequestError('To sign in at a service, open her at her own address first. Services send you back only to an address with https.')
+  return own
+}
 
 export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const forge = (): NyxForgeService => kernel.require<NyxForgeService>('forge')
@@ -20,15 +29,6 @@ export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Di
     handler: async (req, res) => { await sendJson(res, async () => run(await readJson(req, 65_536), req.headers.origin ?? '')) },
   })
 
-  /** The address that the owner's browser is on. A service sends it back there. */
-  const wayBack = (origin: string): string => {
-    const here = URL.canParse(origin) ? new URL(origin) : undefined
-    if (here !== undefined && (here.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(here.hostname))) return here.origin
-    const own = publicAddress(kernel.get<SettingsStore>('settings'), vault().resolve('NYX_PUBLIC_URL')) ?? ''
-    if (!own.startsWith('https:')) throw new RequestError('To sign in at a service, open her at her own address first. Services send you back only to an address with https.')
-    return own
-  }
-
   return [
     http.register({ kind: 'exact', method: 'GET', path: '/api/plugins', auth: 'required', handler: async (_req, res) => {
       await sendJson(res, () => {
@@ -38,7 +38,7 @@ export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Di
     } }),
     post('/api/plugins/add', async (body, origin) => {
       try {
-        return await desk.add(body, () => wayBack(origin))
+        return await desk.add(body, () => wayBackTo(kernel, origin))
       } catch (error) {
         throw error instanceof RequestError ? error : new RequestError(wordsForTrouble(error, PLUGIN_PICKS.find(item => item.id === body.pick)?.name ?? (text(body.name) || 'The plugin')))
       }
@@ -47,6 +47,7 @@ export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Di
     post('/api/plugins/wait', async body => await desk.wait(text(body.state)) ?? { plugin: null }),
     post('/api/plugins/try', async body => ({ plugin: desk.show(await forge().syncMcpServer(desk.known(text(body.id)).name)) })),
     post('/api/plugins/switch', async body => ({ plugin: desk.show(await forge().switchMcpServer(desk.known(text(body.id)).name, body.isOn === true)) })),
+    post('/api/plugins/accept', body => ({ plugin: desk.accept(text(body.id), text(body.pin)) })),
     post('/api/plugins/place', async body => ({ plugin: await desk.place(text(body.id), body.isBesideHer === true) })),
     post('/api/plugins/remove', body => ({ removed: desk.remove(text(body.id)) })),
     http.register({ kind: 'exact', method: 'GET', path: WHO_SHE_IS, auth: 'anonymous', handler: (_req, res) => {
@@ -62,13 +63,14 @@ export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Di
         res.end()
         return
       }
-      sayGoodbye(res, words, isGood, /(?:^|;\s*)nyx_lang=zh\b/.test(req.headers.cookie ?? '') || /^\s*zh\b/i.test(req.headers['accept-language'] ?? ''))
+      sayGoodbye(req, res, words, isGood)
     } }),
   ]
 }
 
 /** For a browser that isn't signed in to her: how it ended, and that the owner can go back to the app. */
-function sayGoodbye(res: ServerResponse, words: string, isGood: boolean, isZh: boolean): void {
+export function sayGoodbye(req: IncomingMessage, res: ServerResponse, words: string, isGood: boolean): void {
+  const isZh = /(?:^|;\s*)nyx_lang=zh\b/.test(req.headers.cookie ?? '') || /^\s*zh\b/i.test(req.headers['accept-language'] ?? '')
   const plain = words.replace(/[&<>"]/g, char => `&#${char.charCodeAt(0)};`)
   const [title, about] = isZh ? [isGood ? '已连接' : '未能连接', '您可以关闭此页面，回到 Nyx。'] : [isGood ? 'Connected' : 'Not connected', 'You can close this page and go back to Nyx.']
   res.writeHead(isGood ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'content-security-policy': 'default-src \'none\'; style-src \'unsafe-inline\'; frame-ancestors \'none\'; base-uri \'none\'' })

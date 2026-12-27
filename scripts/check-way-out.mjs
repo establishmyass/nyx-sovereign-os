@@ -12,7 +12,7 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { VPS, browses, call, check, device, docker, model, runs, setUp, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
+import { VPS, browses, call, check, docker, model, runs, setUp, signIn, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
 
 const PROXY_PASSWORD = 'proxy-pass-91c4'
 /** This site exists only behind the proxy. */
@@ -67,9 +67,8 @@ const app = address => inside('sovereign-agent', '10001', `
 
 try {
   await until('The health check', async () => (await call('/api/health')).status === 200)
-  const { finished } = await setUp()
-  check(finished.status === 200, 'she is set up', finished.text)
-  device.cookie = /nyx_session=[^;]+/.exec(finished.headers.get('set-cookie') ?? '')?.[0] ?? device.cookie
+  const signedIn = await signIn((await setUp()).secret)
+  check(signedIn.status === 200, 'she is set up, and the owner signs in', signedIn.text)
   // An address that she opened in one chat makes her ask in another, because text from outside was there. That is right,
   // and not what is tried here, so the owner says yes.
   setInterval(() => {

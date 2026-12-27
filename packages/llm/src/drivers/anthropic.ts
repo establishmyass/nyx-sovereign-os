@@ -1,5 +1,5 @@
 /**
- * Native Anthropic `/v1/messages` SSE streaming driver (Claude Max OAuth + API Key).
+ * Native Anthropic `/v1/messages` SSE streaming driver.
  * @module @nyx-os/llm/drivers/anthropic
  */
 
@@ -11,9 +11,13 @@ import {
   type LlmStreamRequest,
   type ResolvedEndpoint,
 } from '../types.ts'
+import { AnswerOrder, piecesOf } from './provider-parts.ts'
 import { answerLimit, cutOff, openStream, readArguments } from './request.ts'
 
-function attachmentToAnthropicBlock(att: LlmAttachment): Record<string, unknown> {
+type Block = Record<string, unknown>
+interface Message { readonly role: string, readonly content: Block[] }
+
+function attachmentToAnthropicBlock(att: LlmAttachment): Block {
   if (att.kind === 'image') {
     return {
       type: 'image',
@@ -46,68 +50,66 @@ function attachmentToAnthropicBlock(att: LlmAttachment): Record<string, unknown>
   }
 }
 
-export function formatAnthropicMessages(messages: readonly LlmMessage[]): Record<string, unknown>[] {
-  const out: Record<string, unknown>[] = []
-  let lastWasTool = false
+/** Text without a word in it is refused. */
+const wordsBlock = (text: string): Block[] => text.trim() === '' ? [] : [{ type: 'text', text }]
+
+/** An earlier answer, with each block of thinking where it stood. Its signature covers all that came before it. */
+const answerBlocks = (message: LlmMessage): Block[] => piecesOf(message).flatMap(({ text, call, own }) => {
+  if (call !== undefined) return [{ type: 'tool_use', id: call.id, name: call.name, input: call.arguments }]
+  return text === undefined ? [{ ...own }] : wordsBlock(text)
+})
+
+export function formatAnthropicMessages(messages: readonly LlmMessage[]): Message[] {
+  const out: Message[] = []
+  let results: Block[] | undefined
   for (const msg of messages) {
     if (msg.role === 'system') continue
     if (msg.role === 'tool') {
-      const hasAtts = msg.attachments !== undefined && msg.attachments.length > 0
-      const toolContent: unknown = hasAtts
-        ? [
-          { type: 'text', text: msg.content },
-          ...(msg.attachments ?? []).map(attachmentToAnthropicBlock),
-        ]
-        : msg.content
+      const files = (msg.attachments ?? []).map(attachmentToAnthropicBlock)
       const block = {
         type: 'tool_result',
         tool_use_id: msg.toolCallId ?? 'unknown',
-        content: toolContent,
+        content: files.length === 0 ? msg.content : [...wordsBlock(msg.content), ...files],
       }
-      if (lastWasTool && out.length > 0) {
-        const prev = out[out.length - 1] as { content?: Record<string, unknown>[] }
-        if (Array.isArray(prev.content)) {
-          prev.content.push(block)
-          continue
-        }
+      // All results of a step belong into one message.
+      if (results === undefined) {
+        results = []
+        out.push({ role: 'user', content: results })
       }
-      out.push({
-        role: 'user',
-        content: [block],
-      })
-      lastWasTool = true
+      results.push(block)
       continue
     }
-    lastWasTool = false
-    if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
-      const blocks: Record<string, unknown>[] = []
-      if (msg.content.length > 0) {
-        blocks.push({ type: 'text', text: msg.content })
-      }
-      for (const call of msg.toolCalls) {
-        blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.arguments })
-      }
-      out.push({ role: 'assistant', content: blocks })
-      continue
-    }
-    if (msg.role === 'user' && msg.attachments !== undefined && msg.attachments.length > 0) {
-      const blocks: Record<string, unknown>[] = []
-      if (msg.content.length > 0) {
-        blocks.push({ type: 'text', text: msg.content })
-      }
-      for (const att of msg.attachments) {
-        blocks.push(attachmentToAnthropicBlock(att))
-      }
-      out.push({ role: 'user', content: blocks })
-      continue
-    }
-    out.push({ role: msg.role, content: msg.content })
+    results = undefined
+    const content = msg.role === 'assistant' ? answerBlocks(msg) : [...wordsBlock(msg.content), ...(msg.attachments ?? []).map(attachmentToAnthropicBlock)]
+    if (content.length > 0) out.push({ role: msg.role, content })
   }
   return out
 }
 
+const CACHE_MARK = { cache_control: { type: 'ephemeral' } }
+
+/**
+ * Mark where Claude should remember the conversation: at its end, for the next step, and at an earlier message of the
+ * owner. From a mark it looks back only twenty blocks for something that it knows, and a long turn has more.
+ */
+function markForCache(messages: readonly Message[]): Message[] {
+  const questions = messages.flatMap(({ role, content }, index) => role === 'user' && content[0]?.type !== 'tool_result' ? [index] : [])
+  const end = messages.length - 1
+  const marked = new Set([end, questions.findLast(index => index < end)])
+  return messages.map((message, index) => marked.has(index) ? { ...message, content: [...message.content.slice(0, -1), { ...message.content.at(-1), ...CACHE_MARK }] } : message)
+}
+
 /** These think before every answer. How much is set with the effort, and it counts towards the longest answer. */
 const THINKS_FIRST = /claude-(?:fable|mythos|opus|sonnet|haiku)-[5-9]/
+
+/**
+ * Their thinking counts only while everything before it stays the same: the system prompt, the tools and each earlier
+ * message. Within a turn she may find a tool or have an old result shortened, and then the newest models answer 400,
+ * unless they were told to do without the thinking that no longer fits.
+ * https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+ */
+const THINKING = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } }
+const THINKING_BETA = 'thinking-binding-controls-2026-08-01'
 
 export function buildAnthropicPayload(
   endpoint: ResolvedEndpoint,
@@ -121,28 +123,32 @@ export function buildAnthropicPayload(
   const systemField = sysParts.length === 0
     ? undefined
     : cacheEnabled
-      ? [{ type: 'text', text: sysParts.join('\n\n'), cache_control: { type: 'ephemeral' } }]
+      ? [{ type: 'text', text: sysParts.join('\n\n'), ...CACHE_MARK }]
       : sysParts.join('\n\n')
   const toolsField = req.tools !== undefined && req.tools.length > 0
     ? req.tools.map((t, idx, arr) => ({
       name: t.name,
       description: t.description,
       input_schema: t.inputSchema,
-      ...(cacheEnabled && idx === arr.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
+      ...(cacheEnabled && idx === arr.length - 1 ? CACHE_MARK : {}),
     }))
     : undefined
 
   const thinksFirst = THINKS_FIRST.test(endpoint.model)
   const effort = req.reasoningEffort ?? (req.purpose === 'auxiliary' ? 'low' : undefined)
+  const messages = formatAnthropicMessages(req.messages)
 
   return {
     model: endpoint.model,
     max_tokens: answerLimit(endpoint, req) ?? (thinksFirst ? 32_000 : 8192),
     stream: true,
-    messages: formatAnthropicMessages(req.messages),
+    // A single question, such as for notes, never comes back, and remembering it would only cost more.
+    messages: cacheEnabled && (req.purpose !== 'auxiliary' || toolsField !== undefined) ? markForCache(messages) : messages,
+    ...(thinksFirst ? { thinking: THINKING } : {}),
     ...(thinksFirst && effort !== undefined ? { output_config: { effort } } : {}),
     ...(systemField === undefined ? {} : { system: systemField }),
-    ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+    // The models that think first refuse it.
+    ...(req.temperature !== undefined && !thinksFirst ? { temperature: req.temperature } : {}),
     ...(toolsField === undefined ? {} : { tools: toolsField }),
   }
 }
@@ -163,6 +169,7 @@ export async function* streamAnthropic(
   }
 
   const payload = buildAnthropicPayload(endpoint, req)
+  if (payload.thinking !== undefined) headers['anthropic-beta'] = [headers['anthropic-beta'], THINKING_BETA].filter(Boolean).join(',')
   const url = `${endpoint.baseUrl.replace(/\/+$/, '')}/v1/messages`
   const answer = await openStream(endpoint, req, url, headers, payload)
 
@@ -172,6 +179,8 @@ export async function* streamAnthropic(
   let cacheWriteTokens = 0
   let stopReason: string | undefined
   const activeTools = new Map<number, { id: string; name: string; jsonBuf: string }>()
+  const thoughts = new Map<number, { thinking: string; signature: string }>()
+  const order = new AnswerOrder()
 
   for await (const raw of answer.lines()) {
     if (raw === '[DONE]') break
@@ -197,14 +206,22 @@ export async function* streamAnthropic(
       cacheWriteTokens = msg?.usage?.cache_creation_input_tokens ?? cacheWriteTokens
     } else if (type === 'content_block_start') {
       const idx = typeof event.index === 'number' ? event.index : 0
-      const block = event.content_block as { type?: string; id?: string; name?: string } | undefined
+      const block = event.content_block as { type?: string; id?: string; name?: string; data?: string } | undefined
+      if (block?.type === 'thinking') thoughts.set(idx, { thinking: '', signature: '' })
+      if (block?.type === 'redacted_thinking') order.block({ type: 'redacted_thinking', data: block.data ?? '' })
       if (block?.type === 'tool_use' && block.id !== undefined && block.name !== undefined) {
         activeTools.set(idx, { id: block.id, name: block.name, jsonBuf: '' })
       }
     } else if (type === 'content_block_delta') {
       const idx = typeof event.index === 'number' ? event.index : 0
-      const delta = event.delta as { type?: string; text?: string; thinking?: string; partial_json?: string } | undefined
+      const delta = event.delta as { type?: string; text?: string; thinking?: string; partial_json?: string; signature?: string } | undefined
+      const thought = thoughts.get(idx)
+      if (thought !== undefined) {
+        thought.thinking += delta?.thinking ?? ''
+        thought.signature += delta?.signature ?? ''
+      }
       if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
+        order.words(delta.text)
         yield { type: 'text-delta', delta: delta.text }
       } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
         yield { type: 'thinking-delta', delta: delta.thinking }
@@ -217,9 +234,13 @@ export async function* streamAnthropic(
       }
     } else if (type === 'content_block_stop') {
       const idx = typeof event.index === 'number' ? event.index : 0
+      const thought = thoughts.get(idx)
+      // Usually its text is empty. The signature holds the reasoning.
+      if (thought !== undefined && thought.signature !== '') order.block({ type: 'thinking', ...thought })
       const slot = activeTools.get(idx)
       if (slot !== undefined) {
         activeTools.delete(idx)
+        order.call(slot.id)
         yield { type: 'tool-call', call: { id: slot.id, name: slot.name, ...readArguments(slot.jsonBuf) } }
       }
     } else if (type === 'message_delta') {
@@ -232,6 +253,7 @@ export async function* streamAnthropic(
 
   if (stopReason === undefined) throw cutOff(endpoint)
 
+  yield* order.events(endpoint)
   yield {
     type: 'usage',
     usage: {

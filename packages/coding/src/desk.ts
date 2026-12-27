@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import type { ToolOutcome } from '@nyx-os/kernel'
 import { NotSignedInError, type AgentStep, type CodingAgent, type ProgramCall, type ProgramLine } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
+import type { Pass } from './key-door.ts'
 import { folderThere, landWork, needParcel, packProject, packUpThere, unpackThere } from './parcel.ts'
 import type { CodingStore } from './store.ts'
 import type { CodingJob } from './types.ts'
@@ -34,6 +35,8 @@ export interface DeskDoors {
   readonly workspace: Workspace
   /** What the owner gave for this agent, or nothing when they signed in with its own program. */
   readonly keyOf: (agent: CodingAgent) => string
+  /** Put a token in the place of the key for one job. Undefined for an agent that can only take the key itself. */
+  readonly lend: (agent: CodingAgent, key: string) => Pass | undefined
   /** The agent didn't know them, so whatever was noted about a sign-in is over. */
   readonly signedOut: (agent: CodingAgent) => void
   /** Hold one step of an agent against the owner's rules, and ask them where those say so. */
@@ -145,7 +148,7 @@ export class CodingDesk {
   }
 
   private async work(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean, running: Running): Promise<Pick<CodingJob, 'state' | 'report' | 'branch' | 'changed' | 'note' | 'usd'>> {
-    const { store, workspace, keyOf, ask, spend, signedOut } = this.doors
+    const { store, workspace, keyOf, lend, ask, spend, signedOut } = this.doors
     const { signal } = running.stop
     const programs = new Set<ProgramLine>()
     const start = async (program: ProgramCall): Promise<ProgramLine> => {
@@ -190,6 +193,7 @@ export class CodingDesk {
     const key = keyOf(agent)
     let state: CodingJob['state'] = 'failed'
     let isAtWork = false
+    let pass: Pass | undefined
     try {
       let folder: string | undefined
       if (isNew) {
@@ -202,8 +206,9 @@ export class CodingDesk {
         folder = await folderThere(start, job.id, signal)
         if (folder === undefined) throw new Error('Its copy of the project is gone, because it is too old or was removed. Start a new job.')
       }
+      pass = lend(agent, key)
       const session = await agent.open({
-        folder, key, start, usd: limits.usd,
+        folder, key: pass?.token ?? key, keyAddress: pass?.address ?? '', start, usd: limits.usd,
         heard: (event) => {
           isBusy = true
           if (event.is === 'says') { report = ((isStep ? '' : report) + event.text).slice(-MOST_WORDS); isStep = false; running.now = report.slice(-300) }
@@ -246,6 +251,7 @@ export class CodingDesk {
         ? `${agent.name} doesn't know the owner (any more). They sign in again in the app under Settings, Coding agents.`
         : `${agent.name} ${isAtWork ? 'broke off' : 'could not start'}: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
+      pass?.close()
       clearInterval(clock)
       signal.removeEventListener('abort', onStop)
       over.abort()

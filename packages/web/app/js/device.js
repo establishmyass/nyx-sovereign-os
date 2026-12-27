@@ -11,7 +11,7 @@ addEventListener('appinstalled', () => { offer = undefined; dispatchEvent(new Ev
 const isDesktopApp = navigator.userAgent.includes('NyxDesktop')
 /** The Android app has settings of its own, for what belongs to the phone. */
 export const phoneApp = window.nyxAndroid
-export const isInstalled = () => matchMedia('(display-mode: standalone)').matches || isDesktopApp || phoneApp !== undefined
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || isDesktopApp || phoneApp !== undefined
 const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !isDesktopApp
 
 /** Alerts on this device. */
@@ -64,7 +64,7 @@ export function alertRows(isClosed) {
     const { isOn, why } = await pushState()
     if (isClosed()) return
     el.replaceChildren(why === undefined
-      ? switchRow({ title: 'Alerts on this device', on: isOn, change: async (on) => { try { await setPush(on) } finally { await show() } } })
+      ? switchRow({ title: 'Alerts on this device', sub: 'The maker of your browser passes them on. They are locked, so only this device can read them.', on: isOn, change: async (on) => { try { await setPush(on) } finally { await show() } } })
       : row({ title: 'Alerts on this device', sub: why }), isOn ? row({ title: 'Send a test alert', onclick: () => call('/api/push/test', {}).then(({ sent }) => toast(sent === 0 ? 'The alert could not be sent.' : 'An alert is on its way.'), say) }) : '')
   }
   void show()

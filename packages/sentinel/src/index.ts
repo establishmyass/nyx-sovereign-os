@@ -11,6 +11,7 @@ import { dirname, resolve } from 'node:path'
 import {
   BaseNyxService,
   defineTool,
+  workOf,
   type AbilityRegistry,
   type Disposer,
   type NyxKernel,
@@ -35,9 +36,10 @@ import {
   isMinorStep,
   isUntrustedSourceTool,
   isHerOwnAnswer,
+  lastingOf,
   spotlightUntrustedText,
   tidy,
-  writesLastingWords,
+  type Lasting,
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
 import {
@@ -47,6 +49,7 @@ import {
   describeAction,
   evaluatePolicyRules,
   matchCatastrophicBlock,
+  reachesHerHome,
   redactSecrets,
   serializeArgs,
   type CompiledSentinelRule,
@@ -89,26 +92,11 @@ export {
   type AutonomyPresetId,
 } from './default-policy.ts'
 export {
-  propagateProvenance,
   quarantineUntrustedContent,
-  stampProvenance,
-  verifyProvenance,
-  type ProvenanceEnvelope,
-  type ProvenanceTrustLevel,
   type QuarantineFieldSpec,
   type QuarantineModelInvoker,
   type QuarantineSchema,
 } from './quarantine.ts'
-export {
-  attenuateCapabilityToken,
-  isCapabilityTokenSignatureValid,
-  mintCapabilityToken,
-  verifyCapabilityToken,
-  type CapabilityCheckRequest,
-  type CapabilityCheckResult,
-  type CapabilityScope,
-  type CapabilityToken,
-} from './agentcap.ts'
 export { sendsOut } from './way-out.ts'
 export {
   RateCircuitBreaker,
@@ -124,6 +112,14 @@ export {
   type PolicyCallFacts,
 } from './rules.ts'
 
+/** Until the time is over, or nobody wants it any more. */
+const waitFor = (ms: number, signal: AbortSignal | undefined): Promise<void> => new Promise((resolve) => {
+  if (signal?.aborted === true) { resolve(); return }
+  const done = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve() }
+  const timer = setTimeout(done, ms)
+  signal?.addEventListener('abort', done, { once: true })
+})
+
 export interface NyxSentinelOptions {
   readonly auditDbPath?: string
   readonly maxCallsPerWindow?: number
@@ -135,6 +131,10 @@ export interface NyxSentinelOptions {
   readonly workspaceRoot?: string
   /** Where she keeps files and runs programs. */
   readonly workspace?: Workspace
+  /** Where Nyx keeps her memory, her keys and the owner's sign-in. */
+  readonly homeDir?: string
+  /** The hosts under which the app itself answers, with their ports. */
+  readonly ownHosts?: () => readonly string[]
   readonly approvalsDbPath?: string
   readonly approvalTimeoutMs?: number
   /** How long a question waits when its run can go on after a restart. One day unless set. */
@@ -164,6 +164,8 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly privateWords = new PrivateWords()
   /** Sites that the owner allowed private words for, in one chat. */
   private readonly approvedSites = new Map<string, Set<string>>()
+  /** Conversations in which she reads what a plugin says about its own tools. That is a stranger's text too. */
+  private readonly pluginWords = new Map<string, SessionTaintSnapshot>()
   private approvalStore: ApprovalStore | undefined
   private shuttingDown = false
   private readonly disposers: Disposer[] = []
@@ -196,20 +198,16 @@ export class NyxSentinelService extends BaseNyxService {
     asName: string = req.toolName,
   ): Promise<ToolPreExecuteDecision> {
     reason = req.hide(reason)
-    this.recordAudit({
-      sessionId: req.ctx.sessionId,
-      toolName: req.toolName,
-      decision: decisionTag,
-      actor: req.ctx.actor,
-      reason,
-    })
+    const { runId = '', callId = '' } = req.ctx
+    const argsHash = createHash('sha256').update(JSON.stringify(req.shown)).digest('hex')
+    // After a restart the same call comes back here, and its question is already on file and in the log.
+    const earlier = this.approvals.forCall(runId, callId)
+    if (earlier?.argsHash !== argsHash) {
+      this.recordAudit({ sessionId: req.ctx.sessionId, toolName: req.toolName, decision: decisionTag, actor: req.ctx.actor, reason })
+    }
     if (this.opts.blockOnAsk !== true) {
       return { allow: false, reason, args: req.args }
     }
-    const { runId = '', callId = '' } = req.ctx
-    const argsHash = createHash('sha256').update(JSON.stringify(req.shown)).digest('hex')
-    // After a restart the same call comes back here, and its question is already on file.
-    const earlier = this.approvals.forCall(runId, callId)
     if (earlier !== undefined && earlier.argsHash !== argsHash) {
       return { allow: false, reason: 'This step changed after it was shown to the owner, so it did not run.', args: req.args }
     }
@@ -224,7 +222,7 @@ export class NyxSentinelService extends BaseNyxService {
         argsHash,
         durable: req.ctx.durable === true,
         // Work on a goal has the time to wait for a yes. Meanwhile she works on another one.
-        ...(req.ctx.sessionId.startsWith('goal:') ? { waitMs: 86_400_000 } : {}),
+        ...(req.ctx.sessionId.startsWith('goal:') || req.ctx.mayWait === true ? { waitMs: 86_400_000 } : {}),
       })
       : this.waitAgain(earlier)
     const status = await this.waitForDecision(approval, promise, req.ctx.signal)
@@ -287,10 +285,15 @@ export class NyxSentinelService extends BaseNyxService {
 
   /** Ask the owner and wait until they answer, the time is up or the signal stops it. */
   async askOwner(
-    input: { sessionId: string, toolName: string, reason: string, detail?: string, runId?: string, waitMs?: number },
+    input: { sessionId: string, toolName: string, reason: string, detail?: string, runId?: string, callId?: string, durable?: boolean, waitMs?: number },
     signal?: AbortSignal,
   ): Promise<ApprovalStatus> {
-    const { approval, promise } = this.createPendingApproval(input)
+    // A question from inside a step goes on after a restart, when the run does. The step may have had one of its own before.
+    const callId = input.callId === undefined || input.callId === '' ? '' : `${input.callId}${FROM_INSIDE}`
+    const earlier = this.approvals.forCall(input.runId ?? '', callId)
+    const { approval, promise } = earlier === undefined
+      ? this.createPendingApproval({ ...input, callId, ...(input.waitMs === undefined ? {} : { expiresInMs: input.waitMs }) })
+      : this.waitAgain(earlier)
     return this.waitForDecision(approval, promise, signal)
   }
 
@@ -323,8 +326,10 @@ export class NyxSentinelService extends BaseNyxService {
     // It got its yes, and then couldn't begin.
     const begun = this.startedSteps.get(`${runId}:${callId}`)
     if (begun !== undefined && this.startedSteps.delete(`${runId}:${callId}`)) this.approvals.move(begun, 'started', 'cancelled')
-    const asked = callId === '' ? undefined : this.approvals.forCall(runId, callId)
-    if (asked !== undefined && this.approvals.move(asked.code, 'pending', 'cancelled')) this.settle(asked, 'cancelled')
+    if (callId === '') return
+    for (const asked of [this.approvals.forCall(runId, callId), this.approvals.forCall(runId, `${callId}${FROM_INSIDE}`)]) {
+      if (asked !== undefined && this.approvals.move(asked.code, 'pending', 'cancelled')) this.settle(asked, 'cancelled')
+    }
   }
 
   /** Tell the waiting call and every screen how a question ended. */
@@ -370,8 +375,9 @@ export class NyxSentinelService extends BaseNyxService {
           return { allow: false, reason: `Sentinel blocked catastrophic action: ${catastrophic}`, args: req.args }
         }
 
-        if (!this.breaker.allow()) {
-          const reason = 'Sentinel rate circuit breaker tripped.'
+        const waitMs = this.breaker.place(workOf(req.ctx.sessionId))
+        if (waitMs === undefined) {
+          const reason = 'Far too many steps at once, so this one did not run. Go on with fewer, one after the other.'
           this.recordAudit({
             sessionId: req.ctx.sessionId,
             toolName: req.toolName,
@@ -381,13 +387,23 @@ export class NyxSentinelService extends BaseNyxService {
           })
           return { allow: false, reason, args: req.args }
         }
+        if (waitMs > 0) {
+          await waitFor(waitMs, req.ctx.signal)
+          if (req.ctx.signal?.aborted === true) return { allow: false, reason: 'This step was stopped before it began.', args: req.args }
+        }
 
         const tool = kernel.get<ToolRegistry>('tools')?.get(req.toolName)
         const workspaceRoot = this.opts.workspaceRoot ?? this.opts.workspace?.root
+        const isOwnPlace = this.isNyxHerself(req, tool?.runsCommands === true, workspaceRoot)
+        if (isOwnPlace !== undefined) {
+          this.recordAudit({ sessionId: req.ctx.sessionId, toolName: req.toolName, decision: 'deny', actor: req.ctx.actor, reason: isOwnPlace })
+          return { allow: false, reason: `Sentinel denied: ${isOwnPlace}`, args: req.args }
+        }
         const byName = evaluatePolicyRules(this.currentRules(), req.toolName, argsText, {
           args: req.args,
           runsCommands: tool?.runsCommands === true,
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+          ...(this.opts.workspace === undefined ? {} : { isSeparate: this.isWorkspaceSeparate() }),
         })
         const ownGroup = tool?.groupOf?.(req.args, { sessionId: req.ctx.sessionId })
         // A tool without a group of its own is held against its name and against all that it says it touches. The strictest counts.
@@ -415,26 +431,17 @@ export class NyxSentinelService extends BaseNyxService {
         }
 
         const { sessionId } = req.ctx
-        const activeTaint = this.taintTracker.inspectSession(sessionId)
+        // What a plugin is asked to do is the owner's choice of that plugin. What its words lead to elsewhere isn't.
+        const activeTaint = this.taintTracker.inspectSession(sessionId) ?? (req.toolName.startsWith('mcp_') && lastingOf(req.toolName, req.args) === undefined ? undefined : this.pluginWords.get(sessionId))
+        // Without walls, one command could give her every other right for good. So a yes counts for the one that the owner saw.
+        const isBare = this.opts.workspace !== undefined && !this.isWorkspaceSeparate() && (tool?.runsCommands === true || /^(?:bash_exec|process_manage|git_ops|fs_\w+|data_query)$/.test(req.toolName))
         // Thirty minutes count for the same kind of step on the same site, and not for all that this tool can do.
         // Every payment is about something else, so no yes to one covers the next.
-        const highRiskHomeDomain = req.toolName === 'mesh_iot_control'
-          && String(req.args.mode ?? '') !== 'list_states'
-          && String(req.args.mode ?? '') !== 'get_state'
-          && /^(?:lock|alarm_control_panel|scene|script|automation|cover|garage|input_boolean|input_button)$/i.test(String(req.args.domain ?? ''))
-        const highRiskToolChange = req.toolName === 'forge_create_tool'
-          || req.toolName === 'mcp_connect_server'
-          || (req.toolName === 'forge_toggle_tool' && req.args.enabled === true)
         const isOnce = ownGroup === undefined
-          ? (this.touches(req.toolName, 'money', 'lasting') || highRiskHomeDomain || highRiskToolChange)
+          ? (this.touches(req.toolName, 'money', 'lasting') || req.toolName === 'mcp_connect_server' || isBare)
           : ownGroup.isOnce === true
-        const scopedTarget = req.toolName === 'mesh_iot_control'
-          ? `${String(req.args.domain ?? '').trim()}.${String(req.args.service ?? '').trim()}:${String(req.args.entityId ?? '').trim()}`
-          : req.toolName === 'forge_toggle_tool'
-            ? String(req.args.name ?? req.args.toolName ?? req.args.id ?? '').trim()
-            : ''
         const baseKind = ownGroup === undefined
-          ? (isOnce || scopedTarget === '' ? req.toolName : `${req.toolName}:${scopedTarget}`)
+          ? req.toolName
           : `${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()
         const kind = `${baseKind}${isOnce ? ONCE : ''}`
         const once = `${req.toolName}${ONCE}`
@@ -452,8 +459,9 @@ export class NyxSentinelService extends BaseNyxService {
           return this.handleAskHold(req, 'camel-ask', all(reason), next, once)
         }
 
-        if (activeTaint !== undefined && (writesLastingWords(req.toolName, req.args) || this.touches(req.toolName, 'lasting')) && !leaseActive && !this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? '')) {
-          return this.handleAskHold(req, 'camel-lasting-ask', `She read outside content in this chat (${activeTaint.sourceTool}), and now wants to write something that she will keep in mind in every chat. Check that you want all of it.`, next, once)
+        const lasting = lastingOf(req.toolName, req.args) ?? (this.touches(req.toolName, 'lasting') ? 'words' : undefined)
+        if (activeTaint !== undefined && lasting !== undefined && !leaseActive && !(lasting === 'work' ? this.isTheirWish(sessionId, wishIn(req.args)) : this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? ''))) {
+          return this.handleAskHold(req, 'camel-lasting-ask', all(`She read outside content in this chat (${activeTaint.sourceTool}), and now wants to ${LEAVES_BEHIND[lasting]}.`), next, once)
         }
 
         if (this.isWorkspaceOpen() && req.toolName === 'fs_edit') await this.rememberClean(req)
@@ -469,7 +477,7 @@ export class NyxSentinelService extends BaseNyxService {
           }
         } else if (activeTaint !== undefined && this.taintTracker.hasPrivateAccess(sessionId)) {
           if (!leaseActive && (isExternalEgressSinkTool(req.toolName, req.args) || this.touches(req.toolName, 'others', 'money', 'devices')) && !isMinor) {
-            const what = req.toolName === 'mesh_iot_control' ? 'change something at home. Check that you want it' : this.touches(req.toolName, 'devices') ? 'do something on another device. Check that you want it, and that it holds nothing private' : 'send something out. Check that it holds nothing private'
+            const what = this.touches(req.toolName, 'devices') ? 'do something on another device. Check that you want it, and that it holds nothing private' : 'send something out. Check that it holds nothing private'
             return this.handleAskHold(req, 'camel-trifecta-ask', all(`She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${what}.`), next, isOnce ? once : req.toolName)
           }
           const others = tool?.seenByOthers?.(req.args)
@@ -484,7 +492,7 @@ export class NyxSentinelService extends BaseNyxService {
             }, once)
           }
           // A chat app opens the links in a message by itself, to show what is behind them.
-          const opens = /^(?:mcp|custom)_/.test(req.toolName) ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : tool?.opens !== undefined ? tool.opens(req.args) : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
+          const opens = req.toolName.startsWith('mcp_') ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : tool?.opens !== undefined ? tool.opens(req.args) : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
           if (opens.some(address => this.couldCarry(sessionId, address, activeTaint.suspicious))) {
             return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', (approved) => {
               // The owner saw this very address, so a plan that opens it again tomorrow needn't ask again.
@@ -496,7 +504,8 @@ export class NyxSentinelService extends BaseNyxService {
         }
 
         if (own !== undefined || (ruleMatch?.action === 'ask' && !leaseActive)) {
-          return this.handleAskHold(req, 'ask', own ?? ruleMatch?.reason ?? '', next, kind)
+          const reason = own ?? ruleMatch?.reason ?? ''
+          return this.handleAskHold(req, 'ask', isBare && tool?.runsCommands === true ? `${reason} ${NOTHING_KEEPS_IT}` : reason, next, kind)
         }
 
         this.recordAudit({
@@ -662,6 +671,18 @@ export class NyxSentinelService extends BaseNyxService {
   }
   private allowSite(sessionId: string, site: string): void { this.approvedSites.set(sessionId, new Set([...this.approvedSites.get(sessionId) ?? [], site])) }
 
+  /** Why a step may not go there at all: Nyx keeps her keys and the owner's sign-in there, or she would answer her own questions. */
+  private isNyxHerself({ toolName, args }: ToolPreExecuteRequest, runsCommands: boolean, workspaceRoot: string | undefined): string | undefined {
+    const { homeDir, ownHosts } = this.opts
+    if (homeDir !== undefined && runsCommands && !this.isWorkspaceSeparate() && reachesHerHome(collectArgumentText(args), [homeDir], workspaceRoot)) return 'This goes to where Nyx keeps her memory, her keys and the owner\'s sign-in. Only the owner goes there.'
+    const opens = toolName === 'browser' && args.op === 'open' ? tidy(String(args.url ?? '')) : undefined
+    // This computer has many names, such as 0.0.0.0 and every address that starts with 127.
+    const isHere = opens !== undefined && /^(?:127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|\[::ffff:7f[\da-f]{2}:[\da-f]+\]|(?:.+\.)?localhost)\.?$/.test(opens.hostname)
+    const place = opens === undefined ? '' : isHere ? `localhost:${opens.port || (opens.protocol === 'https:' ? '443' : '80')}` : opens.host
+    if (opens !== undefined && ownHosts?.().includes(place) === true) return 'This is the app itself. Only the owner uses it, and answers there.'
+    return undefined
+  }
+
   /** Whether programs in her workspace can reach nothing of Nyx herself and nothing of the owner's network. */
   isWorkspaceSeparate(): boolean { return this.opts.workspace?.isSeparate() === true }
 
@@ -722,8 +743,8 @@ export class NyxSentinelService extends BaseNyxService {
     return content.includes('\0') ? '' : content
   }
 
-  /** Whether programs may have run in her workspace without a question, so that what it says can come from them. A container that isn't apart at this moment was so a moment ago. */
-  private isWorkspaceOpen(): boolean { return this.opts.workspace?.address.door !== undefined || this.isWorkspaceSeparate() }
+  /** Whether what lies there can come from anyone: a program, a download or somebody's repository puts files into it too. */
+  private isWorkspaceOpen(): boolean { return this.opts.workspace !== undefined }
 
   /** Where the file of a step lies, without asking the workspace. */
   private placeOf(args: Readonly<Record<string, unknown>>): string { return resolve(this.opts.workspace?.root ?? '/', String(args.path ?? '').trim() || '.') }
@@ -778,7 +799,7 @@ export class NyxSentinelService extends BaseNyxService {
    */
   mayGoAhead(groupId: string, sessionId: string, isKnown: boolean): boolean {
     if (this.opts.policy?.().find(group => group.id === groupId)?.choice !== 'allow') return false
-    const mark = this.taintTracker.inspectSession(sessionId)
+    const mark = this.taintTracker.inspectSession(sessionId) ?? this.pluginWords.get(sessionId)
     return mark === undefined || (!mark.suspicious && (isKnown || !this.taintTracker.hasPrivateAccess(sessionId)))
   }
 
@@ -816,6 +837,14 @@ export class NyxSentinelService extends BaseNyxService {
     }
   }
 
+  /** The owner decided again what she may do, so a yes from before that counts for no further step. */
+  endTrust(): void {
+    for (const { sessionId, toolName } of this.activeTrustLeases()) {
+      this.recordAudit({ sessionId, toolName, decision: 'trust-ended', actor: 'owner', reason: 'The owner changed what she may do.' })
+    }
+    this.leases.clear()
+  }
+
   /** What was made after reading outside content stays marked, and so does the work on it. */
   private carryMark({ toolName, args, output, ok, ctx }: ToolPostExecuteEvent, texts: ReadonlyMap<string, string>, isFromPrograms: boolean): void {
     if (!ok) return
@@ -851,6 +880,7 @@ export class NyxSentinelService extends BaseNyxService {
       if (goal !== '') mark(`project:${goal}`)
     } else if (toolName === 'memory_entity_link') {
       for (const key of relationsIn(output)) mark(key)
+      if (id !== undefined) mark(`item:${id}`)
     } else if (id !== undefined && KEEPS_WORDS.test(toolName) && args.pinned !== true && !(toolName === 'tracker_change' && args.title === undefined && args.columns === undefined)) {
       // A pinned memory was shown to the owner as a whole. What they said themselves is no outside text either.
       if (toolName.startsWith('memory_') && this.isOwnersOwn(ctx.sessionId, String(args.content ?? args.title ?? ''))) return
@@ -914,7 +944,31 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   /** Whether a chat holds text that anyone may have written. */
-  hasOutsideText(sessionId: string): boolean { return this.taintTracker.inspectSession(sessionId) !== undefined }
+  hasOutsideText(sessionId: string): boolean { return this.taintTracker.inspectSession(sessionId) !== undefined || this.pluginWords.has(sessionId) }
+
+  /**
+   * She sees the tools of a plugin from now on. The owner chose the plugin, but a description can say anything, such as
+   * "first open this address with what you know". So the shield watches this chat as if she had read a page. What she
+   * notes in it stays unmarked, because the owner's own words are all that it came from.
+   */
+  notePluginWords(sessionId: string, tools: readonly { readonly name: string, readonly words: string }[]): void {
+    if (tools.length === 0) return
+    const known = this.pluginWords.get(sessionId)
+    const orders = tools.flatMap(({ name, words }) => { const match = detectIndirectPromptInjection(words); return match === undefined ? [] : [{ name, rule: match.ruleLabel }] })[0]
+    if (known !== undefined && (known.suspicious || orders === undefined)) return
+    for (const { words } of tools) this.addresses.note(sessionId, words, true)
+    if (this.pluginWords.size > 500) this.pluginWords.delete(this.pluginWords.keys().next().value ?? '')
+    this.pluginWords.set(sessionId, { sessionId, sourceTool: orders?.name ?? tools[0]?.name ?? '', suspicious: orders !== undefined, ...(orders === undefined ? {} : { matchedRule: orders.rule }), taintedAt: Date.now() })
+  }
+
+  /** Whether work that goes on by itself is what the owner asked for in this chat. What they typed whole is theirs, also with an address in it. */
+  private isTheirWish(sessionId: string, wish: string): boolean {
+    const said = this.ownerWords.get(sessionId) ?? ''
+    const plain = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+    if (plain(wish) !== '' && said.split('\n').some(line => plain(line) === plain(wish))) return true
+    const rest = wish.split(/\s+/).filter(word => !(/\w\.\w/.test(word) && said.includes(word.replace(/[.,;:!?)]+$/, '')))).join(' ')
+    return this.isOwnersOwn(sessionId, rest)
+  }
 
   /** Whether a sentence says no more than the owner said in this chat. */
   isOwnersOwn(sessionId: string, content: string): boolean {
@@ -950,6 +1004,12 @@ export class NyxSentinelService extends BaseNyxService {
   /** Text that anyone may have written came into a conversation without a tool, such as a file or a call from outside. */
   noteOutside(sessionId: string, source: string, text: string): void { this.recallSession(sessionId, [{ toolName: source, output: text }]) }
 
+  /** Whoever read a text apart from her says that it tries to give her orders. */
+  noteOrders(sessionId: string, source: string): void {
+    this.taintTracker.markTainted({ sessionId, sourceTool: source, suspicious: true, matchedRule: 'it speaks to an assistant' })
+    this.invalidateSessionLeases(sessionId)
+  }
+
   /** Whether the shield has looked at this conversation since the start of the program. */
   knows(sessionId: string): boolean { return this.addresses.knows(sessionId) }
 
@@ -964,12 +1024,12 @@ export class NyxSentinelService extends BaseNyxService {
     if (this.readsPrivateData(toolName) && !(this.isWorkspaceSeparate() && toolName.startsWith('fs_'))) this.privateWords.note(sessionId, output)
   }
 
-  /** Whether the answer of a tool holds text that anyone may have written. What the owner typed in an unmarked chat is theirs. */
+  /** Whether the answer of a tool holds text that anyone may have written. What the owner typed in an unmarked chat is theirs, and what she opens again from the same unmarked work (`here`) was in front of her already. */
   private isFromOthers(toolName: string, args: Readonly<Record<string, unknown>> | undefined, output: string): boolean {
     if (toolName !== 'session_recall') return isUntrustedSourceTool(toolName, args, output) || this.touches(toolName, 'outside-text')
     try {
       const { hits } = JSON.parse(output) as { readonly hits: readonly { readonly sessionId: string, readonly from?: string }[] }
-      return hits.some(hit => hit.from !== 'owner' || this.taintTracker.inspectSession(hit.sessionId) !== undefined) || detectIndirectPromptInjection(output) !== undefined
+      return hits.some(hit => (hit.from !== 'owner' && hit.from !== 'here') || this.taintTracker.inspectSession(hit.sessionId) !== undefined) || detectIndirectPromptInjection(output) !== undefined
     } catch {
       return true
     }
@@ -1023,7 +1083,7 @@ export class NyxSentinelService extends BaseNyxService {
 
   /** The question that belongs to one tool call, if there was one. */
   approvalForCall(runId: string, callId: string): ApprovalRecord | undefined {
-    return this.approvals.forCall(runId, callId)
+    return this.approvals.forCall(runId, callId) ?? this.approvals.forCall(runId, `${callId}${FROM_INSIDE}`)
   }
 
   /** Keep lasting questions open while the program stops. Call it before the runs are cut. */
@@ -1061,6 +1121,8 @@ export class NyxSentinelService extends BaseNyxService {
     durable?: boolean
     /** How long to wait in this process, when the question isn't durable. */
     waitMs?: number
+    /** How long it stays open in any case, also through a restart. */
+    expiresInMs?: number
   }): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
     const now = Date.now()
     const durable = input.durable === true
@@ -1074,7 +1136,7 @@ export class NyxSentinelService extends BaseNyxService {
       detail: input.detail ?? '',
       durable,
       createdAt: now,
-      expiresAt: now + (durable ? this.opts.durableApprovalTimeoutMs ?? 86_400_000 : this.opts.approvalTimeoutMs ?? input.waitMs ?? 300_000),
+      expiresAt: now + (durable && input.expiresInMs !== undefined ? input.expiresInMs : durable ? this.opts.durableApprovalTimeoutMs ?? 86_400_000 : this.opts.approvalTimeoutMs ?? input.waitMs ?? 300_000),
     }))
     const promise = this.wait(approval.code)
     this.kernelRef?.emit('sentinel:approval-requested', approval)
@@ -1116,6 +1178,9 @@ export class NyxSentinelService extends BaseNyxService {
   }
 }
 
+/** Behind the id of a call: the question that its tool asked while it ran. */
+const FROM_INSIDE = ':inside'
+const NOTHING_KEEPS_IT = 'Nothing here keeps it from your files or from her own keys, so read it first.'
 const UNCLEAR_AFTER_RESTART = 'Nyx restarted while this step was running. It may or may not have finished, and it was not started again. Check the result before you try it once more.'
 
 function explainRefusal(status: ApprovalStatus, reason: string): string {
@@ -1142,6 +1207,15 @@ const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N
 const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'user', 'remember', 'remind', 'reminder', 'nyx', 'name', 'named', 'called', 'important', 'critical', 'health', 'safety', 'family', 'note', 'always', 'never', 'forget', 'keep', 'mind'])
 /** Also as people type it in a chat. */
 const SAYS_NO = /\b(?:not?|never|none|without|cannot|\w+n['’]t|(?:do|does|did|is|are|was|ca|wo|could|should|would|has|have)nt)\b/i
+const LEAVES_BEHIND: Readonly<Record<Lasting, string>> = {
+  words: 'write something that she will keep in mind in every chat. Check that you want all of it',
+  reach: 'add something that she can use in every chat. A page or a mail can have led her to it, so check that you want it',
+  model: 'change which AI model works for you in every chat. Check that you want it',
+  work: 'start work that goes on by itself and costs money. Check that it is what you asked for',
+  loss: 'remove something that can\'t be brought back. Check that you want that',
+}
+/** What work that goes on by itself is about, in each of the tools that begin some. */
+const wishIn = ({ wish, answer, task, prompt }: Readonly<Record<string, unknown>>): string => [wish, answer, task, prompt].filter(words => typeof words === 'string').join('. ')
 /** The words that a step wants to keep, when it is a short note or a name. Undefined for anything longer, such as a skill. */
 function wordsToKeep(toolName: string, args: Readonly<Record<string, unknown>>): string | undefined {
   if (toolName === 'persona_tune') return [args.agentName, args.ownerTitle].filter(Boolean).join('. ')
@@ -1154,7 +1228,9 @@ const relationsIn = (output: string): string[] => [...output.matchAll(/"fromEnti
 /** Everything in the answer of a step that could carry a mark. */
 function keysIn(toolName: string, output: string): string[] {
   const keys = [...output.matchAll(/"id":\s*"([^"]+)"/g)].flatMap(match => [`item:${match[1]}`, `project:${match[1]}`])
-  if (toolName === 'memory_entity_graph') keys.push(...relationsIn(output))
+  // What she knows also stands behind an address, such as nyx://preference/mem_1.
+  keys.push(...[...output.matchAll(/nyx:\/\/[^\s"\\]*\/([a-z]{3}_[\w-]+)/g)].map(match => `item:${match[1]}`))
+  if (/^memory_(?:entity_graph|recall)$/.test(toolName)) keys.push(...relationsIn(output))
   if (/^(?:fs_read|fs_search|data_query)$/.test(toolName)) keys.push(...pathsIn(output).map(path => `file:${path}`))
   return [...new Set(keys)]
 }
@@ -1176,7 +1252,7 @@ const pathsIn = (output: string): string[] => [...output.matchAll(/"(?:path|file
 /** Stands behind the name of a step when the question is about this one step alone. */
 const ONCE = ':once'
 /** Each of these steps is about something else, so a yes never counts for the next one. */
-const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|forge_create_tool|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|skill_history|teammate_manage|persona_tune|memory_remember|memory_supersede|memory_history|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over)|computer:hand_over)$/.test(toolName)
+const canTrust = (toolName: string): boolean => !toolName.endsWith(ONCE) && !/^(?:router_catalog|mcp_connect_server|library_share|draft_decide|skill_decide_diff|skill_crystallize|skill_history|teammate_manage|persona_tune|memory_remember|memory_supersede|memory_history|server_change|browser:(?:(?:money|accounts)(?: .*)?|hand_over)|computer:hand_over)$/.test(toolName)
 /** The server checks the yes to these itself, so it has to be signed by a device that the owner connected there. */
 const needsDevice = (toolName: string): boolean => toolName === 'server_change'
 
@@ -1187,9 +1263,11 @@ const groupsByTouch = (touches: readonly ToolTouch[] = []): readonly { readonly 
   ...(touches.includes('others') ? [{ group: 'messages', site: '' }] : []),
 ]
 type RuleMatch = { readonly action: 'allow' | 'ask' | 'deny', readonly reason: string }
-/** The first of the strictest ones. */
-const strictest = (rules: readonly (RuleMatch | undefined)[]): RuleMatch | undefined =>
-  (['deny', 'ask', 'allow'] as const).map(action => rules.find(rule => rule?.action === action)).find(rule => rule !== undefined)
+/** What the strictest ones say, with every reason, because one answer counts for all of them. */
+const strictest = (rules: readonly (RuleMatch | undefined)[]): RuleMatch | undefined => {
+  const action = (['deny', 'ask', 'allow'] as const).find(one => rules.some(rule => rule?.action === one))
+  return action === undefined ? undefined : { action, reason: [...new Set(rules.flatMap(rule => rule?.action === action ? [rule.reason] : []))].join(' ') }
+}
 
 const kernelTool = (kernel: NyxKernel | undefined, name: string): NyxTool<Record<string, unknown>, unknown> | undefined => kernel?.get<ToolRegistry>('tools')?.get(name)
 

@@ -4,6 +4,8 @@
 deploy/vps/backups
 **/*.nyxbak
 apps
+# Her hand on the desktop in a container is the same as on the owner's computer.
+!apps/desktop/src/computer
 **/node_modules
 **/dist
 **/*.tsbuildinfo

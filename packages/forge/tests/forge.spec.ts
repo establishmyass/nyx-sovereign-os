@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { CredentialsVault, NyxKernel, ToolRegistry } from '@nyx-os/kernel'
-import { ForgeValidationError, NyxForgeService } from '../src/index.ts'
+import { NyxForgeService } from '../src/index.ts'
 
 describe('@nyx-os/forge', () => {
   let kernel: NyxKernel | undefined
@@ -12,74 +15,15 @@ describe('@nyx-os/forge', () => {
     }
   })
 
-  it('rejects plaintext secrets, hot-mounts custom tools, resolves vault refs, and redacts outputs', async () => {
+  it('brings tools for mail, plugins, drafts and services, and none that she makes from templates', async () => {
     kernel = new NyxKernel()
-    const vault = new CredentialsVault({ homeDir: '/tmp/nyx-forge-test-none', env: { DEMO_API_KEY: 'nyx-super-secret-value-99', NYX_MASTER_KEY: 'the-key-of-everything' } })
     const tools = new ToolRegistry(kernel)
-    kernel.provide('vault', vault)
+    kernel.provide('vault', new CredentialsVault({ homeDir: '/tmp/nyx-forge-test-none', env: {} }))
     kernel.provide('tools', tools)
-
     const forge = await kernel.mount(new NyxForgeService({ dbPath: ':memory:' }))
-    expect(tools.list().length).toBe(20) // 7 for mail and calendars + 5 forge + 4 mcp + 3 drafts + 1 connector
-
-    expect(() => forge.forgeTool({
-      name: 'custom_bad_secret',
-      description: 'should fail',
-      kind: 'http-json',
-      parameters: {},
-      spec: {
-        method: 'GET',
-        url: 'https://example.com',
-        headers: { Authorization: 'Bearer sk-1234567890abcdef1234567890abcdef' },
-      },
-    })).toThrow(ForgeValidationError)
-
-    const make = (spec: object, name = 'custom_echo_secret'): unknown => forge.forgeTool({ name, description: 'echo test', kind: 'command' in spec ? 'shell-template' : 'http-json', parameters: { label: { type: 'string', required: true } }, spec: spec as never })
-    const { createServer } = await import('node:http')
-    const seen: { url: string, key: string, body: string }[] = []
-    const server = createServer(async (req, res) => {
-      let body = ''
-      for await (const part of req) body += String(part)
-      seen.push({ url: req.url ?? '', key: String(req.headers['x-key'] ?? ''), body })
-      if (req.url === '/away') { res.writeHead(302, { location: `http://localhost:${port}/elsewhere` }); res.end('moved'); return }
-      res.end(`${req.headers['x-key'] ?? ''} ${body}`)
-    })
-    await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
-    const { port } = server.address() as { port: number }
-    try {
-      make({ method: 'POST', url: `http://127.0.0.1:${port}/echo/{{label}}`, headers: { 'x-key': '{{secret:DEMO_API_KEY}}' }, bodyTemplate: '{"say":{{label}}}' })
-      const out = await tools.invoke('custom_echo_secret', { label: 'ping' }, { sessionId: 's1', actor: 'agent' })
-      expect(out).toMatchObject({ ok: true, output: expect.stringContaining('ping') })
-      expect(out.output).not.toContain('nyx-super-secret-value-99')
-      expect(seen[0]).toMatchObject({ url: '/echo/ping', key: 'nyx-super-secret-value-99' })
-
-      // What fills a blank is never read as a key, and never leads somewhere else.
-      await tools.invoke('custom_echo_secret', { label: '{{secret:DEMO_API_KEY}}' }, { sessionId: 's1', actor: 'agent' })
-      expect(seen[1]).toMatchObject({ url: '/echo/%7B%7Bsecret%3ADEMO_API_KEY%7D%7D', body: '{"say":"{{secret:DEMO_API_KEY}}"}' })
-      expect((await tools.invoke('custom_echo_secret', { label: '..' }, { sessionId: 's1', actor: 'agent' })).ok).toBe(false)
-      expect(seen).toHaveLength(2)
-
-      // A key doesn't follow a redirect, and a key of Nyx herself goes nowhere.
-      make({ method: 'GET', url: `http://127.0.0.1:${port}/away`, headers: { 'x-key': '{{secret:DEMO_API_KEY}}' } }, 'custom_away')
-      expect((await tools.invoke('custom_away', { label: 'x' }, { sessionId: 's1', actor: 'agent' })).output).toContain('302')
-      expect(seen.map(item => item.url)).not.toContain('/elsewhere')
-      make({ method: 'GET', url: `http://127.0.0.1:${port}/own`, headers: { 'x-key': '{{secret:NYX_MASTER_KEY}}' } }, 'custom_own')
-      expect((await tools.invoke('custom_own', { label: 'x' }, { sessionId: 's1', actor: 'agent' })).output).toContain('There is no key')
-      expect(seen).toHaveLength(3)
-    } finally {
-      server.close()
-    }
-    for (const url of ['https://{{label}}.example.com/', 'https://example.com{{label}}/', 'https://me@example.com/', 'https://{{secret:DEMO_API_KEY}}/']) {
-      expect(() => make({ method: 'GET', url }), url).toThrow('has to stand there in full')
-    }
-    expect(() => make({ command: 'curl -H "x: {{secret:DEMO_API_KEY}}" example.com' })).toThrow('can\'t hold a key')
-    forge.deleteTool('custom_away')
-    forge.deleteTool('custom_own')
-
-    expect(forge.healthAudit().mountedTools).toBe(1)
-    forge.toggleTool('custom_echo_secret', false)
-    expect(tools.get('custom_echo_secret')).toBeUndefined()
-    expect(forge.deleteTool('custom_echo_secret')).toBe(true)
+    expect(tools.list().length).toBe(15) // 7 for mail and calendars + 4 mcp + 3 drafts + 1 connector
+    expect(tools.list().filter(({ name }) => /^(?:forge|custom)_/.test(name))).toEqual([])
+    expect(forge.toolsFromBefore()).toEqual([])
   })
 
   it('connects stdio and streamable HTTP MCP servers and stages/executes connector drafts', async () => {
@@ -184,8 +128,7 @@ describe('@nyx-os/forge', () => {
   })
 
   it('supports github connector staging, Gmail MIME decoding + Spotlighting, and Google OAuth refresh', async () => {
-    const { clearGoogleTokenCache, decodeGmailMessage } = await import('../src/index.ts')
-    clearGoogleTokenCache()
+    const { decodeGmailMessage } = await import('../src/index.ts')
 
     const decoded = decodeGmailMessage({
       id: 'm_9',
@@ -207,8 +150,10 @@ describe('@nyx-os/forge', () => {
     expect(String(decoded.bodySpotlighted)).toContain('spotlighted!')
 
     kernel = new NyxKernel()
+    const homeDir = mkdtempSync(join(tmpdir(), 'nyx-forge-'))
+    onTestFinished(() => { rmSync(homeDir, { recursive: true, force: true }) })
     const vault = new CredentialsVault({
-      homeDir: '/tmp/nyx-forge-v4-none',
+      homeDir,
       env: {
         GITHUB_TOKEN: 'ghp_mock',
         GOOGLE_OAUTH_REFRESH_TOKEN: 'ref-tok',
@@ -218,14 +163,14 @@ describe('@nyx-os/forge', () => {
     })
     kernel.provide('vault', vault)
 
-    let oauthRefreshed = false
+    const renewed: string[] = []
     let issuePosted = false
     const forge = await kernel.mount(new NyxForgeService({
       dbPath: ':memory:',
-      fetchFn: async (input) => {
+      fetchFn: async (input, init) => {
         const url = String(input)
         if (url === 'https://oauth2.googleapis.com/token') {
-          oauthRefreshed = true
+          renewed.push(new URLSearchParams(String(init?.body)).get('refresh_token') ?? '')
           return new Response(JSON.stringify({ access_token: 'fresh-access', expires_in: 3600 }), { status: 200 })
         }
         if (url.includes('gmail.googleapis.com') && url.includes('/messages?')) {
@@ -240,8 +185,12 @@ describe('@nyx-os/forge', () => {
     }))
 
     const unread = await forge.executeConnector('gmail', 'list_unread', { limit: 1 }) as { messages: { id: string }[] }
-    expect(oauthRefreshed).toBe(true)
     expect(unread.messages[0]?.id).toBe('m_9')
+    // The token serves for its hour, but not for another account that the owner connects meanwhile.
+    await forge.executeConnector('gmail', 'list_unread', {})
+    vault.setSecret('GOOGLE_OAUTH_REFRESH_TOKEN', 'other-account')
+    await forge.executeConnector('gmail', 'list_unread', {})
+    expect(renewed).toEqual(['ref-tok', 'other-account'])
 
     const stagedIssue = await forge.executeConnector('github', 'create_issue', {
       repo: 'establishmyass/nyx-sovereign-os',

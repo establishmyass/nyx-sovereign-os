@@ -121,8 +121,9 @@ export async function checkServerCare({ run, talk, call, until, check, restartSe
   check(down.detail.startsWith('Restart the server now'), 'she restarts the server')
   await restartServer()
   await isBack()
-  const status = (await call('/api/server-care')).data
-  check(status.state === 'on' && status.devices.length === 1, 'afterwards server care is there again, with the device', status)
+  // The part of it that runs on the server may start a moment after she does.
+  const status = await until('Server care after the restart', async () => { const { data } = await call('/api/server-care'); return data.state === 'on' && data }, 90)
+  check(status.devices.length === 1, 'afterwards server care is there again, with the device', status)
 
   // ── The log, and the end ──
   const log = run('nyx server-care log')

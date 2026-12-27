@@ -3,10 +3,19 @@
  * @module @nyx-os/agent/owner-time
  */
 
+/** Each clock is made once. A long conversation shows a time with every message, and a new clock takes much memory. */
+const clocks = new Map<string, Intl.DateTimeFormat>()
+function clock(language: 'en-US' | 'en-CA', options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = language + JSON.stringify(options)
+  const known = clocks.get(key) ?? new Intl.DateTimeFormat(language, options)
+  clocks.set(key, known)
+  return known
+}
+
 export function isTimeZone(value: unknown): value is string {
   if (typeof value !== 'string' || value === '') return false
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value })
+    clock('en-US', { timeZone: value })
     return true
   } catch {
     return false
@@ -15,7 +24,7 @@ export function isTimeZone(value: unknown): value is string {
 
 /** Such as `Thu, Dec 24, 2026, 7:05 AM`. */
 export function ownerTime(at: number, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return clock('en-US', {
     timeZone,
     weekday: 'short',
     month: 'short',
@@ -28,8 +37,8 @@ export function ownerTime(at: number, timeZone: string): string {
 
 /** Models often name the wrong weekday for a date, so they get the next ones to read. */
 export function nextDays(at: number, timeZone: string, count: number = 8): string {
-  const today = Date.parse(`${new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)}T12:00Z`)
-  const day = (ahead: number, options: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', ...options }).format(today + ahead * 86_400_000)
+  const today = Date.parse(`${clock('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)}T12:00Z`)
+  const day = (ahead: number, options: Intl.DateTimeFormatOptions): string => clock('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', ...options }).format(today + ahead * 86_400_000)
   return `Today is ${day(0, { year: 'numeric' })}. The next days: ${Array.from({ length: count }, (_, index) => day(index + 1, {}).replace(',', '')).join(', ')}.`
 }
 
@@ -46,27 +55,6 @@ function offsetAt(at: number, timeZone: string): number {
     second: 'numeric',
   }).formatToParts(at).map(part => [part.type, Number(part.value)]))
   return Date.UTC(parts.year ?? 0, (parts.month ?? 1) - 1, parts.day, parts.hour, parts.minute, parts.second) - Math.floor(at / 1000) * 1000
-}
-
-/** The minutes since midnight of a time that somebody types, such as `21:40` or `9:40 PM`. `'half'` when it could be morning or evening. */
-export function readClock(words: string): number | 'half' | undefined {
-  const [, hours = '', minutes = '', half] = /^(\d{1,2})[:.h](\d{2})\s*(?:([ap])\.?\s?m\.?)?$/i.exec(words.trim()) ?? []
-  const hour = Number(hours)
-  if (hours === '' || Number(minutes) > 59 || hour > 23 || (half !== undefined && (hour < 1 || hour > 12))) return undefined
-  if (half === undefined && hour >= 1 && hour <= 12 && !hours.startsWith('0')) return 'half'
-  return (half === undefined ? hour : hour % 12 + (half.toLowerCase() === 'p' ? 12 : 0)) * 60 + Number(minutes)
-}
-
-/** A time zone in which a clock shows this many minutes since midnight now. It knows no city, so the app corrects it later. */
-export function zoneOfClock(minutes: number, now: number): string {
-  let ahead = Math.round((minutes - Math.floor(now / 60_000) % 1440) / 15) * 15
-  // The same clock can stand on two days. The places with more people win.
-  while (ahead <= -615) ahead += 1440
-  while (ahead > 825) ahead -= 1440
-  const found = ahead % 60 === 0 ? undefined : Intl.supportedValuesOf('timeZone').find(zone => offsetAt(now, zone) === ahead * 60_000)
-  if (found !== undefined) return found
-  const hours = Math.round(ahead / 60)
-  return hours === 0 ? 'UTC' : `Etc/GMT${hours > 0 ? '-' : '+'}${Math.abs(hours)}`
 }
 
 /** Whether a time zone is only the difference to UTC, without a place. */

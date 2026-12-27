@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { MIN_PASSWORD_LENGTH } from '@nyx-os/auth'
 import { describe, expect, it } from 'vitest'
 // The app's own files, as the browser gets them.
 import { browserSpeechCtor, BLOCK_MS, SpeechDetector, toWav } from '../app/js/mic.js'
@@ -61,6 +63,12 @@ describe('voice', () => {
   })
 })
 
+it('asks for a password as long as the sign-in wants it, in both languages', () => {
+  const words = `New password, at least ${MIN_PASSWORD_LENGTH} characters`
+  expect(readFileSync(new URL('../app/js/security.js', import.meta.url), 'utf8')).toContain(`'${words}'`)
+  expect(t(words, 'zh')).toContain(String(MIN_PASSWORD_LENGTH))
+})
+
 describe('i18n', () => {
   it('keeps English verbatim in en mode and translates labels and dynamic patterns in zh mode', () => {
     expect(t('Chat', 'en')).toBe('Chat')
@@ -70,5 +78,23 @@ describe('i18n', () => {
     expect(t('Message Nyx', 'zh')).toBe('给 Nyx 发消息')
     expect(t('Asking Anthropic…', 'zh')).toBe('正在测试 Anthropic…')
     expect(t('3 waiting for you', 'zh')).toBe('3 项等待处理')
+    expect(t('Name: Scout\nJob: Look things up.\nMay use: everything that Nyx may use\nLimit for a day: none', 'zh')).toBe('名字：Scout\n职责：Look things up.\n可以使用：Nyx 能用的全部\n每日限额：无')
+  })
+
+  it('has the Chinese for every question of hers about walls, plugins and outside text', () => {
+    const [run, look] = ['She wants to run a command on the server.', 'She wants to look at or change something outside her workspace.']
+    const bare = 'Nothing here keeps it from your files or from her own keys, so read it first.'
+    for (const words of [`${run} ${bare}`, `${run} ${look}`, `${run} ${look} ${bare}`, 'The tools of "Notes" changed, and you haven\'t accepted the new ones. She would get them without that. You see what changed under Connections, Plugins.',
+      'She read outside content in this chat (web_fetch), and now wants to add something that she can use in every chat. A page or a mail can have led her to it, so check that you want it.', 'Her folder isn\'t where it was. Put it back, and start Nyx again.']) {
+      expect(t(words, 'zh').replace(/web_fetch|Notes|Nyx/g, ''), words).not.toMatch(/[A-Za-z]{3}/)
+    }
+  })
+
+  it('says in Chinese what she wants to do on a computer, and leaves names and text as they are', () => {
+    expect(t('Press "Send"\nIn: Notes, on Work laptop', 'zh')).toBe('点击 “Send”\n应用：Notes\n电脑：Work laptop')
+    expect(t('Press at 640,300 and type: Buy on time\nIn: Notes, on her server\'s desktop', 'zh')).toBe('点击 画面中的位置 640,300 并输入：Buy on time\n应用：Notes\n电脑：她服务器上的桌面')
+    expect(t('Drag "Bold" to at 5,6\nIn: Notes, on Mac', 'zh')).toBe('把 “Bold” 拖到 画面中的位置 5,6\n应用：Notes\n电脑：Mac')
+    // A page in her browser keeps its own words.
+    expect(t('Press "Sign on" on example.com', 'zh')).toBe('在 example.com 点击 "Sign on"')
   })
 })

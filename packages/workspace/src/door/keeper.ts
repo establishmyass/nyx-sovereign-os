@@ -14,6 +14,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { DoorStatus } from '../types.ts'
+import { INWARD_PORT } from '../walls/ports.ts'
+import { Inward } from './inward.ts'
 import { forgetPlugin, isPluginUser, serveProgram, userOf, type Place } from './programs.ts'
 
 const run = promisify(execFile)
@@ -193,7 +195,7 @@ async function installAgain(): Promise<void> {
   await install(missing).catch(async () => { for (const name of missing) await install([name]).catch((error: unknown) => { note(`${name}: ${error instanceof Error ? error.message.slice(-300) : String(error)}`) }) })
 }
 
-const status = (): DoorStatus => ({ isSeparate: isProven, problem, boot, freeBytes: freeBytes(), packages: wanted() })
+const status = (): DoorStatus => ({ isSeparate: isProven, problem, boot, freeBytes: freeBytes(), packages: wanted(), inward: INWARD_PORT })
 
 async function readSmall(req: IncomingMessage): Promise<string> {
   let said = ''
@@ -216,6 +218,10 @@ function open(): void {
   chownSync(DOOR, 0, APP)
   chmodSync(DOOR, 0o750)
 
+  // Every program in here can come to this address. The app gives nothing to one that it didn't expect.
+  const inward = new Inward()
+  listenPlain((near) => { inward.take(near) }).listen(INWARD_PORT, '127.0.0.1')
+
   serve(join(DOOR, 'keeper.sock'), 0o660, APP, async (req, res) => {
     if (req.method === 'GET' && req.url?.startsWith('/status') === true) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(status())); return }
     if (req.method === 'POST' && req.url?.startsWith('/stop') === true) { endHers(); res.end('{}'); return }
@@ -231,6 +237,7 @@ function open(): void {
     res.end()
   }).on('upgrade', (req, line, head) => {
     if (req.method === 'POST' && req.url?.startsWith('/program') === true) void serveProgram(line, head, placeOf)
+    else if (req.method === 'POST' && req.url?.startsWith('/inward') === true) inward.offer(line)
     else line.destroy()
   })
   // The programs of plugins install nothing for the whole container.

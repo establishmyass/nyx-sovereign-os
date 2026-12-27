@@ -6,9 +6,6 @@
 
 import type { PolicyChoice, PolicyGroup, SentinelAction, SentinelRule } from './types.ts'
 
-/** Home Assistant domains where a wrong call is harmless and easy to undo. A scene isn't one, because it can open a lock. */
-const LOW_RISK_HOME_DOMAINS = ['light', 'fan', 'media_player']
-
 /** Four-tier autonomy preset identifiers aligned with `nyx setup` and Settings UI. */
 export type AutonomyPresetId = 'ask-first' | 'approve-for-me' | 'turbo' | 'full-access'
 
@@ -26,7 +23,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'ask-first',
     label: 'Ask me first',
-    summary: 'Confirm before running commands, changing files, sending messages, or touching money/devices.',
+    summary: 'She shows you each step that changes or sends something, and waits for your yes.',
     policy: {
       commands: 'ask',
       files: 'ask',
@@ -42,7 +39,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'approve-for-me',
     label: 'Approve for me',
-    summary: 'Auto-approve safe local commands, workspace edits, and mailbox sorting; ask before external sends, logins, or money.',
+    summary: 'She works in her own workspace and sorts your mail by herself. She asks before anything that goes further.',
     policy: {
       commands: 'allow',
       files: 'ask',
@@ -58,7 +55,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'turbo',
     label: 'Turbo',
-    summary: 'Run commands, edit files, manage tools, and send routine messages autonomously; still ask before spending money or controlling other computers.',
+    summary: 'She also writes to people, changes files and adds plugins by herself. She asks before she signs in somewhere, spends money or controls another computer.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -74,8 +71,8 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'full-access',
     label: 'Full access',
-    summary: 'Maximum autonomy across commands, files, messages, accounts, and linked computers (catastrophic guardrails & self-approval lock still hold).',
-    warning: 'Full access allows autonomous external messaging, logins, and computer control. Only enable on trusted setups.',
+    summary: 'She does everything by herself, also in your accounts and on your other computers. She still asks before she spends money.',
+    warning: 'She can then write to others, sign in for you and control your computers without a question.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -99,6 +96,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     id: 'commands',
     label: 'Run commands on the server',
     defaultAction: 'ask',
+    needsWalls: true,
     whenSeparate: { label: 'Run programs and change files in her workspace' },
     rules: [
       { toolPattern: '^process_manage$', argEquals: { op: ['list', 'logs'] }, exempt: true },
@@ -107,29 +105,34 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
       // A project's own hooks run with a commit, and with a change of branch.
       { toolPattern: '^git_ops$', argEquals: { op: ['commit'] } },
       { toolPattern: '^git_ops$', argEquals: { op: ['branch'] }, argPresent: ['branch'] },
-      // Any other tool that starts a shell, such as a `custom_*` shell template.
+      // Any other tool that starts a shell.
       { toolPattern: '', runsCommands: true },
     ],
     reason: 'She wants to run a command on the server.',
   },
   {
     id: 'files',
-    label: 'Change files outside her workspace',
+    label: 'Read and change files outside her workspace',
     defaultAction: 'ask',
+    needsWalls: true,
     // Outside of it there is only the system of her own container.
     whenSeparate: 'hidden',
-    rules: [{ toolPattern: '^fs_(?:write|edit)$', pathOutsideWorkspace: 'path' }],
-    reason: 'She wants to change a file outside her workspace.',
+    rules: [
+      { toolPattern: '^fs_(?:write|edit)$', pathOutsideWorkspace: 'path' },
+      { toolPattern: '^fs_(?:read|list|search)$', readsOutside: 'path' },
+      { toolPattern: '^data_query$', readsOutside: 'filePath' },
+      { toolPattern: '^git_ops$', readsOutside: 'cwd' },
+    ],
+    reason: 'She wants to look at or change something outside her workspace.',
   },
   {
     id: 'tools',
-    label: 'Add tools and plugins',
+    label: 'Add plugins',
     defaultAction: 'ask',
     rules: [
-      { toolPattern: '^(?:forge_create_tool|mcp_connect_server)$' },
-      { toolPattern: '^forge_toggle_tool$', argEquals: { enabled: [true] } },
+      { toolPattern: '^mcp_connect_server$' },
     ],
-    reason: 'She wants to add a tool or plugin that can act on its own.',
+    reason: 'She wants to add a plugin that can act on its own.',
   },
   {
     id: 'messages',
@@ -177,15 +180,12 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
   {
     id: 'devices',
-    label: 'Control your other computers, and locks and alarms at home',
+    label: 'Control your other computers and devices',
     defaultAction: 'ask',
     rules: [
       { toolPattern: '^(?:ssh_exec|mesh_dispatch|mesh_register_node|mesh_remove_node)$' },
-      { toolPattern: '^mesh_iot_control$', argEquals: { mode: ['list_states', 'get_state'] }, exempt: true },
-      { toolPattern: '^mesh_iot_control$', argEquals: { domain: LOW_RISK_HOME_DOMAINS }, exempt: true },
-      { toolPattern: '^mesh_iot_control$' },
     ],
-    reason: 'She wants to control another computer or a device in your home.',
+    reason: 'She wants to control another computer or device of yours.',
   },
   {
     id: 'own-requests',
@@ -227,17 +227,20 @@ export function readPolicy(settings: { get(name: string): unknown }, isSeparate:
   const presetId = typeof settings.get('autonomyPreset') === 'string' ? String(settings.get('autonomyPreset')) : ''
   const preset = resolveAutonomyPreset(presetId)
   const mayGo = settings.get('outsideSteps') === 'go'
-  return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside, isHidden, whenSeparate }) => {
+  return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside, isHidden, whenSeparate, needsWalls }) => {
     const hers = isSeparate ? whenSeparate : undefined
     const isOpen = hers !== undefined || (isOutside === true && mayGo)
     const presetChoice = isHidden === true ? undefined : preset?.policy[id]
+    const mayAlways = isHidden !== true && (isSeparate || needsWalls !== true)
+    const wanted = own[id] ?? presetChoice ?? (isOpen ? 'allow' : defaultAction)
     return {
       id,
       label: typeof hers === 'object' ? hers.label : label,
-      choice: hers === 'hidden' ? 'allow' : own[id] ?? presetChoice ?? (isOpen ? 'allow' : defaultAction),
+      choice: hers === 'hidden' ? 'allow' : wanted === 'allow' && !mayAlways && needsWalls === true ? 'ask' : wanted,
       isOutside: isOutside === true,
       isOwn: own[id] !== undefined,
       isHidden: isHidden === true || hers === 'hidden',
+      mayAlways,
     }
   })
 }

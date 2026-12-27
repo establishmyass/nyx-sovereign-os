@@ -12,6 +12,33 @@ describe('@nyx-os/sentinel', () => {
     }
   })
 
+  it('slows down only the work that makes too many steps, and loses none of them', async () => {
+    kernel = new NyxKernel()
+    const tools = new ToolRegistry(kernel)
+    kernel.provide('tools', tools)
+    const sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:', maxCallsPerWindow: 3, windowMs: 300 }))
+    const ran: string[] = []
+    tools.register(defineTool({ name: 'note', description: 'note', parameters: { text: { type: 'string', required: true } }, execute: ({ text }) => { ran.push(String(text)); return 'ok' } }))
+    const note = (sessionId: string, text: string, signal?: AbortSignal) => tools.invoke('note', { text }, { sessionId, actor: 'agent', ...(signal === undefined ? {} : { signal }) })
+    const began = Date.now()
+    // A helper of a goal counts for the goal, whichever turn it is.
+    const goal = ['goal:g:turn:1', 'goal:g:turn:1:sub:0123abcd', 'goal:g:check:1', 'goal:g:turn:2'].map((sessionId, index) => note(sessionId, `g${index}`))
+    expect((await note('talk', 'hello')).ok).toBe(true)
+    expect(ran).toEqual(expect.arrayContaining(['g0', 'g1', 'g2', 'hello']))
+    expect(ran).not.toContain('g3')
+    expect((await Promise.all(goal)).every(({ ok }) => ok)).toBe(true)
+    expect(Date.now() - began).toBeGreaterThanOrEqual(290)
+    expect(sentinel.breakerSnapshot()).toMatchObject({ maxCallsPerWindow: 3, trips: 1 })
+
+    // One that the owner stops while it waits never runs, and nobody can pile them up without end.
+    const stop = new AbortController()
+    const many = Array.from({ length: 8 }, (_, index) => note('loop', `l${index}`, stop.signal))
+    expect(await many[7]).toMatchObject({ ok: false, output: expect.stringContaining('Far too many steps') })
+    stop.abort()
+    await Promise.all(many)
+    expect(ran.filter(text => text.startsWith('l'))).toEqual(['l0', 'l1', 'l2'])
+  })
+
   it('blocks catastrophic commands, spotlights untrusted ingress, and trips Lethal Trifecta firewall', async () => {
     kernel = new NyxKernel()
     const tools = new ToolRegistry(kernel)

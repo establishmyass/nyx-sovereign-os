@@ -32,7 +32,7 @@ export default async function ({ page }) {
   await page.size('phone')
   // As it is where she has no container of her own.
   await page.open('/settings?page=coding')
-  await page.sees('This works where she has a container of her own')
+  await page.sees('This works where her programs are kept apart')
   await page.shot('78-coding-not-here')
 
   const { identifier } = await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${String(answers)})()` })

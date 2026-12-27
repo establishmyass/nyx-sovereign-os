@@ -29,7 +29,7 @@ async function changePassword() {
   const done = await ask({
     title: 'Change your password',
     about: 'All your other devices are signed out.',
-    fields: [...passwordFields(), h('div', {}, h('label', { for: 'ask-new' }, 'New password, at least 12 characters'), h('input', { id: 'ask-new', type: 'password', name: 'newPassword', autocomplete: 'new-password', required: true }))],
+    fields: [...passwordFields(), h('div', {}, h('label', { for: 'ask-new' }, 'New password, at least 10 characters'), h('input', { id: 'ask-new', type: 'password', name: 'newPassword', autocomplete: 'new-password', required: true }))],
     action: 'Change it',
     submit: async form => { removed = (await call('/api/auth/password', { ...proof(form), newPassword: form.get('newPassword') })).otherDevicesRemoved },
   })
@@ -107,10 +107,12 @@ export function devicesPage(isClosed) {
 /** @param {() => boolean} isClosed */
 export function backupPage(isClosed) {
   const card = h('div.card')
+  let isWithoutFolder = false
   async function show() {
     const data = await call('/api/backup').catch(() => undefined)
     if (isClosed()) return
     if (data === undefined) { card.replaceChildren(nothing('This needs a connection.')); return }
+    ;({ isWithoutFolder } = data)
     card.replaceChildren(
       row({ title: 'Every night on her server', sub: h('small', {}, data.last === undefined ? 'The first one comes tonight.' : `Last: ${when(data.last.at)}, ${showSize(data.last.size)}. She keeps the last seven.`, data.problem === '' ? '' : h('span.bad', {}, ` It doesn't work right now. ${data.problem}`)) }),
       row({ title: 'Save a copy', sub: 'Keep it somewhere else, in case the server breaks', onclick: saveCopy }))
@@ -120,7 +122,7 @@ export function backupPage(isClosed) {
     let made
     const done = await ask({
       title: 'Save a copy',
-      about: 'It holds everything: chats, memory, keys, plans, pages and files. It opens only with the passphrase that you choose here, so write that down. Nobody can find it out for you.',
+      about: isWithoutFolder ? 'It holds her chats, memory, keys, plans and pages. Not in it are the files in her folder, because that is one of yours, attachments that stand only in a chat, and programs that she installed. It opens only with the passphrase that you choose here, so write that down. Nobody can find it out for you.' : 'It holds her chats, memory, keys, plans, pages and the files in her workspace. Not in it are attachments that stand only in a chat, programs that she installed, and the sign-ins in her browser. It opens only with the passphrase that you choose here, so write that down. Nobody can find it out for you.',
       fields: [h('div', {}, h('label', { for: 'ask-passphrase' }, 'New passphrase, at least 12 characters'), h('input', { id: 'ask-passphrase', type: 'password', name: 'passphrase', autocomplete: 'new-password', minlength: 12, required: true })),
         h('div', {}, h('label', { for: 'ask-again' }, 'The same again'), h('input', { id: 'ask-again', type: 'password', name: 'again', autocomplete: 'new-password', required: true })), ...passwordFields()],
       action: 'Make the copy',

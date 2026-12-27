@@ -4,12 +4,14 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 #
-# It installs Docker if it is missing, gets her code into /opt/nyx and builds her. Then you pick what she can use, such
-# as an AI model, web search, Telegram and mail, and it tries each of them. It ends with a link to choose a password.
-# Run it again at any time to update her. Her memory, chats and settings stay.
+# You need a domain whose DNS records you can change. It installs Docker if it is missing, gets her code into /opt/nyx and
+# builds her. Then it asks for the domain, a password with an authenticator app, and what she can use, such as an AI
+# model, and tries each of them. It ends with her https address. Run it again at any time to update her. Her memory,
+# chats and settings stay.
 #
 # For special cases, set these before "bash": NYX_DIR (/opt/nyx), NYX_REPO, NYX_BRANCH (main), NYX_BROWSER=no (leaves
-# out her own browser), NYX_YES=1 (doesn't ask before it starts).
+# out her own browser), NYX_YES=1 (doesn't ask before it starts), NYX_DOMAIN (her domain, where nobody can be asked. The
+# password still needs you: run "nyx setup" afterwards).
 
 # Everything is in functions, so that a download that breaks off in the middle does nothing.
 
@@ -78,7 +80,9 @@ nyx_check_ports() {
 # nyx_take_version <commit>: go on to this version of her code. What the owner changed by hand stays, and where the new
 # version needs the same file, this fails and changes nothing.
 nyx_take_version() {
-  local files
+  local files control=deploy/vps/sovereignctl
+  # Some servers lost the right to run this file, and their owners gave it back by hand. That is no change of its words.
+  if git -C "$NYX_DIR" -c core.fileMode=false diff --quiet HEAD -- "$control"; then git -C "$NYX_DIR" checkout -q HEAD -- "$control"; fi
   if ! git -C "$NYX_DIR" merge-base --is-ancestor HEAD "$1"; then
     # The names in her history were written anew once, on December 24, 2026. That gave every commit a new number, but its
     # files are the same. So a server from before is known by the files of its commit.
@@ -117,10 +121,10 @@ nyx_rollback() {
   nyx_step "The new version didn't start, so going back to the previous one"
   git -C "$NYX_DIR" reset -q --hard "$prev_commit" || nyx_stop "Could not go back to the previous code in $NYX_DIR."
   if [ "$restore_data" = yes ] && [ -n "$backup_file" ] && [ -f "$backup_file" ]; then
-    "$control" restore "$backup_file" || nyx_stop "Could not restore the backup from $backup_file."
+    bash "$control" restore "$backup_file" || nyx_stop "Could not restore the backup from $backup_file."
   fi
-  "$control" build || nyx_stop "Could not rebuild the previous version."
-  NYX_YES="${NYX_YES:-}" "$control" start || nyx_stop "The previous version did not start either. Look at 'nyx logs'."
+  bash "$control" build || nyx_stop "Could not rebuild the previous version."
+  NYX_YES="${NYX_YES:-}" bash "$control" start || nyx_stop "The previous version did not start either. Look at 'nyx logs'."
   nyx_stop "The update failed, so Nyx went back to her previous version. Look at 'nyx logs' for why."
 }
 
@@ -153,7 +157,7 @@ nyx_make_command() {
     nyx_say "$command_file is another program, so I left it alone. Use $NYX_DIR/deploy/vps/sovereignctl instead of 'nyx'."
     return 0
   fi
-  printf '#!/bin/sh\n# Looks after Nyx on this server. "nyx help" shows what it can do.\n[ "$(id -u)" -eq 0 ] || exec sudo SSH_CONNECTION="$SSH_CONNECTION" "$0" "$@"\nexec %s/deploy/vps/sovereignctl "$@"\n' "$NYX_DIR" >"$command_file"
+  printf '#!/bin/sh\n# Looks after Nyx on this server. "nyx help" shows what it can do.\n[ "$(id -u)" -eq 0 ] || exec sudo SSH_CONNECTION="$SSH_CONNECTION" "$0" "$@"\nexec bash %s/deploy/vps/sovereignctl "$@"\n' "$NYX_DIR" >"$command_file"
   chmod 755 "$command_file"
 }
 
@@ -173,8 +177,12 @@ nyx_main() {
   esac
   if [ "$(id -u)" -ne 0 ]; then
     command -v sudo >/dev/null 2>&1 || nyx_stop "This needs the rights of root. Sign in as root, and run it again."
-    exec sudo NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
+    exec sudo NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" NYX_DOMAIN="${NYX_DOMAIN:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
       bash -c "$(declare -f nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
+  fi
+
+  if [ -n "${NYX_DOMAIN:-}" ] && ! [[ "$NYX_DOMAIN" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$ ]]; then
+    nyx_stop "NYX_DOMAIN has to be a name like nyx.example.com, and not '$NYX_DOMAIN'."
   fi
 
   local memory_mb disk_mb is_new=true
@@ -185,10 +193,11 @@ nyx_main() {
   if [ -f "$NYX_DIR/deploy/vps/.env" ]; then is_new=false; fi
 
   if [ "$is_new" = true ]; then
-    nyx_say "Nyx Sovereign OS — self-hosted setup in three steps:"
-    nyx_say "  1. Confirm below and wait a few minutes for Docker to build Nyx."
-    nyx_say "  2. Complete the interactive setup wizard: bind your domain, set your owner password + TOTP QR, and connect an AI provider."
-    nyx_say "  3. Open https://<your-domain> directly on desktop or scan the QR code on your phone."
+    nyx_say "This sets up Nyx on this server, in three steps:"
+    nyx_say "  1. Say yes below, and wait a few minutes while she is built."
+    nyx_say "  2. Answer a few questions here: your domain, a password with an authenticator app, and an AI model."
+    nyx_say "  3. Open https://<your domain> on your computer, or scan the picture of it with your phone."
+    nyx_say "You need a domain whose DNS records you can change, such as nyx.example.com."
     nyx_say ""
     nyx_say "What changes on this server:"
     nyx_say "  - Docker, if it isn't here yet"
@@ -221,6 +230,7 @@ nyx_main() {
   nyx_check_ports
 
   # ── Her ──
+  # Always run with bash: a lost file mode once locked servers out of their own update.
   local control="$NYX_DIR/deploy/vps/sovereignctl"
   local prev_commit='' backup_file='' backup_out=''
   if [ "$is_new" = false ] && [ -d "$NYX_DIR/.git" ]; then
@@ -228,7 +238,7 @@ nyx_main() {
   fi
   if [ "$is_new" = false ] && docker ps --format '{{.Names}}' | grep -qx sovereign-agent; then
     nyx_step "Making a backup first"
-    backup_out="$("$control" backup)"
+    backup_out="$(bash "$control" backup)"
     printf '%s\n' "$backup_out"
     backup_file="$(printf '%s\n' "$backup_out" | sed -n 's/^Backup created: //p' | tail -n 1)"
   fi
@@ -236,33 +246,34 @@ nyx_main() {
   nyx_make_env
   nyx_make_command
   nyx_step "Building her. This is the longest step, about 2 to 10 minutes"
-  if ! "$control" build; then
+  if ! bash "$control" build; then
     if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
       nyx_rollback "$control" "$prev_commit" "$backup_file" no
     fi
     nyx_stop "The build failed."
   fi
 
-  if ! "$control" is-configured; then
+  if ! bash "$control" is-configured; then
+    if [ -n "${NYX_DOMAIN:-}" ]; then bash "$control" setup --before-start domain "$NYX_DOMAIN" </dev/null || nyx_stop "Her domain could not be saved. Run this again, or set it with: nyx setup domain"; fi
     if nyx_has_terminal; then
-      nyx_step "Interactive setup (domain, owner security, and AI provider)"
-      "$control" setup --before-start </dev/tty || nyx_say "Starting with saved settings. Re-run anytime with: nyx setup"
+      nyx_step "Setting her up"
+      bash "$control" setup --before-start </dev/tty || nyx_say "She starts with what is saved."
     else
-      nyx_say "No interactive terminal detected. Run 'nyx setup' after install to configure domain, password, and AI provider."
+      nyx_say "There is no terminal here to ask you in, so she isn't finished yet."
     fi
   fi
 
   nyx_step "Starting Nyx"
   if [ "$is_new" = true ] || [ "${NYX_YES:-}" = 1 ]; then export NYX_FIREWALL_AGREED=1; fi
-  if ! NYX_YES="${NYX_YES:-}" "$control" start; then
+  if ! NYX_YES="${NYX_YES:-}" bash "$control" start; then
     if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
       nyx_rollback "$control" "$prev_commit" "$backup_file" yes
     fi
-    nyx_stop "Nyx did not start. Inspect with: nyx logs"
+    nyx_stop "Nyx did not start. This shows why: nyx logs"
   fi
-  "$control" link
+  bash "$control" link
   nyx_say ""
-  nyx_say "Commands: 'nyx setup' · 'nyx link' · 'nyx firewall' · 'nyx update' · 'nyx help'"
+  nyx_say "Later on this server: 'nyx setup', 'nyx link', 'nyx firewall', 'nyx update', and 'nyx help' for the rest."
 }
 
 nyx_main

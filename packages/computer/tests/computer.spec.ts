@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AbilityRegistry, NyxKernel, SettingsStore, ToolRegistry, type ToolOutcome } from '@nyx-os/kernel'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
-import type { ActResult, ComputerAct, ComputerDriver, ComputerSession, Screen, ScreenThing } from '@nyx-os/slots'
+import type { ActResult, ComputerAct, ComputerDriver, ComputerNews, ComputerSession, ComputerTarget, Screen, ScreenThing } from '@nyx-os/slots'
 import { NyxComputerService } from '../src/index.ts'
 
 /** A computer that exists only here: a few apps, each with a few things in it. */
@@ -20,6 +20,13 @@ class StandinDriver implements ComputerDriver {
   version = 1
   things: ScreenThing[] = [{ id: 'b1', kind: 'button', name: 'Bold' }, { id: 'b2', kind: 'button', name: 'Send' }, { id: 'b3', kind: 'button', name: 'Pay $12.00' }, { id: 'f1', kind: 'text field', name: 'Title', value: 'Milk' }]
   result: ActResult = 'done'
+  /** What still has to be allowed on it. */
+  lacks: string | undefined
+  /** Something happens at the computer itself. */
+  tell: (news: ComputerNews) => void = () => undefined
+  /** What a picture is this time. */
+  picture: Partial<Screen> = {}
+  looks: object[] = []
   /** What a change of hands waits for. */
   slowly: () => Promise<void> = async () => undefined
   /** What opening waits for. */
@@ -28,15 +35,17 @@ class StandinDriver implements ComputerDriver {
   /** What a look or a step waits for. */
   before: () => Promise<void> = async () => undefined
 
-  async targets(): Promise<{ id: string, name: string }[]> { return [{ id: 'desk', name: 'Work laptop' }, { id: 'other', name: 'Old Mac' }] }
+  async targets(): Promise<ComputerTarget[]> { return [{ id: 'desk', name: 'Work laptop', ...(this.lacks === undefined ? {} : { missing: this.lacks }) }, { id: 'other', name: 'Old Mac' }] }
   async apps(): Promise<string[]> { return ['Notes', 'Mail', 'Bank'] }
   async open(about: { target: string, apps: readonly string[], until: number }): Promise<ComputerSession> {
     this.opened.push(about)
     await this.opens()
     return {
-      look: async ({ withPicture }): Promise<Screen> => {
+      listen: (heard) => { this.tell = heard },
+      look: async ({ withPicture, ...more }): Promise<Screen> => {
         await this.before()
-        return { state: String(this.version), app: this.front, title: 'Shopping', things: this.things, ...(withPicture ? { picture: { mimeType: 'image/png', bytes: Buffer.from('png') } } : {}) }
+        this.looks.push(more)
+        return { state: String(this.version), app: this.front, title: 'Shopping', things: this.things, ...(withPicture ? { picture: { mimeType: 'image/png', bytes: Buffer.from('png') }, ...this.picture } : {}) }
       },
       act: async (act, state) => {
         await this.before()
@@ -179,6 +188,13 @@ describe('a hand on a whole computer', () => {
     await use({ op: 'press', target: '10,10' })
     expect(asked).toHaveLength(1)
     for (const text of ['ArrowDown', 'Shift+Tab', 'Escape', 'Control+A', 'Page Down', 'Home']) await use({ op: 'keys', text })
+    // It was a yes for this app, and in another one Enter does something else.
+    driver.front = 'Mail'
+    await use({ op: 'look' })
+    await use({ op: 'keys', text: 'Enter' })
+    expect(asked).toHaveLength(2)
+    asked.pop()
+    driver.front = 'Notes'
     // Then the page with the price comes, and a press anywhere may be on that.
     driver.things = [...driver.things, { id: 'b3', kind: 'button', name: 'Pay $12.00' }]
     await use({ op: 'look' })
@@ -188,6 +204,20 @@ describe('a hand on a whole computer', () => {
     // To write " " on a button is a press on it.
     await use({ op: 'type', target: 'b3', text: ' ' })
     expect(asked).toHaveLength(5)
+  })
+
+  it('takes writing at a point, on a button or into a terminal for the press that it is', async () => {
+    driver.things = [{ id: 't1', kind: 'terminal', name: 'Terminal', value: '$ ' }, { id: 'l1', kind: 'list item', name: 'Milk' }, { id: 'm1', kind: 'menu item', name: 'Paste' }]
+    await begin()
+    asked = []
+    await use({ op: 'type', target: 't1', text: 'ls' })
+    expect(asked).toEqual([])
+    // Nobody can tell what lies at a point. A new line in a terminal runs what stands there, and nobody knows what is there to paste.
+    await use({ op: 'type', target: '640,300', text: 'x' })
+    await use({ op: 'type', target: 't1', text: 'rm -r Letters\n' })
+    await use({ op: 'type', target: 'l1', text: 'a\n' })
+    await use({ op: 'press', target: 'm1' })
+    expect(asked.map(({ detail }) => detail.split('\n')[0])).toEqual(['Press at 640,300 and type: x', 'Type into "Terminal": rm -r Letters', 'Type into "Milk": a', 'Press "Paste"'])
   })
 
   it('asks about each step once words on the screen look like orders, and about private words that go there sign by sign', async () => {
@@ -290,6 +320,62 @@ describe('a hand on a whole computer', () => {
     await computer.takeOver('desk', true)
     goOn()
     expect(await inside(look)).toBe('The owner took over in the meantime, so there is nothing to see.')
+  })
+
+  it('goes along with what the owner does at the computer itself', async () => {
+    const [changes, stopped]: [unknown[], unknown[]] = [[], []]
+    kernel.on('computer:changed', (what) => { changes.push(what) })
+    kernel.on('computer:stopped', (what) => { stopped.push(what) })
+    await begin()
+    driver.tell('owner')
+    expect(computer.status('desk')).toMatchObject({ sessionId: 'talk', apps: ['Notes', 'Mail'], isWithOwner: true })
+    expect((await use({ op: 'press', target: 'b1' })).output).toContain('The owner has mouse and keyboard')
+    driver.tell('her')
+    // The computer knows it already, so nobody tells it again.
+    expect([computer.status('desk')?.isWithOwner, driver.given]).toEqual([false, []])
+    expect(await inside(use({ op: 'press', target: 'b1', screen: 1 }))).toBe('Look at the screen first.')
+    // They take it at the very moment in which it is given back.
+    await computer.takeOver('desk', true)
+    driver.slowly = async () => { driver.slowly = async () => undefined; driver.tell('owner') }
+    await computer.takeOver('desk', false)
+    expect([computer.status('desk')?.isWithOwner, driver.given.at(-1)]).toEqual([true, 'owner'])
+    driver.tell('stopped')
+    expect([computer.status('desk'), stopped]).toEqual([undefined, [{ sessionId: 'talk' }]])
+    await expect.poll(() => driver.closed).toBe(1)
+    await begin()
+    driver.tell('ended')
+    expect([computer.list(), stopped.length]).toEqual([[], 1])
+    expect(changes.length).toBeGreaterThanOrEqual(7)
+  })
+
+  it('stops with the button of the owner, and with her answer', async () => {
+    const stopped: unknown[] = []
+    kernel.on('computer:stopped', (what) => { stopped.push(what) })
+    expect(await computer.stopAt('desk')).toBe(false)
+    await begin()
+    expect(await computer.stopAt('desk')).toBe(true)
+    expect([stopped, computer.list(), driver.closed]).toEqual([[{ sessionId: 'talk' }], [], 1])
+    await begin()
+    for (const [sessionId, status] of [['another', 'stopped'], ['talk', 'done']]) kernel.emit('agent:run', { sessionId, status })
+    expect(computer.list()).toHaveLength(1)
+    kernel.emit('agent:run', { sessionId: 'talk', status: 'stopped' })
+    await expect.poll(() => driver.closed).toBe(2)
+  })
+
+  it('says what a computer still needs, and begins nothing on it', async () => {
+    driver.lacks = 'Allow Nyx under Privacy, Accessibility.'
+    expect((await use({ op: 'list' })).output).toContain('"apps":[],"missing":"Allow Nyx under Privacy, Accessibility."')
+    expect((await begin()).output).toContain('Work laptop: Allow Nyx under Privacy, Accessibility.')
+    expect(driver.opened).toEqual([])
+  })
+
+  it('tells her which part of the screen a picture shows', async () => {
+    await begin()
+    driver.picture = { picture: { mimeType: 'image/png', bytes: Buffer.from('png'), isPart: true } }
+    expect((await read(use({ op: 'look', picture: true }))).picture).toContain('Points count from the top left of this new picture.')
+    driver.picture = { isPictureSame: true }
+    expect((await read(use({ op: 'look', picture: true, whole: true }))).picture).toBe('Nothing changed since the last picture.')
+    expect(driver.looks.at(-1)).toEqual({ whole: true })
   })
 
   it('is theirs at once, also when the driver doesn\'t answer', async () => {

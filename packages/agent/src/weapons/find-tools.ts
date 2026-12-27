@@ -3,18 +3,66 @@
  * @module @nyx-os/agent/weapons/find-tools
  */
 
-import { MACHINE_CHATS, defineTool, toolToJsonSchema, type AbilityRegistry, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, toolToJsonSchema, type AbilityRegistry, type NyxTool, type NyxToolCallContext, type ToolRegistry } from '@nyx-os/kernel'
 import { showAbilities, stateOf, type AbsentTool } from '../abilities.ts'
+import { ONLY_OWN_WORK } from '../audience.ts'
+import { reaches } from '../chat-search.ts'
+import { ownerTime } from '../owner-time.ts'
 import type { AgentParts } from '../parts.ts'
+import type { StoredMessageRecord } from '../session-store.ts'
 import { abilityNamed, inFront, searchToolSchemas } from '../tool-router.ts'
 import { DOCUMENT_START } from '../turn/files.ts'
 import { PLAN_START } from '../turn/marks.ts'
+import { readNumber } from './context-tool.ts'
+
+/** So many characters of a message at once. */
+const PIECE = 12_000
+/** So many messages at once, when she looks through a part. */
+const MOST_BEGINNINGS = 40
 
 /** The owner typed this message, and it brings no file along. */
-function isOwnersMessage({ store }: AgentParts, { sessionId, messageId }: { readonly sessionId: string, readonly messageId: number }): boolean {
+function isOwnersMessage({ store }: AgentParts, { sessionId, role, content }: StoredMessageRecord): boolean {
   if (store.getSession(sessionId)?.audience !== 'private' || MACHINE_CHATS.test(sessionId)) return false
-  const message = store.getMessage(messageId)
-  return message?.role === 'user' && !message.content.startsWith(PLAN_START) && !message.content.includes(DOCUMENT_START)
+  return role === 'user' && !content.startsWith(PLAN_START) && !content.includes(DOCUMENT_START)
+}
+
+/**
+ * Who a message is from, as the shield reads it. `here`: it stands in the same work, and nothing says that a stranger
+ * wrote it. The shield looks for itself whether that conversation holds text from outside.
+ */
+function whoseIs(parts: AgentParts, message: StoredMessageRecord, work: readonly string[]): { from?: 'owner' | 'here' } {
+  const { sessionId, content } = message
+  if (isOwnersMessage(parts, message)) return { from: 'owner' }
+  return reaches({ chats: false, work: work.slice(0, 1) }, sessionId) && !/SPOTLIGHT|<<<\n/.test(content) && !content.includes(DOCUMENT_START) ? { from: 'here' } : {}
+}
+
+/** A message as it was, with the calls that she made in it. */
+const wholeOf = ({ content, toolCalls }: StoredMessageRecord): string =>
+  [content, ...toolCalls.map(call => `You called ${call.name}: ${JSON.stringify(call.arguments)}`)].filter(Boolean).join('\n\n')
+
+/** One message by its number, or the beginnings of several. It has the shape of a search, because the shield reads that. */
+function openMessages(parts: AgentParts, { sessionId, allowedTools }: NyxToolCallContext, number: number, to: number | undefined, piece: number): object {
+  const { store } = parts
+  const reach = store.reachOf(sessionId, allowedTools?.has(ONLY_OWN_WORK) === true)
+  const message = store.getMessage(number)
+  if (message === undefined || !reaches(reach, message.sessionId)) return { hits: [], note: `There is no message #${number} that you can open from here.` }
+  const show = (item: StoredMessageRecord): object => ({
+    sessionId: item.sessionId, messageId: item.id, role: item.role, at: ownerTime(item.createdAt, parts.ownerTimeZone()),
+    ...(item.toolName === undefined ? {} : { tool: item.toolName }), ...whoseIs(parts, item, reach.work),
+  })
+  if (to !== undefined && to > number) {
+    const all = store.listMessagesAfter(message.sessionId, number - 1).filter(({ id }) => id <= to)
+    const shown = all.slice(0, MOST_BEGINNINGS)
+    return { hits: shown.map(item => ({ ...show(item), begins: wholeOf(item).slice(0, 200).toWellFormed() })), ...(all.length > shown.length ? { more: `Go on from #${all[shown.length]?.id}.` } : {}) }
+  }
+  const text = wholeOf(message)
+  const pieces = Math.max(1, Math.ceil(text.length / PIECE))
+  const at = Math.min(pieces, Math.max(1, piece))
+  const pictures = at === 1 ? message.attachments?.filter(({ kind }) => kind === 'image') ?? [] : []
+  return {
+    hits: [{ ...show(message), ...store.neighboursOf(message), ...(pieces === 1 ? {} : { part: at, parts: pieces }), text: text.slice((at - 1) * PIECE, at * PIECE).toWellFormed() }],
+    ...(pictures.length === 0 ? {} : { __nyxAttachments: pictures }),
+  }
 }
 
 const abilityWords = (abilities: AbilityRegistry, name: string): string => { const ability = abilities.ofTool(name); return ability === undefined ? '' : `${ability.name} ${ability.about}` }
@@ -26,7 +74,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
       name: 'tool_search',
       description: `Get more tools: with the name of an ability, such as "mail", all of its tools, and with a few words about what you want to do, the ones that fit best. You can use them from your next step on, unless \`missing\` says what one still needs. Without a query you get everything that you can do, with what is connected and what is missing.`,
       parameters: {
-        query: { type: 'string', description: 'The name of an ability or a tool, or a few English words, such as "turn off a light".' },
+        query: { type: 'string', description: 'The name of an ability or a tool, or a few English words, such as "count my workouts".' },
         limit: { type: 'integer', description: '10 without it, 25 at most.' },
       },
       execute: async (args, callCtx) => {
@@ -51,23 +99,32 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
     defineTool({
       name: 'session_recall',
       behind: 'memory_recall',
-      description: 'Search the text of earlier conversations, in every app. What you noted about the owner is in memory_recall.',
+      description: 'Search what was said, also in what was left out here, and in every app where you may look there. Or open one message by its number.',
       parameters: {
-        query: { type: 'string', required: true, description: 'A few words that were said.' },
+        query: { type: 'string', description: 'A few words that were said. The best match comes first.' },
         limit: { type: 'integer', description: '15 without it.' },
+        number: { type: 'integer', description: 'Open this message, such as 12 for #12.' },
+        to: { type: 'integer', description: 'With number: how each message from there to this one begins.' },
+        part: { type: 'integer', description: 'Of a long message, the part that you want. 1 without it.' },
       },
-      execute: args => ({
-        hits: parts.store.searchMessages(
-          String(args.query ?? ''),
-          typeof args.limit === 'number' ? args.limit : 15,
-        ).map(hit => ({ ...hit, ...(isOwnersMessage(parts, hit) ? { from: 'owner' } : {}) })),
-      }),
+      execute: (args, callCtx) => {
+        const number = readNumber(args.number)
+        if (number !== undefined) return openMessages(parts, callCtx, number, readNumber(args.to), readNumber(args.part) ?? 1)
+        const reach = parts.store.reachOf(callCtx.sessionId, callCtx.allowedTools?.has(ONLY_OWN_WORK) === true)
+        const hits = parts.store.searchMessages(String(args.query ?? ''), typeof args.limit === 'number' ? args.limit : 15, reach)
+        return {
+          hits: hits.map((hit) => {
+            const message = parts.store.getMessage(hit.messageId)
+            return { ...hit, ...(message === undefined ? {} : whoseIs(parts, message, reach.work)) }
+          }),
+        }
+      },
     }),
     defineTool({
       name: 'vault_status',
       description: 'See which keys for AI models, search, chat apps and services are saved, without their values. The owner adds one in the app under Settings, Saved keys. Mailboxes and logins for websites aren\'t among them.',
       parameters: {
-        keys: { type: 'array', items: { type: 'string' }, description: 'Ask for these names, such as the key of a tool that you made. Without it, all that Nyx knows by name.' },
+        keys: { type: 'array', items: { type: 'string' }, description: 'Ask for these names, such as the key of a plugin. Without it, all that Nyx knows by name.' },
       },
       execute: (args) => {
         const targetKeys = Array.isArray(args.keys) && args.keys.length > 0

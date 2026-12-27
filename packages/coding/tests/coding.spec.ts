@@ -264,9 +264,9 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
   it('starts nothing where nothing keeps an agent apart', async () => {
     standin.status = { ...standin.status, isSeparate: false }
     await workspace.look()
-    expect((await call({ op: 'start', project: 'site', task: DO() })).output).toContain('Coding agents work only where your workspace is a container of its own')
-    expect(() => begin('x')).toThrow('container of its own')
-    await expect(coding.signIn('helper')).rejects.toThrow('container of its own')
+    expect((await call({ op: 'start', project: 'site', task: DO() })).output).toContain('Coding agents work only where your programs are kept apart')
+    expect(() => begin('x')).toThrow('your programs are kept apart')
+    await expect(coding.signIn('helper')).rejects.toThrow('your programs are kept apart')
     expect(existsSync(standin.plugins)).toBe(false)
     standin.status = { ...standin.status, isSeparate: true }
     await workspace.look()

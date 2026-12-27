@@ -7,10 +7,10 @@
 import { toolToJsonSchema, type NyxTool } from '@nyx-os/kernel'
 import { LlmAnswerError, type LlmAttachment, type LlmToolCall } from '@nyx-os/llm'
 import { howItWorks } from '../tool-router.ts'
+import { letGo, openBeside, stepName, waitForSteps } from './beside.ts'
 import { filesOf } from './files.ts'
 import { withoutRepeats } from './guards.ts'
-import { resultOf, type Answer, type Turn, type TurnContext } from './turn.ts'
-import type { AgentChatResult } from '../types.ts'
+import type { Answer, OpenStep, StepOutcome, Turn, TurnContext } from './turn.ts'
 
 /** How the providers say that an answer reached the longest length, or that a model doesn't want to give one. */
 const CUT_SHORT = /^(?:length|max_tokens|model_context_window_exceeded)$/i
@@ -44,7 +44,9 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
   else if (answer.calls.length === 0 && CUT_SHORT.test(answer.stopReason)) add(CUT_SHORT_NOTE)
   else if (turn.saidNothing) add(NOTHING_SAID)
 
-  turn.text = text
+  // Whoever reads the answer later, in the app or in Telegram, finds the page behind each claim.
+  const shown = turn.req.spoken === true ? text : parts.sources.link(session.id, text)
+  turn.text = shown
   // A thought that went round in circles is worth nothing, and reading it again could start the next one.
   const thinking = answer.wasStuck === 'thinking' ? '' : answer.thinking
   turn.thinking += thinking
@@ -52,14 +54,15 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
   parts.sentinel?.noteHerWords(session.id, text)
   const saved = ctx.keep(run, {
     role: 'assistant',
-    content: text,
+    content: shown,
     ...(thinking === '' ? {} : { thinking }),
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
+    ...(answer.providerParts === undefined ? {} : { providerParts: answer.providerParts }),
     routeUsed: turn.routeUsed,
   })
   parts.runs.addStep(run.id, calls.length)
   if (calls.length === 0 || parts.tools === undefined) return true
-  await Promise.all(calls.map((call, index) => runTool(ctx, turn, call, `${saved.id}:${index}`)))
+  await runSteps(ctx, turn, calls.map((call, index) => startStep(ctx, turn, call, `${saved.id}:${index}`)))
   return turn.steps >= turn.maxSteps
 }
 
@@ -109,11 +112,32 @@ function explainUnseen({ tools, foundTools }: TurnContext['parts'], { session, s
   return tool.behind === undefined ? howItWorks(toolToJsonSchema(tool as NyxTool<never, unknown>), args) : undefined
 }
 
+const runSteps = (ctx: TurnContext, turn: Turn, steps: readonly OpenStep[]): Promise<void> => waitForSteps(ctx, turn, steps, (step, words) => {
+  ctx.publish(turn.run, turn.req, { type: 'tool-end', call: step.call, ok: true, goesOn: true, output: words })
+  keepResult(ctx, turn, step.call, words)
+})
+
 /** `callId` stays the same after a restart, unlike the ids of some models, which repeat within a run. */
-async function runTool(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: string): Promise<void> {
+function startStep(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: string, known?: StepOutcome): OpenStep {
+  const step: OpenStep = { id: stepName(callId), call, callId, controller: new AbortController(), done: Promise.resolve(), outcome: known, isOver: known !== undefined, isBeside: false }
+  if (known !== undefined) return step
+  step.done = runTool(ctx, turn, step).then((outcome) => {
+    step.outcome = outcome
+    if (outcome === undefined || step.isBeside) return
+    ctx.publish(turn.run, turn.req, { type: 'tool-end', call, ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })
+    keepResult(ctx, turn, call, outcome.output, outcome.files)
+  }).catch((error: unknown) => {
+    if (!step.isBeside) throw error
+    step.outcome = { ok: false, isBlocked: false, output: error instanceof Error ? error.message : String(error), files: [] }
+  }).finally(() => { step.isOver = true })
+  return step
+}
+
+/** @returns nothing when the step goes on after a restart. */
+async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller }: OpenStep): Promise<StepOutcome | undefined> {
   const { parts } = ctx
   const { run, req } = turn
-  if (parts.tools === undefined) return
+  if (parts.tools === undefined) return undefined
   ctx.publish(run, req, { type: 'tool-start', call })
   const unseen = call.argumentsError === undefined ? explainUnseen(parts, turn, call) : undefined
   const result = call.argumentsError !== undefined || unseen !== undefined
@@ -121,44 +145,48 @@ async function runTool(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: 
     : await parts.tools.invoke(call.name, call.arguments, {
       sessionId: turn.session.id,
       actor: turn.actor,
-      signal: turn.signal,
+      signal: AbortSignal.any([turn.signal, controller.signal]),
       runId: run.id,
       callId,
       durable: run.durable,
+      ...(ctx.mayWait(run) ? { mayWait: true } : {}),
+      ...(turn.reader === undefined ? {} : { helperId: turn.reader }),
       ...(turn.allowedTools === undefined ? {} : { allowedTools: turn.allowedTools }),
     })
   // This step ends after the restart, so leave it open.
-  if (parts.isStopping && run.durable) return
+  if (parts.isStopping && run.durable) return undefined
   if (/^memory_(?:remember|supersede)$/.test(parts.tools.stepOf(call.name, call.arguments).name)) turn.hasRemembered = true
   if (call.name === 'memory_learn' && result.ok) turn.hasLearned = true
   const output = result.output + turn.repeated.note(call.name, call.arguments, result.output)
-  ctx.publish(run, req, { type: 'tool-end', call, ok: result.ok, ...(result.blocked === true ? { blocked: true } : {}), output })
-  keepResult(ctx, turn, call, output, filesOf(result.raw))
+  return { ok: result.ok, isBlocked: result.blocked === true, output, files: filesOf(result.raw) }
 }
 
 /**
  * After a restart: end the steps that were open. Only a step that is known not to have started may run now.
- * @returns the whole result, when the answer was complete already.
+ * @returns whether the answer was complete already.
  */
-export async function endOpenSteps(ctx: TurnContext, turn: Turn): Promise<AgentChatResult | undefined> {
+export async function endOpenSteps(ctx: TurnContext, turn: Turn): Promise<boolean> {
   const { parts } = ctx
-  const tail = parts.store.listMessages(turn.session.id, 100)
+  const again = (call: LlmToolCall, callId: string): OpenStep => {
+    const status = parts.sentinel?.approvalForCall(turn.run.id, callId)?.status
+    return startStep(ctx, turn, call, callId, status === 'pending' || status === 'approved' ? undefined
+      : { ok: false, isBlocked: true, output: status === undefined || status === 'started' || status === 'finished' ? RESTARTED_DURING_STEP : NOT_APPROVED, files: [] })
+  }
+  for (const { call, callId } of openBeside(ctx, turn)) letGo(ctx, turn, again(call, callId))
+  // What came of other work meanwhile is no answer.
+  const tail = parts.store.listMessages(turn.session.id, 100).filter(message => message.fromWork === undefined)
   const lastAnswer = tail.findLastIndex(message => message.role === 'assistant')
   const lastQuestion = tail.findLastIndex(message => message.role === 'user')
   const answer = lastAnswer > lastQuestion ? tail[lastAnswer] : undefined
-  if (answer === undefined) return undefined
+  if (answer === undefined) return false
   if (answer.toolCalls.length === 0) {
     turn.text = answer.content
     turn.thinking = answer.thinking
-    return resultOf(turn)
+    return true
   }
   const finished = new Set(tail.slice(lastAnswer + 1).map(message => message.toolCallId))
-  await Promise.all(answer.toolCalls.map(async (call, index) => {
-    if (finished.has(call.id)) return
-    const callId = `${answer.id}:${index}`
-    const status = parts.sentinel?.approvalForCall(turn.run.id, callId)?.status
-    if (status === 'pending' || status === 'approved') await runTool(ctx, turn, call, callId)
-    else keepResult(ctx, turn, call, status === undefined || status === 'started' || status === 'finished' ? RESTARTED_DURING_STEP : NOT_APPROVED)
-  }))
-  return undefined
+  const steps = answer.toolCalls.flatMap((call, index) => finished.has(call.id) ? [] : [again(call, `${answer.id}:${index}`)])
+  for (const { call, outcome } of steps) if (outcome !== undefined) keepResult(ctx, turn, call, outcome.output)
+  await runSteps(ctx, turn, steps)
+  return false
 }

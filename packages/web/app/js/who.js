@@ -9,8 +9,8 @@ import { group, row, textRow } from './parts.js'
 /** Wishes that many people have. A press writes one into the field. */
 const IDEAS = ['Short answers.', 'Tell me when I\'m wrong.', 'Explain things simply.', 'A bit of humor is fine.']
 
-/** @param {{ persona: any, avatar: any }} data @param {() => Promise<void>} refresh */
-export function whoPage({ persona, avatar }, refresh) {
+/** @param {{ persona: any, avatar: any }} data */
+export function whoPage({ persona, avatar }) {
   const save = async (/** @type {object} */ patch) => {
     const { persona: next } = await call('/api/nyx/her', patch)
     persona = next
@@ -23,16 +23,8 @@ export function whoPage({ persona, avatar }, refresh) {
     wish.value = [wish.value.trim(), t(words)].filter(Boolean).join('\n')
     save({ customCharter: wish.value }).then(() => toast('Saved'), say)
   }
-  const { earlier } = persona
-  const answer = (/** @type {'keep' | 'drop'} */ character) => save({ character, words: t(earlier.words) }).then(refresh, say)
   return [
-    h('div.center', {}, h('a.look', { href: '/settings?page=look', data: { nav: '1' }, 'aria-label': 'Change her look', title: 'Change her look' }, face(104)), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Change her look')),
-    earlier === undefined ? '' : h('div.question', {},
-      h('h3', {}, h('span', {}, 'She has no character any more')),
-      h('p', {}, t('Before the update she had this one:'), ' ', h('b', {}, earlier.label), '. ', t('Now she starts without one, and gets to know you from what you do together.')),
-      h('div.buttons', {},
-        h('button.primary', { type: 'button', onclick: () => answer('drop') }, 'Leave it like this'),
-        h('button', { type: 'button', onclick: () => answer('keep') }, 'Bring it back'))),
+    h('div.center', {}, face(104), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Change her look')),
     group('', [
       textRow({ title: 'Her name', id: 'her-name', value: persona.agentName, change: value => save({ agentName: value }) }),
       textRow({ title: 'She calls you', id: 'your-name', value: persona.ownerTitle, placeholder: 'No name yet', change: value => save({ ownerTitle: value }) }),

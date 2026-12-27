@@ -9,6 +9,12 @@ export interface TelegramStandin {
   readonly url: string
   /** What the bot sent or changed, oldest first. */
   readonly sent: { readonly chatId: string, readonly text: string }[]
+  /** The messages that it took back, by their ids. */
+  readonly removed: number[]
+  /** While true, nothing that the bot sends arrives, and it hears nothing back. */
+  isDeaf: boolean
+  /** So long it takes until it has taken a message back. */
+  slowMs: number
   /** Somebody writes to the bot. */
   readonly write: (from: number, text: string, chat?: number) => void
   /** Somebody speaks to it. */
@@ -19,6 +25,7 @@ export interface TelegramStandin {
 export async function startTelegramStandin({ port = 0, host = '127.0.0.1' }: { port?: number, host?: string } = {}): Promise<TelegramStandin> {
   const updates: { update_id: number, message: object }[] = []
   const sent: { chatId: string, text: string }[] = []
+  const removed: number[] = []
   const wakes = new Set<() => void>()
   let nextId = 1
   let sound = Buffer.alloc(0)
@@ -30,7 +37,7 @@ export async function startTelegramStandin({ port = 0, host = '127.0.0.1' }: { p
       const answer = (status: number, value: object): void => { response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value)) }
       if (request.url === `/file/bot${STANDIN_TOKEN}/voice.oga`) { response.end(sound); return }
       if (token !== STANDIN_TOKEN) { answer(401, { ok: false, error_code: 401, description: 'Unauthorized' }); return }
-      const input = JSON.parse(body || '{}') as { offset?: number, timeout?: number, chat_id?: unknown, text?: string }
+      const input = JSON.parse(body || '{}') as { offset?: number, timeout?: number, chat_id?: unknown, text?: string, message_id?: number }
       if (method === 'getMe') { answer(200, { ok: true, result: { id: 123_456, is_bot: true, username: 'luna_test_bot' } }); return }
       if (method === 'getFile') { answer(200, { ok: true, result: { file_path: 'voice.oga' } }); return }
       if (method === 'getUpdates') {
@@ -42,14 +49,19 @@ export async function startTelegramStandin({ port = 0, host = '127.0.0.1' }: { p
         else { wakes.add(give); request.on('close', () => { if (response.destroyed) { clearTimeout(timer); wakes.delete(give) } }) }
         return
       }
+      if (standin.isDeaf) return
+      if (method === 'deleteMessage') { removed.push(input.message_id ?? 0); setTimeout(() => { answer(200, { ok: true, result: true }) }, standin.slowMs); return }
       if (method === 'sendMessage' || method === 'editMessageText') sent.push({ chatId: String(input.chat_id), text: input.text ?? '' })
       answer(200, { ok: true, result: { message_id: sent.length } })
     })
   })
   await new Promise<void>((resolve) => { server.listen(port, host, resolve) })
-  return {
+  const standin: TelegramStandin = {
+    isDeaf: false,
+    slowMs: 0,
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     sent,
+    removed,
     write(from, text, chat = from) {
       updates.push({ update_id: nextId++, message: { message_id: nextId, chat: { id: chat }, from: { id: from, first_name: 'Sam' }, text } })
       for (const wake of wakes) wake()
@@ -61,4 +73,5 @@ export async function startTelegramStandin({ port = 0, host = '127.0.0.1' }: { p
     },
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections() }),
   }
+  return standin
 }
