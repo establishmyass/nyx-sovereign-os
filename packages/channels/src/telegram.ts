@@ -560,8 +560,6 @@ export class TelegramBotBridge {
         return
       }
       await sending
-      // From here on the whole answer goes out, and nothing of it is taken back.
-      this.incoming?.done(this.source, key)
       const [first, ...others] = splitMessage(reply, TELEGRAM_LIMIT)
       if (first === undefined) return
       if (placeholderId !== undefined && placeholderId > 0) await this.sendFormatted('editMessageText', { chat_id: chatId, message_id: placeholderId }, first)

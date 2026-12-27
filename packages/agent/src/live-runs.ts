@@ -499,7 +499,9 @@ export class LiveRuns implements TurnContext {
       }
       // A question of hers can wait through any number of restarts. Only work that is cut off again and again is given up.
       if (stored.status !== 'waiting' && stored.resumes - stored.waited >= MAX_RESUMES) {
-        runs.setStatus(stored.id, 'failed', 'Nyx restarted several times during this, so she stopped trying.')
+        const error = 'Nyx restarted several times during this, so she stopped trying.'
+        runs.setStatus(stored.id, 'failed', error)
+        this.parts.kernel.emit('agent:resumed-failure', { sessionId: stored.sessionId, error })
         continue
       }
       this.resume(stored)
@@ -525,7 +527,9 @@ export class LiveRuns implements TurnContext {
     void this.enqueue(run, req, { messageSaved: stored.messageSaved, round: stored.resumes + 1 }).then((done) => {
       // Whoever waited for this answer before the restart is gone, so the channels deliver it themselves.
       kernel.emit('agent:resumed-answer', { sessionId: done.sessionId, actor: stored.actor, title: stored.title, text: done.leftToTell ?? done.text })
-    }, () => undefined)
+    }, (reason: unknown) => {
+      kernel.emit('agent:resumed-failure', { sessionId: stored.sessionId, error: reason instanceof Error ? reason.message : String(reason) })
+    })
   }
 }
 

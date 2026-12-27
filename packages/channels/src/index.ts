@@ -57,7 +57,7 @@ import type {
 
 export type * from './types.ts'
 export { parseAllowlist, type BlockedSender, type ChannelAccessStatus, type InboundChatChannel } from './access.ts'
-export { ChatProblem, sessionIn, wordsAsFile, type ChatMedia, type HeardMessage } from './chat.ts'
+export { ChatProblem, needsNoWord, sessionIn, wordsAsFile, type ChatMedia, type HeardMessage } from './chat.ts'
 export { computeFeishuSignature } from './feishu.ts'
 export {
   TelegramBotBridge,
@@ -732,7 +732,7 @@ export class NyxChannelsService extends BaseNyxService {
     if (this.fetching.get(sessionId) === isThere) this.fetching.delete(sessionId)
     const media = got.filter(item => item !== undefined)
     const missing = files.length - media.length
-    if (msg.text === '' && media.length === 0) { this.incoming.done(msg.channel, msg.messageId); await say(CANT_READ); return }
+    if (msg.text === '' && media.length === 0) { await say(CANT_READ); this.incoming.done(msg.channel, msg.messageId); return }
     const text = msg.text || (media.some(item => item.kind === 'audio') ? '[Voice message]' : '[File]')
     this.busy.set(sessionId, (this.busy.get(sessionId) ?? 0) + 1)
     let answer: string
@@ -747,8 +747,8 @@ export class NyxChannelsService extends BaseNyxService {
       const left = (this.busy.get(sessionId) ?? 1) - 1
       if (left > 0) this.busy.set(sessionId, left); else this.busy.delete(sessionId)
     }
-    this.incoming.done(msg.channel, msg.messageId)
     if (answer.trim() !== '') await say(answer)
+    this.incoming.done(msg.channel, msg.messageId)
   }
 
   /** Something waits for the owner's yes. Whoever sits in the chat hears that, but the decision is made in the app. */

@@ -175,8 +175,13 @@ export class NyxAgentService extends BaseNyxService {
   listRuns(options?: Parameters<RunStore['list']>[0]): RunRecord[] { return this.parts.runs.list(options) }
   openRuns(sessionId: string): OpenRun[] { return this.on.live.open(sessionId) }
   getRun(runId: string): RunRecord | undefined { return this.parts.runs.get(runId) }
-  /** Whether a message with this key began a run already. */
-  hasMessage(clientKey: string): boolean { return this.parts.runs.byClientKey(clientKey) !== undefined }
+  /** The run that a message with this key began before, with the words that she ended it with. */
+  earlierRun(clientKey: string): { readonly run: RunRecord, readonly answer: StoredMessageRecord | undefined } | undefined {
+    const run = this.parts.runs.byClientKey(clientKey)
+    if (run === undefined) return undefined
+    const isItsAnswer = ({ role, toolCalls, fromWork, createdAt }: StoredMessageRecord): boolean => role === 'assistant' && toolCalls.length === 0 && fromWork === undefined && createdAt >= run.createdAt && createdAt <= run.updatedAt
+    return { run, answer: run.status === 'done' ? this.parts.store.listMessages(run.sessionId).findLast(isItsAnswer) : undefined }
+  }
   followRun(runId: string, afterSeq: number, listener: (item: RunStreamEvent<AgentChatEvent>) => void, onEnd: () => void): (() => void) | undefined {
     return this.on.live.follow(runId, afterSeq, listener, onEnd)
   }
