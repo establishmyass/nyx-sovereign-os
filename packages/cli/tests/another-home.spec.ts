@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const BIN = resolve(import.meta.dirname, '../dist/bin.js')
@@ -20,6 +20,12 @@ async function run(args: readonly string[], until?: string): Promise<{ readonly 
   await once(program, 'close')
   return { said, owner, other }
 }
+
+it('says after the setup how to start her here, where nobody has the command nyx', async () => {
+  const { said, other } = await run(['setup', 'domain', 'nyx.example.com'])
+  expect(said).toContain(`Start her with: node ${relative(process.cwd(), BIN)} up --home ${other}\n`)
+  expect((await run(['setup', 'domain', 'nyx.example.com', '--no-hint'])).said).not.toContain('Start her')
+})
 
 describe('a second Nyx on the same computer', { timeout: 20_000 }, () => {
   it.each([['up', ['up', '--port', '0'], 'Healthcheck'], ['doctor', ['doctor'], undefined], ['ask', ['ask', 'Who are you?'], undefined]] as const)('"nyx %s" leaves the owner\'s own alone when --home names another folder', async (_name, args, until) => {
