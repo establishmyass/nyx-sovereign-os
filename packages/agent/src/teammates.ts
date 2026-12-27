@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import type { ModelRoleId } from '@nyx-os/router'
+import { dayKey, type ModelRoleId } from '@nyx-os/router'
 
 type SqlRow = Record<string, SQLOutputValue>
 
@@ -35,10 +35,6 @@ export interface UpsertTeammateInput {
   readonly allowedTools?: readonly string[]
   readonly dailyBudgetUsd?: number
   readonly handoffTargets?: readonly string[]
-}
-
-function todayKey(): string {
-  return new Date().toISOString().slice(0, 10)
 }
 
 function asStr(v: SQLOutputValue | undefined): string {
@@ -87,8 +83,8 @@ export class TeammateStore {
   /** The names of the helpers that thought on the owner's computer until this start. The owner hears about it, because their words go to the usual AI model now. */
   readonly movedFromHome: readonly string[]
 
-  /** Nobody reads `browser_profile_dir`. Older versions of Nyx want it to be there. */
-  constructor(dbPath: string = ':memory:') {
+  /** Nobody reads `browser_profile_dir`. Older versions of Nyx want it to be there. A limit starts again at midnight in `timeZone`, where the owner lives. */
+  constructor(dbPath: string = ':memory:', private readonly timeZone: () => string = () => 'UTC') {
     if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new DatabaseSync(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL')
@@ -113,7 +109,7 @@ export class TeammateStore {
   }
 
   private rowToRecord(row: SqlRow): TeammateRecord {
-    const day = todayKey()
+    const day = dayKey(this.timeZone())
     const rowDay = asStr(row.spent_day_key)
     return {
       id: asStr(row.id),
@@ -136,7 +132,7 @@ export class TeammateStore {
     for (let i = 2; !input.id && (this.get(id)?.name ?? input.name).trim().toLowerCase() !== input.name.trim().toLowerCase(); i += 1) id = `${sanitizeSlug(input.name).slice(0, 32)}-${i}`
     const existing = this.get(id)
     const now = Date.now()
-    const day = todayKey()
+    const day = dayKey(this.timeZone())
     const ws = input.workspaceSubdir ?? existing?.workspaceSubdir ?? `teammates/${id}`
     const allowedTools = input.allowedTools ?? existing?.allowedTools ?? []
     const handoffTargets = input.handoffTargets ?? existing?.handoffTargets ?? []
@@ -186,7 +182,7 @@ export class TeammateStore {
     const existing = this.get(id)
     if (existing === undefined) return
     const next = existing.spentTodayUsd + Math.max(0, amountUsd)
-    this.db.prepare('UPDATE teammates SET spent_today_usd = ?, spent_day_key = ? WHERE id = ?').run(next, todayKey(), id)
+    this.db.prepare('UPDATE teammates SET spent_today_usd = ?, spent_day_key = ? WHERE id = ?').run(next, dayKey(this.timeZone()), id)
   }
 
   delete(id: string): boolean {

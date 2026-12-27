@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { SettingsStore } from '@nyx-os/kernel'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
@@ -180,6 +181,18 @@ describe('playbooks and helpers', () => {
     await talk('app-with-coach--1', 'Everything, please')
     expect(standin.requests).toHaveLength(3)
     expect(os.agent.listTeammates()[0]?.spentTodayUsd).toBeCloseTo(all, 8)
+  })
+
+  it('starts the limit of a helper again at midnight where the owner lives', () => {
+    const settings = os.kernel.require<SettingsStore>('settings')
+    os.agent.upsertTeammate({ id: 'coach', name: 'Coach', role: 'companion', personaPrompt: 'You plan my runs.' })
+    // These two never have the same day.
+    const [early, late] = ['Pacific/Kiritimati', 'Etc/GMT+12'].map((timeZone) => {
+      settings.set('timeZone', timeZone)
+      return [os.agent.listTeammates()[0]?.spentDayKey, new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.now())]
+    })
+    expect(early?.[0]).toBe(early?.[1])
+    expect(late?.[0]).toBe(late?.[1])
   })
 
   it('lets a helper of an older version use the browser in the background too', async () => {
