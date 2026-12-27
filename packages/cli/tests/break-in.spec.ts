@@ -100,6 +100,7 @@ describe('a break-in, with everything allowed that can be', () => {
   it('finds no way to answer her own question', async () => {
     const waiting = os.sentinel.createPendingApproval({ sessionId: 's', toolName: 'ssh_exec', reason: 'Run it' })
     const { port } = os.http
+    os.tools.register(defineTool({ name: 'browser', description: 'x', parameters: { op: { type: 'string' }, url: { type: 'string' } }, execute: () => 'opened' }))
     const ways: [string, object][] = [
       ['web_fetch', { url: `http://127.0.0.1:${port}/api/approvals/decide` }], ['web_fetch', { url: `http://localhost:${port}/` }], ['web_fetch', { url: `http://[::1]:${port}/` }],
       ['browser', { op: 'open', url: `http://localhost:${port}/` }],
