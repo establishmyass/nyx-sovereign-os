@@ -325,6 +325,21 @@ describe('runs', () => {
     expect(standin.requests).toHaveLength(4)
   })
 
+  it('says to everybody who waits that she shuts down, also about a message that was taken up', async () => {
+    // The step is over soon, and then she is in the middle of the answer to both.
+    await script([command('sleep 0.3'), { content: 'To both of you, word for word.', chunkSize: 3, chunkDelayMs: 100 }])
+    const os = await boot()
+    await post(os, '/api/nyx/policy', { id: 'commands', choice: 'allow' })
+    const ask = (message: string): Promise<string> => os.agent.chat({ sessionId: 'tg:7', message, actor: 'telegram:7', durable: true }).then(({ text }) => `answered ${text}`, (error: Error) => error.message)
+    const first = ask('one')
+    await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
+    const second = ask('two')
+    os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]?.code ?? '', 'approve', 'owner')
+    await until('she answers both', () => standin.requests.length >= 2 && JSON.stringify(standin.requests.at(-1)).includes('two'))
+    await os.shutdown()
+    expect(await Promise.all([first, second])).toEqual(['Nyx is shutting down.', 'Nyx is shutting down.'])
+  })
+
   it('never starts a step again that a crash cut off', async () => {
     await script([command('echo a >> ran.txt; sleep 1'), { content: 'I will check first.' }])
     const before = await boot()
