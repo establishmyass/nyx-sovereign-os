@@ -495,7 +495,9 @@ namespace Nyx
                 Win.Input nothing = new Win.Input();
                 nothing.What.Mouse.Flags = MOVE;
                 nothing.What.Mouse.Sender = HERS;
-                Send(new List<Win.Input> { nothing });
+                // No hook hears of a move that goes nowhere, and ears.cs would take it for the owner's hand. It does hear this key,
+                // which no keyboard has, and so it knows that the last word was hers.
+                Send(new List<Win.Input> { nothing, Key(0xE8, 0, KEY_UP) });
                 Win.SetForegroundWindow(there.Window);
                 return;
             }

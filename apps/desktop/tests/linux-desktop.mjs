@@ -42,6 +42,8 @@ const ok = words => { console.log(`ok  ${words}`) }
 const begin = async () => { await ask({ do: 'open', apps: ['Letters'], forMs: 120_000 }); assert.equal(desk.hands, 'her') }
 
 try {
+  // The window manager starts beside this program.
+  for (let i = 0; i < 50 && await driver.missing() !== ''; i += 1) await pause(200)
   assert.equal(await driver.missing(), '')
   const apps = await driver.apps()
   assert.ok(apps.includes('Letters') && apps.includes('Bank'), String(apps))

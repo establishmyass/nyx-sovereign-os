@@ -14,7 +14,7 @@ namespace Nyx
         static readonly UIntPtr HERS = new UIntPtr(0x4E5958);
         const int MOUSE = 14, KEYBOARD = 13, MOVE = 0x200, KEY_DOWN = 0x100, KEY_UP = 0x101, ALT_DOWN = 0x104, ALT_UP = 0x105, ESCAPE = 0x1B;
         static readonly int[] PRESSES = { 0x201, 0x204, 0x207, 0x20A, 0x20B, 0x20E };
-        const int FLUSH_MS = 10, LOOK_MS = 60, BEAT_MS = 1000, SLACK_MS = 60;
+        const int FLUSH_MS = 10, LOOK_MS = 60, BEAT_MS = 1000, SLACK_MS = 60, LATE_LOOKS = 5;
 
         delegate IntPtr Hook(int code, IntPtr kind, IntPtr data);
         struct Place { public int X, Y; }
@@ -110,6 +110,7 @@ namespace Nyx
             line.Start();
             uint unheard = LastInputAt();
             lock (gate) heardAt = unheard;
+            int late = 0;
             hooks.Start();
             for (int time = 0; ; time += FLUSH_MS)
             {
@@ -126,7 +127,12 @@ namespace Nyx
                 {
                     // Windows tells no hook what goes to a program with more rights, or to one that reads fingers and pens
                     // itself, and it drops a slow hook without a word. It still knows that there was something.
-                    lock (gate) if (unheard - heardAt > SLACK_MS && unheard - heardAt < int.MaxValue) { say.Add("{\"hand\":{\"kind\":\"press\"}}"); heardAt = unheard; }
+                    // A busy computer tells its hooks a little later than it knows itself, so one look isn't enough.
+                    lock (gate)
+                    {
+                        if (unheard - heardAt <= SLACK_MS || unheard - heardAt >= int.MaxValue) late = 0;
+                        else if (++late >= LATE_LOOKS) { say.Add("{\"hand\":{\"kind\":\"press\"}}"); heardAt = unheard; late = 0; }
+                    }
                     unheard = LastInputAt();
                 }
                 if (time % BEAT_MS == 0) say.Add("{\"beat\":true}");
