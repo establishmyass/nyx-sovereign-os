@@ -66,7 +66,7 @@ export class NyxAgentService extends BaseNyxService {
     super.start(kernel)
     const dbPath = this.opts.dbPath ?? ':memory:'
     const root = this.opts.workspaceRoot ?? this.opts.workspace?.root ?? process.cwd()
-    const parts = new AgentParts({
+    const parts: AgentParts = new AgentParts({
       kernel,
       options: this.opts,
       workspace: this.opts.workspace ?? new LocalWorkspace({ root }),

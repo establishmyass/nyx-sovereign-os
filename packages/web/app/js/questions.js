@@ -4,6 +4,7 @@ import { call } from './api.js'
 import { h, icon, siteOf, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { signYes } from './server-care.js'
+import { stepName } from './turn.js'
 
 /** @type {Record<string, string>} */
 const ENDINGS = {
@@ -38,15 +39,21 @@ export async function decide(question, decision) {
   return status
 }
 
+/** What a helper may use, in the words that its steps have in a chat, and not in the names of tools. @param {string} detail */
+const inPlainWords = detail => detail.replace(/^May use: ([a-z]\w*(?:, [a-z]\w*)*)$/m, (_line, tools) => `May use: ${[...new Set(tools.split(', ').map((/** @type {string} */ name) => t(stepName(name))))].join(', ')}`)
+
 /** @param {any} question */
 export function questionCard(question) {
   const shownAt = Date.now()
-  const card = h('div.question', { role: 'group', 'aria-label': 'Nyx asks', id: `question-${question.code}` })
+  const card = h('div.question', { role: 'group', tabindex: -1, 'aria-label': 'Nyx asks', id: `question-${question.code}` })
   /** @param {'approve' | 'trust' | 'deny'} decision */
   const answer = async (decision) => {
+    // The pressed button goes away. Whoever uses the keyboard goes on in the field below, and not at the top of the page.
+    const goesOn = card.querySelector(':focus-visible') !== null
     for (const button of card.querySelectorAll('button')) button.disabled = true
     try {
       close(await decide(question, decision))
+      if (goesOn) (card.closest('.talk')?.querySelector('.composer textarea') ?? card).focus()
     } catch (error) {
       for (const button of card.querySelectorAll('button')) button.disabled = false
       toast(error instanceof Error ? error.message : String(error))
@@ -73,7 +80,7 @@ export function questionCard(question) {
     )
   } else {
     // What she wants to do in her browser or on a computer is told in words of the app, with the names and the text as they are.
-    const step = /^(?:browser|computer|payment|teammate_manage$)/.test(question.toolName) ? t(question.detail) : /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail
+    const step = question.toolName === 'teammate_manage' ? t(inPlainWords(question.detail)) : /^(?:browser|computer|payment)/.test(question.toolName) ? t(question.detail) : /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail
     card.append(
       h('h3', {}, icon('shield'), h('span', {}, question.reason)),
       question.detail ? h('pre', { tabindex: 0, dir: 'auto' }, step) : '',

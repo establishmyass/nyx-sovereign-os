@@ -9,6 +9,7 @@ import { t } from './i18n.js'
 import { JOBS, jobLine } from './jobs.js'
 import { freshLook, lookPicker } from './look.js'
 import { bar, group, nothing, page, row, selectRow, textRow } from './parts.js'
+import { stepName } from './turn.js'
 
 /** @type {[string, string][]} */
 const REACH = [['all', 'Everything she may use'], ['files', 'Web, library and files'], ['web', 'Only the web']]
@@ -126,6 +127,7 @@ function one(id) {
         selectRow({ title: 'Thinks', label: 'How well it thinks', options: THINKS, value: helper.thinks, change: thinks => save({ thinks }) }),
         textRow({ title: 'Limit for a day, in dollars', id: 'helper-budget', value: String(helper.budget), change: budget => save({ budget }) }),
       ], { note: `Used today: $${helper.spent.toFixed(2)}. 0 means no limit of its own.` }),
+      helper.reach === 'own' ? h('p.note', {}, t('It may use now'), ': ', [...new Set((helper.tools ?? []).map((/** @type {string} */ name) => t(stepName(name))))].join(', ')) : '',
       chats.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your chats'), h('button.small', { type: 'button', onclick: () => startChat('', { helper: helper.id }) }, 'New chat')),
         h('div.card', {}, chats.map(chat => row({ title: chat.title, sub: plain(chat.words), value: shortWhen(chat.updatedAt), href: `/?chat=${encodeURIComponent(chat.id)}` })))),
       group('', [row({ title: 'Let this helper go', danger: true, onclick: letGo })]),

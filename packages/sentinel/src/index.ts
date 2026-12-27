@@ -189,20 +189,16 @@ export class NyxSentinelService extends BaseNyxService {
     asName: string = req.toolName,
   ): Promise<ToolPreExecuteDecision> {
     reason = req.hide(reason)
-    this.recordAudit({
-      sessionId: req.ctx.sessionId,
-      toolName: req.toolName,
-      decision: decisionTag,
-      actor: req.ctx.actor,
-      reason,
-    })
+    const { runId = '', callId = '' } = req.ctx
+    const argsHash = createHash('sha256').update(JSON.stringify(req.shown)).digest('hex')
+    // After a restart the same call comes back here, and its question is already on file and in the log.
+    const earlier = this.approvals.forCall(runId, callId)
+    if (earlier?.argsHash !== argsHash) {
+      this.recordAudit({ sessionId: req.ctx.sessionId, toolName: req.toolName, decision: decisionTag, actor: req.ctx.actor, reason })
+    }
     if (this.opts.blockOnAsk !== true) {
       return { allow: false, reason, args: req.args }
     }
-    const { runId = '', callId = '' } = req.ctx
-    const argsHash = createHash('sha256').update(JSON.stringify(req.shown)).digest('hex')
-    // After a restart the same call comes back here, and its question is already on file.
-    const earlier = this.approvals.forCall(runId, callId)
     if (earlier !== undefined && earlier.argsHash !== argsHash) {
       return { allow: false, reason: 'This step changed after it was shown to the owner, so it did not run.', args: req.args }
     }
