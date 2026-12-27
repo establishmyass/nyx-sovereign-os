@@ -19,6 +19,8 @@ export interface ChannelAccessStatus {
   readonly setting: string
   /** Something came in since it was connected, so that way works too. */
   readonly hasHeard: boolean
+  /** Receipt for the last authorized direct exchange. A reply means provider acceptance, not delivery. */
+  readonly lastExchange?: { readonly account: string, readonly receivedAt: number, readonly repliedAt?: number }
   /** Why it doesn't work right now, for the owner. */
   readonly problem?: string
 }

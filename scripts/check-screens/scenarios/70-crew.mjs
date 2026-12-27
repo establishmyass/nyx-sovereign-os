@@ -1,6 +1,6 @@
 export const title = 'The owner writes a skill, takes a change from her, and talks with a helper'
 
-export default async function ({ page, api, answer }) {
+export default async function ({ page, api, answer, until }) {
   for (const size of ['phone', 'desktop']) {
     const { playbooks, helpers } = await api('/api/crew')
     for (const item of playbooks) await api('/api/crew/playbook/forget', { id: item.id })
@@ -43,10 +43,12 @@ export default async function ({ page, api, answer }) {
     await page.press('Packing for a trip')
     await page.press('Delete this skill')
     await page.press('Delete')
+    await until('The deletion has been recorded', async () => !(await api('/api/crew')).playbooks.some(item => item.name === 'Packing for a trip'))
     await page.press('Recently deleted')
     await page.sees('You deleted it')
     await page.shot('78-recently-deleted')
-    await page.press('Bring it back')
+    // Other skills from previous scenarios can also be restored.
+    await page.run(`[...document.querySelectorAll('.versions .row')].find(row => row.innerText.includes('Packing for a trip')).querySelector('button').click()`)
     await page.sees('It is there again.')
     await page.press('Close')
     await page.press('Packing for a trip')

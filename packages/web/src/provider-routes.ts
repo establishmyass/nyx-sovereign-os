@@ -6,7 +6,7 @@
 
 import { randomBytes } from 'node:crypto'
 import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
-import { PROVIDER_PRESETS, findCatalogModel, findProviderPreset, splitRoute, type CatalogModelSpec, type CustomProviderRecord, type LlmProblemKind, type NyxLlmService, type ProviderPresetSpec, type ProviderProtocol } from '@nyx-os/llm'
+import { PROVIDER_PRESETS, findCatalogModel, findProviderPreset, splitRoute, type CatalogModelSpec, type NyxLlmService, type ProviderPresetSpec, type ProviderProtocol, type ResolvedEndpoint } from '@nyx-os/llm'
 import { DEFAULT_ROLE_ROUTES, EFFORTS, type ModelRoleId, type NyxRouterService, type WorkKind } from '@nyx-os/router'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, WORKING_ROLES, everyPair, providerName, routeForChoice, settleOldRoutes } from './model-choice.ts'
@@ -24,8 +24,6 @@ const WORK: readonly (readonly [ModelRoleId, string])[] = [
 const KINDS: Readonly<Record<WorkKind, string>> = { chat: 'Talking with you', helper: 'Helpers', goal: 'Goals', check: 'Second look at a goal', repair: 'Goals, after a try that fell short', plan: 'Plans', notes: 'Her notes', picture: 'Looking at pictures' }
 /** Helpers from before still have the work called research. It goes along with the hard thinking. */
 const WITH: Partial<Readonly<Record<ModelRoleId, readonly ModelRoleId[]>>> = { architect: ['architect', 'researcher'] }
-/** With these, the key or the address is wrong. An empty account or a busy hour says nothing against them. */
-const REFUSED: ReadonlySet<LlmProblemKind> = new Set(['no-key', 'refused-key', 'not-allowed'])
 const NO_CHAT = /embed|whisper|tts|rerank|moderation|image|audio|speech/i
 const ownId = (id: string): string => `${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
 
@@ -66,23 +64,50 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     const own = router().listCustomProviders().find(item => item.id === id)
     return own === undefined ? cheapest(findProviderPreset(id)?.models ?? []) : own.models.find(model => !NO_CHAT.test(model)) ?? own.models[0]
   }
-  /** One real question. It throws when the provider refuses, with `undo` done, so that nothing broken is kept. */
-  const tryModel = async (id: string, model: string, undo: () => void = () => undefined, refusals: ReadonlySet<LlmProblemKind> = REFUSED): Promise<{ works: boolean, words: string, said: string }> => {
-    const trial = await llm().tryRoute(`${id}/${model}`)
-    if (trial.works) return { works: true, words: `${nameOf(id)} answers.`, said: trial.text }
-    const words = trial.problem.words.replaceAll(id, nameOf(id))
-    if (refusals.has(trial.problem.kind)) {
-      undo()
-      throw new RequestError(words)
+  /** The key travels directly to its candidate. The running service keeps the previous endpoint
+   * until a reply arrives. A provider error may echo the candidate's key. */
+  const tryModel = async (id: string, model: string, options: { endpoint?: ResolvedEndpoint, label?: string, testOnly?: boolean, allowMissingModel?: boolean } = {}): Promise<{ works: boolean, words: string, said: string }> => {
+    const label = options.label ?? nameOf(id)
+    const { endpoint } = options
+    const trial = await llm().tryRoute(`${id}/${model}`, endpoint ? { endpoint } : {})
+    const clean = (words: string): string => {
+      const safe = vault().redact(words)
+      return endpoint?.apiKey ? safe.replaceAll(endpoint.apiKey, '…') : safe
     }
+    if (trial.works) return { works: true, words: `${label} answers.`, said: clean(trial.text) }
+    const words = trial.problem.kind === 'other' ? 'No reply. Check the address and model ID.' : clean(trial.problem.words.replaceAll(id, label))
+    if (!options.testOnly && !(options.allowMissingModel && trial.problem.kind === 'no-model')) throw new RequestError(words)
     return { works: false, words, said: '' }
   }
 
   const checkKey = (key: string): void => { if (/\s/.test(key)) throw new RequestError('A key has no spaces in it. Copy it again.') }
-  const checkAddress = (address: string): void => { if (!/^https?:\/\/[^\s/]+/i.test(address)) throw new RequestError('An address starts with http:// or https://.') }
-  const put = (name: string, value: string | undefined): void => { if (value === undefined || value === '') vault().deleteSecret(name); else vault().setSecret(name, value) }
-  /** What the vault itself holds. A value from the server's own settings must not get copied into it. */
-  const kept = (name: string): string | undefined => vault().listVaultKeys().includes(name) ? vault().resolve(name) : undefined
+  const checkAddress = (address: string): void => {
+    const url = URL.parse(address)
+    if (!url || !/^https?:\/\/[^\s/]+/i.test(address)) throw new RequestError('An address starts with http:// or https://.')
+    if (url.username || url.password || url.search || url.hash) throw new RequestError('Check the server address. Do not include credentials or query parameters.')
+  }
+  const needFreshKey = (): never => { throw new RequestError('The address changed. Enter a key for this address.') }
+  const stale = (): never => { throw new RequestError('The destination changed. Refresh and check it again.', 409) }
+  /** Detect edits from another device while waiting. Roll back vault entries only, never copy a server setting. */
+  const snapshot = (names: readonly string[]): (() => void) => {
+    const entries = names.map(name => ({ name, saved: vault().listVaultKeys().includes(name), value: vault().resolve(name) }))
+    return () => {
+      if (entries.some(({ name, saved, value }) => vault().resolve(name) !== value || vault().listVaultKeys().includes(name) !== saved)) stale()
+    }
+  }
+  const save = (entries: Record<string, string>, install?: () => void): void => {
+    const before = Object.keys(entries).map(name => [name, vault().listVaultKeys().includes(name) ? vault().resolve(name) : undefined] as const)
+    try {
+      for (const [name, value] of Object.entries(entries)) vault().setSecret(name, value)
+      install?.()
+    } catch (error) {
+      for (const [name, value] of before) {
+        if (value === undefined) vault().deleteSecret(name)
+        else vault().setSecret(name, value)
+      }
+      throw error
+    }
+  }
   const needPreset = (id: string): ProviderPresetSpec => {
     const preset = PROVIDER_PRESETS.find(item => item.id === id)
     if (preset === undefined) throw new RequestError('Unknown provider.')
@@ -143,12 +168,30 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       if (key === '' && preset.keyOptional !== true && !llm().isProviderConfigured(preset.id)) throw new RequestError('Paste the key first.')
       if (address === '' && preset.keyOptional === true) throw new RequestError('Write the address first.')
 
-      const before = [keyName, preset.baseUrlEnv ?? ''].filter(Boolean).map(name => [name, kept(name)] as const)
-      if (key !== '') vault().setSecret(keyName, key)
-      if (address !== '' && preset.baseUrlEnv !== undefined) put(preset.baseUrlEnv, address === preset.baseUrl && preset.keyOptional !== true ? undefined : address)
       const model = trialModel(preset.id)
-      if (model === undefined) return { works: true, words: 'Saved.', said: '' }
-      return tryModel(preset.id, model, () => { for (const [name, value] of before) put(name, value) })
+      if (model === undefined) throw new RequestError('Choose a model.')
+      const unchanged = snapshot([...preset.apiKeyEnvs, ...(preset.baseUrlEnv ? [preset.baseUrlEnv] : [])])
+      const current = await llm().resolveEndpoint(`${preset.id}/${model}`)
+      const changed = address !== '' && address !== current.baseUrl.replace(/\/+$/, '')
+      if (changed && !preset.baseUrlEnv) throw new RequestError('This provider has a fixed address.')
+      if (changed && !key && (current.apiKey || current.extraHeaders)) needFreshKey()
+      const endpoint: ResolvedEndpoint = changed
+        ? { provider: preset.id, model, baseUrl: address, protocol: preset.protocol, ...(key ? { apiKey: key } : {}) }
+        : { ...current, ...(key ? { apiKey: key } : {}) }
+      // A first key may be accepted even if this account lacks the catalog's cheapest model.
+      // Never replace a working connection on the strength of such a reply.
+      const allowMissingModel = !llm().isProviderConfigured(preset.id) && !changed
+      // Local installations only have the models their owner downloaded.
+      const found = preset.keyOptional ? await llm().inspectModels(endpoint) : undefined
+      const chosen = found?.models.find(item => !NO_CHAT.test(item.id))?.id ?? model
+      const result = await tryModel(preset.id, chosen, { endpoint: { ...endpoint, model: chosen }, allowMissingModel })
+      unchanged()
+      save({
+        ...(key ? { [keyName]: key } : {}),
+        ...(address && preset.baseUrlEnv ? { [preset.baseUrlEnv]: address } : {}),
+      })
+      if (result.works && found?.models.length) kernel.emit('llm:models', llm().knowModels(preset.id, found.models, Date.now()))
+      return result
     }),
 
     /** A provider of the owner's own: any server that speaks one of the three usual ways. */
@@ -161,40 +204,47 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       if (name === '') throw new RequestError('Give it a name.')
       checkAddress(baseUrl)
       checkKey(key)
-      const isTaken = (wanted: string): boolean => findProviderPreset(wanted) !== undefined || router().listCustomProviders().some(item => item.id === wanted)
+      const isTaken = (wanted: string): boolean => findProviderPreset(wanted) !== undefined || router().listCustomProviders().some(item => item.id === wanted) || vault().has(ownId(wanted))
       const slug = `own-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || randomBytes(2).toString('hex')}`
       const id = old?.id ?? (isTaken(slug) ? `${slug}-${randomBytes(2).toString('hex')}` : slug)
-      const keyName = old?.apiKeyEnv ?? ownId(id)
-      const oldKey = kept(keyName)
       const protocol: ProviderProtocol = body.protocol === 'anthropic' || body.protocol === 'gemini' ? body.protocol : 'openai'
-      const save = (models: readonly string[]): CustomProviderRecord => router().upsertCustomProvider({
-        id, name, protocol, baseUrl, models,
-        ...(key === '' && old?.apiKeyEnv === undefined ? {} : { apiKeyEnv: keyName }),
-        ...(old?.headers === undefined ? {} : { headers: old.headers }),
-        flatRatePlan: old?.flatRatePlan === true,
-      })
-      const undo = (): void => {
-        put(keyName, oldKey)
-        if (old === undefined) router().removeCustomProvider(id)
-        else { const { updatedAt: _at, ...record } = old; router().upsertCustomProvider(record) }
-      }
-
-      if (key !== '') vault().setSecret(keyName, key)
+      const changed = old !== undefined && (old.baseUrl.replace(/\/+$/, '') !== baseUrl || old.protocol !== protocol)
+      if (changed && !key && (old?.apiKeyEnv || old?.headers)) needFreshKey()
+      const keyName = old?.apiKeyEnv ?? ownId(id)
+      const unchanged = snapshot([keyName])
+      const apiKey = key || (!changed && old?.apiKeyEnv ? vault().resolve(old.apiKeyEnv) : undefined)
+      const headers = changed ? undefined : old?.headers
       const wanted = text(body.model)
-      save(wanted === '' ? old?.models ?? [] : [wanted])
-      const found = await llm().discoverProviderModels(id, { force: true })
-      const list = found.source === 'live' ? found.models.map(model => model.id).slice(0, 300) : []
-      const model = wanted === '' ? list.find(item => !NO_CHAT.test(item)) ?? old?.models[0] : wanted
-      if (model === undefined) {
-        undo()
+      const endpoint: ResolvedEndpoint = {
+        provider: id, model: wanted, protocol, baseUrl,
+        ...(apiKey ? { apiKey } : {}), ...(headers ? { extraHeaders: headers } : {}),
+      }
+      // A different address may charge differently. Do not borrow a previous local exemption
+      // or that server's cached rates to authorize a paid probe.
+      const found = await llm().inspectModels(endpoint)
+      const local = !apiKey && !headers && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseUrl).hostname)
+      if (!local && old && (changed || (key && !old.apiKeyEnv)) && router().dailySummary().dailyBudgetUsd > 0) {
+        throw new RequestError('I cannot verify the maximum price at the new address with this daily limit.')
+      }
+      const list = found.models.map(model => model.id).slice(0, 300)
+      const model = wanted || list.find(item => !NO_CHAT.test(item)) || old?.models[0]
+      if (!model) {
         throw new RequestError(/^HTTP 40[13]$/.test(found.error ?? '') ? `${name} refused the key.`
           : found.error === undefined || /^HTTP|Empty/.test(found.error) ? 'It doesn\'t say which models it has. Write the name of one.'
             : found.error.startsWith('The address of ') ? found.error.replaceAll(id, name)
             : 'Your server can\'t reach this address. Check it, and that the other program is running.')
       }
-      const result = await tryModel(id, model, undo, new Set<LlmProblemKind>([...REFUSED, 'unreachable', 'no-model', 'moved', 'other']))
-      // The one that answered stands first.
-      save([model, ...list.filter(item => item !== model)])
+      const result = await tryModel(id, model, { endpoint: { ...endpoint, model }, label: name })
+      unchanged()
+      if (JSON.stringify(router().listCustomProviders().find(item => item.id === id)) !== JSON.stringify(old)) stale()
+      save(key ? { [keyName]: key } : {}, () => {
+        router().upsertCustomProvider({
+          id, name, protocol, baseUrl, models: [model, ...list.filter(item => item !== model)],
+          ...(key || old?.apiKeyEnv ? { apiKeyEnv: keyName } : {}),
+          ...(headers ? { headers } : {}), flatRatePlan: !changed && old?.flatRatePlan === true,
+        })
+      })
+      if (found.models.length > 0) kernel.emit('llm:models', llm().knowModels(id, found.models, Date.now()))
       return { id, ...result }
     }),
     post('/api/models/remove', (body) => {
@@ -217,7 +267,7 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       const id = text(body.id)
       const model = trialModel(id)
       if (model === undefined) throw new RequestError('Choose a model.')
-      return tryModel(id, model, undefined, new Set())
+      return tryModel(id, model, { testOnly: true })
     }),
     /** The models that a provider offers now. */
     post('/api/models/look', async (body) => {
@@ -235,7 +285,11 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
         return { words: 'Saved' }
       }
       const { provider, model } = needModel(route)
-      const result = await tryModel(provider, model, undefined, new Set<LlmProblemKind>([...REFUSED, 'no-model']))
+      const before = JSON.stringify(router().listRoleRoutes())
+      const endpoint = await llm().resolveEndpoint(route)
+      const result = await tryModel(provider, model, { endpoint })
+      const current = await llm().resolveEndpoint(route)
+      if (JSON.stringify(endpoint) !== JSON.stringify(current) || before !== JSON.stringify(router().listRoleRoutes())) stale()
       for (const role of roles) {
         const usual = usualRoute(role)
         router().setRoleRoute(role, { primaryRoute: route, fallbackRoute: usual, priority: 'balanced' })
@@ -245,9 +299,9 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     /** How hard she thinks at a kind of work. Empty for what is usual there. */
     post('/api/models/effort', (body) => {
       const roles = WORK.filter(([id]) => id === body.id).flatMap(([id]) => WITH[id] ?? [id])
-      const effort = body.effort === '' ? '' : EFFORTS.find(item => item === body.effort)
+      const effort = body.effort === '' || body.effort === 'max' ? body.effort : EFFORTS.find(item => item === body.effort)
       if (roles.length === 0) throw new RequestError('There is no such work.')
-      if (effort === undefined) throw new RequestError('Choose short, medium or long.')
+      if (effort === undefined) throw new RequestError('Choose a thinking level.')
       for (const role of roles) router().setRoleRoute(role, { effort })
       return { words: 'Saved' }
     }),

@@ -61,7 +61,7 @@ export function earlierButton(kind, id, done, more = () => '') {
             leaveDialog(press)
             toast('It is like that again.')
           } catch (error) { say(error) }
-        } }, 'Bring it back'), forGood(act('/api/versions/forget', { kind, id: version.id, n: version.n }, 'Nothing of it is left.')))))],
+        } }, 'Bring it back'), forGood(act('/api/versions/forget', { kind, id: version.id, n: version.n }, 'Removed from version history.')))))],
       })
       if (!isBack) return
       leaveDialog(event)
@@ -79,10 +79,10 @@ export function goneRow(kind, done, more = () => '') {
   const place = h('div.card', { hidden: true })
   const open = async (/** @type {Version[]} */ gone) => {
     await ask({
-      title: 'Recently deleted', about: 'She doesn\'t see these any more. After 30 days nothing of them is left.', cancel: null, action: 'Close', submit: () => undefined,
+      title: 'Recently deleted', about: 'You can restore these for 30 days. Original chats and backups remain. Other services may retain earlier requests.', cancel: null, action: 'Close', submit: () => undefined,
       fields: [h('div.card.versions', {}, gone.map(version => line(version, GONE_BY, more,
         h('button.small', { type: 'button', onclick: act('/api/versions/back', { kind, id: version.id, n: version.n }, 'It is there again.') }, 'Bring it back'),
-        forGood(act('/api/versions/forget', { kind, id: version.id }, 'Nothing of it is left.')))))],
+        forGood(act('/api/versions/forget', { kind, id: version.id }, 'Removed from version history.')))))],
     })
     await refresh()
     await done()
@@ -91,7 +91,12 @@ export function goneRow(kind, done, more = () => '') {
     // Without a connection the line just stays away.
     const { gone } = await call(`/api/versions/gone?kind=${kind}`).catch(() => ({ gone: [] }))
     place.hidden = gone.length === 0
-    place.replaceChildren(gone.length === 0 ? '' : row({ title: kind === 'other' ? 'Deleted promises and relations' : 'Recently deleted', value: String(gone.length), onclick: () => { void open(gone) } }))
+    place.replaceChildren(gone.length === 0 ? '' : row({ title: kind === 'other' ? 'Deleted promises and relations' : 'Recently deleted', value: String(gone.length), onclick: async () => {
+      try {
+        const fresh = await call(`/api/versions/gone?kind=${kind}`)
+        await open(fresh.gone)
+      } catch (error) { say(error) }
+    } }))
   }
   void refresh()
   return { el: place, refresh }

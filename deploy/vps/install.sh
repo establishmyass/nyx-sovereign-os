@@ -34,7 +34,7 @@ install_docker_mode() {
   if [ ! -f "$SCRIPT_DIR/.env" ]; then
     cp "$SCRIPT_DIR/.env.example" "$SCRIPT_DIR/.env"
     chmod 600 "$SCRIPT_DIR/.env"
-    echo "Created $SCRIPT_DIR/.env from .env.example — fill in the domain and at least one model API key."
+    echo "Created $SCRIPT_DIR/.env from .env.example. Set the domain here and add a model in the app."
   fi
   mkdir -p "$SCRIPT_DIR/backups"
   # shellcheck source=addresses.sh
@@ -46,7 +46,7 @@ install_docker_mode() {
     echo "Docker could not start everything. If a port is already in use, 'sudo ss -ltnp' shows which program has 80 or 443. Stop it, then run this again." >&2
     exit 1
   fi
-  echo "Nyx runs. Set her up now, with her domain and your password: $SCRIPT_DIR/sovereignctl setup"
+  echo "For a manual install, use $SCRIPT_DIR/sovereignctl setup domain and $SCRIPT_DIR/sovereignctl setup password. Then add a model in the app."
 }
 
 install_systemd_mode() {
@@ -86,7 +86,7 @@ install_systemd_mode() {
   echo "Nyx runs on http://127.0.0.1:3080. Logs: journalctl -u sovereign -f"
   echo "Set her up while she rests:"
   echo "  sudo systemctl stop sovereign"
-  echo "  sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js setup"
+  echo "  sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js setup password"
   echo "  sudo systemctl start sovereign"
 }
 

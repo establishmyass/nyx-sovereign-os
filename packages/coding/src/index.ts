@@ -12,6 +12,7 @@ import { CODING_SLOT, type CodingAgent } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import { CodingDesk, programName } from './desk.ts'
 import { KeyDoor } from './key-door.ts'
+import { previewChanges } from './parcel.ts'
 import { SignIns } from './sign-in.ts'
 import { CodingStore } from './store.ts'
 import { createCodingTools } from './tools.ts'
@@ -89,6 +90,8 @@ export class NyxCodingService extends BaseNyxService {
       get keys() { return agentKeys() },
     }))
     if (tools !== undefined) this.disposers.push(...createCodingTools(this).map(tool => tools.register(tool)))
+    // A newly enabled daily limit also applies to the next step of jobs already in progress.
+    this.disposers.push(kernel.on('router:hard-limit', () => { desk.stopPaid() }))
     // What the owner switches off, stops.
     this.disposers.push(kernel.on('abilities:changed', () => { if (kernel.get<AbilityRegistry>('abilities')?.isOn(ABILITY) === false) void desk.stopAll() }))
   }
@@ -167,7 +170,7 @@ export class NyxCodingService extends BaseNyxService {
     if (!this.isPossible) throw new Error(NOT_APART)
     const [agent, project] = [this.agentFor(asked), this.projectAt(folder)]
     this.needNoSignIn(agent)
-    this.needMoney(agent)
+    this.needMoney(agent, step.sessionId)
     // The question belongs to the shield. This only makes sure that it was asked, and about this very agent.
     if (!this.on.store.mayHave(agent.id, project) && !(this.askedAbout.get(project) === agent.id && this.kernelRef?.get<NyxSentinelService>('sentinel')?.hasYes(step, 'coding_agent') === true)) throw new Error(`The owner hasn't said yet that ${agent.name} may see "${project}". Start it again, and they are asked.`)
     const job = this.on.desk.begin(agent, { project, task: task.slice(0, 50_000), sessionId: step.sessionId }, { minutes, usd: USD_FOR_ONE })
@@ -185,7 +188,7 @@ export class NyxCodingService extends BaseNyxService {
     // The owner can have signed out in the meantime, and with that taken back what they allowed.
     if (!this.on.store.mayHave(agent.id, job.project)) throw new Error(`${agent.name} may not have this project any more. Start a new job, and the owner is asked again.`)
     this.needNoSignIn(agent)
-    this.needMoney(agent)
+    this.needMoney(agent, sessionId)
     const again = this.on.desk.goOn(agent, job, task.slice(0, 50_000), sessionId, { minutes, usd: USD_FOR_ONE })
     this.changed()
     return again
@@ -199,8 +202,21 @@ export class NyxCodingService extends BaseNyxService {
   /** Whether an agent waits for the answer to this step. She can't give herself one. */
   isAsking(callId: string): boolean { return this.asking.has(callId) }
 
-  private needMoney(agent: CodingAgent): void {
-    if (this.secret(agent.key.name)?.trim() && this.kernelRef?.get<NyxRouterService>('router')?.isUsedUp() === true) throw new Error(`What may be spent on one day is used up, and ${agent.name} is paid by use. It can work again tomorrow.`)
+  /** An external CLI reports its bill after spending it. No key-based job can promise a hard ceiling. */
+  private needMoney(agent: CodingAgent, sessionId: string): void {
+    if (!this.secret(agent.key.name)?.trim()) return
+    const router = this.kernelRef?.get<NyxRouterService>('router')
+    if (router?.isUsedUp() === true) throw new Error(`What may be spent on one day is used up, and ${agent.name} is paid by use. It can work again tomorrow.`)
+    if (router?.hasHardLimit?.(sessionId) === true || sessionId.startsWith('goal:')) {
+      throw new Error(`${agent.name} reports costs after spending. A paid key cannot guarantee this limit. Use a flat-rate sign-in or work here with Nyx.`)
+    }
+  }
+
+  /** Render the committed changes only on request. A moved or deleted branch cannot change the preview. */
+  async preview(id: string, commit: string): Promise<{ text: string, truncated: boolean }> {
+    const job = this.need(id)
+    if (job.state === 'working' || !commit || job.commit !== commit) throw new Error('The job changed. Open its result again.')
+    return previewChanges(this.options.workspace, job.project, commit)
   }
   private needNoSignIn(agent: CodingAgent): void { if (this.signIns.isRunning(agent.id)) throw new Error(`The owner is just signing in to ${agent.name}. Wait until that is done.`) }
 
@@ -209,12 +225,12 @@ export class NyxCodingService extends BaseNyxService {
     if (wasAwaited || this.kept === undefined) return
     const name = this.nameOf(job.agent)
     const title = job.state === 'done' ? `${name} is done` : `${name} stopped`
-    const body = `It worked on ${job.project}. ${job.branch === '' ? 'Nothing changed there.' : 'Its work waits on a branch of its own until Nyx has looked it over.'} Ask her how it went.`
+    const body = `It worked on ${job.project}. ${job.branch === '' ? 'No branch was returned.' : `The changes are on ${job.branch}.`} Tests are unverified. Open the result to review it.`
     // The news stands in the chat where she started it too. What the agent itself wrote isn't in it.
     const agent = this.kernelRef?.get<NyxService & { tellInChat?(sessionId: string, words: string, about: { readonly fromWork: string, readonly marks: string }): boolean }>('agent')
     const stands = agent?.tellInChat?.(job.sessionId, `**${title}**\n\n${body}`, { fromWork: job.id, marks: `project:${job.id}` }) === true
     void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({
-      title, body, urgency: 'normal', source: 'coding', tags: ['coding', job.state, ...(stands ? [`chat:${job.sessionId}`] : [])],
+      title, body, urgency: 'normal', source: 'coding', tags: ['coding', job.state, `coding:${job.id}`, ...(stands ? [`chat:${job.sessionId}`] : [])],
     }).catch(() => undefined)
   }
   private changed(): void { this.kernelRef?.emit('coding:changed', {}) }

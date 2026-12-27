@@ -13,9 +13,32 @@
 export type GoalStatus = 'active' | 'waiting' | 'asking' | 'paused' | 'done' | 'dropped'
 
 /** Why the owner is asked: she needs something, a limit is reached, she gets nowhere, the second look says no, or it keeps failing. */
-export type GoalQuestion = '' | 'stuck' | 'limit' | 'no-progress' | 'not-convinced' | 'failing'
+export type GoalQuestion = '' | 'stuck' | 'limit' | 'no-progress' | 'not-convinced' | 'failing' | 'unverified' | 'budget' | 'delivery'
+
+export interface GoalFile {
+  readonly path: string
+  readonly size: number
+  readonly sha256: string
+}
+
+/** The check is about these bytes, at this time. A model's opinion alone is not proof of a file. */
+export interface GoalReceipt {
+  readonly at: number
+  readonly review: string
+  readonly files: readonly GoalFile[]
+  readonly missing: readonly string[]
+}
+
+export interface PreviousGoalReceipt extends GoalReceipt {
+  readonly revision: number
+}
 
 export interface Goal {
+  readonly revision: number
+  readonly acceptedAt: number
+  readonly archivedAt: number
+  readonly receipt: GoalReceipt | null
+  readonly files: readonly string[]
   readonly id: string
   readonly title: string
   /** What the owner wants, in their words, and what they added later. */
@@ -54,7 +77,7 @@ export interface Goal {
   readonly workedAt: number
 }
 
-export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status'
+export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status' | 'receipt' | 'checked'
 
 /** Something that happened with a goal. These are only ever added. */
 export interface GoalEvent {
@@ -65,6 +88,7 @@ export interface GoalEvent {
 }
 
 export interface NewGoal {
+  readonly files?: readonly string[]
   readonly title: string
   readonly wish: string
   readonly doneWhen?: string
@@ -79,6 +103,7 @@ export interface NewGoal {
 
 /** How a turn ended, in her own words. */
 export interface GoalReport {
+  readonly files?: readonly string[]
   readonly state: 'working' | 'waiting' | 'stuck' | 'done'
   /** For the owner: what she needs, what she waits for, or what came out. */
   readonly text: string
@@ -86,6 +111,8 @@ export interface GoalReport {
 }
 
 export interface GoalStep {
+  /** A restart lost the outcome of a step that may have affected the outside world. */
+  readonly unknownDelivery?: boolean
   readonly tool: string
   readonly input: string
   readonly output: string
@@ -115,6 +142,8 @@ export interface GoalTurn {
 
 /** Whoever does the work. The goals know nothing about models and conversations. */
 export interface GoalWorker {
+  /** Check the actual file through the owner's workspace. */
+  inspect?(path: string): Promise<GoalFile | undefined>
   /** @returns what she said at the end. It throws when the turn broke off. */
   turn(turn: GoalTurn): Promise<string>
   /** What a turn did that was cut off. What the shield knows about the text in it goes on with the goal. */

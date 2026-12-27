@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -63,6 +63,8 @@ describe('skills that can be taken back', () => {
     writeFileSync(join(folder, 'outside', 'mine.txt'), 'mine')
     mkdirSync(at('scripts', 'more'), { recursive: true })
     writeFileSync(at('scripts', 'more', 'run.sh'), '#!/bin/sh', { mode: 0o755 })
+    // Make the source fixture executable even in a checkout with a restrictive umask.
+    chmodSync(at('scripts', 'more', 'run.sh'), 0o755)
     symlinkSync(join(folder, 'outside'), at('link'))
     skills.remove(slug)
     expect(existsSync(at())).toBe(false)
@@ -163,6 +165,21 @@ describe('skills that can be taken back', () => {
     skills.save('old', { name: 'Old', description: 'mine', stepsMarkdown: 'third' })
     expect(skills.listSkills()).toMatchObject([{ triggers: ['groceries'] }])
     expect(skills.isHersToTakeBack('old', skills.earlier('old').at(-1)!.n)).toBe(false)
+  })
+
+  it('keeps a refusal by job and by name after cleanup and restart, without blocking manual skills', () => {
+    const actor = 'look-back'
+    const job = { name: 'Weekday mail', description: 'd', stepsMarkdown: 's' }
+    const { id } = skills.propose({ ...job, reason: 'Check my inbox', actor })
+    expect(skills.mayOffer(actor, 'Review notes')).toBe(false)
+    skills.decideDiff(id, 'reject')
+    skills.tidy(Date.now() + 40 * 86_400_000)
+    skills.close()
+    start()
+    expect(skills.mayOffer(actor, 'Check my   INBOX', 'Inbox review')).toBe(false)
+    expect(skills.mayOffer(actor, 'Look at my mail', 'weekday mail')).toBe(false)
+    expect(skills.mayOffer(actor, 'Review notes', 'Notes')).toBe(true)
+    expect(skills.save(undefined, job).name).toBe(job.name)
   })
 
   it('saves a new one of hers at once, and knows when she last offered one by herself', () => {

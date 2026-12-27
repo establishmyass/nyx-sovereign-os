@@ -126,12 +126,15 @@ export class LearnedStore implements Shelf<LearnedState> {
   always(bot: string = MAIN_BOT): LearnedRecord[] { return this.of(bot).filter(item => item.fits === '') }
 
   /** The kinds of jobs that there are other rules for. */
-  jobs(bot: string = MAIN_BOT): string[] { return [...new Set(this.of(bot).filter(item => item.fits !== '').map(item => item.fits.slice(0, 60)))] }
+  jobs(bot: string = MAIN_BOT): string[] {
+    // A correction under an answer may have a whole private question as its condition.
+    return [...new Set(this.of(bot).filter(item => item.fits !== '' && item.fits.length <= 24 && !/[?？]/.test(item.fits)).map(item => item.fits.slice(0, 60)))]
+  }
 
   /** Rules for one kind of job that belong to a message. */
   fitting(message: string, bot: string = MAIN_BOT): LearnedRecord[] {
     const some = this.of(bot).filter(item => item.fits !== '')
-    return pickWhatMatters(message, some.map(item => ({ ...item, content: `${item.fits} ${item.rule}`, tags: [], importance: 5 })), 5)
+    return pickWhatMatters(message, some.map(item => ({ ...item, content: item.fits, tags: [], importance: 5 })), 5)
   }
 
   /** What she wants to propose and hasn't yet. */
@@ -249,8 +252,8 @@ export class LearnedStore implements Shelf<LearnedState> {
 /** Whether two say the same: most of their words are the same, and they are for the same kind of job. */
 function isLike(one: Pick<LearnedRecord, 'rule' | 'fits'>, other: Pick<LearnedRecord, 'rule' | 'fits'>, least: number): boolean {
   const plain = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  if (plain(one.fits) !== plain(other.fits)) return false
   if (plain(one.rule) === plain(other.rule)) return true
-  if ((one.fits === '') !== (other.fits === '')) return false
   const [words, known] = [keywords(one.rule), keywords(other.rule)]
   const shared = [...words].filter(word => known.has(word)).length
   return shared >= 2 && shared / new Set([...words, ...known]).size >= least

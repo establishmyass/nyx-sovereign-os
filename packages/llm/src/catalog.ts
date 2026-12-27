@@ -223,7 +223,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
         releaseDate: '2026-11-18', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.15,
       }),
       m('gemini-4-carbon', 'Gemini 4 Carbon', {
-        releaseDate: '2026-11-10', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2,
+        releaseDate: '2026-11-10', contextWindow: 1_048_576, maxOutputTokens: 32_768, vision: true, inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2,
       }),
       m('gemini-4-hydrogen', 'Gemini 4 Hydrogen', {
         releaseDate: '2026-11-12', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.075,
@@ -252,18 +252,19 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     docsUrl: 'https://api-docs.deepseek.com',
     keysUrl: 'https://platform.deepseek.com/api_keys',
     note: 'V4.1 Flash & V4 Pro with 1M context and ultra-cheap cache hits',
-    // https://api-docs.deepseek.com/quick_start/pricing, outside the busy hours. Then it is twice as much.
+    // https://api-docs.deepseek.com/quick_start/pricing, using peak rates.
     models: [
       // Flash sees pictures, V4 Pro doesn't: https://api-docs.deepseek.com/guides/vision/
+      // Conservative estimates for budgets. DeepSeek discounts off-peak calls by 50%.
       m('deepseek-flash', 'DeepSeek V4.1 Flash', {
-        releaseDate: '2026-12-14', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
+        releaseDate: '2026-12-14', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.3, outputPerMillion: 1.2, cacheReadPerMillion: 0.006,
       }),
       // An old name for the same model.
       m('deepseek-v4-flash', 'DeepSeek V4 Flash', {
-        releaseDate: '2026-12-14', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.003,
+        releaseDate: '2026-12-14', contextWindow: 1_048_576, maxOutputTokens: 393_216, vision: true, inputPerMillion: 0.3, outputPerMillion: 1.2, cacheReadPerMillion: 0.006,
       }),
       m('deepseek-v4-pro', 'DeepSeek V4 Pro', {
-        releaseDate: '2026-08-13', contextWindow: 1_048_576, maxOutputTokens: 393_216, inputPerMillion: 0.66, outputPerMillion: 1.98, cacheReadPerMillion: 0.022,
+        releaseDate: '2026-08-13', contextWindow: 1_048_576, maxOutputTokens: 393_216, inputPerMillion: 1.32, outputPerMillion: 3.96, cacheReadPerMillion: 0.044,
       }),
     ],
   },

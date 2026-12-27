@@ -1,28 +1,25 @@
 /** The Chat screen. */
 
 import { OfflineError, call, db, load, newKey, timeZone } from './api.js'
+import { chatDetails } from './chat-details.js'
 import { helperOf, home, loadHome, manageChat, onHome, placeOf } from './chats.js'
 import { computerStrip } from './computers.js'
 import { buzz, h, icon, iconButton, say, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
+import { goalCards } from './goals.js'
 import { currentLang, t } from './i18n.js'
 import { jobLine } from './jobs.js'
 import { correct } from './learned.js'
 import * as live from './live.js'
 import { BLOCK_MS, browserSpeechCtor, openMic, toWav } from './mic.js'
 import { sendOutbox } from './outbox.js'
-import { bar } from './parts.js'
+import { bar, starters } from './parts.js'
 import { plainAnswer } from './plain-answer.js'
 import { questionCard } from './questions.js'
 import { createTurn, ownerBubble, renderMessages } from './turn.js'
 import { startCall } from './voice-call.js'
 
 const MAX_FILE = 6_000_000
-const STARTERS = [
-  'What can you do for me?',
-  'Remember that I like short answers',
-  'Every weekday at 8, tell me what I planned for the day',
-]
 
 export function chatScreen() {
   const params = new URLSearchParams(location.search)
@@ -60,7 +57,9 @@ export function chatScreen() {
   const now = h('div.thread.now')
   /** What a goal that began here has to ask before a step. */
   const asks = h('div.thread.now')
-  const scroller = h('div.messages', { tabindex: -1, 'aria-label': 'Messages' }, saved, now, asks)
+  const goals = goalCards(sessionId)
+  offs.push(() => goals.close())
+  const scroller = h('div.messages', { tabindex: -1, 'aria-label': 'Messages' }, saved, now, asks, goals.el)
   const input = h('textarea', {
     rows: 1,
     placeholder: `Message ${helper || herName()}`,
@@ -89,7 +88,8 @@ export function chatScreen() {
   moreButton.hidden = true
   const down = iconButton('back', 'To the newest message', () => { stick = true; scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }) }, '.round.down')
   down.hidden = true
-  const top = bar({ title: who, back: '/', right: [iconButton('phone', 'Voice call', () => { startCall(sessionId).catch(say) }), moreButton] })
+  const details = chatDetails(sessionId)
+  const top = bar({ title: who, back: '/', right: [details.button, iconButton('phone', 'Voice call', () => { startCall(sessionId).catch(say) }), moreButton] })
   const box = h('div.box', {}, editRow, fileRow, nameRow, h('div.line', {}, iconButton('plus', 'Add a file', () => picker.click()), input, mic, sendButton))
   /** In place of the field in a chat where she works alone. */
   const alone = h('p.note.center', {}, h('a', { href: '/activity', data: { nav: '1' } }, 'This is work of her own. What she needs from you stands under Activity.'))
@@ -98,7 +98,7 @@ export function chatScreen() {
     ondragover: (/** @type {DragEvent} */ event) => event.preventDefault(),
     ondrop: (/** @type {DragEvent} */ event) => { event.preventDefault(); void addFiles([...event.dataTransfer?.files ?? []]) },
   },
-  top, scroller,
+  top, scroller, details.panel,
   computer.el,
   h('div.composer', {}, down, box, picker))
 
@@ -173,8 +173,8 @@ export function chatScreen() {
     for (const message of mine) {
       const label = message.problem ?? (live.isOnline ? 'Sending' : 'Will send when you\'re back online')
       now.append(Object.assign(ownerBubble(message.text, message.attachments.map((/** @type {any} */ file) => file.filename), h('div.state', {}, label,
-        message.problem === undefined ? '' : h('button.small', { type: 'button', onclick: () => { void retry(message) } }, 'Try again'),
-        h('button.small.plain', { type: 'button', onclick: async () => { await db.dropFromOutbox(message.clientKey); await showWaiting() } }, 'Remove'))), { className: 'mine waiting' }))
+        message.problem === undefined || message.problem === 'Check the earlier message first.' ? '' : h('button.small', { type: 'button', onclick: () => { void retry(message) } }, 'Try again'),
+        h('button.small.plain', { type: 'button', onclick: async () => { await db.dropFromOutbox(message.clientKey); await showWaiting(); void flush() } }, 'Remove'))), { className: 'mine waiting' }))
     }
     if (messages.length === 0 && now.childElementCount === 0) now.append(welcome())
     else now.querySelector('.empty')?.remove()
@@ -185,8 +185,8 @@ export function chatScreen() {
     const job = jobLine(look?.job ?? '')
     return h('div.empty.waiting', {}, face(120, look?.look), h('h2', {}, `Hi, I'm ${helper || herName()}`),
       isKeyMissing ? h('p', {}, 'Before I can answer, I need a key for an AI model.') : h('p', { dir: 'auto' }, job === '' ? t('Ask me something, or give me something to do.') : job.length > 160 ? `${job.slice(0, 150).replace(/\s+\S*$/, '')}…` : job),
-      isKeyMissing ? h('a.button.primary', { href: '/settings?page=model', data: { nav: '1' } }, 'Add a key')
-        : look !== undefined ? '' : h('div.starters', {}, STARTERS.map(text => h('button', { type: 'button', onclick: () => { input.value = t(text); resize(); input.focus() } }, text))))
+      isKeyMissing ? h('a.button.primary', { href: '/what-works?step=model', data: { nav: '1' } }, 'Connect a model')
+        : look !== undefined ? '' : starters(text => { input.value = text; resize(); input.focus() }))
   }
 
   function leaveEdit() {
@@ -387,11 +387,25 @@ export function chatScreen() {
   // ── Sending ──────────────────────────────────────────────────────────────
   /** @param {string} [text] */
   async function send(text) {
+    if (saving) return
+    saving = true
+    try { await enqueue(text) } finally { saving = false }
+  }
+  let saving = false
+  /** @param {string} [text] */
+  async function enqueue(text) {
     const words = text ?? input.value.trim()
     if (words === '' && files.length === 0) return
     if (text === undefined && files.length === 0 && await answered(words)) return
     buzz()
     const message = { clientKey: newKey(), sessionId, text: words, attachments: text === undefined ? files : [], createdAt: Date.now(), timeZone: timeZone(), ...(replaces === 0 ? {} : { replaces }) }
+    // Durability precedes clearing text, attachments and the edit target.
+    try {
+      await db.addToOutbox(message)
+    } catch {
+      toast('This device has no room left, so the message was not kept.')
+      return
+    }
     if (replaces !== 0) {
       // The old message and its answer go now, so that nothing stands there twice.
       messages = messages.slice(0, messages.findIndex(item => item.id === replaces))
@@ -399,17 +413,11 @@ export function chatScreen() {
       showMessages()
     }
     if (text === undefined) {
-      input.value = ''
-      files = []
+      if (input.value.trim() === words) input.value = ''
+      files = files.filter(file => !message.attachments.includes(file))
       showFiles()
     }
     stick = true
-    try {
-      await db.addToOutbox(message)
-    } catch {
-      toast('This device has no room left, so the message was not kept.')
-      return
-    }
     resize()
     await showWaiting()
     void flush()
@@ -447,7 +455,7 @@ export function chatScreen() {
   /** @param {any} message */
   async function retry(message) {
     const { problem: _problem, ...clean } = message
-    await db.addToOutbox(clean)
+    await db.addToOutbox({ ...clean, confirmedAt: Date.now() })
     await flush()
   }
 

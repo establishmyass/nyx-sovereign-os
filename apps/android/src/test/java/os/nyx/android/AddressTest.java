@@ -13,6 +13,8 @@ public final class AddressTest {
     @Test
     public void readsWhatTheOwnerTypes() throws Exception {
         assertEquals(NYX, Address.read("nyx.example.com"));
+        assertEquals(NYX, Address.read(NYX + "/#claim=sample"));
+        assertFalse(Address.mayOpenOutside(NYX + "/#claim=sample"));
         assertEquals(NYX, Address.read("  HTTPS://Nyx.Example.com/sign-in?next=/#x "));
         assertEquals(NYX, Address.read("nyx.example.com:443"));
         assertEquals("https://nyx.example.com:8443", Address.read("nyx.example.com:8443/"));

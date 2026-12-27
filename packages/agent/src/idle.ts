@@ -4,6 +4,9 @@
  * @module @nyx-os/agent/idle
  */
 
+import { isOwnerActor } from '@nyx-os/kernel'
+import { MAIN_BOT } from '@nyx-os/memory'
+import { MemoryView } from './turn/remembered.ts'
 import type { LiveRuns } from './live-runs.ts'
 import { LOOK_BACK_PROMPT, SKILL_PROMPT, readLookBack, readSkill, renderLookBack, renderWork, type FinishedWork, type LookBackInput } from './learning.ts'
 import { ownerTime } from './owner-time.ts'
@@ -96,7 +99,7 @@ export class IdleWork {
       purpose: 'auxiliary',
     })
     const skill = readSkill(text, work)
-    if (skill === undefined) return 0
+    if (skill === undefined || !skills.mayOffer(BY_HERSELF, skill.from, skill.name)) return 0
     skills.propose({ ...skill, actor: BY_HERSELF, reason: skill.from })
     kernel.emit('agent:learned', { count: 1 })
     return 1
@@ -107,14 +110,16 @@ export class IdleWork {
     const { runs, skills, store } = this.parts
     const last = skills.lastOffer(BY_HERSELF)
     if (now - last.at < QUIET_MS.afterOffer || now - last.refusedAt < QUIET_MS.afterNo) return []
+    const view = new MemoryView(this.parts.memory, MAIN_BOT)
     return runs.list({ limit: 200 })
-      .filter(run => run.status === 'done' && run.createdAt > since && run.toolCalls >= LONG_WORK && run.parentId === '' && run.actor !== 'scheduler')
+      .filter(run => run.status === 'done' && run.createdAt > since && run.toolCalls >= LONG_WORK && run.parentId === '' && isOwnerActor(run.actor))
+      .filter(run => store.getSession(run.sessionId)?.audience === 'private' && skills.mayOffer(BY_HERSELF, run.title.replace(/\s+/g, ' ').slice(0, 200)))
       .sort((a, b) => b.toolCalls - a.toolCalls).slice(0, 3)
       .map(({ title, sessionId, createdAt, endedAt }) => ({
         title: title.replace(/\s+/g, ' ').slice(0, 200),
-        steps: store.listMessages(sessionId, 200).filter(message => message.createdAt >= createdAt && message.createdAt <= endedAt).flatMap(message => message.toolCalls)
+        steps: store.listMessages(sessionId, 200).filter(message => message.createdAt >= createdAt && message.createdAt <= endedAt && view.mayRead(message)).flatMap(message => message.toolCalls)
           .filter(call => call.name !== 'tool_search').slice(0, 30).map(call => `${call.name} ${JSON.stringify(call.arguments).slice(0, 160)}`),
-      }))
+      })).filter(job => job.steps.length > 0)
   }
 }
 

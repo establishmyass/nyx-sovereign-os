@@ -130,12 +130,13 @@ describe('what she sees and does every day', () => {
   it('works on a goal in turns of its own, ends it only after a second look, and starts it only for the owner', async () => {
     const update = (args: object): StandinReply => ({ toolCalls: [{ name: 'goal_update', arguments: args as Record<string, unknown> }] })
     await boot([
-      { toolCalls: [{ name: 'goal_start', arguments: { title: 'Two files', wish: 'Both files in the workspace, b.txt empty', doneWhen: 'a.txt holds one line' } }] },
+      { toolCalls: [{ name: 'goal_start', arguments: { title: 'Two files', wish: 'Both files in the workspace, b.txt holds two', doneWhen: 'a.txt holds one line' } }] },
       { content: 'I am on it.' },
       { toolCalls: [{ name: 'fs_write', arguments: { path: 'a.txt', content: 'one' } }] },
       update({ state: 'working', text: 'a.txt is there.', notes: '- [x] a.txt\n- [ ] b.txt' }),
       { content: 'More later.' },
       { toolCalls: [{ name: 'goal_start', arguments: { title: 'More', wish: 'Spend more' } }] },
+      { toolCalls: [{ name: 'fs_write', arguments: { path: 'b.txt', content: 'two' } }] },
       update({ state: 'done', text: 'Both files are in the workspace.' }),
       { content: 'Done.' },
       { toolCalls: [{ name: 'fs_read', arguments: { path: 'a.txt' } }] },
@@ -154,7 +155,8 @@ describe('what she sees and does every day', () => {
     expect(seen(6)).toContain('Only when the owner writes to you')
     expect(os.goals.list()).toHaveLength(1)
     // The one who looks it over can only read, and sees what the steps answered.
-    const looksOver = (standin?.requests[8]?.tools ?? []).map(tool => tool.function.name)
+    expect(os.goals.list()[0]?.receipt?.files.map(({ path }) => path).sort()).toEqual(['a.txt', 'b.txt'])
+    const looksOver = (standin?.requests[9]?.tools ?? []).map(tool => tool.function.name)
     expect(looksOver).toContain('fs_read')
     expect(looksOver.filter(name => /write|edit|exec|browser|send|draft_stage|goal|tool_search|delegate/.test(name))).toEqual([])
     expect(alerts).toEqual(['Done: Two files: Both files are in the workspace.'])

@@ -8,6 +8,16 @@ const reason = new URLSearchParams(location.search).get('problem')
 address.value = server.replace(/^https:\/\//, '')
 problem.textContent = reason ?? ''
 
+// A first sign-in link belongs only in the matching server's protected form. Never pass it through IPC.
+address.addEventListener('paste', event => {
+  const pasted = event.clipboardData?.getData('text/plain') ?? ''
+  const fragment = pasted.indexOf('#claim=')
+  if (fragment < 0) return
+  event.preventDefault()
+  address.value = pasted.slice(0, fragment)
+  problem.textContent = 'Only the public address was kept. Check the domain before using your private link on the next screen.'
+})
+
 form.addEventListener('submit', async (event) => {
   event.preventDefault()
   button.disabled = true

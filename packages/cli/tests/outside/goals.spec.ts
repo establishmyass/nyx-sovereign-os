@@ -71,7 +71,8 @@ describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined)('working on a goal wh
       const words = allWords(request)
       if (isCheck(words)) return { content: 'MET: it lists three dishes' }
       if (isTurn(words)) await isOpen
-      if (isTurn(words)) return told(request) === 0 ? use('goal_update', { state: 'done', text: 'The menu is in menu.md.' }) : { content: 'Done.' }
+      if (isTurn(words) && told(request) === 0) return use('fs_write', { path: 'menu.md', content: 'Soup\nFish\nCake\n' })
+      if (isTurn(words)) return told(request) === 1 ? use('goal_update', { state: 'done', text: 'The menu is in menu.md.' }) : { content: 'Done.' }
       if (words.includes('Clean the attic')) return lastWords(request).includes('Clean the attic') ? command('echo started >> attic.txt; sleep 5') : { content: 'I look at it.' }
       return told(request) === 0 ? use('goal_start', start) : { content: 'On it.' }
     }

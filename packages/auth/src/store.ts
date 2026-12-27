@@ -4,7 +4,7 @@
  * @module @nyx-os/auth/store
  */
 
-import { chmodSync, mkdirSync } from 'node:fs'
+import { chmodSync, mkdirSync, openSync, closeSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -28,8 +28,10 @@ const DEVICE_COLUMNS = 'id, name, user_agent AS userAgent, created_at AS created
 export class AuthStore {
   private readonly db: DatabaseSync
 
-  constructor(path: string) {
+  constructor(path: string, firstInstall = false) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    // Never mark an existing database as a new installation. Even after an auth reset.
+    const fresh = firstInstall && (path === ':memory:' || createNew(path))
     this.db = new DatabaseSync(path)
     if (path !== ':memory:') chmodSync(path, 0o600)
     this.db.exec(`
@@ -54,7 +56,10 @@ export class AuthStore {
         last_ip TEXT NOT NULL
       ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS failed_tries (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, resets_at INTEGER NOT NULL) WITHOUT ROWID;
+      -- Only a brand new deployment has this row. No credential, even hashed, goes in the backup.
+      CREATE TABLE IF NOT EXISTS first_install (id INTEGER PRIMARY KEY CHECK (id = 1), generation TEXT NOT NULL);
     `)
+    if (fresh) this.db.exec("INSERT OR IGNORE INTO first_install SELECT 1, '' WHERE NOT EXISTS (SELECT 1 FROM owner)")
   }
 
   close(): void {
@@ -82,13 +87,24 @@ export class AuthStore {
     return this.db.prepare('SELECT 1 FROM owner WHERE id = 1').get() !== undefined
   }
 
-  /** Returns false when an owner exists already, so that two setups at once can't both win. */
-  createOwner(input: { passwordHash: string, sealedTotpSecret: string, totpStep: number, recoveryHashes: readonly string[], now: number }): boolean {
+  get firstInstall(): string | undefined {
+    return this.db.prepare('SELECT generation FROM first_install WHERE id = 1').get()?.generation as string | undefined
+  }
+
+  renewLink(generation: string): boolean {
+    return Number(this.db.prepare('UPDATE first_install SET generation = ? WHERE id = 1 AND NOT EXISTS (SELECT 1 FROM owner)').run(generation).changes) === 1
+  }
+
+  closeFirstInstall(): void { this.db.exec('DELETE FROM first_install') }
+
+  /** Check the generation again under the write lock. A terminal can revoke a link during password hashing. */
+  createOwner(input: { passwordHash: string, sealedTotpSecret: string, totpStep: number, recoveryHashes: readonly string[], now: number, generation?: string }): boolean {
     return this.transaction(() => {
+      if (input.generation !== undefined && this.firstInstall !== input.generation) return false
       const made = this.db.prepare('INSERT OR IGNORE INTO owner VALUES (1, ?, ?, ?, ?)')
         .run(input.passwordHash, input.sealedTotpSecret, input.totpStep, input.now)
       if (Number(made.changes) === 0) return false
-      this.db.exec('DELETE FROM devices; DELETE FROM failed_tries;')
+      this.db.exec('DELETE FROM devices; DELETE FROM failed_tries; DELETE FROM first_install;')
       this.replaceRecoveryRows(input.recoveryHashes)
       return true
     })
@@ -97,7 +113,7 @@ export class AuthStore {
   /** Forget the owner and every device. Only the server's own command line does this. */
   reset(): void {
     this.transaction(() => {
-      this.db.exec('DELETE FROM owner; DELETE FROM recovery_codes; DELETE FROM devices; DELETE FROM failed_tries;')
+      this.db.exec('DELETE FROM owner; DELETE FROM recovery_codes; DELETE FROM devices; DELETE FROM failed_tries; DELETE FROM first_install;')
     })
   }
 
@@ -180,4 +196,8 @@ export class AuthStore {
   clearFailures(bucket: string): void {
     this.db.prepare('DELETE FROM failed_tries WHERE bucket = ?').run(bucket)
   }
+}
+
+function createNew(path: string): boolean {
+  try { closeSync(openSync(path, 'wx', 0o600)); return true } catch { return false }
 }

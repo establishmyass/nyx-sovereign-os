@@ -52,6 +52,8 @@ const NOT_SIGNED = 'skip_thought_signature_validator'
 /** These sign their calls, and take files inside a result. */
 const signsCalls = (model: string): boolean => !/gemini-[12]\b/.test(model)
 /** These take a level of thinking: https://aistudio.google.com/docs/thinking */
+// Only models documented to support Extra High receive it.
+const TAKES_XHIGH = /^gemini-(?:4-neon|helium)(?:-|$)/
 const TAKES_LEVEL = /^gemini-(?:4-|helium|3\.[1-9])/
 
 export function formatGeminiContents(messages: readonly LlmMessage[], model: string = 'gemini-4-neon'): Record<string, unknown>[] {
@@ -121,7 +123,7 @@ export async function* streamGemini(
     generationConfig: {
       ...(limit === undefined ? {} : { maxOutputTokens: limit }),
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-      ...(req.reasoningEffort !== undefined && TAKES_LEVEL.test(endpoint.model) ? { thinkingConfig: { thinkingLevel: req.reasoningEffort === 'max' ? 'high' : req.reasoningEffort } } : {}),
+      ...(req.reasoningEffort !== undefined && TAKES_LEVEL.test(endpoint.model) ? { thinkingConfig: { thinkingLevel: req.reasoningEffort === 'max' ? (TAKES_XHIGH.test(endpoint.model) ? 'xhigh' : 'high') : req.reasoningEffort } } : {}),
     },
     ...(req.tools !== undefined && req.tools.length > 0 ? {
       tools: [{

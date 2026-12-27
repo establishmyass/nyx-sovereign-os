@@ -56,7 +56,31 @@ export function settingsScreen() {
 function index() {
   let closed = false
   const body = h('div.stack')
-  const view = page({ title: 'Settings', back: '/' }, body)
+  const filter = h('input', { type: 'search', placeholder: 'Search settings', 'aria-label': 'Search settings', oninput: narrow })
+  const empty = h('p.none', { hidden: true, role: 'status' }, 'Nothing found.')
+  const shortcuts = h('nav.settings-nav', { 'aria-label': 'Settings' })
+  const view = page({ title: 'Settings', back: '/' }, h('div.settings-layout', {}, h('div.settings-index', {}, filter, shortcuts), h('div', {}, body, empty)))
+  function narrow() {
+    const term = filter.value.trim().toLowerCase()
+    let count = 0
+    for (const child of body.children) {
+      if (!child.matches('section.group')) {
+        child.hidden = term !== ''
+        continue
+      }
+      const all = child.querySelector('h2')?.textContent?.toLowerCase().includes(term)
+      let any = false
+      for (const item of child.querySelectorAll(':scope > .card > *')) {
+        const match = all || item.textContent.toLowerCase().includes(term) || (item.dataset.search ?? '').includes(term)
+        item.classList.toggle('filtered-out', !match)
+        if (match) any = true
+      }
+      child.hidden = !any
+      if (any) count++
+    }
+    empty.hidden = count > 0
+    shortcuts.hidden = term !== ''
+  }
   view.el.classList.add('settings')
   const install = installRow()
   const alerts = alertRows(() => closed)
@@ -74,36 +98,42 @@ function index() {
         selectRow({ title: 'Appearance', options: THEMES, value: localStorage.getItem('nyx.theme') ?? '', quiet: true, change: value => dress('theme', value) }),
         selectRow({ title: 'Language', options: LANGUAGES, value: getLangMode(), quiet: true, change: value => setLangMode(/** @type {any} */ (value)) }),
         selectRow({ title: 'Text size', options: SIZES, value: localStorage.getItem('nyx.size') ?? '', quiet: true, change: value => dress('size', value) }),
+        switchRow({ title: 'Show suggestions', on: localStorage.getItem('nyx.starters') !== 'off', change: on => keep('nyx.starters', on ? '' : 'off') }),
         'vibrate' in navigator && matchMedia('(pointer: coarse)').matches ? switchRow({ title: 'Haptics', on: localStorage.getItem('nyx.haptics') !== 'off', change: on => keep('nyx.haptics', on ? '' : 'off') }) : '',
         install.el,
         ...desktopRows(),
-      ]),
-      group(persona.agentName, [
-        row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
-        row({ title: 'What she can do', href: '/settings?page=can' }),
-        row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Voice', href: '/settings?page=voice' }),
         row({ title: 'Quiet hours', value: `${showHour(quietHours.startHour)} – ${showHour(quietHours.endHour)}`, href: '/settings?page=quiet' }),
-        row({ title: 'Import memories', href: '/memory?import=1' }),
       ]),
-      group('Apps', [
+      group('Models and usage', [
+        row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
+        row({ title: 'All providers and models', sub: 'Choose a model by task', href: '/settings?page=providers' }),
         row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/what-works' }),
+      ]),
+      group('Connections and devices', [
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
-        row({ title: 'Coding agents', sub: 'Claude Code and others, for work on your projects', href: '/settings?page=coding' }),
         row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: LIVE_PAGE }),
         row({ title: 'Website sign-ins', sub: 'So that she can sign in for you', href: '/settings?page=logins' }),
-      ]),
-      group('Security', [
+        row({ title: 'Coding agents', sub: 'Claude Code and others, for work on your projects', href: '/settings?page=coding' }),
         row({ title: 'Signed-in devices', href: '/settings?page=devices' }),
+      ]),
+      group('Memory and skills', [
+        row({ title: 'Memory', href: '/memory' }),
+        row({ title: 'Import memories', href: '/memory?import=1' }),
+        row({ title: 'Skills', href: '/connections?part=skills' }),
+        row({ title: 'What she can do', href: '/settings?page=can' }),
+      ]),
+      group('Permissions and security', [
+        row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
         row({ title: 'Saved keys', href: '/settings?page=keys' }),
+        row({ title: 'Her way out', sub: 'Send sites through a proxy of yours', href: '/settings?page=way-out' }),
         row({ title: 'Log', sub: 'What she did, and what you allowed', href: '/settings?page=log' }),
+      ]),
+      group('System', [
         row({ title: 'Backups', href: '/settings?page=backups' }),
         row({ title: 'Her address', sub: 'For reaching her from everywhere', href: '/settings?page=address' }),
-        row({ title: 'Her way out', sub: 'Send sites through a proxy of yours', href: '/settings?page=way-out' }),
         row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
-      ]),
-      group('More', [
         row({ title: 'Guide', href: `${HOME}/blob/main/docs/guide.md`, out: true }),
         row({ title: 'Report a problem', href: `${HOME}/issues`, out: true }),
         row({ title: 'License', value: 'MIT', href: `${HOME}/blob/main/LICENSE`, out: true }),
@@ -111,6 +141,18 @@ function index() {
       group('', [row({ title: 'Sign out', danger: true, onclick: signOut })]),
       h('footer.sign', {}, face(64), h('b', {}, herName()), version),
     )
+    const aliases = { '/connections': 'telegram whatsapp discord slack qq feishu chat apps 飞书', '/settings?page=providers': 'deepseek google gemini anthropic openai ollama api', '/settings?page=keys': 'vault 保险库 密钥', '/connections?part=skills': 'skills 技能' }
+    for (const [path, words] of Object.entries(aliases)) {
+      const item = body.querySelector(`a[href="${path}"]`)
+      if (item) item.dataset.search = words
+    }
+    shortcuts.replaceChildren(...[...body.querySelectorAll('section.group')].flatMap(section => {
+      const label = section.querySelector('h2')?.textContent
+      if (!label) return []
+      section.tabIndex = -1
+      return [h('button', { type: 'button', onclick: () => { section.focus({ preventScroll: true }); section.scrollIntoView({ block: 'start' }) } }, label)]
+    }))
+    narrow()
   }
   const version = h('small')
   void call('/api/health').then((health) => { version.textContent = health.version }).catch(() => undefined)

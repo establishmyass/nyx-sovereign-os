@@ -80,6 +80,41 @@ describe('the app', { timeout: 15_000 }, () => {
     expect((await fetch(`${baseUrl}/app/app.css`, { headers: { 'if-none-match': etag } })).status).toBe(304)
   })
 
+  it('shows just this chat’s routes, charges and still-allowed sources, even after later work elsewhere', async () => {
+    await boot([{ content: 'Use the saved address.' }])
+    const path = '/api/conversation/details'
+    const sessionId = 'app-1'
+    expect((await fetch(os.http.baseUrl + path, { method: 'POST', body: JSON.stringify({ sessionId }) })).status).toBe(401)
+    expect(await post(path)).toMatchObject({ ok: false })
+    const address = 'Parcel address: 20 Alder Street'
+    const { memory } = await post('/api/memories/save', { content: address })
+    await os.agent.chat({ message: 'Where should my parcel go?', sessionId, actor: 'web-app:Phone' })
+    const [actual] = os.router.recentRuns(10, sessionId)
+    expect(actual?.route).toMatch(/^deepseek\//)
+    expect(actual?.costUsd).toBeGreaterThan(0)
+    expect(actual?.why).toBeTruthy()
+    expect(actual?.effort).toBeTruthy()
+    // A prefix match would leak these rows. Filtering after LIMIT would lose the original chat.
+    const other = 'app-10'
+    for (let i = 0; i < 12; i++) {
+      os.router.chooseFor({ kind: 'chat', role: 'coordinator', sessionId: other, runId: `elsewhere-${i}`, route: 'google/gemini-4-neon', effort: 'high', words: 'private words' })
+      os.router.noteCost({ provider: 'google', model: 'gemini-4-neon', sessionId: other, costUsd: 3 })
+      os.router.noteEnd(other, { ended: 'stopped', steps: 1, ms: 3 })
+    }
+    const details = await post(path, { sessionId })
+    expect(details.recent).toEqual([{ route: actual?.route, destinations: [new URL(standin!.baseUrl).origin], at: actual?.at, effort: actual?.effort, why: actual?.why, costUsd: actual?.costUsd, ended: 'done' }])
+    expect(details.sources).toContainEqual(expect.objectContaining({ kind: 'memory', title: address }))
+    const elsewhere = await post(path, { sessionId: other })
+    expect(elsewhere.recent).toHaveLength(10)
+    expect(elsewhere.recent[0]).toMatchObject({ route: 'google/gemini-4-neon', effort: 'high', costUsd: 3, ended: 'stopped' })
+    expect(elsewhere.sources).toEqual([])
+    expect(elsewhere.recent[0].destinations).toEqual([])
+    expect(JSON.stringify(elsewhere)).not.toContain('private words')
+    expect(await post(path, { sessionId: 'app-%' })).toMatchObject({ recent: [], sources: [] })
+    await post('/api/memories/forget', { id: memory.id })
+    expect((await post(path, { sessionId })).sources).toEqual([])
+  })
+
   it('changes what she may do at once, and keeps the choice after a restart', async () => {
     await boot([{ toolCalls: [{ name: 'bash_exec', arguments: { command: 'echo hi' } }] }, { content: 'I may not do that.' }])
     expect((await get('/api/nyx')).policy.find((group: { id: string }) => group.id === 'commands').choice).toBe('ask')
@@ -300,13 +335,23 @@ describe('the app', { timeout: 15_000 }, () => {
     expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(0)
     for (const usd of ['', 'a lot', -1, 1e9]) expect((await post('/api/nyx/daily-limit', { usd })).ok).toBe(false)
     expect((await post('/api/nyx/daily-limit', { usd: '0.0000001' })).ok).toBe(true)
+    // Even the first call must fit. No paid request may escape before the first usage report.
     await post('/api/messages', { text: 'Hi', sessionId: 's' })
-    await until('the first answer', () => os.agent.listRuns({ limit: 1 })[0]?.status === 'done')
+    await until('the first call was blocked', () => os.agent.listRuns({ limit: 1 })[0]?.status === 'failed')
+    expect(standin?.requests).toHaveLength(0)
+    expect((await get('/api/conversation?sessionId=s')).problem).toContain('limit for the AI model is used up')
+    await os.shutdown()
+    await boot()
+    expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(0.0000001)
     await post('/api/messages', { text: 'Hi again', sessionId: 's' })
-    await until('the second answer', () => os.agent.listRuns({ limit: 2 }).every(run => run.status !== 'running'))
+    await until('the next call was blocked after restart', () => os.agent.listRuns({ limit: 2 }).filter(run => run.status === 'failed').length === 2)
+    expect(standin?.requests).toHaveLength(0)
     expect((await get('/api/conversation?sessionId=s')).problem).toContain('limit for the AI model is used up')
 
     expect((await post('/api/nyx/daily-limit', { usd: 0 })).ok).toBe(true)
+    await post('/api/messages', { text: 'Now it fits', sessionId: 's' })
+    await until('an answer after removing the limit', () => os.agent.listRuns({ limit: 1 })[0]?.status === 'done')
+    expect(standin?.requests).toHaveLength(1)
     await os.shutdown()
     await boot()
     expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(0)

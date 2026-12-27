@@ -10,6 +10,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { workOf } from '@nyx-os/kernel'
 import type { LlmAttachment, LlmMessage, LlmToolCall, ProviderParts } from '@nyx-os/llm'
+import type { MemoryReference } from '@nyx-os/memory'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
 import { IN_A_CHAT, searchChats, type ChatHit, type Reach } from './chat-search.ts'
@@ -48,6 +49,7 @@ export interface StoredMessageRecord {
   readonly attachments?: readonly LlmAttachment[]
   /** What came to her mind from her memory when the owner wrote this. */
   readonly context?: string
+  readonly contextRefs?: readonly MemoryReference[]
   readonly thinking: string
   readonly toolCalls: readonly LlmToolCall[]
   readonly toolCallId?: string
@@ -191,7 +193,11 @@ function toMessage(row: SqlRow): StoredMessageRecord {
     role: asStr(row.role) as LlmMessage['role'],
     content: asStr(row.content),
     ...(attachments.length > 0 ? { attachments } : {}),
-    ...(asStr(row.context) === '' ? {} : { context: asStr(row.context) }),
+    // Before links, recalled words and other annotations were indistinguishable. Leave them on disk only.
+    ...(row.context_refs == null ? {} : {
+      ...(asStr(row.context) === '' ? {} : { context: asStr(row.context) }),
+      contextRefs: JSON.parse(asStr(row.context_refs)) as MemoryReference[],
+    }),
     thinking: asStr(row.thinking),
     toolCalls: parseToolCalls(asStr(row.tool_calls_json)),
     ...(typeof row.tool_call_id === 'string' ? { toolCallId: row.tool_call_id } : {}),
@@ -286,6 +292,7 @@ export class AgentSessionStore {
     if (!msgCols.some(c => c.name === 'attachments_json')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
     }
+    if (!msgCols.some(c => c.name === 'context_refs')) this.db.exec('ALTER TABLE messages ADD COLUMN context_refs TEXT')
     if (!msgCols.some(c => c.name === 'context')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT NOT NULL DEFAULT ''")
     }
@@ -427,12 +434,12 @@ export class AgentSessionStore {
       return [first, ...others.filter(message => message.fromWork === undefined)]
     })
   }
-  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'helperId' | 'fromWork'>): StoredMessageRecord {
+  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'contextRefs' | 'helperId' | 'fromWork'>): StoredMessageRecord {
     const now = Date.now()
     const id = this.inTransaction(() => {
       const info = this.db.prepare(`
-        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, provider_parts, helper_id, from_work, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, context_refs, provider_parts, helper_id, from_work, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         sessionId,
         msg.role,
@@ -444,6 +451,7 @@ export class AgentSessionStore {
         msg.toolName ?? null,
         msg.routeUsed ?? null,
         msg.context ?? '',
+        JSON.stringify(msg.contextRefs ?? []),
         msg.providerParts === undefined ? '' : JSON.stringify(msg.providerParts),
         msg.helperId ?? '',
         msg.fromWork ?? '',
@@ -469,6 +477,7 @@ export class AgentSessionStore {
       content: msg.content,
       ...(msg.attachments !== undefined && msg.attachments.length > 0 ? { attachments: msg.attachments } : {}),
       ...(msg.context ? { context: msg.context } : {}),
+      contextRefs: msg.contextRefs ?? [],
       thinking: msg.thinking ?? '',
       toolCalls: msg.toolCalls ?? [],
       ...(msg.toolCallId === undefined ? {} : { toolCallId: msg.toolCallId }),
@@ -490,6 +499,17 @@ export class AgentSessionStore {
   /** What a restart left, the oldest first. */
   listOpenNews(): OpenNews[] {
     return this.db.prepare('SELECT id, session_id AS sessionId, text, from_work AS fromWork, helper_id AS helperId, marks FROM open_news ORDER BY id').all() as unknown as OpenNews[]
+  }
+
+  /** The question before this answer, however many steps it took to answer it. */
+  correctionTarget(sessionId: string, answerId?: number): { question: string, helper: string, newest: boolean } | undefined {
+    const answer = this.db.prepare("SELECT id, helper_id FROM messages WHERE session_id = ? AND role = 'assistant' AND from_work = '' AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT 1")
+      .get(sessionId, answerId ?? null, answerId ?? null)
+    if (answer === undefined) return undefined
+    const id = asNum(answer.id)
+    const asked = this.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'user' AND from_work = '' AND id < ? ORDER BY id DESC LIMIT 1").get(sessionId, id)
+    const newest = this.db.prepare("SELECT 1 FROM messages WHERE session_id = ? AND role = 'user' AND id > ? LIMIT 1").get(sessionId, id) === undefined
+    return { question: asStr(asked?.content), helper: asStr(answer.helper_id), newest }
   }
 
   /** The newest messages of a conversation, oldest first. `beforeId` reaches further back. */
@@ -675,7 +695,12 @@ export class AgentSessionStore {
   updateTask(id: string, input: Parameters<AgentSessionStore['scheduleTask']>[0]): ScheduledTaskRecord | undefined {
     const old = this.listScheduledTasks().find(task => task.id === id)
     if (old === undefined) return undefined
-    const next = this.scheduleTask({ ...input, sessionId: old.sessionId })
+    // Changing the time or prompt never grants more tools, even when edited from a less restricted chat.
+    const next = this.scheduleTask({
+      ...input, sessionId: old.sessionId,
+      ...(old.helperId === undefined ? {} : { helperId: old.helperId }),
+      ...(old.allowedTools === undefined ? {} : { allowedTools: old.allowedTools.filter(tool => input.allowedTools?.includes(tool) !== false) }),
+    })
     this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id)
     this.db.prepare('UPDATE scheduled_tasks SET id = ?, enabled = ?, last_run_at = ?, last_status = ?, created_at = ? WHERE id = ?')
       .run(id, old.enabled || old.scheduleKind === 'once' ? 1 : 0, old.lastRunAt ?? null, old.lastStatus, old.createdAt, next.id)

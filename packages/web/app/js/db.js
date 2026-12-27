@@ -38,7 +38,20 @@ self.NyxDb = (() => {
     cacheKeys: () => run('cache', 'readonly', store => store.getAllKeys()).catch(() => []),
     dropCache: key => run('cache', 'readwrite', store => store.delete(key)).catch(() => undefined),
 
-    outbox: async () => (await run('outbox', 'readonly', store => store.getAll()).catch(() => [])).sort((a, b) => a.createdAt - b.createdAt),
+    // Both senders use this decision. Old drafts stay on the device until explicitly renewed.
+    outbox: async () => {
+      const list = await run('outbox', 'readonly', store => store.getAll()).catch(() => [])
+      const now = Date.now()
+      const blocked = new Set()
+      return list.sort((a, b) => a.createdAt - b.createdAt).map(message => {
+        const age = now - (message.confirmedAt ?? message.createdAt)
+        if (message.problem || !Number.isFinite(age) || age > 15 * 60_000 || age < -60_000) {
+          blocked.add(message.sessionId)
+          return message.problem ? message : { ...message, problem: 'This message has been waiting. Check it before sending.' }
+        }
+        return blocked.has(message.sessionId) ? { ...message, problem: 'Check the earlier message first.' } : message
+      })
+    },
     addToOutbox: message => run('outbox', 'readwrite', store => store.put(message)),
     dropFromOutbox: clientKey => run('outbox', 'readwrite', store => store.delete(clientKey)),
 

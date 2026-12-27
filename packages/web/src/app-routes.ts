@@ -4,7 +4,7 @@
  */
 
 import { lookup } from 'node:dns/promises'
-import { isBareZone, isOpen, isTimeZone, withoutSources, type NyxAgentService, type NyxGoalsService, type RunRecord } from '@nyx-os/agent'
+import { isBareZone, isTimeZone, type NyxAgentService, type NyxGoalsService, type RunRecord } from '@nyx-os/agent'
 import { qrSvg } from '@nyx-os/auth'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
@@ -30,9 +30,10 @@ import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
 import { OWN_SERVER, type NyxVoiceService } from '@nyx-os/voice'
+import { decideGoal, goalRows } from './goal-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { OWNER } from './version-routes.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, normalizeTierProvider, readModelChoice, tiersOf, type ModelChoiceId, thinksWith } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, pinnedModel, normalizeTierProvider, readModelChoice, tiersOf, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
 /** Keys that the app may set. The other keys have pages of their own. */
 const APP_KEYS: Readonly<Record<string, string>> = {
@@ -138,17 +139,13 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   return [
     get('/api/activity', () => {
       const today = router().dailySummary()
-      const goals = kernel.get<NyxGoalsService>('goals')
       return {
         approvals: kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals() ?? [],
         drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
         runs: agent().listRuns({ limit: 200 }).filter(isWorthShowing).slice(0, 60).map(run => ({ ...run, outcome: outcomeOf(agent(), run) })),
-        goals: (goals?.list() ?? []).filter(isOpen).map(({ id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns }) => ({
-          id, title, wish, status, question, why: withoutSources(why), waitUntil, notes, limitUsd, usedUsd, turns, isWorking: goals?.isWorkingOn(id) === true,
-          happened: goals?.events(id, 40).filter(event => ['turn', 'refused', 'answer', 'limits'].includes(event.kind)).slice(-6).map(({ at, kind, text: words }) => ({ at, kind, text: withoutSources(words).slice(0, 600) })),
-        })),
+        ...goalRows(kernel),
         commitments: memory().listCommitments('open').slice(0, 30),
-        spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },
+        spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd, heldUsd: today.heldUsd },
       }
     }),
     get('/api/drafts', (url) => {
@@ -163,22 +160,8 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }, 1_048_576),
     post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id), 'owner') })),
 
-    post('/api/activity/goal', (body) => {
-      const goals = kernel.require<NyxGoalsService>('goals')
-      const id = text(body.id)
-      if (goals.get(id) === undefined) throw new RequestError('That goal is gone.', 404)
-      return inWords(async () => {
-        switch (body.decision) {
-          case 'go-on': goals.answer(id, text(body.answer).slice(0, 4000)); break
-          case 'pause': goals.pause(id); break
-          case 'drop': goals.drop(id); break
-          case 'done': goals.finish(id); break
-          case 'limit': goals.setLimit(id, Number(text(body.limitUsd).replace(',', '.'))); break
-          default: throw new Error('Say what to do with it.')
-        }
-        return {}
-      })
-    }),
+    get('/api/goals', url => goalRows(kernel, url.searchParams.get('chat'))),
+    post('/api/activity/goal', body => decideGoal(kernel.require<NyxGoalsService>('goals'), body)),
 
     get('/api/nyx', () => {
       const vault = kernel.require<CredentialsVault>('vault')
@@ -193,6 +176,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         needsTimeZone: !isTimeZone(settings().get('timeZone')) || isBareZone(settings().get('timeZone') as string),
         models: {
           choice: readModelChoice(router()),
+          pinned: pinnedModel(router()),
           activeProvider: active.provider,
           thinksWith: thinksWith(router(), llm),
           providers: PROVIDER_TIERS.filter(entry => llm?.isProviderConfigured(entry.provider) === true).map(entry => ({ id: entry.provider, label: entry.label })),

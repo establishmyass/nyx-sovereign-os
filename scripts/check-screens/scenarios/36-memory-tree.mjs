@@ -34,6 +34,20 @@ export default async function ({ page, api, wait, folder }) {
     await wait(200)
     if ((await page.text()).includes('I like coffee')) throw new Error('The change by hand still counts.')
   }
+  await page.press('New memory')
+  await page.press('Import memories')
+  await page.run(`(() => {
+    const file = document.querySelector('dialog input[type=file]')
+    const data = new DataTransfer()
+    data.items.add(new File(['amount,term\\n1615,second copy'], '合同.csv', { type: 'text/csv' }))
+    file.files = data.files
+    file.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await page.sees('Extracted characters')
+  await page.sees('100%')
+  if ((await api('/api/memories')).memories.some(item => item.content.includes('合同.csv'))) throw new Error('The preview saved the document before confirmation.')
+  await page.press('Import')
+  await page.sees('second copy')
   for (const { id } of (await api('/api/memories')).memories) await api('/api/memories/forget', { id })
   await api('/api/crew/helper/forget', { id: helper })
 }

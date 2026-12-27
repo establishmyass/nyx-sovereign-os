@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { STANDIN_TOKEN } from '../../../packages/channels/tests/support/telegram-standin.ts'
 
-export const title = 'She is set up one step at a time, each step is tried for real, and the first screen says when something stops working'
+export const title = 'One explicit model probe opens chat. Optional services can wait.'
 
 const READY = /friendly sentence that you are ready/
 
@@ -17,28 +17,27 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.sees('Finish setting her up')
     await page.shot('03-home')
     await page.press('Finish setting her up')
-    await page.sees('Five short steps')
+    await page.sees('Everything else here is optional.')
     await page.shot('03-overview')
 
-    await page.press('You', 'main')
+    const probes = model.requests.length
+    await page.press('AI model', 'main')
+    await page.sees('Verify and start')
+    if (model.requests.length !== probes) throw new Error('Opening the screen should never charge for a probe.')
+    await page.shot('03-model')
+    await page.fill('API key', 'a-key-from-last-year')
+    await page.press('Verify and start')
+    await page.sees('DeepSeek refused the key')
+    await page.shot('03-model-refused')
+    await page.fill('API key', 'standin-key')
+    await page.press('Verify and start')
+    await until('The empty chat is ready', () => page.run('!!document.querySelector(".talk textarea:not(:disabled)")'))
+    if (model.requests.length !== probes + 1) throw new Error('Expected a single accepted model probe.')
+    await page.shot('03-ready')
+    await page.open('/what-works?step=you')
     await page.sees('First, about you')
     await page.fill('What she calls you', 'Sam')
     await page.shot('03-you')
-    await page.press('Continue')
-
-    // The key from the server's own settings is tried at once.
-    await page.sees('DeepSeek answers, and your key works')
-    await page.shot('03-model-works')
-    await page.press('DeepSeek', '.setup .stack')
-    await page.press('DeepSeek', '[role=radiogroup]')
-    await page.fill('DeepSeek key', 'a-key-from-last-year')
-    await page.press('Try it')
-    await page.sees('DeepSeek refused the key')
-    await page.shot('03-model-refused')
-    await page.fill('DeepSeek key', 'standin-key')
-    await page.press('Try it')
-    await lost('DeepSeek refused the key')
-    await page.sees('I am here and ready when you are')
     await page.press('Continue')
 
     await page.sees('Let her search the web')
@@ -74,6 +73,9 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.sees('Waiting for you to press Start')
     await page.shot('03-telegram')
     telegram.write(4242, `/start ${new URL(await page.run('document.querySelector(".setup .scan a").href')).searchParams.get('start')}`)
+    await page.sees('Check the Telegram account')
+    await page.sees('4242')
+    await page.press('Allow and send greeting')
     await page.sees('1 account')
     if (telegram.sent.at(-1)?.chatId !== '4242') throw new Error('She said nothing in Telegram.')
     await api('/api/address', { domain: 'nyx.localhost' })
@@ -84,7 +86,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
 
     const { persona } = await api('/api/nyx')
     // The browser notes each key and token that was refused on purpose.
-    if (page.problems.every(problem => /\(Bad Request\) .*\/api\/setup\/(?:key|telegram)$/.test(problem))) page.problems.length = 0
+    if (page.problems.every(problem => /\(Bad Request\) .*\/api\/setup\/(?:connect|key|telegram)$/.test(problem))) page.problems.length = 0
     if (persona.ownerTitle !== 'Sam') throw new Error(`She didn't take the answers: ${JSON.stringify(persona)}`)
 
     for (const size of ['phone', 'desktop']) {
@@ -97,7 +99,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     }
     for (const step of ['you', 'model', 'search', 'accounts', 'first']) {
       await page.open(`/what-works?step=${step}`)
-      await page.sees(step === 'first' ? 'Finish' : /Continue|Go on without it/)
+      await page.sees(step === 'model' ? 'Verify and start' : step === 'first' ? 'Finish' : /Continue|Go on without it/)
       await page.shot(`04-${step}`)
     }
 

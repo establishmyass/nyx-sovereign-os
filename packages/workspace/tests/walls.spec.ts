@@ -174,6 +174,13 @@ describe.skipIf(!canBuild && process.env.NYX_NEEDS_WALLS === undefined)('the wal
     const before = join(home, 'state', 'plugins', 'notes')
     mkdirSync(before, { recursive: true })
     writeFileSync(join(before, 'memory.json'), 'kept for years')
+    // Use the distribution Git for this identity check. Host wrappers in /usr/local
+    // can override the identity from the isolated /etc/gitconfig on every commit.
+    if (existsSync('/usr/bin/git')) {
+      const tools = join(home, 'programs', 'hers', '.local', 'bin')
+      mkdirSync(tools, { recursive: true })
+      symlinkSync('/usr/bin/git', join(tools, 'git'))
+    }
     await open()
     const program = await workspace!.startProgram({ name: 'notes', command: 'cat', args: ['memory.json'], env: {}, folder: before })
     let said = ''

@@ -5,6 +5,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite'
+import type { MemoryReference } from '@nyx-os/memory'
 
 /** A part of a conversation, by the numbers of its first and its last message. */
 export type Part = readonly [from: number, upTo: number]
@@ -15,9 +16,11 @@ export interface ContextNote {
   /** One, or several when older notes were folded together into this one. */
   readonly parts: readonly Part[]
   readonly text: string
+  /** An absent list means the old format, whose sources cannot be checked. */
+  readonly contextRefs?: readonly MemoryReference[]
 }
 
-interface NoteRow { readonly from_id: number, readonly up_to: number, readonly parts_json: string, readonly text: string }
+interface NoteRow { readonly from_id: number, readonly up_to: number, readonly parts_json: string, readonly text: string, readonly context_refs: string | null }
 
 /** Every message but the ones that a note stands for. */
 export const NOT_IN_A_NOTE = 'NOT EXISTS (SELECT 1 FROM context_notes n WHERE n.session_id = messages.session_id AND messages.id BETWEEN n.from_id AND n.up_to)'
@@ -49,6 +52,7 @@ export class ContextNotes {
         PRIMARY KEY (session_id, message_id)
       );
     `)
+    if (!db.prepare('PRAGMA table_info(context_notes)').all().some(col => col.name === 'context_refs')) db.exec('ALTER TABLE context_notes ADD COLUMN context_refs TEXT')
     this.takeOver()
   }
 
@@ -65,17 +69,17 @@ export class ContextNotes {
 
   /** In the order in which they stand in the conversation. */
   list(sessionId: string): ContextNote[] {
-    return (this.db.prepare('SELECT from_id, up_to, parts_json, text FROM context_notes WHERE session_id = ? ORDER BY from_id').all(sessionId) as unknown as NoteRow[])
-      .map(row => ({ from: row.from_id, upTo: row.up_to, parts: JSON.parse(row.parts_json) as Part[], text: row.text }))
+    return (this.db.prepare('SELECT from_id, up_to, parts_json, text, context_refs FROM context_notes WHERE session_id = ? ORDER BY from_id').all(sessionId) as unknown as NoteRow[])
+      .map(row => ({ from: row.from_id, upTo: row.up_to, parts: JSON.parse(row.parts_json) as Part[], text: row.text, ...(row.context_refs === null ? {} : { contextRefs: JSON.parse(row.context_refs) as MemoryReference[] }) }))
   }
 
   /** Write a note down. It takes the place of the ones that lie within it. */
-  put(sessionId: string, { from, upTo, parts, text }: ContextNote): void {
+  put(sessionId: string, { from, upTo, parts, text, contextRefs = [] }: ContextNote): void {
     this.db.exec('SAVEPOINT put_note')
     try {
       this.db.prepare('DELETE FROM context_notes WHERE session_id = ? AND from_id >= ? AND up_to <= ?').run(sessionId, from, upTo)
       this.db.prepare('DELETE FROM context_told WHERE session_id = ?').run(sessionId)
-      this.db.prepare('INSERT INTO context_notes (session_id, from_id, up_to, parts_json, text, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(sessionId, from, upTo, JSON.stringify(parts), text, Date.now())
+      this.db.prepare('INSERT INTO context_notes (session_id, from_id, up_to, parts_json, text, created_at, context_refs) VALUES (?, ?, ?, ?, ?, ?, ?)').run(sessionId, from, upTo, JSON.stringify(parts), text, Date.now(), JSON.stringify(contextRefs))
     } catch (error) {
       this.db.exec('ROLLBACK TO put_note')
       throw error

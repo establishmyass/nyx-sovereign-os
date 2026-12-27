@@ -1,7 +1,7 @@
 /**
  * @nyx-os/auth — the owner's sign-in: a password plus an authenticator code, and a key of its own for every device.
  *
- * - Only somebody at the server itself becomes the owner, with `nyx setup`. No page and no address does it.
+ * - First ownership needs the server terminal, directly or via a one-use, short-lived link.
  * - Signing in gives the browser or app a random device key in a cookie. Only its hash is stored.
  * - Removing a device cuts its open streams at once.
  * @module @nyx-os/auth
@@ -25,7 +25,9 @@ import {
   type NyxKernel,
 } from '@nyx-os/kernel'
 import { describePasswordProblem, hashPassword, verifyPassword, DEFAULT_SCRYPT_COST } from './password.ts'
-import { renderNoOwnerPage, renderSignInPage } from './pages.ts'
+import { renderClaimPage, renderNoOwnerPage, renderSignInPage } from './pages.ts'
+import { issueLink, verifyLink, type Claim } from './claim.ts'
+import { downloadPage } from './download.ts'
 import { qrSvg } from './qr.ts'
 import { AuthStore, type DeviceRecord } from './store.ts'
 import {
@@ -57,6 +59,12 @@ const SETUP_DRAFT_MS = 20 * MINUTE
 
 export interface NyxAuthOptions {
   readonly dbPath?: string
+  /** Only the deployment command, only when creating a new database. */
+  readonly firstInstall?: boolean
+  /** App-private tmpfs on a VPS. Never in the home or its backups. */
+  readonly claimDirectory?: string
+  readonly publicOrigin?: () => string | undefined
+  readonly releaseFile?: string
   readonly scryptCost?: number
   /** Sign a device out after this many days without use. */
   readonly idleDays?: number
@@ -127,6 +135,10 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   private http: NyxHttpServer | undefined
   private vault: CredentialsVault | undefined
   private draft: AuthenticatorDraft | undefined
+  /** Public and temporary. The installer checks that DNS leads to this running server before showing a private link. */
+  private readonly site = randomBytes(16).toString('hex')
+  private readonly claims = new Map<string, AuthenticatorDraft & { generation: string }>()
+  private claiming = false
   private waitingChecks = 0
   private checkQueue: Promise<unknown> = Promise.resolve()
 
@@ -143,7 +155,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
 
   override start(kernel: NyxKernel): void {
     super.start(kernel)
-    this.storeInstance = new AuthStore(this.opts.dbPath ?? ':memory:')
+    this.storeInstance = new AuthStore(this.opts.dbPath ?? ':memory:', this.opts.firstInstall)
     this.vault = kernel.get<CredentialsVault>('vault')
     const http = kernel.get<NyxHttpServer>('http')
     if (http === undefined) return
@@ -153,6 +165,8 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   }
 
   override stop(): void {
+    this.claims.clear()
+    this.draft = undefined
     while (this.disposers.length > 0) this.disposers.pop()?.()
     this.http?.setAuthenticator(undefined)
     this.storeInstance?.close()
@@ -206,8 +220,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   }
 
   /** Check the first code of a new authenticator and return what to store. */
-  private acceptAuthenticator(draftId: string, code: string): { sealed: string, step: number } {
-    const draft = this.draft
+  private acceptAuthenticator(draftId: string, code: string, draft = this.draft): { sealed: string, step: number } {
     if (draft === undefined || draft.id !== draftId || draft.expiresAt < this.now()) {
       throw new AuthError('expired', 'This took too long. Please reload the page and start again.', 409)
     }
@@ -227,21 +240,60 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
 
   /** Create the owner. Gives back the recovery codes, which are shown only once. */
   async completeLocalSetup(input: { draftId: string, password: string, code: string }): Promise<string[]> {
+    return this.createOwner(input)
+  }
+
+  /** Called by the terminal. There is no route to mint or refresh a link. */
+  firstLink(): string | undefined {
+    const origin = this.opts.publicOrigin?.()
+    if (!origin || !this.opts.claimDirectory) return undefined
+    return issueLink(this.store, this.opts.claimDirectory, origin, this.now())
+  }
+
+  revokeFirstLink(): void { this.store.renewLink('') }
+  closeFirstInstall(): void { this.store.closeFirstInstall() }
+
+  private claimFor(req: IncomingMessage, token: string): Claim {
+    const origin = this.opts.publicOrigin?.()
+    if (!origin || !this.opts.claimDirectory || !this.http?.isHttps(req) || req.headers.origin !== origin || origin !== `https://${req.headers.host}` ||
+        req.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') {
+      throw new AuthError('other_website', 'Use the original HTTPS address from the server.', 403)
+    }
+    if (this.store.firstInstall === undefined) throw new AuthError('invalid_link', 'This link is no longer active. Sign in or run nyx link on the server.', 403)
+    const bucket = `first:${this.addressBucket(req)}`
+    this.refuseIfWaiting(bucket, FAILURES_PER_ADDRESS)
+    const grant = verifyLink(this.store, this.opts.claimDirectory, origin, token, this.now())
+    if (!grant || this.isSetUp) {
+      this.store.noteFailure(bucket, FAILURE_WINDOW_MS, this.now())
+      throw new AuthError('invalid_link', 'This link is invalid or expired. Run nyx link on the server, or sign in if you already set a password.', 403)
+    }
+    const key = `first:${grant.generation}`
+    this.refuseIfWaiting(key, FAILURES_PER_ADDRESS)
+    this.store.noteFailure(key, FAILURE_WINDOW_MS, this.now())
+    return grant
+  }
+
+  private async createOwner(input: { draftId: string, password: string, code: string }, claim?: Claim): Promise<string[]> {
     if (this.isSetUp) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
     const problem = describePasswordProblem(input.password)
     if (problem !== undefined) throw new AuthError('weak_password', problem)
-    const { sealed, step } = this.acceptAuthenticator(input.draftId, input.code)
+    const draft = claim && this.claims.get(input.draftId)
+    if (claim && draft?.generation !== claim.generation) throw new AuthError('expired', 'Open the private link again.', 409)
+    const { sealed, step } = this.acceptAuthenticator(input.draftId, input.code, draft)
     const passwordHash = await hashPassword(input.password, this.opts.scryptCost ?? DEFAULT_SCRYPT_COST)
+    if (claim && claim.expiresAt <= this.now()) throw new AuthError('expired', 'This link has expired. Run nyx link on the server.', 409)
     const codes = Array.from({ length: RECOVERY_CODE_COUNT }, createRecoveryCode)
     const created = this.store.createOwner({
       passwordHash,
       sealedTotpSecret: sealed,
       totpStep: step,
       recoveryHashes: codes.map(hashRecoveryCode),
+      ...(claim ? { generation: claim.generation } : {}),
       now: this.now(),
     })
-    if (!created) throw new AuthError('already_set_up', 'Nyx is set up already. Sign in instead.', 409)
+    if (!created) throw new AuthError('already_set_up', 'This link is no longer active. Sign in or run nyx link on the server.', 409)
     this.draft = undefined
+    this.claims.clear()
     return codes
   }
 
@@ -377,12 +429,22 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
 
   private registerRoutes(http: NyxHttpServer): void {
     this.disposers.push(http.register({
+      kind: 'exact', method: 'GET', path: '/download', auth: 'anonymous',
+      handler: (req, res) => {
+        const { html, csp } = downloadPage(req.headers['user-agent'] ?? '', this.opts.releaseFile)
+        writeText(res, 200, 'text/html; charset=utf-8', html, { 'content-security-policy': csp, 'x-frame-options': 'DENY' })
+      },
+    }))
+    this.disposers.push(http.register({
       kind: 'exact',
       method: 'GET',
       path: '/sign-in',
       auth: 'anonymous',
-      handler: (_req, res) => {
-        const { html, csp } = this.isSetUp ? renderSignInPage() : renderNoOwnerPage()
+      handler: (req, res) => {
+        if (this.opts.claimDirectory && !this.isSetUp) res.setHeader('x-nyx-setup-site', this.site)
+        const canClaim = this.opts.claimDirectory && this.store.firstInstall !== undefined && http.isHttps(req)
+          && this.opts.publicOrigin?.() === `https://${req.headers.host}`
+        const { html, csp } = this.isSetUp ? renderSignInPage() : canClaim ? renderClaimPage() : renderNoOwnerPage()
         writeText(res, 200, 'text/html; charset=utf-8', html, { 'content-security-policy': csp, 'x-frame-options': 'DENY' })
       },
     }))
@@ -420,6 +482,25 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
       }))
     }
 
+    action('claim/start', 'anonymous', (body, req) => {
+      const { generation, expiresAt } = this.claimFor(req, text(body.token))
+      for (const [id, draft] of this.claims) if (draft.generation !== generation || draft.expiresAt <= this.now()) this.claims.delete(id)
+      const secret = createTotpSecret()
+      const draftId = randomUUID()
+      this.claims.set(draftId, { id: draftId, secret, generation, expiresAt })
+      return { draftId, secret, qrSvg: qrSvg(totpUri(secret, 'owner'), 'Authenticator'), expiresInMs: Math.max(0, expiresAt - this.now()) }
+    })
+    action('claim/finish', 'anonymous', async (body, req, res) => {
+      const claim = this.claimFor(req, text(body.token))
+      if (this.claiming) throw new AuthError('busy', 'Nyx is busy. Please try again in a moment.', 409)
+      this.claiming = true
+      try {
+        const recoveryCodes = await this.createOwner({ draftId: text(body.draftId), password: text(body.password), code: text(body.code) }, claim)
+        const device = this.signInDevice(req, res, body.deviceName)
+        this.announce('signed-in', device.name, req)
+        return { recoveryCodes }
+      } finally { this.claiming = false }
+    })
     action('sign-in', 'anonymous', async (body, req, res) => {
       const used = await this.verifyOwner(req, text(body.password), text(body.code))
       const device = this.signInDevice(req, res, body.deviceName)

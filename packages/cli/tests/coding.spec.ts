@@ -93,6 +93,13 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(heard).not.toContain('key-for-the-agent')
     expect(os.sentinel.hasOutsideText('talk')).toBe(true)
     expect(JSON.stringify(await api('/api/coding'))).not.toContain('key-for-the-agent')
+    const receipt = await api(`/api/coding/receipt?id=${job?.id}`)
+    expect(receipt.job).toMatchObject({ branch: job?.branch, commit: git('rev-parse', job!.branch), changed: expect.stringContaining('index.js'), tests: 'unverified', origin: 'talk', preview: true })
+    expect(JSON.stringify(receipt)).not.toContain('key-for-the-agent')
+    expect((await api('/api/coding/changes', { id: job?.id, commit: 'HEAD' })).ok).toBe(false)
+    expect((await api('/api/coding/changes', { id: job?.id, commit: receipt.job.commit })).text).toContain('+two')
+    expect((await fetch(`${os.http.baseUrl}/api/coding/receipt?id=${job?.id}`)).status).toBe(401)
+    expect((await fetch(`${os.http.baseUrl}/api/coding/changes`, { method: 'POST' })).status).toBe(401)
   })
 
   it('says in the chat where she started it that it is done, when nobody waited for it', async () => {
@@ -165,14 +172,25 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(Date.now() - before).toBeLessThan(4000)
   })
 
-  it('counts what a key pays for on the day and on the goal', async () => {
+  it('declines paid external work before a job can overrun a goal or daily limit', async () => {
     await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
-    os.router.setDailyBudget(2)
-    const before = os.router.dailySummary().totalCostUsd
     yes()
-    await os.tools.invoke('coding_agent', { op: 'start', project: 'site', waitMinutes: 0, task: DO({ cost: 0.5 }, { cost: 2.5 }, { wait: 60_000 }) }, { sessionId: 'talk', actor: 'nyx' })
-    expect(await os.coding.wait(os.coding.list()[0]?.id ?? '', 20_000, 'talk')).toMatchObject({ state: 'stopped', usd: 2.5, note: 'What may be spent on one day is used up.' })
-    expect(os.router.dailySummary().totalCostUsd).toBeCloseTo(before + 2.5, 6)
+    const run = (sessionId: string) => os.tools.invoke('coding_agent', { op: 'start', project: 'site', waitMinutes: 0, task: DO({ cost: 2.5 }) }, { sessionId, actor: 'nyx' })
+    expect(await run('goal:one:turn:1')).toMatchObject({ ok: false, output: expect.stringContaining('cannot guarantee') })
+    os.router.setDailyBudget(2)
+    expect(await run('talk')).toMatchObject({ ok: false, output: expect.stringContaining('cannot guarantee') })
+    expect(os.coding.list()).toHaveLength(0)
+    expect(os.router.dailySummary().totalCostUsd).toBe(0)
+  })
+
+  it('stops an external job using a key when the owner adds a hard limit', async () => {
+    await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
+    yes()
+    await os.tools.invoke('coding_agent', { op: 'start', project: 'site', waitMinutes: 0, task: DO({ say: 'Started.' }, { wait: 60_000 }) }, { sessionId: 'talk', actor: 'nyx' })
+    const id = os.coding.list()[0]?.id ?? ''
+    await expect.poll(() => os.coding.nowOf(id)).toContain('Started.')
+    os.router.setDailyBudget(2)
+    expect(await os.coding.wait(id, 8000, 'talk')).toMatchObject({ state: 'stopped', note: expect.stringContaining('daily spending limit') })
   })
 
   it('is connected, shown and stopped in the app', async () => {
@@ -195,6 +213,7 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     yes()
     await os.tools.invoke('coding_agent', { op: 'start', project: 'site', waitMinutes: 0, task: DO({ wait: 60_000 }) }, { sessionId: 'talk', actor: 'nyx' })
     const [{ id } = { id: '' }] = os.coding.list()
+    os.router.setDailyBudget(2)
     expect((await api('/api/coding')).jobs[0]).toMatchObject({ id, agent: 'Standin', project: 'site', state: 'working' })
     expect((await api('/api/coding/stop', { id })).jobs[0]).toMatchObject({ id, state: 'stopped' })
     expect(find(await api('/api/coding/sign-out', { agent: 'standin' }))).toMatchObject({ isReady: false })

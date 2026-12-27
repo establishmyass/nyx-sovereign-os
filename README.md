@@ -23,7 +23,9 @@ Sign in to the server with SSH and paste this:
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 ```
 
-It says what it will change on the server and asks once. Then it installs Docker if it isn't there, builds her, and asks for the domain, a password with a code from your phone, and the AI model. Web search, how much she may do by herself, mail, calendar and plugins come after that, and can wait. It ends with her https address.
+Check the proposed server changes and enter your domain when asked. Once HTTPS works, the terminal shows a **private first sign-in link** and a **public QR code for app downloads**. Anyone with the private link can try to become the owner for ten minutes. Keep the terminal private and turn off recording and clipboard sync. To replace a lost or expired link, run `nyx link` over SSH.
+
+Open the link, check your domain, choose a password and connect your authenticator. Save the ten recovery codes privately. Connect an AI model to start chatting. You can add search, mail and other services later. On another device, use the public server address and sign in.
 
 The same line, or `nyx update`, updates her. Her memory, chats and settings stay.
 

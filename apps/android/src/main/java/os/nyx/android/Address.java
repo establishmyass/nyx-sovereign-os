@@ -67,6 +67,7 @@ final class Address {
     /** May this open in another app? Anything else could start something that the owner doesn't expect. */
     static boolean mayOpenOutside(String url) {
         String start = url == null ? "" : url.toLowerCase(Locale.ROOT);
+        if (start.contains("#claim=")) return false;
         return start.startsWith("https://") || start.startsWith("http://") || start.startsWith("mailto:") || start.startsWith("tel:") || start.startsWith("otpauth://");
     }
 

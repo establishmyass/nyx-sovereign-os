@@ -52,10 +52,11 @@ export function learnedGroup() {
   const more = h('div.card')
   /** @param {any} data */
   const draw = ({ rules, offers: ideas, skills = [], takenBack, looksBack }) => {
-    offers.replaceChildren(...skills.map((/** @type {{ name: string, reason: string }} */ skill) => h('div.question', {},
+    offers.replaceChildren(...skills.map((/** @type {{ id: string, name: string, reason: string }} */ skill) => h('div.question', {},
       h('h3', {}, icon('spark'), h('span', {}, `Shall I keep how I did this, as a skill "${skill.name}"?`)),
       h('small', { dir: 'auto' }, skill.reason),
-      h('div.buttons', {}, h('a.button.primary', { href: '/connections?part=skills', data: { nav: '1' } }, 'Look at it')))), ...ideas.map((/** @type {Learned} */ idea) => h('div.question', {},
+      h('div.buttons', {}, h('a.button.primary', { href: '/connections?part=skills', data: { nav: '1' } }, 'Look at it'),
+        h('button', { type: 'button', onclick: () => call('/api/crew/playbook/decide', { id: skill.id, accept: false }).then(read, say) }, 'Don’t suggest this skill again')))), ...ideas.map((/** @type {Learned} */ idea) => h('div.question', {},
       h('h3', {}, icon('spark'), h('span', { dir: 'auto' }, idea.rule)),
       h('small', { dir: 'auto' }, reason(idea)),
       h('div.buttons', {},
@@ -111,10 +112,11 @@ export async function correct(sessionId, messageId, done) {
     title: 'What should she do differently?',
     fields: [
       h('textarea', { name: 'rule', rows: 3, maxlength: 400, required: true, 'aria-label': 'What she should do differently', placeholder: 'For example: Shorter, and the total first.' }),
-      h('label.check', {}, h('input', { type: 'checkbox', name: 'always', checked: true }), h('span', {}, 'In everything, not only for things like this')),
+      h('input', { type: 'text', name: 'fits', maxlength: 120, 'aria-label': 'What it is for', placeholder: 'For tasks like this one, or name a task' }),
+      h('label.check', {}, h('input', { type: 'checkbox', name: 'always' }), h('span', {}, 'Apply to every task')),
     ],
     action: 'Save',
-    submit: form => call('/api/learned/correct', { sessionId, messageId, rule: form.get('rule'), always: form.get('always') === 'on' }),
+    submit: form => call('/api/learned/correct', { sessionId, messageId, rule: form.get('rule'), fits: form.get('fits'), always: form.get('always') === 'on' }),
   })
   if (saved) await done()
 }

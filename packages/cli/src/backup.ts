@@ -380,7 +380,7 @@ export async function importSovereignBackup(options: { readonly homeDir: string,
     // A backup can hold a device that was removed later, so after a restore every device signs in again.
     if (existsSync(authDb)) {
       const db = new DatabaseSync(authDb)
-      try { db.exec('PRAGMA journal_mode = DELETE; DELETE FROM devices') } finally { db.close() }
+      try { db.exec('PRAGMA journal_mode = DELETE; DELETE FROM devices; DROP TABLE IF EXISTS first_install;') } finally { db.close() }
     }
     const oldKeys = [...new Set([...linesOf(join(source, OLD_KEYS)), ...linesOf(join(homeDir, OLD_KEYS)), ...(existsSync(join(source, '.master.key')) ? linesOf(join(homeDir, '.master.key')) : [])])]
     const keyFile = linesOf(join(source, '.master.key'))

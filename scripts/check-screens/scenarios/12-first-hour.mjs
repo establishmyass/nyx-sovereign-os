@@ -56,9 +56,9 @@ export default async function ({ page, api, answer, model, until, restart }) {
   await page.sees('How she thinks')
   model.refusals.splice(refusals)
   await page.open('/what-works?step=model')
-  await page.press('DeepSeek')
-  await page.press('OpenAI')
-  await until('The field for the key is in sight', () => page.run('(() => { const { top, bottom } = document.querySelector(".key-form input").getBoundingClientRect(); return top > 0 && bottom < innerHeight })()'))
+  await page.fill('Provider', 'openai')
+  await page.fill('API key', 'placeholder')
+  await until('The field for the key is in sight', () => page.run('(() => { const { top, bottom } = document.querySelector("#connect-key").getBoundingClientRect(); return top > 0 && bottom < innerHeight })()'))
   await page.shot('12-key')
 
   // What is written while she is away goes out when she is back, also when another screen is open by then.

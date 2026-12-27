@@ -4,6 +4,7 @@
  * @module @nyx-os/cli/goal-work
  */
 
+import { createHash } from 'node:crypto'
 import type { AgentChatEvent, GoalStep, GoalWorker, NyxAgentService } from '@nyx-os/agent'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
@@ -16,6 +17,22 @@ const ROLE = 'coder'
 export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelService, router: NyxRouterService): GoalWorker => ({
   // A turn that begins while she shuts down would only be cut off.
   isReady: () => !agent.isStopping && !router.isUsedUpFor(ROLE),
+
+  async inspect(path) {
+    const file = await agent.openFile(path)
+    if (file === undefined) return undefined
+    try {
+      if (file.size <= 0 || file.size > 32 * 1024 * 1024) return undefined
+      const hash = createHash('sha256')
+      let size = 0
+      for await (const chunk of file.content as AsyncIterable<Buffer>) {
+        size += chunk.length
+        if (size > file.size) return undefined
+        hash.update(chunk)
+      }
+      return size === file.size ? { path, size, sha256: hash.digest('hex') } : undefined
+    } finally { file.content.destroy() }
+  },
 
   judged: (sessionId, verdict) => { router.noteVerdict(sessionId, verdict) },
 
@@ -55,7 +72,11 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
     const answers = new Map(messages.flatMap(({ toolCallId, content }) => toolCallId === undefined ? [] : [[toolCallId, content] as const]))
     return messages.flatMap(message => message.toolCalls).map(({ id, name, arguments: input }): GoalStep => {
       const output = answers.get(id)
-      return { tool: name, input: JSON.stringify(input), output: output ?? 'Cut off while it ran. It may or may not have worked.', ok: output !== undefined }
+      const uncertain = output === undefined || output.startsWith('Nyx restarted while this step was running.')
+      // Reads and local bookkeeping can be picked up. Other interrupted tools, including new
+      // connectors and shell commands, may already have caused an external side effect.
+      const unknownDelivery = uncertain && !ONLY_READ.has(name) && !['fs_write', 'fs_edit', 'goal_update', 'tool_search', 'context_fold'].includes(name)
+      return { tool: name, input: JSON.stringify(input), output: output ?? 'Cut off while it ran. It may or may not have worked.', ok: !uncertain, unknownDelivery }
     })
   },
 })

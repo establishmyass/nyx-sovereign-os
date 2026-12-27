@@ -41,6 +41,88 @@ describe('setting her up in the app', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('checks just one chosen model, pins every role and reopens without another paid probe', async () => {
+    await boot()
+    const { providers, first } = await get('/api/setup/models')
+    expect(first).toBe(true)
+    const { recipient } = providers.find((provider: { id: string }) => provider.id === 'deepseek')
+    const choice = { provider: 'deepseek', model: 'deepseek-flash', key: 'standin-key', recipient }
+    expect((await post('/api/setup/connect', { ...choice, recipient: 'https://elsewhere.example' })).ok).toBe(false)
+    expect(standin.requests).toHaveLength(0)
+    expect((await post('/api/setup/connect', choice))).toEqual({ ok: true, route: 'deepseek/deepseek-flash' })
+    expect(standin.requests).toHaveLength(1)
+    expect(standin.requests[0]).toMatchObject({ model: 'deepseek-flash', reasoning_effort: 'max', thinking: { type: 'enabled' } })
+    expect(JSON.stringify(standin.requests[0])).not.toContain('standin-key')
+    expect((await get('/api/setup')).isFinished).toBe(true)
+    expect((await get('/api/setup/notice')).notice).toBeNull()
+    await os.shutdown()
+    await boot()
+    expect((await get('/api/setup/models')).first).toBe(false)
+    expect((await stepOf('model')).state).toBe('works')
+    expect(standin.requests).toHaveLength(1)
+    for (const role of os.router.listRoleRoutes()) {
+      expect(role).toMatchObject({ isByHand: true, primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', effort: 'max' })
+    }
+    const original = os.router.listRoleRoutes()
+    expect((await post('/api/setup/connect', { ...choice, key: 'invalid' })).ok).toBe(false)
+    expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
+    expect(os.router.listRoleRoutes()).toEqual(original)
+  })
+
+  it('checks the limit before a real setup trial and debits only the trial actually sent', async () => {
+    await boot({ DEEPSEEK_API_KEY: 'keep-this-key' })
+    const { providers } = await get('/api/setup/models')
+    const { recipient } = providers.find((provider: { id: string }) => provider.id === 'deepseek')
+    const choice = { provider: 'deepseek', model: 'deepseek-flash', key: 'standin-key', recipient }
+    const before = os.router.listRoleRoutes()
+    os.router.setDailyBudget(0.001)
+    expect(await post('/api/setup/connect', choice)).toMatchObject({ ok: false, error: expect.stringMatching(/limit/i) })
+    expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('keep-this-key')
+    expect(os.router.listRoleRoutes()).toEqual(before)
+    expect(standin.requests).toHaveLength(0)
+    expect(os.router.dailySummary()).toMatchObject({ totalCalls: 0, heldUsd: 0 })
+    os.router.setDailyBudget(2)
+    expect((await post('/api/setup/connect', choice)).ok).toBe(true)
+    expect(standin.requests).toHaveLength(1)
+    expect(os.router.dailySummary()).toMatchObject({ totalCalls: 1, heldUsd: 0 })
+    expect(os.router.dailySummary().totalCostUsd).toBeGreaterThan(0)
+  })
+
+  it('activates a manually named compatible model without probing a directory or lending it an existing key', async () => {
+    await boot({ DEEPSEEK_API_KEY: 'secret-that-must-stay' })
+    const choice = { provider: 'compatible', address: standin.baseUrl, model: 'deepseek-flash' }
+    expect((await post('/api/setup/connect', choice)).ok).toBe(false)
+    expect(os.router.listCustomProviders()).toHaveLength(0)
+    expect((await post('/api/setup/connect', { ...choice, address: 'http://other.example/v1', key: 'unsafe' })).ok).toBe(false)
+    const result = await post('/api/setup/connect', { ...choice, key: 'standin-key' })
+    expect(result).toMatchObject({ ok: true, route: expect.stringMatching(/^own-.*\/deepseek-flash$/) })
+    expect(standin.requests).toHaveLength(1)
+    expect((await os.llm.resolveEndpoint(result.route)).apiKey).toBe('standin-key')
+    expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('secret-that-must-stay')
+  })
+
+  it('rotates the saved key without changing any role or its thinking level', async () => {
+    await boot()
+    const { providers } = await get('/api/setup/models')
+    const recipient = providers.find((provider: { id: string }) => provider.id === 'deepseek').recipient
+    const route = 'deepseek/deepseek-flash'
+    expect((await post('/api/setup/connect', { provider: 'deepseek', model: 'deepseek-flash', key: 'standin-key', recipient })).ok).toBe(true)
+    const before = os.router.listRoleRoutes()
+    expect((await post('/api/setup/key', { name: 'DEEPSEEK_API_KEY', value: 'standin-key' })).ok).toBe(true)
+    expect(os.router.listRoleRoutes()).toEqual(before)
+    expect((await get('/api/nyx')).models.pinned).toEqual({ route, effort: 'max' })
+    expect(standin.requests.at(-1)).toMatchObject({ model: 'deepseek-flash', reasoning_effort: 'max' })
+    await os.agent.chat({ sessionId: 'pinned-dest', message: 'Hello' })
+    const { recent } = await post('/api/conversation/details', { sessionId: 'pinned-dest' })
+    expect(recent[0]).toMatchObject({ route, effort: 'max', destinations: [recipient] })
+    expect(JSON.stringify(recent)).not.toContain('standin-key')
+    os.router.setRoleRoute('researcher', { effort: 'high', isByHand: true })
+    const customized = os.router.listRoleRoutes()
+    expect((await post('/api/setup/key', { name: 'DEEPSEEK_API_KEY', value: 'standin-key' })).ok).toBe(true)
+    expect(os.router.listRoleRoutes()).toEqual(customized)
+    expect((await get('/api/nyx')).models.pinned).toEqual({ route, effort: 'custom' })
+  })
+
   it('counts a model only after it said something, and never keeps a key that was refused', async () => {
     await boot()
     expect((await get('/api/setup/notice')).notice).toMatchObject({ step: 'model', kind: 'missing' })
@@ -180,8 +262,15 @@ describe('setting her up in the app', () => {
       const word = bot.link.split('=')[1]
       telegram.write(666, `/start ${word}`, -100)
       telegram.write(4242, `/start ${word}`)
-      let step = (await waiting).step
-      while (step === null) step = (await post('/api/setup/telegram/wait', { id: bot.id })).step
+      const { owner } = await waiting
+      expect(owner.id).toBe('4242')
+      expect(telegram.sent).toHaveLength(0)
+      expect(os.vault.has('TELEGRAM_BOT_TOKEN')).toBe(false)
+      expect((await post('/api/setup/telegram/resume', { id: bot.id })).link).toBe(bot.link)
+      expect((await post('/api/setup/telegram/confirm', { id: bot.id, account: '666' })).ok).toBe(false)
+      const { step } = await post('/api/setup/telegram/confirm', { id: bot.id, account: owner.id })
+      expect((await post('/api/setup/telegram/confirm', { id: bot.id, account: owner.id })).ok).toBe(false)
+      expect(os.channels.listAccess().find(app => app.channel === 'telegram')?.lastExchange?.repliedAt).toBeGreaterThan(0)
       expect(step).toMatchObject({ state: 'works', words: 'Write to her at @luna_test_bot. She answers only you.' })
       expect(os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('4242')
       expect(telegram.sent).toEqual([{ chatId: '4242', text: expect.stringContaining('I answer only you') }])
@@ -193,6 +282,30 @@ describe('setting her up in the app', () => {
     }
   })
 
+  it('drops an unused Telegram credential on expiry without waiting for another request, or immediately on cancel', async () => {
+    const telegram = await startTelegramStandin()
+    try {
+      await boot({ TELEGRAM_API_URL: telegram.url })
+      const start = os.channels.pairTelegram.bind(os.channels)
+      const pairing = await start(STANDIN_TOKEN)
+      const released = vi.spyOn(pairing, 'release')
+      const pair = vi.spyOn(os.channels, 'pairTelegram').mockImplementationOnce(async () => {
+        Object.defineProperty(pairing, 'expiresAt', { value: Date.now() + 50 })
+        return pairing
+      })
+      const expired = await post('/api/setup/telegram', { token: STANDIN_TOKEN })
+      await vi.waitFor(() => expect(released).toHaveBeenCalledOnce())
+      expect((await post('/api/setup/telegram/resume', { id: expired.id })).ok).toBe(false)
+      const cancelled = await post('/api/setup/telegram', { token: STANDIN_TOKEN })
+      const second = await pair.mock.results[1]?.value
+      await post('/api/setup/telegram/cancel', { id: cancelled.id })
+      expect(second?.isOver).toBe(true)
+      expect((await post('/api/setup/telegram/confirm', { id: cancelled.id, account: '4242' })).ok).toBe(false)
+      expect(os.vault.has('TELEGRAM_BOT_TOKEN')).toBe(false)
+      expect(telegram.sent).toHaveLength(0)
+    } finally { await telegram.close() }
+  })
+
   it('lets one more account in with the bot that she listens to already', async () => {
     const telegram = await startTelegramStandin()
     try {
@@ -200,7 +313,8 @@ describe('setting her up in the app', () => {
       const bot = await post('/api/setup/telegram')
       const waiting = post('/api/setup/telegram/wait', { id: bot.id })
       telegram.write(77, `/start ${bot.link.split('=')[1]}`)
-      expect((await waiting).step).toMatchObject({ state: 'works' })
+      expect((await waiting).owner.id).toBe('77')
+      expect((await post('/api/setup/telegram/confirm', { id: bot.id, account: '77' })).step).toMatchObject({ state: 'works' })
       expect(os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('4242,77')
     } finally {
       await telegram.close()

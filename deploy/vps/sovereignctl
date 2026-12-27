@@ -126,7 +126,13 @@ start_her() {
   wait_for_her
 }
 
-# Her https address, with a picture of it for the phone. Before she is set up, it says what is missing instead.
+# Check that a valid HTTPS address actually leads to this server. The public value changes on restart.
+setup_site() {
+  curl -fsS -D - -o /dev/null --max-time 10 -w '%{http_code}\n' "$1/sign-in" 2>/dev/null |
+    tr -d '\r' | awk 'tolower($1) == "x-nyx-setup-site:" { site = $2 } END { if ($1 == "200") print site }'
+}
+
+# A private link is printed directly to the terminal. Only a public URL ever goes in a QR code.
 show_link() {
   local missing address is_reachable=false try server_ip
   missing="$(compose exec -T sovereign node "$NYX_BIN" setup --check </dev/null 2>/dev/null || true)"
@@ -135,19 +141,23 @@ show_link() {
     return 1
   fi
   case "$missing" in
-    *'a domain'* | *'a password'*)
+    *'a domain'*)
       echo
-      echo "Not finished yet: run $ME setup"
+      echo "Not finished yet: run $ME setup domain"
       echo "$missing"
       return 0
       ;;
   esac
   address="$(compose exec -T sovereign node "$NYX_BIN" address </dev/null)"
+  if ! [[ "$address" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+    echo "Set your HTTPS domain with $ME setup domain"
+    return 1
+  fi
   server_ip="$(read_env NYX_SERVER_ADDRESS 2>/dev/null || true)"
 
   printf '\nChecking %s (first-time HTTPS certificate can take up to a minute)…\n' "$address"
   for try in 1 2 3 4 5 6 7 8; do
-    if curl -fsS -o /dev/null --max-time 15 "$address/api/health" 2>/dev/null; then
+    if [ "$(curl -fsS -o /dev/null --max-time 15 -w '%{http_code}' "$address/api/health" 2>/dev/null || true)" = 200 ]; then
       is_reachable=true
       break
     fi
@@ -156,20 +166,23 @@ show_link() {
 
   echo
   if [ "$is_reachable" = true ]; then
-    echo "╭──────────────────────────────────────────────────────╮"
-    echo "│  ◆ NYX IS READY                                      │"
-    echo "╰──────────────────────────────────────────────────────╯"
-    echo
-    echo "Open Nyx in your browser, and sign in with your password and a code from your authenticator app:"
-    echo "  $address/"
-    if [ -t 1 ]; then
-      echo
-      echo "Or scan this with your phone:"
-      printf '%s/' "$address" | compose exec -T sovereign node "$NYX_BIN" qr || true
+    if [[ "$missing" == *'a password'* ]] && [ -t 0 ] && [ -t 1 ] && [ "${NYX_YES:-}" != 1 ] && [ "${NYX_KEEP_FIREWALL:-}" != 1 ]; then
+      local site
+      site="$(setup_site http://127.0.0.1:3080 || true)"
+      if ! [[ "$site" =~ ^[0-9a-f]{32}$ ]] || [ "$(setup_site "$address" || true)" != "$site" ]; then
+        echo "Could not confirm that $address reaches this server. Check your DNS and proxy, then run $ME link."
+        return 0
+      fi
+      echo "Open your Nyx"
+      compose exec sovereign node "$NYX_BIN" auth first-link "$address"
+    else
+      echo "Open your Nyx"
+      echo "$address/"
     fi
-    if [[ "$missing" == *'an AI model'* ]]; then
+    if [ -t 0 ] && [ -t 1 ]; then
       echo
-      echo "She can't answer yet, because she has no AI model. Add one with: $ME setup model"
+      echo "Scan to download the app"
+      printf '%s/download' "$address" | compose exec -T sovereign node "$NYX_BIN" qr || echo "$address/download"
     fi
     return 0
   fi
@@ -271,13 +284,22 @@ case "$cmd" in
     # With a domain, an owner, and an AI model or the choice to go without one.
     compose run --rm --no-deps -T sovereign node "$NYX_BIN" setup --check </dev/null >/dev/null 2>&1
     ;;
+  has-domain)
+    [ -n "$(her_domain)" ]
+    ;;
   link)
-    show_link
+    if [ "${1:-}" = --revoke ]; then
+      compose exec -T sovereign node "$NYX_BIN" auth revoke-link
+    else
+      show_link
+    fi
     ;;
   update)
     exec bash "$SCRIPT_DIR/../../install.sh"
     ;;
   auth)
+    # first-link is internal to show_link. A docker pty alone does not prove there is a host terminal.
+    if [ "${1:-}" = first-link ]; then echo "Use $ME link in a private terminal."; exit 1; fi
     compose exec sovereign node "$NYX_BIN" auth "$@"
     ;;
   backup)
@@ -335,6 +357,7 @@ case "$cmd" in
       -v "$abs_dir":/backups:ro \
       debian:trixie-slim \
       sh -c "find /data/sovereign -mindepth 1 -delete && tar -xzf '/backups/${base_name}' -C /data && if [ -d /data/sovereign/workspace ]; then chown -Rh 10001:10001 /data/sovereign/workspace; fi"
+    compose run --rm --no-deps -T sovereign node "$NYX_BIN" auth close-first-install </dev/null
     echo "Restored backup from $archive. Start her with: $ME start"
     ;;
   doctor)
@@ -363,7 +386,8 @@ case "$cmd" in
     cat <<'EOF'
 Looks after Nyx on this server.
 
-  link                     Her address, with a picture of it for your phone
+  link                     Her address and app download QR. Replaces any private link on a fresh installation
+  link --revoke            Cancel an outstanding private link
   setup [part]             Set her up: domain, password, model, search, autonomy, mail, plugins
   update                   Make a backup, get her newest version and start it
   status                   What is running, and what the internet can reach

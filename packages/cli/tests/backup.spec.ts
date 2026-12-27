@@ -7,6 +7,7 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { totpCode, totpStep } from '@nyx-os/auth'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
+import { runSetup } from '../src/setup.ts'
 
 const PHRASE = 'seven quiet moons'
 const HOUR = 3_600_000
@@ -24,6 +25,20 @@ describe('backups', () => {
   const stop = async (): Promise<void> => { await os?.shutdown(); os = undefined }
   beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-backup-')); home = join(folder, 'home') })
   afterEach(async () => { await stop(); rmSync(folder, { recursive: true, force: true }) })
+
+  it('restoring a backup made before first sign-in cannot reopen enrollment', async () => {
+    const env = { NYX_DOMAIN_IN_APP: 'true', NYX_CLAIM_DIR: folder }
+    await runSetup({ homeDir: home, env, part: 'domain', value: 'mine.example.test', firstInstall: true })
+    expect((await boot(home, env)).auth.firstLink()).toBeDefined()
+    await stop()
+    const copy = join(folder, 'copy.nyxbak')
+    const other = join(folder, 'restored')
+    await exportSovereignBackup({ homeDir: home, outPath: copy, passphrase: PHRASE })
+    await importSovereignBackup({ homeDir: other, inPath: copy, passphrase: PHRASE })
+    const restored = await boot(other, env)
+    expect(restored.auth.isSetUp).toBe(false)
+    expect(restored.auth.firstLink()).toBeUndefined()
+  })
 
   it('brings everything back on another server, also with another key there', async () => {
     const first = await boot(home, { NYX_MASTER_KEY: 'the key of the first server' })

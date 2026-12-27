@@ -6,6 +6,7 @@
 import { parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
 import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
+import { mailTemplate } from './mail-template.ts'
 import { SKILL_PICKS, takeSkill } from './ready-made.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
@@ -32,15 +33,16 @@ function readLook(id: string, value: unknown): BotAvatarPatch {
 }
 
 export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
+  const inbox = mailTemplate(kernel)
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
   const memory = (): NyxMemoryService => kernel.require<NyxMemoryService>('memory')
-  const post = (path: string, run: (body: JsonBody) => object): Disposer => http.register({
+  const post = (path: string, run: (body: JsonBody) => object | Promise<object>): Disposer => http.register({
     kind: 'exact', method: 'POST', path, auth: 'required',
     handler: async (req, res) => {
       await sendJson(res, async () => {
         const body = await readJson(req, 524_288)
         try {
-          return run(body)
+          return await run(body)
         } catch (error) {
           throw error instanceof RequestError ? error : new RequestError(error instanceof Error ? error.message : String(error))
         }
@@ -58,12 +60,15 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
         writeJson(res, 200, {
           ok: true,
           playbooks: agent().listSkills().map(({ slug, name, description, stepsMarkdown }) => ({ id: slug, name, description, steps: stepsMarkdown })),
-          picks: SKILL_PICKS.map(({ id, name, about }) => ({ id, name, about, isAdded: agent().listSkills().some(skill => skill.name === name) })),
+          picks: SKILL_PICKS.map(({ id, name, about, steps }) => ({ id, name, about, steps, isAdded: agent().listSkills().some(skill => skill.name === name) })),
           changes: agent().listPendingSkillDiffs().map(showChange),
           helpers: agent().listTeammates().map(showHelper),
         })
       },
     }),
+    post('/api/crew/mail/preview', inbox.preview),
+    post('/api/crew/mail/try', inbox.tryOnce),
+    post('/api/crew/mail/reuse', inbox.reuse),
     post('/api/crew/playbook', (body) => {
       const { slug } = agent().saveSkill(text(body.id) || undefined, { name: text(body.name).slice(0, 80), description: text(body.description).slice(0, 1000), stepsMarkdown: text(body.steps).slice(0, 60_000) })
       return { id: slug }

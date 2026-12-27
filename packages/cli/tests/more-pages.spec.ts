@@ -132,6 +132,78 @@ describe('the pages for more providers, saved keys and the log', () => {
     expect(os.router.listRoleRoutes().find(entry => entry.role === 'architect')).toMatchObject({ primaryRoute: 'anthropic/claude-opus-5-4', isByHand: true })
   })
 
+  it.each(['provider', 'own'])('isolates a new %s address, its key and its catalog from concurrent chat until it answers', async kind => {
+    const path = `/api/models/${kind}`
+    const custom = kind === 'own'
+    const id = custom ? 'own-home' : 'deepseek'
+    if (custom) expect(await post(path, { name: 'Home', address: standin.baseUrl, key: 'standin-key' })).toMatchObject({ ok: true, id })
+    const route = `${id}/deepseek-flash`
+    const before = await os.llm.resolveEndpoint(route)
+    const keys = os.vault.listVaultKeys()
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const candidate = await startDeepSeekStandin({ apiKey: 'new-secret', replies: async () => {
+      await promise
+      return { status: 503, errorMessage: 'Busy' }
+    } })
+    try {
+      const config = { id, name: 'Home', address: candidate.baseUrl, model: 'deepseek-flash' }
+      expect(await post(path, config)).toMatchObject({ ok: false, error: expect.stringContaining('address changed') })
+      expect(candidate.refusals).toEqual([])
+      expect(candidate.requests).toEqual([])
+      os.llm.knowModels(id, [{ id: 'deepseek-flash', name: 'Current' }], Date.now())
+      const checking = post(path, { ...config, key: 'new-secret' })
+      try {
+        await expect.poll(() => candidate.requests.length).toBe(1)
+        expect(await os.llm.resolveEndpoint(route)).toEqual(before)
+        expect(os.llm.toldAbout(route)?.name).toBe('Current')
+        expect(os.vault.listVaultKeys()).toEqual(keys)
+        await os.agent.chat({ sessionId: 'talk', message: 'My private chat', routeOverride: route })
+        expect(JSON.stringify(standin.requests.at(-1)?.messages)).toContain('My private chat')
+        expect(candidate.requests).toHaveLength(1)
+        expect(JSON.stringify(candidate.requests)).not.toContain('My private chat')
+      } finally { resolve() }
+      expect(await checking).toMatchObject({ ok: false })
+      expect(await os.llm.resolveEndpoint(route)).toEqual(before)
+      expect(os.vault.listVaultKeys()).toEqual(keys)
+      expect(os.llm.toldAbout(route)?.name).toBe('Current')
+      expect(os.llm.problemOf(route)).toBeUndefined()
+    } finally { resolve(); await candidate.close() }
+  }, 15_000)
+
+  it('leaves active role choices and health untouched when a different model fails its trial', async () => {
+    const before = os.router.listRoleRoutes()
+    replies.push({ status: 503, errorMessage: 'Unavailable' })
+    expect(await post('/api/models/work', { id: 'all', route: 'deepseek/deepseek-v4-pro' })).toMatchObject({ ok: false })
+    expect(os.router.listRoleRoutes()).toEqual(before)
+    expect(os.llm.problemOf('deepseek/deepseek-flash')).toBeUndefined()
+  })
+
+  it('can move an active endpoint with a fresh key and discovers a local model before saving', async () => {
+    const candidate = await startDeepSeekStandin({ apiKey: 'new-secret', replies: () => ({ content: 'Ready.' }) })
+    try {
+      const request = { address: candidate.baseUrl, key: 'new-secret' }
+      expect(await post('/api/models/provider', { id: 'deepseek', ...request })).toMatchObject({ works: true })
+      expect(await os.llm.resolveEndpoint('deepseek/deepseek-flash')).toMatchObject({ apiKey: 'new-secret', baseUrl: candidate.baseUrl })
+      expect(await post('/api/models/provider', { id: 'ollama', ...request })).toMatchObject({ works: true })
+      expect(candidate.requests.at(-1)?.model).toBe('deepseek-flash')
+      expect(os.llm.toldAbout('ollama/deepseek-flash')).toBeDefined()
+      expect(JSON.stringify(await get('/api/models'))).not.toContain('new-secret')
+    } finally { await candidate.close() }
+  }, 15_000)
+
+  it('ignores a successful trial if another device replaced the key before it returned', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const candidate = await startDeepSeekStandin({ apiKey: 'new-secret', replies: async () => { await promise; return { content: 'Ready.' } } })
+    try {
+      const checking = post('/api/models/provider', { id: 'deepseek', address: candidate.baseUrl, key: 'new-secret' })
+      await expect.poll(() => candidate.requests.length).toBe(1)
+      os.vault.setSecret('DEEPSEEK_API_KEY', 'another-device')
+      resolve()
+      expect(await checking).toMatchObject({ ok: false, error: expect.stringContaining('destination changed') })
+      expect(await os.llm.resolveEndpoint('deepseek/deepseek-flash')).toMatchObject({ apiKey: 'another-device', baseUrl: standin.baseUrl })
+    } finally { resolve(); await candidate.close() }
+  }, 15_000)
+
   it('takes a key for a provider that she knows, and lets a tired one work again', async () => {
     expect(await post('/api/models/provider', { id: 'mistral', key: 'an-old-key' })).toMatchObject({ ok: false, error: expect.stringContaining('Mistral refused the key') })
     expect((await providerOf('mistral')).configured).toBe(false)

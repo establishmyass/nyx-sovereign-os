@@ -84,7 +84,8 @@ describe('notes on parts of a conversation', () => {
     expect(store.notes.list('s').map(({ from }) => from)).toEqual([1, 3])
     expect(store.listStanding('s').map(({ id }) => id)).toEqual([5, 6, 7, 8, 9, 10])
     store.notes.put('s', note(1, 5, 'All of it'))
-    expect(store.notes.list('s')).toEqual([note(1, 5, 'All of it')])
+    // An empty source list means she checked the whole range. Older notes have no provenance at all.
+    expect(store.notes.list('s')).toEqual([{ ...note(1, 5, 'All of it'), contextRefs: [] }])
     expect(store.listMessages('s')).toHaveLength(10)
   })
 

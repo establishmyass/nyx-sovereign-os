@@ -4,6 +4,7 @@
  */
 
 import { MACHINE_CHATS, defineTool, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
+import { fileList } from './evidence.ts'
 import type { NyxGoalsService } from './index.ts'
 import { isOpen } from './store.ts'
 import type { Goal, GoalReport } from './types.ts'
@@ -15,8 +16,12 @@ export function needOwner({ sessionId, actor }: NyxToolCallContext): void {
   if (MACHINE_CHATS.test(sessionId) || !isOwnerActor(actor)) throw new Error('Only when the owner writes to you in a chat. While you work on a goal, put it into your notes, or end with goal_update "stuck" and say what you need from them. In a plan, tell them in your answer.')
 }
 
-const show = ({ id, title, status, why, result, waitUntil, usedUsd, limitUsd, turns }: Goal): object => ({
-  id, title, status,
+const show = ({ id, title, status, why, result, waitUntil, usedUsd, limitUsd, turns, revision, files, receipt, archivedAt, acceptedAt }: Goal): object => ({
+  id, title, status, revision,
+  ...(files.length === 0 ? {} : { requiredFiles: files }),
+  ...(receipt === null ? {} : { receipt }),
+  ...(acceptedAt === 0 ? {} : { acceptedAt }),
+  ...(archivedAt === 0 ? {} : { archivedAt }),
   ...(status === 'asking' ? { needsFromOwner: why } : {}),
   ...(status === 'waiting' ? { waitsFor: why, until: new Date(waitUntil).toISOString() } : {}),
   ...(result === '' ? {} : { result }),
@@ -30,6 +35,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
     parameters: {
       title: { type: 'string', required: true, description: 'A few words.' },
       wish: { type: 'string', required: true, description: 'What the owner wants, in their own words, with everything that they said about it. You don\'t see this chat there.' },
+      files: { type: 'array', items: { type: 'string' }, description: 'Workspace paths of ALL files to deliver. List each required output separately.' },
       doneWhen: { type: 'string', description: 'What is there or true when it is done. Somebody who only reads checks it at the end.' },
       notes: { type: 'string', description: 'What you know already that helps: files, addresses, a first plan.' },
       priority: { type: 'integer', description: 'From 1 (can wait) to 5 (first). 3 without it.' },
@@ -38,7 +44,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
     execute: (args, ctx) => {
       needOwner(ctx)
       const goal = goals.begin({
-        title: words(args.title), wish: words(args.wish), doneWhen: words(args.doneWhen), notes: words(args.notes),
+        files: fileList(args.files), title: words(args.title), wish: words(args.wish), doneWhen: words(args.doneWhen), notes: words(args.notes),
         ...(typeof args.priority === 'number' ? { priority: args.priority } : {}),
         ...(typeof args.limitUsd === 'number' ? { limitUsd: args.limitUsd } : {}),
         chat: ctx.sessionId, ...(ctx.helperId === undefined ? {} : { helper: ctx.helperId }), ...(ctx.allowedTools === undefined ? {} : { tools: ctx.allowedTools }),
@@ -53,11 +59,12 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
       state: { type: 'string', required: true, enum: ['working', 'waiting', 'stuck', 'done'], description: '"working": there is more to do. "waiting": only time helps, such as for a reply. "stuck": only the owner can say how it goes on. "done": all of it is there.' },
       text: { type: 'string', required: true, description: 'For the owner, in one to three plain sentences without ids or names of tools. Done: what came out and where they find it. Stuck: what you need from them. Waiting: for what. Working: what you did.' },
       notes: { type: 'string', description: 'All your notes for the next turn, in the place of the old ones: what is done and where it is, what you found out, what comes next.' },
+      files: { type: 'array', items: { type: 'string' }, description: 'With "done", the actual workspace paths of all deliverables. Each is separately checked.' },
       waitMinutes: { type: 'integer', description: 'With "waiting": when to look again. 60 without it, and 43200 (30 days) at most.' },
     },
     execute: (args, { sessionId }) => {
       const report: GoalReport = {
-        state: args.state as GoalReport['state'], text: words(args.text).slice(0, 2000),
+        files: fileList(args.files), state: args.state as GoalReport['state'], text: words(args.text).slice(0, 2000),
         ...(typeof args.waitMinutes === 'number' ? { waitMinutes: Math.max(1, Math.min(43_200, Math.round(args.waitMinutes))) } : {}),
       }
       const { id } = goals.report(sessionId, report, typeof args.notes === 'string' ? args.notes.trim().slice(0, 20_000) : undefined)
@@ -69,7 +76,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
     description: 'Do with a goal what the owner just decided: go on with what they said, put it aside, give it up, or take it as done. What they add reaches you there also in the middle of a turn.',
     parameters: {
       id: { type: 'string', required: true, description: 'From goal_list.' },
-      decision: { type: 'string', required: true, enum: ['go_on', 'pause', 'drop', 'done'] },
+      decision: { type: 'string', required: true, enum: ['add', 'go_on', 'pause', 'drop', 'done'], description: 'add only saves new instructions. go_on resumes with existing limits. Neither raises a limit.' },
       answer: { type: 'string', description: 'With "go_on": what the owner said, in their words.' },
     },
     execute: (args, ctx) => {
@@ -86,7 +93,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
       if (answer !== '' && ctx.allowedTools !== undefined && (tools === '' || tools.split(',').some(tool => ctx.allowedTools?.has(tool) !== true))) {
         throw new Error('This goal may use more tools than you, so you can\'t say what it does. Ask the owner to tell Nyx in a chat with her, or to write it under Activity.')
       }
-      return show(goals.answer(id, answer, ctx.sessionId))
+      return show(args.decision === 'add' ? goals.amend(id, answer, ctx.sessionId) : goals.answer(id, answer, ctx.sessionId))
     },
   }),
   defineTool({
@@ -97,7 +104,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
       if (words(args.id) !== '') {
         const goal = goals.need(words(args.id))
         const doing = goals.doing(goal.id)
-        return { ...show(goal), ...(doing.length === 0 ? {} : { atWorkNow: doing }), wish: goal.wish, ...(goal.doneWhen === '' ? {} : { doneWhen: goal.doneWhen }), notes: goal.notes, happened: goals.events(goal.id).filter(event => event.kind !== 'began' && event.kind !== 'ended').map(({ at, kind, text }) => `${new Date(at).toISOString()} ${kind}: ${text.slice(0, 300)}`) }
+        return { ...show(goal), ...(doing.length === 0 ? {} : { atWorkNow: doing }), wish: goal.wish, ...(goal.doneWhen === '' ? {} : { doneWhen: goal.doneWhen }), notes: goal.notes, happened: goals.events(goal.id).filter(event => event.kind !== 'began' && event.kind !== 'ended' && event.kind !== 'receipt').map(({ at, kind, text }) => `${new Date(at).toISOString()} ${kind}: ${text.slice(0, 300)}`) }
       }
       const all = goals.list()
       return { goals: [...all.filter(isOpen), ...all.filter(goal => !isOpen(goal)).slice(0, 10)].map(show) }

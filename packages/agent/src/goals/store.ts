@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { atOnce } from '@nyx-os/kernel'
-import type { Goal, GoalEvent, GoalEventKind, GoalStatus, NewGoal } from './types.ts'
+import type { Goal, GoalEvent, GoalEventKind, GoalStatus, NewGoal, PreviousGoalReceipt } from './types.ts'
 
 const OPEN: ReadonlySet<GoalStatus> = new Set(['active', 'waiting', 'asking', 'paused'])
 export const isOpen = (goal: Goal): boolean => OPEN.has(goal.status)
@@ -17,6 +17,7 @@ export const isOpen = (goal: Goal): boolean => OPEN.has(goal.status)
 const COLUMNS = {
   title: 'title', wish: 'wish', doneWhen: 'done_when', status: 'status', question: 'question', why: 'why', waitUntil: 'wait_until', notes: 'notes', result: 'result',
   limitUsd: 'limit_usd', limitTurns: 'limit_turns', usedUsd: 'used_usd', turns: 'turns', idle: 'idle', refused: 'refused', failures: 'failures', priority: 'priority',
+  revision: 'revision', receipt: 'receipt', files: 'files', acceptedAt: 'accepted_at', archivedAt: 'archived_at',
   chat: 'chat', helper: 'helper', tools: 'tools',
   createdAt: 'created_at', updatedAt: 'updated_at', workedAt: 'worked_at',
 } as const satisfies Record<Exclude<keyof Goal, 'id'>, string>
@@ -73,15 +74,28 @@ export class GoalStore {
       CREATE TRIGGER IF NOT EXISTS goal_events_never_go BEFORE DELETE ON goal_events BEGIN SELECT RAISE(ABORT, 'What happened stays as it was.'); END;
     `)
     const known = new Set((this.db.prepare('PRAGMA table_info(goals)').all() as { name: string }[]).map(({ name }) => name))
-    for (const column of ['chat', 'helper', 'tools']) if (!known.has(column)) this.db.exec(`ALTER TABLE goals ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
+    if (!known.has('revision')) this.db.exec('ALTER TABLE goals ADD COLUMN revision INTEGER NOT NULL DEFAULT 1')
+    for (const column of ['accepted_at', 'archived_at']) if (!known.has(column)) this.db.exec(`ALTER TABLE goals ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`)
+    for (const column of ['chat', 'helper', 'tools', 'files', 'receipt']) if (!known.has(column)) this.db.exec(`ALTER TABLE goals ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
+    // Replacing or clearing a receipt and retaining its proof must be one SQLite operation,
+    // including if work resumes by an older client. Keep metadata only, never another copy of a file.
+    this.db.exec(`
+      CREATE TRIGGER IF NOT EXISTS previous_goal_receipt BEFORE UPDATE OF receipt ON goals
+      WHEN OLD.receipt NOT IN ('', 'null') AND OLD.receipt != NEW.receipt
+      BEGIN
+        INSERT INTO goal_events (goal_id, n, at, kind, text)
+        SELECT OLD.id, coalesce(max(n), 0) + 1, NEW.updated_at, 'receipt', json_set(OLD.receipt, '$.revision', OLD.revision)
+        FROM goal_events WHERE goal_id = OLD.id;
+      END;
+    `)
   }
 
   add(goal: NewGoal & { readonly limitUsd: number, readonly limitTurns: number }, now: number, old?: { readonly id: string, readonly seen: number, readonly change: GoalChange }): Goal {
     const id = old?.id ?? `goal_${randomUUID()}`
     // One from before comes with how it stood, or not yet. Without that she would begin again with what is long done.
     return atOnce(this.db, () => {
-      this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now)
+      this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now, JSON.stringify(goal.files ?? []))
       return old === undefined ? this.need(id) : this.change(id, old.change, now)
     })
   }
@@ -103,14 +117,24 @@ export class GoalStore {
   }
 
   change(id: string, change: GoalChange, now: number = Date.now()): Goal {
-    const entries = Object.entries({ updatedAt: now, ...change }) as [keyof typeof COLUMNS, string | number][]
-    this.db.prepare(`UPDATE goals SET ${entries.map(([key]) => `${COLUMNS[key]} = ?`).join(', ')} WHERE id = ?`).run(...entries.map(([, value]) => value), id)
+    const entries = Object.entries({ updatedAt: now, ...change }).map(([key, value]) =>
+      [COLUMNS[key as keyof typeof COLUMNS], typeof value === 'object' ? JSON.stringify(value) : value] as const)
+    this.db.prepare(`UPDATE goals SET revision = revision + 1, ${entries.map(([column]) => `${column} = ?`).join(', ')} WHERE id = ?`).run(...entries.map(([, value]) => value), id)
     return this.need(id)
+  }
+
+  /** Check the version and write the change and audit note under one writer lock. */
+  decide(id: string, revision: number, apply: (current: Goal) => Goal): Goal {
+    return atOnce(this.db, () => {
+      const current = this.need(id)
+      if (current.revision !== revision) throw new Error('This goal changed. Review it again before confirming.')
+      return apply(current)
+    })
   }
 
   /** What a turn costs comes in while it runs, so it is added and never written over. */
   addCost(id: string, usd: number): void {
-    this.db.prepare('UPDATE goals SET used_usd = used_usd + ? WHERE id = ?').run(usd, id)
+    this.db.prepare('UPDATE goals SET revision = revision + 1, used_usd = used_usd + ? WHERE id = ?').run(usd, id)
   }
 
   note(id: string, kind: GoalEventKind, text: string, now: number = Date.now()): void {
@@ -120,6 +144,12 @@ export class GoalStore {
   /** The newest last. */
   events(id: string, limit: number = 20): GoalEvent[] {
     return (this.db.prepare('SELECT n, at, kind, text FROM goal_events WHERE goal_id = ? ORDER BY n DESC LIMIT ?').all(id, limit) as unknown as GoalEvent[]).toReversed()
+  }
+
+  /** Preserve every prior check in the append-only log. Keep chat responses bounded. */
+  previousReceipts(id: string): PreviousGoalReceipt[] {
+    return this.db.prepare("SELECT text FROM goal_events WHERE goal_id = ? AND kind = 'receipt' ORDER BY n DESC LIMIT 3")
+      .all(id).map(row => JSON.parse(String(row.text)) as PreviousGoalReceipt)
   }
 
   /** Whether this result is new for the goal. The same one again is no progress. */
@@ -139,5 +169,6 @@ export class GoalStore {
 }
 
 function read(row: Record<string, SQLOutputValue>): Goal {
-  return Object.fromEntries([['id', row.id], ...Object.entries(COLUMNS).map(([key, column]) => [key, row[column]])]) as unknown as Goal
+  const values = Object.fromEntries([['id', row.id], ...Object.entries(COLUMNS).map(([key, column]) => [key, row[column]])])
+  return { ...values, files: JSON.parse(String(row.files || '[]')), receipt: JSON.parse(String(row.receipt || 'null')) } as Goal
 }

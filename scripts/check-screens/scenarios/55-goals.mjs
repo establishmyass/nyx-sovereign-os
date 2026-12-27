@@ -28,6 +28,7 @@ export default async function ({ page, api, answer, until }) {
     await page.shot('58-limit')
     await page.press('Save')
     await page.sees('of $5.00 used')
+    await isNow('Popup on January 21', 'asking')
 
     answer(/\[Goal\] "Popup on January 21", turn 2\./, use('goal_update', { state: 'waiting', text: 'the city to confirm the permit', waitMinutes: 600 }), { content: 'I wait.' })
     await page.press('Answer')

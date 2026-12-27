@@ -39,7 +39,7 @@ export function isOnServer(url, server) {
 
 /** @param {string} url May this open in the owner's browser or mail program? Anything else could start a program. */
 export function mayOpenOutside(url) {
-  if (typeof url !== 'string' || /\p{Cc}/u.test(url)) return false
+  if (typeof url !== 'string' || /\p{Cc}/u.test(url) || url.includes('#claim=')) return false
   try {
     return ['https:', 'http:', 'mailto:'].includes(new URL(url).protocol)
   } catch {

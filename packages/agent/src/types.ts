@@ -89,6 +89,8 @@ export interface AgentChatRequest {
   readonly audience?: ChatAudience
   /** Limit the turn to these tools, for example when a limited helper hands work on. */
   readonly allowedTools?: ReadonlySet<string>
+  /** When scoped, do not add implicit history or context tools to the allowlist. */
+  readonly exactTools?: boolean
   /** Go on with this turn after a restart. For the owner's own messages, not for jobs that start again by themselves. */
   readonly durable?: boolean
   /** Take the place of the owner's last message, which has this id. Its files stay unless new ones come along. */

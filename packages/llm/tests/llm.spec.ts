@@ -287,6 +287,11 @@ describe('@nyx-os/llm', () => {
     // Another model is never taken for it.
     await expect(llm.complete({ route: 'anthropic/claude-fable-5-2', messages: [{ role: 'user', content: 'hi' }] })).rejects.toThrow(/404/)
     expect(seenModels).toHaveLength(4)
+    // A learned alias is ineligible once the owner pins the exact model or a price cap applies.
+    for (const constraint of [{ exactModel: true }, { maxBilledOutputTokens: 128 }]) {
+      await expect(llm.complete({ route: 'anthropic/claude-opus-5.6', messages: [{ role: 'user', content: 'hi' }], ...constraint })).rejects.toThrow(/404/)
+    }
+    expect(seenModels.slice(4)).toEqual(['claude-opus-5.6', 'claude-opus-5.6'])
   })
 
   it('knows 26 providers, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {

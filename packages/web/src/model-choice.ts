@@ -81,6 +81,16 @@ export function activePair(router: NyxRouterService, llm: NyxLlmService | undefi
   return tiers.find(entry => llm?.isProviderConfigured(entry.provider) === true) ?? (tiers[0] as ProviderTierPair)
 }
 
+/** A single manually selected route remains pinned when its owner rotates a key. */
+export function pinnedModel(router: NyxRouterService): { route: string, effort: string } | undefined {
+  const roles = router.listRoleRoutes()
+  const first = roles[0]
+  if (first && roles.every(entry => entry.isByHand && entry.primaryRoute === first.primaryRoute && entry.fallbackRoute === first.primaryRoute)) {
+    return { route: first.primaryRoute, effort: roles.every(entry => entry.effort === first.effort) ? first.effort ?? '' : 'custom' }
+  }
+  return undefined
+}
+
 /** Which of the three choices fits what really answers, or `custom` when none does. */
 export function readModelChoice(router: NyxRouterService): ModelChoiceId | 'custom' {
   const routes = WORKING_ROLES.map(role => [role, router.resolveRolePlan(role).primaryRoute] as const)
@@ -95,7 +105,7 @@ export function readModelChoice(router: NyxRouterService): ModelChoiceId | 'cust
 export function chooseModels(router: NyxRouterService, pair: ProviderTierPair, choice: ModelChoiceId): void {
   for (const role of WORKING_ROLES) {
     const primaryRoute = routeForChoice(pair, choice, role)
-    router.setRoleRoute(role, { primaryRoute, fallbackRoute: primaryRoute === pair.fast ? pair.best : pair.fast, isByHand: false })
+    router.setRoleRoute(role, { primaryRoute, fallbackRoute: primaryRoute === pair.fast ? pair.best : pair.fast, isByHand: false, effort: '' })
   }
 }
 

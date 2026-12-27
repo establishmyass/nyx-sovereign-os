@@ -31,6 +31,19 @@ describe('the few tools that are always there, and the way to the others', () =>
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('can omit even private history tools for a narrowly scoped turn', async () => {
+    await boot()
+    await say('Just answer', { allowedTools: new Set(), exactTools: true })
+    expect(seen(-1)).toEqual([])
+    await say('Show drafts', { allowedTools: new Set(['draft_list']), exactTools: true })
+    expect(seen(-1)).toEqual(['draft_list'])
+    await say('Find a fact', { allowedTools: new Set(['memory_recall']), exactTools: true })
+    expect(seen(-1)).toEqual(['memory_recall'])
+    const schema = JSON.stringify(model.requests.at(-1)?.tools)
+    expect(schema).toContain('"query"')
+    expect(schema).not.toMatch(/"(?:where|about|number|part|to)"/)
+  })
+
   it('sends fourteen tools with a message that needs none, and one line for every other ability', async () => {
     await boot()
     await say('hello')

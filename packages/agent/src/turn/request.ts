@@ -14,6 +14,7 @@ import type { AgentParts, Route } from '../parts.ts'
 import { ATTACHED_FILE } from '../received-files.ts'
 import { repairToolTranscript, type StoredMessageRecord } from '../session-store.ts'
 import { selectTools } from '../tool-router.ts'
+import { sourcesOf } from './remembered.ts'
 import { readConversation } from './conversation.ts'
 import type { Turn } from './turn.ts'
 
@@ -32,6 +33,8 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   const tools = toolsFor(parts, turn)
   turn.shownTools = new Set(tools.map(({ name }) => name))
   const rows = await readConversation(parts, turn, countText(`${turn.systemPrompt}${JSON.stringify(tools)}`, parts.llm.profile(route)))
+  const systemPrompt = turn.systemPrompt
+  turn.reading.sent = sourcesOf([...rows, { contextRefs: turn.reading.fixed }])
   const seeing = hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route
   const effort = seeing === route ? turn.route.effort : parts.router?.effortOf('picture')
   return {
@@ -40,7 +43,7 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
     ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
     ...(effort === undefined ? {} : { reasoningEffort: effort }),
     messages: withLastStepNote(turn, repairToolTranscript(toLlmMessages(rows, turn, whoWrote(parts, turn), parts.store.notes.told(turn.session.id).at))),
-    systemPrompt: turn.systemPrompt,
+    systemPrompt,
     ...(tools.length > 0 ? { tools } : {}),
     purpose: turn.role === 'heartbeat-daemon' ? 'auxiliary' : 'interactive',
     sessionId: turn.session.id,
@@ -73,9 +76,36 @@ function toolsFor({ tools, received, foundTools, abilities, options, sentinel }:
   const usable = all.filter(({ name }) => (allowedTools === undefined || allowedTools.has(name)) && (name !== ATTACHED_FILE || hasFile) && isOfUse(name, turn, foundTools.in(session.id)))
   if (hasFile) foundTools.add(session.id, [ATTACHED_FILE])
   const shown = options.toolLoadingMode === 'all' ? usable : selectTools(usable, foundTools.in(session.id), allowedTools !== undefined, name => abilities.ofTool(name) !== undefined)
-  const schemas = shown.slice(0, 128).map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>))
+  const schemas = shown.slice(0, 128).map(tool => {
+    const schema = toolToJsonSchema(tool as NyxTool<never, unknown>)
+    return allowedTools && schema.name === 'memory_recall' ? recallSchema(schema, allowedTools) : schema
+  })
   sentinel?.notePluginWords(session.id, schemas.filter(({ name }) => isFromPlugin(name)).map(({ name, description, inputSchema }) => ({ name, words: `${description}\n${JSON.stringify(inputSchema)}` })))
   return schemas
+}
+
+/** Some fields of memory_recall dispatch to a different tool. Hide options the
+ * caller cannot invoke. The execution guard still checks the dispatched call. */
+function recallSchema(schema: NyxToolSchema, allowed: ReadonlySet<string>): NyxToolSchema {
+  const properties = { ...schema.inputSchema.properties as Record<string, unknown> }
+  const where = ['memory']
+  if (allowed.has('session_recall')) where.push('chats')
+  else {
+    delete properties.number
+    delete properties.to
+    delete properties.part
+  }
+  if (allowed.has('memory_commitment_list')) where.push('promises')
+  if (allowed.has('memory_profile')) where.push('pinned')
+  if (!allowed.has('memory_entity_graph')) delete properties.about
+  if (where.length === 1) delete properties.where
+  else properties.where = { type: 'string', enum: where }
+  properties.query = { type: 'string', description: 'A few words to look up in memory.' }
+  return {
+    ...schema,
+    description: 'Look up a fact. Use a short query or a memory address. Leave unavailable details unknown.',
+    inputSchema: { ...schema.inputSchema, properties },
+  }
 }
 
 /** Some tools only work at a time that the program knows. Before that they would only cost attention. */

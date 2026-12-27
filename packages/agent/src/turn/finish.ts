@@ -8,6 +8,7 @@ import { toolToJsonSchema, type NyxTool } from '@nyx-os/kernel'
 import { LlmAnswerError, type LlmAttachment, type LlmToolCall } from '@nyx-os/llm'
 import { howItWorks } from '../tool-router.ts'
 import { letGo, openBeside, stepName, waitForSteps } from './beside.ts'
+import { recallSources, sourcesOf } from './remembered.ts'
 import { filesOf } from './files.ts'
 import { withoutRepeats } from './guards.ts'
 import type { Answer, OpenStep, StepOutcome, Turn, TurnContext } from './turn.ts'
@@ -55,6 +56,7 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
   const saved = ctx.keep(run, {
     role: 'assistant',
     content: shown,
+    contextRefs: turn.reading.sent,
     ...(thinking === '' ? {} : { thinking }),
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
     ...(answer.providerParts === undefined ? {} : { providerParts: answer.providerParts }),
@@ -86,7 +88,7 @@ function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuc
     // The call itself says to her why it was stopped, so the step counts and is written down.
     if (turn.lostAnswers < RUNAWAYS_MAX) return false
     // The owner has read these words, so they stay.
-    if (text.trim() !== '') ctx.keep(turn.run, { role: 'assistant', content: text, routeUsed: turn.routeUsed })
+    if (text.trim() !== '') ctx.keep(turn.run, { role: 'assistant', content: text, contextRefs: turn.reading.sent, routeUsed: turn.routeUsed })
     throw new LlmAnswerError('stuck', `The AI model repeated the same piece of text without end, ${RUNAWAYS_MAX} times in a row, so I stopped. Try again, or choose another model in Settings, under AI model.`)
   }
   if (turn.lostAnswers >= LOST_ANSWERS_MAX) {
@@ -100,7 +102,9 @@ function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuc
 }
 
 function keepResult(ctx: TurnContext, turn: Turn, call: LlmToolCall, output: string, files: readonly LlmAttachment[] = []): void {
-  ctx.keep(turn.run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: output, ...(files.length > 0 ? { attachments: files } : {}) })
+  const extra = recallSources(ctx.parts, call.name, output)
+  const contextRefs = extra.length === 0 ? turn.reading.sent : sourcesOf([{ contextRefs: turn.reading.sent }, { contextRefs: extra }])
+  ctx.keep(turn.run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: output, contextRefs, ...(files.length > 0 ? { attachments: files } : {}) })
 }
 
 /** She can know the name of a tool from an old conversation, without having seen how it works. A guess at that doesn't run. */

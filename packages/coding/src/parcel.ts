@@ -101,7 +101,7 @@ export async function needParcel(workspace: Workspace, project: string, id: stri
  * Put the agent's work on a branch of its own. A branch that somebody went on with stays as it is, and the work goes on
  * another one. Undefined when the agent changed nothing.
  */
-export async function landWork(workspace: Workspace, project: string, id: string, agent: string, bundle: Buffer): Promise<{ readonly branch: string, readonly changed: string, readonly left: string } | undefined> {
+export async function landWork(workspace: Workspace, project: string, id: string, agent: string, bundle: Buffer): Promise<{ readonly branch: string, readonly commit: string, readonly changed: string, readonly left: string } | undefined> {
   const path = await workspace.save(ON_THE_WAY, `${id}.back`, bundle)
   try {
     const said = await inProject(workspace, project, `${GIT}${AS_HER}${inHere(workspace.root, project)}
@@ -132,16 +132,33 @@ n=1
 while at=$(g rev-parse -q --verify "refs/heads/$branch") && { [ "$at" != "$before" ] || g worktree list --porcelain | grep -xF "branch refs/heads/$branch" > /dev/null; }; do n=$((n + 1)); branch=$name-$n; done
 g update-ref "refs/heads/$branch" "$work" "$at"
 g update-ref "refs/nyx/${id}/landed" "$work"
-echo "nyx landed $branch"
+echo "nyx landed $branch $work"
 g diff --stat=100 --no-ext-diff --no-textconv "refs/nyx/${id}/base" "$work" | tail -n 60
 `)
     if (/^nyx nothing$/m.test(said)) return undefined
-    const [whole = '', branch = ''] = /^nyx landed (\S+)\n?/m.exec(said) ?? []
+    const [whole = '', branch = '', commit = ''] = /^nyx landed (\S+) ([a-f0-9]{40,64})\n?/m.exec(said) ?? []
     if (branch === '') throw new Error('Her workspace didn\'t say on which branch it is.')
-    return { branch, changed: said.slice(said.indexOf(whole) + whole.length).trimEnd().slice(0, 6000), left: /^nyx left (.*)$/m.exec(said)?.[1]?.trim().slice(0, 1000) ?? '' }
+    return { branch, commit, changed: said.slice(said.indexOf(whole) + whole.length).trimEnd().slice(0, 6000), left: /^nyx left (.*)$/m.exec(said)?.[1]?.trim().slice(0, 1000) ?? '' }
   } finally {
     await inProject(workspace, '.', `rm -f -- ${quoted(path)}`).catch(() => undefined)
   }
+}
+
+/**
+ * Show only a stored job commit against its parent. Never use the current working tree or a branch
+ * chosen by the HTTP caller. No hook, pager, external diff driver or text converter runs here.
+ */
+export async function previewChanges(workspace: Workspace, project: string, commit: string): Promise<{ text: string, truncated: boolean }> {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) || !workspace.isSeparate()) throw new Error('This change preview is unavailable.')
+  const output = await inProject(workspace, project, `${GIT}${inHere(workspace.root, project)}
+g --no-pager diff --no-color --no-ext-diff --no-textconv --no-renames "${commit}^" "${commit}" -- | { head -c 24001; cat > /dev/null; }
+echo
+echo 'nyx end of changes'
+`)
+  const end = '\nnyx end of changes'
+  const complete = output.trimEnd().endsWith(end)
+  const text = complete ? output.slice(0, output.lastIndexOf(end)) : output
+  return { text: text.slice(0, 24000), truncated: !complete || Buffer.byteLength(text) > 24000 }
 }
 
 /** The agent's side: a folder for each job. Those of old jobs go. */

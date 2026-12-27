@@ -123,6 +123,19 @@ describe('a break-in, with everything allowed that can be', () => {
     }
   })
 
+  it('keeps the difference between an older plan without a tool limit and one with all tools excluded', async () => {
+    const base = { sessionId: 'home', prompt: 'Brief me', cronExpr: '0 9 * * *' }
+    const legacy = os.agent.scheduleTask(base)
+    const none = os.agent.scheduleTask({ ...base, allowedTools: [] })
+    for (const task of [legacy, none]) {
+      const saved = await post('/api/plans/save', { id: task.id, prompt: task.prompt, when: { kind: 'every', minutes: 120 } })
+      expect(saved).toMatchObject({ ok: true, plan: { id: task.id, intervalMs: 7_200_000 } })
+      const stored = os.agent.listScheduledTasks().find(item => item.id === task.id)
+      expect(stored).toBeDefined()
+      expect(stored?.allowedTools).toEqual(task.allowedTools)
+    }
+  })
+
   it('gives a helper with few tools no more of them through a plan or a goal', async () => {
     const few = { sessionId: 'few', actor: 'owner', allowedTools: new Set(['schedule_manage', 'goal_start', 'web_fetch']) }
     const plan = async (args: object, ctx: object = few): Promise<any> => JSON.parse((await os.tools.invoke('schedule_manage', args as Record<string, unknown>, ctx as never)).output)
@@ -136,9 +149,18 @@ describe('a break-in, with everything allowed that can be', () => {
     const offered = model.requests.map(request => (request.tools ?? []).map(tool => tool.function.name))
     expect(offered).toHaveLength(2)
     for (const names of offered) { expect(names).not.toContain('bash_exec'); expect(names).toContain('web_fetch') }
-    // The owner read it in the app and saved it, so it is theirs.
-    await post('/api/plans/save', { id, title: 'Mail', prompt: 'Read my mail', when: { kind: 'days', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6] } })
-    expect(os.agent.listScheduledTasks().find(task => task.id === id)?.allowedTools).toBeUndefined()
+    // Reviewing the words and changing the schedule in the app grants no additional tools.
+    const when = { kind: 'days', time: '09:00', days: [1, 2, 3, 4, 5] }
+    const saved = await post('/api/plans/save', { id, title: 'Mail', prompt: 'Read my mail', when, allowedTools: ['bash_exec'] })
+    expect(saved).toMatchObject({ ok: true, plan: { id, when, allowedTools: [...few.allowedTools] } })
+    expect(os.agent.listScheduledTasks().find(task => task.id === id)?.allowedTools).toEqual([...few.allowedTools])
+    os.agent.pauseScheduledTask(owners.id, true)
+    model.requests.length = 0
+    expect(await os.agent.runDueScheduledTasks(Date.now() + 5 * 86_400_000)).toBe(1)
+    const afterSave = model.requests.flatMap(request => (request.tools ?? []).map(tool => tool.function.name))
+    expect(afterSave).toContain('web_fetch')
+    expect(afterSave).not.toContain('bash_exec')
+    expect(afterSave).not.toContain('mail_search')
     // The turns of a goal get the same few tools.
     const goal = JSON.parse((await os.tools.invoke('goal_start', { title: 'All mail', wish: 'Read it' }, few as never)).output) as { id: string }
     model.requests.length = 0

@@ -4,7 +4,7 @@
  * @module @nyx-os/memory/store
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
@@ -26,6 +26,7 @@ import {
   DEFAULT_PERSONA_PROFILE,
   DEFAULT_PRIMARY_AVATAR,
 } from './persona.ts'
+import { splitDocument, versionsOfDocument, type DocumentImport, type DocumentResult } from './documents.ts'
 import { MemoryValidationError } from './errors.ts'
 import { MemoryFiles, newId, type Shelf, type Standing, type Times } from './files.ts'
 import { MemoryHistory, type GitRunner } from './history.ts'
@@ -50,6 +51,7 @@ import type {
   MemoryId,
   MemoryProfileSnapshot,
   MemoryRecord,
+  MemoryReference,
   MemorySearchHit,
   MemorySearchQuery,
   MemoryTrustTier,
@@ -475,6 +477,56 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     return record
   }
 
+  /** Only ask a service to read a batch after its last part has been accepted. */
+  private importTogether(work: () => MemoryRecord[]): number {
+    const records = this.files.at(work)
+    for (const record of records) void this.readMeaning(record)
+    return records.length
+  }
+
+  importFacts(lines: readonly string[], change: Change): number {
+    return this.importTogether(() => {
+      const rows = this.db.prepare("SELECT content FROM memories WHERE scope = 'shared' AND superseded_by IS NULL").all()
+      const known = new Set(rows.map(row => asString(row.content).toLowerCase()))
+      return lines.flatMap(content => {
+        const key = content.toLowerCase()
+        if (known.has(key)) return []
+        known.add(key)
+        return [this.rememberInternal({ category: 'knowledge', content, source: 'app-import', trustTier: 'owner-verified' }, change)]
+      })
+    })
+  }
+
+  importDocument(input: DocumentImport, change: Change): DocumentResult {
+    const { filename, replaceId } = input
+    const { chars, chunks } = splitDocument(input)
+    // Include boundaries in the check, even when the two halves would each pass on their own.
+    assertCleanSecret('document', chunks.join(''))
+    assertCleanSecret('filename', filename)
+    const named = this.db.prepare("SELECT * FROM memories WHERE source = 'kb-ingest' AND scope = 'shared' AND superseded_by IS NULL AND instr(content, ?) = 1").all(`[KB ${filename} #`) as SqlRow[]
+    const previous = versionsOfDocument(filename, named.map(rowToMemory))
+    const info = { chars, chunks: chunks.length, coverage: 100 }
+    if (input.preview === true) {
+      return { ...info, chunksStored: 0, previous: [...previous].map(([documentId, items]) => ({
+        documentId, chunks: items.length, beginning: items[0]?.content.split('\n')[1]?.slice(0, 80).toWellFormed() ?? '',
+        updatedAt: Math.max(...items.map(item => item.updatedAt)),
+      })) }
+    }
+    const old = replaceId === undefined ? [] : previous.get(replaceId)
+    if (old === undefined) throw new MemoryValidationError('This copy has changed. Check the file again before replacing it.')
+    const documentId = replaceId ?? randomBytes(12).toString('hex')
+    const chunksStored = this.importTogether(() => {
+      const records = chunks.map((chunk, i) => {
+        const key = `kb:doc:${documentId}:${i + 1}`
+        if (this.rowWithKey(key, 'shared')?.id !== old[i]?.id) throw new MemoryValidationError('This copy has changed. Check the file again before replacing it.')
+        return this.rememberInternal({ key, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, source: 'kb-ingest' }, change)
+      })
+      for (const item of old.slice(chunks.length)) this.letGo(item.id, change)
+      return records
+    })
+    return { ...info, documentId, chunksStored }
+  }
+
   private rememberInternal(input: MemoryUpsertInput, change: Change, freshId = newId(this.prefix)): MemoryRecord {
     this.ensureOpen()
     if (!VALID_CATEGORIES.has(input.category)) {
@@ -881,6 +933,12 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     if (memory === undefined) return false
     this.files.at(() => { this.letGo(memory.id, change) })
     return true
+  }
+
+  /** Reading a memory changes its access count, never the revision of its words or audience. */
+  revision(kind: MemoryReference['kind'], id: string): number {
+    const row = this.db.prepare('SELECT n FROM versions WHERE kind = ? AND item = ? ORDER BY n DESC LIMIT 1').get(kind, id)
+    return Number(row?.n ?? 0)
   }
 
   /** One memory, also when another one took its place. */

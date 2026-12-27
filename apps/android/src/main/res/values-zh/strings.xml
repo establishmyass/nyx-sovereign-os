@@ -4,7 +4,8 @@
     <string name="talk">语音通话</string>
     <string name="settings_title">应用设置</string>
     <string name="connect_title">Nyx 在哪里？</string>
-    <string name="connect_about">请输入你的服务器地址，也就是你在浏览器里打开的那个地址。</string>
+    <string name="connect_about">请输入下载页上的公开服务器地址。首次登录时，核对域名后即可使用私密链接。</string>
+    <string name="connect_private">这里只保留了公开地址。请在下一页核对域名，再粘贴私密链接。</string>
     <string name="connect_button">连接</string>
     <string name="connect_checking">正在寻找她…</string>
     <string name="connect_no_domain">还没有域名？请在电脑上打开她的应用先设置一个。手机只能通过加密地址连接她。</string>

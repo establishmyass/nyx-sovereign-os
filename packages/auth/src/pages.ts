@@ -19,6 +19,14 @@ const STYLE = `
 *{box-sizing:border-box}
 body{margin:0;min-height:100dvh;display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1.4fr);justify-items:center;padding:24px 20px calc(16px + env(safe-area-inset-bottom));background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
 main{grid-row:2;width:100%;max-width:380px}
+main{min-width:0;overflow-wrap:anywhere}
+.center{text-align:center}
+.pair{display:block;margin:16px auto;width:min(100%,214px);border:10px solid white;background:white}
+.codes{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;line-height:1.7;text-align:center}
+.files a{display:block;padding:12px 0;font-weight:600}
+.files code{display:block;font-size:13px;overflow-wrap:anywhere}
+details{margin:12px auto}
+summary{cursor:pointer}
 .face{display:block;width:112px;height:112px;margin:0 auto 18px}
 h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:0 0 6px;text-align:center;text-wrap:balance}
 p{margin:0 0 16px;color:var(--soft)}
@@ -61,6 +69,44 @@ const CHINESE: Readonly<Record<string, string>> = {
   'Nyx isn\'t set up yet.': 'Nyx 还没有设置。',
   'That password and code don\'t match. A code works only once, so wait for the next one if you just used it.': '密码和验证码不匹配。每个验证码只能用一次，如果刚用过，请等下一个。',
   'Nyx is busy. Please try again in a moment.': 'Nyx 正忙，请稍后再试。',
+  'Make Nyx yours': '成为 Nyx 的主人',
+  'Check this is your server': '请核对你的服务器域名',
+  'Paste the private link from your server terminal. Never share it.': '请粘贴服务器终端里的私密链接。不要转发。',
+  'Private link': '私密链接',
+  'Continue': '继续',
+  'This link belongs to a different server or is incomplete.': '链接不完整或属于另一台服务器。',
+  'Use the original HTTPS address from the server.': '请使用服务器给出的原始 HTTPS 地址。',
+  'This link is invalid or expired. Run nyx link on the server, or sign in if you already set a password.': '这个链接无效或已过期。请在服务器上运行 nyx link，已设置密码请重新登录。',
+  'This link has expired. Run nyx link on the server.': '这个链接已过期。请在服务器上运行 nyx link。',
+  'This link is no longer active. Sign in or run nyx link on the server.': '链接已失效。请登录或在服务器上运行 nyx link。',
+  'Open the private link again.': '请再次打开私密链接。',
+  'Too many tries. Wait a few minutes and run nyx link on the server.': '尝试次数过多。请稍等几分钟，再到服务器运行 nyx link。',
+  'Protect your Nyx': '保护你的 Nyx',
+  'Choose a password (10 or more characters)': '设置密码（至少 10 个字符）',
+  'Repeat your password': '再次输入密码',
+  'The passwords do not match.': '两次密码不一致。',
+  'Scan with your authenticator app. On the same phone, enter the setup key manually.': '请用身份验证器扫码。在同一部手机上设置时，可手动输入设置密钥。',
+  'Show setup key': '显示设置密钥',
+  'Create my sign-in': '建立主人身份',
+  'Use at least 10 characters.': '密码至少需要 10 个字符。',
+  'Use more different characters.': '请增加密码中的不同字符。',
+  'That one is easy to guess. A few random words work well.': '这个密码容易猜到。可以使用几个随机的词。',
+  "That code doesn't match. Check that your phone sets its clock by itself, then enter the newest code.": '验证码不匹配。请检查手机时间是否自动同步，再输入最新验证码。',
+  'Save your recovery codes': '保存恢复码',
+  'Keep these somewhere private in case you lose your phone. Each code works once. They will not appear again.': '请妥善保管，以便手机丢失时登录。每个恢复码只能使用一次，仅在此显示。',
+  'I saved my codes': '已保存恢复码',
+  'Download Nyx': '下载 Nyx',
+  'Use this server address in the app': '在应用中填写这个服务器地址',
+  'Copy address': '复制地址',
+  'Copied': '已复制',
+  'Select the address above to copy it.': '请选中上方地址并复制。',
+  'Open in the browser': '在浏览器中打开',
+  'On iPhone, open Nyx in Safari, tap Share and choose Add to Home Screen.': '在 iPhone 上，用 Safari 打开本站首页，点分享，再选择添加到主屏幕。',
+  'No release package is listed here for this platform. Use the web app.': '暂无这个平台的正式发布清单，请直接使用网页版。',
+  'Android APK signed for release. Check the SHA-256 before installing.': 'Android 正式签名安装包。安装前请核对 SHA-256 校验值。',
+  'Desktop packages have no publisher signature. Check the SHA-256 before installing.': '桌面安装包没有发布者签名。安装前请核对 SHA-256 校验值。',
+  'Official release on GitHub': 'GitHub 官方发布页',
+  'Other platforms': '其他平台',
 }
 
 const SHARED_SCRIPT = `
@@ -86,10 +132,13 @@ $('language').addEventListener('click',()=>{
 });
 async function send(path,body){
   let res;
-  try{res=await fetch('/api/auth/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})}
+  try{res=await fetch('/api/auth/'+path,{method:'POST',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'content-type':'application/json'},body:JSON.stringify(body)})}
   catch{throw new Error(t("Nyx can't be reached. Check your connection and try again."))}
   const data=await res.json().catch(()=>({}));
-  if(!res.ok||!data.ok)throw new Error(t(data.message||'Something went wrong. Please try again.'));
+  if(!res.ok||!data.ok){
+    const message=res.status===429&&path.startsWith('claim/')?'Too many tries. Wait a few minutes and run nyx link on the server.':data.message;
+    throw Object.assign(new Error(t(message||'Something went wrong. Please try again.')),{kind:data.error});
+  }
   return data;
 }
 function onSubmit(form,error,run){
@@ -104,13 +153,14 @@ function onSubmit(form,error,run){
 }
 `
 
-function renderPage(title: string, body: string, script: string): AuthPage {
+export function renderPage(title: string, body: string, script: string, readClaim = false): AuthPage {
   const nonce = randomBytes(16).toString('base64')
   return {
     html: `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<script nonce="${nonce}">${readClaim ? "let firstLink=location.hash.startsWith('#claim=')?location.origin+'/'+location.hash:'';" : ''}if(location.hash)history.replaceState(null,'',location.pathname)</script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex">
 <title>${title}</title>
@@ -127,7 +177,7 @@ ${body}
 <script nonce="${nonce}">${SHARED_SCRIPT}${script}</script>
 </body>
 </html>`,
-    csp: `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src 'self'; manifest-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+    csp: `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src 'self'${readClaim ? ' data:' : ''}; manifest-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
   }
 }
 
@@ -170,4 +220,109 @@ export function renderNoOwnerPage(): AuthPage {
   return renderPage('Nyx', `
 <h1>Nyx has no owner yet</h1>
 <p>The owner is set up on the computer where she runs. Sign in there and run <span class="command">nyx setup</span>. It asks for a password and shows a QR code for an authenticator app.</p>`, '')
+}
+
+/** The link is read and removed in the document head. No request for a code until the installer confirms the origin. */
+export function renderClaimPage(): AuthPage {
+  return renderPage('Make Nyx yours', `
+<section id="confirm">
+<h1>Make Nyx yours</h1>
+<p>Check this is your server</p>
+<p class="center"><b id="server"></b></p>
+<form id="open" method="post" autocomplete="off">
+  <div id="manual">
+    <p>Paste the private link from your server terminal. Never share it.</p>
+    <label for="link">Private link</label>
+    <input id="link" type="password" autocomplete="off" spellcheck="false">
+  </div>
+  <p class="error" id="opening" role="alert"></p>
+  <button type="submit">Continue</button>
+</form>
+</section>
+<section id="protect" hidden>
+<h1>Protect your Nyx</h1>
+<form id="owner" method="post">
+  <input type="text" name="username" autocomplete="username" value="owner" hidden>
+  <label for="password">Choose a password (10 or more characters)</label>
+  <input id="password" type="password" autocomplete="new-password" minlength="10" maxlength="512" required>
+  <label for="again">Repeat your password</label>
+  <input id="again" type="password" autocomplete="new-password" minlength="10" maxlength="512" required>
+  <img class="pair" id="pair" alt="">
+  <p>Scan with your authenticator app. On the same phone, enter the setup key manually.</p>
+  <details><summary>Show setup key</summary><pre id="secret" class="codes"></pre></details>
+  <label for="code">Code from your authenticator app</label>
+  <input id="code" class="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+  <p class="error" id="error" role="alert"></p>
+  <button type="submit">Create my sign-in</button>
+</form>
+</section>
+<section id="recovery" hidden>
+<h1>Save your recovery codes</h1>
+<p>Keep these somewhere private in case you lose your phone. Each code works once. They will not appear again.</p>
+<pre class="codes" id="codes"></pre>
+<button id="saved" type="button">I saved my codes</button>
+</section>`, `
+$('server').textContent=location.origin;
+$('manual').hidden=!!firstLink;
+let token='',draftId='',deadline=0,timer;
+function clearSecrets(){
+  token=firstLink=draftId='';
+  clearTimeout(timer);
+  deadline=0;
+  for(const id of ['link','password','again','code'])$(id).value='';
+  $('pair').removeAttribute('src');
+  $('secret').textContent=$('codes').textContent='';
+}
+function startAgain(message){
+  clearSecrets();
+  $('protect').hidden=true;
+  $('confirm').hidden=$('language').hidden=$('manual').hidden=false;
+  $('opening').textContent=message;
+  $('link').focus();
+}
+function checkTime(){
+  if(deadline&&Date.now()>=deadline)startAgain(t('This link has expired. Run nyx link on the server.'));
+}
+document.addEventListener('visibilitychange',checkTime);
+addEventListener('pagehide',clearSecrets);
+addEventListener('pageshow',event=>{if(event.persisted)location.replace('/')});
+onSubmit($('open'),$('opening'),async()=>{
+  const link=firstLink||$('link').value.trim();
+  const prefix=location.origin+'/#claim=';
+  firstLink=$('link').value='';
+  $('manual').hidden=false;
+  if(!link.startsWith(prefix)||!/^[a-zA-Z0-9_-]{43}$/.test(link.slice(prefix.length)))throw new Error(t('This link belongs to a different server or is incomplete.'));
+  token=link.slice(prefix.length);
+  let offer;
+  try{offer=await send('claim/start',{token})}
+  catch(error){clearSecrets();throw error}
+  deadline=Date.now()+offer.expiresInMs;
+  timer=setTimeout(checkTime,offer.expiresInMs);
+  draftId=offer.draftId;
+  $('pair').src='data:image/svg+xml,'+encodeURIComponent(offer.qrSvg);
+  $('secret').textContent=offer.secret;
+  $('confirm').hidden=$('language').hidden=true;
+  $('error').textContent='';
+  $('protect').hidden=false;
+  $('password').focus();
+});
+onSubmit($('owner'),$('error'),async()=>{
+  checkTime();
+  if(!draftId)return;
+  if($('password').value!==$('again').value)throw new Error(t('The passwords do not match.'));
+  let result;
+  try{result=await send('claim/finish',{token,draftId,password:$('password').value,code:$('code').value})}
+  catch(error){
+    if(['invalid_link','expired','already_set_up','too_many_tries'].includes(error.kind))return startAgain(error.message);
+    throw error;
+  }
+  clearSecrets();
+  $('confirm').hidden=$('language').hidden=true;
+  $('protect').hidden=true;
+  $('codes').textContent=result.recoveryCodes.join('\\n');
+  $('recovery').hidden=false;
+  window.scrollTo(0,0);
+});
+$('saved').onclick=()=>{clearSecrets();location.replace('/')};
+`, true)
 }

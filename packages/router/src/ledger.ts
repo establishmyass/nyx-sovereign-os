@@ -3,6 +3,7 @@
  * @module @nyx-os/router/ledger
  */
 
+import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
@@ -135,6 +136,20 @@ function rowToUsage(row: SqlRow): ModelUsageRow {
   }
 }
 
+/** A bill outlives its stream. A missing final usage report must not restore spending power. */
+export interface SpendHold {
+  readonly id: string
+  readonly day: string
+  readonly goalId: string
+  readonly usd: number
+}
+
+export interface GoalAllowance {
+  readonly id: string
+  readonly usedUsd: number
+  readonly limitUsd: number
+}
+
 /** Durable per-day, per-model usage ledger backed by `node:sqlite`. */
 export class ModelUsageLedger {
   private readonly db: DatabaseSync
@@ -161,6 +176,19 @@ export class ModelUsageLedger {
         cost_usd REAL NOT NULL DEFAULT 0,
         saved_usd REAL NOT NULL DEFAULT 0,
         PRIMARY KEY (day, provider, model)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS spend_holds (
+        id TEXT PRIMARY KEY,
+        day TEXT NOT NULL,
+        goal_id TEXT NOT NULL,
+        usd REAL NOT NULL CHECK (usd > 0)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS holds_by_day ON spend_holds(day);
+      CREATE INDEX IF NOT EXISTS holds_by_goal ON spend_holds(goal_id);
+      CREATE TABLE IF NOT EXISTS goal_charges (
+        id TEXT PRIMARY KEY,
+        usd REAL NOT NULL
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS role_routes (
@@ -250,6 +278,47 @@ export class ModelUsageLedger {
     }
   }
 
+  goalSpend(id: string): { chargedUsd: number, heldUsd: number } {
+    const chargedUsd = asNumber(this.db.prepare('SELECT usd FROM goal_charges WHERE id = ?').get(id)?.usd)
+    const heldUsd = asNumber(this.db.prepare('SELECT SUM(usd) AS usd FROM spend_holds WHERE goal_id = ?').get(id)?.usd)
+    return { chargedUsd, heldUsd }
+  }
+
+  /** One writer lock covers BOTH checks and the hold. Goal charges survive midnight and a crash before router:usage. */
+  reserve(day: string, usd: number, dailyLimitUsd: number, goal?: GoalAllowance): SpendHold {
+    if (!Number.isFinite(usd) || usd <= 0) throw new Error('Invalid model reservation.')
+    return atOnce(this.db, () => {
+      if (dailyLimitUsd > 0) {
+        const spent = asNumber(this.db.prepare('SELECT SUM(cost_usd) AS spent FROM usage_ledger WHERE day = ?').get(day)?.spent)
+        const pending = asNumber(this.db.prepare('SELECT SUM(usd) AS usd FROM spend_holds WHERE day = ?').get(day)?.usd)
+        if (spent + pending + usd > dailyLimitUsd) {
+          throw new NyxError(`Today's limit for the AI model is used up or too small to reserve $${usd} for this call. $${spent} spent, $${pending} pending. Check Settings, AI model.`, 'MODEL_BUDGET_EXCEEDED')
+        }
+      }
+      if (goal !== undefined) {
+        const { chargedUsd, heldUsd } = this.goalSpend(goal.id)
+        const spent = Math.max(chargedUsd, goal.usedUsd)
+        if (spent + heldUsd + usd > goal.limitUsd) {
+          throw new NyxError(`I paused before calling the model. Its maximum cost is $${usd} including the full context and answer. $${spent} spent, $${heldUsd} pending, $${goal.limitUsd} limit.`, 'GOAL_BUDGET_EXCEEDED')
+        }
+        this.db.prepare('INSERT INTO goal_charges (id, usd) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET usd = excluded.usd').run(goal.id, spent)
+      }
+      const hold = { id: randomUUID(), day, goalId: goal?.id ?? '', usd }
+      this.db.prepare('INSERT INTO spend_holds (id, day, goal_id, usd) VALUES (?, ?, ?, ?)').run(hold.id, day, hold.goalId, usd)
+      return hold
+    })
+  }
+
+  /** A hold is released exactly once and only together with a final bill on its original day. */
+  settle(hold: SpendHold, usage: Parameters<ModelUsageLedger['recordUsage']>[0]): void {
+    atOnce(this.db, () => {
+      const deleted = this.db.prepare('DELETE FROM spend_holds WHERE id = ? AND day = ? AND goal_id = ? AND usd = ?').run(hold.id, hold.day, hold.goalId, hold.usd)
+      if (deleted.changes !== 1) throw new Error('Unknown model reservation.')
+      this.recordUsage({ ...usage, day: hold.day })
+      if (hold.goalId !== '') this.db.prepare('UPDATE goal_charges SET usd = usd + ? WHERE id = ?').run(usage.costUsd, hold.goalId)
+    })
+  }
+
   /**
    * Accumulate one model request's token usage, and what it cost.
    * @param entry - usage metrics to add.
@@ -291,16 +360,18 @@ export class ModelUsageLedger {
       'SELECT * FROM usage_ledger WHERE day = ? ORDER BY cost_usd DESC, calls DESC',
     ).all(day) as SqlRow[]
     const models = rows.map(rowToUsage)
-    const totalCostUsd = Number(models.reduce((acc, row) => acc + row.costUsd, 0).toFixed(6))
+    const totalCostUsd = Number(rows.reduce((acc, row) => acc + asNumber(row.cost_usd), 0).toFixed(12))
     const totalCalls = models.reduce((acc, row) => acc + row.calls, 0)
     const totalInputTokens = models.reduce((acc, row) => acc + row.inputTokens, 0)
     const totalOutputTokens = models.reduce((acc, row) => acc + row.outputTokens, 0)
     const totalCacheReadTokens = models.reduce((acc, row) => acc + row.cacheReadTokens, 0)
-    const remainingUsd = dailyBudgetUsd > 0 ? Number(Math.max(0, dailyBudgetUsd - totalCostUsd).toFixed(6)) : null
+    const heldUsd = asNumber(this.db.prepare('SELECT SUM(usd) AS usd FROM spend_holds WHERE day = ?').get(day)?.usd)
+    const remainingUsd = dailyBudgetUsd > 0 ? Number(Math.max(0, dailyBudgetUsd - totalCostUsd - heldUsd).toFixed(6)) : null
     return {
       day,
       dailyBudgetUsd,
       totalCostUsd,
+      heldUsd,
       remainingUsd,
       totalCalls,
       totalInputTokens,
@@ -331,6 +402,20 @@ export class ModelUsageLedger {
     return MODEL_ROLE_IDS
       .map(role => map.get(role))
       .filter((item): item is RoleRouteEntry => item !== undefined)
+  }
+
+  useOnly(route: string, effort: ReasoningEffort | ''): void {
+    this.ensureOpen()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const role of MODEL_ROLE_IDS) {
+        this.upsertRoleRoute(role, { primaryRoute: route, fallbackRoute: route, effort, isByHand: true })
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   /** Update one cognitive role's primary route, fallback route, or routing priority. */

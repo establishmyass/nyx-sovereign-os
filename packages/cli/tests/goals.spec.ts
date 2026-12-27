@@ -223,8 +223,8 @@ describe('goals among everything else that she does', () => {
   it('rests while the limit for the day is used up, unless the model costs nothing', async () => {
     const goal = os.goals.begin({ title: 'Later', wish: 'x' })
     answer = () => ({ content: 'Ok.' })
-    os.router.setDailyBudget(0.000001)
     await os.agent.chat({ sessionId: 'talk', message: 'Hello' })
+    os.router.setDailyBudget(0.000001)
     const { length } = model.requests
     expect((await os.goals.workOnce()).outcome).toBe('nothing-to-do')
     expect(model.requests).toHaveLength(length)
@@ -232,6 +232,115 @@ describe('goals among everything else that she does', () => {
     os.router.setDailyBudget(5)
     expect(os.router.isUsedUpFor('coder')).toBe(false)
     expect((await os.goals.workOnce()).outcome).toBe('went-on')
+  })
+
+  it('keeps a partial receipt when both models claim a missing deliverable, and checks the bytes when opened', async () => {
+    const { id } = os.goals.begin({ title: 'Dinner', wish: 'Make a menu and a shopping list for 85', chat: 'work', files: ['menu.md', 'list.csv'] })
+    answer = request => wordsOf(request).includes('[Goal check]') ? { content: 'MET: both files are ready' }
+      : steps(request) === 0 ? use('fs_write', { path: 'menu.md', content: 'Soup' })
+        : steps(request) === 1 ? use('goal_update', { state: 'done', text: 'Both are ready.' }) : { content: 'Done.' }
+    expect((await os.goals.workOnce()).outcome).toBe('asks')
+    const goal = os.goals.need(id)
+    expect(goal).toMatchObject({ status: 'asking', question: 'unverified', receipt: { files: [{ path: 'menu.md', size: 4 }], missing: ['list.csv'] } })
+    expect(os.router.recentRuns().some(run => run.verdict === 'met')).toBe(false)
+    const file = `${os.http.baseUrl}/api/library/file?path=menu.md&sha256=${goal.receipt?.files[0]?.sha256}`
+    expect(await (await fetch(file, { headers })).text()).toBe('Soup')
+    writeFileSync(join(folder, 'work', 'menu.md'), 'Cake')
+    expect((await fetch(file, { headers })).status).toBe(409)
+    expect(await (await fetch(`${os.http.baseUrl}/api/goals?chat=work`, { headers })).json()).toMatchObject({ goals: [{ id, receipt: goal.receipt }] })
+  })
+
+  it('finds a checked report from a new chat 48 hours after restart, with one notification and versioned actions', async () => {
+    answer = () => ({ content: 'Ready.' })
+    await os.agent.chat({ sessionId: 'source', message: 'Begin here' })
+    answer = request => wordsOf(request).includes('[Goal check]') ? { content: 'MET: I read report.md' }
+      : steps(request) === 0 ? use('fs_write', { path: 'report.md', content: 'Research notes' })
+        : steps(request) === 1 ? use('goal_update', { state: 'done', text: 'See report.md' }) : { content: 'Done.' }
+    const { id } = os.goals.begin({ title: 'Report', wish: 'Write report.md', chat: 'source' })
+    expect((await os.goals.workOnce()).outcome).toBe('done')
+    const version = os.goals.need(id).revision
+    await os.shutdown()
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 48 * 3_600_000 })
+    try {
+      os = await createNyxOs({
+        homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'goal-token-0123456789',
+        env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
+      })
+      await os.listen()
+      const read = async (path: string): Promise<unknown> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
+      expect(await read('/api/goals?chat=fresh')).toMatchObject({ otherResults: 1, results: [] })
+      expect(await read('/api/activity')).toMatchObject({ results: [{ id, chat: 'source', receipt: { files: [{ path: 'report.md' }] } }] })
+      const sha = os.goals.need(id).receipt?.files[0]?.sha256
+      expect(await (await fetch(`${os.http.baseUrl}/api/library/file?path=report.md&sha256=${sha}`, { headers })).text()).toBe('Research notes')
+      expect(os.agent.listMessages('source').filter(message => message.fromWork === id)).toHaveLength(1)
+      const accepted = os.goals.review(id, version, 'accept')
+      expect(accepted.acceptedAt).toBeGreaterThan(0)
+      expect(() => os.goals.review(id, version, 'revise', 'Change it')).toThrow(/changed/)
+      const archived = os.goals.review(id, accepted.revision, 'archive')
+      expect(await read('/api/goals?chat=fresh')).toMatchObject({ otherResults: 0 })
+      expect(os.goals.review(id, archived.revision, 'revise', 'Use a table')).toMatchObject({ id, status: 'active', archivedAt: 0, receipt: null })
+      expect(await read('/api/goals?chat=source')).toMatchObject({
+        goals: [{ id, receipt: null, previousReceipts: [{ revision: archived.revision, files: [{ path: 'report.md', sha256: sha }], review: 'I read report.md' }] }],
+      })
+    } finally { vi.useRealTimers() }
+  })
+
+  it('does not replay an interrupted send until the owner checks the destination for this version', async () => {
+    const { id } = os.goals.begin({ title: 'Delivery', wish: 'Send the final itinerary' })
+    const act = (body: object): Promise<Response> => fetch(`${os.http.baseUrl}/api/activity/goal`, { method: 'POST', headers, body: JSON.stringify({ id, ...body }) })
+    const chat = vi.spyOn(os.agent, 'chat').mockRejectedValueOnce(new Error('Nyx is shutting down.'))
+    expect((await os.goals.workOnce(id)).outcome).toBe('cut-off')
+    chat.mockRestore()
+    // The durable assistant call survived, but its result was never recorded.
+    const interrupted = vi.spyOn(os.agent, 'listMessages').mockReturnValue([{
+      id: 1, sessionId: `goal:${id}:turn:1`, role: 'assistant', content: '', thinking: '', createdAt: Date.now(),
+      toolCalls: [{ id: 'send-1', name: 'channel_send', arguments: { channel: 'telegram', text: 'Itinerary' } }],
+    }])
+    try {
+      expect((await os.goals.workOnce(id)).outcome).toBe('asks')
+      const blocked = os.goals.need(id)
+      expect(blocked).toMatchObject({ status: 'asking', question: 'delivery', turns: 1 })
+      expect(blocked.why).toContain('channel_send')
+      expect(os.goals.answer(id).status).toBe('asking')
+      expect((await os.goals.workOnce(id)).outcome).toBe('nothing-to-do')
+      expect(model.requests).toHaveLength(0)
+      const confirm = { decision: 'checked', answer: 'Already delivered. Do not resend.', revision: blocked.revision }
+      expect((await act(confirm)).status).toBe(409)
+      confirm.revision = os.goals.need(id).revision
+      expect((await act(confirm)).status).toBe(200)
+      expect((await act(confirm)).status).toBe(409)
+      answer = request => steps(request) === 0 ? use('goal_update', { state: 'stuck', text: 'Anything else?' }) : { content: 'Ok.' }
+      await os.goals.workOnce(id)
+      expect(wordsOf(model.requests[0]!)).toContain('Already delivered. Do not resend.')
+    } finally { interrupted.mockRestore() }
+  })
+
+  it('saves instructions typed across a budget stop and rejects stale or replayed approvals', async () => {
+    const { id, revision } = os.goals.begin({ title: 'Dinner', wish: 'Plan it', limitUsd: 0.01 })
+    const act = (body: object): Promise<Response> => fetch(`${os.http.baseUrl}/api/activity/goal`, { method: 'POST', headers, body: JSON.stringify({ id, ...body }) })
+    const { length } = model.requests
+    expect((await os.goals.workOnce()).outcome).toBe('asks')
+    expect(model.requests).toHaveLength(length)
+    expect((await act({ decision: 'go-on', revision, answer: 'Use a table' })).status).toBe(200)
+    const saved = os.goals.need(id)
+    expect(saved).toMatchObject({ status: 'asking', question: 'limit', limitUsd: 0.01, wish: expect.stringContaining('Use a table') })
+    expect((await act({ decision: 'limit', limitUsd: 2 })).status).toBe(409)
+    expect((await act({ decision: 'limit', limitUsd: 2, revision })).status).toBe(409)
+    const approve = { decision: 'limit', revision: saved.revision, limitUsd: '2', limitTurns: 44 }
+    expect((await act(approve)).status).toBe(200)
+    expect((await act(approve)).status).toBe(409)
+    expect(os.goals.need(id)).toMatchObject({ status: 'asking', limitUsd: 2, limitTurns: 44 })
+  })
+
+  it('withdraws a pending action when an amendment changes the instructions', async () => {
+    const { id } = os.goals.begin({ title: 'Files', wish: 'Make x' })
+    answer = () => use('bash_exec', { command: 'touch x' })
+    const turn = os.goals.workOnce()
+    await expect.poll(() => asked.length).toBe(1)
+    os.goals.amend(id, 'Only read')
+    await turn
+    expect(os.sentinel.pendingApprovals()).toHaveLength(0)
+    expect(os.goals.need(id).wish).toContain('Only read')
   })
 
   it('names only tools that are there', () => {

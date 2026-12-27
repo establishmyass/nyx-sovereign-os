@@ -41,6 +41,7 @@ export interface RunBegin {
 }
 
 export interface RunOutcome {
+  readonly destinations?: readonly string[]
   readonly at: number
   readonly kind: WorkKind
   readonly route: string
@@ -91,6 +92,11 @@ export class RunBook {
         verdict TEXT NOT NULL DEFAULT '',
         is_good INTEGER
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS run_destinations (
+        run_id TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        PRIMARY KEY (run_id, origin)
+      ) STRICT;
       CREATE INDEX IF NOT EXISTS run_outcomes_by_session ON run_outcomes (session_id, at);
       CREATE INDEX IF NOT EXISTS run_outcomes_by_kind ON run_outcomes (kind, at) WHERE is_good IS NOT NULL;
       CREATE TABLE IF NOT EXISTS conversation_models (
@@ -105,6 +111,7 @@ export class RunBook {
       ) STRICT;
     `)
     this.db.prepare('DELETE FROM run_outcomes WHERE at < ?').run(now - KEEP_MS)
+    this.db.exec('DELETE FROM run_destinations WHERE run_id NOT IN (SELECT id FROM run_outcomes)')
   }
 
   /** What this conversation began with for this kind of work, unless it has rested since. */
@@ -134,6 +141,13 @@ export class RunBook {
       ON CONFLICT(id) DO UPDATE SET ended = ''
     `).run(id, sessionId, now, kind, route, effort, why, print)
     this.open.set(sessionId, id)
+  }
+
+  /** The original destinations stay accurate after editing a custom provider. Never store paths or credentials. */
+  noteDestination(sessionId: string, origin: string): void {
+    const id = this.open.get(sessionId)
+    if (id === undefined || URL.parse(origin)?.origin !== origin || !/^https?:\/\//.test(origin)) return
+    this.db.prepare('INSERT OR IGNORE INTO run_destinations (run_id, origin) VALUES (?, ?)').run(id, origin)
   }
 
   addCost(sessionId: string | undefined, usd: number): void {
@@ -179,8 +193,13 @@ export class RunBook {
   }
 
   /** The newest first. */
-  recent(limit: number): RunOutcome[] {
-    return (this.db.prepare('SELECT * FROM run_outcomes ORDER BY at DESC, rowid DESC LIMIT ?').all(limit) as Row[]).map(row => ({
+  recent(limit: number, sessionId?: string): RunOutcome[] {
+    const rows = sessionId === undefined
+      ? this.db.prepare('SELECT * FROM run_outcomes ORDER BY at DESC, rowid DESC LIMIT ?').all(limit)
+      : this.db.prepare('SELECT * FROM run_outcomes WHERE session_id = ? ORDER BY at DESC, rowid DESC LIMIT ?').all(sessionId, limit)
+    const destinations = this.db.prepare('SELECT origin FROM run_destinations WHERE run_id = ? ORDER BY rowid')
+    return (rows as Row[]).map(row => ({
+      ...(sessionId ? { destinations: destinations.all(String(row.id)).map(d => String(d.origin)) } : {}),
       at: Number(row.at), kind: row.kind as WorkKind, route: String(row.route), effort: row.effort as ReasoningEffort, why: String(row.why),
       costUsd: Number(row.cost_usd), ms: Number(row.ms), steps: Number(row.steps), ended: row.ended as RunEnd | '', verdict: row.verdict as RunVerdict | '',
     }))

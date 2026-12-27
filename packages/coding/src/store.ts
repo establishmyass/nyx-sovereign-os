@@ -10,13 +10,13 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { CodingJob, JobChange, JobState } from './types.ts'
 
 const COLUMNS = {
-  agent: 'agent', project: 'project', task: 'task', sessionId: 'session_id', state: 'state', report: 'report', branch: 'branch', changed: 'changed',
+  origin: 'origin', commit: 'landed_commit', agent: 'agent', project: 'project', task: 'task', sessionId: 'session_id', state: 'state', report: 'report', branch: 'branch', changed: 'changed',
   note: 'note', usd: 'usd', given: 'given', startedAt: 'started_at', endedAt: 'ended_at',
 } as const satisfies Record<Exclude<keyof CodingJob, 'id'>, string>
 const KEPT = 200
 
 const read = (row: Record<string, SQLOutputValue>): CodingJob => ({
-  id: String(row.id), agent: String(row.agent), project: String(row.project), task: String(row.task), sessionId: String(row.session_id), state: String(row.state) as JobState,
+  origin: String(row.origin), commit: String(row.landed_commit), id: String(row.id), agent: String(row.agent), project: String(row.project), task: String(row.task), sessionId: String(row.session_id), state: String(row.state) as JobState,
   report: String(row.report), branch: String(row.branch), changed: String(row.changed), note: String(row.note), usd: Number(row.usd), given: String(row.given),
   startedAt: Number(row.started_at), endedAt: Number(row.ended_at),
 })
@@ -54,11 +54,15 @@ export class CodingStore {
         PRIMARY KEY (agent, project)
       ) STRICT;
     `)
+    const columns = new Set(this.db.prepare('PRAGMA table_info(coding_jobs)').all().map(column => column.name))
+    if (!columns.has('landed_commit')) this.db.exec("ALTER TABLE coding_jobs ADD COLUMN landed_commit TEXT NOT NULL DEFAULT ''")
+    if (!columns.has('origin')) this.db.exec("ALTER TABLE coding_jobs ADD COLUMN origin TEXT NOT NULL DEFAULT ''")
+    this.db.exec("UPDATE coding_jobs SET origin = session_id WHERE origin = ''")
   }
 
   add(job: Pick<CodingJob, 'agent' | 'project' | 'task' | 'sessionId'>, now: number): CodingJob {
     const id = `job_${randomBytes(4).toString('hex')}`
-    this.db.prepare('INSERT INTO coding_jobs (id, agent, project, task, session_id, state, started_at) VALUES (?, ?, ?, ?, ?, \'working\', ?)').run(id, job.agent, job.project, job.task, job.sessionId, now)
+    this.db.prepare('INSERT INTO coding_jobs (id, agent, project, task, session_id, origin, state, started_at) VALUES (?, ?, ?, ?, ?, ?, \'working\', ?)').run(id, job.agent, job.project, job.task, job.sessionId, job.sessionId, now)
     this.db.prepare('DELETE FROM coding_jobs WHERE state != \'working\' AND id NOT IN (SELECT id FROM coding_jobs ORDER BY started_at DESC LIMIT ?)').run(KEPT)
     return this.need(id)
   }

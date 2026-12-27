@@ -33,6 +33,8 @@ jobs:
       - run: pnpm run build
       # The walls around her programs have to stand here, or nobody would have tried them.
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Replay the synthetic week and verify the research routes offline
+        run: node --test scripts/try-day/week.test.mjs scripts/try-day/orchestrator/test.mjs
       - run: pnpm test
         env:
           NYX_NEEDS_WALLS: '1'

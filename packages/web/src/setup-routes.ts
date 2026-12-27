@@ -15,9 +15,10 @@ import { LASTING_PROBLEMS, splitRoute, type NyxLlmService } from '@nyx-os/llm'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxRouterService } from '@nyx-os/router'
 import { SEARCH_SLOT, searchChoices, trySearch, trySearchKey, type SearchMaker, type SearchTrial } from '@nyx-os/slots'
+import { connectModel, modelOptions } from './first-model.ts'
 import { testDomain } from './app-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, tiersOf, type ModelChoiceId } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, pinnedModel, dayCost, keyPage, readModelChoice, tiersOf, type ModelChoiceId } from './model-choice.ts'
 import { STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
 
 /** `untried`: it is set, and nobody has tried it. `missing`: it isn't set up. */
@@ -193,16 +194,59 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     handler: async (req, res) => { await sendJson(res, async () => run(await readJson(req, 16_384))) },
   })
   /** The bots that wait for their owner to press Start. */
-  const pairings = new Map<string, { readonly pairing: TelegramPairing, readonly token: string }>()
+  let connecting = false
+  interface Candidate {
+    readonly pairing: TelegramPairing
+    readonly token: string
+    readonly previous: string
+    readonly expiry: NodeJS.Timeout
+    reading?: ReturnType<TelegramPairing['wait']>
+    owner?: { readonly id: string, readonly name: string }
+  }
+  const pairings = new Map<string, Candidate>()
+  const discard = (id: string, confirming = false): void => {
+    const item = pairings.get(id)
+    if (!item) return
+    pairings.delete(id)
+    clearTimeout(item.expiry)
+    if (!confirming) item.pairing.release()
+  }
+  const pending = (id: string): Candidate => {
+    const value = pairings.get(id)
+    if (!value || value.pairing.isOver || value.previous !== telegramMark(vault())) {
+      discard(id)
+      throw new RequestError('This took too long, so the link no longer counts. Start again.')
+    }
+    return value
+  }
+  const pairingView = (id: string, pairing: TelegramPairing): object => ({ id, bot: pairing.bot, link: pairing.link, expiresInMs: Math.max(0, pairing.expiresAt - Date.now()), qr: qrSvg(pairing.link, 'QR code that opens the bot') })
 
   return [
+    () => { for (const id of pairings.keys()) discard(id) },
     get('/api/setup', readSetup),
+    get('/api/setup/models', async () => ({
+      providers: modelOptions(llm()), active: await answeringRoute(),
+      first: !record.isOlder && record.read().isFinished !== true && await agent().isKeyMissing(),
+    })),
+    post('/api/setup/connect', async body => {
+      if (connecting) throw new RequestError('A model check is already running.', 409)
+      connecting = true
+      try {
+        const route = await connectModel(body, llm(), vault(), router())
+        keep('model', { state: 'works', words: 'The model answered.' }, route)
+        record.save({ isFinished: true })
+        return { route }
+      } finally { connecting = false }
+    }),
     /** One line for the first screen: what the owner should look at, if anything. */
     get('/api/setup/notice', async () => {
       const saved = record.read()
       const steps = await Promise.all((['model', 'search', 'accounts', 'telegram'] as const).map(view))
       const broken = steps.find(step => step.state === 'broken' && (step.id !== 'search' || searchSlot().failing !== undefined) || step.id === 'model' && step.state === 'missing')
-      if (broken !== undefined) return { notice: { step: broken.id, kind: broken.state, words: broken.words } }
+      if (broken !== undefined) return {
+        notice: { step: broken.id, kind: broken.state, words: broken.words },
+        first: broken.id === 'model' && broken.state === 'missing' && !saved.isFinished && !record.isOlder,
+      }
       const change = untold()
       if (change !== undefined) return { notice: change }
       if (saved.isFinished === true || saved.isHidden === true) return { notice: null }
@@ -234,8 +278,17 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       if (name.endsWith('_URL') && !/^https?:\/\/[^\s/]+/.test(value)) throw new RequestError('An address starts with http:// or https://.')
 
       if (pair !== undefined) {
-        const trial = await llm().tryRoute(pair.fast, { apiKey: value })
-        if (!trial.works && (trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed')) throw new RequestError(trial.problem.kind === 'refused-key' ? `${pair.label} refused the key. It may be mistyped, switched off, or from another provider.` : trial.problem.words)
+        const pinned = pinnedModel(router())
+        const current = pinned && splitRoute(pinned.route).provider === pair.provider
+        const trial = await llm().tryRoute(current ? pinned.route : pair.fast, { apiKey: value })
+        if (!trial.works && (trial.problem.kind === 'budget' || trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed')) throw new RequestError(trial.problem.kind === 'refused-key' ? `${pair.label} refused the key. It may be mistyped, switched off, or from another provider.` : trial.problem.words)
+        if (pinned !== undefined) {
+          if (!trial.works) throw new RequestError('No reply. Check the address and model ID.')
+          if (pinnedModel(router())?.route !== pinned.route) throw new RequestError('The destination changed. Refresh and check it again.', 409)
+          vault().setSecret(name, value)
+          const words = `${pair.label} answers, and your key works.`
+          return { step: current ? { ...keep('model', { state: 'works', words }, pinned.route), said: trial.text } : { state: 'works', words } }
+        }
         vault().setSecret(name, value)
         const choice = readModelChoice(router())
         chooseModels(router(), pair, CHOICE_IDS.includes(choice as ModelChoiceId) ? choice as ModelChoiceId : 'mixed')
@@ -267,27 +320,55 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     post('/api/setup/telegram', async (body) => {
       const token = text(body.token) || vault().resolve('TELEGRAM_BOT_TOKEN') || ''
       if (token === '') throw new RequestError('Paste the token first.')
+      const previous = telegramMark(vault())
       const pairing = await heard(() => kernel.require<NyxChannelsService>('channels').pairTelegram(token))
-      for (const [id, { pairing: old }] of pairings) if (old.isOver || pairings.size > 5) pairings.delete(id)
+      if (previous !== telegramMark(vault())) {
+        pairing.release()
+        throw new RequestError('This took too long, so the link no longer counts. Start again.')
+      }
+      for (const [id, { pairing: old }] of pairings) if (old.isOver || pairings.size >= 5) discard(id)
       const id = randomUUID()
-      pairings.set(id, { pairing, token })
-      return { id, bot: pairing.bot, link: pairing.link, qr: qrSvg(pairing.link, 'QR code that opens the bot') }
+      const expiry = setTimeout(() => discard(id), Math.max(0, pairing.expiresAt - Date.now())).unref()
+      pairings.set(id, { pairing, token, previous, expiry })
+      return pairingView(id, pairing)
     }),
-    /** Wait up to 20 seconds for the owner to press Start in Telegram. The app asks again until it happened. */
+    post('/api/setup/telegram/resume', body => {
+      const id = text(body.id)
+      return pairingView(id, pending(id).pairing)
+    }),
+    post('/api/setup/telegram/cancel', body => { discard(text(body.id)); return {} }),
+    /** Scanning the private link identifies a candidate. A signed-in owner must still authorize that account. */
     post('/api/setup/telegram/wait', async (body) => {
-      const waiting = pairings.get(text(body.id))
-      if (waiting === undefined) throw new RequestError('This took too long, so the link no longer counts. Start again.')
-      const { pairing, token } = waiting
-      const owner = await heard(() => pairing.wait(20))
-      if (owner === undefined) return { step: null }
-      pairings.delete(text(body.id))
+      const id = text(body.id)
+      const waiting = pending(id)
+      if (!waiting.owner) {
+        waiting.reading ??= heard(() => waiting.pairing.wait(20))
+        try {
+          const owner = await waiting.reading
+          pending(id)
+          if (owner) waiting.owner = owner
+        } finally { delete waiting.reading }
+      }
+      return { step: null, owner: waiting.owner ?? null }
+    }),
+    post('/api/setup/telegram/confirm', async (body) => {
+      const id = text(body.id)
+      const { pairing, token, owner } = pending(id)
+      if (!owner || owner.id !== text(body.account)) throw new RequestError('Check the Telegram account again.')
+      for (const key of pairings.keys()) discard(key, key === id)
       const isSame = token === vault().resolve('TELEGRAM_BOT_TOKEN')
       // Another bot is a new connection, and there the owner decides in the app until they choose otherwise.
       if (!isSame) kernel.require<NyxChannelsService>('channels').setTelegramDecides({ questions: false, drafts: false })
       vault().setSecret('TELEGRAM_BOT_TOKEN', token)
       vault().setSecret('TELEGRAM_ALLOWED_USER_IDS', [...new Set([...(isSame ? telegramUsers() : []), owner.id])].join(','))
-      await kernel.require<NyxChannelsService>('channels').reconnect('telegram')
-      await heard(() => pairing.greet(owner, helloOnTelegram(memory().getPersona().agentName)))
+      const channels = kernel.require<NyxChannelsService>('channels')
+      if (!isSame) channels.resetCheck('telegram')
+      try {
+        await channels.reconnect('telegram')
+        const confirm = channels.noteReceived('telegram', owner.id)
+        await heard(() => pairing.greet(owner, helloOnTelegram(memory().getPersona().agentName)))
+        confirm()
+      } finally { pairing.release() }
       return { step: keep('telegram', telegramWorks(pairing.bot), telegramMark(vault())) }
     }),
 

@@ -22,25 +22,18 @@ const isChat = (session: SessionRecord): boolean => session.audience === 'privat
 const isHidden = (content: string): boolean => content.trim() === '' || content.trim() === 'NOTHING_TO_TELL' || content.startsWith('[Scheduled Task')
 
 /** Read a document into her memory, in pieces that she can find again. */
-function rememberDocument(memory: NyxMemoryService, payload: JsonBody): { filename: string, documentKind: string, chars: number, chunksStored: number } {
+function rememberDocument(memory: NyxMemoryService, payload: JsonBody): object {
   const filename = text(payload.filename) || 'document.txt'
   const mimeType = text(payload.mimeType) || 'application/octet-stream'
   if (typeof payload.dataBase64 !== 'string' || payload.dataBase64 === '') throw new RequestError('dataBase64 is required.')
   const bytes = Buffer.from(payload.dataBase64, 'base64')
-  if (bytes.byteLength > 6_291_456) throw new RequestError('Document exceeds 6 MB limit.')
+  if (bytes.byteLength > 6_291_456) throw new RequestError('This file exceeds 6 MB. Nothing was saved (0%).')
   const isDocument = isBinaryDocument(filename, bytes.subarray(0, 8)) || isBinaryDocument(mimeType)
   const { text: read, kind } = isDocument ? extractDocumentText(bytes, filename) : { text: bytes.toString('utf8'), kind: 'text' }
-  const clean = read.trim()
-  if (clean === '') throw new RequestError(`No readable text extracted from ${filename}.`)
-  const chunks: string[] = []
-  for (let i = 0; i < clean.length && chunks.length < 12; i += 1500) chunks.push(clean.slice(i, i + 1500))
-  const slug = filename.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 48)
-  memory.together(() => {
-    chunks.forEach((chunk, i) => {
-      memory.remember({ key: `kb:${slug}:${i + 1}`, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, pinned: false, source: 'kb-ingest' }, OWNER)
-    })
-  })
-  return { filename, documentKind: kind, chars: clean.length, chunksStored: chunks.length }
+  const replaceId = text(payload.replaceId)
+  return { filename, documentKind: kind, ...memory.importDocument({
+    filename, text: read, preview: payload.preview === true, ...(replaceId === '' ? {} : { replaceId }),
+  }, OWNER) }
 }
 
 export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
@@ -93,13 +86,11 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     }),
     // The owner looked at every line and kept the ones that are true, so they count as the owner's own words.
     post('/api/memories/import', (body) => {
-      const lines = Array.isArray(body.lines) ? [...new Set(body.lines.map(line => text(line).slice(0, 2000)).filter(line => line !== ''))] : []
+      const lines = Array.isArray(body.lines) ? [...new Set(body.lines.map(line => text(line)).filter(line => line !== ''))] : []
       if (lines.length === 0) throw new RequestError('Choose at least one thing.')
       if (lines.length > MAX_LINES) throw new RequestError(`At most ${MAX_LINES} things at a time.`)
-      const known = new Set(memory().listRecent(1000).map(({ content }) => content.toLowerCase()))
-      const fresh = lines.filter(line => !known.has(line.toLowerCase()))
-      memory().together(() => { for (const content of fresh) memory().remember({ category: 'knowledge', content, pinned: false, source: 'app-import', trustTier: 'owner-verified' }, OWNER) })
-      return { count: fresh.length }
+      if (lines.some(line => line.length > 2000)) throw new RequestError('Each line can have up to 2,000 characters. Nothing was saved (0%).')
+      return { count: memory().importFacts(lines, OWNER) }
     }, 1_048_576),
     post('/api/memories/document', body => rememberDocument(memory(), body), MAX_DOCUMENT_BYTES),
   ]

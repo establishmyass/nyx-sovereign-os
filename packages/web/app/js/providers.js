@@ -13,7 +13,7 @@ const field = (id, label, props) => h('div', {}, h('label', { for: id }, label),
 const choice = (id, label, options, value) => h('div', {}, h('label', { for: id }, label), h('select', { id, name: id }, options.map(([key, name]) => h('option', { value: key, selected: key === value }, name))))
 
 /** How hard a model thinks, in the owner's words. @type {Record<string, string>} */
-const THINKS = { '': 'As usual', low: 'Short', medium: 'Medium', high: 'Long', max: 'Long' }
+const THINKS = { '': 'As usual', low: 'Short', medium: 'Medium', high: 'Long', max: 'Maximum' }
 
 /** @param {() => boolean} isClosed */
 export function providersPage(isClosed) {
@@ -61,7 +61,7 @@ export function providersPage(isClosed) {
     if (done) await refresh()
   }
   /** @param {{ id: string, label: string, effort?: string }} work */
-  const chooseEffort = ({ id, label, effort = '' }) => chooseFrom({ title: label, about: 'How long should she think before she answers? Longer is more careful, slower and costs more.', options: ['', 'low', 'medium', 'high'].map(level => /** @type {[any, string, () => unknown]} */ ([level === effort ? 'check' : 'spark', THINKS[level] ?? level, () => then(() => call('/api/models/effort', { id, effort: level }))])) })
+  const chooseEffort = ({ id, label, effort = '' }) => chooseFrom({ title: label, about: 'How long should she think before she answers? Longer is more careful, slower and costs more.', options: ['', 'low', 'medium', 'high', 'max'].map(level => /** @type {[any, string, () => unknown]} */ ([level === effort ? 'check' : 'spark', THINKS[level] ?? level, () => then(() => call('/api/models/effort', { id, effort: level }))])) })
   /** @param {{ id: string, label: string, isUsual: boolean, effort?: string }} work */
   const chooseProvider = ({ id, label, isUsual, effort }) => {
     const ready = data.providers.filter((/** @type {any} */ item) => item.configured)

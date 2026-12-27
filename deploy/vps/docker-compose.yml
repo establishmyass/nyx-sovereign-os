@@ -27,6 +27,8 @@ services:
       NYX_PUBLIC_URL: ${NYX_PUBLIC_URL:-https://${SOVEREIGN_DOMAIN:-localhost}}
       # Caddy asks Nyx which domain is hers, so the owner can set it in the app.
       NYX_DOMAIN_IN_APP: "true"
+      NYX_CLAIM_DIR: /run/nyx-claim
+      NYX_RELEASE_FILE: /app/deploy/vps/.release
       # The door to the program that looks after the server. There is none until "nyx server-care on".
       NYX_SERVER_CARE_SOCKET: /run/nyx-server-care/care.sock
     # The server itself, for example for a model or a speech program that runs there without Docker.
@@ -43,6 +45,9 @@ services:
       - sovereign_edge
     cap_drop:
       - ALL
+    # Only the sign-in verifier lives here. It disappears on restart and is never backed up.
+    tmpfs:
+      - /run/nyx-claim:size=64k,uid=10001,gid=10001,mode=0700,noexec,nosuid,nodev
     security_opt:
       - no-new-privileges:true
     read_only: false

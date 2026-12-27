@@ -55,13 +55,17 @@ export function modelPage({ models }, refresh) {
   const saved = models.keys.filter((/** @type {any} */ key) => key.configured)
   const others = models.keys.filter((/** @type {any} */ key) => !key.configured)
   const addKey = () => chooseFrom({ title: 'Add a key', about: 'Which provider is it from?', options: others.map((/** @type {any} */ key) => ['plus', key.label, () => editKey(key, refresh)]) })
+  const pinned = models.pinned
   return [
     group('', [
-      providers.length > 1 ? selectRow({ title: 'Provider', options: providers.map(item => [item.id, item.label]), value: active, change: async (value) => { await call('/api/nyx/model', { provider: value }); await refresh() } }) : '',
+      pinned ? row({ title: 'How she thinks', href: '/settings?page=providers', value: pinned.effort === 'custom' ? 'My own mix' : pinned.effort === 'max' ? 'Max' : pinned.effort,
+        sub: h('small', {}, h('span', { dir: 'auto' }, pinned.route), h('br'), 'All roles use this model. No fallback.') }) : '',
+      row({ title: 'Connect a model', href: '/what-works?step=model', sub: 'Choose a single model for all work' }),
+      providers.length > 1 && !pinned ? selectRow({ title: 'Provider', options: providers.map(item => [item.id, item.label]), value: active, change: async (value) => { await call('/api/nyx/model', { provider: value }); await refresh() } }) : '',
       // Without a key nothing is chosen yet.
-      models.thinksWith === '' ? '' : selectRow({ title: 'How she thinks', options: [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best'], ...models.choice === 'custom' ? [/** @type {[string, string]} */ (['custom', 'My own mix'])] : []], value: models.choice, change: value => value === 'custom' ? undefined : call('/api/nyx/model', { choice: value, provider: active }) }),
-      row({ title: 'Daily limit', value: models.dailyLimitUsd > 0 ? `$${models.dailyLimitUsd.toFixed(2)}` : 'None', onclick: () => editLimit(models.dailyLimitUsd, refresh) }),
-    ], { note: models.thinksWith === '' ? '' : 'Fast is the cheapest. Mixed uses the stronger model for research and design. Best uses it for everything and costs more.' }),
+      models.thinksWith === '' || pinned ? '' : selectRow({ title: 'How she thinks', options: [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best'], ...models.choice === 'custom' ? [/** @type {[string, string]} */ (['custom', 'My own mix'])] : []], value: models.choice, change: value => value === 'custom' ? undefined : call('/api/nyx/model', { choice: value, provider: active }) }),
+      row({ title: 'Daily limit', sub: 'Nyx reserves the maximum estimated cost before a call. A low limit may block even a short request.', value: models.dailyLimitUsd > 0 ? `$${models.dailyLimitUsd.toFixed(2)}` : 'None', onclick: () => editLimit(models.dailyLimitUsd, refresh) }),
+    ], { note: models.thinksWith === '' || pinned ? '' : 'Fast is the cheapest. Mixed uses the stronger model for research and design. Best uses it for everything and costs more.' }),
     group('Keys', [
       ...saved.map((/** @type {any} */ key) => row({ title: key.label, value: 'Saved', onclick: () => editKey(key, refresh) })),
       others.length === 0 ? '' : row({ title: 'Add a key', onclick: addKey }),

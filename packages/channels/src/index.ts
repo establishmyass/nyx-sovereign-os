@@ -254,6 +254,10 @@ export class NyxChannelsService extends BaseNyxService {
     }
     const db = new DatabaseSync(dbPath)
     db.exec(`
+      CREATE TABLE IF NOT EXISTS chat_receipts (
+        channel TEXT PRIMARY KEY, account TEXT NOT NULL, request TEXT NOT NULL,
+        received_at INTEGER NOT NULL, replied_at INTEGER
+      );
       CREATE TABLE IF NOT EXISTS inbound_inbox (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         source TEXT NOT NULL,
@@ -311,7 +315,7 @@ export class NyxChannelsService extends BaseNyxService {
             const token = url.searchParams.get('hub.verify_token')
             const challenge = url.searchParams.get('hub.challenge') ?? ''
             const expected = this.resolveSecret('WHATSAPP_VERIFY_TOKEN')
-            if (mode === 'subscribe' && expected && token === expected) {
+            if (mode === 'subscribe' && expected && token === expected && this.has('WHATSAPP_APP_SECRET')) {
               res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
               res.end(challenge)
               return
@@ -482,6 +486,7 @@ export class NyxChannelsService extends BaseNyxService {
         token: tgToken,
         allowedUserIds: tgUsers,
         hooks: this.telegramHooks,
+        receipt: id => this.noteReceived('telegram', id),
         decides: () => this.telegramDecides,
         appLink: () => this.appLink(),
         incoming: this.incoming,
@@ -555,7 +560,9 @@ export class NyxChannelsService extends BaseNyxService {
     const undo = this.keep(next)
     try {
       await this.reconnect(channel)
-      return await this.tryApp(channel)
+      const name = await this.tryApp(channel)
+      this.resetCheck(channel)
+      return name
     } catch (error) {
       undo()
       this.setTelegramDecides(decides)
@@ -608,10 +615,12 @@ export class NyxChannelsService extends BaseNyxService {
   async disconnectApp(channel: InboundChatChannel): Promise<void> {
     const vault = this.kernelRef?.require<CredentialsVault>('vault')
     const names = Object.values(CHAT_APPS[channel].fields).map(({ setting }) => setting)
+    if (channel === 'whatsapp') names.push('WHATSAPP_VERIFY_TOKEN')
     for (const name of names) vault?.deleteSecret(name)
     this.settings?.set(CHAT_SETTINGS, Object.fromEntries(Object.entries(this.chosen()).filter(([name]) => !names.includes(name))))
     await this.reconnect(channel)
     if (this.listAccess().some(item => item.channel === channel && item.connected)) throw new ChatProblem('This token is set on the server, so it can only be removed there.')
+    this.resetCheck(channel)
     // The next bot is a new connection.
     if (channel === 'telegram') this.setTelegramDecides({ questions: false, drafts: false })
   }
@@ -689,8 +698,33 @@ export class NyxChannelsService extends BaseNyxService {
       ...(channel === 'sms' ? { people: [...parseAllowlist(this.resolveSecret(CHAT_APPS.sms.people ?? ''))] } : {}),
       setting: CHAT_APPS[channel].accounts,
       hasHeard: ['telegram', 'discord', 'qq'].includes(channel) || this.hasHeard(channel),
+      ...this.exchange(channel, connected[channel]),
       ...(problems[channel] ? { problem: problems[channel] } : {}),
     }))
+  }
+
+  resetCheck(channel: InboundChatChannel): void {
+    this.db.prepare('DELETE FROM chat_receipts WHERE channel = ?').run(channel)
+  }
+
+  /** Only the reply to this exact message can verify it, even after concurrent sends or reconnects. */
+  noteReceived(channel: InboundChatChannel, account: string): () => void {
+    if (!this.dbInstance || !this.allowedAccounts(channel).has(account)) return () => undefined
+    const request = randomBytes(16).toString('hex')
+    this.db.prepare('INSERT OR REPLACE INTO chat_receipts (channel, account, request, received_at) VALUES (?, ?, ?, ?)')
+      .run(channel, account, request, Date.now())
+    return () => {
+      this.dbInstance?.prepare('UPDATE chat_receipts SET replied_at = ? WHERE channel = ? AND request = ? AND replied_at IS NULL')
+        .run(Date.now(), channel, request)
+    }
+  }
+
+  private exchange(channel: InboundChatChannel, connected: boolean): Pick<ChannelAccessStatus, 'lastExchange'> {
+    if (!connected || (channel !== 'telegram' && channel !== 'whatsapp')) return {}
+    const item = this.dbInstance?.prepare('SELECT * FROM chat_receipts WHERE channel = ?').get(channel)
+    if (!item || !this.allowedAccounts(channel).has(String(item.account))) return {}
+    return { lastExchange: { account: String(item.account), receivedAt: Number(item.received_at),
+      ...(item.replied_at === null ? {} : { repliedAt: Number(item.replied_at) }) } }
   }
 
   private hasHeard(channel: InboundChatChannel): boolean {
@@ -720,7 +754,8 @@ export class NyxChannelsService extends BaseNyxService {
   private async talk(msg: ChatMessage): Promise<void> {
     const { files, isPassedOn, ...rest } = msg
     const { sessionId } = msg
-    const say = async (text: string): Promise<void> => { await this.sayIn(sessionId, text) }
+    const receipt = msg.channel === 'whatsapp' && msg.isPrivate ? this.noteReceived(msg.channel, msg.senderIds[0] ?? '') : undefined
+    const say = async (text: string): Promise<void> => { if (await this.sayIn(sessionId, text)) receipt?.() }
     if (this.chatHook === undefined) return
     const before = this.fetching.get(sessionId)
     const fetched = Promise.all(files.slice(0, 10).map(async ({ kind, mimeType, filename, load }): Promise<ChatMedia | undefined> => {

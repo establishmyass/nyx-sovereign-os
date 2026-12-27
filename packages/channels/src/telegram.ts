@@ -83,6 +83,7 @@ export interface TelegramBridgeOptions {
   readonly retryDelayMs?: number
   readonly fetchFn?: typeof fetch
   readonly hooks?: TelegramBridgeHooks
+  readonly receipt?: (account: string) => () => void
   /** Where a message stands until she has it. Telegram brings each only once. */
   readonly incoming?: Incoming
   /** Which questions the owner may answer here. The others only bring a notice. Without it, all of them. */
@@ -108,6 +109,7 @@ export function parseTelegramAllowlist(raw: string | undefined): string[] {
 const TELEGRAM_LIMIT = 3900
 
 export class TelegramBotBridge {
+  private readonly receipt: TelegramBridgeOptions['receipt']
   private readonly token: string
   private readonly allowedUsers: Set<string>
   private readonly apiBase: string
@@ -142,6 +144,7 @@ export class TelegramBotBridge {
     this.decides = options.decides ?? (() => ({ questions: true, drafts: true }))
     this.appLink = options.appLink ?? (() => 'Decide it in the app.')
     this.fetchImpl = options.fetchFn ?? fetch
+    this.receipt = options.receipt
     this.hooks = options.hooks ?? {}
     for (const id of this.allowedUsers) {
       // A private chat has the same id as the user. Group ids are negative and never get alerts or approvals.
@@ -255,9 +258,12 @@ export class TelegramBotBridge {
   }
 
   /** Send Markdown as Telegram shows it. If Telegram refuses the format, send the plain text. */
-  private async sendFormatted(method: 'sendMessage' | 'editMessageText', target: Record<string, unknown>, text: string): Promise<void> {
-    const out = await this.callApi(method, { ...target, text: toTelegramHtml(text), parse_mode: 'HTML' }).catch(() => ({ ok: false }))
-    if (!out.ok) await this.callApi(method, { ...target, text }).catch(() => undefined)
+  private async sendFormatted(method: 'sendMessage' | 'editMessageText', target: Record<string, unknown>, text: string): Promise<boolean> {
+    try {
+      const out = await this.callApi(method, { ...target, text: toTelegramHtml(text), parse_mode: 'HTML' })
+      // Do not duplicate a possibly accepted message after an ambiguous network failure.
+      return out.ok || (await this.callApi(method, { ...target, text })).ok
+    } catch { return false }
   }
 
   /** Push a notification to every authorized Telegram chat known to the bridge. */
@@ -516,6 +522,7 @@ export class TelegramBotBridge {
     }
 
     if (this.hooks.onMessage !== undefined) {
+      const confirm = isPrivate ? this.receipt?.(userId) : undefined
       let placeholderId: number | undefined
       let lastEditAt = 0
       /** The half answer that is on its way. The whole one waits for it, or both would stay in the chat. */
@@ -562,9 +569,12 @@ export class TelegramBotBridge {
       await sending
       const [first, ...others] = splitMessage(reply, TELEGRAM_LIMIT)
       if (first === undefined) return
-      if (placeholderId !== undefined && placeholderId > 0) await this.sendFormatted('editMessageText', { chat_id: chatId, message_id: placeholderId }, first)
-      else await this.sendFormatted('sendMessage', { chat_id: chatId }, first)
-      for (const piece of others) await this.sendFormatted('sendMessage', { chat_id: chatId }, piece)
+      const sent = placeholderId !== undefined && placeholderId > 0
+        ? await this.sendFormatted('editMessageText', { chat_id: chatId, message_id: placeholderId }, first)
+        : await this.sendFormatted('sendMessage', { chat_id: chatId }, first)
+      if (!sent) return
+      for (const piece of others) if (!await this.sendFormatted('sendMessage', { chat_id: chatId }, piece)) return
+      confirm?.()
     }
   }
 
