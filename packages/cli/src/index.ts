@@ -315,7 +315,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
           }
         },
       })
-      return res.text
+      return res.leftToTell ?? res.text
     },
   })
 
@@ -327,7 +327,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       ...(attachments.length > 0 ? { attachments } : {}),
       actor: `${channel}:${senderIds[0] ?? ''}`,
     })
-    return res.text
+    return res.leftToTell ?? res.text
   })
   channels.setReactiveEventHook(async (ev) => {
     await agent.chat({

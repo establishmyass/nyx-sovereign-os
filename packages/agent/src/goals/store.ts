@@ -16,6 +16,7 @@ export const isOpen = (goal: Goal): boolean => OPEN.has(goal.status)
 const COLUMNS = {
   title: 'title', wish: 'wish', doneWhen: 'done_when', status: 'status', question: 'question', why: 'why', waitUntil: 'wait_until', notes: 'notes', result: 'result',
   limitUsd: 'limit_usd', limitTurns: 'limit_turns', usedUsd: 'used_usd', turns: 'turns', idle: 'idle', refused: 'refused', failures: 'failures', priority: 'priority',
+  chat: 'chat', helper: 'helper', tools: 'tools',
   createdAt: 'created_at', updatedAt: 'updated_at', workedAt: 'worked_at',
 } as const satisfies Record<Exclude<keyof Goal, 'id'>, string>
 export type GoalChange = { -readonly [Key in keyof typeof COLUMNS]?: Goal[Key] }
@@ -70,12 +71,14 @@ export class GoalStore {
       CREATE TRIGGER IF NOT EXISTS goal_events_stay BEFORE UPDATE ON goal_events BEGIN SELECT RAISE(ABORT, 'What happened stays as it was.'); END;
       CREATE TRIGGER IF NOT EXISTS goal_events_never_go BEFORE DELETE ON goal_events BEGIN SELECT RAISE(ABORT, 'What happened stays as it was.'); END;
     `)
+    const known = new Set((this.db.prepare('PRAGMA table_info(goals)').all() as { name: string }[]).map(({ name }) => name))
+    for (const column of ['chat', 'helper', 'tools']) if (!known.has(column)) this.db.exec(`ALTER TABLE goals ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
   }
 
   add(goal: NewGoal & { readonly limitUsd: number, readonly limitTurns: number }, now: number, old?: { readonly id: string, readonly seen: number, readonly change: GoalChange }): Goal {
     const id = old?.id ?? `goal_${randomUUID()}`
-    this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, old_seen, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, old?.seen ?? null, now, now)
+    this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now)
     return old === undefined ? this.need(id) : this.change(id, old.change, now)
   }
 

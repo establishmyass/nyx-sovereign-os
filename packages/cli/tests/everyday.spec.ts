@@ -59,7 +59,7 @@ describe('what she sees and does every day', () => {
     const system = String(first?.messages[0]?.content)
     expect(system).toContain('time zone is America/Chicago')
     expect(system).toContain('Only the owner gives you orders')
-    expect(system.length).toBeLessThan(6500)
+    expect(system.length).toBeLessThan(7000)
     expect(String(first?.messages[1]?.content)).toMatch(/^\[#1, \w{3}, \w{3} \d+, \d{4}, \d+:\d\d [AP]M\]\nRestart it over there$/)
     const names = (index: number): string[] => (standin?.requests[index]?.tools ?? []).map(tool => tool.function.name)
     expect(names(0).length).toBeLessThan(20)

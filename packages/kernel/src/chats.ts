@@ -14,4 +14,4 @@ export const helperOfChat = (sessionId: string): string | undefined =>
   /(?:^tm|:sub):([^:]+):[0-9a-f]{8}(?::sub:[0-9a-f]{8})*$/.exec(sessionId)?.[1] ?? /^app-with-(.+)--[^-]+$/.exec(sessionId)?.[1]
 
 /** The owner, in the app or through one of their own accounts on a chat app. A plan runs in the owner's chat too, and isn't one of these. */
-export const isOwnerActor = (actor: string): boolean => actor === 'owner' || actor.startsWith('web-') || /^(?:telegram|whatsapp|slack|discord|feishu):/.test(actor)
+export const isOwnerActor = (actor: string): boolean => actor === 'owner' || actor.startsWith('web-') || /^(?:telegram|whatsapp|slack|discord|feishu|qq|sms):/.test(actor)

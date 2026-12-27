@@ -43,6 +43,12 @@ export interface Goal {
   /** How often in a row a turn broke off for a passing reason. */
   readonly failures: number
   readonly priority: number
+  /** The chat where it began, and where the result belongs. Empty when there is none. */
+  readonly chat: string
+  /** The lasting helper that works on it. Empty for Nyx herself. */
+  readonly helper: string
+  /** The only tools for it, with commas between, when whoever started it was limited to these. Empty for no limit. */
+  readonly tools: string
   readonly createdAt: number
   readonly updatedAt: number
   readonly workedAt: number
@@ -66,6 +72,9 @@ export interface NewGoal {
   readonly priority?: number
   /** Less than the usual limit. More is only the owner's to give. */
   readonly limitUsd?: number
+  readonly chat?: string
+  readonly helper?: string
+  readonly tools?: ReadonlySet<string>
 }
 
 /** How a turn ended, in her own words. */
@@ -96,6 +105,10 @@ export interface GoalTurn {
   readonly onlyReads: boolean
   /** The turn before was refused by the second look or found nothing new, so somebody stronger should try. */
   readonly isRepair: boolean
+  /** The lasting helper that does it. */
+  readonly helper?: string
+  /** No other tools than these. */
+  readonly tools?: ReadonlySet<string>
   readonly signal: AbortSignal
   readonly onStep: (step: GoalStep) => void
 }
@@ -110,6 +123,14 @@ export interface GoalWorker {
   isReady?(): boolean
   /** What a turn was worth: what the second look said, or whether it found anything new. */
   judged?(sessionId: string, verdict: GoalVerdict): void
+  /** Words of the owner for the turn at work. `from` is the chat where they said them. @returns whether it hears them. */
+  say?(words: { readonly sessionId: string, readonly text: string, readonly from?: string, readonly read: () => void }): boolean
+  /** What the turn at work did last. */
+  doing?(goalId: string, sessionId: string): readonly string[]
+  /** What she wrote in a turn, with an address behind each source that only that turn knows. */
+  link?(sessionId: string, text: string): string
+  /** Write into the chat where the goal began. @returns whether that chat is still there. */
+  tell?(goal: Goal, words: string): boolean
 }
 
 export type GoalVerdict = 'met' | 'not-yet' | 'new' | 'nothing-new'

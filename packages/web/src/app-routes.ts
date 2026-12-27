@@ -4,7 +4,7 @@
  */
 
 import { lookup } from 'node:dns/promises'
-import { isBareZone, isOpen, isTimeZone, type NyxAgentService, type NyxGoalsService, type RunRecord } from '@nyx-os/agent'
+import { isBareZone, isOpen, isTimeZone, withoutSources, type NyxAgentService, type NyxGoalsService, type RunRecord } from '@nyx-os/agent'
 import { qrSvg } from '@nyx-os/auth'
 import type { NyxChannelsService } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
@@ -91,7 +91,7 @@ const isWorthShowing = (run: RunRecord): boolean => run.parentId === '' && !(run
 /** How a finished turn ended, in her own words. */
 function outcomeOf(agent: NyxAgentService, run: RunRecord): string {
   if (run.status !== 'done') return ''
-  const said = agent.listMessages(run.sessionId, 60).findLast(message => message.role === 'assistant' && message.content.trim() !== '' && message.createdAt >= run.createdAt && message.createdAt <= run.endedAt + 1000)
+  const said = agent.listMessages(run.sessionId, 60).findLast(message => message.role === 'assistant' && message.fromWork === undefined && message.content.trim() !== '' && message.createdAt >= run.createdAt && message.createdAt <= run.endedAt + 1000)
   return said === undefined || said.content.trim() === 'NOTHING_TO_TELL' ? '' : said.content.trim().slice(0, 300)
 }
 
@@ -145,8 +145,8 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         drafts: kernel.get<NyxForgeService>('forge')?.listDrafts('pending') ?? [],
         runs: agent().listRuns({ limit: 200 }).filter(isWorthShowing).slice(0, 60).map(run => ({ ...run, outcome: outcomeOf(agent(), run) })),
         goals: (goals?.list() ?? []).filter(isOpen).map(({ id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns }) => ({
-          id, title, wish, status, question, why, waitUntil, notes, limitUsd, usedUsd, turns, isWorking: goals?.isWorkingOn(id) === true,
-          happened: goals?.events(id, 40).filter(event => ['turn', 'refused', 'answer', 'limits'].includes(event.kind)).slice(-6).map(({ at, kind, text: words }) => ({ at, kind, text: words.slice(0, 600) })),
+          id, title, wish, status, question, why: withoutSources(why), waitUntil, notes, limitUsd, usedUsd, turns, isWorking: goals?.isWorkingOn(id) === true,
+          happened: goals?.events(id, 40).filter(event => ['turn', 'refused', 'answer', 'limits'].includes(event.kind)).slice(-6).map(({ at, kind, text: words }) => ({ at, kind, text: withoutSources(words).slice(0, 600) })),
         })),
         commitments: memory().listCommitments('open').slice(0, 30),
         spend: { todayUsd: today.totalCostUsd, limitUsd: today.dailyBudgetUsd },

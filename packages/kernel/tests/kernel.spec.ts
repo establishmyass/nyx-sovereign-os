@@ -12,11 +12,17 @@ import {
   ToolRegistry,
   defineTool,
   helperOfChat,
+  isOwnerActor,
   verifyHmacOrBearer,
   writeJson,
 } from '../src/index.ts'
 
 describe('@nyx-os/kernel', () => {
+  it('knows the owner on every chat app that lets only their own accounts in', () => {
+    expect(['owner', 'web-app:me', 'telegram:1', 'whatsapp:1', 'slack:U1', 'discord:1', 'feishu:ou_1', 'qq:1', 'sms:+1555'].filter(actor => !isOwnerActor(actor))).toEqual([])
+    expect(['scheduler', 'goal', 'subagent', 'teammate:scout', 'mail:1'].filter(isOwnerActor)).toEqual([])
+  })
+
   it('knows whose chat it is, also for whoever works for a helper there', () => {
     const chats = {
       'app-with-scout--k3x': 'scout', 'app-with-my-scout--k3x:sub:0a1b2c3d': 'my-scout', 'app-1:sub:editor:0a1b2c3d': 'editor', 'app-with-scout--k3x:sub:editor:0a1b2c3d': 'editor',

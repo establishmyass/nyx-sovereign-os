@@ -13,6 +13,7 @@ import {
   type Gone,
   type NyxKernel,
   type NyxService,
+  type PromptReader,
   type SystemPromptRegistry,
   type ToolRegistry,
 } from '@nyx-os/kernel'
@@ -160,22 +161,23 @@ export class NyxMemoryService extends BaseNyxService {
           prompts.registerSection({
             name: 'nyx:identity',
             order: -1000,
-            render: () => renderPersonaCharter(this.getPersona(), id => kernel.get<AbilityRegistry>('abilities')?.isOn(id) !== false),
+            // A helper is somebody of its own, and what the owner wants Nyx to be like is hers.
+            render: reader => renderPersonaCharter(reader === undefined ? this.getPersona() : { ...this.getPersona(), agentName: reader.name, customCharter: '' }, id => kernel.get<AbilityRegistry>('abilities')?.isOn(id) !== false),
           }),
           prompts.registerContext({
             name: 'nyx:personal-memory',
             order: 130,
-            render: ({ helper }) => this.renderPinnedContext(helper),
+            render: reader => this.renderPinnedContext(reader),
           }),
           prompts.registerContext({
             name: 'nyx:learned',
             order: 135,
-            render: ({ helper }) => this.renderLearned(helper),
+            render: reader => this.renderLearned(reader),
           }),
           prompts.registerContext({
             name: 'nyx:promises',
             order: 145,
-            render: () => this.renderDuePromises(),
+            render: reader => this.renderDuePromises(reader),
           }),
         )
       }
@@ -453,8 +455,9 @@ export class NyxMemoryService extends BaseNyxService {
     return pickWhatMatters(message, this.store.listQuiet(bot))
   }
 
-  /** Rules that count for everything. The ones for one kind of job come with a message that they fit. */
-  private renderLearned(bot: string = MAIN_BOT): string {
+  /** Rules that count for everything. The ones for one kind of job come with a message that they fit. What the owner told one helper is for that one alone. */
+  private renderLearned(reader?: PromptReader): string {
+    const bot = reader?.id ?? MAIN_BOT
     const room = 3000
     let used = 0
     const lines = this.learned.always(bot).map(item => `- [${item.id}] ${showRule(item)}`).filter((line) => { used += Buffer.byteLength(line); return used <= room })
@@ -463,15 +466,20 @@ export class NyxMemoryService extends BaseNyxService {
     return lines.length === 0 ? '' : `## What you learned about working with the owner\nIt comes from what they said and did. Do it that way without being asked, and don't point it out. The newest stand first and count most.\n${lines.join('\n')}`
   }
 
-  private renderDuePromises(now: number = Date.now()): string {
+  /** A helper brings up only what belongs to its job. The others are hers. */
+  private renderDuePromises(reader?: PromptReader, now: number = Date.now()): string {
     const isFromOutside = (id: string): boolean => this.kernelRef?.get<NyxService & { isFromOutside?(id: string): boolean }>('sentinel')?.isFromOutside?.(id) === true
-    const due = this.listCommitments('open').filter(item => item.dueAt !== undefined && item.dueAt - now <= 12 * 3_600_000).slice(0, 8)
+    const open = this.listCommitments('open').filter(item => item.dueAt !== undefined && item.dueAt - now <= 12 * 3_600_000)
+    const due = (reader === undefined ? open : pickWhatMatters(`${reader.name} ${reader.job}`, open.map(item => ({ ...item, content: item.title, tags: [], importance: 0 })), open.length)).slice(0, 8)
     // Words that came out of a mail or a page stay out of the prompt. That the promise is due does not.
     return due.length === 0 ? '' : `## Promises that are due\nBring one up when it fits, and note it as kept with memory_forget.\n${due.map(item => `- [${item.id}] ${isFromOutside(item.id) ? 'something that you wrote down from a mail or a page, see memory_recall with where: promises' : item.title}: ${(item.dueAt ?? 0) < now ? 'overdue' : 'due within 12 hours'}`).join('\n')}`
   }
 
-  renderPinnedContext(bot: string = MAIN_BOT): string {
-    const pinned = this.store.listPinned(bot)
+  /** A helper keeps in mind who the owner is, what they like, and what belongs to its job. For anything else it can look. */
+  renderPinnedContext(reader?: PromptReader): string {
+    const all = this.store.listPinned(reader?.id ?? MAIN_BOT)
+    const fitting = reader === undefined ? all : pickWhatMatters(`${reader.name} ${reader.job}`, all, all.length)
+    const pinned = all.filter(item => item.scope !== 'shared' || item.category === 'identity' || item.category === 'preference' || fitting.includes(item))
     if (pinned.length === 0) return ''
     const maxBytes = this.opts.maxPinnedBytes ?? 4096
     const lines: string[] = ['## What you always remember about the owner']

@@ -64,7 +64,7 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
       takeBack: { type: 'boolean', description: 'True to drop the rule with this id, when they don\'t want it any more.' },
       list: { type: 'boolean', description: 'True to see everything that you learned, with nothing else. For when they ask what you learned about them.' },
     },
-    execute: (args, { sessionId, helper }) => {
+    execute: (args, { sessionId, helperId: helper }) => {
       const text = (name: string): string => typeof args[name] === 'string' ? (args[name] as string).trim() : ''
       const store = learned()
       // What the owner tells a helper is for that helper alone. What they tell her is for all.
