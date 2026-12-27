@@ -426,7 +426,11 @@ namespace Nyx
             question.TryGetValue("at", out at);
             if (question.TryGetValue("key", out key))
             {
-                ThreadStart action = ActionOf(Thing((string)key));
+                AutomationElement thing = Thing((string)key);
+                // The menus of older programs are pressed by UI Automation with a mouse and keys of its own. Those would count as
+                // the owner's hand, and could hit what lies above. So she takes her own mouse there.
+                bool isOldMenu = thing.Current.ControlType == ControlType.MenuItem && thing.Current.FrameworkId == "Win32";
+                ThreadStart action = isOldMenu ? null : ActionOf(thing);
                 if (action != null) { Start(action); return; }
             }
             if (at == null) throw new Exception("Something else lies over it. Move that away first.");
