@@ -88,7 +88,7 @@ GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 an
 
 **What she can't do:** run commands on the server. SSH, the firewall, users and keys she can never change, and services that decide who gets in, such as `ssh`, `ufw`, `tailscaled` or `docker`, she can't restart either.
 
-**How a yes works:** a small program on the server (`server-care/helper.py`) does these steps, and nothing else. It writes the text of the question itself. Your device signs exactly this text with a key that can't be copied out of the browser, and the program checks that before it starts. A yes counts for one step, once, for five minutes. A chat app, the lock screen or the advanced view can only say no. `nyx server-care device` shows a code for another device, `nyx server-care devices` lists them, and `nyx server-care remove-device <id>` takes one away. Signing out in the app forgets the key too.
+**How a yes works:** a small program on the server (`server-care/helper.py`) does these steps, and nothing else. It writes the text of the question itself. Your device signs exactly this text with a key that can't be copied out of the browser, and the program checks that before it starts. A yes counts for one step, once, for five minutes. A chat app or the lock screen can only say no. `nyx server-care device` shows a code for another device, `nyx server-care devices` lists them, and `nyx server-care remove-device <id>` takes one away. Signing out in the app forgets the key too.
 
 **What the risk is:**
 
@@ -143,6 +143,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 - **How you see it:** in the app, under Settings, Her browser. The page at `/browser-live` and its password are gone. `VNC_PASSWORD` and `BROWSER_RESOLUTION` in an older `.env` do nothing any more. Where she was signed in, she stays signed in.
 - **Another size of its screen:** `BROWSER_SIZE=1600x900` in `.env`.
 - **Its language and time zone:** `NYX_BROWSER_LOCALE=de_DE` and `NYX_BROWSER_TIMEZONE=Europe/Berlin` in `.env`. Without them it speaks English, and has the time zone in `TZ`.
+- **What Chromium sends by itself:** it asks Google for its own security lists, and at each start whether somebody is signed in there. Everything else of this kind that it lets one turn off is off (`browser/policies.json`).
 - **Through a proxy:** `NYX_BROWSER_PROXY=socks5://host:port` in `.env`, for one without a password. Pages don't learn the server's address past it. When a proxy needs a password, or nothing may go out without it, use `nyx egress on` instead (section 1b).
 
 **Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
@@ -217,7 +218,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 - **Slack Events & WhatsApp Cloud**: `/webhooks/slack` (`v0=` HMAC) and `/webhooks/whatsapp` (challenge + HMAC).
 - **QQ**: Set `ONEBOT_URL` (such as `ws://napcat:3001`), `ONEBOT_ACCESS_TOKEN` and `QQ_ALLOWED_USER_IDS`. She opens the WebSocket of your OneBot v11 server.
 - **SMS (Twilio)**: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` and `SMS_ALLOWED_PHONES`, and in `SMS_PEOPLE` others that she may text. `/webhooks/sms` checks Twilio's signature against `NYX_PUBLIC_URL` or your domain. The form in the app also tells Twilio the address; here you do that yourself.
-- **Web Push**: Switch on **Alerts on this device** in the settings (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
+- **Web Push**: Switch on **Alerts on this device** in the settings (VAPID ES256 + `aes128gcm`). The maker of the browser passes them on, as for every website, and can't read them. The Android app gets its alerts straight from your server.
 - **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.
 
 ## 8. Operations
