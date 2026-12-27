@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NyxForgeService } from '@nyx-os/forge'
 import { readPasted } from '@nyx-os/web'
-import { startServiceStandin, type ServiceStandin } from '../../forge/tests/support/service-standin.ts'
+import { TOOLS, startServiceStandin, type ServiceStandin } from '../../forge/tests/support/service-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 /** `nas.example` is a computer at the owner's home. */
@@ -234,7 +234,7 @@ describe('her plugins, when something is wrong', () => {
     const open = globalThis.fetch
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => open(url instanceof URL || typeof url === 'string' ? String(url).replace('nas.example', '127.0.0.1') : url, init))
     os.vault.setSecret('NOTES_TOKEN', 'right-token')
-    ;(forge() as any).storeInstance.upsertMcpServer({ name: 'old', transport: 'http', config: { url: address, headers: { Authorization: 'Bearer {{secret:NOTES_TOKEN}}' } }, enabled: true, tools: [], lastError: '' })
+    ;(forge() as any).storeInstance.upsertMcpServer({ name: 'old', transport: 'http', config: { url: address, headers: { Authorization: 'Bearer {{secret:NOTES_TOKEN}}' } }, enabled: true, tools: TOOLS, lastError: '' })
     expect((await post('/api/plugins/try', { id: 'old' })).plugin.state).toBe('works')
     expect((await post('/api/plugins/add', { pasted: address, name: 'Old', token: 'right-token' })).plugin).toMatchObject({ id: 'old', state: 'works' })
     // The key had another name, so it may be in use elsewhere and stays.

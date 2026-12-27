@@ -3,7 +3,7 @@
  * @module @nyx-os/workspace/types
  */
 
-import type { Readable, Writable } from 'node:stream'
+import type { Duplex, Readable, Writable } from 'node:stream'
 
 /** What her tools can have done in the workspace. */
 export const JOBS = ['bash_exec', 'process_manage', 'fs_read', 'fs_write', 'fs_edit', 'fs_list', 'fs_search', 'git_ops', 'data_query'] as const
@@ -52,15 +52,39 @@ export interface RunningProgram {
   kill(): void
 }
 
+/** What keeps her programs away from everything else, for the owner to see. */
+export interface WorkspaceView {
+  /** A container of its own, walls that this computer builds, or nothing. */
+  readonly kind: 'container' | 'walls' | 'open'
+  /** Why it isn't better, in plain words. Empty when nothing is wrong. */
+  readonly problem: string
+}
+
+/** A folder of the owner that her programs behind the walls can see. */
+export interface AllowedFolder {
+  readonly path: string
+  /** Without it they can only read. */
+  readonly mayChange: boolean
+}
+
+/** Where programs in her workspace reach the app. */
+export interface InsideAddress {
+  readonly address: string
+  close(): void
+}
+
 export interface Workspace {
   /** The folder as her programs see it. */
   readonly root: string
+  describe(): WorkspaceView
   /** Whether nothing of Nyx herself can be reached from there: no memory, no key, no sign-in, no network of the owner. */
   isSeparate(): boolean
   /** Do the work of a tool. What comes back can hold anything that a program there wrote. */
   run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown>
   /** Start a program of somebody else. In a container of her own, hers can't get at its keys and files there. */
   startProgram(program: ProgramToStart): Promise<RunningProgram>
+  /** Give the programs in there an address that leads to the app. Only where nothing else of the app can be reached from there. */
+  serveInside?(answer: (line: Duplex) => void): InsideAddress | undefined
   /** A plugin was removed, and with it all that its program kept. */
   forgetProgram(name: string): Promise<void>
   /** Put a new file into a folder. It never replaces one, so the path that comes back can have another name. */
@@ -94,4 +118,6 @@ export interface DoorStatus {
   readonly boot: string
   readonly freeBytes: number
   readonly packages: readonly string[]
+  /** Where programs in there find the way to the app. */
+  readonly inward: number
 }

@@ -59,6 +59,8 @@ describe('what Nyx asks about first', () => {
       ['fs_write', { path: 'link/a.txt' }],
       ['fs_write', { path: 'dangling/a.txt' }],
       ['fs_edit', { path: '.git/hooks/pre-commit' }],
+      ['fs_read', { path: '/etc/hostname' }],
+      ['fs_read', { path: 'link/a.txt' }],
       ['channel_send', { text: 'hi', to: 'boss@example.com' }],
       ['mcp_connect_server', {}],
       ['draft_decide', { decision: 'approve' }],
@@ -67,7 +69,7 @@ describe('what Nyx asks about first', () => {
     }
     for (const [name, args] of [
       ['process_manage', { op: 'list' }],
-      ['fs_read', { path: '/etc/hostname' }],
+      ['fs_read', { path: '.git/config' }],
       ['fs_write', { path: 'notes/a.txt' }],
       ['fs_write', { path: join(workspace, 'a.txt') }],
       ['channel_send', { text: 'to the owner' }],
@@ -113,7 +115,7 @@ describe('what Nyx asks about first', () => {
     expect((await tools.invoke('careful_step', { key: 'A' }, { sessionId: 's', actor: 'agent' }))).toMatchObject({ ok: false, output: expect.stringContaining('It gets a key.') })
   })
 
-  const choicesOf = (saved: Record<string, unknown>): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }).map(({ id, choice }) => [id, choice]))
+  const choicesOf = (saved: Record<string, unknown>, isSeparate = false): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }, isSeparate).map(({ id, choice }) => [id, choice]))
 
   it('lets one choice stand for every step that reaches other people, and a choice of its own go before it', () => {
     expect(choicesOf({})).toMatchObject({ messages: 'ask', sharing: 'ask', devices: 'ask' })
@@ -122,12 +124,14 @@ describe('what Nyx asks about first', () => {
     for (const odd of ['yes', true, 1, null, { go: true }]) expect(choicesOf({ outsideSteps: odd }).messages).toBe('ask')
   })
 
-  it('asks before commands with "Approve for me", unless a container stands around them', () => {
+  it('asks before commands with every preset and every choice, unless something keeps them apart', () => {
     const commands = (saved: Record<string, unknown>, isSeparate: boolean): string | undefined => readPolicy({ get: name => saved[name] }, isSeparate).find(item => item.id === 'commands')?.choice
     expect(commands({ autonomyPreset: 'approve-for-me' }, false)).toBe('ask')
     expect(commands({ autonomyPreset: 'approve-for-me' }, true)).toBe('allow')
-    expect(commands({ autonomyPreset: 'approve-for-me', policy: { commands: 'allow' } }, false)).toBe('allow')
-    expect(commands({ autonomyPreset: 'turbo' }, false)).toBe('allow')
+    expect(commands({ autonomyPreset: 'approve-for-me', policy: { commands: 'allow' } }, false)).toBe('ask')
+    expect(commands({ autonomyPreset: 'turbo' }, false)).toBe('ask')
+    expect(commands({ autonomyPreset: 'turbo' }, true)).toBe('allow')
+    expect(commands({ autonomyPreset: 'turbo', policy: { commands: 'deny' } }, true)).toBe('deny')
   })
 
   it('keeps the stricter one of two old choices, and never lets her say yes to herself', () => {
@@ -140,7 +144,11 @@ describe('what Nyx asks about first', () => {
   })
 
   it('takes every group from the preset, warns about the widest one, and still never lets her say yes to herself', () => {
-    expect(choicesOf({ autonomyPreset: 'turbo' })).toMatchObject({ commands: 'allow', messages: 'allow', money: 'ask', devices: 'ask' })
+    expect(choicesOf({ autonomyPreset: 'turbo' }, true)).toMatchObject({ commands: 'allow', messages: 'allow', money: 'ask', devices: 'ask' })
+    // Where nothing keeps her programs apart, one command could answer every other question for her.
+    for (const autonomyPreset of ['approve-for-me', 'turbo', 'full-access']) expect(choicesOf({ autonomyPreset }), autonomyPreset).toMatchObject({ commands: 'ask', files: 'ask' })
+    expect(choicesOf({ policy: { commands: 'allow', files: 'allow', mailbox: 'allow' } })).toMatchObject({ commands: 'ask', files: 'ask', mailbox: 'allow' })
+    expect(choicesOf({ policy: { commands: 'deny' } }).commands).toBe('deny')
     expect(choicesOf({ autonomyPreset: 'full-access' })).toMatchObject({ devices: 'allow', money: 'ask', 'own-requests': 'ask' })
     expect(choicesOf({ autonomyPreset: 'full-access', policy: { messages: 'deny' } }).messages).toBe('deny')
     expect(resolveAutonomyPreset('full-access')?.warning).toBeTruthy()

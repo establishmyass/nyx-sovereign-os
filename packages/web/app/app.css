@@ -545,6 +545,9 @@ body:has(.question:not(.answered)) .writing::after { display: none; }
 .compare { display: grid; gap: .25rem; margin: .4rem 0; font-size: .9rem; overflow-wrap: anywhere; }
 .compare del { color: var(--bad); }
 .compare ins { color: var(--good); text-decoration: none; }
+.then-and-now { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: .6rem 1rem; margin-top: .4rem; font-size: .9rem; }
+.then-and-now .as-written { max-height: 24rem; margin-top: .2rem; overflow-y: auto; }
+.then-and-now .none { padding: 0; text-align: start; }
 .row.wrap .buttons { display: flex; gap: .5rem; }
 
 /* ── Her browser ───────────────────────────────────────────────────── */

@@ -68,11 +68,7 @@ export class NyxAgentService extends BaseNyxService {
     const parts = new AgentParts({
       kernel,
       options: this.opts,
-      workspace: this.opts.workspace ?? new LocalWorkspace({
-        root,
-        ...(this.opts.sandboxMode === undefined ? {} : { sandboxMode: this.opts.sandboxMode }),
-        ...(this.opts.confinementMode === undefined ? {} : { confinementMode: this.opts.confinementMode }),
-      }),
+      workspace: this.opts.workspace ?? new LocalWorkspace({ root }),
       store: new AgentSessionStore(dbPath),
       runs: new RunStore(dbPath),
       teammates: new TeammateStore(dbPath),

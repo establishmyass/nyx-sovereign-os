@@ -5,6 +5,7 @@
  */
 
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { NyxError, hideSecrets } from '@nyx-os/kernel'
 import { isLookOnlyCommand } from './look-only.ts'
@@ -50,6 +51,7 @@ export interface CompiledSentinelRule {
   readonly argEquals?: Readonly<Record<string, readonly (string | number | boolean)[]>>
   readonly argPresent?: readonly string[]
   readonly pathOutsideWorkspace?: string
+  readonly readsOutside?: string
   readonly looksOnly?: string
   readonly runsCommands?: true
   readonly sendsOut?: string
@@ -63,6 +65,8 @@ export interface PolicyCallFacts {
   readonly args?: Readonly<Record<string, unknown>>
   readonly runsCommands?: boolean
   readonly workspaceRoot?: string
+  /** Nothing outside of her workspace can be reached from there. */
+  readonly isSeparate?: boolean
 }
 
 /**
@@ -96,6 +100,7 @@ export function compileSentinelRules(rules: readonly SentinelRule[]): CompiledSe
       ...(rule.argEquals === undefined ? {} : { argEquals: rule.argEquals }),
       ...(rule.argPresent === undefined ? {} : { argPresent: rule.argPresent }),
       ...(rule.pathOutsideWorkspace === undefined ? {} : { pathOutsideWorkspace: rule.pathOutsideWorkspace }),
+      ...(rule.readsOutside === undefined ? {} : { readsOutside: rule.readsOutside }),
       ...(rule.looksOnly === undefined ? {} : { looksOnly: rule.looksOnly }),
       ...(rule.sendsOut === undefined ? {} : { sendsOut: rule.sendsOut }),
       ...(rule.group === undefined ? {} : { group: rule.group }),
@@ -173,7 +178,7 @@ export function describeAction(args: Readonly<Record<string, unknown>>): string 
   return `${text.slice(0, half)}\n[... ${text.length - half * 2} characters not shown ...]\n${text.slice(-half)}`
 }
 
-function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefined): boolean {
+function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefined, isRead = false): boolean {
   if (typeof rawPath !== 'string' || workspaceRoot === undefined) return true
   const root = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : resolve(workspaceRoot)
   // Follow links in the part of the path that exists, so a link can't lead out of the workspace.
@@ -188,7 +193,29 @@ function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefi
   const inside = relative(root, join(realpathSync(existing), ...rest))
   if (inside === '..' || inside.startsWith(`..${sep}`) || resolve(inside) === inside) return true
   // Git runs programs that its own folder names.
-  return inside.split(sep).includes('.git')
+  return !isRead && inside.split(sep).includes('.git')
+}
+
+/** Even a command that only looks can look around in the owner's own folders. */
+function looksOutside(args: Readonly<Record<string, unknown>>, command: string, root: string | undefined): boolean {
+  const places = String(args[command] ?? '').split(/[\s;|&=:]+/).filter(word => /^[/~]|(?:^|\/)\.\.(?:\/|$)/.test(word) && word !== '/dev/null')
+  const cwd = typeof args.cwd === 'string' && args.cwd.trim() !== '' ? args.cwd : '.'
+  return isPathOutsideWorkspace(cwd, root, true) || places.some(place => place.startsWith('~') || isPathOutsideWorkspace(resolve(root ?? '/', cwd, place), root, true))
+}
+
+/**
+ * Whether a command names the place where Nyx keeps her memory, her keys and the owner's sign-in, or her own program with
+ * which the owner lets themselves in. A program can hide that, so where no walls stand each command waits for a yes as
+ * well. This only keeps a plain one from being asked about.
+ */
+export function reachesHerHome(text: string, homes: readonly string[], workspaceRoot: string | undefined): boolean {
+  const plain = workspaceRoot === undefined ? text : text.replaceAll(workspaceRoot, '')
+  const names = homes.flatMap((home) => {
+    const own = relative(homedir(), home)
+    return own.startsWith('..') || own === '' || resolve(own) === own ? [home] : [home, `~/${own}`, `$HOME/${own}`, `${'$'}{HOME}/${own}`]
+  })
+  return names.some(name => plain.includes(name))
+    || /\$\{?(?:NYX_HOME|SOVEREIGN_HOME)\b|\/cli\/dist\/bin\.js\b|(?:^|[\s;&|(`/])nyx\s+(?:-\S+\s+\S+\s+)*(?:auth|vault|setup|restore|backup)\b/.test(plain)
 }
 
 /**
@@ -236,8 +263,9 @@ export function evaluatePolicyRules(
       && !Object.entries(rule.argEquals).every(([key, allowed]) => allowed.some(value => value === args[key]))) continue
     if (rule.argPresent !== undefined
       && !rule.argPresent.every(key => args[key] !== undefined && args[key] !== null && String(args[key]).trim() !== '')) continue
-    if (rule.looksOnly !== undefined && !isLookOnlyCommand(args[rule.looksOnly])) continue
+    if (rule.looksOnly !== undefined && (!isLookOnlyCommand(args[rule.looksOnly]) || (facts.isSeparate === false && looksOutside(args, rule.looksOnly, facts.workspaceRoot)))) continue
     if (rule.sendsOut !== undefined && !sendsOut(String(args[rule.sendsOut] ?? ''))) continue
+    if (rule.readsOutside !== undefined && !isPathOutsideWorkspace(args[rule.readsOutside] ?? '.', facts.workspaceRoot, true)) continue
     if (rule.pathOutsideWorkspace !== undefined
       && !isPathOutsideWorkspace(args[rule.pathOutsideWorkspace], facts.workspaceRoot)) continue
     done.add(rule.group)

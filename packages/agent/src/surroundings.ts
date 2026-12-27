@@ -3,7 +3,8 @@
  * @module @nyx-os/agent/surroundings
  */
 
-import type { Disposer } from '@nyx-os/kernel'
+import type { Disposer, SettingsStore } from '@nyx-os/kernel'
+import { readFolders, type Workspace } from '@nyx-os/workspace'
 import { ownerTime } from './owner-time.ts'
 import type { AgentParts } from './parts.ts'
 
@@ -17,7 +18,7 @@ export function describeSurroundings(parts: AgentParts, hasBrowser: () => boolea
       order: -900,
       render: () => [
         '## What you have',
-        workspace.isSeparate()
+        workspace.isSeparate() && workspace.describe().kind === 'walls' ? behindWalls(workspace, parts.settings) : workspace.isSeparate()
           ? `- **A workspace:** the folder ${workspace.root}, in a container of your own with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with apt-get, pip or npm. The owner's memory, keys, accounts and home network can't be reached from there. What you make for the owner in it, they find in the app under Library.`
           : `- **A workspace:** the folder ${workspace.root}. Your files belong there. A path without a slash in front starts in it.`,
         ...(hasBrowser() ? ['- **A browser** of your own, with mouse and keyboard, for websites that need more than reading.'] : []),
@@ -37,6 +38,11 @@ function renderBeside({ abilities }: AgentParts, isHelper: boolean): string {
     ...(abilities.isOn('helpers') && !isHelper ? ['- **Helpers that stay.** When the same kind of work comes back, or the owner has a lasting wish, propose a helper (a bot) for it. Ask what it should be responsible for, a question or two at a time. Then make it, with only the tools that its job needs: they see name, job, tools and limit, and say yes there.'] : []),
   ]
   return `## While you work\n${lines.join('\n')}`
+}
+
+function behindWalls({ root }: Workspace, settings: SettingsStore | undefined): string {
+  const folders = settings === undefined ? [] : readFolders(settings)
+  return `- **A workspace:** the folder ${root} on the owner's own computer, behind walls and with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with pip or npm. There is no apt-get. The owner's memory, keys, accounts, home network and other files can't be reached from there${folders.length === 0 ? '' : `, except these folders: ${folders.map(({ path, mayChange }) => `${path} (${mayChange ? 'to read and change' : 'only to read'})`).join(', ')}`}. When you need another folder, the owner opens it in the app under Settings, Permissions. A page that a program of yours serves there can't be opened by them, so publish one with artifact_publish instead. What you make for the owner in it, they find in the app under Library.`
 }
 
 function renderTrackers({ library, sentinel }: AgentParts): string {

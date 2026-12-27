@@ -31,7 +31,11 @@ jobs:
       - run: pnpm run lint
       - run: pnpm run typecheck
       - run: pnpm run build
+      # The walls around her programs have to stand here, or nobody would have tried them.
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: pnpm test
+        env:
+          NYX_NEEDS_WALLS: '1'
 
   # The owner's data through an update to this version, and back to the one before it. The tests that know nothing about
   # her inside run on the older one too, so that they say the same about both.

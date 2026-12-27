@@ -35,7 +35,7 @@ export function registerAutonomyRoutes(kernel: NyxKernel, http: NyxHttpServer, m
           return {
             active: activePreset(settings(), isSeparate)?.id ?? '',
             presets: AUTONOMY_PRESETS,
-            groups: readPolicy(settings(), isSeparate).filter(group => !group.isHidden).map(({ id, label, choice, isOwn }) => ({ id, label, choice, isOwn, usual: without.get(id) })),
+            groups: readPolicy(settings(), isSeparate).filter(group => !group.isHidden).map(({ id, label, choice, isOwn, mayAlways }) => ({ id, label, choice, isOwn, mayAlways, usual: without.get(id) })),
           }
         })
       },
