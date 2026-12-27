@@ -66,8 +66,13 @@ export class Helpers {
   }
 
   noteSpending(sessionId: string | undefined, costUsd: number): void {
-    const helper = sessionId === undefined ? undefined : this.working.get(sessionId)
-    if (helper !== undefined) this.parts.teammates.recordSpend(helper, costUsd)
+    // What a helper sends somebody else to do is its own expense, unless that one has a limit too.
+    for (let id = sessionId ?? ''; id !== ''; id = id.slice(0, Math.max(0, id.lastIndexOf(':sub:')))) {
+      const helper = this.working.get(id)
+      if (helper === undefined) continue
+      this.parts.teammates.recordSpend(helper, costUsd)
+      return
+    }
   }
 
   /** A turn that is part of another conversation. What the shield knows about outside text goes there and comes back. */

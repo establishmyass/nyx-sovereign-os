@@ -180,6 +180,20 @@ describe('runs', () => {
     expect(os.agent.listRuns({ sessionId: 's' }).map(({ status }) => status)).toEqual(['done', 'done'])
   })
 
+  it('says later why the rest failed, though what was asked meanwhile got its answer', async () => {
+    await script([command('echo a >> ran.txt'), { content: 'Sunny.' }, { status: 402, errorMessage: 'Insufficient Balance' }, { status: 402, errorMessage: 'Insufficient Balance' }])
+    const os = await boot()
+    const { runId } = await post(os, '/api/messages', { text: 'Do it', sessionId: 's' })
+    await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
+    const next = await post(os, '/api/messages', { text: 'How is the weather?', sessionId: 's' })
+    await until('she answers', () => os.agent.getRun(String(next.runId))?.status === 'done')
+    // A run of the same millisecond has no order.
+    await new Promise(resolve => setTimeout(resolve, 5))
+    os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]?.code ?? '', 'approve')
+    await until('it fails', () => os.agent.getRun(String(runId))?.status === 'failed')
+    expect(await read(os, '/api/conversation?sessionId=s')).toMatchObject({ openRuns: [], problem: expect.stringContaining('no money left') })
+  })
+
   it('takes a step back that the owner doesn\'t want any more, and stops all of it when they press Stop', async () => {
     standin = await startDeepSeekStandin({ replies: (request) => {
       const said = JSON.stringify(request.messages.findLast(({ role }) => role === 'user')?.content)
