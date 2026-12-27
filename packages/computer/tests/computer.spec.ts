@@ -188,6 +188,13 @@ describe('a hand on a whole computer', () => {
     await use({ op: 'press', target: '10,10' })
     expect(asked).toHaveLength(1)
     for (const text of ['ArrowDown', 'Shift+Tab', 'Escape', 'Control+A', 'Page Down', 'Home']) await use({ op: 'keys', text })
+    // It was a yes for this app, and in another one Enter does something else.
+    driver.front = 'Mail'
+    await use({ op: 'look' })
+    await use({ op: 'keys', text: 'Enter' })
+    expect(asked).toHaveLength(2)
+    asked.pop()
+    driver.front = 'Notes'
     // Then the page with the price comes, and a press anywhere may be on that.
     driver.things = [...driver.things, { id: 'b3', kind: 'button', name: 'Pay $12.00' }]
     await use({ op: 'look' })
