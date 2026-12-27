@@ -308,28 +308,6 @@ export class ModelUsageLedger {
     }
   }
 
-  /**
-   * Return aggregate spend totals for recent UTC days.
-   * @param limit - max days returned (1-90).
-   * @returns daily totals sorted newest first.
-   */
-  recentDays(limit: number = 14): { day: string; calls: number; costUsd: number }[] {
-    this.ensureOpen()
-    const clamped = Math.max(1, Math.min(90, Math.trunc(limit)))
-    const rows = this.db.prepare(`
-      SELECT day, SUM(calls) AS calls, SUM(cost_usd) AS cost_usd
-      FROM usage_ledger
-      GROUP BY day
-      ORDER BY day DESC
-      LIMIT ?
-    `).all(clamped) as SqlRow[]
-    return rows.map(row => ({
-      day: asString(row.day),
-      calls: asNumber(row.calls),
-      costUsd: Number(asNumber(row.cost_usd).toFixed(6)),
-    }))
-  }
-
   /** List all persisted Declarative Model Role Matrix entries in canonical order. */
   listRoleRoutes(): RoleRouteEntry[] {
     this.ensureOpen()

@@ -36,8 +36,8 @@ describe('@nyx-os/cli', () => {
     await os.listen()
 
     const names = os.tools.list().map(tool => tool.name)
-    expect(names.length).toBe(77)
-    expect(os.tools.listAll()).toHaveLength(84)
+    expect(names.length).toBe(76)
+    expect(os.tools.listAll()).toHaveLength(83)
     // Experiments from the first version, which she doesn't have any more.
     expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|mission_|memory_consolidate|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
     // Nothing about her stands open on the internet, and no other company's agent can give her work.
@@ -56,11 +56,12 @@ describe('@nyx-os/cli', () => {
     expect(wa.status).toBe(200)
     expect(await wa.text()).toBe('nyx2026')
 
-    const art = os.agent.publishArtifact({ title: 'Demo', kind: 'markdown-report', content: '# Hi' })
-    const goodShare = await fetch(`${os.http.baseUrl}${art.sharePath}`)
+    const { id } = os.agent.library.addPage({ title: 'Demo', kind: 'markdown-report', content: '# Hi' })
+    const { path, until } = os.agent.shareItem(id, 1)
+    const goodShare = await fetch(`${os.http.baseUrl}${path}`)
     expect(goodShare.status).toBe(200)
     expect(goodShare.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
-    const badShare = await fetch(`${os.http.baseUrl}/share/${art.record.id}?exp=${art.expiresAt}&sig=bad`)
+    const badShare = await fetch(`${os.http.baseUrl}/share/${id}?exp=${until}&sig=bad`)
     expect(badShare.status).toBe(403)
 
     const hb = await fetch(`${os.http.baseUrl}/nyx/mesh/heartbeat`, {

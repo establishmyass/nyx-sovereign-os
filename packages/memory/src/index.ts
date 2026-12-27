@@ -446,7 +446,6 @@ export class NyxMemoryService extends BaseNyxService {
   /** What she learned about working with the owner. */
   get learned(): LearnedStore { return this.store.learned }
   getBotAvatar(botId: string = 'primary'): BotAvatarProfile { return this.store.getBotAvatar(botId) }
-  listBotAvatars(): BotAvatarProfile[] { return this.store.listBotAvatars() }
   upsertBotAvatar(patch: BotAvatarPatch): BotAvatarProfile { return this.store.upsertBotAvatar(patch) }
   deleteBotAvatar(botId: string): boolean { return this.store.deleteBotAvatar(botId) }
 

@@ -207,12 +207,6 @@ export class TelegramBotBridge {
     return buf.toString('base64')
   }
 
-  /** Emit typing/upload chat indicator. */
-  async sendChatAction(chatId: string, action: 'typing' | 'record_voice' | 'upload_document' = 'typing'): Promise<boolean> {
-    const out = await this.callApi('sendChatAction', { chat_id: chatId, action }).catch(() => ({ ok: false }))
-    return out.ok
-  }
-
   /** Send a text message to a specific Telegram chat and return its message_id when available. */
   async sendMessage(
     chatId: string,

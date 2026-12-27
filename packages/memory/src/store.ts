@@ -1222,23 +1222,6 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
   }
 
   /**
-   * List all persisted bot face identities, always placing `'primary'` first.
-   * @returns array of avatar profiles including default `'primary'` if unset.
-   */
-  listBotAvatars(): BotAvatarProfile[] {
-    this.ensureOpen()
-    const rows = this.db.prepare('SELECT * FROM bot_avatars ORDER BY updated_at DESC').all() as SqlRow[]
-    const map = new Map<string, BotAvatarProfile>()
-    for (const row of rows) {
-      const profile = this.rowToBotAvatar(row)
-      map.set(profile.botId, profile)
-    }
-    const primary = map.get('primary') ?? DEFAULT_PRIMARY_AVATAR
-    map.delete('primary')
-    return [primary, ...map.values()]
-  }
-
-  /**
    * Persist partial updates to a bot's living face identity.
    * Rejects plaintext secrets in `label` and enforces strict image data-URI validation.
    * @param patch - partial face fields to persist.
