@@ -328,9 +328,9 @@ export class TelegramBotBridge {
     return this.broadcast(text, markup)
   }
 
-  /** Work on an update beside the others. @param isAgain it stood in `incoming` when she started */
-  take(update: TelegramUpdate, isAgain = false): void {
-    const task = this.handleUpdate(update, isAgain).catch(() => undefined).finally(() => { this.inFlight.delete(task) })
+  /** Work on an update beside the others. @param left it stood in `incoming` when she started, maybe with half an answer */
+  take(update: TelegramUpdate, left?: { readonly half: number | undefined }): void {
+    const task = this.handleUpdate(update, left).catch(() => undefined).finally(() => { this.inFlight.delete(task) })
     this.inFlight.add(task)
   }
 
@@ -340,8 +340,8 @@ export class TelegramBotBridge {
   }
 
   /** Process one Telegram update (exposed directly for deterministic testing). */
-  async handleUpdate(update: TelegramUpdate, isAgain = false): Promise<void> {
-    if (!isAgain && update.update_id >= this.offset) {
+  async handleUpdate(update: TelegramUpdate, left?: { readonly half: number | undefined }): Promise<void> {
+    if (left === undefined && update.update_id >= this.offset) {
       this.offset = update.update_id + 1
     }
 
@@ -414,13 +414,19 @@ export class TelegramBotBridge {
     const userId = msg.from !== undefined ? String(msg.from.id) : String(msg.chat.id)
     if (!this.isAllowed(userId)) return
     const key = String(update.update_id)
-    if (!isAgain && this.incoming?.take(this.source, key, update) === false) return
+    if (left === undefined && this.incoming?.take(this.source, key, update) === false) return
+    if (left?.half !== undefined) await this.takeBack(String(msg.chat.id), left.half)
     let isLeft = false
     try {
-      await this.hear(msg, userId, `${this.source}:${key}`, () => { isLeft = true })
+      await this.hear(msg, userId, key, () => { isLeft = true })
     } finally {
       if (!isLeft) this.incoming?.done(this.source, key)
     }
+  }
+
+  /** Half an answer, when the whole one comes after the start as a message of its own. */
+  private async takeBack(chatId: string, messageId: number): Promise<void> {
+    await this.callApi('deleteMessage', { chat_id: chatId, message_id: messageId }).catch(() => undefined)
   }
 
   /** @param leave called when she shuts down first, so that the message is taken up again after the start */
@@ -519,6 +525,7 @@ export class TelegramBotBridge {
       const showProgress = async (fullTextSoFar: string): Promise<void> => {
         if (placeholderId === undefined) {
           placeholderId = await this.sendMessageReturningId(chatId, fullTextSoFar)
+          if (isPrivate && placeholderId !== undefined && placeholderId > 0) this.incoming?.noteHalf(this.source, key, placeholderId)
         } else if (placeholderId > 0) {
           await this.editMessageText(chatId, placeholderId, fullTextSoFar)
         }
@@ -538,16 +545,15 @@ export class TelegramBotBridge {
           isPrivate,
           text: `${rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]')}${missing > 0 ? `\n[${missing} of the files in this message couldn't be fetched.]` : ''}`,
           media,
-          key,
+          key: `${this.source}:${key}`,
           onProgressDelta,
         })
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         if (isPrivate && isShuttingDown(error)) {
           leave()
-          // The whole answer comes after the start, so the half one goes.
           await sending
-          if (placeholderId !== undefined && placeholderId > 0) await this.callApi('deleteMessage', { chat_id: chatId, message_id: placeholderId })
+          if (placeholderId !== undefined && placeholderId > 0) await this.takeBack(chatId, placeholderId)
           return
         }
         if (needsNoWord(error, isPrivate)) return
@@ -555,6 +561,8 @@ export class TelegramBotBridge {
         return
       }
       await sending
+      // From here on the whole answer goes out, and nothing of it is taken back.
+      this.incoming?.done(this.source, key)
       const [first, ...others] = splitMessage(reply, TELEGRAM_LIMIT)
       if (first === undefined) return
       if (placeholderId !== undefined && placeholderId > 0) await this.sendFormatted('editMessageText', { chat_id: chatId, message_id: placeholderId }, first)

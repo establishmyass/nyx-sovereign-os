@@ -14,6 +14,8 @@ const STILL_WAITS_MS = 86_400_000
 export interface LeftOpen {
   readonly key: string
   readonly message: unknown
+  /** The message in the chat app that holds the beginning of her answer. */
+  readonly half?: number
 }
 
 export class Incoming {
@@ -32,6 +34,7 @@ export class Incoming {
         source TEXT NOT NULL,
         message_key TEXT NOT NULL,
         message_json TEXT NOT NULL,
+        half INTEGER,
         at INTEGER NOT NULL,
         PRIMARY KEY (source, message_key)
       ) STRICT;
@@ -59,12 +62,15 @@ export class Incoming {
     }
   }
 
+  /** Her answer has begun to stand in the chat. After a restart the whole one comes, and this one goes. */
+  noteHalf(source: string, key: string, half: number): void { this.db.prepare('UPDATE inbound_open SET half = ? WHERE source = ? AND message_key = ?').run(half, source, key) }
+
   done(source: string, key: string): void { this.db.prepare('DELETE FROM inbound_open WHERE source = ? AND message_key = ?').run(source, key) }
 
   /** What a restart left here, the oldest first. */
   left(source: string, now: number = Date.now()): LeftOpen[] {
     this.db.prepare('DELETE FROM inbound_open WHERE at < ?').run(now - STILL_WAITS_MS)
-    return (this.db.prepare('SELECT message_key, message_json FROM inbound_open WHERE source = ? ORDER BY at, rowid').all(source) as { message_key: string, message_json: string }[])
-      .map(({ message_key: key, message_json: json }) => ({ key, message: JSON.parse(json) as unknown }))
+    return (this.db.prepare('SELECT message_key, message_json, half FROM inbound_open WHERE source = ? ORDER BY at, rowid').all(source) as { message_key: string, message_json: string, half: number | null }[])
+      .map(({ message_key: key, message_json: json, half }) => ({ key, message: JSON.parse(json) as unknown, ...(half === null ? {} : { half }) }))
   }
 }
