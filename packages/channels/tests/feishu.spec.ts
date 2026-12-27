@@ -35,7 +35,8 @@ describe('Feishu without an address on the internet', () => {
     await connected()
     expect(feishu.frames[0]).toMatchObject({ method: 0, service: 33_554_678, headers: { type: 'ping' } })
     feishu.write('ou_me', 'text', { text: '@_user_1 你好' })
-    await until(() => feishu.said.length === 1)
+    // Her answer and the acknowledgement take different ways, so either may come first.
+    await until(() => feishu.said.length === 1 && feishu.acknowledged().length === 1)
     expect(feishu.said).toEqual([{ to: 'oc_ou_me', kind: 'chat_id', text: 'I heard: 你好' }])
     expect(her.heard[0]).toMatchObject({ sessionId: 'feishu:oc_ou_me', isPrivate: true })
     const [ack] = feishu.acknowledged()
