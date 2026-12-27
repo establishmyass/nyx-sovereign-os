@@ -62,8 +62,12 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
     const press = (at: ScreenThing | undefined): Judged => ({ effect: stricter(said, at === undefined ? undefined : effectHere(at.name)), isBlind: at === undefined || saysNothing(at.name) })
     switch (op) {
       case 'press': return press(thing)
-      // Into a field, words are only words. A new line in them is a press on Enter, and a tab leads on to something else.
-      case 'type': return thing !== undefined && !isField(thing.kind) ? press(thing) : { effect: said, isBlind: /\p{Cc}/u.test(String(args.text ?? '')) }
+      case 'type': {
+        // Into a field, words are only words. Anywhere else, and at a point in a picture, writing begins with a press there.
+        const into = words(args.target) === '' || (thing !== undefined && isField(thing.kind)) ? { effect: said, isBlind: false } : press(thing)
+        // A new line in them is a press on Enter, and a tab leads on to something else.
+        return { ...into, isBlind: into.isBlind || /\p{Cc}/u.test(String(args.text ?? '')) }
+      }
       case 'keys': return { effect: said, isBlind: !isQuietKey(words(args.text)) }
       case 'drag': return { effect: stricter(press(thing).effect, press(thingIn(args.to, sessionId)).effect), isBlind: true }
       default: return { effect: said, isBlind: false }
@@ -129,7 +133,8 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
         const press = args.button === 'right' ? 'Press with the right button' : args.twice === true ? 'Press twice' : 'Press'
         const what: Readonly<Record<string, () => string>> = {
           press: () => `${press}${place}`,
-          type: () => `Type${place === '' ? '' : ` into${place}`}: ${oneLine(String(args.text ?? ''), 2000)}`,
+          // At a point it begins with a press, so the question says that first.
+          type: () => `${place.startsWith(' at ') ? `Press${place} and type` : `Type${place === '' ? '' : ` into${place}`}`}: ${oneLine(String(args.text ?? ''), 2000)}`,
           keys: () => `Press the keys ${oneLine(words(args.text), 100)}`,
           drag: () => `Drag${place} to ${at(args.to)}`,
           scroll: () => 'Scroll',
