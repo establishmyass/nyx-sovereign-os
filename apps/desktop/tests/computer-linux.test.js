@@ -10,6 +10,7 @@ import { isHand, openDevices, readHand } from '../src/computer/linux/devices.js'
 import { strokeFor } from '../src/computer/linux/hands.js'
 import { signOf } from '../src/computer/linux/signs.js'
 import { keyOf, openTree, refOf } from '../src/computer/linux/tree.js'
+import { openWindows } from '../src/computer/linux/windows.js'
 import { settle } from '../src/computer/linux/x11-desktop.js'
 import { readAuthority, readDisplay } from '../src/computer/linux/x11.js'
 
@@ -275,4 +276,20 @@ test('reads the menu of the desktop', () => {
   assert.deepEqual(readCommand('sh -c "echo \\"a b\\"" %f'), ['sh', '-c', 'echo "a b"'])
   const entry = (id, name) => ({ id, name, command: ['x'], windowClass: '', isListed: true })
   assert.deepEqual(apart([entry('org.a.Edit', 'Editor'), entry('b', 'Editor'), entry('c', 'Files')]).map(({ name }) => name), ['Editor (Edit)', 'Editor (b)', 'Files'])
+})
+
+test('gives a dialog the name of the window that it belongs to, and only within one program', async () => {
+  // An office where Writer and Calc are one process, and a dialog of it. The last one only says that it belongs to Writer.
+  const all = { 10: { pid: 5, of: 'libreoffice-writer' }, 11: { pid: 5, of: 'libreoffice-calc' }, 12: { pid: 5, of: 'soffice', parent: 10 }, 13: { pid: 6, of: 'stranger', parent: 10 } }
+  const area = { x: 0, y: 0, width: 100, height: 100 }
+  const x = {
+    root: 1,
+    inside: async window => ({ parent: 1, children: window === 1 ? [13, 12, 11, 10] : [] }),
+    isShown: async () => true, size: async () => ({ area, border: 0, depth: 24 }), corner: async () => ({ x: 0, y: 0 }),
+    process: async window => all[window].pid,
+    property: async (window, name) => Buffer.from(name === 'WM_CLASS' ? `x\0${all[window].of}\0` : name === 'WM_STATE' ? 'there' : ''),
+    numbers: async (window, name) => name === 'WM_TRANSIENT_FOR' && all[window].parent !== undefined ? [all[window].parent] : [],
+  }
+  const windows = await openWindows(x, { nameOf: async ({ windowClass }) => windowClass.at(-1) }).all()
+  assert.deepEqual(windows.map(({ client, app }) => [client, app]), [[13, 'stranger'], [12, 'libreoffice-writer'], [11, 'libreoffice-calc'], [10, 'libreoffice-writer']])
 })

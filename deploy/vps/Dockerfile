@@ -2,7 +2,8 @@
 # `runtime` is Nyx herself. She runs as a user without rights (10001).
 # `workspace` is where she runs programs and keeps files. It holds nothing of hers, and her programs run as another user (10003). Each plugin's program has a user of its own there.
 # `browser` is her Chromium, as a third user (10002).
-# `egress` is the router that all three go through when the owner turned it on ("nyx egress on"), as a user of its own (10004).
+# `desktop` is a screen of her own with a few programs, off until the owner turns it on ("nyx desktop on"). It runs as the user of her workspace, because it shows the same files, and it has no network.
+# `egress` is the router that the first three go through when the owner turned it on ("nyx egress on"), as a user of its own (10004).
 
 FROM node:24-trixie-slim AS builder
 
@@ -90,6 +91,37 @@ COPY --from=builder /app/LICENSE /app/NOTICE /app/
 COPY --from=builder /app/packages/browser /app/packages/browser
 
 CMD ["/usr/local/lib/nyx/entrypoint.sh"]
+
+FROM node:24-trixie-slim AS desktop
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      adwaita-icon-theme \
+      at-spi2-core \
+      dbus-daemon \
+      fonts-liberation \
+      fonts-noto-cjk \
+      fonts-noto-color-emoji \
+      libreoffice-calc \
+      libreoffice-gtk3 \
+      libreoffice-writer \
+      mousepad \
+      openbox \
+      thunar \
+      xvfb \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --gid 10003 nyx \
+  && useradd --uid 10003 --gid 10003 --home-dir /workspace --no-create-home --shell /bin/sh nyx \
+  && mkdir -p /data/desktop /workspace && chown 10003:10003 /workspace \
+  # Only what somebody would open. The rest are parts of these programs.
+  && cd /usr/share/applications && rm -f libreoffice-startcenter.desktop org.xfce.mousepad-settings.desktop thunar-bulk-rename.desktop thunar-settings.desktop \
+  && mkdir -p /app && echo '{ "type": "module" }' > /app/package.json
+
+COPY LICENSE NOTICE /app/
+COPY apps/desktop/src/computer /app/apps/desktop/src/computer
+COPY deploy/vps/desktop /app/deploy/vps/desktop
+RUN sed "s/VERSION/$(dpkg-query -W -f '${source:Upstream-Version}' libreoffice-core | cut -d. -f1,2)/" /app/deploy/vps/desktop/office.xcd > /usr/lib/libreoffice/share/registry/nyx.xcd
+
+CMD ["/app/deploy/vps/desktop/entrypoint.sh"]
 
 FROM golang:1.25-alpine AS egress-builder
 

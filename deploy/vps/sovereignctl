@@ -39,6 +39,9 @@ compose() {
 # What she may see and do on the server itself. Nothing, unless the owner turned it on.
 # shellcheck source=server-care.sh
 . "$SCRIPT_DIR/server-care.sh"
+# The desktop on this server. Not there, unless the owner turned it on.
+# shellcheck source=desktop.sh
+. "$SCRIPT_DIR/desktop.sh"
 # The router that everything of hers goes through. Not there, unless the owner turned it on.
 # shellcheck source=egress.sh
 . "$SCRIPT_DIR/egress.sh"
@@ -113,10 +116,8 @@ start_her() {
   # She waits for the router, and a new version of it keeps its settings.
   if egress_is_on; then egress_start; fi
   # Compose lets a part go on that was turned off in .env.
-  case ",$(printf '%s' "${COMPOSE_PROFILES:-$(read_env COMPOSE_PROFILES)}" | tr -d '" ')," in
-    *,browser,*) ;;
-    *) compose --profile browser rm -fs browser-vault >/dev/null 2>&1 || true ;;
-  esac
+  has_part browser || compose --profile browser rm -fs browser-vault >/dev/null 2>&1 || true
+  has_part desktop || compose --profile desktop rm -fs desktop >/dev/null 2>&1 || true
   compose up -d "$@"
   # Its settings are a file that an update replaces, and only a new container reads the new one.
   compose up -d --force-recreate --no-deps caddy
@@ -231,6 +232,9 @@ case "$cmd" in
     ;;
   egress)
     egress "$@"
+    ;;
+  desktop)
+    desktop "$@"
     ;;
   web-ports)
     # The server runs this by itself when her domain changes.
@@ -363,6 +367,7 @@ Looks after Nyx on this server.
   status                   What is running, and what the internet can reach
   firewall [on|off]        What the internet can reach, or turn the firewall on or off
   server-care [on|off]     Let her look after this server, with your yes to every change. Off unless you turn it on
+  desktop [on|off]         A screen with an editor and an office on this server, which she uses while you watch. Off unless you turn it on
   egress [on|off]          Send what she opens through a router, and sites that you pick through your own proxy. Off unless you turn it on
   logs [service]           Follow what she writes down
   start, stop, restart     Start her, stop her, or both

@@ -169,6 +169,13 @@ export function openHands(x) {
       send(BUTTON_UP, 1)
       await x.sync()
     },
+    /** A mouse that somebody moves bit by bit, with its button or without. @param {'down' | 'move' | 'up'} what @param {Point} point */
+    async steer(what, point) {
+      send(MOVED, 0, point)
+      if (what === 'down') send(BUTTON_DOWN, 1)
+      if (what === 'up') send(BUTTON_UP, 1)
+      await x.sync()
+    },
     async letGo() {
       for (const code of keys) send(KEY_UP, code)
       for (const button of buttons) send(BUTTON_UP, button)

@@ -11,19 +11,79 @@ const FIRST_WAIT_MS = 1000
 const LONGEST_WAIT_MS = 60_000
 
 /**
+ * What is said over one line, whoever opened it: the server asks, and this computer answers.
  * @param {object} options
- * @param {string} options.server such as https://nyx.example.com
- * @param {string} options.id
- * @param {string} options.key
+ * @param {(message: string | Buffer) => void} options.send
+ * @param {() => void} options.silent the server says nothing any more
  * @param {() => Promise<string>} options.missing what she can't do without, for the server to say
  * @param {(question: import('./messages.js').Question, signal: AbortSignal) => Promise<{ ok: object, picture?: Buffer }>} options.answer
- * @param {() => void} options.lost everything that runs has to end
- * @param {(state: LinkState) => void} [options.onState]
  * @param {number} [options.beatMs] how often it looks whether the server still speaks
  * @param {number} [options.silenceMs]
- * @param {number} [options.waitMs] before it dials again, for the first time
  */
-export function openLink({ server, id, key, missing, answer, lost, onState = () => undefined, beatMs = LIMITS.beatMs, silenceMs = LIMITS.silenceMs, waitMs = FIRST_WAIT_MS }) {
+export function openTalk({ send, silent, missing, answer, beatMs = LIMITS.beatMs, silenceMs = LIMITS.silenceMs }) {
+  /** What the server asked and has no answer yet. @type {Map<number, AbortController>} */
+  const open = new Map()
+  let lastHeard = Date.now()
+  let isBegun = false
+  /** What the server heard last about it. @type {string | undefined} */
+  let said
+  const tellMissing = async () => {
+    const words = await missing().catch(error => error instanceof Error ? error.message : String(error))
+    if (words !== said) { said = words; send(writeMessage({ event: 'ready', missing: words.slice(0, 1000) })) }
+  }
+  const pulse = setInterval(() => {
+    // Whoever pulls the plug closes nothing. Then the time says it.
+    if (Date.now() - lastHeard > silenceMs) { silent(); return }
+    // What was missing may be there by now.
+    if (isBegun && said !== '') void tellMissing()
+  }, beatMs)
+
+  return {
+    /** The line is open. */
+    begin() { [isBegun, lastHeard] = [true, Date.now()]; void tellMissing() },
+    /** @param {unknown} data */
+    hear(data) {
+      lastHeard = Date.now()
+      let message
+      try {
+        if (typeof data !== 'string' || data.length > LIMITS.fromServerBytes) throw new Error('This is no question.')
+        message = readMessage(data)
+      } catch (error) {
+        // A question that it doesn't know gets an answer, so that nobody waits for one.
+        const number = numberIn(data)
+        if (number !== undefined) send(writeMessage({ id: number, error: error instanceof Error ? error.message : String(error) }))
+        return
+      }
+      if ('beat' in message) { send(writeMessage({ beat: true })); return }
+      if ('cancel' in message) { open.get(message.cancel)?.abort(new Error('It was taken back.')); return }
+      const { id: number } = message
+      const controller = new AbortController()
+      open.set(number, controller)
+      answer(message, AbortSignal.any([controller.signal, AbortSignal.timeout(LIMITS.answerMs)])).then(({ ok, picture }) => {
+        const reply = writeMessage({ id: number, ok }, picture)
+        send(reply.length > LIMITS.fromComputerBytes ? writeMessage({ id: number, error: 'The picture is too large to send.' }) : reply)
+      }, (error) => {
+        send(writeMessage({ id: number, error: (error instanceof Error ? error.message : String(error)).slice(0, 1000) }))
+      }).finally(() => { open.delete(number) })
+    },
+    end() {
+      clearInterval(pulse)
+      for (const controller of open.values()) controller.abort(new Error('The line to the server is gone.'))
+    },
+  }
+}
+
+/**
+ * @typedef {object} Dialed
+ * @property {string} server such as https://nyx.example.com
+ * @property {string} id
+ * @property {string} key
+ * @property {() => void} lost everything that runs has to end
+ * @property {(state: LinkState) => void} [onState]
+ * @property {number} [waitMs] before it dials again, for the first time
+ */
+/** @param {Omit<Parameters<typeof openTalk>[0], 'send' | 'silent'> & Dialed} options */
+export function openLink({ server, id, key, lost, onState = () => undefined, waitMs = FIRST_WAIT_MS, ...talks }) {
   const headers = { 'x-nyx-node': id, authorization: `Bearer ${key}` }
   const address = new URL(PATH, server)
   /** @type {WebSocket | undefined} */
@@ -54,30 +114,14 @@ export function openLink({ server, id, key, missing, answer, lost, onState = () 
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     const mine = socket = new WebSocket(url, /** @type {any} */ ({ protocols: [PROTOCOL], headers }))
     mine.binaryType = 'arraybuffer'
-    /** What the server asked and has no answer yet. @type {Map<number, AbortController>} */
-    const open = new Map()
-    let lastHeard = Date.now()
     let wasOpen = false
     let isOver = false
-    /** What the server heard last about it. @type {string | undefined} */
-    let said
-    const send = (/** @type {string | Buffer} */ message) => { if (mine.readyState === WebSocket.OPEN) mine.send(/** @type {any} */ (message)) }
-    const tellMissing = async () => {
-      const words = await missing().catch(error => error instanceof Error ? error.message : String(error))
-      if (words !== said) { said = words; send(writeMessage({ event: 'ready', missing: words.slice(0, 1000) })) }
-    }
-    const pulse = setInterval(() => {
-      // Whoever pulls the plug closes nothing. Then the time says it.
-      if (Date.now() - lastHeard > silenceMs) { over(1006); return }
-      // What was missing may be there by now.
-      if (wasOpen && said !== '') void tellMissing()
-    }, beatMs)
+    const talk = openTalk({ ...talks, silent: () => { over(1006) }, send: (message) => { if (mine.readyState === WebSocket.OPEN) mine.send(/** @type {any} */ (message)) } })
 
     const over = (/** @type {number} */ code) => {
       if (isOver) return
       isOver = true
-      clearInterval(pulse)
-      for (const controller of open.values()) controller.abort(new Error('The line to the server is gone.'))
+      talk.end()
       lost()
       try { mine.close() } catch { /* It is closed already. */ }
       if (isClosed) return
@@ -96,37 +140,13 @@ export function openLink({ server, id, key, missing, answer, lost, onState = () 
 
     mine.addEventListener('open', () => {
       if (isOver) return
-      ;[wasOpen, wait, lastHeard] = [true, waitMs, Date.now()]
+      ;[wasOpen, wait] = [true, waitMs]
       setState('connected')
-      void tellMissing()
+      talk.begin()
     })
     mine.addEventListener('close', ({ code }) => { over(code) })
     mine.addEventListener('error', () => { over(1006) })
-    mine.addEventListener('message', ({ data }) => {
-      if (isOver) return
-      lastHeard = Date.now()
-      let message
-      try {
-        if (typeof data !== 'string' || data.length > LIMITS.fromServerBytes) throw new Error('This is no question.')
-        message = readMessage(data)
-      } catch (error) {
-        // A question that it doesn't know gets an answer, so that nobody waits for one.
-        const number = numberIn(data)
-        if (number !== undefined) send(writeMessage({ id: number, error: error instanceof Error ? error.message : String(error) }))
-        return
-      }
-      if ('beat' in message) { send(writeMessage({ beat: true })); return }
-      if ('cancel' in message) { open.get(message.cancel)?.abort(new Error('It was taken back.')); return }
-      const { id: number } = message
-      const controller = new AbortController()
-      open.set(number, controller)
-      answer(message, AbortSignal.any([controller.signal, AbortSignal.timeout(LIMITS.answerMs)])).then(({ ok, picture }) => {
-        const reply = writeMessage({ id: number, ok }, picture)
-        send(reply.length > LIMITS.fromComputerBytes ? writeMessage({ id: number, error: 'The picture is too large to send.' }) : reply)
-      }, (error) => {
-        send(writeMessage({ id: number, error: (error instanceof Error ? error.message : String(error)).slice(0, 1000) }))
-      }).finally(() => { open.delete(number) })
-    })
+    mine.addEventListener('message', ({ data }) => { if (!isOver) talk.hear(data) })
   }
   dial()
 
