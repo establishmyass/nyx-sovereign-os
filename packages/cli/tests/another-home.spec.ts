@@ -10,11 +10,11 @@ const folders: string[] = []
 afterEach(() => { for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }) })
 
 /** Run her program for somebody whose own Nyx would be in ~/.nyx-os, until it ends or says the words. */
-async function run(args: readonly string[], until?: string): Promise<{ readonly said: string, readonly owner: string, readonly other: string }> {
+async function run(args: readonly string[], until?: string, isWhole = true): Promise<{ readonly said: string, readonly owner: string, readonly other: string }> {
   const owner = mkdtempSync(join(tmpdir(), 'nyx-owner-'))
   folders.push(owner)
   const other = join(owner, 'other')
-  const program = spawn(process.execPath, [BIN, ...args, '--home', other], { env: { PATH: process.env.PATH, HOME: owner }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const program = spawn(process.execPath, [BIN, ...args, '--home', isWhole ? other : 'other'], { cwd: owner, env: { PATH: process.env.PATH, HOME: owner }, stdio: ['ignore', 'pipe', 'pipe'] })
   let said = ''
   for (const from of [program.stdout, program.stderr]) from.on('data', (part: Buffer) => { said += part.toString(); if (until !== undefined && said.includes(until)) program.kill('SIGTERM') })
   await once(program, 'close')
@@ -26,5 +26,10 @@ describe('a second Nyx on the same computer', { timeout: 20_000 }, () => {
     const { said, owner, other } = await run(args, until)
     expect(existsSync(join(other, 'state')), said).toBe(true)
     expect(existsSync(join(owner, '.nyx-os')), said).toBe(false)
+  })
+
+  it('keeps the history of her memory also when --home names a folder from where the owner stands', async () => {
+    const { said } = await run(['memory', 'status'], undefined, false)
+    expect(said).toContain('Git keeps its history there.')
   })
 })
