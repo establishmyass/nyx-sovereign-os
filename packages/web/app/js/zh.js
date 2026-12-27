@@ -1311,6 +1311,7 @@ const ZH = {
   'Nyx may not press or type on this Mac yet. Open System Settings, Privacy & Security, Accessibility, and switch Nyx on. Nyx can\'t notice your own mouse and keyboard yet. Open System Settings, Privacy & Security, Input Monitoring, and switch Nyx on.': 'Nyx 还不能在这台 Mac 上点按或输入。请打开“系统设置”>“隐私与安全性”>“辅助功能”，并开启 Nyx。Nyx 还察觉不到你自己的鼠标和键盘。请打开“系统设置”>“隐私与安全性”>“输入监控”，并开启 Nyx。',
   'Nyx needs Windows PowerShell, and it isn\'t on this computer.': 'Nyx 需要 Windows PowerShell，而这台电脑上没有。',
   'Something on this computer stops the part of Nyx that sees and presses: a rule of a company, or the virus scanner. Allow Nyx there, or ask whoever looks after this computer.': '这台电脑上有东西拦住了 Nyx 用来查看和点按的部分：公司的规定，或杀毒软件。请在那里允许 Nyx，或询问管理这台电脑的人。',
+  'Your system keeps the key of this computer locked. Unlock its passwords, or turn the switch off and on.': '系统锁住了这台电脑的密钥。请解锁系统的密码库，或把开关关掉再打开。',
   'Type the six digits.': '请输入六位数字。',
   'Too many wrong tries. Wait a minute.': '输错次数太多，请等一分钟。',
   'These digits are wrong or too old. Get new ones.': '这些数字不对或已过期，请重新获取。',
