@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/agent",
   "version": "4.1.0",
-  "description": "Autonomous ReAct agent runtime, SQLite WAL+FTS5 session store with compaction, 12 sovereign core weapons, zero-dep CDP browser driver, and subagent delegation.",
+  "description": "The conversation itself: thinking and using tools, chats, plans, goals, helpers, skills and pages.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

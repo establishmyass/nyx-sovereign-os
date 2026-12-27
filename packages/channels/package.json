@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/channels",
   "version": "4.1.0",
-  "description": "Omnichannel bridge (native Telegram Bot API, Discord, Slack, Email, HMAC inbound webhooks, and signed GitHub webhook ingress).",
+  "description": "The chat apps through which the owner writes to her, and signed calls from other services.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",
