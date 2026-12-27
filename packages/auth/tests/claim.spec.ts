@@ -179,11 +179,14 @@ describe('claiming one new installation', () => {
     const file = join(root, '.release')
     expect(downloadPage('Android', file).html).toContain('Use the web app')
     const sum = 'a'.repeat(64)
-    writeFileSync(file, `v4.1.0\n${sum}  nyx-android.apk\n${sum}  nyx-desktop-1.0.0-windows-x64.zip\n${sum}  <untrusted>.apk\n`)
+    writeFileSync(file, `v4.1.0\n${sum}  nyx-android.apk\n${sum}  nyx-desktop-1.0.0-windows-x64.zip\n${sum}  nyx-desktop-1.0.0-linux-amd64.AppImage\n${sum}  nyx-desktop-1.0.0-linux-amd64.AppImage.exe\n${sum}  <untrusted>.apk\n`)
     const page = downloadPage('Android', file).html
     expect(page).toContain('github.com/establishmyass/nyx-sovereign-os/releases/download/v4.1.0/nyx-android.apk')
     expect(page).toContain('/releases/download/v4.1.0/SHA256SUMS.txt')
     expect(page).toContain(sum)
+    const linux = downloadPage('Linux', file).html
+    expect(linux).toContain('/releases/download/v4.1.0/nyx-desktop-1.0.0-linux-amd64.AppImage"')
+    expect(linux).not.toContain('AppImage.exe')
     expect(page).not.toContain('<untrusted>')
     expect(downloadPage('iPhone', file).html).toContain('Add to Home Screen')
     expect(downloadPage('Windows', file).html).toContain('no publisher signature')

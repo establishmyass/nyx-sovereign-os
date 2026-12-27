@@ -5,7 +5,7 @@
  * The pages get no access to this computer. They can only use the calls in preload.cjs.
  */
 
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences, Tray } from 'electron'
 import { isOnServer, mayOpenOutside, readServerAddress } from './address.js'
@@ -207,7 +207,11 @@ function handle(name, mayAsk, run) {
 
 function registerCalls() {
   const anyPage = (/** @type {string} */ url) => isServerPage(url) || isConnectPage(url)
-  const command = app.isPackaged ? [process.execPath] : [process.execPath, app.getAppPath()]
+  // A mounted AppImage disappears when the last window exits.
+  const { APPDIR, APPIMAGE } = process.env
+  const executable = process.platform === 'linux' && APPDIR && APPIMAGE && isAbsolute(APPIMAGE)
+    && process.execPath === join(APPDIR, 'usr/bin/nyx-desktop') ? APPIMAGE : process.execPath
+  const command = app.isPackaged ? [executable] : [process.execPath, app.getAppPath()]
   const state = () => {
     const { server, shortcut, openAtLogin } = settings.get()
     return { version: app.getVersion(), server, shortcut, shortcutWorks, openAtLogin }

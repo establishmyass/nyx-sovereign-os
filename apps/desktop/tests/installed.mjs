@@ -120,7 +120,10 @@ try {
 
   const startsWithComputer = () => {
     if (process.platform === 'win32') return execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], { encoding: 'utf8' }).includes('Nyx.exe')
-    if (process.platform === 'linux') return readFileSync(join(process.env.XDG_CONFIG_HOME ?? join(process.env.HOME ?? '', '.config'), 'autostart/nyx-desktop.desktop'), 'utf8').includes('--hidden')
+    if (process.platform === 'linux') {
+      const entry = readFileSync(join(process.env.XDG_CONFIG_HOME ?? join(process.env.HOME ?? '', '.config'), 'autostart/nyx-desktop.desktop'), 'utf8')
+      return entry.includes('--hidden') && (!program.endsWith('.AppImage') || entry.includes(program))
+    }
     return true
   }
   await nyx.run('nyxDesktop.change({ openAtLogin: true })')

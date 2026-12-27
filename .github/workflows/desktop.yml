@@ -38,6 +38,9 @@ jobs:
       - name: Let her use a program (Windows)
         if: matrix.name == 'windows'
         run: node apps/desktop/tests/real-driver.mjs pictures
+      - name: Install the AppImage filesystem builder
+        if: matrix.name == 'linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y squashfs-tools
       - run: pnpm --dir apps/desktop package
       - name: Install it and use it (Linux)
         if: matrix.name == 'linux'
@@ -46,6 +49,13 @@ jobs:
           sudo apt-get install -y ./apps/desktop/out/*.deb xvfb openbox dbus at-spi2-core xdotool python3-gi gir1.2-gtk-3.0 > /dev/null
           xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/linux-desktop.mjs'
           xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/installed.mjs /usr/bin/nyx-desktop pictures'
+      - name: Run the portable AppImage without a FUSE mount
+        if: matrix.name == 'linux'
+        run: |
+          image="$(realpath apps/desktop/out/*.AppImage)"
+          test -x "$image"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/installed.mjs "$1" pictures/appimage' sh "$image"
       - name: Install it and use it (Windows)
         if: matrix.name == 'windows'
         shell: pwsh

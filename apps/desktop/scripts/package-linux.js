@@ -1,10 +1,8 @@
-/**
- * Builds the Linux app: a .deb for Debian and Ubuntu, and a .tar.gz for the others.
- * It needs only `dpkg-deb` and `tar`, and no further packages.
- */
+/** Linux packages share one Electron tree. Requires dpkg-deb, curl and squashfs-tools. */
 
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DESCRIPTION, OUT, ROOT, VERSION, addNyx, unpackElectron } from './electron.js'
 
@@ -39,9 +37,29 @@ Name=Show or hide Nyx
 Exec=${command} --toggle
 `
 
-// For the other distributions: unpack it anywhere and start nyx-desktop.
-const archive = join(OUT, `nyx-desktop-${VERSION}-linux-${arch}.tar.gz`)
-execFileSync('tar', ['--owner=0', '--group=0', '-C', join(tree, 'opt'), '-czf', archive, 'Nyx'])
+// Use the upstream type 2 runtime for this CPU. Verify it before adding the filesystem.
+// Pin a numbered release so a new continuous build cannot change the executable.
+const runtime = arch === 'amd64'
+  ? { cpu: 'x86_64', digest: '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d' }
+  : { cpu: 'aarch64', digest: '00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444' }
+const url = 'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-' + runtime.cpu
+const binary = execFileSync('curl', ['-fsSL', '--proto', '=https', '--proto-redir', '=https', '--retry', '3', '--max-time', '120', url], { maxBuffer: 4 * 1024 * 1024 })
+if (createHash('sha256').update(binary).digest('hex') !== runtime.digest) throw new Error('AppImage runtime checksum mismatch.')
+
+const archive = join(OUT, `nyx-desktop-${VERSION}-linux-${arch}.AppImage`)
+const dir = join(OUT, 'Nyx.AppDir')
+const squash = join(OUT, 'nyx.squashfs')
+const icon = join(ROOT, 'assets/icon.png')
+cpSync(app, join(dir, 'usr/bin'), { recursive: true, verbatimSymlinks: true })
+cpSync(icon, join(dir, 'nyx-desktop.png'))
+cpSync(icon, join(dir, '.DirIcon'))
+writeFileSync(join(dir, 'nyx-desktop.desktop'), desktopEntry('nyx-desktop'))
+writeFileSync(join(dir, 'AppRun'), '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/nyx-desktop" "$@"\n', { mode: 0o755 })
+execFileSync('mksquashfs', [dir, squash, '-noappend', '-all-root', '-no-progress', '-comp', 'gzip', '-b', '1M'], { stdio: 'inherit' })
+writeFileSync(archive, binary, { mode: 0o755 })
+appendFileSync(archive, readFileSync(squash))
+rmSync(dir, { recursive: true })
+rmSync(squash)
 
 const file = (/** @type {string} */ path, /** @type {string | Uint8Array} */ content, mode = 0o644) => {
   mkdirSync(join(tree, path, '..'), { recursive: true })
