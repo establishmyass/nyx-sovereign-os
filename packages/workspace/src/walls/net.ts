@@ -65,8 +65,9 @@ export function openNet({ ownHosts, inward, isBlocked = ip => isBlockedPrivateIp
     await new Promise<void>((done, failed) => {
       far.once('error', failed)
       far.once('response', (got) => {
-        answer.writeHead(got.statusCode ?? 502, Object.fromEntries(Object.entries(got.headers).filter(([name]) => !ONLY_HERE.has(name))))
         got.once('error', failed)
+        // A site can answer with a number that is none, such as 000. That must not end the app.
+        try { answer.writeHead(got.statusCode ?? 502, Object.fromEntries(Object.entries(got.headers).filter(([name]) => !ONLY_HERE.has(name)))) } catch (error) { failed(error as Error); far.destroy(); return }
         got.pipe(answer).once('finish', done)
       })
       ask.once('error', failed)
