@@ -39,11 +39,8 @@ export interface ConnectorExecContext {
   readonly x?: { readonly owner: unknown, run(op: string, params: Readonly<Record<string, unknown>>): Promise<unknown> }
 }
 
-let cachedGoogleToken: { token: string; expiresAt: number } | undefined
-
-export function clearGoogleTokenCache(): void {
-  cachedGoogleToken = undefined
-}
+/** The token of the last renewal. It belongs to the key that it was made with, so another account never gets it. */
+let cachedGoogleToken: { readonly madeWith: string; readonly token: string; readonly expiresAt: number } | undefined
 
 async function resolveGoogleAccessToken(
   ctx: ConnectorExecContext,
@@ -55,14 +52,11 @@ async function resolveGoogleAccessToken(
     ?? (fallbackKey !== undefined ? ctx.resolveSecret(fallbackKey) : undefined)
   if (direct !== undefined && direct.trim().length > 0) return direct.trim()
 
-  if (cachedGoogleToken !== undefined && cachedGoogleToken.expiresAt > Date.now() + 30_000) {
-    return cachedGoogleToken.token
-  }
-
   const refreshToken = ctx.resolveSecret('GOOGLE_OAUTH_REFRESH_TOKEN')
   const clientId = ctx.resolveSecret('GOOGLE_CLIENT_ID')
   const clientSecret = ctx.resolveSecret('GOOGLE_CLIENT_SECRET')
   if (!refreshToken || !clientId || !clientSecret) return undefined
+  if (cachedGoogleToken?.madeWith === refreshToken && cachedGoogleToken.expiresAt > Date.now() + 30_000) return cachedGoogleToken.token
 
   const body = new URLSearchParams({
     grant_type: 'refresh_token',
@@ -84,7 +78,7 @@ async function resolveGoogleAccessToken(
     throw new Error('Google OAuth refresh response missing access_token.')
   }
   const ttlMs = Math.max(60, Number(data.expires_in ?? 3600)) * 1000
-  cachedGoogleToken = { token: data.access_token, expiresAt: Date.now() + ttlMs }
+  cachedGoogleToken = { madeWith: refreshToken, token: data.access_token, expiresAt: Date.now() + ttlMs }
   return data.access_token
 }
 
