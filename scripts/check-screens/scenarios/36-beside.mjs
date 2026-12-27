@@ -7,7 +7,11 @@ export default async function ({ page, api, answer, until, wait }) {
   answer(/how is the weather/, { content: 'Sunny, twenty degrees.' }, { content: 'And the file for the trip is there.' })
   answer(/find me a flight/, use('goal_start', { title: 'Flight to Lisbon', wish: 'Find a flight to Lisbon' }), { content: 'I look for one, and tell you here.' })
   answer(/\[Goal\] "Flight to Lisbon"/, use('goal_update', { state: 'done', text: 'The cheapest one costs 312 euros, on May 3.' }), { content: 'Found.' })
+  // What she reads last then is the news, and after it the step is done.
+  answer(/It leaves at ten/, { content: 'The list is made.' })
   answer(/\[Goal check\]/, { content: 'MET: the price stands there' })
+  answer(/find a train and make a list/, use('goal_start', { title: 'Train to Porto', wish: 'Find a train to Porto' }), use('bash_exec', { command: 'echo list > list.txt' }), { content: 'The list is made.' })
+  answer(/\[Goal\] "Train to Porto"/, use('goal_update', { state: 'done', text: 'It leaves at ten.' }), { content: 'Found.' })
   answer(/@Scout when does the museum open/, { content: 'At nine, and it is closed on Mondays.' })
   answer(/look into my files/, { ...use('fs_read', { list: true }), delayMs: 1500 }, { content: 'This is never said.' })
   answer(/and count them/, { content: 'I looked, and there are three of them.' })
@@ -34,6 +38,16 @@ export default async function ({ page, api, answer, until, wait }) {
     await page.sees('Done: Flight to Lisbon')
     await page.sees('312 euros')
     await page.shot('38-result')
+
+    // News come below a question that still stands, and its step ends where it began.
+    await page.open('/?new=1')
+    await page.write('Please find a train and make a list')
+    await page.sees('She waits until')
+    await page.sees('It leaves at ten.')
+    await page.shot('38-news-below-a-question')
+    await page.press('Approve')
+    await page.sees('The list is made.')
+    await until('no step is open', () => page.run('[...document.querySelectorAll(".hers details.step")].every(step => step.dataset.state !== undefined && step.dataset.state !== "running")'))
 
     await page.fill('Message Nyx', '@Sc')
     await page.press('Scout')
