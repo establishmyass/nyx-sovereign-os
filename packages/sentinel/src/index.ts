@@ -11,6 +11,7 @@ import { dirname, resolve } from 'node:path'
 import {
   BaseNyxService,
   defineTool,
+  workOf,
   type AbilityRegistry,
   type Disposer,
   type NyxKernel,
@@ -110,6 +111,14 @@ export {
   type CompiledSentinelRule,
   type PolicyCallFacts,
 } from './rules.ts'
+
+/** Until the time is over, or nobody wants it any more. */
+const waitFor = (ms: number, signal: AbortSignal | undefined): Promise<void> => new Promise((resolve) => {
+  if (signal?.aborted === true) { resolve(); return }
+  const done = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve() }
+  const timer = setTimeout(done, ms)
+  signal?.addEventListener('abort', done, { once: true })
+})
 
 export interface NyxSentinelOptions {
   readonly auditDbPath?: string
@@ -366,8 +375,9 @@ export class NyxSentinelService extends BaseNyxService {
           return { allow: false, reason: `Sentinel blocked catastrophic action: ${catastrophic}`, args: req.args }
         }
 
-        if (!this.breaker.allow()) {
-          const reason = 'Sentinel rate circuit breaker tripped.'
+        const waitMs = this.breaker.place(workOf(req.ctx.sessionId))
+        if (waitMs === undefined) {
+          const reason = 'Far too many steps at once, so this one did not run. Go on with fewer, one after the other.'
           this.recordAudit({
             sessionId: req.ctx.sessionId,
             toolName: req.toolName,
@@ -376,6 +386,10 @@ export class NyxSentinelService extends BaseNyxService {
             reason,
           })
           return { allow: false, reason, args: req.args }
+        }
+        if (waitMs > 0) {
+          await waitFor(waitMs, req.ctx.signal)
+          if (req.ctx.signal?.aborted === true) return { allow: false, reason: 'This step was stopped before it began.', args: req.args }
         }
 
         const tool = kernel.get<ToolRegistry>('tools')?.get(req.toolName)

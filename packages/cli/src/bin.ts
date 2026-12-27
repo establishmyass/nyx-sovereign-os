@@ -11,7 +11,7 @@ import type { ModelRoleId } from '@nyx-os/router'
 import { giveReadySkills } from '@nyx-os/web'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
 import { homedir } from 'node:os'
-import { basename, join, relative } from 'node:path'
+import { basename, join, relative, resolve } from 'node:path'
 import { holdHome } from './backup.ts'
 import {
   NYX_OS_VERSION,
@@ -34,8 +34,9 @@ function readFlag(args: readonly string[], flag: string): string | undefined {
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined
 }
 
+/** Whole, because Git and her programs run in other folders. */
 function resolveHome(argv: readonly string[]): string {
-  return readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+  return resolve(readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os'))
 }
 
 /** How the owner calls her here: `nyx` where that command is, and otherwise the way that works in this folder. */

@@ -5,7 +5,8 @@
  */
 
 import type { ApprovalDecisionAction, PendingImApproval } from '@nyx-os/sentinel'
-import { CANT_READ, asPassedOn, needsNoWord, type ChatMedia } from './chat.ts'
+import { CANT_READ, asPassedOn, isShuttingDown, needsNoWord, type ChatMedia } from './chat.ts'
+import type { Incoming } from './incoming.ts'
 import { Backoff } from './live-connection.ts'
 import { splitMessage } from './pieces.ts'
 import type { TelegramPairing } from './telegram-pairing.ts'
@@ -57,6 +58,8 @@ export interface TelegramBridgeHooks {
     readonly isPrivate: boolean
     readonly text: string
     readonly media: readonly TelegramMediaItem[]
+    /** Names the message, so that it is answered once, also when it comes again after a restart. */
+    readonly key: string
     readonly onProgressDelta?: (fullTextSoFar: string) => Promise<void>
   }) => Promise<string>
   readonly onCommand?: (ctx: {
@@ -80,6 +83,8 @@ export interface TelegramBridgeOptions {
   readonly retryDelayMs?: number
   readonly fetchFn?: typeof fetch
   readonly hooks?: TelegramBridgeHooks
+  /** Where a message stands until she has it. Telegram brings each only once. */
+  readonly incoming?: Incoming
   /** Which questions the owner may answer here. The others only bring a notice. Without it, all of them. */
   readonly decides?: () => { readonly questions: boolean, readonly drafts: boolean }
   /** The words with the way to the app. */
@@ -115,6 +120,10 @@ export class TelegramBotBridge {
   private readonly fetchImpl: typeof fetch
   private hooks: TelegramBridgeHooks
   private readonly knownChatIds = new Set<string>()
+  private readonly incoming: Incoming | undefined
+  private readonly inFlight = new Set<Promise<void>>()
+  /** Every bot counts its messages by itself. */
+  readonly source: string
   private offset = 0
   /** While the owner connects one more account with this bot. */
   private pairing: TelegramPairing | undefined
@@ -124,6 +133,8 @@ export class TelegramBotBridge {
 
   constructor(options: TelegramBridgeOptions) {
     this.token = options.token.trim()
+    this.source = `telegram-${this.token.split(':')[0] ?? ''}`
+    this.incoming = options.incoming
     this.allowedUsers = new Set(options.allowedUserIds.map(id => id.trim()).filter(Boolean))
     this.apiBase = (options.apiBaseUrl ?? 'https://api.telegram.org').replace(/\/+$/, '')
     this.pollTimeoutSec = options.pollTimeoutSec ?? 25
@@ -313,9 +324,20 @@ export class TelegramBotBridge {
     return this.broadcast(text, markup)
   }
 
+  /** Work on an update beside the others. @param left it stood in `incoming` when she started, maybe with half an answer */
+  take(update: TelegramUpdate, left?: { readonly half: number | undefined }): void {
+    const task = this.handleUpdate(update, left).catch(() => undefined).finally(() => { this.inFlight.delete(task) })
+    this.inFlight.add(task)
+  }
+
+  /** Wait until every message has been answered. */
+  async whenIdle(): Promise<void> {
+    while (this.inFlight.size > 0) await Promise.all(this.inFlight)
+  }
+
   /** Process one Telegram update (exposed directly for deterministic testing). */
-  async handleUpdate(update: TelegramUpdate): Promise<void> {
-    if (update.update_id >= this.offset) {
+  async handleUpdate(update: TelegramUpdate, left?: { readonly half: number | undefined }): Promise<void> {
+    if (left === undefined && update.update_id >= this.offset) {
       this.offset = update.update_id + 1
     }
 
@@ -387,7 +409,24 @@ export class TelegramBotBridge {
     if (msg === undefined) return
     const userId = msg.from !== undefined ? String(msg.from.id) : String(msg.chat.id)
     if (!this.isAllowed(userId)) return
+    const key = String(update.update_id)
+    if (left === undefined && this.incoming?.take(this.source, key, update) === false) return
+    if (left?.half !== undefined) await this.takeBack(String(msg.chat.id), left.half)
+    let isLeft = false
+    try {
+      await this.hear(msg, userId, key, () => { isLeft = true })
+    } finally {
+      if (!isLeft) this.incoming?.done(this.source, key)
+    }
+  }
 
+  /** Half an answer, when the whole one comes after the start as a message of its own. */
+  private async takeBack(chatId: string, messageId: number): Promise<void> {
+    await this.callApi('deleteMessage', { chat_id: chatId, message_id: messageId }).catch(() => undefined)
+  }
+
+  /** @param leave called when she shuts down first, so that the message is taken up again after the start */
+  private async hear(msg: NonNullable<TelegramUpdate['message']>, userId: string, key: string, leave: () => void): Promise<void> {
     const chatId = String(msg.chat.id)
     const isPrivate = chatId === userId
     if (isPrivate) this.knownChatIds.add(chatId)
@@ -484,6 +523,7 @@ export class TelegramBotBridge {
       const showProgress = async (fullTextSoFar: string): Promise<void> => {
         if (placeholderId === undefined) {
           placeholderId = await this.sendMessageReturningId(chatId, fullTextSoFar)
+          if (isPrivate && placeholderId !== undefined && placeholderId > 0) this.incoming?.noteHalf(this.source, key, placeholderId)
         } else if (placeholderId > 0) {
           await this.editMessageText(chatId, placeholderId, fullTextSoFar)
         }
@@ -504,15 +544,24 @@ export class TelegramBotBridge {
           isPrivate,
           text: `${heard.text}${missing > 0 ? `\n[${missing} of the files in this message couldn't be fetched.]` : ''}`,
           media: heard.media,
+          key: `${this.source}:${key}`,
           onProgressDelta,
         })
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
+        if (isPrivate && isShuttingDown(error)) {
+          leave()
+          await sending
+          if (placeholderId !== undefined && placeholderId > 0) await this.takeBack(chatId, placeholderId)
+          return
+        }
         if (needsNoWord(error, isPrivate)) return
         await this.sendMessage(chatId, isPrivate ? `I couldn't finish this. ${reason.slice(0, 300)}` : 'I couldn\'t finish this. Please try again later.')
         return
       }
       await sending
+      // From here on the whole answer goes out, and nothing of it is taken back.
+      this.incoming?.done(this.source, key)
       const [first, ...others] = splitMessage(reply, TELEGRAM_LIMIT)
       if (first === undefined) return
       if (placeholderId !== undefined && placeholderId > 0) await this.sendFormatted('editMessageText', { chat_id: chatId, message_id: placeholderId }, first)
@@ -532,10 +581,8 @@ export class TelegramBotBridge {
         if (res.ok && Array.isArray(res.result)) {
           this.problem = ''
           this.backoff.reset()
-          for (const raw of res.result) {
-            // Don't wait for the answer. Her question to the owner is answered by a later update.
-            void this.handleUpdate(raw as TelegramUpdate).catch(() => undefined)
-          }
+          // Don't wait for the answer. Her question to the owner is answered by a later update.
+          for (const raw of res.result) this.take(raw as TelegramUpdate)
         } else {
           // Telegram refuses at once, for example while a second copy of Nyx asks too. Don't ask again right away.
           this.problem = `Telegram said no: ${(res.description ?? 'without a reason').slice(0, 160)}`

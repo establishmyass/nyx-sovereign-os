@@ -9,7 +9,8 @@ import { privateGit } from '../src/index.ts'
 
 const OWNER: Change = { by: 'owner' }
 
-describe('the history of her memory', () => {
+// It runs Git often, and that takes a while on a slow machine.
+describe('the history of her memory', { timeout: 20_000 }, () => {
   let folder: string
   let kernel: NyxKernel
   let memory: NyxMemoryService

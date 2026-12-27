@@ -38,6 +38,8 @@ esac`)
   }
 
   it('knows when she is set up, takes the domain without a question, and says what is missing instead of a link', () => {
+    // This server has no IPv4, so nobody can say its address.
+    program('ip', 'exit 2')
     expect(sovereignctl('is-configured')).toEqual({ code: 1, out: '' })
     expect(sovereignctl('setup', '--before-start', 'domain', 'nyx.example.org').code).toBe(0)
     // Nobody can be asked there, so Docker must not look for a terminal.

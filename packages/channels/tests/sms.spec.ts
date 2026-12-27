@@ -55,6 +55,8 @@ describe('text messages', () => {
     await her.channels.whenIdle()
     expect(twilio.sent).toHaveLength(30)
     expect(her.channels.listInbox(100)).toHaveLength(35)
+    // The ones without an answer don't wait for the next start to get one.
+    expect(her.channels['incoming'].left('sms')).toEqual([])
     // Whoever was taken off the list gets no late answer either.
     expect(await her.channels.sayIn('room:sms:15550100777', 'Finished')).toBe(false)
   })

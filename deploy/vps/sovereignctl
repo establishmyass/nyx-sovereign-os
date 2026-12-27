@@ -75,7 +75,8 @@ note_address() {
   local found
   found="$(printf '%s' "${SSH_CONNECTION:-}" | awk '{ print $3 }')"
   case "$found" in
-    '' | *:*) found="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')" ;;
+    # A server without IPv4, or without this command, is no reason to stop.
+    '' | *:*) found="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true)" ;;
   esac
   case "$found" in
     '' | 10.* | 127.* | 169.254.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) return 0 ;;

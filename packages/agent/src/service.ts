@@ -61,6 +61,8 @@ export class NyxAgentService extends BaseNyxService {
   }
 
   private get parts(): AgentParts { return this.on.parts }
+  /** Nothing new can begin any more. */
+  get isStopping(): boolean { return this.running?.parts.isStopping !== false }
 
   override start(kernel: NyxKernel): void {
     super.start(kernel)
@@ -173,6 +175,8 @@ export class NyxAgentService extends BaseNyxService {
   listRuns(options?: Parameters<RunStore['list']>[0]): RunRecord[] { return this.parts.runs.list(options) }
   openRuns(sessionId: string): OpenRun[] { return this.on.live.open(sessionId) }
   getRun(runId: string): RunRecord | undefined { return this.parts.runs.get(runId) }
+  /** Whether a message with this key began a run already. */
+  hasMessage(clientKey: string): boolean { return this.parts.runs.byClientKey(clientKey) !== undefined }
   followRun(runId: string, afterSeq: number, listener: (item: RunStreamEvent<AgentChatEvent>) => void, onEnd: () => void): (() => void) | undefined {
     return this.on.live.follow(runId, afterSeq, listener, onEnd)
   }

@@ -8,10 +8,11 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import { workOf } from '@nyx-os/kernel'
 import type { LlmAttachment, LlmMessage, LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
-import { IN_A_CHAT, searchChats, workOf, type ChatHit, type Reach } from './chat-search.ts'
+import { IN_A_CHAT, searchChats, type ChatHit, type Reach } from './chat-search.ts'
 import { ContextNotes, NOT_IN_A_NOTE } from './context-notes.ts'
 import { computeNextCronRunMs } from './cron.ts'
 
@@ -26,6 +27,17 @@ export interface SessionRecord {
   readonly audience: ChatAudience
   readonly createdAt: number
   readonly updatedAt: number
+}
+
+/** What came of other work for a chat in which she was in the middle of a step. It stands here until that step is over. */
+export interface OpenNews {
+  readonly id: number
+  readonly sessionId: string
+  readonly text: string
+  readonly fromWork: string
+  readonly helperId: string
+  /** Where the shield's marks for it come from. */
+  readonly marks: string
 }
 
 export interface StoredMessageRecord {
@@ -138,38 +150,34 @@ function parseProviderParts(raw: string): { providerParts?: ProviderParts } {
 /**
  * Repair tool-call/tool-result pairing after context compaction or mid-turn process restarts
  * so OpenAI/DeepSeek/Anthropic/Gemini never reject sessions with orphan `tool` turns.
+ * Results stand in the order of their calls, whichever step was over first. Some models know them only by their place.
  */
 export function repairToolTranscript(messages: readonly LlmMessage[]): LlmMessage[] {
   const out: LlmMessage[] = []
-  let pendingIds: Map<string, string> | undefined
+  let calls: readonly LlmToolCall[] = []
+  let results = new Map<string, LlmMessage>()
 
   const flushPending = (): void => {
-    if (pendingIds === undefined) return
-    for (const [id, name] of pendingIds.entries()) {
-      out.push({
+    for (const { id, name } of new Map(calls.map(call => [call.id, call])).values()) {
+      out.push(results.get(id) ?? {
         role: 'tool',
         toolCallId: id,
         toolName: name,
         content: '[Tool execution interrupted before completion]',
       })
     }
-    pendingIds = undefined
+    calls = []
+    results = new Map()
   }
 
   for (const msg of messages) {
     if (msg.role === 'tool') {
-      if (pendingIds !== undefined && msg.toolCallId !== undefined && pendingIds.has(msg.toolCallId)) {
-        pendingIds.delete(msg.toolCallId)
-        out.push(msg)
-        if (pendingIds.size === 0) pendingIds = undefined
-      }
+      if (msg.toolCallId !== undefined && !results.has(msg.toolCallId) && calls.some(({ id }) => id === msg.toolCallId)) results.set(msg.toolCallId, msg)
       continue
     }
     flushPending()
     out.push(msg)
-    if (msg.role === 'assistant' && msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
-      pendingIds = new Map(msg.toolCalls.map(call => [call.id, call.name]))
-    }
+    if (msg.role === 'assistant') calls = msg.toolCalls ?? []
   }
   flushPending()
   return out
@@ -243,6 +251,15 @@ export class AgentSessionStore {
         content,
         session_id UNINDEXED,
         message_id UNINDEXED
+      );
+
+      CREATE TABLE IF NOT EXISTS open_news (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        from_work TEXT NOT NULL,
+        helper_id TEXT NOT NULL,
+        marks TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -385,6 +402,7 @@ export class AgentSessionStore {
       const info = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
       this.db.prepare('DELETE FROM messages_fts WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM open_news WHERE session_id = ?').run(id)
       this.notes.forget(id)
       return Number(info.changes) > 0
     })
@@ -460,6 +478,18 @@ export class AgentSessionStore {
       ...(msg.fromWork ? { fromWork: msg.fromWork } : {}),
       createdAt: now,
     }
+  }
+
+  keepNews({ sessionId, text, fromWork, helperId, marks }: Omit<OpenNews, 'id'>): OpenNews {
+    const { lastInsertRowid } = this.db.prepare('INSERT INTO open_news (session_id, text, from_work, helper_id, marks) VALUES (?, ?, ?, ?, ?)').run(sessionId, text, fromWork, helperId, marks)
+    return { id: Number(lastInsertRowid), sessionId, text, fromWork, helperId, marks }
+  }
+
+  dropNews(id: number): void { this.db.prepare('DELETE FROM open_news WHERE id = ?').run(id) }
+
+  /** What a restart left, the oldest first. */
+  listOpenNews(): OpenNews[] {
+    return this.db.prepare('SELECT id, session_id AS sessionId, text, from_work AS fromWork, helper_id AS helperId, marks FROM open_news ORDER BY id').all() as unknown as OpenNews[]
   }
 
   /** The newest messages of a conversation, oldest first. `beforeId` reaches further back. */

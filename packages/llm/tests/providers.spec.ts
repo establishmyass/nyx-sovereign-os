@@ -83,6 +83,17 @@ describe('what each provider demands', () => {
     }
   })
 
+  it('gives a model back what it sealed also under another name of its provider', async () => {
+    const { standin, llm } = await connect('openai-codex', startOpenAi(body => body.input.length > 2 ? { text: 'It says one.' } : { thinks: true, calls: [{ name: 'fs_read', arguments: { path: 'a.txt' } }] }), '/v1')
+    llm.setDynamicEndpointResolver('openai', model => ({ provider: 'openai', model, baseUrl: `${standin.url}/v1`, apiKey: 'a-key' }))
+    const question: LlmMessage = { role: 'user', content: 'Read a.txt' }
+    const first = answerOf(await ask(llm, 'openai-codex/gpt-6.2-sol', [question]))
+    const messages: LlmMessage[] = [question, first, { role: 'tool', toolCallId: first.toolCalls?.[0]?.id ?? '', toolName: 'fs_read', content: 'one' }]
+    expect(answerOf(await ask(llm, 'openai/gpt-6.2-sol', messages)).content).toBe('It says one.')
+    expect(standin.refusals).toEqual([])
+    expect(JSON.stringify(standin.asked[1]?.body)).toContain('sealed-0')
+  })
+
   it('Claude: sends thinking that it blacked out back in its place', async () => {
     const { standin, llm } = await connect('anthropic', startClaude((_body, index) => index > 0 ? { text: 'It says one.' } : { events: [
       { type: 'message_start', message: { usage: {} } },
