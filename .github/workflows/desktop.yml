@@ -54,7 +54,19 @@ jobs:
         run: |
           image="$(realpath apps/desktop/out/*.AppImage)"
           test -x "$image"
-          export APPIMAGE_EXTRACT_AND_RUN=1
+          # Ubuntu restricts user namespaces. Allow Chromium's sandbox for this test executable only.
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ]; then
+            cat > "$RUNNER_TEMP/nyx-ci.apparmor" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile nyx-appimage-ci /tmp/appimage_extracted_*/usr/bin/nyx-desktop flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -r "$RUNNER_TEMP/nyx-ci.apparmor"
+            trap 'sudo apparmor_parser -R "$RUNNER_TEMP/nyx-ci.apparmor"' EXIT
+          fi
+          export TMPDIR=/tmp APPIMAGE_EXTRACT_AND_RUN=1
           xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/installed.mjs "$1" pictures/appimage' sh "$image"
       - name: Install it and use it (Windows)
         if: matrix.name == 'windows'
